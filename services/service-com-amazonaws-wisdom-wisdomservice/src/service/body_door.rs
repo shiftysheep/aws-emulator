@@ -35,9 +35,11 @@
 //! validator's own error code with that layer's report as its sentence, naming the member it
 //! reports added tags under and quoting the whole map.
 //!
-//! A second stage sits AHEAD of the door for the content paths — the authorization of the
-//! route the request resolved to ([`super::content_route`]) — because the recorded answer
-//! places it before any member-level constraint is evaluated.
+//! A second stage sits AHEAD of the door for every route that addresses a resource inside
+//! another — the authorization of the route the request resolved to
+//! ([`super::nested_route`], named from the service's `override_operation` seam rather than
+//! wrapped around one operation) — because the recorded answer places it before any
+//! member-level constraint is evaluated.
 //!
 //! The rule, the violations it reads, the envelope it answers in and the WORDING are the
 //! shared ones ([`::service_common::front_door`]), which is also the only layer that can
@@ -59,8 +61,6 @@ use ::service_common::front_door::{length_or_enum_body, FrontDoor, FrontDoorTabl
 use ::service_common::validation::SubmittedEcho;
 use ::smithy_server_runtime::{Operation, OperationRoutingTable, Refused, Violation, ViolationKind};
 use ::std::sync::Arc;
-
-use super::content_route::ContentRouteAuthorized;
 
 /// How the door words a refused body for an operation whose recorded refusal of a value
 /// outside an enumerated set is the SERVICE's own: the shared wording narrowed to the one
@@ -140,13 +140,11 @@ fn reported_modelled_body(
 /// the same function, which is what makes the two word a refused body identically by
 /// construction; only the table of operations is per crate.
 ///
-/// Two kinds of operation are served behind a door of their own, and nothing else differs:
-///
-/// * `StartImportJob`, whose own recorded refusal of an out-of-set `importJobType` is the
-///   service's modelled one, is worded by [`length_body`];
-/// * the content operations that carry a `contentId` path label are served behind the
-///   authorization stage ahead of the door ([`ContentRouteAuthorized`]), which answers a
-///   label naming no authorizable content before the body is read.
+/// One kind of operation is served behind a door of its own, and nothing else differs:
+/// `StartImportJob`, whose own recorded refusal of an out-of-set `importJobType` is the
+/// service's modelled one, is worded by [`length_body`]. The authorization of the route a
+/// request resolved to is not per operation at all — it is read off the model for every
+/// route ([`super::nested_route`]) and answered ahead of this table.
 ///
 /// An operation that binds nothing to the body — a read whose only member is its path label
 /// — simply never has a body violation to find, which the door reads off its input schema,
@@ -164,6 +162,7 @@ pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingT
         .serve(crate::ops::delete_assistant_association::DeleteAssistantAssociation::new(
             Arc::clone(engine),
         ))
+        .serve(crate::ops::delete_content::DeleteContent::new(Arc::clone(engine)))
         .serve(crate::ops::delete_import_job::DeleteImportJob::new(Arc::clone(engine)))
         .serve(crate::ops::delete_knowledge_base::DeleteKnowledgeBase::new(Arc::clone(engine)))
         .serve(crate::ops::delete_quick_response::DeleteQuickResponse::new(Arc::clone(engine)))
@@ -171,6 +170,8 @@ pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingT
         .serve(crate::ops::get_assistant_association::GetAssistantAssociation::new(Arc::clone(
             engine,
         )))
+        .serve(crate::ops::get_content::GetContent::new(Arc::clone(engine)))
+        .serve(crate::ops::get_content_summary::GetContentSummary::new(Arc::clone(engine)))
         .serve(crate::ops::get_import_job::GetImportJob::new(Arc::clone(engine)))
         .serve(crate::ops::get_knowledge_base::GetKnowledgeBase::new(Arc::clone(engine)))
         .serve(crate::ops::get_quick_response::GetQuickResponse::new(Arc::clone(engine)))
@@ -198,6 +199,7 @@ pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingT
         .serve(crate::ops::start_content_upload::StartContentUpload::new(Arc::clone(engine)))
         .serve(crate::ops::tag_resource::TagResource::new(Arc::clone(engine)))
         .serve(crate::ops::untag_resource::UntagResource::new(Arc::clone(engine)))
+        .serve(crate::ops::update_content::UpdateContent::new(Arc::clone(engine)))
         .serve(crate::ops::update_knowledge_base_template_uri::UpdateKnowledgeBaseTemplateUri::new(
             Arc::clone(engine),
         ))
@@ -223,24 +225,6 @@ pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingT
         reported_length_body,
     );
 
-    // Every operation whose route carries a `contentId`: the content read, its summary,
-    // the delete and the update, each served behind the authorization stage.
-    serve_authorized(
-        &mut table,
-        crate::ops::get_content::GetContent::new(Arc::clone(engine)),
-    );
-    serve_authorized(
-        &mut table,
-        crate::ops::get_content_summary::GetContentSummary::new(Arc::clone(engine)),
-    );
-    serve_authorized(
-        &mut table,
-        crate::ops::delete_content::DeleteContent::new(Arc::clone(engine)),
-    );
-    serve_authorized(
-        &mut table,
-        crate::ops::update_content::UpdateContent::new(Arc::clone(engine)),
-    );
     table
 }
 
@@ -254,17 +238,3 @@ fn serve_reporting<O: Operation + ::smithy_server_runtime::ErasedOperation + 'st
     table.add_operation(O::NAME, Box::new(FrontDoor::reporting(operation, report)));
 }
 
-/// Serve one content operation behind the authorization stage ahead of its door
-/// ([`ContentRouteAuthorized`]), under the same modelled name.
-fn serve_authorized<O: Operation + ::smithy_server_runtime::ErasedOperation + 'static>(
-    table: &mut OperationRoutingTable,
-    operation: O,
-) {
-    table.add_operation(
-        O::NAME,
-        Box::new(ContentRouteAuthorized::<O, _>::new(FrontDoor::reporting(
-            operation,
-            reported_body,
-        ))),
-    );
-}

@@ -405,11 +405,13 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
 ///
 /// * `returnValues` states `ReturnValue`
 ///   (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ReturnValue")` gives
-///   `NONE ALL_OLD UPDATED_OLD ALL_NEW UPDATED_NEW`) in an order of its own per FORM: the clause
-///   stating the requirement ALONE reads the declared spellings out with the value that reports
-///   nothing last, while the clause naming the member path and the rejected value states the
-///   order this service publishes for that enum ([`PUBLISHED_ENUM_ORDERS`]), which is what the
-///   validating walk's own clause about the member states;
+///   `NONE ALL_OLD UPDATED_OLD ALL_NEW UPDATED_NEW`) in an order — and, for one of them, a
+///   SPELLING — of its own per FORM: the clause stating the requirement ALONE reads the set out
+///   with the value that reports nothing last and spells the value that reports the updated
+///   attributes `UPDATE_NEW`, which is the service's own wording for it rather than the
+///   member's declared spelling, while the clause naming the member path and the rejected
+///   value states the order this service publishes for that enum ([`PUBLISHED_ENUM_ORDERS`]),
+///   which is what the validating walk's own clause about the member states;
 /// * `conditionalOperator` states the values its own `ConditionalOperator` declares
 ///   (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")`
 ///   gives `AND OR`), in that declaration order — which is not the order the generic request
@@ -431,7 +433,7 @@ const SERVICE_CHECKED_ENUMS: &[(&str, StatedEnumSets, CheckedEnumClause)] = &[
     (
         "returnValues",
         StatedEnumSets {
-            requirement_alone: &["ALL_OLD", "UPDATED_OLD", "ALL_NEW", "UPDATED_NEW", "NONE"],
+            requirement_alone: &["ALL_OLD", "UPDATED_OLD", "ALL_NEW", "UPDATE_NEW", "NONE"],
             path_and_value: &["ALL_NEW", "UPDATED_OLD", "ALL_OLD", "NONE", "UPDATED_NEW"],
         },
         CheckedEnumClause::RequirementAlone,

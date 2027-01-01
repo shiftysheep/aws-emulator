@@ -16,7 +16,10 @@
 //!   (`Integration$requestTemplates`) — read as the wire form it is written in: the fields of
 //!   an `application/x-www-form-urlencoded` body by the maintained reader for that media
 //!   type, and the members of a JSON object body, which is the form an AWS JSON protocol
-//!   carries the same inputs in.
+//!   carries the same inputs in;
+//! * what that same request template STATED about the integration request's query string
+//!   (`$context.requestOverride.querystring.{name}`), which is final over every mapping of the
+//!   same name.
 //!
 //! A later source overrides an earlier one, so a value the integration request carries stands
 //! over one the `uri` fixes.
@@ -27,16 +30,16 @@
 //!
 //! WHICH SERIALIZATION such a call is answered in is one rule too, and it is stated here
 //! beside them ([`asked_serialization`]): an `AWS` integration's call asks the api for the
-//! serialization THE CALL ITSELF states — whatever the configuration MAPS onto
-//! `integration.request.header.Accept` where it maps one, else the method request's own
-//! `Accept` where it names a media type in particular, else the media type the method
+//! serialization THE CALL ITSELF states — whatever the integration request carries on
+//! `Accept`, else the method request's own `Accept` where it names a media type in
+//! particular, else the media type the method
 //! request's own payload is declared under — and an api that serves its documents in more
 //! than one serialization answers the one that ask names.
 
 use std::collections::BTreeMap;
 
 use crate::ops::types::GetIntegrationOutput;
-use crate::service::mapping_template::TemplateInputs;
+use crate::service::mapping_template::{Overrides, TemplateInputs};
 
 use super::super::{MethodRequest, UnservedIntegration, INTEGRATION_REQUEST_QUERY_PREFIX};
 use super::{mapped_header, mapped_value, unanswered};
@@ -54,8 +57,9 @@ const ACCEPT_HEADER_NAME: &str = "Accept";
 ///
 /// Three sources, a later one standing in only where the earlier states nothing:
 ///
-/// * the value the integration's `requestParameters` map onto
-///   `integration.request.header.Accept`, resolved against this call — a configuration that
+/// * the value the integration request carries on `Accept` — whatever the integration's
+///   `requestParameters` map onto `integration.request.header.Accept` and whatever its request
+///   template states onto it, resolved against this call: a configuration that
 ///   names the serialization it wants decides it, whatever the caller asked for;
 /// * the method request's OWN `Accept`, where it names a media type in particular: the ask a
 ///   client states travels to the api that answers it, so a caller with no XML parser is
@@ -68,15 +72,16 @@ const ACCEPT_HEADER_NAME: &str = "Accept";
 ///   at all ([`MethodRequest::media_type`]). So a stage posted a JSON document asks the api
 ///   for JSON and one posted another media type is answered that api's own serialization.
 ///
-/// The reading of what an integration maps onto a header is the plane's one
+/// The reading of what an integration request carries on a header is the plane's one
 /// ([`super::mapped_header`]); what is stated here is only WHICH header that is and what a
 /// call whose configuration maps none asks for.
 pub(super) fn asked_serialization(
     integration: &GetIntegrationOutput,
     call: &MethodRequest,
+    overridden: &Overrides,
 ) -> Option<String> {
     Some(
-        mapped_header(integration, &call.inputs, ACCEPT_HEADER_NAME)
+        mapped_header(integration, &call.inputs, overridden, ACCEPT_HEADER_NAME)
             .or_else(|| stated_ask(call))
             .unwrap_or_else(|| call.media_type().to_string()),
     )
@@ -110,7 +115,8 @@ fn names_a_media_type(accepted: &str) -> bool {
 const MAX_FORM_BYTES: usize = 1024 * 1024;
 
 /// Every field the integration request carries, by name, over the three places an `AWS`
-/// integration puts one — in the order a later source overrides an earlier.
+/// integration puts one — in the order a later source overrides an earlier — and what the
+/// request template STATED about that request beside them ([`CarriedRequest`]).
 ///
 /// `fixed` is the `&{name}={value}` tail of the `uri`'s own `action` form, empty for a `uri`
 /// that fixes none; it is a query string, so it is read by the same maintained reader the
@@ -119,7 +125,7 @@ pub(super) fn carried_parameters(
     integration: &GetIntegrationOutput,
     call: &MethodRequest,
     fixed: &str,
-) -> Result<BTreeMap<String, String>, UnservedIntegration> {
+) -> Result<CarriedRequest, UnservedIntegration> {
     let mut parameters = BTreeMap::new();
     for (field, value) in form_fields(fixed.as_bytes()) {
         parameters.insert(field, value);
@@ -127,10 +133,31 @@ pub(super) fn carried_parameters(
     for (field, value) in mapped_query_parameters(integration, &call.inputs) {
         parameters.insert(field, value);
     }
-    for (field, value) in request_fields(&request_body(integration, call)?) {
+    let rendered = request_body(integration, call)?;
+    for (field, value) in request_fields(&rendered.body) {
         parameters.insert(field, value);
     }
-    Ok(parameters)
+    // The LAST source: a query-string parameter the request template states is final over
+    // every place the records put one, exactly as an overridden header is
+    // ([`super::mapped_request_headers`]).
+    for (field, value) in &rendered.stated.request.querystring {
+        parameters.insert(field.clone(), value.clone());
+    }
+    Ok(CarriedRequest {
+        parameters,
+        stated: rendered.stated.request,
+    })
+}
+
+/// The INTEGRATION REQUEST of one call to a query api, as this module reads it: the fields it
+/// names the call with, and what its request template stated about the request itself — which
+/// decides the serialization the api is asked to answer in ([`asked_serialization`]) as much as
+/// the fields do the call.
+pub(super) struct CarriedRequest {
+    /// Every field the integration request carries, by name.
+    pub(super) parameters: BTreeMap<String, String>,
+    /// What the request template stated about the integration request.
+    pub(super) stated: Overrides,
 }
 
 /// The query-string fields the integration MAPS onto the integration request, each resolved
@@ -154,25 +181,26 @@ fn mapped_query_parameters(
 }
 
 /// The body the integration request carries, bounded again by what this module reads one AS:
-/// the service's own wire form, which it parses to learn the call.
+/// the service's own wire form, which it parses to learn the call — and what the template that
+/// rendered it stated about the request, which travels with it.
 ///
-/// The rendering itself is the parent module's ([`super::integration_request_body`]), because
+/// The rendering itself is the parent module's ([`super::integration_request`]), because
 /// it is the rule `Integration$requestTemplates` and `Integration$passthroughBehavior` state
 /// for every service this data plane calls.
 fn request_body(
     integration: &GetIntegrationOutput,
     call: &MethodRequest,
-) -> Result<Vec<u8>, UnservedIntegration> {
-    let body = super::integration_request_body(integration, call)?;
-    if body.len() > MAX_FORM_BYTES {
+) -> Result<super::RenderedRequest, UnservedIntegration> {
+    let rendered = super::integration_request(integration, call)?;
+    if rendered.body.len() > MAX_FORM_BYTES {
         return Err(unanswered(&format!(
             "the integration request of {bytes} bytes is larger than the {MAX_FORM_BYTES} \
              bytes this emulator reads one as the service's wire form, so the call it names \
              cannot be read",
-            bytes = body.len()
+            bytes = rendered.body.len()
         )));
     }
-    Ok(body)
+    Ok(rendered)
 }
 
 /// The fields an integration request body names, read as the service's own wire form
@@ -274,51 +302,89 @@ mod tests {
     }
 
     /// RULE: the serialization a query api is asked to answer an `AWS` integration's call in
-    /// is the value the configuration MAPS onto `integration.request.header.Accept`, and —
-    /// where it maps none — the ask the CALL ITSELF states: its own `Accept` where that names
-    /// a media type in particular, else the media type its payload is declared under.
+    /// is the value the integration REQUEST carries on `Accept` — whatever the configuration
+    /// maps onto `integration.request.header.Accept` and whatever its request template states
+    /// onto that header, which is final over a mapping — and, where the request carries none,
+    /// the ask the CALL ITSELF states: its own `Accept` where that names a media type in
+    /// particular, else the media type its payload is declared under.
     ///
     /// The rows differ along how the CONFIGURATION states the ask — not at all, as a static
     /// value of either serialization, read off a header the call carries, read off one it
-    /// does not, as the empty value, and under a key spelled in another case — and along
-    /// whether another integration request header is the only one mapped.
+    /// does not, as the empty value, and under a key spelled in another case — along whether
+    /// another integration request header is the only one mapped, and along what the request
+    /// TEMPLATE stated: nothing, an ask of its own, and one over a mapped ask.
     #[test]
     fn a_configuration_that_maps_an_accept_decides_what_the_call_asks_for() {
         const KEY: &str = "integration.request.header.Accept";
         // What the call itself states where the configuration states nothing: this call
         // declares a JSON payload and asks for nothing in particular.
         const STATED: Option<&str> = Some("application/json");
-        for (case, mapping, asked) in [
-            ("no requestParameters at all", None, STATED),
+        for (case, mapping, stated, asked) in [
+            ("no requestParameters at all", None, None, STATED),
             (
                 "another header mapped, and no Accept",
                 Some((
                     "integration.request.header.Content-Type",
                     "'application/x-www-form-urlencoded'",
                 )),
+                None,
                 STATED,
             ),
-            ("a static JSON ask", Some((KEY, "'application/json'")), Some("application/json")),
-            ("a static XML ask", Some((KEY, "'text/xml'")), Some("text/xml")),
+            (
+                "a static JSON ask",
+                Some((KEY, "'application/json'")),
+                None,
+                Some("application/json"),
+            ),
+            ("a static XML ask", Some((KEY, "'text/xml'")), None, Some("text/xml")),
             (
                 "an ask read off a header the call carries",
                 Some((KEY, "method.request.header.x-accept")),
+                None,
                 Some("text/xml"),
             ),
             (
                 "an ask read off a header the call does not carry",
                 Some((KEY, "method.request.header.x-absent")),
+                None,
                 STATED,
             ),
-            ("an ask whose value is empty", Some((KEY, "''")), STATED),
+            ("an ask whose value is empty", Some((KEY, "''")), None, STATED),
             (
                 "a key spelled in another case",
                 Some(("integration.request.header.accept", "'application/xml'")),
+                None,
                 Some("application/xml"),
+            ),
+            (
+                "an ask the request template states, with nothing mapped",
+                None,
+                Some(("Accept", "text/xml")),
+                Some("text/xml"),
+            ),
+            (
+                "an ask the request template states over a mapped one, which it replaces",
+                Some((KEY, "'application/json'")),
+                Some(("accept", "text/xml")),
+                Some("text/xml"),
+            ),
+            (
+                "a statement about another header of the integration request",
+                None,
+                Some(("X-Tenant", "text/xml")),
+                STATED,
             ),
         ] {
             let parameters: Vec<(&str, &str)> = mapping.into_iter().collect();
-            let actual = asked_serialization(&integration(&parameters), &call());
+            let overridden = Overrides {
+                header: stated
+                    .into_iter()
+                    .map(|(name, value)| (name.to_string(), value.to_string()))
+                    .collect(),
+                ..Overrides::default()
+            };
+            let actual =
+                asked_serialization(&integration(&parameters), &call(), &overridden);
             assert_eq!(
                 actual.as_deref(),
                 asked,
@@ -394,7 +460,11 @@ mod tests {
                 "text/plain",
             ),
         ] {
-            let actual = asked_serialization(&integration(&[]), &calling(content_type, accepted));
+            let actual = asked_serialization(
+                &integration(&[]),
+                &calling(content_type, accepted),
+                &Overrides::default(),
+            );
             assert_eq!(
                 actual.as_deref(),
                 Some(asked),

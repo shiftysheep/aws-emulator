@@ -17,11 +17,10 @@
 //!     which states both rules whichever of them the value broke;
 //!   - a `thingName` outside what the model admits names no thing the shadow-DOCUMENT route
 //!     (`/things/{thingName}/shadow`) can resolve, since that route resolves the thing before
-//!     it looks at the shadow, so every operation of it the model gives a not-found error
+//!     it looks at the shadow, so every operation of that route — the write among them —
 //!     reports such a name as the ABSENT resource the request addressed:
-//!     `ResourceNotFoundException` (HTTP 404) with the one thing-name sentence.
-//!     `UpdateThingShadow` declares no not-found error (`smithy_query(query="digest")`), so
-//!     for it such a name stays a bad request. The named-shadow LISTING route
+//!     `ResourceNotFoundException` (HTTP 404) with the one thing-name sentence. The
+//!     named-shadow LISTING route
 //!     (`/api/things/shadow/…/{thingName}`) addresses no resource at all — it weighs the name
 //!     itself — so there such a name is the malformed request it is: `InvalidRequestException`
 //!     (HTTP 400) with the fixed text `Invalid ThingName: ` and the name the request carried
@@ -47,6 +46,12 @@
 //!   COMPOSED, not on the whole body: `traceId` is minted per call out of 32 hexadecimal
 //!   characters, and every decimal digit is one, so a short value looked for in the whole body
 //!   is also being looked for in an id that is different on every call.
+//! * A CALLER the emulator's authentication layer would not resolve is a different class
+//!   altogether — nothing of the request's values failed — and is answered in THIS plane's own
+//!   vocabulary: `ForbiddenException` (HTTP 403) with the fixed sentence AWS words that class
+//!   with, never in the vocabulary of whatever resolved the credential. The last section drives
+//!   that end to end with request authentication ON, over the presentations the layer refuses
+//!   and with a genuinely signed control.
 //!
 //! The table spans what the rules generalise over — which operation, which member, how the
 //! member is bound (path label, query parameter), and which kind of constraint (length,
@@ -55,8 +60,11 @@
 //! `$`-prefixed `clientId` on each connection operation, and a `thingName` outside its
 //! pattern on `GetThingShadow`) are rows among them.
 
+use std::sync::Arc;
+
 use crate::shadow_and_retained_message::{Answer, Harness};
 use serde_json::{json, Value};
+use smithy_server_runtime::MultiServiceRouter;
 
 /// This plane's client-input error, and the one it reports a resource it cannot address
 /// with: the two classes a front-door refusal of this service carries.
@@ -211,30 +219,6 @@ fn refused_cases() -> Vec<RefusedCase> {
             value: Some("bad!shadow".to_string()),
         },
         RefusedCase {
-            // `UpdateThingShadow` models no not-found error, so a thing name it cannot
-            // resolve is a bad request rather than an absent resource.
-            name: "a thingName one character past its modelled maximum, on the write path",
-            method: "POST",
-            uri: format!("/things/{}/shadow", over_long_thing_name()),
-            body: state_document(),
-            status: 400,
-            code: INVALID_REQUEST,
-            expected: BAD_REQUEST,
-            member: "thingName",
-            value: Some(over_long_thing_name()),
-        },
-        RefusedCase {
-            name: "a thingName outside its modelled pattern, on the write path",
-            method: "POST",
-            uri: "/things/bad%21thing/shadow".to_string(),
-            body: state_document(),
-            status: 400,
-            code: INVALID_REQUEST,
-            expected: BAD_REQUEST,
-            member: "thingName",
-            value: Some("bad!thing".to_string()),
-        },
-        RefusedCase {
             // Two members at fault at once: no ONE name's rules were broken, so the terse
             // front-door sentence is what states it.
             name: "a reserved clientId beside a maxResults above its range",
@@ -345,12 +329,30 @@ fn refused_cases() -> Vec<RefusedCase> {
             format!("/things/{}/shadow", over_long_thing_name()),
             over_long_thing_name(),
         ),
+        (
+            // The WRITE of the same route resolves the thing before the shadow exactly as
+            // the read and the delete do, so it reports the same absent resource.
+            "a thingName one character past its modelled maximum on UpdateThingShadow",
+            "POST",
+            format!("/things/{}/shadow", over_long_thing_name()),
+            over_long_thing_name(),
+        ),
+        (
+            "a thingName outside its modelled pattern on UpdateThingShadow",
+            "POST",
+            "/things/bad%21thing/shadow".to_string(),
+            "bad!thing".to_string(),
+        ),
     ] {
         cases.push(RefusedCase {
             name,
             method,
             uri,
-            body: Vec::new(),
+            body: if method == "POST" {
+                state_document()
+            } else {
+                Vec::new()
+            },
             status: 404,
             code: NOT_FOUND,
             expected: INVALID_THING_NAME,
@@ -581,6 +583,187 @@ async fn a_request_at_each_modelled_bound_is_not_refused() {
 }
 
 // =============================================================================
+// A route addressed with an EMPTY path label
+// =============================================================================
+
+/// One request line that names a route of this plane with an EMPTY path label.
+struct EmptyLabelCase {
+    name: &'static str,
+    method: &'static str,
+    uri: &'static str,
+    /// The status and error shape the member that label binds is refused under.
+    status: u16,
+    code: &'static str,
+    expected: &'static str,
+}
+
+/// RULE: a label the model declares a minimum length for admits no empty value, so a request
+/// line that addresses one of this plane's routes with an empty label is refused as that
+/// member's own constraint violation — the status, error shape and sentence this plane states
+/// for that member wherever a value of it is outside the model's bounds — and not as a request
+/// line the plane routes nowhere.
+///
+/// The rows span both members the rule covers (`clientId` 1..128, `thingName` 1..128,
+/// `smithy_query(query="shape", shape="ClientId,ThingName")`), every route each is bound on,
+/// the three methods those routes bind, the label at the END of a path and one in the MIDDLE of
+/// it, and a request line carrying a query beside the empty label.
+#[tokio::test]
+async fn an_empty_path_label_is_refused_as_the_member_it_binds() {
+    let harness = Harness::new();
+    let rows = [
+        EmptyLabelCase {
+            name: "an empty clientId on DeleteConnection",
+            method: "DELETE",
+            uri: "/connections/",
+            status: 400,
+            code: INVALID_REQUEST,
+            expected: CLIENT_ID_NOT_VALID,
+        },
+        EmptyLabelCase {
+            name: "an empty clientId on DeleteConnection, with its query",
+            method: "DELETE",
+            uri: "/connections/?cleanSession=true&preventWillMessage=false",
+            status: 400,
+            code: INVALID_REQUEST,
+            expected: CLIENT_ID_NOT_VALID,
+        },
+        EmptyLabelCase {
+            name: "an empty clientId on GetConnection",
+            method: "GET",
+            uri: "/connections/",
+            status: 400,
+            code: INVALID_REQUEST,
+            expected: CLIENT_ID_NOT_VALID,
+        },
+        EmptyLabelCase {
+            // The label sits in the MIDDLE of this route's path, not at its end.
+            name: "an empty clientId on ListSubscriptions",
+            method: "GET",
+            uri: "/connections//subscriptions",
+            status: 400,
+            code: INVALID_REQUEST,
+            expected: CLIENT_ID_NOT_VALID,
+        },
+        EmptyLabelCase {
+            name: "an empty clientId on SendDirectMessage",
+            method: "POST",
+            uri: "/connections//messages?topic=empty-label-topic",
+            status: 400,
+            code: INVALID_REQUEST,
+            expected: CLIENT_ID_NOT_VALID,
+        },
+        EmptyLabelCase {
+            name: "an empty thingName on GetThingShadow",
+            method: "GET",
+            uri: "/things//shadow",
+            status: 404,
+            code: NOT_FOUND,
+            expected: INVALID_THING_NAME,
+        },
+        EmptyLabelCase {
+            name: "an empty thingName on UpdateThingShadow",
+            method: "POST",
+            uri: "/things//shadow",
+            status: 404,
+            code: NOT_FOUND,
+            expected: INVALID_THING_NAME,
+        },
+        EmptyLabelCase {
+            name: "an empty thingName on DeleteThingShadow, with its query",
+            method: "DELETE",
+            uri: "/things//shadow?name=sensor",
+            status: 404,
+            code: NOT_FOUND,
+            expected: INVALID_THING_NAME,
+        },
+    ];
+
+    let mut trace_ids: Vec<String> = Vec::new();
+    for case in rows {
+        let body = if case.method == "POST" {
+            state_document()
+        } else {
+            Vec::new()
+        };
+        let answer = harness.send(case.method, case.uri, &[], body).await;
+        assert_eq!(
+            answer.status, case.status,
+            "case {:?}: expected {}, got {} with body {}",
+            case.name,
+            case.status,
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+        assert_eq!(
+            answer.error_type.as_deref().unwrap_or_default(),
+            case.code,
+            "case {:?}: expected x-amzn-errortype {:?}, got {:?}",
+            case.name,
+            case.code,
+            answer.error_type
+        );
+        let stated = message(&answer);
+        assert_eq!(
+            stated, case.expected,
+            "case {:?}: expected the sentence {:?}, got {stated:?}",
+            case.name, case.expected
+        );
+        let trace = trace_id(&answer);
+        assert!(
+            is_uuid_shaped(&trace),
+            "case {:?}: expected a UUID-shaped traceId, got {trace:?} in body {}",
+            case.name,
+            String::from_utf8_lossy(&answer.body)
+        );
+        assert!(
+            !trace_ids.contains(&trace),
+            "case {:?}: expected a fresh traceId per request, got {trace:?} again",
+            case.name
+        );
+        trace_ids.push(trace);
+    }
+}
+
+/// A request line that names no route of this plane AT ALL is still the plane's 404: the
+/// rule above is about a label a route addresses a resource by, not about every path that
+/// happens to carry an empty segment. The rows span an empty segment on a path with no route,
+/// a method one of this plane's URIs does not bind, and the `topic` label, whose modelled
+/// target declares no length at all.
+#[tokio::test]
+async fn an_empty_segment_on_no_route_of_this_plane_is_still_not_found() {
+    let harness = Harness::new();
+    for (case, method, uri, expected) in [
+        (
+            "an empty segment on a path no route covers",
+            "GET",
+            "/nothing//here",
+            "Not Found",
+        ),
+        (
+            "an empty clientId on a method the connection URI does not bind",
+            "PUT",
+            "/connections/",
+            "Not Found",
+        ),
+        (
+            "an empty topic on the publish route",
+            "POST",
+            "/topics/",
+            "Not Found",
+        ),
+    ] {
+        let answer = harness.send(method, uri, &[], Vec::new()).await;
+        assert_eq!(
+            (answer.status, message(&answer).as_str()),
+            (404, expected),
+            "case {case:?}: expected the plane's 404 {expected:?}, got {} with body {}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+    }
+}
+
+// =============================================================================
 // The MQTT5 OPTIONS a publish asks for
 // =============================================================================
 
@@ -615,7 +798,7 @@ async fn a_quality_of_service_the_broker_does_not_deliver_at_names_the_level_it_
                 b"x".to_vec(),
             )
             .await;
-        let expected = format!("QoS {qos} is currently not supported");
+        let expected = format!("Invalid QoS value: {qos}");
         assert_eq!(
             (answer.status, answer.error_code().as_str()),
             (400, INVALID_REQUEST),
@@ -1333,10 +1516,12 @@ async fn the_listing_route_states_a_page_token_it_did_not_issue() {
 
     // `nextToken` carries no bound the model states — it is the listing's own opaque cursor —
     // so the listing weighs it itself. The rows span the forms a token can take that are not
-    // a cursor this listing issued.
+    // a cursor this listing issued, a POSITION a caller wrote itself among them.
     for (case, token) in [
         ("not a number at all", "not-a-token"),
         ("a forged base64-looking cursor", "YzJsdGNtVmhiQzFtYjNKbg"),
+        ("the first position", "0"),
+        ("a position one page in", "1"),
         ("negative", "-1"),
         ("fractional", "1.5"),
         ("empty", ""),
@@ -1406,8 +1591,9 @@ async fn the_listing_route_states_a_page_token_it_did_not_issue() {
         .send(
             "GET",
             &format!(
-                "{}?pageSize={PAGE_SIZE_FLOOR}&nextToken={token}",
-                listing_uri("refusalThing")
+                "{}?pageSize={PAGE_SIZE_FLOOR}&nextToken={}",
+                listing_uri("refusalThing"),
+                crate::publish_topic_and_payload_limits::encode_component(&token)
             ),
             &[],
             Vec::new(),
@@ -1663,5 +1849,210 @@ async fn a_page_size_inside_the_modelled_range_is_paged_by_rather_than_refused()
                 String::from_utf8_lossy(&answer.body)
             );
         }
+    }
+}
+
+// =============================================================================
+// The CALLER the emulator's authentication layer would not resolve
+// =============================================================================
+
+/// This service's SigV4 signing name, as `smithy_query(query="service_info")` states it, and
+/// the Region every call below is signed for.
+const SIGNING_NAME: &str = "iotdata";
+const SIGNING_REGION: &str = "us-east-1";
+
+/// The class this plane answers a caller it will not serve with, and the status an
+/// authentication refusal travels under, with the fixed sentence AWS words this class with —
+/// all three written out here rather than taken from the crate, so the wire-visible values are
+/// pinned independently of the renderer under test.
+const FORBIDDEN_EXCEPTION: &str = "ForbiddenException";
+const FORBIDDEN_STATUS: u16 = 403;
+const FORBIDDEN_MESSAGE: &str = "Forbidden";
+
+/// The classes of the services that RESOLVE a credential, which no caller of this endpoint may
+/// be answered with: a client branches on the code, and neither is a class this plane's model
+/// declares.
+const CREDENTIAL_SERVICE_CLASSES: &[&str] = &[
+    "InvalidClientTokenId",
+    "SignatureDoesNotMatch",
+    "AccessDenied",
+];
+
+/// How a request presents itself to the authentication layer.
+#[derive(Clone, Copy, Debug)]
+enum Presentation {
+    /// A well-formed SigV4 presentation naming an access key id nothing ever issued.
+    UnknownCredential,
+    /// A credential naming a key id nothing issued, presented WITH a session token — the shape
+    /// a temporary credential whose token was tampered with arrives in.
+    UnknownSessionCredential,
+    /// The key id this process published, under a signature computed from no secret of it.
+    SignatureOfAnotherSecret,
+    /// Genuinely signed with the credential this process published.
+    Signed,
+}
+
+/// A router serving this service with request authentication ON — the configuration the
+/// emulator serves traffic in — and the account's own published credential, the one a signed
+/// row is signed with.
+fn authenticating_emulator() -> (MultiServiceRouter, (String, String)) {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(true);
+    router.register_service(
+        service_com_amazonaws_iotdataplane_iotmoonrakerservice::EmulatedService::new(engine),
+    );
+    let published = emulator_server::request_authentication::SigV4Authenticator::minted_credentials()
+        .expect("turning request authentication on publishes this process's keys");
+    (
+        router,
+        (
+            published.access_key_id.clone(),
+            published.secret_access_key.clone(),
+        ),
+    )
+}
+
+/// One call through that router: `method uri`, presented as `presentation` says.
+async fn authenticated_call(
+    router: &MultiServiceRouter,
+    credential: &(String, String),
+    presentation: Presentation,
+    method: &str,
+    uri: &str,
+) -> (u16, Option<String>, Value) {
+    let published = &credential.0;
+    let mut builder = http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("host", "data-ats.iot.us-east-1.amazonaws.com")
+        .header("content-type", "application/octet-stream");
+    builder = match presentation {
+        Presentation::UnknownCredential => builder.header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{SIGNING_REGION}/\
+                 {SIGNING_NAME}/aws4_request, SignedHeaders=host, Signature=deadbeef"
+            ),
+        ),
+        Presentation::UnknownSessionCredential => builder
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential=ASIAEXAMPLESESSION/20260101/\
+                     {SIGNING_REGION}/{SIGNING_NAME}/aws4_request, SignedHeaders=host, \
+                     Signature=deadbeef"
+                ),
+            )
+            .header("x-amz-security-token", "a-session-token-nothing-issued"),
+        Presentation::SignatureOfAnotherSecret => builder.header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential={published}/20260101/{SIGNING_REGION}/\
+                 {SIGNING_NAME}/aws4_request, SignedHeaders=host, Signature=deadbeef"
+            ),
+        ),
+        Presentation::Signed => builder,
+    };
+    let mut request = builder
+        .body(Vec::new())
+        .expect("the request is well formed");
+    if matches!(presentation, Presentation::Signed) {
+        service_common::in_process_sigv4::sign_in_process_request_as(
+            &mut request,
+            SIGNING_NAME,
+            SIGNING_REGION,
+            &credential.0,
+            &credential.1,
+        )
+        .await
+        .expect("the request signs");
+    }
+    let (parts, payload) = request.into_parts();
+    let response = router
+        .dispatch(http::Request::from_parts(parts, bytes::Bytes::from(payload)))
+        .await;
+    let status = response.status().as_u16();
+    let error_type = response
+        .headers()
+        .get("x-amzn-errortype")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let rendered = String::from_utf8_lossy(response.body()).to_string();
+    let parsed: Value = serde_json::from_str(&rendered).unwrap_or(Value::Null);
+    (status, error_type, parsed)
+}
+
+#[tokio::test]
+async fn a_caller_this_plane_cannot_authenticate_is_refused_in_this_planes_own_class() {
+    let (router, credential) = authenticating_emulator();
+
+    // The routes span the operations of this plane a caller reaches: a read, a write, a
+    // listing and a publication — none of which may be SERVED to a caller the layer would not
+    // resolve, and each of which must be refused in the same class.
+    let routes: [(&str, &str); 4] = [
+        ("GET", "/things/authThing/shadow"),
+        ("POST", "/things/authThing/shadow"),
+        ("GET", "/retainedMessage"),
+        ("POST", "/topics/auth%2Fprobe?qos=0"),
+    ];
+
+    for (method, uri) in routes {
+        for presentation in [
+            Presentation::UnknownCredential,
+            Presentation::UnknownSessionCredential,
+            Presentation::SignatureOfAnotherSecret,
+        ] {
+            let case = format!("{method} {uri} {presentation:?}");
+            let (status, error_type, body) =
+                authenticated_call(&router, &credential, presentation, method, uri).await;
+            assert_eq!(
+                status, FORBIDDEN_STATUS,
+                "case {case:?}: an authentication failure is HTTP {FORBIDDEN_STATUS}, got \
+                 {status} with {body}"
+            );
+            assert_eq!(
+                body.get("__type").and_then(Value::as_str),
+                Some(FORBIDDEN_EXCEPTION),
+                "case {case:?}: expected this plane's own class, got {body}"
+            );
+            assert_eq!(
+                error_type.as_deref(),
+                Some(FORBIDDEN_EXCEPTION),
+                "case {case:?}: expected the error-type header a restJson1 client resolves the \
+                 shape from, got {error_type:?}"
+            );
+            assert_eq!(
+                body.get("message").and_then(Value::as_str),
+                Some(FORBIDDEN_MESSAGE),
+                "case {case:?}: expected the fixed sentence {FORBIDDEN_MESSAGE:?}, got {body}"
+            );
+            // The vocabulary of whatever resolved the credential reaches no caller of this
+            // endpoint — neither in the class nor in the sentence.
+            let rendered = body.to_string();
+            for class in CREDENTIAL_SERVICE_CLASSES {
+                assert!(
+                    !rendered.contains(class),
+                    "case {case:?}: expected nothing of the credential service's own answer, \
+                     got {rendered}"
+                );
+            }
+            assert!(
+                !rendered.contains("security token"),
+                "case {case:?}: expected nothing of the credential service's own sentence, got \
+                 {rendered}"
+            );
+        }
+
+        // The control: the same request, genuinely signed with the credential this process
+        // published, is SERVED — so the rows above are refusals of the caller and not of the
+        // route.
+        let case = format!("{method} {uri} signed");
+        let (status, _error_type, body) =
+            authenticated_call(&router, &credential, Presentation::Signed, method, uri).await;
+        assert_ne!(
+            status, FORBIDDEN_STATUS,
+            "case {case:?}: a signed caller must not be refused, got {status} with {body}"
+        );
     }
 }

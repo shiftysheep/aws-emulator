@@ -21,12 +21,14 @@
 //!   carries no id for — there is no instance until the launch succeeds — so the decision is
 //!   taken on that type with every id, and that is the resource the refusal names, whatever
 //!   other resources the request references.
-//! * A refusal of an operation whose recorded contract hands the caller one closes with an
+//! * A refusal of an operation whose recorded contract hands the caller one CLOSES with an
 //!   encoded authorization failure message — "only certain Amazon Web Services operations
 //!   return an encoded message… the documentation for an individual operation indicates
 //!   whether that operation returns an encoded message"
 //!   (`sts:DecodeAuthorizationMessage`) — whichever document in force reached the decision,
-//!   and the refusal of an operation recorded without one carries none. That blob decodes —
+//!   and the refusal of an operation recorded without one carries none. It comes after the
+//!   pointer at the record of that same decision, which EVERY refusal of this service states
+//!   ([`super::authorization_denial_detail_pointer`] covers that clause). That blob decodes —
 //!   through STS, which issued it — to the decision EC2 took: not allowed, explicitly denied
 //!   exactly when a `Deny` said so, the principal's ARN and unique id, the BARE operation
 //!   name as the requested action, the resource it was judged on, the condition keys the
@@ -55,7 +57,9 @@ use super::account_wide_read_authorization::{
     account, call_as, ec2_as, element, emulator, iam_call, statement, ACCOUNT_KEY_ID, REGION,
     STS_API_VERSION,
 };
-use super::ec2_query::{element as opt_element, elements, error_code, error_message, unescaped};
+use super::ec2_query::{
+    assert_refusal_pointer, element as opt_element, elements, error_code, error_message, unescaped,
+};
 
 /// EC2's error code for a caller that may not perform the action it asked for.
 const UNAUTHORIZED_OPERATION: &str = "UnauthorizedOperation";
@@ -257,12 +261,15 @@ fn judged_instance_resource() -> String {
     ::engine::emulator_arn("ec2", REGION, "instance/*")
 }
 
-/// The sentence the refusal states and the blob it hands the caller, split at the marker.
+/// The refusal WITHOUT the blob it CLOSES with, and that blob.
 ///
-/// The blob is one opaque run of characters, which is what lets a client capture it off the
-/// message it was given.
+/// The blob is one opaque run of characters at the end of the message, after the marker that
+/// names it, which is what lets a client capture it off the message it was given. What is left
+/// once that clause is taken off is the refusal's own statement of the decision and the pointer
+/// at the record of it, which every refusal of this service states — the full stop the clause
+/// opens with belongs to that clause, so it is taken off with it.
 pub(crate) fn sentence_and_blob(case: &str, message: &str) -> (String, String) {
-    let (sentence, blob) = message.split_once(ENCODED_MESSAGE_MARKER).unwrap_or_else(|| {
+    let (opening, blob) = message.split_once(ENCODED_MESSAGE_MARKER).unwrap_or_else(|| {
         panic!(
             "case {case:?}: a refusal of an operation whose refusals carry one must hand the \
              caller an encoded authorization failure message, got {message:?}"
@@ -270,8 +277,9 @@ pub(crate) fn sentence_and_blob(case: &str, message: &str) -> (String, String) {
     });
     assert!(
         !blob.is_empty() && !blob.contains(' '),
-        "case {case:?}: expected one opaque encoded message after the marker, got {blob:?}"
+        "case {case:?}: expected one opaque encoded message closing the refusal, got {blob:?}"
     );
+    let sentence = opening.strip_suffix('.').unwrap_or(opening);
     (sentence.to_string(), blob.to_string())
 }
 
@@ -434,15 +442,17 @@ async fn a_denied_launch_probe_hands_the_caller_the_decision_to_decode() {
         );
         let (sentence, blob) = sentence_and_blob(case, &error_message(&refused));
         let judged = judged_instance_resource();
-        assert_eq!(
-            sentence,
-            format!(
+        // What the refusal states, and the pointer at the record of the decision it closes
+        // that statement with, ahead of the blob.
+        assert_refusal_pointer(
+            case,
+            &sentence,
+            &format!(
                 "You are not authorized to perform this operation. User: {principal} is not \
                  authorized to perform: ec2:RunInstances on resource: {judged} {}.",
                 session_explicit_deny()
             ),
-            "case {case:?}: expected the refusal to name the instance resource and the \
-             session policy, got {refused}"
+            REGION,
         );
 
         // The blob decodes, through the service that issued it, to the decision EC2 took.
@@ -579,14 +589,15 @@ async fn a_launch_no_document_allows_is_diagnosed_as_an_implicit_deny() {
     );
     let (sentence, blob) = sentence_and_blob(case, &error_message(&refused));
     let judged = judged_instance_resource();
-    assert_eq!(
-        sentence,
-        format!(
+    assert_refusal_pointer(
+        case,
+        &sentence,
+        &format!(
             "You are not authorized to perform this operation. User: {principal} is not \
              authorized to perform: ec2:RunInstances on resource: {judged} {}.",
             no_identity_policy_allows("ec2:RunInstances")
         ),
-        "case {case:?}: expected the refusal to state the absence of the grant, got {refused}"
+        REGION,
     );
 
     let document = decoded(&router, case, &blob).await;

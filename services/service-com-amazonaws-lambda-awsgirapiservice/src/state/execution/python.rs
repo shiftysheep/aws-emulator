@@ -1454,7 +1454,11 @@ pub(super) struct Session {
     /// invocation's — so it is set when the environment is built and stands until it is torn
     /// down. `None` for every managed runtime's environment, whose own catalog is read off its
     /// MOUNTS instead ([`Self::programs`]): the programs a function's layers ship.
-    programs: Option<Arc<dyn EnvironmentPrograms>>,
+    ///
+    /// Held in a cell because an environment this process stood up BEFORE it knew what would be
+    /// served in it ([`Blank`]) has none until it is adopted, and what adopts it states its own
+    /// ([`Self::serving_in`]).
+    programs: Mutex<Option<Arc<dyn EnvironmentPrograms>>>,
     /// What a CHILD PROCESS of this environment reports the MACHINE it runs on to be
     /// ([`super::guest_machine`]), written by the host per invocation ([`Self::stands_on`]).
     ///
@@ -1470,7 +1474,9 @@ pub(super) struct Session {
     /// environment up is the one holding that network. `None` for every environment whose runs
     /// address the endpoints this emulator publishes and nothing else, which is every
     /// invocation of a function.
-    network: Option<Arc<dyn GuestNetwork>>,
+    ///
+    /// In a cell for the reason [`Self::programs`] is.
+    network: Mutex<Option<Arc<dyn GuestNetwork>>>,
     /// Where every write this environment's runs make to their two CONSOLE streams is
     /// delivered AS IT IS WRITTEN ([`GuestConsole`]), for a caller that watches a run while it
     /// is still in flight.
@@ -1479,7 +1485,9 @@ pub(super) struct Session {
     /// environment up is the one watching what runs in it. `None` for every environment whose
     /// caller reads what a run wrote off the answer that run is settled into, which is every
     /// invocation of a function — and then a write goes into the run's own log alone.
-    console: Option<Arc<dyn GuestConsole>>,
+    ///
+    /// In a cell for the reason [`Self::programs`] is.
+    console: Mutex<Option<Arc<dyn GuestConsole>>>,
     /// The ENTROPY SOURCE this environment reads through, for one built in a SnapStart phase
     /// ([`super::snapshot_entropy`]): the tape that records what the initialization of an
     /// environment being snapshotted reads, or answers what the snapshot an environment is
@@ -1530,10 +1538,10 @@ impl Session {
                 file_systems,
             )),
             mounts: Mutex::new(Arc::new(MountedFiles::default())),
-            programs: environment.programs.clone(),
+            programs: Mutex::new(environment.programs.clone()),
             machine: Mutex::new(super::guest_machine::MachineFacts::default()),
-            console: environment.console.clone(),
-            network: environment.network.clone(),
+            console: Mutex::new(environment.console.clone()),
+            network: Mutex::new(environment.network.clone()),
             snapshot: Mutex::new(None),
         })
     }
@@ -1611,7 +1619,12 @@ impl Session {
     /// environment of a managed runtime has. They are asked last, so a program a layer of the
     /// function ships under one of those names is still the program that runs.
     fn programs(&self) -> Option<Arc<dyn EnvironmentPrograms>> {
-        if let Some(programs) = self.programs.as_ref() {
+        if let Some(programs) = self
+            .programs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
             return Some(Arc::clone(programs));
         }
         let machine = self
@@ -1648,7 +1661,10 @@ impl Session {
     /// workload of its own network — `None` for an environment whose runs address the endpoints
     /// this emulator publishes and nothing else.
     fn network(&self) -> Option<Arc<dyn GuestNetwork>> {
-        self.network.clone()
+        self.network
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Deliver ONE write the run being served made to one of its two console streams.
@@ -1658,10 +1674,35 @@ impl Session {
     /// into the run's own log otherwise, which is where every write of an invocation of a
     /// function goes. Either way it is the write the guest made, framed by nothing here.
     fn wrote_to_console(&self, errors: bool, text: &str) {
-        match self.console.as_ref() {
+        let watching = self
+            .console
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        match watching {
             Some(console) => console.wrote(errors, text),
             None => captured(&self.capture()).write(text),
         }
+    }
+
+    /// Make this environment the one `environment` describes: the seams of the caller that is
+    /// about to have a run served here.
+    ///
+    /// For an environment stood up BEFORE anything was to be served in it ([`Blank`]), which has
+    /// none of them until it is adopted: the caller adopting it states the programs a child of
+    /// its run resolves against, the network its requests travel on and the console its writes
+    /// are delivered to, exactly as a caller that builds the whole environment states them at
+    /// [`Session::new`]. Called once per adoption, before a line of the adopting caller's own
+    /// code is read.
+    fn serving_in(&self, environment: &GuestEnvironment) {
+        *self
+            .programs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = environment.programs.clone();
+        *self.console.lock().unwrap_or_else(PoisonError::into_inner) =
+            environment.console.clone();
+        *self.network.lock().unwrap_or_else(PoisonError::into_inner) =
+            environment.network.clone();
     }
 
     /// Bind the NEXT invocation onto this environment: its own log, its own bounds, its own

@@ -11,7 +11,8 @@
 //! 1. the throughput provisioned may be at most a quarter of a MiB/s for each provisioned
 //!    IOPS, and
 //! 2. the IOPS provisioned may be at most the ratio per GiB of size that the volume type
-//!    publishes (io1 50:1, io2 and io2a 1,000:1),
+//!    publishes (gp3 500:1, io1 50:1, io2 and io2a 1,000:1), above the IOPS its type includes
+//!    at every size (the 3,000 a gp3 volume is given whatever its size),
 //!
 //! and a request above either bound is refused HTTP 400 `InvalidParameterValue` naming the
 //! ratio it asked for and the maximum, both to six decimal places, with NOTHING created or
@@ -57,15 +58,12 @@ fn throughput_ratio_message(throughput: i64, iops: i64) -> String {
 }
 
 /// The refusal EC2 words for IOPS above what one GiB of the volume may carry, written out the
-/// same way: the fixed `Iops to volume size ratio of `, the ratio, ` is too high; maximum is `,
-/// the type's published ratio, and ` IOPS per GiB`.
+/// same way: the fixed `Iops to volume size ratio of `, the ratio to six decimal places, and
+/// ` is too high; maximum is ` followed by the type's published ratio as a BARE INTEGER — the
+/// sentence ends there, with no unit clause after the maximum.
 fn iops_ratio_message(iops: i64, size: i64, maximum: i64) -> String {
     let ratio = iops as f64 / size as f64;
-    let maximum = maximum as f64;
-    format!(
-        "Iops to volume size ratio of {ratio:.6} is too high; \
-         maximum is {maximum:.6} IOPS per GiB"
-    )
+    format!("Iops to volume size ratio of {ratio:.6} is too high; maximum is {maximum}")
 }
 
 /// What a row expects of the call it drives.
@@ -194,6 +192,51 @@ fn rows() -> Vec<Row> {
             iops: Some(8_001),
             throughput: None,
             expected: Expected::Refused(iops_ratio_message(8_001, 8, 1_000)),
+        },
+        Row {
+            // gp3 publishes a ratio of its own (500:1), ON TOP OF the 3,000 IOPS every gp3
+            // volume includes whatever its size — so the bound a volume is held to is the
+            // greater of the two, and a volume exactly on it is provisioned.
+            case: "gp3 IOPS at exactly its published ratio per GiB",
+            volume_type: "gp3",
+            size: 50,
+            iops: Some(25_000),
+            throughput: None,
+            expected: Expected::Provisioned,
+        },
+        Row {
+            case: "gp3 IOPS one past its published ratio per GiB",
+            volume_type: "gp3",
+            size: 50,
+            iops: Some(25_001),
+            throughput: None,
+            expected: Expected::Refused(iops_ratio_message(25_001, 50, 500)),
+        },
+        Row {
+            case: "gp3 IOPS far past its published ratio per GiB",
+            volume_type: "gp3",
+            size: 100,
+            iops: Some(80_000),
+            throughput: None,
+            expected: Expected::Refused(iops_ratio_message(80_000, 100, 500)),
+        },
+        Row {
+            // Below 6 GiB the ratio earns less than the baseline the type includes, so the
+            // included 3,000 is the bound: a one-GiB volume takes them.
+            case: "gp3 IOPS at the baseline its type includes at any size",
+            volume_type: "gp3",
+            size: 1,
+            iops: Some(3_000),
+            throughput: None,
+            expected: Expected::Provisioned,
+        },
+        Row {
+            case: "gp3 IOPS one past the baseline its type includes",
+            volume_type: "gp3",
+            size: 1,
+            iops: Some(3_001),
+            throughput: None,
+            expected: Expected::Refused(iops_ratio_message(3_001, 1, 500)),
         },
         Row {
             case: "a type whose IOPS follow its size alone",
@@ -560,11 +603,15 @@ async fn run_instances_holds_every_device_it_would_create_to_the_same_ratios() {
             Some(throughput_ratio_message(2_000, 3_000)),
         ),
         (
+            // 16 GiB is the smallest gp3 volume 8,000 IOPS holds together on: gp3 provisions
+            // at most 500 IOPS per GiB above the 3,000 every gp3 volume includes, so a
+            // SMALLER volume at these IOPS is refused by the IOPS rule before the throughput
+            // one is read.
             "a data device at the top of its throughput range on the IOPS it needs",
             false,
             vec![
                 ("VolumeType", "gp3"),
-                ("VolumeSize", "4"),
+                ("VolumeSize", "16"),
                 ("Iops", "8000"),
                 ("Throughput", "2000"),
             ],

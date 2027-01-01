@@ -36,6 +36,38 @@ pub const DEFAULT_CERTIFICATE_USAGE: &str = "CLIENT_AND_SERVER_AUTH";
 /// N2_AMAZON_MANAGED" (`RequestCertificateRequest$CertificateUsage` doc).
 pub const CERTIFICATE_USAGE_CLIENT_AUTH_ONLY: &str = "CLIENT_AUTH_ONLY";
 
+/// `CertificateUsage` that authenticates only the server: a profile the member ADMITS and
+/// that ACM issues no Amazon N2 certificate under, no root hierarchy being documented as
+/// valid for it ([`ISSUED_CERTIFICATE_USAGE_PROFILES`]). Recorded behaviour, and the reason a
+/// value set and the profiles a hierarchy is issued under are two different readings of this
+/// member.
+pub const CERTIFICATE_USAGE_SERVER_AUTH_ONLY: &str = "SERVER_AUTH_ONLY";
+
+/// Every `CertificateUsage` the member ADMITS, in the order this service states the set in
+/// when it refuses a value outside it.
+///
+/// The SERVICE's value set, not this model's: ACM admits the server-authentication profile
+/// beside the two the on-disk `CertificateUsage` enum declares
+/// (`CERTIFICATE_USAGE_VALUES` in `ops::types`), which is behind the wire. Where the model
+/// and the values the service really takes disagree, the service's are the contract — the
+/// same reading [`crate::state::KEY_ALGORITHM_VALUE_SET`] is carried under — so the member
+/// is held to THIS set and states it when it refuses, which is how a caller discovers the
+/// profiles there are.
+///
+/// Admitting a value is not issuing a certificate under it: WHICH root hierarchy each profile
+/// is valid for is a separate reading of the member
+/// ([`ISSUED_CERTIFICATE_USAGE_PROFILES`]), exactly as the root hierarchies ACM issues from
+/// are a separate reading of theirs ([`ISSUABLE_ROOT_HIERARCHY_TYPES`]).
+///
+/// The ORDER is ACM's own, the one its refusals list the set in: neither the model's
+/// declaration order nor a sort of the values, and the one the fleet's derivation of the
+/// front door's own table gives for these three values (asserted in the tests below).
+pub const CERTIFICATE_USAGE_VALUE_SET: [&str; 3] = [
+    CERTIFICATE_USAGE_SERVER_AUTH_ONLY,
+    DEFAULT_CERTIFICATE_USAGE,
+    CERTIFICATE_USAGE_CLIENT_AUTH_ONLY,
+];
+
 /// The `KeyAlgorithm` values an Amazon N2 certificate request may name: "algorithms
 /// supported for an N2 certificate request include: RSA_2048, EC_prime256v1,
 /// EC_secp384r1" (`RequestCertificateRequest$RootHierarchyType` doc). Read the sentence
@@ -159,6 +191,53 @@ pub fn n2_key_algorithm_message(key_algorithm: &str, root_hierarchy_type: &str) 
     )
 }
 
+/// The Extended Key Usage profiles ACM ISSUES a certificate under, each beside the root
+/// hierarchies it is documented as valid for.
+///
+/// "`CLIENT_AND_SERVER_AUTH` authenticates both the client and the server. Valid for both N2
+/// root hierarchy types. `CLIENT_AUTH_ONLY` authenticates only the client. Valid only for
+/// `N2_AMAZON_MANAGED`" (`RequestCertificateRequest$CertificateUsage` doc): WHICH hierarchy a
+/// profile may be named for is documented per profile, so the pairing is read from this
+/// table. A profile the member admits but no hierarchy is documented for
+/// ([`CERTIFICATE_USAGE_SERVER_AUTH_ONLY`]) has no row, so it is a profile ACM issues nothing
+/// under — refused for THAT ([`unissued_certificate_usage_message`]) rather than for being
+/// outside a value set ([`CERTIFICATE_USAGE_VALUE_SET`]), the same reading a root hierarchy
+/// outside the issuance set is given ([`ISSUABLE_ROOT_HIERARCHY_TYPES`]).
+pub const ISSUED_CERTIFICATE_USAGE_PROFILES: &[(&str, &[&str])] = &[
+    (DEFAULT_CERTIFICATE_USAGE, ISSUABLE_ROOT_HIERARCHY_TYPES),
+    (
+        CERTIFICATE_USAGE_CLIENT_AUTH_ONLY,
+        &[ROOT_HIERARCHY_TYPE_N2_AMAZON_MANAGED],
+    ),
+];
+
+/// Whether ACM issues a certificate under the profile `certificate_usage` from the root
+/// hierarchy `root_hierarchy_type` ([`ISSUED_CERTIFICATE_USAGE_PROFILES`]).
+pub fn issues_certificate_usage(certificate_usage: &str, root_hierarchy_type: &str) -> bool {
+    ISSUED_CERTIFICATE_USAGE_PROFILES
+        .iter()
+        .any(|(profile, hierarchies)| {
+            *profile == certificate_usage && hierarchies.contains(&root_hierarchy_type)
+        })
+}
+
+/// The sentence that refuses a request pairing an Extended Key Usage profile with a root
+/// hierarchy ACM does not issue that profile from ([`issues_certificate_usage`]).
+///
+/// ACM states the PAIRING the request asked for — the profile it named and the hierarchy it
+/// named it for — rather than the set either had to be drawn from, exactly as the key
+/// algorithm's own pairing sentence does ([`n2_key_algorithm_message`]). Both come from the
+/// request; nothing else in the sentence does.
+pub fn unissued_certificate_usage_message(
+    certificate_usage: &str,
+    root_hierarchy_type: &str,
+) -> String {
+    format!(
+        "Certificate usage {certificate_usage} is not supported for root hierarchy type \
+         {root_hierarchy_type}."
+    )
+}
+
 /// The sentence that refuses a certificate request whose Amazon N2 parameters are
 /// outside the rules those parameters are documented under, or `None` when the request
 /// satisfies every one of them.
@@ -175,9 +254,12 @@ pub fn n2_key_algorithm_message(key_algorithm: &str, root_hierarchy_type: &str) 
 ///   so there is nothing for it to be the profile of otherwise.
 /// * A root hierarchy outside the issuance set is not issued from
 ///   ([`unissuable_root_hierarchy_message`]).
-/// * `CLIENT_AUTH_ONLY` is "valid only for N2_AMAZON_MANAGED" (`$CertificateUsage`
-///   doc), so every other pairing of a usage profile with a root hierarchy is one ACM
-///   does not issue.
+/// * A usage profile is issued only from the root hierarchies it is documented as valid
+///   for — `CLIENT_AUTH_ONLY` "only for N2_AMAZON_MANAGED" (`$CertificateUsage` doc),
+///   and a profile the member admits with no documented hierarchy at all from none
+///   ([`ISSUED_CERTIFICATE_USAGE_PROFILES`]) — so every other pairing of a profile with a
+///   hierarchy is one ACM does not issue
+///   ([`unissued_certificate_usage_message`]).
 /// * "An Amazon N2 certificate request must specify a ValidationMethod of DNS", and the
 ///   algorithms "supported for an N2 certificate request" are
 ///   [`N2_KEY_ALGORITHMS`] (`$RootHierarchyType` doc). Both are read against the
@@ -210,13 +292,13 @@ pub fn amazon_n2_request_refusal(
     if !ISSUABLE_ROOT_HIERARCHY_TYPES.contains(&root_hierarchy_type) {
         return Some(unissuable_root_hierarchy_message(root_hierarchy_type));
     }
-    if certificate_usage == Some(CERTIFICATE_USAGE_CLIENT_AUTH_ONLY)
-        && root_hierarchy_type != ROOT_HIERARCHY_TYPE_N2_AMAZON_MANAGED
-    {
-        return Some(format!(
-            "Certificate usage {CERTIFICATE_USAGE_CLIENT_AUTH_ONLY} is not supported for root \
-             hierarchy type {root_hierarchy_type}."
-        ));
+    if let Some(certificate_usage) = certificate_usage {
+        if !issues_certificate_usage(certificate_usage, root_hierarchy_type) {
+            return Some(unissued_certificate_usage_message(
+                certificate_usage,
+                root_hierarchy_type,
+            ));
+        }
     }
     if validation_method != N2_VALIDATION_METHOD {
         return Some(format!(
@@ -228,4 +310,128 @@ pub fn amazon_n2_request_refusal(
         return Some(n2_key_algorithm_message(key_algorithm, root_hierarchy_type));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: the order this service states the `CertificateUsage` set in IS the fleet's
+    /// derived listing of those values — the order the table in front of these services
+    /// holds them in — so the set is a derivation's answer rather than a sentence copied
+    /// off one refusal, and it is stated alike whichever order a seam held the values in.
+    #[test]
+    fn the_stated_certificate_usage_set_is_the_derived_listing_of_its_values() {
+        // Every order a seam could hold the values in: the model's declaration order with
+        // the profile it does not declare appended, and that order reversed.
+        let orders: &[&[&str]] = &[
+            &[
+                "CLIENT_AND_SERVER_AUTH",
+                "CLIENT_AUTH_ONLY",
+                "SERVER_AUTH_ONLY",
+            ],
+            &[
+                "SERVER_AUTH_ONLY",
+                "CLIENT_AUTH_ONLY",
+                "CLIENT_AND_SERVER_AUTH",
+            ],
+        ];
+        for held in orders {
+            let derived = ::service_common::validation_message::hashed_enum_order(held);
+            assert_eq!(
+                derived,
+                CERTIFICATE_USAGE_VALUE_SET.to_vec(),
+                "case {held:?}: expected the derived listing of the values, got {derived:?}"
+            );
+        }
+    }
+
+    /// RULE: the set this service accepts holds every value the MODEL declares beside the
+    /// profile the model is behind the wire on, each once — so a value the model declares
+    /// cannot be dropped from it.
+    #[test]
+    fn the_stated_certificate_usage_set_holds_the_modelled_values_and_the_unmodelled_one() {
+        for modelled in crate::ops::types::CERTIFICATE_USAGE_VALUES {
+            assert!(
+                CERTIFICATE_USAGE_VALUE_SET.contains(modelled),
+                "case {modelled:?}: a modelled profile must be admitted"
+            );
+        }
+        assert!(
+            CERTIFICATE_USAGE_VALUE_SET.contains(&CERTIFICATE_USAGE_SERVER_AUTH_ONLY),
+            "the profile the model does not declare must be admitted too"
+        );
+        let mut sorted = CERTIFICATE_USAGE_VALUE_SET.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(
+            sorted.len(),
+            CERTIFICATE_USAGE_VALUE_SET.len(),
+            "the stated set lists each value once, got {CERTIFICATE_USAGE_VALUE_SET:?}"
+        );
+    }
+
+    /// RULE: the set a refusal states and the profiles a root hierarchy is ISSUED under are
+    /// two readings of this member — every profile the service admits is in the set, and only
+    /// a profile documented for a hierarchy is issued from it, so a profile with no
+    /// documented hierarchy is refused under each of them.
+    #[test]
+    fn a_profile_is_issued_only_from_the_hierarchies_it_is_documented_for() {
+        // (the profile, the hierarchy, whether ACM issues that pairing)
+        let rows: &[(&str, &str, bool)] = &[
+            (
+                DEFAULT_CERTIFICATE_USAGE,
+                ROOT_HIERARCHY_TYPE_N2_AMAZON_MANAGED,
+                true,
+            ),
+            (
+                DEFAULT_CERTIFICATE_USAGE,
+                ROOT_HIERARCHY_TYPE_N2_SFG2_AMAZON_MANAGED,
+                true,
+            ),
+            (
+                CERTIFICATE_USAGE_CLIENT_AUTH_ONLY,
+                ROOT_HIERARCHY_TYPE_N2_AMAZON_MANAGED,
+                true,
+            ),
+            (
+                CERTIFICATE_USAGE_CLIENT_AUTH_ONLY,
+                ROOT_HIERARCHY_TYPE_N2_SFG2_AMAZON_MANAGED,
+                false,
+            ),
+            (
+                CERTIFICATE_USAGE_SERVER_AUTH_ONLY,
+                ROOT_HIERARCHY_TYPE_N2_AMAZON_MANAGED,
+                false,
+            ),
+            (
+                CERTIFICATE_USAGE_SERVER_AUTH_ONLY,
+                ROOT_HIERARCHY_TYPE_N2_SFG2_AMAZON_MANAGED,
+                false,
+            ),
+        ];
+        for (profile, hierarchy, issued) in rows {
+            assert!(
+                CERTIFICATE_USAGE_VALUE_SET.contains(profile),
+                "case {profile:?}: every profile of the table is inside the stated set"
+            );
+            let actual = issues_certificate_usage(profile, hierarchy);
+            assert_eq!(
+                actual, *issued,
+                "case {profile:?} under {hierarchy:?}: expected issued={issued}, got {actual}"
+            );
+            let refusal = amazon_n2_request_refusal(
+                Some(hierarchy),
+                Some(profile),
+                None,
+                N2_VALIDATION_METHOD,
+                N2_KEY_ALGORITHMS[0],
+            );
+            let expected = (!issued).then(|| unissued_certificate_usage_message(profile, hierarchy));
+            assert_eq!(
+                refusal, expected,
+                "case {profile:?} under {hierarchy:?}: expected {expected:?}, got {refusal:?}"
+            );
+        }
+    }
 }

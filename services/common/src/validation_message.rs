@@ -92,7 +92,9 @@
 //! declines any refusal holding another class so no message is half in one voice and half
 //! in the other. A service that states them for EVERY class takes [`schema_finding`], the
 //! one dispatch from a violation class to the sentence that layer states about it, over
-//! [`bracketed_findings`].
+//! [`bracketed_findings`] — or, for the whole report in one call,
+//! [`schema_constraint_report`], which walks the violations and places the finding a
+//! property's unchecked `format` attribute owes ([`FormatPosition`]) beside each one.
 //!
 //! The other difference this module owns is the VALUE half of a clause: a COLLECTION
 //! (list or map) whose `@length` was broken is stated with no value at all —
@@ -1759,6 +1761,57 @@ pub fn in_float_value_rendering(
     }
 }
 
+/// Every requirement the ELEMENT shape of the collection member `collection` declares, read off
+/// a MODEL's own shape graph rather than off an operation's input schemas, in the order a clause
+/// states them — and empty where that graph declares none.
+///
+/// THE HOME for the model-read half of a grouped clause. [`element_constraint_set`] answers the
+/// same question off the operation input SCHEMAS a caller hands over, which reaches a collection
+/// held as a top-level member of an input and nothing below it: a member schema carries its
+/// member's name and type rather than its target shape's members. This reading resolves the
+/// reported path against the shape graph instead
+/// ([`crate::member_path::ModelledPaths::declared_constraints`], a traversal through structures,
+/// unions, lists and map entries alike), so the set is found at whatever depth the collection
+/// sits, for every collection of every operation.
+///
+/// `collection` is the dotted member path the validating walk reports a collection at — the
+/// offending element's path without its position and `member` step
+/// ([`crate::validation::list_of_element`]) — and the element is read at the first position of
+/// it, the step being the framework's own spelling. `quote_pattern` renders a `@pattern` the way
+/// the calling service publishes one, which is the one choice in a requirement sentence that is
+/// a service's own ([`requirement`] writes every sentence).
+///
+/// An enumerated element shape contributes nothing here: Smithy declares those values as the
+/// target shape's own members rather than as a trait on it
+/// ([`crate::member_path::ModelledPaths::declared_enum_values`]), and the ORDER a refusal lists
+/// a value set in is the calling service's own, so a service that states one appends it to what
+/// this returns.
+///
+/// `service-com-amazonaws-bedrockagentcore-amazonbedrockagentcore` and
+/// `service-com-amazonaws-directoryservice-directoryservice-20150416` each carry their own copy
+/// of this body, written before this module had one, and are to be MIGRATED onto it rather than
+/// copied again.
+#[must_use]
+pub fn modelled_element_requirements(
+    modelled: &crate::member_path::ModelledPaths,
+    collection: &str,
+    quote_pattern: impl Fn(&str) -> String,
+) -> Vec<String> {
+    let element = constraints::path::join(&[collection.to_string(), constraints::path::element(1)]);
+    modelled
+        .declared_constraints(&element)
+        .into_iter()
+        .map(|kind| match kind {
+            // The CHECK ran the model's expression as written; only the rendering of it is the
+            // calling service's choice.
+            ViolationKind::Pattern(pattern) => {
+                requirement(ViolationKind::Pattern(quote_pattern(&pattern)))
+            }
+            other => requirement(other),
+        })
+        .collect()
+}
+
 /// The trait entry a `@range` is declared under.
 const RANGE_TRAIT: &str = "smithy.api#range";
 
@@ -2007,6 +2060,74 @@ pub fn schema_finding(
         // element that repeated.
         ViolationKind::UniqueItems => Some(array_contains_duplicates()),
         _ => None,
+    }
+}
+
+/// Where the finding about a property's unchecked `format` attribute
+/// ([`format_attribute_not_supported`]) sits among the findings about that property.
+///
+/// That finding is about the VALIDATOR rather than about a value, so it is stated beside the
+/// finding about the value the property carried; which side it falls on follows the order the
+/// published schema states that property's keywords in, which differs by declared type. The
+/// caller states it, because it is a property of the schema the caller's service publishes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormatPosition {
+    /// Stated AHEAD of the finding about the value.
+    Leading,
+    /// Stated AFTER it.
+    Trailing,
+}
+
+/// The whole report a service states for a request whose values broke rules its request
+/// SCHEMA declares: that layer's bracketed list ([`bracketed_findings`]) holding the finding
+/// each violation's class is stated with ([`schema_finding`]), in the order the validating
+/// walk found the violations.
+///
+/// The envelope of that report, for the services whose recordings show it, so neither the
+/// list nor the walk over it is spelled per crate. Each finding states the value as the
+/// framework's own walk stored it ([`Violation::value`]), which is what a layer handed the
+/// violations ALONE — a refusal seam, rather than a front door that re-reads the request —
+/// holds of it.
+///
+/// `unchecked_format` answers the `format` attribute the schema of the member a violation is
+/// about declares and the validator implements no check for, and where that finding sits
+/// among the findings about that member; `None` for a member whose declared type carries
+/// none. WHICH attribute a member owes follows the MODEL, so it is the one thing the caller
+/// passes in — every sentence, and the dispatch from a class to the sentence stating it, stays
+/// here.
+///
+/// ALL OR NOTHING, for the reason [`pattern_constraint_report`] gives: `None` when the refusal
+/// carries no violation at all, and when [`schema_finding`] states no finding for one of them,
+/// so no message is half in this layer's voice and half in the framework's.
+#[must_use]
+pub fn schema_constraint_report(
+    violations: &[Violation],
+    unchecked_format: &dyn Fn(&Violation) -> Option<(&'static str, FormatPosition)>,
+) -> Option<String> {
+    if violations.is_empty() {
+        return None;
+    }
+    let mut findings: Vec<String> = Vec::with_capacity(violations.len());
+    for violation in violations {
+        let format = unchecked_format(violation);
+        if let Some((attribute, FormatPosition::Leading)) = format {
+            findings.push(format_attribute_not_supported(attribute));
+        }
+        findings.push(schema_finding(violation, &stored_echo(violation))?);
+        if let Some((attribute, FormatPosition::Trailing)) = format {
+            findings.push(format_attribute_not_supported(attribute));
+        }
+    }
+    Some(bracketed_findings(&findings))
+}
+
+/// How a finding can state the value `violation` is about, for a layer holding the violation
+/// alone: the rendering the framework's own walk stored for it, and nothing at all for a
+/// member that was absent.
+fn stored_echo(violation: &Violation) -> SubmittedEcho {
+    match violation.value.as_deref() {
+        Some(value) => SubmittedEcho::Rendered(value.to_string()),
+        None => SubmittedEcho::Absent,
     }
 }
 
@@ -3807,9 +3928,15 @@ fn grouped_clauses_stating(
 /// `violation` with its `@pattern` requirement quoted the way the caller chose, and
 /// everything else untouched.
 ///
-/// The ONE place that mapping is made, so the two entry points cannot drift in how an
+/// The ONE place that mapping is made, so the entry points here cannot drift in how an
 /// expression is quoted back.
-fn requoted(violation: &Violation, quote_pattern: &dyn Fn(&str) -> String) -> Violation {
+///
+/// `pub` for the OTHER layer a service words a constraint clause at: the per-operation pass
+/// that has the request ([`crate::submitted_collections::StatedClause::stating_clauses`], whose
+/// wording is handed one violation and renders its clause). An expression requoted there is
+/// requoted by this one body too, so the two layers of one service cannot quote it differently.
+#[must_use]
+pub fn requoted(violation: &Violation, quote_pattern: &dyn Fn(&str) -> String) -> Violation {
     match &violation.kind {
         ViolationKind::Pattern(pattern) => Violation {
             path: violation.path.clone(),

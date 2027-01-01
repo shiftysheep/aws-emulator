@@ -113,7 +113,8 @@ struct MatchCase {
 /// Which events a pattern selects, across every form of the syntax.
 ///
 /// The rule: an unstructured pattern matches a message that carries every unprefixed term,
-/// none of its `-` terms and at least one of its `?` terms; a `[ … ]` pattern matches an
+/// none of its `-` terms and at least one of its `?` terms — a bare term being one WORD of
+/// the message and a quoted term the text it spells; a `[ … ]` pattern matches an
 /// event whose fields its field list describes and whose fields satisfy its conditions; a
 /// `{ … }` pattern matches an event that is a JSON document satisfying its conditions; the
 /// empty pattern matches every event.
@@ -122,7 +123,7 @@ async fn a_pattern_selects_the_events_its_form_describes() {
     let logs = Logs::new();
 
     let cases = [
-        // Unstructured: one bare term, matched anywhere in the message, case-sensitively.
+        // Unstructured: one bare term, matched as a WORD of the message, case-sensitively.
         MatchCase {
             pattern: "ERROR",
             sample: &["[ERROR] disk full", "[INFO] all good", "ERROR 500"],
@@ -133,25 +134,26 @@ async fn a_pattern_selects_the_events_its_form_describes() {
             sample: &["Error here", "error here"],
             expected: &[1],
         },
-        // Unstructured: several terms are a conjunction.
+        // Unstructured: several terms are a conjunction, and a bare term is a word of the
+        // message rather than a run of characters inside one.
         MatchCase {
             pattern: "ERROR Exception",
             sample: &[
                 "ERROR NullException raised",
-                "ERROR only",
+                "ERROR Exception raised",
                 "Exception only",
             ],
-            expected: &[1],
+            expected: &[2],
         },
         // Unstructured: a `-` term must not appear.
         MatchCase {
             pattern: "ERROR -Exception",
             sample: &[
                 "ERROR NullException raised",
-                "ERROR only",
+                "ERROR Exception raised",
                 "Exception only",
             ],
-            expected: &[2],
+            expected: &[1],
         },
         // Unstructured: `?` terms are alternatives.
         MatchCase {
@@ -434,8 +436,9 @@ async fn an_event_number_is_the_position_in_the_sample_sent() {
 
 /// Every defect the filter-pattern syntax has is refused as a bad parameter, with the one
 /// fixed text the service answers for a METRIC filter's pattern it cannot read — and nothing
-/// is written while refusing. The two defects that carry a message of their own are the
-/// bracketed form that closes with the wrong delimiter and the regular-expression quota.
+/// is written while refusing. The defects that carry a message of their own are the
+/// bracketed form that closes with the wrong delimiter, a field list declaring one field
+/// twice, and the regular-expression quota.
 #[tokio::test]
 async fn a_pattern_that_does_not_parse_is_refused() {
     let logs = Logs::new();
@@ -449,7 +452,7 @@ async fn a_pattern_that_does_not_parse_is_refused() {
     // read, which carries this text and no detail about what it could not read.
     let unreadable = "Invalid metric filter pattern".to_string();
 
-    let cases: [(&str, String); 18] = [
+    let cases: [(&str, String); 19] = [
         (
             "[ip, user",
             "If a filter pattern starts with '[' it must end with ']'".to_string(),
@@ -463,10 +466,12 @@ async fn a_pattern_that_does_not_parse_is_refused() {
         ("[a, \"b]", unreadable.clone()),
         ("[%a]", unreadable.clone()),
         ("[a, b]]", unreadable.clone()),
-        // A space-delimited pattern that names no field, or uses the `...` wildcard twice,
-        // or whose condition names a field it never declared.
+        // A space-delimited pattern that names no field, or whose condition names a field it
+        // never declared; a list that declares one field twice is refused naming that field
+        // rather than with the fixed text.
         ("[]", unreadable.clone()),
-        ("[a, ..., b, ..., c]", unreadable.clone()),
+        ("[a, ..., b, ..., c]", "Duplicate field '...'".to_string()),
+        ("[a, b, a]", "Duplicate field 'a'".to_string()),
         ("[a, b, c = 1 && $z9 = 2]", unreadable.clone()),
         // A JSON pattern that states no condition on a `$.` selector, or selects a field
         // some other way.

@@ -29,7 +29,15 @@ pub mod announced_address;
 /// instances connects to, and the documents the cluster holds.
 pub mod cluster_data_plane;
 
+/// The two host names a cluster publishes for its two endpoints.
+pub mod cluster_endpoint_names;
+
 pub use announced_address::announced_instance_host;
+
+pub use cluster_endpoint_names::{
+    cluster_endpoint_host, published_cluster_host, served_endpoint_suffix, CLUSTER_READER_LABEL,
+    CLUSTER_WRITER_LABEL,
+};
 
 pub use cluster_data_plane::{
     endpoints_are_encrypted, engine_speaks_the_document_wire, serve_cluster, serve_instance,
@@ -46,7 +54,7 @@ use crate::ops::types::{
     AvailabilityZone, Certificate, DBCluster, DBClusterMember, DBClusterParameterGroup,
     DBClusterSnapshot, DBClusterSnapshotAttribute, DBClusterSnapshotAttributesResult,
     DBEngineVersion, DBInstance, DBSubnetGroup, Endpoint, EventCategoriesMap,
-    OrderableDBInstanceOption, Parameter, PendingModifiedValues,
+    OrderableDBInstanceOption, Parameter, PendingModifiedValues, ServerlessV2FeaturesSupport,
     ServerlessV2PlatformVersionInfo, ServerlessV2ScalingConfigurationInfo, Subnet, Tag,
     UpgradeTarget, VpcSecurityGroupMembership,
 };
@@ -503,23 +511,21 @@ impl DbClusterRecord {
         )
     }
 
-    /// `Endpoint`: the cluster (writer) endpoint.
+    /// `Endpoint`: the cluster (writer) endpoint — the HOST that fronts the path the cluster
+    /// takes writes through.
     ///
-    /// The HOST this emulator answers the cluster's data plane at where it serves one, and the
-    /// name the cluster's own control plane would give it where it serves none: an endpoint is
-    /// an address the service ANSWERS on, and a name in Amazon DocumentDB's own DNS zone
-    /// resolves to nothing on the machine this emulator runs on.
+    /// The name this cluster mints for that path ([`cluster_endpoint_names`]), under the zone
+    /// this emulator announces its own names in where it answers the cluster's data plane and
+    /// under Amazon DocumentDB's own zone where it answers none.
     ///
     /// A HOST and nothing else: `DBCluster` gives the cluster one `Port` member for both of its
     /// endpoints ([`Self::published_port`]), so neither carries a port of its own.
     pub fn endpoint(&self) -> String {
-        match &self.served_endpoint {
-            Some(served) => served.host.clone(),
-            None => format!("{}.cluster-{}", self.identifier, self.endpoint_suffix),
-        }
+        self.endpoint_of_path(CLUSTER_WRITER_LABEL, self.served_endpoint.as_ref())
     }
 
-    /// `ReaderEndpoint`: the load-balanced reader endpoint.
+    /// `ReaderEndpoint`: the load-balanced reader endpoint — the HOST that fronts the cluster's
+    /// READ-ONLY path.
     ///
     /// A HOST and nothing else, as [`Self::endpoint`] is: `DBCluster` gives the cluster one
     /// `Port` member for both of its endpoints ([`Self::published_port`]), so a client composes
@@ -527,25 +533,34 @@ impl DbClusterRecord {
     ///
     /// A DIFFERENT value from [`Self::endpoint`] for every cluster: the two members front two
     /// different paths of one cluster — the primary's, which takes writes, and the read-only
-    /// one — so a client that was handed both can tell them apart and reach each. For a cluster
-    /// this emulator serves a plane for, the read path has a second socket of its own over the
-    /// same cluster volume ([`cluster_data_plane::serve_cluster`]) and is published at the
-    /// OTHER SPELLING of the interface that socket is bound on
-    /// ([`cluster_data_plane::PublishedPath::OtherSpelling`]), which that plane records as an
-    /// address of its own at the cluster's published port: the core binds every listener of a
-    /// resource on one interface at a port it assigns itself, so the spelling of the host is
-    /// what tells the two paths apart at the single port the record publishes for both.
+    /// one — so a client that was handed both can tell them apart and reach each. The two names
+    /// differ in the label that names the path and in nothing else, as the pair AWS publishes
+    /// does. For a cluster this emulator serves a plane for, the read path has a second socket
+    /// of its own over the same cluster volume ([`cluster_data_plane::serve_cluster`]), which
+    /// records the read path's own name, at the cluster's published port, as an address it
+    /// answers at.
     ///
-    /// A cluster this emulator serves no plane for keeps the name its own control plane would
-    /// give it, under the published `cluster-ro-` label, so the two names differ in that label
-    /// and in nothing else.
+    /// A cluster whose read path this emulator opened no second socket for has the write path's
+    /// host standing for both, there being one server to reach.
     pub fn reader_endpoint(&self) -> String {
-        if let Some(served) = &self.served_reader_endpoint {
-            return cluster_data_plane::PublishedPath::OtherSpelling.published_host(&served.host);
+        match &self.served_reader_endpoint {
+            Some(served) => self.endpoint_of_path(CLUSTER_READER_LABEL, Some(served)),
+            // No second socket: the write path's host is the one address there is to publish.
+            None if self.served_endpoint.is_some() => self.endpoint(),
+            None => self.endpoint_of_path(CLUSTER_READER_LABEL, None),
         }
-        match &self.served_endpoint {
-            Some(served) => served.host.clone(),
-            None => format!("{}.cluster-ro-{}", self.identifier, self.endpoint_suffix),
+    }
+
+    /// The HOST published for ONE of the cluster's two endpoints: the path's own label
+    /// ([`CLUSTER_WRITER_LABEL`] / [`CLUSTER_READER_LABEL`]) in front of the suffix both names
+    /// share, which is this emulator's announced zone for an endpoint it answers on `served` and
+    /// Amazon DocumentDB's own zone for one it answers nowhere.
+    fn endpoint_of_path(&self, role: &str, served: Option<&ServedEndpoint>) -> String {
+        match served {
+            Some(served) => {
+                published_cluster_host(&self.identifier, role, &self.endpoint_suffix, &served.host)
+            }
+            None => cluster_endpoint_host(&self.identifier, role, &self.endpoint_suffix),
         }
     }
 
@@ -554,11 +569,26 @@ impl DbClusterRecord {
     ///
     /// The configured port rather than the one the core assigned the cluster's socket: it is
     /// the one port the model gives the cluster's two endpoint members, so it is what a client
-    /// completes the published host with, and the address it composes that way is recorded as
-    /// one this emulator answers the cluster at
+    /// completes each published host with, and the address it composes that way is recorded as
+    /// one this emulator answers that path at
     /// ([`cluster_data_plane::open_endpoint_data_plane`]).
     pub fn published_port(&self) -> i32 {
         self.port
+    }
+
+    /// WHICH host the control plane publishes for ONE of this cluster's two endpoints, as the
+    /// plane in front of that path records it ([`cluster_data_plane::PublishedPath`]): the
+    /// labels the name it is published under is composed from.
+    ///
+    /// Read by the opener of each endpoint's socket and by a modify that RENAMED the cluster,
+    /// the identifier being the first label of both names — so the address recorded for a path
+    /// is the address this record publishes for it.
+    pub fn published_path(&self, role: &'static str) -> cluster_data_plane::PublishedPath {
+        cluster_data_plane::PublishedPath::Minted {
+            identifier: self.identifier.clone(),
+            role,
+            aws_suffix: self.endpoint_suffix.clone(),
+        }
     }
 
     /// Materialise the `creating` -> `available` transition if the clock already owes it.
@@ -2312,9 +2342,14 @@ pub fn engine_version_description(version: &str) -> String {
 /// of the same door, rather than reading it as absent.
 ///
 /// `ServerlessV2FeaturesSupport` reports "any Amazon DocumentDB Serverless properties or
-/// limits that differ between Amazon DocumentDB engine versions"; no limit this emulator
-/// publishes differs between the versions of this engine, so the member is left absent
-/// rather than invented.
+/// limits that differ between Amazon DocumentDB engine versions": the capacity window a
+/// serverless cluster of this engine scales in, in Amazon DocumentDB capacity units, which the
+/// shared engine catalog of the front door publishes
+/// ([`::service_common::docdb_engine_catalog::SERVERLESS_CAPACITY_WINDOW`]) — the same window
+/// the Amazon RDS view of the same door reports on a record of this engine and the one its
+/// serverless platform versions are published with, so a client reading the window through
+/// either view reads one window. The window is this ENGINE's rather than one version's, so
+/// every published version carries it, as every other capability answer of this engine does.
 ///
 /// `DBEngineDescription` is left absent too: the recorded engine-version record of this engine
 /// carries no such element, and the one description it does carry is the version's
@@ -2338,7 +2373,10 @@ pub fn engine_version_to_shape(version: &str) -> DBEngineVersion {
         supports_certificate_rotation_without_restart: Some(
             capabilities.certificate_rotation_without_restart,
         ),
-        serverless_v2_features_support: None,
+        serverless_v2_features_support: Some(ServerlessV2FeaturesSupport {
+            min_capacity: Some(::service_common::docdb_engine_catalog::SERVERLESS_CAPACITY_WINDOW.0),
+            max_capacity: Some(::service_common::docdb_engine_catalog::SERVERLESS_CAPACITY_WINDOW.1),
+        }),
     }
 }
 

@@ -306,26 +306,81 @@ pub fn error_code(body: &Value) -> String {
         .to_string()
 }
 
-/// The `Message` member of a failure body, which carries the refusal's wording.
-pub fn error_message(body: &Value) -> String {
+/// The modelled `Message` member of a failure body exactly as the wire carries it: the text
+/// itself, with no document it states unwrapped ([`error_message`] reads the SENTENCE inside the
+/// business-metadata catalog's own refusal document; this one reads the member).
+///
+/// One copy, shared by the suites that pin the wire FORM of a member rather than the wording a
+/// client reads out of it.
+pub fn stated_message(body: &Value) -> String {
     body.get("Message")
         .and_then(Value::as_str)
-        .unwrap_or("<no Message>")
+        .unwrap_or(NO_MODELLED_MESSAGE)
         .to_string()
+}
+
+/// The wording a refusal states in the member the model declares for it (`Message`): the
+/// SENTENCE that refusal states, read out of the one-member DOCUMENT the business-metadata
+/// front end reports a refusal of its catalog inside ([`carried_catalog_document`] builds that
+/// document, and `crate::business_metadata_refusal_envelope` pins the two members as they reach
+/// the wire), and the member itself for every other refusal of this service, which states its
+/// sentence directly.
+///
+/// `<no Message>` where the body carries no modelled member at all, and for the catalog's
+/// refusal whose class is the whole statement, whose document states no sentence inside it.
+pub fn error_message(body: &Value) -> String {
+    match body.get("Message").and_then(Value::as_str) {
+        Some(stated) => sentence_stated_in(stated),
+        None => NO_MODELLED_MESSAGE.to_string(),
+    }
+}
+
+/// What [`error_message`] reports for a refusal that states no sentence in the modelled member.
+const NO_MODELLED_MESSAGE: &str = "<no Message>";
+
+/// The SENTENCE `stated` states: the one member of a catalog refusal DOCUMENT, and `stated`
+/// itself where it is a sentence rather than such a document.
+fn sentence_stated_in(stated: &str) -> String {
+    let Ok(document) = serde_json::from_str::<Value>(stated) else {
+        return stated.to_string();
+    };
+    let Some(object) = document.as_object() else {
+        return stated.to_string();
+    };
+    object
+        .get("Message")
+        .and_then(Value::as_str)
+        .unwrap_or(NO_MODELLED_MESSAGE)
+        .to_string()
+}
+
+/// The DOCUMENT the front end serving the business-metadata catalog reports a refusal of that
+/// catalog in, as the text of the modelled `Message` member: the one-member document stating the
+/// refusal's `sentence`, and the document stating nothing, `{}`, for a refusal whose class is the
+/// whole statement and which states no sentence at all.
+///
+/// One copy, shared: every suite that reads the wire form of one of those refusals expects the
+/// same document.
+pub fn carried_catalog_document(sentence: Option<&str>) -> String {
+    match sentence {
+        Some(sentence) => serde_json::json!({ "Message": sentence }).to_string(),
+        None => serde_json::json!({}).to_string(),
+    }
 }
 
 /// What the front end serving the business-metadata catalog carries out in the lowercase
 /// `message` member for a refusal of that catalog ([`constraint_message`] reads that member):
-/// the SENTENCE the refusal states, which is also what its modelled `Message` carries
-/// ([`error_message`] reads that member) — and the document stating nothing, `{}`, for a
-/// refusal whose class is the whole statement and which states no sentence at all.
+/// the SENTENCE the refusal states, which is the text every SDK surfaces for it — and the
+/// document stating nothing, `{}`, for a refusal whose class is the whole statement and which
+/// states no sentence at all. The modelled `Message` beside it states that sentence inside the
+/// catalog's own one-member document ([`carried_catalog_document`]).
 ///
 /// One copy, shared: every suite that reads what a client is told about one of those refusals
 /// expects the same form.
 pub fn carried_catalog_answer(sentence: Option<&str>) -> String {
     match sentence {
         Some(sentence) => sentence.to_string(),
-        None => serde_json::json!({}).to_string(),
+        None => carried_catalog_document(None),
     }
 }
 
@@ -370,16 +425,16 @@ pub fn qualified_asset_type_id(name: &str) -> String {
 }
 
 /// Whether a refusal body states NOTHING about the request in the member the model declares
-/// for it: it carries no modelled `Message` at all, so the error CLASS is the whole refusal
-/// — and what the business-metadata front end then carries out for it is the document stating
-/// nothing ([`carried_catalog_answer`] with no sentence;
+/// for it: the business-metadata front end reports the document stating nothing, `{}`, in BOTH
+/// members, so the error CLASS is the whole refusal ([`carried_catalog_document`] and
+/// [`carried_catalog_answer`] hold that document;
 /// `crate::metadata_front_door_refusal_documents` pins that rule, and [`constraint_message`]
-/// and [`error_message`] read the two members a wording can arrive in).
+/// and [`stated_message`] read the two members a wording can arrive in).
 ///
 /// One copy, shared: the attachment delete answers a name the asset holds nothing under that
 /// way, and a suite that drives that refusal asserts the same thing.
 pub fn states_no_message(body: &Value) -> bool {
-    body.get("Message").is_none()
+    body.get("Message").and_then(Value::as_str) == Some(carried_catalog_document(None).as_str())
         && body.get("message").and_then(Value::as_str) == Some(carried_catalog_answer(None).as_str())
 }
 

@@ -5,15 +5,19 @@
 //!
 //! The rule these cases assert, one level above the recorded exchange:
 //!
-//! > A channel on this data plane is identified by its ARN, and the `Answer` of
-//! > `SendAlexaOfferToMaster` carries ONLY what a master peer attached to THAT channel sent
-//! > back for this sender ("this API returns the SDP answer from the connected master. If the
-//! > master is not connected to the signaling channel, redelivery requests are made until the
-//! > message expires" — `smithy_query(query="doc",shape="SendAlexaOfferToMaster")`). So an
+//! > A channel on this data plane is identified by the ACCOUNT and the CHANNEL NAME its
+//! > `ChannelARN` carries and not by the verbatim ARN string — the Region field, the
+//! > resource-type word and the trailing creation time are not segments it resolves by — and
+//! > the `Answer` of `SendAlexaOfferToMaster` carries ONLY what a master peer attached to that
+//! > channel sent back for this sender ("this API returns the SDP answer from the connected
+//! > master. If the master is not connected to the signaling channel, redelivery requests are
+//! > made until the message expires" —
+//! > `smithy_query(query="doc",shape="SendAlexaOfferToMaster")`). So an
 //! > offer to a registered channel nothing is attached to as master is ACCEPTED with HTTP 200
-//! > carrying no answer value, and an ARN the registry does not hold — never created, deleted,
-//! > or superseded by a channel created later under the same name — is refused 404
-//! > `ResourceNotFoundException` naming the channel by the NAME its own ARN carries.
+//! > carrying no answer value; an ARN whose channel name no channel carries — never created,
+//! > or deleted — is refused 404 `ResourceNotFoundException` naming the channel by the NAME
+//! > its own ARN carries; and once a channel of that name exists again, the ARN of the earlier
+//! > incarnation reaches it.
 //!
 //! The rows span what the rule generalises over: the channel-name forms an ARN carries, the
 //! region, account and creation id each ARN states, the retention the channel was created
@@ -97,8 +101,8 @@ async fn call(router: &MultiServiceRouter, path: &str, body: &str) -> (u16, serd
     (status, parsed)
 }
 
-/// The modelled error shape a failure answered with: the bare shape name `restJson1` names a
-/// shape by in `x-amzn-errortype`, asserted to be the WHOLE value the answer carried
+/// The modelled error shape a failure answered with: the shape named in `x-amzn-errortype`,
+/// asserted to be the WHOLE value the answer carried with no locator suffix behind it
 /// (`src/service/error_type_header.rs` owns that form; the `error_type_header_form` suite pins
 /// it over a table of failures).
 fn error_code(body: &serde_json::Value) -> String {
@@ -108,7 +112,7 @@ fn error_code(body: &serde_json::Value) -> String {
     let resolved = service_common::error_type_locator::header_shape_named(named);
     assert_eq!(
         named, resolved,
-        "an error shape must be named by its bare name alone, got {named:?}"
+        "an error shape must be named without a locator suffix, got {named:?}"
     );
     resolved.to_string()
 }
@@ -195,12 +199,13 @@ struct Row {
     master_answer: Option<String>,
 }
 
-/// RULE: a channel is its ARN. An offer to a registered channel with no master attached is
-/// accepted with no answer value; an ARN the registry does not hold is 404
-/// `ResourceNotFoundException` named by the channel name out of that very ARN, even once a
-/// channel of the same name exists again.
+/// RULE: a channel is the account and NAME its ARN carries. An offer to a registered channel
+/// with no master attached is accepted with no answer value; an ARN whose channel name nothing
+/// is registered under is 404 `ResourceNotFoundException` named by the channel name out of
+/// that very ARN, and once a channel of that name exists again the earlier incarnation's ARN
+/// reaches it.
 #[tokio::test]
-async fn an_offer_answers_the_arn_the_registry_holds_and_refuses_the_one_it_does_not() {
+async fn an_offer_answers_the_channel_the_name_in_its_arn_resolves_to() {
     let sdp_answer = b64("v=0\r\no=- 7 7 IN IP4 198.51.100.21\r\ns=-\r\nt=0 0\r\na=recvonly\r\n");
     let rows = vec![
         Row {
@@ -286,7 +291,9 @@ async fn an_offer_answers_the_arn_the_registry_holds_and_refuses_the_one_it_does
         );
         assert!(
             !knows_channel_of(&*engine, row.stale_arn),
-            "case {case:?}: the deleted channel's ARN must not resolve again"
+            "case {case:?}: the earlier incarnation's ARN was never re-minted, so no channel \
+             exists AS that ARN — which is the control plane's question, not the one a request \
+             addressed to a channel asks"
         );
 
         // The recreated channel is live and has no master: the offer is ACCEPTED and carries
@@ -332,7 +339,9 @@ async fn an_offer_answers_the_arn_the_registry_holds_and_refuses_the_one_it_does
             );
         }
 
-        // The stale ARN keeps being refused the same way now a channel of that name exists.
+        // The earlier incarnation's ARN now reaches the channel of that name: the
+        // creation-time segment is not one this plane resolves a channel by, so the call is
+        // served exactly as the live ARN's was.
         let (status, body) = call(
             &router,
             SEND_ALEXA_OFFER_TO_MASTER,
@@ -340,15 +349,24 @@ async fn an_offer_answers_the_arn_the_registry_holds_and_refuses_the_one_it_does
         )
         .await;
         assert_eq!(
-            status, 404,
-            "case {case:?}: the stale ARN must still be refused once the name exists again, \
-             got {status} with {body}"
+            status, 200,
+            "case {case:?}: the earlier incarnation's ARN must reach the channel of that name \
+             once it exists again, got {status} with {body}"
         );
-        assert_eq!(
-            error_message(&body),
-            expected_message,
-            "case {case:?}: expected {expected_message:?}, got {body}"
-        );
+        {
+            let state = engine.state::<SignalingState>();
+            let store = state.lock();
+            let channel = store
+                .resolve_channel(row.live_arn)
+                .unwrap_or_else(|error| panic!("case {case:?}: {error:?}"));
+            assert_eq!(
+                channel.offers_from(sender).count(),
+                2,
+                "case {case:?}: both offers must be logged on the one channel of that name, got \
+                 {:?}",
+                channel.offers
+            );
+        }
 
         // Positive control: a master attached to the recreated channel answers this sender,
         // and that peer's own payload is what the member carries.

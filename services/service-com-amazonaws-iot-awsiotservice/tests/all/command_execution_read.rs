@@ -187,12 +187,20 @@ impl Emulator {
         }
     }
 
-    /// `CreateCommand`, so a seeded execution names a command that really exists.
+    /// `CreateCommand`, so a seeded execution names a command that really exists. A command
+    /// of the `AWS-IoT` namespace carries the bytes its devices run, so the create carries a
+    /// payload.
     async fn create_command(&self, command_id: &str, region: &str) -> Reply {
         self.call(
             "PUT",
             &format!("/commands/{command_id}"),
-            Some(&json!({})),
+            // A blob is base64 on the wire: this is `{"cmd":"reboot"}`.
+            Some(&json!({
+                "payload": {
+                    "content": "eyJjbWQiOiJyZWJvb3QifQ==",
+                    "contentType": "application/json",
+                },
+            })),
             region,
         )
         .await
@@ -436,7 +444,9 @@ struct ReadCase {
 ///   `JobExecutionStatus` the shared record holds;
 /// * how many parameters the execution carries and of which modelled type —
 ///   `CommandParameterValue` carries one member per type (`S`, `B`, `I`, `L`, `D`,
-///   `BIN`, `UL`), so one row carries every one of them and others carry one or none;
+///   `BIN`, `UL`), so one row carries every one of them, under names spanning what
+///   `CommandParameterName` admits (`^[.$a-zA-Z0-9_-]+$`, a dot included), and others
+///   carry one or none;
 /// * whether an execution timeout was set and what it is —
 ///   `CommandExecutionTimeoutInSeconds` is modelled `range 1..`, so the rows include
 ///   the published minimum, a middling value and none at all;
@@ -534,8 +544,10 @@ const READ_CASES: &[ReadCase] = &[
 
 /// The parameters each read row carries, kept beside the table because a `const` table
 /// cannot hold a built `serde_json::Value`. One row carries a parameter of EVERY
-/// modelled `CommandParameterValue` member (`S`, `B`, `I`, `L`, `D`, `BIN`, `UL`), one
-/// carries a single string parameter, and the rest carry none.
+/// modelled `CommandParameterValue` member (`S`, `B`, `I`, `L`, `D`, `BIN`, `UL`) and a
+/// name carrying a dot (`CommandParameterName` is `^[.$a-zA-Z0-9_-]+$`, so a dotted name
+/// is reported under exactly that key), one carries a single string parameter, and the
+/// rest carry none.
 fn parameters_of(case: &ReadCase) -> Value {
     match case.execution_id {
         "exec_created_1" => json!({ "target": { "S": "on" } }),
@@ -548,6 +560,9 @@ fn parameters_of(case: &ReadCase) -> Value {
             // The bytes 0x00 0x01 0x02, base64 — a blob travels base64 on the wire.
             "bin": { "BIN": "AAEC" },
             "ul": { "UL": "18446744073709551615" },
+            // An unsigned long under a dotted name, which the key shape admits: it is
+            // reported as the decimal string the member declares, under its own key.
+            "pump.rate_1-a": { "UL": "99999999999999999999" },
         }),
         "exec-succeeded" => json!({ "reportTo": { "S": "s3://bucket/key" } }),
         _ => Value::Null,

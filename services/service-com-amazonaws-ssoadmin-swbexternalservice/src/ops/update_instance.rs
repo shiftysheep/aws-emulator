@@ -29,8 +29,11 @@
 //!   instance's [`crate::state::Instance::network_configuration`] whole
 //!   ([`crate::state::NetworkConfigurationRecord::from_shape`] applies the two clearing
 //!   rules the members document);
-//! * an `InstanceArn` this account holds no instance for is a missing resource:
-//!   `ResourceNotFoundException` (404), which this operation's model declares;
+//! * an `InstanceArn` this account holds no instance for is authorized against nothing, so
+//!   the answer is this operation's modelled `AccessDeniedException`, worded as every
+//!   authorization refusal of an unresolvable instance is worded
+//!   (`crate::state::instance_access_denied_message`) — never a report that some resource is
+//!   missing;
 //! * an instance whose CREATION has not finished serves only its own describe and delete —
 //!   "While the instance is in the CREATE_IN_PROGRESS state, you can call only
 //!   DescribeInstance and DeleteInstance operations" — so an update made inside that
@@ -326,11 +329,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // if nothing has enabled one yet, so this update resolves the same instance a read
         // at this instant would resolve.
         store.on_request(&region, now);
-        // A syntactically valid ARN for an instance this account does not hold is a
-        // MISSING RESOURCE, which this operation (unlike `DescribeInstance`) models.
+        // The instance this update runs against is what the call is AUTHORIZED against, so a
+        // syntactically valid ARN this account holds no instance under is authorized against
+        // nothing: the modelled `AccessDeniedException`, in the one sentence every operation
+        // of this service states that condition in, and not a report that a resource is
+        // missing — a client branches on the code, and a permission fault is terminal where a
+        // missing resource is routinely retried after a create.
         let instance = store.instance_mut(&input.instance_arn).ok_or_else(|| {
-            UpdateInstanceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: Some(crate::state::instance_not_found_message(&input.instance_arn)),
+            UpdateInstanceErrorModeled::AccessDeniedException(AccessDeniedException {
+                message: Some(crate::state::instance_access_denied_message(
+                    Self::NAME,
+                    &input.instance_arn,
+                )),
                 reason: None,
             })
         })?;

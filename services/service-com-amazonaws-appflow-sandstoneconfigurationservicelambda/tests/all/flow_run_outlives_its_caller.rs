@@ -515,7 +515,7 @@ async fn a_recorded_run_is_carried_out_whether_or_not_its_caller_waits() {
             );
             continue;
         }
-        let flow_segment: String = row.flow_name.chars().filter(|one| *one != '-').collect();
+        let flow_segment = row.flow_name.replace('-', "_");
         let schema_version_table = format!("{TABLE_PREFIX}_appflow_{flow_segment}_sv1");
         assert!(
             reported.contains(&schema_version_table),

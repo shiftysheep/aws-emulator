@@ -114,6 +114,11 @@ infer = "0.22"
 # Decodes the base64 a native invoke body carries its media bytes as, so the bytes
 # that are sniffed are the bytes the caller sent.
 base64 = "0.22"
+# Reads the pixel geometry of a submitted image out of the payload's own header
+# (`state::attached_content`), which is what an image input's token cost is published
+# as a function of. The same reader this emulator probes uploaded images with
+# elsewhere; it decodes no pixels, only each format's header.
+imagesize = "0.15"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

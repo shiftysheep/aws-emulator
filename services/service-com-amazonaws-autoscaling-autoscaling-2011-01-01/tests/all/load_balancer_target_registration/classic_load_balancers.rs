@@ -944,7 +944,8 @@ async fn the_group_instances_are_registered_with_every_attached_load_balancer() 
 #[tokio::test]
 async fn the_attachment_state_follows_the_health_check_type() {
     // One row per `HealthCheckType` the group may carry — the member admits `EC2`, `ELB` and
-    // `ELB,EC2`
+    // the comma-separated list of the ADDITIONAL checks, the Amazon EC2 one being the default
+    // every group runs
     // (`smithy_query(query="doc",shape="CreateAutoScalingGroupType",member="HealthCheckType")`)
     // — plus the one case that leaves an attachment `Added`: a group whose health checks ARE
     // that service's and whose registration cannot pass one, because the load balancer checks
@@ -957,8 +958,8 @@ async fn the_attachment_state_follows_the_health_check_type() {
     let cases: Vec<(&str, &str, &str, i32, &str, &str)> = vec![
         ("elb health checks", "ELB", "clb-elb", SERVED_PORT, "0", IN_SERVICE),
         (
-            "both health check types",
-            "ELB,EC2",
+            "both additional health check types",
+            "ELB,EBS",
             "clb-both",
             SERVED_PORT,
             "0",

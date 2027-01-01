@@ -221,20 +221,13 @@ async fn no_administrator_association_refuses_every_policy_operation() {
 
     // Nothing was written and nothing was removed: the store holds exactly the
     // one policy that was there before the table ran.
-    let (stored, arns) = with_store(&engine, |store| {
-        (
-            store.policies.keys().cloned().collect::<Vec<_>>(),
-            store.tags_by_arn.len(),
-        )
+    let stored = with_store(&engine, |store| {
+        store.policies.keys().cloned().collect::<Vec<_>>()
     });
     assert_eq!(
         stored,
         vec![known.clone()],
         "a refused policy call must neither create nor delete a policy, store holds {stored:?}"
-    );
-    assert_eq!(
-        arns, 1,
-        "a refused policy call must not touch the tag index, it holds {arns} entries"
     );
 
     // And the surviving policy is still readable, which is what says the refused
@@ -266,10 +259,9 @@ async fn a_refused_policy_call_persists_nothing() {
 
     with_store(&engine, |store| {
         assert!(
-            store.policies.is_empty() && store.tags_by_arn.is_empty(),
-            "a refused policy call must write nothing, store holds {:?} and {:?}",
-            store.policies,
-            store.tags_by_arn
+            store.policies.is_empty(),
+            "a refused policy call must write nothing, store holds {:?}",
+            store.policies
         );
     });
 

@@ -116,17 +116,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-arcregionswitch-arcregi
 // here — hence the `GetPlanEvaluationStatusError` alias below. One shape this
 // operation does not declare but the SERVICE models (and other operations declare) is
 // widened in through `extra_errors`: `InternalServerException`, for an unreachable
-// shared store — a failure of the service, not of the request — and
-// `IllegalArgumentException`, the shape this service models for a request carrying an
-// invalid argument, for a `nextToken` this service never issued.
+// shared store — a failure of the service, not of the request. A `nextToken` this service
+// never issued is refused through the shared page-marker refusal, which is not one of this
+// operation's modelled shapes.
 #[smithy_macros::operation_error(
     "com.amazonaws.arcregionswitch#GetPlanEvaluationStatus",
-    extra_errors = ["IllegalArgumentException", "InternalServerException"]
+    extra_errors = ["InternalServerException"]
 )]
 #[derive(Debug)]
 pub enum GetPlanEvaluationStatusErrorModeled {
     AccessDeniedException(AccessDeniedException),
-    IllegalArgumentException(IllegalArgumentException),
     InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
 }
@@ -149,6 +148,17 @@ pub type GetPlanEvaluationStatusError =
 impl From<GetPlanEvaluationStatusErrorModeled> for GetPlanEvaluationStatusError {
     fn from(modeled: GetPlanEvaluationStatusErrorModeled) -> Self {
         Self::Scaffolded(crate::scaffolded::Scaffolded::Modeled(modeled))
+    }
+}
+
+/// The same for a refusal the scaffold channel words (`Scaffolded::validation`).
+impl From<crate::scaffolded::Scaffolded<GetPlanEvaluationStatusErrorModeled>>
+    for GetPlanEvaluationStatusError
+{
+    fn from(
+        scaffolded: crate::scaffolded::Scaffolded<GetPlanEvaluationStatusErrorModeled>,
+    ) -> Self {
+        Self::Scaffolded(scaffolded)
     }
 }
 
@@ -215,15 +225,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The warnings are DERIVED from the plan's configuration in one deterministic
         // order, so a warning is its place in that derivation and the token names that
-        // warning. A value this service did not serialise names none of them — an invalid
-        // argument, refused with the shape this service models for one.
-        let resume_after = crate::state::next_token_key(input.next_token.as_deref()).map_err(
-            |message| {
-                GetPlanEvaluationStatusErrorModeled::IllegalArgumentException(
-                    IllegalArgumentException { message },
-                )
-            },
-        )?;
+        // warning. A value this service did not serialise names none of them, so it is
+        // refused as every paginated operation of this service refuses an unusable page
+        // marker.
+        let resume_after = crate::state::resume_after(input.next_token.as_deref())?;
         // `maxResults` is constrained `@range(1..100)`; an absent one asks for as many as
         // that range allows.
         let page_size = crate::state::page_size(input.max_results);

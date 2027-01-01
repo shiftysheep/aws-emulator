@@ -69,6 +69,14 @@ service-com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10 = { worksp
 # discoverable through `GetResources` — and, through that view, selectable by a Resource
 # Groups tag query.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# An Amazon SageMaker resource (an experiment, a model, an endpoint — every kind that
+# service holds a tag set for) carries the tag set this API reads and writes for the
+# `sagemaker` namespace: `AddTags`/`DeleteTags` there and `TagResources`/`UntagResources`
+# here edit ONE set, which is why an experiment tagged through this API reports that tag
+# from SageMaker's own `ListTags` and is discoverable through `GetResources`, and an ARN
+# that service holds no tag set for is reported with ITS not-found wording instead of being
+# tagged.
+service-com-amazonaws-sagemaker-sagemaker = { workspace = true }
 service-com-amazonaws-eventbridge-awsevents = { workspace = true }
 service-com-amazonaws-glue-awsglue = { workspace = true }
 service-com-amazonaws-kms-trentservice = { workspace = true }

@@ -77,7 +77,10 @@ const CASES: &[Case] = &[
         case: "one dimension, a display name and one label",
         model_ref: "arn:aws:sagemaker:us-west-2:000000000000:model-package/alpha/1",
         criteria: "accuracy-suite",
-        dimensions: &[("REGION", "us-west-2")],
+        dimensions: &[(
+            "PROMPT_TEMPLATE_ARN",
+            "arn:aws:sagemaker:us-west-2:000000000000:hub-content/evals/PromptTemplate/alpha",
+        )],
         display_name: Some("Alpha, release 1"),
         labels: &[("owner", "alpha")],
         results: &[("accuracy", &[("exact_match", 0.5), ("f1", 0.6)])],
@@ -86,7 +89,13 @@ const CASES: &[Case] = &[
         case: "several dimensions, several criteria and several labels",
         model_ref: "s3://models/beta/model.tar.gz",
         criteria: "safety-suite",
-        dimensions: &[("REGION", "eu-west-1"), ("PRECISION", "fp16")],
+        dimensions: &[
+            (
+                "RAG_KNOWLEDGE_BASE_ARN",
+                "arn:aws:bedrock:us-west-2:000000000000:knowledge-base/ABCDE12345",
+            ),
+            ("RAG_NUMBER_OF_RESULTS", "10"),
+        ],
         display_name: Some("Beta"),
         labels: &[("owner", "beta"), ("stage", "prod")],
         results: &[

@@ -343,20 +343,18 @@ fn names_a_mintable_version(qualifier: &str) -> bool {
         || qualifier.parse::<u64>().is_ok()
 }
 
-/// Resolve a `DurableExecutionArn` to the function record that holds the execution and the
-/// name the execution is keyed by.
+/// The refusal a `DurableExecutionArn` earns for being no handle of this endpoint AT ALL, read
+/// off the VALUE alone, and `None` for one that addresses something here.
 ///
-/// The ARN is read as the composite identifier the module header states: the function ARN it
-/// carries (resolved exactly the way every other operation resolves a `FunctionName`, which
-/// is also what brings the record up to whatever the clock made due) plus the execution's
-/// name and id. The id is CHECKED against the stored execution, because an ARN that names the
-/// right name under a different id names an execution this emulator never started.
-pub fn resolve_durable_execution<'a>(
-    store: &'a mut ComAmazonawsLambdaAwsgirapiserviceState,
-    execution_arn: &str,
-    region: &str,
-    now: SystemTime,
-) -> Result<(&'a mut FunctionRecord, String), DurableExecutionFailure> {
+/// The first of the two steps the module header states — whether the value READS as the
+/// composite identifier, and whether what it reads as is addressable in this partition — and
+/// the whole of what can be settled without looking anything up: no store, no Region of the
+/// request, no clock. So it is also what an operation carrying a `DurableExecutionArn` BESIDE
+/// another opaque handle answers first, before it examines that other handle, because a value
+/// that addresses nothing here is a fact about the request rather than about any state the
+/// other handle might identify.
+#[must_use]
+pub fn unaddressable_durable_execution_arn(execution_arn: &str) -> Option<DurableExecutionFailure> {
     // A value that does not READ as the identifier is quoted back, because the handle the
     // caller sent is the only thing that tells WHICH of several handles was the one refused.
     let unreadable =
@@ -368,15 +366,15 @@ pub fn resolve_durable_execution<'a>(
     };
     let infix = format!("/{DURABLE_EXECUTION_ARN_INFIX}/");
     let Some((function_reference, execution)) = execution_arn.split_once(infix.as_str()) else {
-        return Err(unreadable());
+        return Some(unreadable());
     };
     let Some((name, execution_id)) = execution.split_once('/') else {
-        return Err(unreadable());
+        return Some(unreadable());
     };
     // The value has to SPLIT into the parts the identifier composes; which characters each
     // part may carry is the member's `@pattern`, walked ahead of this handler.
     if name.is_empty() || execution_id.is_empty() {
-        return Err(unreadable());
+        return Some(unreadable());
     }
     // …and each of those two parts is no WIDER than the model declares the thing it names to
     // be: the execution's NAME is the name it was started under
@@ -389,7 +387,7 @@ pub fn resolve_durable_execution<'a>(
     if name.chars().count() > MAX_DURABLE_EXECUTION_NAME_LEN
         || execution_id.chars().count() > MAX_EXECUTION_ID_LEN
     {
-        return Err(unreadable());
+        return Some(unreadable());
     }
     // The function part of the identifier is a FULL function ARN qualified by the version the
     // execution runs under: a value whose function part is not one, or is qualified by a
@@ -398,7 +396,7 @@ pub fn resolve_durable_execution<'a>(
     // writes each of those parts as an unbounded run of its alphabet, so these are the facts
     // about them the model cannot state.
     let Some(reference) = parse_function_reference(function_reference) else {
-        return Err(unreadable());
+        return Some(unreadable());
     };
     let reads_as_the_identifier = reference.was_arn
         && reference
@@ -419,7 +417,7 @@ pub fn resolve_durable_execution<'a>(
         // execution's id is given above.
         && reference.name.chars().count() <= super::MAX_BARE_FUNCTION_NAME_LEN;
     if !reads_as_the_identifier {
-        return Err(unreadable());
+        return Some(unreadable());
     }
     // …and a durable execution is a resource of the PARTITION the function ARN names: every ARN
     // this emulator mints carries the one partition it serves, so a handle naming another
@@ -427,8 +425,36 @@ pub fn resolve_durable_execution<'a>(
     // the sentence AWS reserves for a handle that is not addressable here, which quotes nothing
     // of the request.
     if !names_the_served_partition(function_reference) {
-        return Err(foreign());
+        return Some(foreign());
     }
+    None
+}
+
+/// Resolve a `DurableExecutionArn` to the function record that holds the execution and the
+/// name the execution is keyed by.
+///
+/// The ARN is read as the composite identifier the module header states: the function ARN it
+/// carries (resolved exactly the way every other operation resolves a `FunctionName`, which
+/// is also what brings the record up to whatever the clock made due) plus the execution's
+/// name and id. The id is CHECKED against the stored execution, because an ARN that names the
+/// right name under a different id names an execution this emulator never started.
+pub fn resolve_durable_execution<'a>(
+    store: &'a mut ComAmazonawsLambdaAwsgirapiserviceState,
+    execution_arn: &str,
+    region: &str,
+    now: SystemTime,
+) -> Result<(&'a mut FunctionRecord, String), DurableExecutionFailure> {
+    // Whether the value is a handle of this endpoint at all is settled on the VALUE
+    // ([`unaddressable_durable_execution_arn`]), which is the same reading the operations that
+    // answer it ahead of another handle of their own take.
+    if let Some(failure) = unaddressable_durable_execution_arn(execution_arn) {
+        return Err(failure);
+    }
+    // …so the value SPLITS into the parts the identifier composes: the reading above admitted
+    // it, which is exactly the fact that it does.
+    let infix = format!("/{DURABLE_EXECUTION_ARN_INFIX}/");
+    let (function_reference, execution) = execution_arn.split_once(infix.as_str()).unwrap_or_default();
+    let (name, execution_id) = execution.split_once('/').unwrap_or_default();
     let (record, version) = resolve_function(store, function_reference, None, region, now)
         // A function this emulator does not hold — at the version the identifier names —
         // holds no execution either, and this API date names the FUNCTION as the missing

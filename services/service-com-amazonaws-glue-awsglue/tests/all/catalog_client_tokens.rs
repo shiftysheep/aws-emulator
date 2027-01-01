@@ -7,9 +7,13 @@
 //! CreateGlossary,CreateGlossaryTerm")`), so it names ONE request. On a write keyed by the
 //! resource's own address (`PutAsset`, `UpdateAsset`, `PutAttachment`, `PutFormType`) a REPLAY
 //! — the same address and the same values — is answered with the answer the first request was
-//! served with and writes NOTHING, so the instant the resource was last updated at does not
-//! move, even where another write has landed on it since; a DIFFERENT request under that token
-//! is no replay and is refused, leaving the stored resource exactly as it was. On a CREATE,
+//! served with; a DIFFERENT request under that token is no replay and is refused, leaving the
+//! stored resource exactly as it was. What the replay LEAVES follows the write it replays: a
+//! record carrying the instant it was last written at (the asset put, the asset update, the
+//! form type put) is not written at all, so that instant does not move even where another write
+//! has landed on it since, while a last-wins named slot whose record is stamped nowhere (the
+//! attachment write, "if an attachment with the same name already exists, it is overwritten")
+//! has the replay's own content applied again. On a CREATE,
 //! whose resource is addressed by a name it mints (`CreateGlossary`, `CreateGlossaryTerm`), the
 //! name is the identity: a second create under a name already held is refused with the modelled
 //! `AlreadyExistsException` whatever token it carries, so a replay after the resource exists is
@@ -506,9 +510,9 @@ async fn a_replay_after_an_intervening_write_answers_the_first_request_and_write
     );
 }
 
-/// RULE: the attachment write follows the same rule — a replay writes nothing and answers the
-/// first request, and the same token carrying another document is refused with the stored
-/// attachment left as it was.
+/// RULE: the attachment write answers a replay with the first request's own answer and leaves
+/// the slot holding the content that request carried, and the same token carrying another
+/// document is refused with the stored attachment left as it was.
 #[tokio::test]
 async fn a_put_attachment_token_replays_the_one_request_it_was_served_for() {
     let router = emulator();
@@ -543,7 +547,7 @@ async fn a_put_attachment_token_replays_the_one_request_it_was_served_for() {
     assert_eq!(
         read_asset(&router, "attachment-token-asset").await,
         held,
-        "case the replay: a replay must write nothing"
+        "case the replay: a replay must leave the slot holding its own content"
     );
 
     let mut changed = write.clone();
@@ -574,4 +578,229 @@ async fn a_put_attachment_token_replays_the_one_request_it_was_served_for() {
         Some(&json!("{\"token\":\"changed\"}")),
         "case a fresh token: the write must replace the attachment, got {read}"
     );
+}
+
+/// The form type every attachment below names: one the catalog itself defines, so no row has to
+/// register one of its own.
+const CATALOG_FORM_TYPE: &str = "catalog::Resource";
+
+/// Store an asset for one row of the table below to attach to.
+async fn given_asset(router: &MultiServiceRouter, identifier: &str) {
+    ok(
+        router,
+        "PutAsset",
+        &written_as_reported(&json!({
+            "Identifier": identifier,
+            "Name": "Attached",
+            "AssetTypeId": CATALOG_ASSET_TYPE,
+            "Forms": {},
+        })),
+    )
+    .await;
+}
+
+/// The document the asset `identifier` reports under the attachment `name`, as a read of the
+/// asset reports it.
+async fn attachment_content(
+    router: &MultiServiceRouter,
+    identifier: &str,
+    name: &str,
+) -> Option<Value> {
+    read_asset(router, identifier)
+        .await
+        .pointer(&format!("/Attachments/{name}/Content"))
+        .cloned()
+}
+
+/// The names the asset `identifier` reports attachments under, sorted — the map is a JSON
+/// object, whose member order is no part of the answer.
+async fn attachment_names(router: &MultiServiceRouter, identifier: &str) -> Vec<String> {
+    let read = read_asset(router, identifier).await;
+    let mut names: Vec<String> = read
+        .get("Attachments")
+        .and_then(Value::as_object)
+        .map(|map| map.keys().cloned().collect())
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+/// RULE: the attachment slot is last-wins, and its record carries nothing stamped per call, so a
+/// REPLAY of a tokened attachment write applies that write's own content again — the slot reads
+/// the replayed document even where writes under other tokens have overwritten it since — while
+/// answering the first delivery's own answer and leaving every other attachment of the asset
+/// where it is.
+///
+/// The rows differ along what the rule generalises over: the document the replayed write
+/// carries and the form it is reported in, the attachment name, how many writes under other
+/// tokens landed on the slot in between, and whether the asset holds a second attachment the
+/// replay must not touch.
+#[tokio::test]
+async fn a_put_attachment_replay_reapplies_its_content_over_an_intervening_overwrite() {
+    let router = emulator();
+
+    // One attachment name beside the longest the model admits: `AttachmentName` is
+    // "len 1..256, pattern ^[a-zA-Z][a-zA-Z0-9_]*$"
+    // (`smithy_query(query="shape",shape="AttachmentName")`).
+    let longest_name = format!("a{}", "x".repeat(255));
+
+    // One row of the table below.
+    struct Row {
+        /// The case this row stands for.
+        case: &'static str,
+        /// The attachment name the writes address.
+        name: String,
+        /// The document the replayed write sends.
+        sent: &'static str,
+        /// The document a read of the asset reports for it.
+        reported: &'static str,
+        /// The documents the writes under tokens of their own send, in order.
+        intervening: Vec<&'static str>,
+        /// Whether the asset holds a second attachment the replay must not touch.
+        beside: bool,
+    }
+
+    let rows: Vec<Row> = vec![
+        Row {
+            case: "a compact document and one intervening overwrite",
+            name: "qualityGate".to_string(),
+            sent: r#"{"grade":"amber","owner":"ingest"}"#,
+            reported: r#"{"grade":"amber","owner":"ingest"}"#,
+            intervening: vec![r#"{"grade":"green","owner":"ingest"}"#],
+            beside: false,
+        },
+        Row {
+            case: "a spaced document, reported compact, beside another attachment",
+            name: "spaced".to_string(),
+            sent: r#"{ "grade" : "amber" , "tags" : [ "a" , "b" ] }"#,
+            reported: r#"{"grade":"amber","tags":["a","b"]}"#,
+            intervening: vec![r#"{"grade":"green"}"#],
+            beside: true,
+        },
+        Row {
+            case: "text that is no JSON document at all, and two intervening overwrites",
+            name: "plain".to_string(),
+            sent: "grade: amber",
+            reported: "grade: amber",
+            intervening: vec!["grade: green", "grade: red"],
+            beside: false,
+        },
+        Row {
+            case: "an empty document and one intervening overwrite",
+            name: "empty".to_string(),
+            sent: "{ }",
+            reported: "{}",
+            intervening: vec![r#"{"grade":"green"}"#],
+            beside: true,
+        },
+        Row {
+            case: "the longest attachment name the model admits",
+            name: longest_name,
+            sent: r#"{"owner":"alpha"}"#,
+            reported: r#"{"owner":"alpha"}"#,
+            intervening: vec![r#"{"owner":"beta"}"#],
+            beside: false,
+        },
+        Row {
+            case: "no intervening write at all",
+            name: "untouched".to_string(),
+            sent: r#"{"owner":"alpha"}"#,
+            reported: r#"{"owner":"alpha"}"#,
+            intervening: vec![],
+            beside: true,
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        let Row {
+            case,
+            name,
+            sent,
+            reported,
+            intervening,
+            beside,
+        } = row;
+        let identifier = format!("replayed-attachment-{index}");
+        given_asset(&router, &identifier).await;
+
+        // A second attachment, written before the slot under test, that the replay must leave
+        // exactly where it is.
+        let sidecar = r#"{"side":"car"}"#;
+        if *beside {
+            ok(
+                &router,
+                "PutAttachment",
+                &written_as_reported(&json!({
+                    "AssetIdentifier": &identifier,
+                    "AttachmentName": "sidecar",
+                    "FormTypeId": CATALOG_FORM_TYPE,
+                    "Content": sidecar,
+                })),
+            )
+            .await;
+        }
+
+        let write = json!({
+            "AssetIdentifier": &identifier,
+            "AttachmentName": name,
+            "FormTypeId": CATALOG_FORM_TYPE,
+            "Content": sent,
+            "ClientToken": format!("replayed-token-{index}"),
+        });
+        let first = ok(&router, "PutAttachment", &written_as_reported(&write)).await;
+        assert_eq!(
+            attachment_content(&router, &identifier, name).await,
+            Some(json!(reported)),
+            "case {case:?}: the first write must land on the slot"
+        );
+
+        // Writes under tokens of their own, each landing on the same slot: the slot holds the
+        // last of them.
+        for (step, content) in intervening.iter().enumerate() {
+            let mut overwrite = write.clone();
+            overwrite["Content"] = json!(content);
+            overwrite["ClientToken"] = json!(format!("overwrite-token-{index}-{step}"));
+            ok(&router, "PutAttachment", &written_as_reported(&overwrite)).await;
+        }
+        if let Some(last) = intervening.last() {
+            assert_eq!(
+                attachment_content(&router, &identifier, name).await,
+                Some(json!(last)),
+                "case {case:?}: the intervening write must land on the slot"
+            );
+        }
+
+        // The REPLAY: the first request verbatim, under the token it first carried.
+        let replayed = ok(&router, "PutAttachment", &written_as_reported(&write)).await;
+        assert_eq!(
+            replayed, first,
+            "case {case:?}: a replay must answer the first delivery's own answer; expected \
+             {first}, got {replayed}"
+        );
+        let after = attachment_content(&router, &identifier, name).await;
+        assert_eq!(
+            after,
+            Some(json!(reported)),
+            "case {case:?}: a replay must write its own content back onto the slot, got {after:?}"
+        );
+
+        // Every other attachment of the asset is where it was.
+        let mut expected_names: Vec<String> = vec![name.clone()];
+        if *beside {
+            expected_names.push("sidecar".to_string());
+            let held = attachment_content(&router, &identifier, "sidecar").await;
+            assert_eq!(
+                held,
+                Some(json!(sidecar)),
+                "case {case:?}: a replay must leave the asset's other attachment alone, got \
+                 {held:?}"
+            );
+        }
+        expected_names.sort();
+        let names = attachment_names(&router, &identifier).await;
+        assert_eq!(
+            names, expected_names,
+            "case {case:?}: a replay must leave the attachment names as they were, got {names:?}"
+        );
+    }
 }

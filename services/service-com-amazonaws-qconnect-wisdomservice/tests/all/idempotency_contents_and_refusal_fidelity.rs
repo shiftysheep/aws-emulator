@@ -1513,15 +1513,13 @@ async fn a_pattern_violation_states_the_published_expression() {
     );
 
     // Two violations in one request: both clauses are stated, each with its own
-    // published expression, under the count the envelope opens with. The second
-    // violation is the `knowledgeBaseId` path label's own pattern, so the rule is seen to
-    // hold for a member that travels in the URI as well as one in the body.
+    // published expression, under the count the envelope opens with.
     let two = emulator
         .send(
             "POST",
-            "/knowledgeBases/not-a-knowledge-base-label/quickResponses",
+            &format!("/knowledgeBases/{knowledge_base_id}/quickResponses"),
             Some(json!({
-                "name": "a quick response",
+                "name": "y".repeat(101),
                 "content": { "content": "irrelevant" },
                 "contentType": "application/json",
             })),
@@ -1550,5 +1548,28 @@ async fn a_pattern_violation_states_the_published_expression() {
         "case \"two violations in one request\": no clause may state the anchored model text, \
          got {}",
         two.body
+    );
+
+    // And the rule holds for a member that travels in the URI rather than in the body: the
+    // assistant read's own label, on a route that addresses a TOP-LEVEL resource, so the
+    // request is judged by the operation's input validation rather than by the front-door
+    // authorization a route addressing a resource INSIDE another gets
+    // (`src/service/nested_route.rs`).
+    let label = emulator
+        .send("GET", "/assistants/not-an-assistant-label", None)
+        .await;
+    assert_eq!(
+        label.status, 400,
+        "case \"a path label outside its pattern\": expected HTTP 400, got {} with {}",
+        label.status, label.body
+    );
+    assert!(
+        label.message().starts_with(
+            "1 validation error detected: Value 'not-an-assistant-label' at 'assistantId' \
+             failed to satisfy constraint: Member must satisfy regular expression pattern: "
+        ),
+        "case \"a path label outside its pattern\": the clause must name the member and quote \
+         the value, got {}",
+        label.body
     );
 }

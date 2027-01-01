@@ -4,20 +4,20 @@
 //! served at.
 //!
 //! RULE: every response that reports a domain's data portal URL (`CreateDomain`'s and
-//! `GetDomain`'s `portalUrl`, and each `ListDomains` summary's) names the domain in the HOST —
-//! the domain's own id, this service's label and the Region, the layout a DataZone data portal
-//! is addressed under — over the zone and port THIS emulator answers on, never a zone AWS
-//! publishes its own endpoints in and never a path on the API endpoint; and a fetch of that
-//! address is served here, from the stored domain.
+//! `GetDomain`'s `portalUrl`, and each `ListDomains` summary's) carries the address THIS
+//! emulator answers that portal on — the endpoint it is served at, with the portal's own plane
+//! path naming the domain behind it — and never a host of AWS's own, which this process answers
+//! at none of; and a fetch of that address is served here, from the stored domain.
 //!
-//! The rows span what the rule generalises over: the FORM of the address the emulator answers
-//! on (a loopback literal with a port, a name with another port, a bracketed IPv6 literal, and
-//! the base of an emulator served on no port at all) and the domains whose portal is published
-//! (several per emulator, one of them named with characters a document has to escape).
+//! The rows span what the rule generalises over: the endpoint this emulator is served at (a
+//! loopback literal with a port, a name with another port, a bracketed IPv6 literal, and the
+//! base of an emulator served on no port at all), which the published address leads back to,
+//! and the domains whose portal is published (several per emulator, one of them named with
+//! characters a document has to escape).
 //!
-//! The same page is reachable at the plane PATH on this emulator's own endpoint, which is how a
-//! client configured with nothing but that endpoint opens a portal it read; that half is
-//! pinned here too.
+//! The same page is served for the HOST a portal is KNOWN by
+//! (`<domainId>.sagemaker.<region>.on.aws`), for a client whose own resolver sends that name
+//! here; that half is pinned here too.
 //!
 //! The address is served like every other request to this emulator: the router authenticates
 //! the caller before the route reads a stored domain, which the last test here pins.
@@ -25,25 +25,29 @@
 use super::harness::Emulator;
 use serde_json::{json, Value};
 
-/// The endpoints this emulator can be served at, each with the `zone[:port]` a portal host is
-/// published over there: its own name for a name it is served under, the zone RFC 6761 reserves
-/// for the loopback interface for an address literal of that interface (which names no zone a
-/// label can sit in front of), and the port the request was dialled on.
+/// The endpoints this emulator can be served at. A domain's portal address leads back to the
+/// one that answered the create.
 ///
 /// The last row is the base of an emulator embedded in another process
 /// (`smithy_server_runtime::UNSERVED_URL_BASE`), which is served on no port at all.
-const EMULATOR_ENDPOINTS: [(&str, &str); 4] = [
-    ("https://127.0.0.1:9297", "localhost:9297"),
-    ("https://localhost:39355", "localhost:39355"),
-    ("https://[::1]:8443", "localhost:8443"),
-    (smithy_server_runtime::UNSERVED_URL_BASE, "emulator.invalid"),
+const EMULATOR_ENDPOINTS: [&str; 4] = [
+    "https://127.0.0.1:9297",
+    "https://localhost:39355",
+    "https://[::1]:8443",
+    smithy_server_runtime::UNSERVED_URL_BASE,
 ];
 
-/// The Region every call of this suite is signed for, which is the Region a portal host carries
-/// — the label after this service's own.
+/// The Region every call of this suite is signed for, which is the Region the host a portal is
+/// known by carries — the label after the studio's own.
 const REGION: &str = "us-west-2";
 
-/// The DNS zones AWS publishes its own endpoints in: a published portal address must name none
+/// The fixed text of the host a portal is KNOWN by, around the domain's id and the Region,
+/// spelled out here rather than taken from the service: the studio label and the portal domain
+/// of `<domainId>.sagemaker.<region>.on.aws`.
+const STUDIO_LABEL: &str = "sagemaker";
+const PORTAL_DOMAIN: &str = "on.aws";
+
+/// The DNS zones AWS publishes its own endpoints in: a PUBLISHED portal address must name none
 /// of them, because this emulator answers at none of them.
 const FOREIGN_HOST_MARKERS: [&str; 3] = [".on.aws", ".amazonaws.com", ".api.aws"];
 
@@ -63,19 +67,18 @@ fn domain_bodies() -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// The address a domain's portal is published at, spelled out here rather than taken from the
-/// service: the domain's own id, this service's label and the Region as the host's leading
-/// labels, over the `zone[:port]` this emulator answers on, and no path at all.
-fn published_portal_url(zone_and_port: &str, domain_id: &str) -> String {
-    format!("https://{domain_id}.datazone.{REGION}.{zone_and_port}")
+/// The address a domain's portal is PUBLISHED at, spelled out here rather than taken from the
+/// service: the endpoint this emulator is served at, the reserved namespace segment every
+/// emulator-served plane is addressed under, the segment naming this service's portal plane,
+/// and the domain's own id.
+fn published_portal_url(base: &str, domain_id: &str) -> String {
+    format!("{base}/_aws/datazone-portal/{domain_id}")
 }
 
-/// The address the same portal is reachable at on this emulator's own endpoint, for a client
-/// that resolves nothing but the endpoint it is configured with: the reserved namespace segment
-/// every emulator-served plane is addressed under, the segment naming this service's portal
-/// plane, and the domain's own id.
-fn local_portal_url(base: &str, domain_id: &str) -> String {
-    format!("{base}/_aws/datazone-portal/{domain_id}")
+/// The host the same portal is KNOWN by, which this emulator answers for host-style: the
+/// domain's own id, the studio label, the Region and the portal domain, with no port at all.
+fn portal_host_url(domain_id: &str) -> String {
+    format!("https://{domain_id}.{STUDIO_LABEL}.{REGION}.{PORTAL_DOMAIN}")
 }
 
 /// Create the suite's domains on `dz` and answer `(case, id, name, portalUrl)` for each,
@@ -83,7 +86,6 @@ fn local_portal_url(base: &str, domain_id: &str) -> String {
 async fn created_domains(
     dz: &Emulator,
     base: &str,
-    zone_and_port: &str,
 ) -> Vec<(&'static str, String, String, String)> {
     let mut created = Vec::new();
     for (case, body) in domain_bodies() {
@@ -99,13 +101,12 @@ async fn created_domains(
             .and_then(Value::as_str)
             .expect("the request names the domain")
             .to_string();
-        let expected = published_portal_url(zone_and_port, &id);
+        let expected = published_portal_url(base, &id);
         assert_eq!(
             answer.s("portalUrl"),
             expected,
-            "case {base:?}/{case:?}: expected CreateDomain to report the portal at the host \
-             naming the domain over the address this emulator answers on ({expected:?}), got \
-             {:?}",
+            "case {base:?}/{case:?}: expected CreateDomain to report the portal at the address \
+             this emulator answers it on ({expected:?}), got {:?}",
             answer.s("portalUrl")
         );
         created.push((case, id, name, expected));
@@ -114,32 +115,31 @@ async fn created_domains(
 }
 
 /// RULE: `CreateDomain`, `GetDomain` and every `ListDomains` summary report one and the same
-/// portal address for a domain — the domain's own host over the address this emulator answers
-/// on, with no host of AWS's own in it and no path on the API endpoint.
+/// portal address for a domain — the address this emulator answers that portal on, naming no
+/// host of AWS's own.
 #[tokio::test]
 async fn every_reported_portal_url_names_the_domains_own_portal_host() {
-    for (base, zone_and_port) in EMULATOR_ENDPOINTS {
+    for base in EMULATOR_ENDPOINTS {
         let dz = Emulator::served_at(base);
-        let created = created_domains(&dz, base, zone_and_port).await;
+        let created = created_domains(&dz, base).await;
 
         for (case, id, _name, expected) in &created {
             for marker in FOREIGN_HOST_MARKERS {
                 assert!(
                     !expected.contains(marker),
-                    "case {base:?}/{case:?}: a published portal URL must name no AWS host, \
-                     got {expected:?}"
+                    "case {base:?}/{case:?}: a published portal URL must name no AWS host, got \
+                     {expected:?}"
                 );
             }
-            // The domain is recovered from the HOST, which is what a client that parses the
-            // portal address reads it off: the labels in front of the zone, and no path.
-            let authority = expected
-                .strip_prefix("https://")
-                .unwrap_or(expected.as_str());
+            // The address leads back to the endpoint this emulator is served at, which is
+            // the one address a client of this machine can open, and the domain is in the
+            // path behind it.
+            let served_authority = base.strip_prefix("https://").unwrap_or(base);
             assert!(
-                authority.starts_with(&format!("{id}.datazone.{REGION}."))
-                    && !authority.contains('/'),
-                "case {base:?}/{case:?}: expected the portal host to lead with the domain, this \
-                 service and the Region and to carry no path, got {expected:?}"
+                expected.starts_with(&format!("https://{served_authority}/"))
+                    && expected.ends_with(&format!("/{id}")),
+                "case {base:?}/{case:?}: expected the portal address to lead back to \
+                 {served_authority:?} and to name the domain, got {expected:?}"
             );
             let got = dz.call("GET", &format!("/v2/domains/{id}"), None).await;
             assert_eq!(
@@ -194,14 +194,14 @@ async fn every_reported_portal_url_names_the_domains_own_portal_host() {
 
 /// RULE: the published portal address is served BY this emulator, from the stored domain: a
 /// fetch of it answers that domain's portal page, and a portal address of a domain this
-/// emulator does not hold answers that there is none. The plane path on this emulator's own
-/// endpoint reaches the very same page.
+/// emulator does not hold answers that there is none. The host a portal is KNOWN by reaches the
+/// very same page, for a client whose own resolver sends that name here.
 #[tokio::test]
 async fn a_published_portal_url_is_served_by_this_emulator() {
-    for (base, zone_and_port) in EMULATOR_ENDPOINTS {
+    for base in EMULATOR_ENDPOINTS {
         let dz = Emulator::served_at(base);
-        for (case, id, name, url) in created_domains(&dz, base, zone_and_port).await {
-            for address in [url.clone(), local_portal_url(base, &id)] {
+        for (case, id, name, url) in created_domains(&dz, base).await {
+            for address in [url.clone(), portal_host_url(&id)] {
                 let page = dz.fetch("GET", &address).await;
                 assert_eq!(
                     page.status, 200,
@@ -258,7 +258,7 @@ async fn a_published_portal_url_is_served_by_this_emulator() {
 
             // A portal address of this shape that names no domain of this emulator: the page
             // says there is none, rather than reporting a portal nothing stands behind.
-            let absent = published_portal_url(zone_and_port, &format!("{id}-nosuchdomain"));
+            let absent = published_portal_url(base, &format!("{id}-nosuchdomain"));
             let missing = dz.fetch("GET", &absent).await;
             assert_eq!(
                 missing.status, 404,
@@ -279,7 +279,7 @@ async fn a_published_portal_url_is_served_by_this_emulator() {
 /// record currently carries and stops being served once the domain is gone.
 #[tokio::test]
 async fn the_portal_page_follows_the_stored_domain() {
-    let (base, zone_and_port) = EMULATOR_ENDPOINTS[0];
+    let base = EMULATOR_ENDPOINTS[0];
     let dz = Emulator::served_at(base);
     let created = dz.create_domain(json!({ "name": "Sales" })).await;
     assert_eq!(
@@ -288,7 +288,7 @@ async fn the_portal_page_follows_the_stored_domain() {
         created.status, created.body
     );
     let id = created.s("id");
-    let url = published_portal_url(zone_and_port, &id);
+    let url = published_portal_url(base, &id);
 
     // The clock owes this domain its transition to AVAILABLE. Wait for the CONDITION, not for
     // a span: the page reports whatever the record says at the instant it is fetched.
@@ -403,10 +403,10 @@ async fn a_portal_address_is_refused_to_a_caller_that_presents_no_credential() {
     ];
     let addresses = [
         published_portal_url(
-            EMULATOR_ENDPOINTS[3].1,
+            smithy_server_runtime::UNSERVED_URL_BASE,
             "dzd_portalauth00001",
         ),
-        local_portal_url(smithy_server_runtime::UNSERVED_URL_BASE, "dzd_portalauth00001"),
+        portal_host_url("dzd_portalauth00001"),
     ];
 
     for (case, authenticated, expected) in rows {

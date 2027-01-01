@@ -242,21 +242,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is the modelled 404 rather than a change to a retired resource.
         store.expire_deleted_policy_engines_and_policies(now);
 
-        // This route is addressed to the POLICY; the engine id in the path only
-        // routes the lookup to the engine that evaluates it. So a path that does
-        // not resolve is the modelled 404 for the POLICY, named by the `policyId`
-        // the request asked for — the same resource `GetPolicy` and
-        // `DeletePolicy` name — including when the path's engine id names no
-        // engine either.
-        let record = store
+        // This route addresses a policy NESTED in the engine that evaluates it, so the
+        // engine is resolved first: a `policyEngineId` this account holds no engine under
+        // names nothing that could hold the policy, and the modelled 404 reports that
+        // ENGINE. Only once the engine resolves is an id it carries no policy under the
+        // modelled 404 for the POLICY the request asked for — the same pair `GetPolicy`
+        // and `DeletePolicy` report.
+        let engine = store
             .policy_engines
             .get_mut(&input.policy_engine_id)
-            .and_then(|engine| engine.policies.get_mut(&input.policy_id))
             .ok_or_else(|| {
-                UpdatePolicyErrorModeled::ResourceNotFoundException(crate::state::policy_not_found(
-                    &input.policy_id,
-                ))
+                UpdatePolicyErrorModeled::ResourceNotFoundException(
+                    crate::state::policy_engine_not_found(&input.policy_engine_id),
+                )
             })?;
+        let record = engine.policies.get_mut(&input.policy_id).ok_or_else(|| {
+            UpdatePolicyErrorModeled::ResourceNotFoundException(crate::state::policy_not_found(
+                &input.policy_id,
+            ))
+        })?;
 
         // A policy whose own asynchronous create, update or deletion is still under
         // way cannot take another change: the request collides with the operation

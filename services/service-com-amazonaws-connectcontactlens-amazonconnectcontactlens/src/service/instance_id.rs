@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Resolving a request's `InstanceId` to an Amazon Connect instance — the stage every
-//! request to this service passes BEFORE its body is validated against the model's own
+//! Resolving a request's `InstanceId` to an Amazon Connect instance — half of the address the
+//! front door resolves BEFORE the request's body is validated against the model's own
 //! constraints.
 //!
 //! # The rule
@@ -9,10 +9,11 @@
 //! Contact Lens is reached through Amazon Connect's own front door, which resolves the
 //! `InstanceId` the request names to an Amazon Connect instance before anything else looks
 //! at the request. An identifier that is not one an Amazon Connect instance can be
-//! addressed by resolves to no instance, and such a request is refused `UnauthorizedException`
-//! carrying the fixed text `Unauthorized` — not as a statement about the body's `@length` or
+//! addressed by resolves to no instance, and such a request is refused with the front door's
+//! own refusal ([`super::unauthorized`]) — not as a statement about the body's `@length` or
 //! `@pattern` clauses, which are never reached, and not as a statement about whether the
-//! contact has a live analysis session, which is the stage behind this one.
+//! contact has a live analysis session, which is the stage behind this one. The other half of
+//! the address, the contact under that instance, is [`super::contact_id`].
 //!
 //! An Amazon Connect instance is addressed by the identifier Amazon Connect's OWN model
 //! declares for it: a GUID, optionally prefixed by the instance's ARN
@@ -27,35 +28,13 @@
 //! instance: a well-formed identifier the account never created clears this stage and is
 //! answered by the stage behind it, which is what keeps this refusal from reporting whether
 //! an instance exists.
+//!
+//! Both forms address the SAME instance, so what the rest of this service derives from the
+//! identifier is derived from the instance itself ([`addressed_instance`]) rather than from the
+//! spelling the request used: otherwise one instance would be two resources to ask IAM about
+//! and two namespaces to hold its state under.
 
-use ::aws_smithy_runtime_api::http::{Response as RtResponse, StatusCode};
-use ::aws_smithy_types::body::SdkBody;
 use ::regex::Regex;
-
-/// The wire error code of the refusal a request whose `InstanceId` resolves to no instance
-/// is answered with. It is not a shape of this service's model — the front door refuses the
-/// call before the modelled service is reached — so it is named here rather than built from
-/// a modelled error.
-pub(super) const UNAUTHORIZED_CODE: &str = "UnauthorizedException";
-
-/// The whole message that refusal carries: fixed text, interpolating nothing from the
-/// request and nothing from stored state, so no identifier a caller submitted is echoed
-/// back by it.
-const UNAUTHORIZED_MESSAGE: &str = "Unauthorized";
-
-/// The status that refusal is answered on.
-///
-/// The recorded evidence pins the CODE and the MESSAGE of this refusal and not its status,
-/// so the status is read off the code's own class: `UnauthorizedException` carrying the
-/// fixed `Unauthorized` is the refusal an AWS REST front door's authorizer answers, which is
-/// HTTP 401 — the caller was refused, rather than the request's body (400), its permissions
-/// (403) or the resource it named (404). It is deliberately none of the five statuses this
-/// model's own errors declare, because this refusal is not one of them.
-pub(super) const UNAUTHORIZED_STATUS: u16 = 401;
-
-/// The media type this restJson1 service renders an error in
-/// (`smithy_query(query="service_info")` names `restJson1` as its only protocol).
-const JSON_CONTENT_TYPE: &str = "application/json";
 
 /// The member of this operation's input that names the instance to resolve
 /// (`smithy_query(query="operation", operation="ListRealtimeContactAnalysisSegments")`:
@@ -92,36 +71,33 @@ const CONNECT_INSTANCE_ID_PATTERN: &str = concat!(
     r"[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$"
 );
 
+/// The Amazon Connect instance `id` addresses, as that instance's OWN identifier: the GUID,
+/// whichever of the two forms above the request spelled it in.
+///
+/// This is what every value this service builds from a request's `InstanceId` is built from —
+/// the contact ARN IAM is asked about and the key the instance's stored state is held under —
+/// so the two forms the front door resolves to one instance address one resource and one
+/// namespace (see the module docs).
+///
+/// An identifier no instance can be addressed by (the form this stage refuses) addresses no
+/// instance to resolve, so it is answered as given.
+#[must_use]
+pub(crate) fn addressed_instance(id: &str) -> &str {
+    let Some(captures) = CONNECT_INSTANCE_ID.captures(id) else {
+        return id;
+    };
+    // Group 1 of the expression above is its optional ARN prefix, so what follows that prefix
+    // is the instance's own identifier; a bare GUID matched without it and is already that.
+    match captures.get(1) {
+        Some(prefix) => &id[prefix.end()..],
+        None => id,
+    }
+}
+
 /// That expression, compiled once for the whole process.
 static CONNECT_INSTANCE_ID: ::std::sync::LazyLock<Regex> = ::std::sync::LazyLock::new(|| {
     Regex::new(CONNECT_INSTANCE_ID_PATTERN).expect("the model's own expression compiles")
 });
-
-/// The wire answer to a request whose `InstanceId` resolved to no instance: the front
-/// door's own refusal, in this service's JSON envelope, carrying the code a client branches
-/// on in `x-amzn-errortype` and in the body's `__type` and the fixed message beside it.
-///
-/// Built here rather than through the framework's refusal renderer because that renderer
-/// takes the status from the protocol (400 for a constraint refusal), and this refusal is
-/// answered on [`UNAUTHORIZED_STATUS`].
-#[must_use]
-pub(super) fn unauthorized_response() -> RtResponse {
-    let body = ::serde_json::json!({
-        "__type": UNAUTHORIZED_CODE,
-        "message": UNAUTHORIZED_MESSAGE,
-    });
-    let mut response = RtResponse::new(
-        StatusCode::try_from(UNAUTHORIZED_STATUS).expect("the status is a constant of this module"),
-        SdkBody::from(body.to_string()),
-    );
-    response
-        .headers_mut()
-        .insert("content-type", JSON_CONTENT_TYPE);
-    response
-        .headers_mut()
-        .insert("x-amzn-errortype", UNAUTHORIZED_CODE);
-    response
-}
 
 #[cfg(test)]
 mod tests {
@@ -202,33 +178,62 @@ mod tests {
         }
     }
 
-    /// RULE: the refusal carries the fixed message, the code a client branches on, and the
-    /// front door's status — and echoes nothing a caller submitted.
+    /// RULE: an identifier that addresses an instance addresses it by the instance's own
+    /// identifier — the GUID — whichever of the forms it is spelled in, and nothing of the
+    /// spelling (the partition, the Region or the account the ARN carries) is part of it.
+    ///
+    /// The rows span what the rule generalises over: the form of the identifier, and the
+    /// partition, Region and account of the ARN form.
     #[test]
-    fn the_refusal_is_fixed_text_on_the_front_doors_status() {
-        let response = unauthorized_response();
-        assert_eq!(
-            response.status().as_u16(),
-            UNAUTHORIZED_STATUS,
-            "case \"the status\": expected {UNAUTHORIZED_STATUS}, got {}",
-            response.status().as_u16()
-        );
-        assert_eq!(
-            response
-                .headers()
-                .get("x-amzn-errortype")
-                .unwrap_or_default(),
-            UNAUTHORIZED_CODE,
-            "case \"the discriminator\": expected {UNAUTHORIZED_CODE:?}, got {:?}",
-            response.headers().get("x-amzn-errortype")
-        );
-        let body = response.body().bytes().unwrap_or_default().to_vec();
-        let parsed: ::serde_json::Value =
-            ::serde_json::from_slice(&body).expect("the refusal body is JSON");
-        assert_eq!(
-            parsed.get("message").and_then(::serde_json::Value::as_str),
-            Some(UNAUTHORIZED_MESSAGE),
-            "case \"the message\": expected {UNAUTHORIZED_MESSAGE:?}, got {parsed:?}"
-        );
+    fn an_identifier_addresses_the_instance_by_its_own_identifier() {
+        let guid = "4cd1aa0d-1f2e-4b3c-8d4e-5f60718293a4";
+        // (case, identifier, the instance it addresses)
+        let rows: [(&str, String, &str); 7] = [
+            ("a bare guid", guid.to_string(), guid),
+            (
+                "the instance's own arn",
+                format!("arn:aws:connect:us-east-1:000000000000:instance/{guid}"),
+                guid,
+            ),
+            (
+                "an arn in another region",
+                format!("arn:aws:connect:eu-west-1:000000000000:instance/{guid}"),
+                guid,
+            ),
+            (
+                "an arn of another account",
+                format!("arn:aws:connect:us-east-1:123456789012:instance/{guid}"),
+                guid,
+            ),
+            (
+                "a govcloud instance arn",
+                format!("arn:aws-us-gov:connect:us-gov-1:000000000000:instance/{guid}"),
+                guid,
+            ),
+            // An identifier no instance can be addressed by resolves to no instance, so there
+            // is nothing to take from it: it is answered as given.
+            ("a non-guid name", "inst-1".to_string(), "inst-1"),
+            (
+                "another service's instance arn",
+                format!("arn:aws:connectcases:us-east-1:000000000000:instance/{guid}"),
+                "arn:aws:connectcases:us-east-1:000000000000:instance/4cd1aa0d-1f2e-4b3c-8d4e-5f60718293a4",
+            ),
+        ];
+
+        for (case, id, expected) in rows {
+            let addressed = addressed_instance(&id);
+            assert_eq!(
+                addressed, expected,
+                "case {case:?}: expected addressed_instance({id:?}) to be {expected:?}, got \
+                 {addressed:?}"
+            );
+            // Taking the instance of an identifier already reduced to it changes nothing.
+            assert_eq!(
+                addressed_instance(addressed),
+                addressed,
+                "case {case:?}: expected addressing the instance to be idempotent, got {:?}",
+                addressed_instance(addressed)
+            );
+        }
     }
 }

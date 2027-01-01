@@ -21,7 +21,7 @@
 //!   in [`crate::state::screen_resource_arn`];
 //! * well formed, in the caller's account, naming no resource this store records
 //!   ([`crate::state::ComAmazonawsMpaAwsfluffycoreserviceState::records_resource`], the
-//!   one existence decision every ARN-addressed operation of this service shares) —
+//!   one existence decision every operation keyed by this member shares) —
 //!   `ResourceNotFoundException` (404).
 //!
 //! A read: it reports what the store holds and changes nothing a later caller sees,

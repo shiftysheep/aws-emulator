@@ -166,14 +166,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The cursor is scoped to THIS enumeration: the operation and the instance
         // whose permission sets it walks.
         let scope = crate::state::cursor_permission_sets(&input.instance_arn);
-        let after = crate::state::cursor_after(&scope, input.next_token.as_deref()).map_err(
-            |message| {
-                ListPermissionSetsErrorModeled::ValidationException(ValidationException {
-                    message: Some(message.to_string()),
-                    reason: None,
-                })
-            },
-        )?;
 
         let ordered: Vec<(String, String)> = {
             let mut store = state.lock();
@@ -199,6 +191,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             reason: None,
                         })
                     }
+                    crate::state::PermissionSetSurfaceRefusal::Unauthorized(instance_arn) => {
+                        ListPermissionSetsErrorModeled::AccessDeniedException(
+                            AccessDeniedException {
+                                message: Some(crate::state::instance_access_denied_message(
+                                    Self::NAME,
+                                    &instance_arn,
+                                )),
+                                reason: None,
+                            },
+                        )
+                    }
                     crate::state::PermissionSetSurfaceRefusal::NotFound(message) => {
                         ListPermissionSetsErrorModeled::ResourceNotFoundException(
                             ResourceNotFoundException {
@@ -222,6 +225,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
                 .collect()
         };
+
+        // The cursor is read only once the enumeration it belongs to is known to be SERVED:
+        // a `NextToken` is a position WITHIN this enumeration, so the resolution above is
+        // what answers a request whose instance this account holds none of, whatever the
+        // token says, and a caller that re-mints its cursor still learns why it was refused.
+        let after = crate::state::cursor_after(&scope, input.next_token.as_deref()).map_err(
+            |message| {
+                ListPermissionSetsErrorModeled::ValidationException(ValidationException {
+                    message: Some(message.to_string()),
+                    reason: None,
+                })
+            },
+        )?;
 
         let (permission_sets, next_token) =
             crate::state::page(&scope, ordered, after.as_deref(), input.max_results);

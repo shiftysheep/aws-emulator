@@ -163,9 +163,13 @@ pub enum CreateWorkspaceErrorModeled {
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
-/// (`crate::ops::create_workspace::CreateWorkspaceError`). Wrapping the modeled enum is what
-/// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type CreateWorkspaceError = crate::scaffolded::Scaffolded<CreateWorkspaceErrorModeled>;
+/// (`crate::ops::create_workspace::CreateWorkspaceError`). The shared
+/// [`crate::state::TaggingError`]: the scaffold wrapper (this operation's modelled errors, and
+/// the refusals that wrapper words) plus the class the request-validation layer in front of
+/// this service refuses a TAG COLLECTION in, which this model declares on no shape — this
+/// create is one of the two operations that carry a collection of their own
+/// (`crate::state::tag_entry_report`).
+pub type CreateWorkspaceError = crate::state::TaggingError<CreateWorkspaceErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -173,7 +177,7 @@ pub type CreateWorkspaceError = crate::scaffolded::Scaffolded<CreateWorkspaceErr
 /// this operation is implemented.
 impl From<CreateWorkspaceErrorModeled> for CreateWorkspaceError {
     fn from(modeled: CreateWorkspaceErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        Self::Scaffolded(crate::scaffolded::Scaffolded::Modeled(modeled))
     }
 }
 
@@ -338,26 +342,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateWorkspaceErrorModeled::ValidationException(refusal).into());
         }
 
-        // The request-boundary validator refuses a modelled constraint on a member,
-        // but does not walk a MAP's key and value constraints, so `TagKey` and
-        // `TagValue` are enforced here — the same check the other writer of this
-        // service's tags runs, so a pair this service refuses to associate with a
-        // workspace cannot reach the store through the create either. Nothing is
-        // minted for a refused request.
-        if let Some(refusal) = crate::state::out_of_bounds_tag_in(
+        // The request-validation layer in front of this service weighs the tags a request
+        // WRITES: a collection carrying an entry outside the window the model publishes for a
+        // `TagKey` or a `TagValue` is refused with that layer's report, naming the member it
+        // states the added tags at. The value side of an entry is a constraint on the map's
+        // value shape, so the walk ahead of this handler reports one and the door states the
+        // report (`crate::service::tag_entry_bounds`); a KEY is a path segment to that walk, so
+        // no walk ahead of a handler reports one and it is weighed here, through the one report
+        // builder both layers share. Nothing is minted for a refused request.
+        if let Some(report) = crate::state::tag_entry_report(
             input
                 .tags
                 .iter()
                 .flatten()
                 .map(|(key, value)| (key.as_str(), value.as_str())),
         ) {
-            return Err(CreateWorkspaceErrorModeled::ValidationException(refusal).into());
+            return Err(CreateWorkspaceError::tag_entry_report(report));
         }
 
         let now = ::std::time::SystemTime::now();
-        // The endpoint a workspace announces is its own DNS name in the region this request
-        // was served in (see `crate::state::announced_endpoint`).
         let region = crate::state::request_region(ctx.parts());
+
+        // `kmsKeyId` is "The ID or ARN of the Key Management Service key to use for encrypting
+        // workspace data": the member's `@length` and `@pattern` cannot say whether a key
+        // EXISTS, so the value is resolved against AWS KMS — the component that owns keys —
+        // before the workspace is minted, and a value KMS holds no key for is refused rather
+        // than stored for every read of the workspace to report it as encrypted under a key
+        // that is not there (see `crate::state::kms_key`). Asked before the store is locked,
+        // because the question travels to another service.
+        if let Some(refusal) =
+            crate::state::unresolved_kms_key(ctx, &region, input.kms_key_id.as_deref()).await
+        {
+            return Err(CreateWorkspaceErrorModeled::ValidationException(refusal).into());
+        }
+
         // What this create's `clientToken` would NAME, so a later presentation of the same
         // token can be told apart as a retry of this very request or as a different one.
         let fingerprint = crate::state::create_fingerprint(&input);
@@ -385,7 +403,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             if let Some(workspace) = store.settled_mut(&spent.workspace_id, now) {
                 return Ok(CreateWorkspaceOutput {
-                    workspace: workspace.to_description(&region),
+                    workspace: workspace.to_description(ctx),
                 });
             }
         }
@@ -475,7 +493,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             modified: now,
         };
 
-        let description = workspace.to_description(&region);
+        // The endpoint a workspace announces is an address this emulator answers its
+        // Grafana HTTP API on, read off the request this create was made by (see
+        // `crate::state::announced_endpoint`).
+        let description = workspace.to_description(ctx);
         store.workspaces.insert(id.clone(), workspace);
         if let Some(token) = input.client_token {
             store.idempotency_tokens.insert(

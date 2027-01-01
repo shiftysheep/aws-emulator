@@ -64,6 +64,9 @@ use crate::ops::start_speech_synthesis_stream::{self, StartSpeechSynthesisStream
 use service_common::event_stream::EventStreamRoute;
 use service_common::request_path;
 
+/// Whether IAM lets a request perform the action it asks for, which every operation of
+/// this service decides before it reads or writes anything.
+pub mod authorization;
 /// The accepted value set this service states when it refuses a value outside an
 /// enumerated member.
 pub mod validation;
@@ -247,8 +250,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 /// FOUR more are absent from the table for a reason of their own, and none of them is a
 /// fixed sentence this module could hold:
 ///
-/// * `AccessDeniedException` — this emulator evaluates no permission and holds no
-///   Amazon Web Services KMS key, so no call of its is denied one;
+/// * `AccessDeniedException` — its message is IAM's own sentence about the refused
+///   request, naming the caller, the action and the resource that request addressed, so
+///   it is worded where the decision is made ([`crate::service::authorization`]) rather
+///   than fixed per code here;
 /// * `ThrottlingException` — it rate-limits nobody, so no request of its is throttled;
 /// * `ValidationException` — its message is built FROM THE REQUEST, naming the member
 ///   and the value that failed, so it is worded where the refusal is made

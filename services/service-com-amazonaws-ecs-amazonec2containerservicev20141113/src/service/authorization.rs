@@ -877,16 +877,17 @@ fn not_authorized(
 /// An account setting belongs to ONE principal, and whose settings a request may name is
 /// stated by the member that names them ("In order to use this parameter, you must be the root
 /// user, or the principal", `ListAccountSettings$principalArn`) — so such an operation has to
-/// know which principal the credential the request was signed with speaks for, and whether
-/// that credential is the ACCOUNT's own rather than one principal's.
+/// know which principal the credential the request was signed with speaks for. That is a
+/// different question from what a policy PERMITS that principal: a credential nothing
+/// identity-based bounds still speaks for the one principal it resolves to, and reaches that
+/// principal's settings alone unless the principal it resolves to is the account's root user.
 #[derive(Debug, Clone)]
 pub struct CallingPrincipal {
-    /// The principal's ARN, as `sts:GetCallerIdentity` reports it for this credential.
+    /// The principal's ARN: the IAM identity the credential is of
+    /// ([`crate::state::account_setting_principal`]), which is what
+    /// `sts:GetCallerIdentity` reports for it except for a role session, whose settings are
+    /// the ROLE's.
     pub arn: String,
-    /// Set when the request presents the account's OWN published credential, which speaks for
-    /// the account rather than for one principal of it: it carries no identity policy, so
-    /// nothing in the account bounds what it may do (see the module docs).
-    pub speaks_for_the_account: bool,
 }
 
 /// The principal the credential this request was signed with speaks for ([`CallingPrincipal`]).
@@ -897,19 +898,19 @@ pub struct CallingPrincipal {
 ///
 /// A credential that speaks for NOBODY — a session whose expiry has passed — is reported as the
 /// principal that gate names it by ([`EXPIRED_CREDENTIAL_PRINCIPAL`]), which is no principal of
-/// the account: it matches no `principalArn` a request may name, and it speaks for the account
-/// no more than an ordinary user does, so such a request reaches no principal's settings but its
-/// own. Every MUTATING operation of this service is refused for it before any handler runs (an
-/// expired credential carries no identity-based document and is not among the callers this gate
-/// leaves unbounded), so nothing is ever stored under it.
+/// the account: it matches no `principalArn` a request may name, so such a request reaches no
+/// principal's settings but its own. Every MUTATING operation of this service is refused for it
+/// before any handler runs (an expired credential carries no identity-based document and is not
+/// among the callers this gate leaves unbounded), so nothing is ever stored under it.
 pub fn calling_principal<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
 ) -> CallingPrincipal {
-    let caller = caller(engine, ctx);
     CallingPrincipal {
-        speaks_for_the_account: caller.account_credential,
-        arn: caller.arn,
+        // The IAM identity the credential is OF, which for a credential obtained by assuming
+        // a role is that role rather than the session it minted
+        // ([`crate::state::account_setting_principal`]).
+        arn: crate::state::account_setting_principal(&caller(engine, ctx).arn),
     }
 }
 

@@ -19,8 +19,8 @@
 //!   `userIntentResult`, `executionSummaryResult` and `errorDetails` are absent from every read,
 //!   and `evaluationResults` carries its session counters alone;
 //! * `clientToken` is an `@idempotencyToken`: a replayed token answers with the job it
-//!   already started, while two starts carrying different tokens are two jobs even under
-//!   one `batchEvaluationName`;
+//!   already started, while a start under a `batchEvaluationName` this account already
+//!   holds a job under is refused 409 `ConflictException` naming that name;
 //! * a `batchEvaluationId` no job is held for is refused 404 `ResourceNotFoundException`
 //!   with the fixed sentence the batch-evaluation plane refuses every missed lookup with;
 //! * a DELETE is decided by the status the job is in: one that has not finished is refused
@@ -650,8 +650,8 @@ async fn a_batch_evaluation_s_status_follows_the_clock() {
     }
 }
 
-/// A replayed `clientToken` answers with the job it already started, and two starts that
-/// carry different tokens are two jobs even under one name.
+/// A replayed `clientToken` answers with the job it already started, while a FRESH token
+/// under the same name asks for a second job under one name and is refused.
 #[tokio::test]
 async fn a_replayed_client_token_answers_with_the_job_it_already_started() {
     let (router, engine) = emulator();
@@ -682,36 +682,41 @@ async fn a_replayed_client_token_answers_with_the_job_it_already_started() {
         "replayed token: expected the replay to have started no second job"
     );
 
-    // A DIFFERENT token under the same name: its own job, with its own id, and both read
-    // back.
+    // A DIFFERENT token under the same name: a second job under a name the account already
+    // holds one under, which is refused rather than started.
     request["clientToken"] = json!(OTHER_CLIENT_TOKEN);
     let (status, second) = start_batch_evaluation(&router, request).await;
     assert_eq!(
-        status, 202,
-        "second token: expected HTTP 202, got {status} with {second:?}"
+        status, 409,
+        "second token: expected HTTP 409, got {status} with {second:?}"
     );
-    let second_id = text(&second, "batchEvaluationId").to_string();
-    assert_ne!(
-        second_id, first_id,
-        "second token: expected a distinct batchEvaluationId, got {second_id:?}"
+    assert_eq!(
+        error_code(&second),
+        "ConflictException",
+        "second token: expected the modelled conflict, got {second:?}"
+    );
+    assert_eq!(
+        text(&second, "message"),
+        "A batch evaluation with name 'duplicate_name' already exists for this account.",
+        "second token: expected the sentence naming the taken name, got {second:?}"
     );
     assert_eq!(
         batch_evaluation_count(&engine),
-        2,
-        "second token: expected two jobs to be held"
+        1,
+        "second token: expected the one job started under the name to stay the only one"
     );
-    for (case, id) in [("first job", &first_id), ("second job", &second_id)] {
-        let (status, read) = get_batch_evaluation(&router, id).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected HTTP 200 reading {id:?}, got {status} with {read:?}"
-        );
-        assert_eq!(
-            text(&read, "batchEvaluationName"),
-            "duplicate_name",
-            "case {case:?}: expected the name both starts asked for, got {read:?}"
-        );
-    }
+
+    // The job the name belongs to is unchanged and still reads back.
+    let (status, read) = get_batch_evaluation(&router, &first_id).await;
+    assert_eq!(
+        status, 200,
+        "expected HTTP 200 reading {first_id:?}, got {status} with {read:?}"
+    );
+    assert_eq!(
+        text(&read, "batchEvaluationName"),
+        "duplicate_name",
+        "expected the name the first start asked for, got {read:?}"
+    );
 }
 
 /// A `batchEvaluationId` no job is held for is refused 404 `ResourceNotFoundException`

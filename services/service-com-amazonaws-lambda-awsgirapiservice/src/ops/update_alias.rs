@@ -19,11 +19,13 @@
 //! refused with the modelled `PreconditionFailedException` (412). That is what makes an
 //! alias safe to retarget concurrently, and it is the ONLY failure that error is
 //! modelled for. The precondition is decided once the alias it is a conditional over AND
-//! the versions the request names have been resolved: a version the function never
-//! published is refused `ResourceNotFoundException` whatever revision the caller holds,
-//! because that fault is permanent and no reread of the alias corrects it, while a caller
-//! whose view of the alias is merely stale is told so rather than told about a value it
-//! derived from that stale view.
+//! the version the request states FOR that alias have been resolved: a `FunctionVersion`
+//! the function never published is refused `ResourceNotFoundException` whatever revision
+//! the caller holds, because that fault is permanent and no reread of the alias corrects
+//! it, while a caller whose view of the alias is merely stale is told so rather than told
+//! about a value it derived from that stale view — the whole routing configuration
+//! included, the second versions it names among them, which are therefore read after the
+//! precondition.
 //!
 //! ## Shape of an operation
 //!
@@ -287,26 +289,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        // "The function version that the alias invokes" has to be one the function has:
-        // its unpublished version, or one it published. Resolved BEFORE the request's
-        // optional `RevisionId` precondition over the alias: a version the function never
-        // published is a permanent fault of the request that no reread of the alias can
-        // correct, so it is reported whatever revision the caller holds — the same answer a
-        // request carrying no revision at all earns. The versions a routing configuration
-        // NAMES are resolved with it, for the same reason.
-        for requested in input
-            .function_version
-            .as_deref()
-            .into_iter()
-            .chain(
-                input
-                    .routing_config
-                    .as_ref()
-                    .and_then(|routing| routing.additional_version_weights.as_ref())
-                    .into_iter()
-                    .flat_map(|weights| weights.keys().map(String::as_str)),
-            )
-        {
+        // "The function version that the alias invokes" has to be one the function has: its
+        // unpublished version, or one it published. The version the REQUEST states for the
+        // alias is resolved BEFORE the request's optional `RevisionId` precondition over that
+        // alias: a version the function never published is a permanent fault of the request
+        // that no reread of the alias can correct, so it is reported whatever revision the
+        // caller holds — the same answer a request carrying no revision at all earns.
+        if let Some(requested) = input.function_version.as_deref() {
             if record.config_of(requested).is_none() {
                 return Err(not_found(format!(
                     "Function not found: {}",
@@ -317,10 +306,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Only update the alias if the revision ID matches the ID that's specified": the
         // precondition is a conditional over the ALIAS, so it is decided once that alias and
-        // the versions the request names have been resolved — a caller holding a revision the
-        // alias has already moved past is told its view is stale rather than told about a
-        // value it derived from that stale view. It is also what makes one of two conflicting
-        // writes the winner. The refusal is the one sentence every operation taking a
+        // the version the request states for it have been resolved — a caller holding a
+        // revision the alias has already moved past is told its view is stale rather than told
+        // about a value it derived from that stale view. It is also what makes one of two
+        // conflicting writes the winner. Everything the request states ABOUT the routing
+        // configuration is judged after it, the second versions that configuration names
+        // included, because each of those values is one the caller computed from the view the
+        // precondition is about. The refusal is the one sentence every operation taking a
         // `RevisionId` precondition on a function or an alias states
         // (`state::CONFIGURATION_REVISION_PRECONDITION_MESSAGE`).
         if let Some(expected) = input.revision_id.as_deref() {
@@ -343,7 +335,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The version this alias will invoke once the call is applied: the one the
-        // request states, or the one it already invokes. Both were resolved above.
+        // request states, or the one it already invokes.
         let stored_version = record
             .aliases
             .get(&input.name)
@@ -388,39 +380,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .clone()
             .unwrap_or(held_version_weights);
         let additional_version_weights = stated_version_weights;
-        {
-            let weights = &effective_version_weights;
-            if weights.len() > crate::state::MAX_ALIAS_ADDITIONAL_VERSIONS {
+
+        // Two of those criteria are about that configuration ALONE — the version the alias
+        // invokes, and how many second versions the weights name — so neither needs a version
+        // resolved against the function to be decided, and both are therefore decided AHEAD of
+        // every criterion that does, exactly as `CreateAlias` decides them: a request breaking
+        // one of them is told which rule it broke rather than told that a second version it
+        // named cannot be found. The order the two are read in is the one
+        // `crate::state::routing_configuration_refusal` states.
+        if let Some(message) = crate::state::routing_configuration_refusal(
+            &target_version,
+            effective_version_weights.len(),
+        ) {
+            return Err(invalid_parameter(message));
+        }
+
+        // The criteria the versions the configuration NAMES are read against, which is why
+        // they are applied here rather than with the two above: each one is about a version's
+        // stored configuration.
+        for additional in effective_version_weights.keys() {
+            if *additional == target_version {
                 return Err(invalid_parameter(
-                    crate::state::TOO_MANY_ADDITIONAL_VERSIONS_MESSAGE.to_string(),
+                    crate::state::routing_includes_invoked_version_message(additional),
                 ));
             }
-            for additional in weights.keys() {
-                if target_version == crate::state::VERSION_LATEST {
-                    return Err(invalid_parameter(
-                        crate::state::WEIGHTED_ALIAS_ON_UNPUBLISHED_MESSAGE.to_string(),
-                    ));
-                }
-                if *additional == target_version {
-                    return Err(invalid_parameter(
-                        crate::state::routing_includes_invoked_version_message(additional),
-                    ));
-                }
-                if record.config_of(additional).is_none() {
-                    return Err(not_found(format!(
-                        "Function not found: {}",
-                        record.versioned_arn(additional)
-                    )));
-                }
-                // The versions one alias splits its invocations between agree on how an
-                // invocation is CARRIED OUT — the principal it runs as, where a failed
-                // asynchronous event is written — exactly as `CreateAlias` requires of them
-                // (`crate::state::weighted_alias_versions`).
-                if let Some(message) =
-                    crate::state::weighted_versions_refusal(record, &target_version, additional)
-                {
-                    return Err(invalid_parameter(message));
-                }
+            if record.config_of(additional).is_none() {
+                return Err(not_found(format!(
+                    "Function not found: {}",
+                    record.versioned_arn(additional)
+                )));
+            }
+            // The versions one alias splits its invocations between agree on how an
+            // invocation is CARRIED OUT — the principal it runs as, where a failed
+            // asynchronous event is written — exactly as `CreateAlias` requires of them
+            // (`crate::state::weighted_alias_versions`).
+            if let Some(message) =
+                crate::state::weighted_versions_refusal(record, &target_version, additional)
+            {
+                return Err(invalid_parameter(message));
             }
         }
 

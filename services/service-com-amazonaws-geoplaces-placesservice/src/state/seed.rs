@@ -1060,10 +1060,16 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
         PlaceRecord::new(
             "Capitol Way S",
             PLACE_TYPE_STREET,
-            [-122.902_60, 47.037_90],
-            street_in(&olympia, "", "Capitol Way S", "98501", Some("Downtown")),
+            [-122.900_79, 47.038_97],
+            street_in(
+                &olympia,
+                "",
+                "Capitol Way S",
+                "98501",
+                Some("Downtown Olympia"),
+            ),
         )
-        .with_map_view([-122.903_20, 47.032_00, -122.902_00, 47.045_00])
+        .with_map_view([-122.901_69, 47.025_31, -122.900_65, 47.044_91])
         .in_time_zone(pacific),
         PlaceRecord::new(
             "Olympia",
@@ -1108,10 +1114,10 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
         PlaceRecord::new(
             "Tacoma",
             PLACE_TYPE_LOCALITY,
-            [-122.444_30, 47.252_90],
+            [-122.441_64, 47.255_17],
             tacoma.clone(),
         )
-        .with_map_view([-122.557_00, 47.152_00, -122.348_00, 47.317_00])
+        .with_map_view([-122.561_87, 47.165_61, -122.348_48, 47.318_88])
         .in_time_zone(pacific),
         PlaceRecord::new(
             "Pierce County",
@@ -1157,28 +1163,34 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
         )
         .in_time_zone(MOUNTAIN),
         PlaceRecord::new(
-            "Bannock St & W 14th Ave",
+            "W 14th Ave & Bannock St",
             PLACE_TYPE_INTERSECTION,
-            [-104.990_10, 39.738_50],
+            [-104.990_24, 39.738_46],
             crossing_in(
                 &denver,
-                &["Bannock St", "W 14th Ave"],
-                "80204",
-                Some("Golden Triangle"),
+                &["W 14th Ave", "Bannock St"],
+                // A crossing is a point on the street grid rather than a delivery
+                // address, so the place data carries no postal code on it.
+                "",
+                Some("Civic Center"),
             ),
         )
+        // A crossing's geometry is a LINE: the box encloses the run of the street
+        // it bounds, between this crossing and the next one along it.
+        .with_map_view([-104.990_34, 39.738_46, -104.990_24, 39.740_00])
         .in_time_zone(MOUNTAIN),
         PlaceRecord::new(
-            "Bannock St & W Colfax Ave",
+            "W Colfax Ave & Bannock St",
             PLACE_TYPE_INTERSECTION,
-            [-104.990_10, 39.740_30],
+            [-104.990_24, 39.740_30],
             crossing_in(
                 &denver,
-                &["Bannock St", "W Colfax Ave"],
-                "80202",
-                Some("Golden Triangle"),
+                &["W Colfax Ave", "Bannock St"],
+                "",
+                Some("Civic Center"),
             ),
         )
+        .with_map_view([-104.990_34, 39.738_46, -104.990_24, 39.740_30])
         .in_time_zone(MOUNTAIN),
     ]);
 

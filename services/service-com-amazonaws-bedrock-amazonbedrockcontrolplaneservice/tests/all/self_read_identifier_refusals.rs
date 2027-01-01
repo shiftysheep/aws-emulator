@@ -22,14 +22,24 @@
 //!   naming the type with no id behind it) and for a value outside the member's own length, and
 //!   keeps the MODELLED constraint envelope for an ARN that names a policy;
 //! * a member that admits a bare identifier BESIDE the ARN (`ModelInvocationJobIdentifier`,
-//!   `TrustedAccessProgramIdentifier`, `CustomModelDeploymentIdentifier`) is handed one of two
+//!   `TrustedAccessProgramIdentifier`, `CustomModelDeploymentIdentifier`, `ProjectIdentifier`,
+//!   `ModelIdentifier`, `BaseModelIdentifier`) is handed one of two
 //!   spellings: a value spelled as
 //!   that resource's own ARN is one this service DOES read, so what the member's form
 //!   refused is the shape of the resource id inside it, and only the MODELLED constraint
 //!   states that; a value that is no such ARN draws the sentence. Except for the REGION: a
 //!   value of ARN form whose addressing fields place a resource in a region this endpoint does
 //!   not serve draws that family's region sentence, on the families recorded answering one,
-//!   whatever the member's form then makes of the resource id behind those fields.
+//!   whatever the member's form then makes of the resource id behind those fields;
+//! * a member the model constrains by a `@length` and NO expression at all
+//!   (`GetResourcePolicy$resourceArn`) declares that bound and the ARN it documents as its
+//!   whole form, so a value it refuses that this service could not read as an ARN draws the
+//!   sentence, while an ARN it READ keeps the modelled bound's own clause.
+//!
+//! A family whose refusals word an ARN apart from an identifier of another spelling states two
+//! sentences for the values it covers, and which one follows from whether the value is SPELLED
+//! as an ARN: the model-identifier family reports the ARN it cannot use for one that is and the
+//! model identifier it could not read for one that is not.
 //!
 //! Both sides are recorded behaviour (`simparity-wire-aws-v1`), not modelled rules: the
 //! model declares these shapes exactly as it declares the identifier shapes whose refusals
@@ -47,13 +57,15 @@
 //!
 //! # What the table below generalises over
 //!
-//! One row per independent input along the axes the rule spans: the member FORM (four
-//! shapes, three of which admit a bare identifier beside the ARN and one of which does not),
-//! the OPERATION and METHOD reaching it (eleven operations over GET, POST, PUT and DELETE),
-//! the BINDING carrying it (a URI path label, a label with a sub-resource segment behind it,
-//! and a query parameter), the CONSTRAINT CLASS the value breaks (the member's `@pattern`,
-//! its `@length` maximum and its `@length` minimum), the REGION and PARTITION the value names
-//! (this endpoint's own and others), and the FORM of the value (a filler
+//! One row per independent input along the axes the rule spans: the member FORM (seven
+//! shapes — five that admit a bare identifier beside the ARN, one that admits nothing but the
+//! ARN and one the model constrains by a `@length` alone),
+//! the OPERATION and METHOD reaching it (sixteen operations over GET, POST, PUT, PATCH and
+//! DELETE), the BINDING carrying it (a URI path label, a label with a sub-resource segment
+//! behind it, a query parameter and a request BODY member), the CONSTRAINT CLASS the value
+//! breaks (the member's `@pattern`, its `@length` maximum and its `@length` minimum), the
+//! REGION and PARTITION the value names (this endpoint's own and others), and the FORM of the
+//! value (a filler
 //! string, a bare identifier of the wrong case or length, an ARN of another service, an ARN
 //! of the family whose resource id is not one, an ARN carrying a version suffix that is not
 //! one, and the ARN of a resource of another family).
@@ -122,6 +134,71 @@ const DEPLOYMENT_IDENTIFIER_EXPRESSION: &str = "(arn:aws(|-us-gov|-cn|-iso|-iso-
 /// (`smithy_query(query="operation",operation="GetCustomModelDeployment")`).
 const DEPLOYMENT_IDENTIFIER_MAX_LENGTH: usize = 93;
 
+/// What this service answers for a value submitted to a member that IDENTIFIES A MODEL that it
+/// could not read as one (`crate::state::INVALID_MODEL_IDENTIFIER_MESSAGE`), pinned here for the
+/// same reason as the sentences above — the trailing full stop included.
+const INVALID_MODEL_IDENTIFIER: &str = "The provided model identifier is invalid.";
+
+/// `ProjectIdentifier`'s `@pattern`, as the model declares it
+/// (`smithy_query(query="shape",shape="ProjectIdentifier")`), and the same expression as a
+/// requirement clause quotes it — the anchors at its two ends removed.
+const PROJECT_IDENTIFIER_EXPRESSION: &str =
+    r"([a-zA-Z0-9_-]+|arn:aws(-[^:]+)?:bedrock:[0-9a-z-]{1,20}:[0-9]{12}:project/[a-zA-Z0-9_-]+)";
+
+/// `ModelIdentifier`'s `@pattern`, as the model declares it
+/// (`smithy_query(query="shape",shape="ModelIdentifier")`). Like the deployment identifier's,
+/// this one anchors its ALTERNATION rather than a single group, so it is spelled here as the
+/// model spells it.
+const MODEL_IDENTIFIER_PATTERN: &str = "^arn:aws(-[^:]+)?:bedrock:[a-z0-9-]{1,20}:(([0-9]{12}:custom-model/((imported)|([a-z0-9-]{1,63}[.]{1}[a-z0-9-]{1,63}))(([:][a-z0-9-]{1,63}){0,2})?/[a-z0-9]{12})|(:foundation-model/([a-z0-9-]{1,63}[.]{1}[a-z0-9-]{1,63}([.]?[a-z0-9-]{1,63})([:][a-z0-9-]{1,63}){0,2})))|(([a-z0-9-]{1,63}[.]{1}[a-z0-9-]{1,63}([.]?[a-z0-9-]{1,63})([:][a-z0-9-]{1,63}){0,2}))|(([0-9a-zA-Z][_-]?)+)$";
+
+/// `BaseModelIdentifier`'s `@pattern`, as the model declares it
+/// (`smithy_query(query="shape",shape="BaseModelIdentifier")`): the same family at the member a
+/// customization job names the model it trains from by.
+const BASE_MODEL_IDENTIFIER_PATTERN: &str = "^(arn:aws(-[^:]+)?:bedrock:[a-z0-9-]{1,20}:(([0-9]{12}:custom-model/([a-z0-9-]{1,63}[.]{1}[a-z0-9-]{1,63}([.]?[a-z0-9-]{1,63})([:][a-z0-9-]{1,63}){0,2})/[a-z0-9]{12})|(:foundation-model/[a-z0-9-]{1,63}[.]{1}[a-z0-9-]{1,63}([:][a-z0-9-]{1,63}){0,2})))|([a-z0-9-]{1,63}[.]{1}[a-z0-9-]{1,63}([.]?[a-z0-9-]{1,63})([:][a-z0-9-]{1,63}){0,2})|(([0-9a-zA-Z][_-]?)+)$";
+
+/// The `@length` maxima the four members these rows add declare
+/// (`smithy_query(query="operation",operation="ArchiveProject,DeleteCustomModel,CreateModelCustomizationJob,GetResourcePolicy")`).
+const PROJECT_IDENTIFIER_MAX_LENGTH: usize = 2048;
+const MODEL_IDENTIFIER_MAX_LENGTH: usize = 2048;
+const BASE_MODEL_IDENTIFIER_MAX_LENGTH: usize = 2048;
+const RESOURCE_POLICY_ARN_MAX_LENGTH: usize = 255;
+
+/// A `project` ARN of the Region the suite addresses, naming `id`.
+fn project_arn(id: &str) -> String {
+    format!("arn:aws:bedrock:{REGION}:{ACCOUNT}:project/{id}")
+}
+
+/// A well-formed ARN of one of this service's own resources, of exactly `length` characters:
+/// the padding goes into the resource id, which the member carrying it declares no expression
+/// over, so the value stays an ARN this service READS whatever its length.
+fn padded_resource_arn(length: usize) -> String {
+    let base = format!("arn:aws:bedrock:{REGION}:{ACCOUNT}:guardrail/");
+    let arn = format!("{base}{}", "a".repeat(length - base.len()));
+    assert_eq!(
+        arn.len(),
+        length,
+        "the padded ARN must be exactly {length} characters, got {}",
+        arn.len()
+    );
+    arn
+}
+
+/// The body a customization job's create carries beside the base model it names, so the
+/// request is refused for that member rather than for a member it omitted
+/// (`smithy_query(query="operation",operation="CreateModelCustomizationJob")`: `jobName`,
+/// `customModelName`, `roleArn`, `baseModelIdentifier`, `trainingDataConfig` and
+/// `outputDataConfig` are the required members).
+fn customization_job_body(base_model_identifier: &str) -> Value {
+    json!({
+        "jobName": "self-read-identifier-probe",
+        "customModelName": "SelfReadIdentifierProbe",
+        "baseModelIdentifier": base_model_identifier,
+        "roleArn": format!("arn:aws:iam::{ACCOUNT}:role/bedrock-customization"),
+        "trainingDataConfig": { "s3Uri": "s3://customization-data/train.jsonl" },
+        "outputDataConfig": { "s3Uri": "s3://customization-output/" },
+    })
+}
+
 /// The `@length` maxima the three members declare
 /// (`smithy_query(query="operation",operation="ExportAutomatedReasoningPolicyVersion,StopModelInvocationJob,PutTrustedAccessProgramAccountEnrollment")`).
 const POLICY_ARN_MAX_LENGTH: usize = 2048;
@@ -187,6 +264,11 @@ enum Expect {
         member: &'static str,
         expression: &'static str,
     },
+    /// 400 `ValidationException` whose `$.message` is EXACTLY the one-violation constraint
+    /// envelope over the member's POSITION and the `@length` MAXIMUM the model declares for it:
+    /// the value is one this service READ — an ARN it could use, merely longer than the member
+    /// admits — so only that modelled bound refused it.
+    LengthEnvelope { member: &'static str, max: usize },
     /// The identifier is one this service reads, so the request reaches the operation, which
     /// answers for the resource it names (a 404 for one nothing created, a 501 while the
     /// operation is scaffolded) instead of refusing the input.
@@ -643,6 +725,141 @@ fn cases() -> Vec<Case> {
             body: None,
             expect: Expect::Sentence(ARN_NOT_SERVED_FOR_REGION),
         },
+        // ---- `ProjectIdentifier`: the project's ARN or a bare id --------------------
+        Case {
+            // RECORDED: the ARCHIVE of a project, the operation the probe addressed, with a
+            // `projectIdentifier` one character past the member's own `@length`.
+            case: "a project identifier past its member's length, archived (recorded)",
+            method: "POST",
+            path: format!(
+                "/projects/{}/archive",
+                label(&filler(PROJECT_IDENTIFIER_MAX_LENGTH + 1))
+            ),
+            body: None,
+            expect: Expect::Sentence(PROVIDED_ARN_INVALID),
+        },
+        Case {
+            // Inside that length and outside the expression, and no ARN of a project: still a
+            // value this service could not read as the identifier of one.
+            case: "a project identifier carrying a character its form refuses, archived",
+            method: "POST",
+            path: format!("/projects/{}/archive", label("not.a.project.id")),
+            body: None,
+            expect: Expect::Sentence(PROVIDED_ARN_INVALID),
+        },
+        Case {
+            // The value IS a project ARN, so this service read it and the MEMBER's modelled
+            // form is what refused the project id inside it.
+            case: "a project ARN whose project id is not one, archived",
+            method: "POST",
+            path: format!("/projects/{}/archive", label(&project_arn("not.an.id"))),
+            body: None,
+            expect: Expect::PatternEnvelope {
+                member: "projectIdentifier",
+                expression: PROJECT_IDENTIFIER_EXPRESSION,
+            },
+        },
+        Case {
+            // The same class of value on ANOTHER operation reaching the same shape: the
+            // OPERATION decides which entry words its refusals, and the read of a project is
+            // not the one this family's sentence is recorded for, so the member's own modelled
+            // clause stands.
+            case: "a project identifier its form refuses, read",
+            method: "GET",
+            path: format!("/projects/{}", label("not.a.project.id")),
+            body: None,
+            expect: Expect::PatternEnvelope {
+                member: "projectIdentifier",
+                expression: PROJECT_IDENTIFIER_EXPRESSION,
+            },
+        },
+        // ---- `ModelIdentifier` and `BaseModelIdentifier`: a model's ARN or a bare name ----
+        Case {
+            // RECORDED: the DELETE of a custom model, the operation the probe addressed, with a
+            // `modelIdentifier` past the member's own `@length`. The value is no ARN, so what
+            // is reported is the model identifier this service could not read.
+            case: "a model identifier past its member's length, deleted (recorded)",
+            method: "DELETE",
+            path: format!(
+                "/custom-models/{}",
+                label(&filler(MODEL_IDENTIFIER_MAX_LENGTH + 1))
+            ),
+            body: None,
+            expect: Expect::Sentence(INVALID_MODEL_IDENTIFIER),
+        },
+        Case {
+            // Inside that length, outside the expression and no ARN: the same sentence, so the
+            // constraint class the value breaks does not change the words.
+            case: "a model identifier carrying characters its form refuses, deleted",
+            method: "DELETE",
+            path: format!("/custom-models/{}", label("NOT.A.MODEL")),
+            body: None,
+            expect: Expect::Sentence(INVALID_MODEL_IDENTIFIER),
+        },
+        Case {
+            // SPELLED as an ARN and no ARN of a model: the family words those two apart, so
+            // what is reported is the ARN this service cannot use.
+            case: "another service's ARN submitted to a model identifier, deleted",
+            method: "DELETE",
+            path: format!(
+                "/custom-models/{}",
+                label(&format!("arn:aws:iam::{ACCOUNT}:role/not-a-model"))
+            ),
+            body: None,
+            expect: Expect::Sentence(PROVIDED_ARN_INVALID),
+        },
+        Case {
+            // RECORDED: the customization job's create, with a `baseModelIdentifier` past the
+            // member's own `@length` — the same family read at a BODY member rather than at a
+            // URI label.
+            case: "a base model identifier past its member's length, submitted (recorded)",
+            method: "POST",
+            path: "/model-customization-jobs".to_string(),
+            body: Some(customization_job_body(&filler(
+                BASE_MODEL_IDENTIFIER_MAX_LENGTH + 1,
+            ))),
+            expect: Expect::Sentence(INVALID_MODEL_IDENTIFIER),
+        },
+        Case {
+            // The same body member, inside that length and outside the expression.
+            case: "a base model identifier its form refuses, submitted",
+            method: "POST",
+            path: "/model-customization-jobs".to_string(),
+            body: Some(customization_job_body("NOT.A.BASE.MODEL")),
+            expect: Expect::Sentence(INVALID_MODEL_IDENTIFIER),
+        },
+        // ---- `resourceArn`: a member the model constrains by a `@length` alone -------
+        Case {
+            // RECORDED: the read of a resource policy, whose `resourceArn` declares a
+            // `@length` and NO expression at all — so every value its form refuses is one past
+            // that bound, and a value this service could not read as an ARN is reported as the
+            // ARN it is not.
+            case: "a resource policy ARN past its member's length that is no ARN, read \
+                   (recorded)",
+            method: "GET",
+            path: format!(
+                "/resource-policy/{}",
+                label(&filler(RESOURCE_POLICY_ARN_MAX_LENGTH + 1))
+            ),
+            body: None,
+            expect: Expect::Sentence(PROVIDED_ARN_INVALID),
+        },
+        Case {
+            // RECORDED the other way round: a well-formed ARN of one of this service's own
+            // resources, one character past the same bound — an ARN this service READ, so what
+            // the request broke is the member's own modelled bound and the clause states it.
+            case: "a well-formed resource ARN past that length, read (recorded)",
+            method: "GET",
+            path: format!(
+                "/resource-policy/{}",
+                label(&padded_resource_arn(RESOURCE_POLICY_ARN_MAX_LENGTH + 1))
+            ),
+            body: None,
+            expect: Expect::LengthEnvelope {
+                member: "resourceArn",
+                max: RESOURCE_POLICY_ARN_MAX_LENGTH,
+            },
+        },
         // ---- the identifiers this service DOES read --------------------------------
         Case {
             case: "a well-formed policy ARN nothing minted, exported",
@@ -833,6 +1050,27 @@ async fn assert_row(emu: &Emulator, case: &Case) {
                 message(&reply)
             );
         }
+        Expect::LengthEnvelope { member, max } => {
+            assert_eq!(
+                (reply.status, reply.error.as_deref()),
+                (400, Some("ValidationException")),
+                "case {:?}: expected 400 ValidationException, got {} {:?}",
+                case.case,
+                reply.status,
+                reply.body
+            );
+            let expected = format!(
+                "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
+                 Member must have length less than or equal to {max}"
+            );
+            assert_eq!(
+                message(&reply),
+                expected,
+                "case {:?}: expected the message {expected:?}, got {:?}",
+                case.case,
+                message(&reply)
+            );
+        }
     }
 }
 
@@ -921,6 +1159,24 @@ fn every_catalogued_form_is_the_expression_the_model_declares() {
             DEPLOYMENT_IDENTIFIER_PATTERN.to_string(),
             Some("GetCustomModelDeployment"),
             DEPLOYMENT_IDENTIFIER_INVALID,
+        ),
+        (
+            "ProjectIdentifier",
+            format!("^{PROJECT_IDENTIFIER_EXPRESSION}$"),
+            Some("ArchiveProject"),
+            PROVIDED_ARN_INVALID,
+        ),
+        (
+            "ModelIdentifier",
+            MODEL_IDENTIFIER_PATTERN.to_string(),
+            Some("DeleteCustomModel"),
+            INVALID_MODEL_IDENTIFIER,
+        ),
+        (
+            "BaseModelIdentifier",
+            BASE_MODEL_IDENTIFIER_PATTERN.to_string(),
+            Some("CreateModelCustomizationJob"),
+            INVALID_MODEL_IDENTIFIER,
         ),
     ];
     for (shape, expression, operation, sentence) in rows {

@@ -1106,10 +1106,9 @@ async fn converse_reports_max_tokens_only_for_a_completion_the_ceiling_cut_off()
 
 /// RULE (same ceiling rule, on the `InvokeModel` surface): the generation cap a
 /// model family's own request body carries is a ceiling too, so that family's
-/// length stop reason is reported only for a turn the cap is what ended — one that
-/// spent the cap down to its last token with more of the completion left to say —
-/// and a cap the turn left room in, like a cap the whole completion fits inside, is
-/// answered with the family's completed stop reason.
+/// length stop reason is reported for every turn that cap cut short — one that spent
+/// the cap with more of the completion left to say — and a cap the whole completion
+/// fits inside is answered with the family's completed stop reason.
 #[tokio::test]
 async fn invoke_model_reports_a_length_stop_only_for_a_completion_the_cap_cut_off() {
     let router = emulator();
@@ -1117,10 +1116,11 @@ async fn invoke_model_reports_a_length_stop_only_for_a_completion_the_cap_cut_of
 
     // One row per family, each sent with caps at and just below the shortest
     // completion — which that sentence alone spends in full, with the rest of the
-    // completion left to say, so generation runs into them — with a cap one token
-    // above it, which the turn leaves a token of room in, and one far above any
-    // completion, which the whole completion fits inside. The cap member per family
-    // is the one `state::body_max_token_pointers` documents.
+    // completion left to say, so generation runs into them — with caps one token and
+    // a dozen tokens above it, which the rest of the completion does not fit inside
+    // either, and one far above any completion, which the whole completion fits
+    // inside. The cap member per family is the one
+    // `state::body_max_token_pointers` documents.
     let rows: &[(&str, state::ModelFamily, &str, &str, &str)] = &[
         (
             "anthropic messages",
@@ -1169,9 +1169,10 @@ async fn invoke_model_reports_a_length_stop_only_for_a_completion_the_cap_cut_of
     for (case, family, model_id, template, stop_pointer) in rows {
         for (cap, cut_off) in [
             (floor, true),
-            (floor + 1, false),
+            (floor + 1, true),
             (floor - 1, true),
             (1, true),
+            (20, true),
             (512, false),
         ] {
             let case = format!("{case} at a cap of {cap}");

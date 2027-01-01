@@ -51,7 +51,13 @@
 //!
 //! This service publishes no resource-based policy of its own — the model declares no
 //! policy operation and no policy member — so the decision here is the identity-based one
-//! alone.
+//! alone, for a call addressed at a resource of the account this emulator serves. A call
+//! addressed at a resource of ANOTHER account is the one case where the identity-based
+//! decision is not the whole of it: such a call is permitted by the account that HOLDS the
+//! resource, and this emulator serves one account and holds no policy of any other, so there
+//! is no grant for it to read and the call is refused whatever the caller's own documents say
+//! ([`authorize_addressed_account`], asked by the operations whose own members name the
+//! account the resource belongs to).
 //!
 //! ## The callers this gate does not bound
 //!
@@ -251,6 +257,56 @@ pub fn secret_read_denial<Eng: Send + Sync + 'static>(
     )
     .err()
     .and_then(|refused| not_authorized(&refused, SECRET_READ_ACTION, secret_arn).message)
+}
+
+/// Whether `resource` names a resource of an account OTHER than the one this emulator serves.
+///
+/// An ARN whose account field is EMPTY names an account-less resource — a type AWS writes that
+/// way is addressable in the account that holds it — and a value that is no ARN at all names no
+/// account either, so neither is another account's.
+fn names_another_account(resource: &str) -> bool {
+    ::service_common::arn::parse(resource).is_some_and(|parsed| {
+        !parsed.account.is_empty() && parsed.account != ::engine::emulator_account_id()
+    })
+}
+
+/// Authorize a request whose own members NAME the account the resource it addresses belongs
+/// to, on the ARN those members address ([`super::addressed_runtime_arn`]).
+///
+/// A call addressed at a resource of ANOTHER account is one the account that HOLDS the
+/// resource permits: "to grant access to a resource in another account, you must attach a
+/// resource-based policy to that resource, or make the request with a principal of that
+/// account" — an identity-based grant alone never reaches across accounts, however wide it
+/// is. This emulator serves ONE account and holds no policy of any other, so no such grant
+/// exists for it to read and the call is refused. RECORDED: the refusal is the sentence
+/// naming the principal that signed, the action it asked for and the resource it addressed,
+/// with no clause about which of IAM's rules withheld the grant
+/// ([`iam::not_authorized_to_perform`]) — the resource is in an account this emulator holds
+/// no document of, so there is no rule of its own to name.
+///
+/// A call addressed at a resource of this account is decided exactly as [`authorize`] decides
+/// one.
+///
+/// The resource is taken from the REQUEST, as every other decision of this gate takes it, so a
+/// refused call still discloses nothing about what exists in the account it addressed — and
+/// that is also what lets the decision precede the walk that judges the request's members.
+pub fn authorize_addressed_account<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    resource: &str,
+) -> Result<(), AccessDeniedException> {
+    let action = action_of(operation);
+    if names_another_account(resource) {
+        return Err(AccessDeniedException {
+            message: Some(iam::not_authorized_to_perform(
+                &caller(engine, ctx).arn,
+                &action,
+                resource,
+            )),
+        });
+    }
+    authorize(engine, ctx, operation, resource)
 }
 
 /// Authorize this request on `resource`, where `operation` is the operation's own name

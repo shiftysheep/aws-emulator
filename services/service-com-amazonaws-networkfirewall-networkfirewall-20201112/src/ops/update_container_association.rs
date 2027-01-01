@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateContainerAssociation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateContainerAssociation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateContainerAssociation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -202,18 +193,152 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateContainerAssociation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateContainerAssociationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateContainerAssociation"))
+        // An update mints no ARN and reads nothing off the request's credential
+        // scope: the association it edits is the one already stored.
+        let _ = ctx;
+
+        // The checks that read only the SUBMITTED CONFIGURATIONS run first,
+        // before the store is reached at all — the same two the create runs, in
+        // the same order, so one set of configurations is held to one set of
+        // rules whichever call carries it. Both run before the record is touched,
+        // so a refused update leaves the stored association and its token exactly
+        // as they were.
+        if let Some(breach) = crate::state::container_associations::cluster_reference_breach(
+            &input.r#type,
+            &input.container_monitoring_configurations,
+        ) {
+            return Err(
+                UpdateContainerAssociationErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(breach),
+                    },
+                )
+                .into(),
+            );
+        }
+        if let Some(breach) = crate::state::container_associations::document_breach(
+            &input.container_monitoring_configurations,
+        ) {
+            return Err(
+                UpdateContainerAssociationErrorModeled::LimitExceededException(
+                    LimitExceededException {
+                        message: Some(breach),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                UpdateContainerAssociationErrorModeled::InternalServerError(InternalServerError {
+                    message: Some("the container association store is unavailable".to_string()),
+                })
+                .into(),
+            );
+        };
+        let mut state = state.lock();
+
+        // The association this call edits is identified exactly the way every
+        // other operation on one identifies it.
+        let key = state
+            .resolve_container_association(
+                input.container_association_name.as_deref(),
+                input.container_association_arn.as_deref(),
+            )
+            .map_err(update_lookup_error)?;
+        let Some(record) = state.container_associations.get_mut(&key) else {
+            return Err(
+                UpdateContainerAssociationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // "You can't change the container type after creation", so a request
+        // naming another type than the association was created with is a bad
+        // request rather than a change.
+        if input.r#type != record.monitoring_type {
+            return Err(
+                UpdateContainerAssociationErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(
+                            crate::state::container_associations::IMMUTABLE_TYPE_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // `UpdateToken` is required here: the token "marks the state of the
+        // container association resource at the time of the request", so an
+        // update is always conditional on the caller having read the association
+        // it is editing. The two ways a presented token can be wrong are
+        // different to a caller: one this association issued and has since
+        // superseded means it "has changed since you last retrieved it", which
+        // the model answers with `InvalidTokenException`, while a token it never
+        // issued marks no state of this resource at all and is a value that
+        // "isn't valid in the context of the request" — the bad request
+        // `InvalidRequestException` documents.
+        if let Some(breach) = record.update_token_breach(&input.update_token) {
+            let message = Some(crate::state::INVALID_TOKEN_MESSAGE.to_string());
+            return Err(match breach {
+                crate::state::container_associations::UpdateTokenBreach::Superseded => {
+                    UpdateContainerAssociationErrorModeled::InvalidTokenException(
+                        InvalidTokenException { message },
+                    )
+                }
+                crate::state::container_associations::UpdateTokenBreach::Unknown => {
+                    UpdateContainerAssociationErrorModeled::InvalidRequestException(
+                        InvalidRequestException { message },
+                    )
+                }
+            }
+            .into());
+        }
+
+        // The configurations the request carries REPLACE the stored ones, which
+        // is what makes the documented edit cycle — describe the association,
+        // change its configurations, send them back — mean what it says. The name
+        // cannot change, and the two optional members replace what was stored only
+        // when the request carries them.
+        record.monitoring_configurations = input.container_monitoring_configurations;
+        if input.description.is_some() {
+            record.description = input.description;
+        }
+        if input.tags.is_some() {
+            record.tags = input.tags;
+        }
+        // The change propagates to the monitored clusters, so the association
+        // leaves its terminal status and the clock owes it the move back; nothing
+        // sleeps for that.
+        let now = ::std::time::SystemTime::now();
+        record.status =
+            crate::state::container_associations::CONTAINER_ASSOCIATION_UPDATING.to_string();
+        record.mint_update_token();
+        record.last_updated_time = now;
+        record.active_at = now + crate::state::container_associations::CONTAINER_ASSOCIATION_SPAN;
+
+        Ok(UpdateContainerAssociationOutput {
+            container_association_name: Some(record.association_name.clone()),
+            container_association_arn: Some(record.association_arn.clone()),
+            description: record.description.clone(),
+            r#type: Some(record.monitoring_type.clone()),
+            container_monitoring_configurations: Some(record.monitoring_configurations.clone()),
+            status: Some(record.status.clone()),
+            tags: record.tags.clone(),
+            update_token: Some(record.update_token.clone()),
+        })
     }
 }
+
+crate::state::impl_resolve_error!(
+    update_lookup_error -> UpdateContainerAssociationError,
+    UpdateContainerAssociationErrorModeled,
+    name_member = "ContainerAssociationName",
+    arn_member = "ContainerAssociationArn"
+);

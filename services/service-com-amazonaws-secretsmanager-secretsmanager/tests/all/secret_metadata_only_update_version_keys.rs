@@ -243,12 +243,13 @@ async fn a_metadata_only_update_mints_no_version_and_leaves_every_versions_key_a
     }
 }
 
-/// The same projection read for a secret the update re-keys: naming `KmsKeyId` is what
-/// moves a version to another key, so it is the one metadata-only update that changes
-/// what `KmsKeyIds` reports — which is what keeps the default-key token a statement about
+/// The same projection read for a secret an update gives a key of its own: naming
+/// `KmsKeyId` re-points the SECRET, and the versions it already holds stay under — and go
+/// on reporting — the key each was stored under, so the only entry naming the new key is
+/// the one a later write stores. That is what keeps the default-key token a statement about
 /// the key a version is held under rather than a default the listing invents.
 #[tokio::test]
-async fn naming_a_key_on_a_metadata_only_update_moves_the_version_to_it() {
+async fn naming_a_key_on_a_metadata_only_update_leaves_every_stored_versions_key_alone() {
     let router = emulator();
     let case = "a secret created with no key and then given one";
     let name = "metadata-only/re-keyed";
@@ -294,8 +295,45 @@ async fn naming_a_key_on_a_metadata_only_update_moves_the_version_to_it() {
         vec![VersionEntry {
             version_id: created_version.clone(),
             stages: vec![AWSCURRENT.to_string()],
-            keys: vec![CUSTOMER_KEY_ID.to_string()],
+            keys: vec![DEFAULT_ENCRYPTION_KEY_ID.to_string()],
         }],
-        "case {case:?}: the version reports the key it was moved to"
+        "case {case:?}: the version goes on reporting the key it was stored under"
+    );
+    assert_eq!(
+        ok(&router, "DescribeSecret", &json!({"SecretId": name}), case).await["KmsKeyId"]
+            .as_str(),
+        Some(CUSTOMER_KEY_ID),
+        "case {case:?}: the secret itself is on the key the update named"
+    );
+
+    // The next version stored is the one that key holds, which is what the secret's
+    // configuration decides.
+    let stored_version = fresh_token();
+    ok(
+        &router,
+        "PutSecretValue",
+        &json!({
+            "SecretId": name,
+            "SecretString": "the-next-value",
+            "ClientRequestToken": stored_version.clone(),
+        }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        versions(&router, name, case).await,
+        vec![
+            VersionEntry {
+                version_id: created_version.clone(),
+                stages: vec![AWSPREVIOUS.to_string()],
+                keys: vec![DEFAULT_ENCRYPTION_KEY_ID.to_string()],
+            },
+            VersionEntry {
+                version_id: stored_version.clone(),
+                stages: vec![AWSCURRENT.to_string()],
+                keys: vec![CUSTOMER_KEY_ID.to_string()],
+            },
+        ],
+        "case {case:?}: only the version written after the key change reports that key"
     );
 }

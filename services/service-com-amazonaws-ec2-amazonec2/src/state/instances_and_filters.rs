@@ -105,11 +105,47 @@ impl InstanceRecord {
 /// ([`ComAmazonawsEc2Amazonec2State::address_scope`] is how a caller names it).
 pub const ADDRESSES_OUTSIDE_ANY_VPC: &str = "";
 
+/// How many of a reservation identifier's low bits are MIXED
+/// ([`ComAmazonawsEc2Amazonec2State::mint_reservation_id`]): twenty, five of the seventeen
+/// hexadecimal digits such an id prints — the width the long resource-id mint allots in.
+const RESERVATION_ID_MIXED_BITS: u32 = 20;
+
+/// The block an account's FIRST reservation id sits in
+/// ([`ComAmazonawsEc2Amazonec2State::mint_reservation_id`]), the part of that identifier above
+/// [`RESERVATION_ID_MIXED_BITS`] — the part that climbs once per launch.
+///
+/// A run of its own, clear of the one every resource id is allotted from, and far enough below
+/// [`HIGHEST_ALLOTTED_IDENTIFIER`] — the ceiling every identifier this store allots sits under —
+/// that the whole run a launching client can drive it along stays inside it.
+const FIRST_RESERVATION_ID_BLOCK: u64 = 0x9c_41b7 << RESERVATION_ID_MIXED_BITS;
+
+/// The prefix every reservation id carries, as `Reservation$ReservationId` reports one
+/// (`r-1234567890abcdef0`).
+pub const RESERVATION_ID_PREFIX: &str = "r";
+
 impl ComAmazonawsEc2Amazonec2State {
     /// A fresh, unused `r-` reservation id.
+    ///
+    /// The long form every reservation id EC2 issues takes: [`RESERVATION_ID_PREFIX`], a hyphen
+    /// and [`LONG_RESOURCE_ID_DIGITS`] lowercase hexadecimal digits of an identifier ALLOTTED
+    /// out of this run ([`allotted_identifier`], the layout every allotted identifier of this
+    /// crate takes) rather than of the launch count written out as a number — a count prints as
+    /// a run of `0`s with the count at its end, which is neither the form AWS hands out nor a
+    /// value a caller can tell from a figure it wrote down itself.
+    ///
+    /// The identifier still climbs once per launch, so no two launches can be handed one
+    /// reservation id and launch order is still reservation-id order.
     pub fn mint_reservation_id(&mut self) -> String {
-        self.next_reservation += 1;
-        format!("r-{:017x}", self.next_reservation)
+        self.next_reservation = self.next_reservation.saturating_add(1);
+        let identifier = allotted_identifier(
+            FIRST_RESERVATION_ID_BLOCK,
+            RESERVATION_ID_MIXED_BITS,
+            self.next_reservation,
+        );
+        format!(
+            "{RESERVATION_ID_PREFIX}-{identifier:0width$x}",
+            width = LONG_RESOURCE_ID_DIGITS
+        )
     }
 
     /// A fresh, unused `i-` instance id.

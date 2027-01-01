@@ -26,13 +26,13 @@
 //! * a destination naming a KMS key has to name one KMS resolves
 //!   ([`::service_common::kms_key::key_is_absent`]);
 //! * the destination has to be a place the reports can be STORED: a bucket the object store
-//!   holds, whose objects the permissions in force admit Amazon S3's write of — the role's own
-//!   identity-based policies and the bucket's own policy weighed together the way IAM weighs
-//!   them within one account, where an explicit `Deny` from either refuses and an `Allow` from
-//!   either grants ([`::service_common::s3_object_authorization`]). A write neither document
-//!   allows is withheld: the bucket is one the object store answered it HOLDS, so its policy was
-//!   read rather than guessed, and a bucket that admits Amazon Personalize nothing admits
-//!   nothing however little IAM says about the role.
+//!   holds, whose objects Amazon S3's write of is admitted by the role the reports are written
+//!   AS — that role's own identity-based policies have to allow the write of the objects under
+//!   the destination, since a statement in the BUCKET's policy admitting the service principal
+//!   does not stand in for the permissions of the role the service acts as — with the bucket's
+//!   own policy weighed beside them the way IAM weighs a resource policy, so an explicit `Deny`
+//!   from either refuses a write the other allows
+//!   ([`::service_common::s3_object_authorization`]).
 //!
 //! Only what the owning service ANSWERED refuses a submission: an emulator with no IAM, no
 //! object store or no KMS mounted to ask, a role this account's IAM holds nothing under and
@@ -260,10 +260,12 @@ pub const SUMMABLE_DATASET_TYPES: &[&str] = &["Interactions", "Items"];
 /// folded), so one spelling of a reserved name cannot be summable where another is not.
 ///
 /// EMULATOR-AUTHORED wording: neither the model nor a recording carries Amazon Personalize's
-/// own sentence for an expression it rejects, so each reason states the fault in the class the
-/// model does declare for it (`InvalidInputException`, "provide a valid value for the field or
-/// parameter") and names the value at fault. Replace it with the service's text once a
-/// recording shows it.
+/// own sentence for an expression whose FUNCTION or dataset type is not one it accepts, so each
+/// of those reasons states the fault in the class the model does declare for it
+/// (`InvalidInputException`, "provide a valid value for the field or parameter") and names the
+/// value at fault. Replace it with the service's text once a recording shows it. A `SUM()` of a
+/// RESERVED column is the one reason the service's own sentence is known for
+/// ([`RESERVED_COLUMN_MESSAGE`]).
 pub fn metric_expression_refusal(expression: &str) -> Option<String> {
     let trimmed = expression.trim();
     let Some((function, argument)) = split_call(trimmed) else {
@@ -305,9 +307,16 @@ pub fn metric_expression_refusal(expression: &str) -> Option<String> {
              not valid."
         ));
     }
-    reserved_column(summable, column)
-        .map(|reserved| format!("{reserved} is a reserved field and cannot be summed."))
+    reserved_column(summable, column).map(|_reserved| RESERVED_COLUMN_MESSAGE.to_string())
 }
+
+/// What a `SUM()` over a column reserved for a record's own members is refused with: the whole
+/// sentence is fixed text, naming the fields Amazon Personalize names rather than the column the
+/// expression spelled.
+///
+/// One sentence for the class, so every spelling of every reserved column reads the same.
+pub const RESERVED_COLUMN_MESSAGE: &str =
+    "The following fields cannot be used: ITEM_ID, USER_ID, TIMESTAMP, or EVENT_TYPE";
 
 /// The function name and the argument text of `expression`, or `None` for a value that is no
 /// function call at all.
@@ -330,6 +339,154 @@ fn reserved_column(dataset_type: &str, column: &str) -> Option<&'static str> {
             ::service_com_amazonaws_personalizeevents_amazonpersonalizeevents::state::RESERVED_PROPERTY_KEYS,
         )
         .find(|reserved| crate::state::names_same_field(column, reserved))
+}
+
+// ---------------------------------------------------------------------------
+// The metric set an update leaves an attribution reporting on
+// ---------------------------------------------------------------------------
+
+/// The metric as Amazon Personalize PERSISTS it: everything the request supplied, with the
+/// name and the event type upper-cased.
+///
+/// "The metric's name. The name helps you identify the metric in Amazon CloudWatch or Amazon
+/// S3" (`smithy_query(query="doc", shape="MetricAttribute", member="metricName")`) — the
+/// service identifies a metric by that name rather than by a key of its own, and reports both
+/// it and the event type it reports on upper-cased, so every read of an attribution's metrics
+/// reports ONE spelling whatever spelling the metric was created with.
+#[must_use]
+pub fn stored_metric(metric: &MetricAttribute) -> MetricAttribute {
+    MetricAttribute {
+        event_type: metric.event_type.to_uppercase(),
+        metric_name: metric.metric_name.to_uppercase(),
+        expression: metric.expression.clone(),
+    }
+}
+
+/// Whether `name` and `other` name the SAME metric: the name is the metric's identity and the
+/// service holds it in one spelling ([`stored_metric`]), so a request naming it in another
+/// spelling names the same metric.
+#[must_use]
+pub fn names_same_metric(name: &str, other: &str) -> bool {
+    name.to_uppercase() == other.to_uppercase()
+}
+
+/// The most metrics one metric attribution reports on.
+///
+/// `MetricAttributes` — the list a create supplies in ONE request and the list an update adds
+/// through — is `@length(0..10)` (`smithy_query(query="shape", shape="MetricAttributes")`), so
+/// ten is the most an attribution can be created holding, and an update that would leave it
+/// holding a set no create could have supplied is refused instead.
+pub const MAX_METRICS: usize = 10;
+
+/// Why the metric changes an `UpdateMetricAttribution` asks for cannot be applied to the
+/// attribution it names; each variant carries what its sentence names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MetricChangeRefusal {
+    /// `removeMetrics` names a metric the attribution does not report on, so there is nothing
+    /// of that name to remove.
+    NotHeld(String),
+    /// `addMetrics` names a metric the attribution would then report on twice — one the same
+    /// update does not also remove, or one the list already added.
+    AlreadyHeld(String),
+    /// The changes would leave the attribution reporting on more metrics than one holds
+    /// ([`MAX_METRICS`]), carrying how many it would then report on.
+    TooMany(usize),
+}
+
+impl MetricChangeRefusal {
+    /// The sentence this refusal is answered with: the service's own wording for the class, with
+    /// the metric the request named — or the count it asked for — as its one variable part.
+    ///
+    /// A metric the attribution does not report on reads the sentence Amazon Personalize answers
+    /// a `removeMetrics` naming one with, whose fixed text is `Metric name ` and ` doesn't
+    /// exist`. A name already in use reads the sentence this service words a taken name with
+    /// ([`crate::state::pipeline::already_exists_message`]), so an update naming one reads like
+    /// every other collision on a name.
+    ///
+    /// EMULATOR-AUTHORED wording for the set that is too large: no recording in this workspace
+    /// carries Amazon Personalize's own sentence for one, so it states the fault in the class the
+    /// model declares for it and names the count at fault. Replace it with the service's text
+    /// once a recording shows it.
+    #[must_use]
+    pub fn message(&self) -> String {
+        match self {
+            Self::NotHeld(name) => format!("Metric name {name} doesn't exist"),
+            Self::AlreadyHeld(name) => super::pipeline::already_exists_message("metric", name),
+            Self::TooMany(count) => format!(
+                "A metric attribution reports on at most {MAX_METRICS} metrics; these changes \
+                 would leave it reporting on {count}."
+            ),
+        }
+    }
+}
+
+/// Why the metric changes `add` and `remove` cannot be applied to `record`, or `None` when every
+/// one of them can.
+///
+/// The rule: an update removes the metrics it NAMES and adds the ones it carries, so every name
+/// it removes has to be one the attribution reports on, every metric it adds has to carry a name
+/// the attribution does not go on reporting on, and the set it leaves behind has to be one an
+/// attribution can hold ([`MAX_METRICS`]). The removals are weighed first because they are what
+/// the update applies first: a metric removed in the same call frees its name for the additions,
+/// which is how one metric's expression is replaced in a single update.
+///
+/// A metric is matched by its name exactly as the request spells it: `MetricAttribute$metricName`
+/// is the caller's own identifier for the metric ("the name helps you identify the metric in
+/// Amazon CloudWatch or Amazon S3" — `smithy_query(query="doc", shape="MetricAttribute",
+/// member="metricName")`), so two spellings are two metrics.
+#[must_use]
+pub fn metric_change_refusal(
+    record: &MetricAttributionRecord,
+    add: &[MetricAttribute],
+    remove: &[String],
+) -> Option<MetricChangeRefusal> {
+    for name in remove {
+        if !record
+            .metrics
+            .iter()
+            .any(|metric| names_same_metric(&metric.metric_name, name))
+        {
+            return Some(MetricChangeRefusal::NotHeld(name.clone()));
+        }
+    }
+    let mut held: Vec<String> = kept_metrics(record, remove)
+        .map(|metric| metric.metric_name.to_uppercase())
+        .collect();
+    for metric in add {
+        let name = metric.metric_name.to_uppercase();
+        if held.contains(&name) {
+            return Some(MetricChangeRefusal::AlreadyHeld(metric.metric_name.clone()));
+        }
+        held.push(name);
+    }
+    (held.len() > MAX_METRICS).then_some(MetricChangeRefusal::TooMany(held.len()))
+}
+
+/// The metrics `record` reports on once `add` and `remove` are applied: the ones it holds that
+/// the update does not remove, in the order it holds them, followed by the ones the update adds
+/// in the order the request listed them, each as the service persists it ([`stored_metric`]).
+#[must_use]
+pub fn metrics_after_change(
+    record: &MetricAttributionRecord,
+    add: &[MetricAttribute],
+    remove: &[String],
+) -> Vec<MetricAttribute> {
+    kept_metrics(record, remove)
+        .cloned()
+        .chain(add.iter().map(stored_metric))
+        .collect()
+}
+
+/// The metrics of `record` that `remove` does not name, in the order the attribution holds them.
+fn kept_metrics<'a>(
+    record: &'a MetricAttributionRecord,
+    remove: &'a [String],
+) -> impl Iterator<Item = &'a MetricAttribute> {
+    record.metrics.iter().filter(move |metric| {
+        !remove
+            .iter()
+            .any(|removed| names_same_metric(removed, &metric.metric_name))
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -392,16 +549,21 @@ pub async fn withheld_output_access(
         BucketAnswer::Held => {}
     }
 
-    // What the two documents in force TOGETHER say about the write. Within one account IAM
-    // weighs the identity-based and the resource-based policy together — an explicit `Deny`
-    // from either refuses, an `Allow` from either grants — which is the reading this workspace
-    // states once ([`::service_common::s3_object_authorization::weighed_decision`]).
+    // What the two documents in force say about the write. Amazon Personalize writes the
+    // reports AS the role the configuration names — "the IAM service role that has permissions
+    // to add data to your output Amazon S3 bucket" — so that role's OWN permissions have to
+    // allow Amazon S3's write of the objects under the destination: a statement in the BUCKET's
+    // policy admitting the service principal does not stand in for them, however broadly it is
+    // written. Beside that, the bucket's own policy is weighed the way this workspace states
+    // once ([`::service_common::s3_object_authorization::weighed_decision`]), so an explicit
+    // `Deny` from either document refuses a write the other allows.
     //
-    // A write neither document allows is withheld, and here that includes the case the shared
-    // reading leaves open: the bucket is one the object store answered it HOLDS, so the policy
-    // on it was READ rather than guessed, and a bucket that admits Amazon Personalize nothing
-    // admits nothing however little IAM says about the role. The non-answers are the ones
-    // above — an emulator with no object store to ask leaves before this point.
+    // Only what an owning service ANSWERED refuses: `None` from the role's side is nothing
+    // established about the role at all — no IAM mounted, or a role this account's IAM holds
+    // nothing under — which is not a role whose permissions were found wanting, so such a
+    // configuration is left to what the bucket's own policy says. The non-answers about the
+    // BUCKET are the ones above; an emulator with no object store to ask leaves before this
+    // point.
     let resource = output_objects_arn(&output.role_arn, &location.bucket, &location.key);
     let document = ::service_common::s3_object_authorization::bucket_policy_document(
         ctx.callback(),
@@ -427,8 +589,10 @@ pub async fn withheld_output_access(
         &[],
     )
     .await;
-    if ::service_common::s3_object_authorization::weighed_decision(from_role, from_bucket)
-        != Some(::service_common::iam_authorization::Decision::Allowed)
+    let role_withholds = matches!(from_role, Some(said) if said != ::service_common::iam_authorization::Decision::Allowed);
+    if role_withholds
+        || ::service_common::s3_object_authorization::weighed_decision(from_role, from_bucket)
+            != Some(::service_common::iam_authorization::Decision::Allowed)
     {
         return Some(NO_S3_OUTPUT_ACCESS_MESSAGE.to_string());
     }
@@ -705,6 +869,217 @@ mod tests {
             assert_eq!(
                 built, expected,
                 "case {region:?}/{name:?}: expected {expected:?}, got {built:?}"
+            );
+        }
+    }
+
+    /// An attribution reporting on `names`, each metric counting the events of its own type.
+    fn attribution_of(names: &[&str]) -> MetricAttributionRecord {
+        let now = SystemTime::now();
+        MetricAttributionRecord {
+            name: "revenue".to_string(),
+            metric_attribution_arn: metric_attribution_arn("us-east-1", "revenue"),
+            dataset_group_arn: "arn:aws:personalize:us-east-1:000000000000:dataset-group/g"
+                .to_string(),
+            metrics: names
+                .iter()
+                .map(|name| {
+                    stored_metric(&MetricAttribute {
+                        event_type: "purchase".to_string(),
+                        metric_name: (*name).to_string(),
+                        expression: "SAMPLECOUNT()".to_string(),
+                    })
+                })
+                .collect(),
+            metrics_output_config: MetricAttributionOutput::default(),
+            creation_date_time: now,
+            last_updated_date_time: now,
+            active_at: now,
+            failure_reason: None,
+        }
+    }
+
+    /// One metric an update adds, named `name`.
+    fn added(name: &str) -> MetricAttribute {
+        MetricAttribute {
+            event_type: "purchase".to_string(),
+            metric_name: name.to_string(),
+            expression: "SAMPLECOUNT()".to_string(),
+        }
+    }
+
+    /// RULE: the name is a metric's identity and the service holds it in one spelling, so a read
+    /// of an attribution's metrics reports the name and the event type upper-cased whatever
+    /// spelling the metric was created with, and the expression exactly as it was supplied.
+    #[test]
+    fn a_stored_metric_carries_the_name_and_event_type_upper_cased() {
+        // The rows span the spellings a request writes a name in: mixed case, lower case, upper
+        // case already, and one carrying the separators a name may contain.
+        for (event_type, metric_name, expected_type, expected_name) in [
+            ("purchase", "viewTally", "PURCHASE", "VIEWTALLY"),
+            ("Purchase", "revenue", "PURCHASE", "REVENUE"),
+            ("PURCHASE", "REVENUE", "PURCHASE", "REVENUE"),
+            ("add_to_cart", "cart-tally_2", "ADD_TO_CART", "CART-TALLY_2"),
+        ] {
+            let stored = stored_metric(&MetricAttribute {
+                event_type: event_type.to_string(),
+                metric_name: metric_name.to_string(),
+                expression: "SUM(Items.PRICE)".to_string(),
+            });
+            assert_eq!(
+                (
+                    stored.event_type.as_str(),
+                    stored.metric_name.as_str(),
+                    stored.expression.as_str()
+                ),
+                (expected_type, expected_name, "SUM(Items.PRICE)"),
+                "case {event_type:?}/{metric_name:?}: expected \
+                 {expected_type:?}/{expected_name:?} with the expression as supplied, got \
+                 {stored:?}"
+            );
+        }
+    }
+
+    /// RULE: an update removes the metrics it names and adds the ones it carries, so every name
+    /// it removes has to be one the attribution reports on, every metric it adds has to carry a
+    /// name the attribution does not go on reporting on, and the set it leaves behind has to be
+    /// one an attribution can hold.
+    ///
+    /// The rows span what the rule generalises over: how many metrics are removed and added, the
+    /// spelling each is named by, a removal and an addition of ONE name in the same call, a name
+    /// repeated inside one addition list, an attribution that reports on nothing, and the count
+    /// the resulting set is bounded by — at the bound and one past it.
+    #[test]
+    fn a_change_applies_only_where_every_metric_it_names_can_take_it() {
+        let held = attribution_of(&["viewTally", "rateTally"]);
+        let empty = attribution_of(&[]);
+        let full: Vec<String> = (0..MAX_METRICS).map(|index| format!("m{index}")).collect();
+        let at_capacity = attribution_of(&full.iter().map(String::as_str).collect::<Vec<_>>());
+
+        for (case, record, add, remove, expected) in [
+            ("removing one it reports on", &held, vec![], vec!["viewTally"], None),
+            (
+                "removing one in another spelling",
+                &held,
+                vec![],
+                vec!["VIEWTALLY"],
+                None,
+            ),
+            (
+                "removing one it does not report on",
+                &held,
+                vec![],
+                vec!["skipTally"],
+                Some(MetricChangeRefusal::NotHeld("skipTally".to_string())),
+            ),
+            (
+                "removing an unheld one beside a held one",
+                &held,
+                vec![],
+                vec!["viewTally", "skipTally"],
+                Some(MetricChangeRefusal::NotHeld("skipTally".to_string())),
+            ),
+            (
+                "removing anything at all from one reporting on nothing",
+                &empty,
+                vec![],
+                vec!["viewTally"],
+                Some(MetricChangeRefusal::NotHeld("viewTally".to_string())),
+            ),
+            ("adding a name it does not report on", &held, vec![added("clickTally")], vec![], None),
+            (
+                "adding a name it already reports on",
+                &held,
+                vec![added("viewTally")],
+                vec![],
+                Some(MetricChangeRefusal::AlreadyHeld("viewTally".to_string())),
+            ),
+            (
+                "adding that name in another spelling",
+                &held,
+                vec![added("VIEWTALLY")],
+                vec![],
+                Some(MetricChangeRefusal::AlreadyHeld("VIEWTALLY".to_string())),
+            ),
+            (
+                "adding one name twice in the same list",
+                &held,
+                vec![added("clickTally"), added("clicktally")],
+                vec![],
+                Some(MetricChangeRefusal::AlreadyHeld("clicktally".to_string())),
+            ),
+            (
+                "replacing one metric under its own name",
+                &held,
+                vec![added("viewTally")],
+                vec!["viewTally"],
+                None,
+            ),
+            (
+                "filling the last place the bound leaves",
+                &at_capacity,
+                vec![added("one-more")],
+                vec!["m0"],
+                None,
+            ),
+            (
+                "asking for one more than the bound admits",
+                &at_capacity,
+                vec![added("one-more")],
+                vec![],
+                Some(MetricChangeRefusal::TooMany(MAX_METRICS + 1)),
+            ),
+        ] {
+            let removals: Vec<String> = remove.iter().map(|name| (*name).to_string()).collect();
+            let refusal = metric_change_refusal(record, &add, &removals);
+            assert_eq!(
+                refusal, expected,
+                "case {case:?}: expected {expected:?}, got {refusal:?}"
+            );
+        }
+    }
+
+    /// RULE: the metrics an update leaves behind are the ones the attribution holds that it does
+    /// not remove, in the order it holds them, followed by the ones it adds in the order the
+    /// request listed them — each as the service holds it.
+    #[test]
+    fn the_metrics_left_behind_are_the_kept_ones_then_the_added_ones() {
+        let held = attribution_of(&["viewTally", "rateTally", "priceTally"]);
+        for (case, add, remove, expected) in [
+            ("no change at all", vec![], vec![], vec!["VIEWTALLY", "RATETALLY", "PRICETALLY"]),
+            (
+                "one removed from the middle",
+                vec![],
+                vec!["rateTally"],
+                vec!["VIEWTALLY", "PRICETALLY"],
+            ),
+            (
+                "one added after the ones that stay",
+                vec![added("clickTally")],
+                vec![],
+                vec!["VIEWTALLY", "RATETALLY", "PRICETALLY", "CLICKTALLY"],
+            ),
+            (
+                "one replaced under its own name",
+                vec![added("rateTally")],
+                vec!["RATETALLY"],
+                vec!["VIEWTALLY", "PRICETALLY", "RATETALLY"],
+            ),
+            (
+                "every one removed",
+                vec![],
+                vec!["viewTally", "rateTally", "priceTally"],
+                vec![],
+            ),
+        ] {
+            let removals: Vec<String> = remove.iter().map(|name| (*name).to_string()).collect();
+            let left: Vec<String> = metrics_after_change(&held, &add, &removals)
+                .into_iter()
+                .map(|metric| metric.metric_name)
+                .collect();
+            assert_eq!(
+                left, expected,
+                "case {case:?}: expected {expected:?}, got {left:?}"
             );
         }
     }

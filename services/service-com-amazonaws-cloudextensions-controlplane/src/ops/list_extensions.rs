@@ -153,8 +153,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // for why the refusal is the modelled `ValidationException` and not the centralized
         // walk's.
         if let Some(refusal) = crate::state::field_refusal(vec![
-            crate::state::MAX_RESULTS.violation_in(input.max_results),
-            crate::state::NEXT_TOKEN.violation_in(input.next_token.as_deref()),
+            crate::state::MAX_RESULTS.violations_in(input.max_results),
+            crate::state::NEXT_TOKEN.violations_in(input.next_token.as_deref()),
         ]) {
             return Err(ListExtensionsErrorModeled::ValidationException(refusal).into());
         }

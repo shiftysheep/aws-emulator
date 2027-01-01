@@ -14,13 +14,18 @@
 //! meaningful across calls. Nothing here changes a stored flow, so repeated reads answer
 //! identically.
 //!
-//! `maxResults` is modelled `@range(0..20)`, but the page size this service PUBLISHES for
-//! every listing starts at one ([`crate::service::validation::page_size`]): a request asking
-//! for fewer is refused as the modelled `ValidationException` rather than answered a page
-//! holding nothing, which would report an instance with no flows and hand the client no token
-//! to continue with. That refusal is a rule of this handler rather than of the model, so it
-//! is asked where every such rule is — after the addressed instance is authorized
-//! ([`crate::service::instance_authorization`]).
+//! `maxResults` is modelled `@range(0..20)`, and that is exactly the range this listing holds
+//! it to ([`crate::service::validation::page_size`]), both ends inclusive: a request asking for
+//! the smallest page the member admits is served a page holding nothing WITH the token that
+//! resumes it, and one asking for the largest is served that page rather than refused at the
+//! top of its own range. The member is kept off the boundary walk
+//! (`skip_validation` on [`crate::ops::types::ListDataIntegrationFlowsInput`]) because its two
+//! bounds are judged at different points of this handler: the MINIMUM before the call's
+//! address is resolved, since a page size under it is a requirement about the request alone,
+//! and the MAXIMUM after the addressed instance is authorized
+//! ([`crate::service::instance_authorization`]), so an instance this account does not hold is
+//! answered as that authorization failure rather than as a page size to correct in a request
+//! that could not have been served either way.
 //!
 //! ## Shape of an operation
 //!
@@ -164,6 +169,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // The page size's MINIMUM is a requirement about the request alone, so it is held
+        // before the call's address is resolved — the same point the boundary walk judges
+        // every other member it can judge without reading the store
+        // ([`crate::service::validation::page_size_minimum`]).
+        crate::service::validation::page_size_minimum(
+            input.max_results,
+            crate::service::validation::DATA_INTEGRATION_FLOW_MAX_RESULTS,
+        )
+        .map_err(|message| {
+            ListDataIntegrationFlowsError::from(
+                ListDataIntegrationFlowsErrorModeled::ValidationException(ValidationException {
+                    message: Some(message),
+                }),
+            )
+        })?;
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListDataIntegrationFlowsErrorModeled::InternalServerException(
                 InternalServerException {
@@ -196,28 +217,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // How large a page this listing serves, held to the bounds the SERVICE publishes for
-        // every listing's `maxResults` and not to the ones this operation's own page-size
-        // shape declares, whose minimum understates the published one as zero
-        // ([`crate::service::validation::page_size`]). A request asking for fewer than the
-        // published minimum is refused with this service's own constraint wording rather
-        // than answered a page holding nothing, which would tell a client the instance has
-        // no flows and hand it no token to continue with. Asked AFTER the authorization step
-        // for the same reason the token below is: a rule this handler states about a value of
-        // the request is asked only once the call's ADDRESS has resolved, so an unknown
-        // instance is answered as the authorization failure it is rather than as a page size
-        // to correct in a request that could not have been served either way (see
+        // How large a page this listing serves, held to the bounds its own page-size shape
+        // declares ([`crate::service::validation::page_size`]), which is the whole of the
+        // range the model publishes for this member. Asked AFTER the authorization step, and
+        // kept off the boundary walk so that it can be: a rule about a value of the request is
+        // asked only once the call's ADDRESS has resolved, so an unknown instance is answered
+        // as the authorization failure it is rather than as a page size to correct in a
+        // request that could not have been served either way (see
         // [`crate::service::instance_authorization`]).
-        let page_size =
-            crate::service::validation::page_size(input.max_results).map_err(|message| {
-                ListDataIntegrationFlowsError::from(
-                    ListDataIntegrationFlowsErrorModeled::ValidationException(
-                        ValidationException {
-                            message: Some(message),
-                        },
-                    ),
-                )
-            })?;
+        let page_size = crate::service::validation::page_size(
+            input.max_results,
+            crate::service::validation::DATA_INTEGRATION_FLOW_MAX_RESULTS,
+        )
+        .map_err(|message| {
+            ListDataIntegrationFlowsError::from(
+                ListDataIntegrationFlowsErrorModeled::ValidationException(ValidationException {
+                    message: Some(message),
+                }),
+            )
+        })?;
 
         // Where this page resumes, read AFTER the authorization step so an unknown instance
         // is answered as the authorization failure it is rather than as a bad token. A token
@@ -247,8 +265,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             if flows.len() >= page_size {
                 // One more flow remains than fits: the token names it, so the next page
-                // resumes exactly where this one stopped. Every page this listing serves
-                // holds at least one flow, so the token a client is handed always advances.
+                // resumes exactly where this one stopped, whatever page size the request
+                // asked for — a page holding nothing included.
                 next_token = Some(encode_page_token(&input.instance_id, &record.name));
                 break;
             }

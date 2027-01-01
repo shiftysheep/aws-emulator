@@ -33,7 +33,7 @@
 //! checks that both services released what the stack owned.
 //!
 //! What a bucket's own `GetBucketLocation` reports per Region is also pinned by
-//! `cloudformation_bucket_stack_deploys_in_every_region`, for a bucket the template NAMES; what
+//! `cloudformation_bucket_beside_another_services_types`, for a bucket the template NAMES; what
 //! is new here is the generated name — the one value nothing in the template states, which every
 //! reference to the bucket has to resolve to.
 //!

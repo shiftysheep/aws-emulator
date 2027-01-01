@@ -1057,6 +1057,42 @@ impl ShellSession {
         self
     }
 
+    /// Return this session's PROGRAM STATE to what a FRESH INSTANCE of the shell starts
+    /// with, holding `variables`: the variables its program set are gone, the program is back
+    /// in the directory it starts in, and an `exit` that ended the last one is forgotten,
+    /// along with the functions it defined, the parameters it was given and the options it
+    /// set.
+    ///
+    /// What a caller declares with this is that the command it runs next runs in a SHELL OF
+    /// ITS OWN while the ENVIRONMENT around it stays as it is — a buildspec version 0.1
+    /// phase, where each command runs in a separate instance of the build environment's
+    /// shell, so a variable one command exported and a directory it entered are gone by the
+    /// next one, while the files they wrote are still in the tree. So the tree, what the
+    /// program has written so far and every budget this session has spent are left exactly as
+    /// they are: they belong to the environment rather than to one of its programs.
+    ///
+    /// The directory the program starts in is the tree's own root for a session rooted at one
+    /// ([`Self::rooted_at`]); a session given a MACHINE's tree stays where it is, since the
+    /// directory such a program started in is the caller's own ([`Self::in_directory`]).
+    pub fn restart_program(&mut self, variables: BTreeMap<String, String>) {
+        self.variables = BTreeMap::new();
+        self.held_bytes = 0;
+        for (name, value) in variables {
+            if !self.set_variable(name, value) {
+                break;
+            }
+        }
+        self.exit_status = None;
+        self.last_status = 0;
+        self.positional = Vec::new();
+        self.functions = BTreeMap::new();
+        self.local_frames = Vec::new();
+        self.options = ShellOptions::default();
+        if let Some(root) = self.tree_root.clone() {
+            self.working_directory = root;
+        }
+    }
+
     /// This session for a caller whose API reports the two streams SEPARATELY — one member
     /// for what the program wrote and one for what it reported it could not do.
     ///
@@ -1101,6 +1137,29 @@ impl ShellSession {
     pub fn put_file(&mut self, path: &str, contents: &str) -> bool {
         let held = ::std::mem::take(&mut self.writable_only_under);
         let seeded = self.write_path(path, contents, false);
+        self.writable_only_under = held;
+        seeded
+    }
+
+    /// Make `path` a DIRECTORY of the tree this session works over, with every directory
+    /// above it — the way the environment seeds a directory its program is to find there,
+    /// whether or not any file lies under it yet.
+    ///
+    /// What a caller declares with this is that the storage its environment has ALREADY HOLDS
+    /// that directory — the directory for temporary files every POSIX environment presents,
+    /// say — so the program may enter it, name a path under it and write there, exactly as it
+    /// does in that environment. Without it, a session's own tree has a directory only for as
+    /// long as a file lies under it ([`Self::with_file_utilities`]), so a program that
+    /// entered an empty one would be refused.
+    ///
+    /// `false` is a seed that did not happen: a FILE already holds that path, or the tree is
+    /// already at its own ceiling for the directories it holds
+    /// ([`Self::tree_make_directories`]). As [`Self::put_file`], this is the environment's own
+    /// seed rather than a write its program made, so a tree the caller declared writable only
+    /// under some directories takes it wherever it is put.
+    pub fn put_directory(&mut self, path: &str) -> bool {
+        let held = ::std::mem::take(&mut self.writable_only_under);
+        let seeded = self.tree_make_directories(path);
         self.writable_only_under = held;
         seeded
     }

@@ -246,11 +246,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             schedule: data_source.schedule.clone(),
             last_run_status: last_run.map(|run| run.status.clone()),
             last_run_at: last_run.map(crate::state::DataSourceRun::last_run_at),
-            // How the last run went wrong, and whether a self-grant was needed: a run of
-            // this emulator never fails (`crate::state::data_source_runs`), nothing here
-            // makes a creation fail, and nothing grants a data source permissions on the
-            // source it reads, so none of the three is reported.
-            last_run_error_message: None,
+            // How the last run went wrong — the error the system holding its source
+            // answered with, read off that run (`crate::state::data_source_imports`).
+            // Nothing here makes the data source's own CREATION fail and nothing grants a
+            // data source permissions on the source it reads, so neither this record's own
+            // `errorMessage` nor a self-grant status is reported.
+            last_run_error_message: last_run.and_then(|run| run.error_message.clone()),
             last_run_asset_count: last_run.and_then(crate::state::DataSourceRun::asset_count),
             error_message: None,
             created_at: Some(data_source.created_at()),

@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 
 use service_com_amazonaws_bcmdataexports_awsbillingandcostmanagementdataexports::state::{
-    MAX_RESOURCE_TAGS, RESOURCE_NOT_FOUND_MESSAGE,
+    MAX_TAGS_PER_RESOURCE, RESOURCE_NOT_FOUND_MESSAGE, TOO_MANY_TAGS_MESSAGE,
 };
 
 use crate::export_lifecycle::{cases, error_code, Client, NOT_FOUND_STATUS};
@@ -422,12 +422,11 @@ async fn tagging_an_arn_that_names_no_export_is_not_found() {
     );
 }
 
-/// A resource holds at most `ResourceTagList`'s modelled 200 tags — the bound on the very
-/// list `ListTagsForResource` reports it through — so a call that would take it past that
-/// is refused and the set is left as it was, while a call that only REPLACES values at the
-/// ceiling still succeeds.
+/// A resource holds at most `MAX_TAGS_PER_RESOURCE` tags — the per-resource quota Data
+/// Exports publishes — so a call that would take it past that is refused and the set is
+/// left as it was, while a call that only REPLACES values at the ceiling still succeeds.
 #[tokio::test]
-async fn the_tag_set_is_bounded_by_the_modelled_list_length() {
+async fn the_tag_set_is_bounded_by_the_per_resource_quota() {
     let client = Client::new();
 
     // Each published bound of the merge: one short of the ceiling, exactly at it, and one
@@ -440,18 +439,18 @@ async fn the_tag_set_is_bounded_by_the_modelled_list_length() {
 
     // Exactly at the ceiling, reached in one call.
     let at_ceiling = create_export(&client, "at_ceiling", &[]).await;
-    let full = filler(MAX_RESOURCE_TAGS, "v");
+    let full = filler(MAX_TAGS_PER_RESOURCE, "v");
     tag_resource("at the ceiling", &client, &at_ceiling, &full).await;
     let tags = read_tags("at the ceiling", &client, &at_ceiling).await;
     assert_eq!(
         tags.len(),
-        MAX_RESOURCE_TAGS,
-        "case \"at the ceiling\": expected {MAX_RESOURCE_TAGS} tags, got {}",
+        MAX_TAGS_PER_RESOURCE,
+        "case \"at the ceiling\": expected {MAX_TAGS_PER_RESOURCE} tags, got {}",
         tags.len()
     );
 
     // Replacing values at the ceiling adds no key, so it is still accepted.
-    let replaced = filler(MAX_RESOURCE_TAGS, "w");
+    let replaced = filler(MAX_TAGS_PER_RESOURCE, "w");
     tag_resource("replace at the ceiling", &client, &at_ceiling, &replaced).await;
     let tags = read_tags("replace at the ceiling", &client, &at_ceiling).await;
     let expected: Tags = replaced.iter().cloned().collect();
@@ -487,7 +486,7 @@ async fn the_tag_set_is_bounded_by_the_modelled_list_length() {
         "one short of the ceiling",
         &client,
         &short,
-        &filler(MAX_RESOURCE_TAGS - 1, "v"),
+        &filler(MAX_TAGS_PER_RESOURCE - 1, "v"),
     )
     .await;
     tag_resource(
@@ -500,8 +499,8 @@ async fn the_tag_set_is_bounded_by_the_modelled_list_length() {
     let tags = read_tags("the last free slot", &client, &short).await;
     assert_eq!(
         tags.len(),
-        MAX_RESOURCE_TAGS,
-        "case \"the last free slot\": expected the set to fill to {MAX_RESOURCE_TAGS}, got {}",
+        MAX_TAGS_PER_RESOURCE,
+        "case \"the last free slot\": expected the set to fill to {MAX_TAGS_PER_RESOURCE}, got {}",
         tags.len()
     );
     let (status, body) = client
@@ -517,5 +516,265 @@ async fn the_tag_set_is_bounded_by_the_modelled_list_length() {
         (status, error_code(&body).as_str()),
         (400, "ValidationException"),
         "case \"past a filled set\": expected a refusal, got {status} with {body}"
+    );
+}
+
+/// The per-resource tag ceiling Data Exports PUBLISHES: 50 tags on one export ("Editing
+/// export tags",
+/// <https://docs.aws.amazon.com/cur/latest/userguide/dataexports-edit-export-tags.html>).
+///
+/// Restated from the documentation rather than read off the code under test, so the number
+/// the service enforces is itself asserted below.
+const PUBLISHED_TAGS_PER_RESOURCE: usize = 50;
+
+/// `count` distinct `(key, value)` pairs numbered from `start`, every value marked with
+/// `mark` so a key whose value was REPLACED is distinguishable from one that kept it.
+fn quota_tags(start: usize, count: usize, mark: &str) -> Vec<(String, String)> {
+    (start..start.saturating_add(count))
+        .map(|index| (format!("quota-key-{index:03}"), format!("{mark}-{index}")))
+        .collect()
+}
+
+/// Assert `body` is the refusal of a request over the per-resource quota: the modelled 400,
+/// the modelled code, and the FIXED sentence of that error class.
+fn assert_quota_refusal(case: &str, status: u16, body: &Value) {
+    assert_eq!(
+        (status, error_code(body).as_str()),
+        (400, "ValidationException"),
+        "case {case:?}: expected HTTP 400 ValidationException, got {status} with {body}"
+    );
+    let message = body["Message"].as_str().unwrap_or_default();
+    assert_eq!(
+        message, TOO_MANY_TAGS_MESSAGE,
+        "case {case:?}: expected the fixed over-quota sentence, got {message:?}"
+    );
+}
+
+/// One row of the quota table: what the export already holds, what the call submits, and
+/// whether the call is served.
+struct QuotaRow {
+    label: &'static str,
+    /// The export's name, which also keys its ARN — distinct per row so each row gets its
+    /// own export.
+    name: &'static str,
+    held: Vec<(String, String)>,
+    submitted: Vec<(String, String)>,
+    served: bool,
+}
+
+/// RULE: an export holds at most the published number of tags, and the ceiling is on the
+/// DISTINCT KEYS the call would leave it holding — never on the request. So a submitted key
+/// the export already carries costs no slot, and a request that would pass the ceiling is
+/// refused with the modelled 400 and applies none of its tags.
+///
+/// The rows differ along what that rule generalises over: how full the export already is
+/// (far below the ceiling, three slots short, exactly at it), how many keys the request
+/// introduces (none, one, several), and how the submitted keys relate to the held ones
+/// (disjoint, a mix of held and new, entirely held) — never along the identity of a key.
+#[tokio::test]
+async fn the_tag_quota_counts_the_distinct_keys_the_call_would_leave() {
+    let client = Client::new();
+    assert_eq!(
+        MAX_TAGS_PER_RESOURCE, PUBLISHED_TAGS_PER_RESOURCE,
+        "the service must hold the published ceiling of {PUBLISHED_TAGS_PER_RESOURCE} tags \
+         per resource, got {MAX_TAGS_PER_RESOURCE}"
+    );
+    let full = quota_tags(0, MAX_TAGS_PER_RESOURCE, "v");
+    let three_short = quota_tags(0, MAX_TAGS_PER_RESOURCE - 3, "v");
+
+    let rows: Vec<QuotaRow> = vec![
+        // At the ceiling: one further NEW key is one too many, however the request is shaped.
+        QuotaRow {
+            label: "one new key onto a full set",
+            name: "quota_one_new",
+            held: full.clone(),
+            submitted: pairs(&[("cc-50", "unit-50")]),
+            served: false,
+        },
+        QuotaRow {
+            label: "several new keys onto a full set",
+            name: "quota_several_new",
+            held: full.clone(),
+            submitted: quota_tags(MAX_TAGS_PER_RESOURCE, 5, "x"),
+            served: false,
+        },
+        QuotaRow {
+            label: "a new key beside a key the set already holds",
+            name: "quota_mixed",
+            held: full.clone(),
+            submitted: vec![
+                (full[0].0.clone(), "replaced".to_string()),
+                ("cc-50".to_string(), "unit-50".to_string()),
+            ],
+            served: false,
+        },
+        // At the ceiling, introducing nothing: a replacement costs no slot.
+        QuotaRow {
+            label: "one value replaced at the ceiling",
+            name: "quota_one_replaced",
+            held: full.clone(),
+            submitted: vec![(full[0].0.clone(), "replaced".to_string())],
+            served: true,
+        },
+        QuotaRow {
+            label: "every value replaced at the ceiling",
+            name: "quota_all_replaced",
+            held: full.clone(),
+            submitted: quota_tags(0, MAX_TAGS_PER_RESOURCE, "w"),
+            served: true,
+        },
+        QuotaRow {
+            label: "no pairs at all at the ceiling",
+            name: "quota_empty_call",
+            held: full.clone(),
+            submitted: Vec::new(),
+            served: true,
+        },
+        // Below the ceiling: the batch that fills the last free slots exactly is served, the
+        // one that asks for a slot more is not.
+        QuotaRow {
+            label: "the last free slots filled exactly",
+            name: "quota_last_slots",
+            held: three_short.clone(),
+            submitted: quota_tags(MAX_TAGS_PER_RESOURCE - 3, 3, "v"),
+            served: true,
+        },
+        QuotaRow {
+            label: "one key past the last free slots",
+            name: "quota_past_last_slots",
+            held: three_short.clone(),
+            submitted: quota_tags(MAX_TAGS_PER_RESOURCE - 3, 4, "v"),
+            served: false,
+        },
+        // Far below the ceiling: an ordinary tagging call is untouched by the quota.
+        QuotaRow {
+            label: "a small set far below the ceiling",
+            name: "quota_small_set",
+            held: pairs(&[("env", "dev")]),
+            submitted: pairs(&[("team", "billing")]),
+            served: true,
+        },
+    ];
+
+    for QuotaRow {
+        label: case,
+        name,
+        held,
+        submitted,
+        served,
+    } in rows
+    {
+        let arn = create_export(&client, name, &held).await;
+        let before = read_tags(case, &client, &arn).await;
+        assert_eq!(
+            before,
+            held.iter().cloned().collect::<Tags>(),
+            "case {case:?}: the export must start from the set it was created with"
+        );
+
+        let (status, body) = client
+            .call(
+                "TagResource",
+                &json!({ "ResourceArn": &arn, "ResourceTags": tag_list(&submitted) }),
+            )
+            .await;
+        let after = read_tags(case, &client, &arn).await;
+        if served {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a call introducing no key past the ceiling must be served, got {status} with {body}"
+            );
+            let mut expected = before.clone();
+            expected.extend(submitted.iter().cloned());
+            assert_eq!(
+                after, expected,
+                "case {case:?}: expected the merged set, got {after:?}"
+            );
+            assert!(
+                after.len() <= MAX_TAGS_PER_RESOURCE,
+                "case {case:?}: a served call must leave the set inside the ceiling, got {} tags",
+                after.len()
+            );
+        } else {
+            assert_quota_refusal(case, status, &body);
+            assert_eq!(
+                after, before,
+                "case {case:?}: a refused call must apply none of its tags, got {after:?}"
+            );
+        }
+    }
+}
+
+/// RULE, the other two halves of the same ceiling: it is the RESOURCE's, so a create may
+/// seed the set up to it and no further, and it is on the set in force at the time of the
+/// call, so freeing a slot admits the very request that was refused a moment before.
+#[tokio::test]
+async fn the_quota_bounds_a_create_and_is_released_by_an_untag() {
+    let client = Client::new();
+
+    // A create seeding exactly the ceiling is served and reads back whole.
+    let seeded = create_export(
+        &client,
+        "quota_seeded_create",
+        &quota_tags(0, MAX_TAGS_PER_RESOURCE, "v"),
+    )
+    .await;
+    assert_eq!(
+        read_tags("a create at the ceiling", &client, &seeded)
+            .await
+            .len(),
+        MAX_TAGS_PER_RESOURCE,
+        "case \"a create at the ceiling\": expected {MAX_TAGS_PER_RESOURCE} seeded tags"
+    );
+
+    // A create seeding one more is refused, and persists no export at all — which the name
+    // proves: a create of the same name is otherwise refused as a duplicate.
+    let mut request = cases().remove(0).create_request();
+    request["Export"]["Name"] = json!("quota_overfull_create");
+    request["ResourceTags"] = tag_list(&quota_tags(0, MAX_TAGS_PER_RESOURCE + 1, "v"));
+    let (status, body) = client.call("CreateExport", &request).await;
+    assert_quota_refusal("a create one past the ceiling", status, &body);
+    let retried = create_export(
+        &client,
+        "quota_overfull_create",
+        &quota_tags(0, MAX_TAGS_PER_RESOURCE, "v"),
+    )
+    .await;
+    assert_eq!(
+        read_tags("the retried create", &client, &retried).await.len(),
+        MAX_TAGS_PER_RESOURCE,
+        "case \"the retried create\": the refused create must have persisted nothing"
+    );
+
+    // And the release: at the ceiling the new key is refused, after an untag it is taken.
+    let over_quota = json!({
+        "ResourceArn": &seeded,
+        "ResourceTags": tag_list(&pairs(&[("cc-50", "unit-50")])),
+    });
+    let (status, body) = client.call("TagResource", &over_quota).await;
+    assert_quota_refusal("before the slot is freed", status, &body);
+
+    client
+        .ok(
+            "UntagResource",
+            &json!({ "ResourceArn": &seeded, "ResourceTagKeys": ["quota-key-000"] }),
+        )
+        .await;
+    let (status, body) = client.call("TagResource", &over_quota).await;
+    assert_eq!(
+        status, 200,
+        "case \"after the slot is freed\": the identical request must be served, got {status} with {body}"
+    );
+    let after = read_tags("after the slot is freed", &client, &seeded).await;
+    assert_eq!(
+        after.get("cc-50").map(String::as_str),
+        Some("unit-50"),
+        "case \"after the slot is freed\": the freed slot must hold the new key, got {after:?}"
+    );
+    assert_eq!(
+        after.len(),
+        MAX_TAGS_PER_RESOURCE,
+        "case \"after the slot is freed\": the set must be back at the ceiling, got {} tags",
+        after.len()
     );
 }

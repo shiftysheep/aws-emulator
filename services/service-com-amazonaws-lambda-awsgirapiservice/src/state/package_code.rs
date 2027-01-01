@@ -174,7 +174,9 @@ impl PackageCall {
 ///
 /// Wholly fixed text with no variable part — it names neither the member, nor the package type,
 /// nor the call — because what the caller has to do about it is the same either way: name a
-/// source for the code.
+/// source for the code. A layer version's `Content` is a .zip archive named over the same
+/// members ([`INCOMPLETE_S3_SOURCE_MESSAGE`]), so the publish of one states this sentence from
+/// here as well.
 pub const NO_CODE_SOURCE_MESSAGE: &str = "Please provide a source for function code.";
 
 /// The refusal a request that names SOME of the Amazon S3 location's members and not the two
@@ -189,6 +191,12 @@ pub const NO_CODE_SOURCE_MESSAGE: &str = "Please provide a source for function c
 ///
 /// Wholly fixed text: the caller sent the members, so naming them back adds nothing, and the two
 /// it has to send are the same two whichever of them it left out.
+///
+/// Every write that names an archive held in Amazon S3 states it: a function's deployment package
+/// (`FunctionCode`, and `UpdateFunctionCode`'s own members) and a layer version's `Content`
+/// (`LayerVersionContentInput`), which carry the same location members and are refused by the same
+/// sentences — the recorded refusal of a `Content` naming the inline bytes beside a location words
+/// the rest as "other FunctionCode parameters" ([`ZIP_FILE_WITH_OTHER_MEMBERS_MESSAGE`]).
 pub const INCOMPLETE_S3_SOURCE_MESSAGE: &str =
     "S3 Bucket and Key are required for uploading with S3 parameters.";
 

@@ -7,10 +7,12 @@
 //! return value.
 //!
 //! The rule under test, asserted over a SET of inputs rather than one recorded request: the
-//! device listing's `NextToken` is the paginated output token, so it is served ONLY while a
-//! further page exists — every page but the last carries a non-empty token, and the last page
-//! of a traversal carries no token member at all, which is what lets an SDK paginator
-//! terminate. Source for the member's optionality and the pagination binding:
+//! device listing's `NextToken` is the paginated output token, so a further page is named by a
+//! non-empty token on every page but the last, which is what lets an SDK paginator terminate.
+//! What the TERMINAL page reports in that member follows the filter the request named, which is
+//! what this service is recorded to answer: a listing of the devices of one MULTICAST GROUP
+//! serves the member carrying the empty string, and every other form of the listing serves no
+//! token member at all. Source for the member's optionality and the pagination binding:
 //! `smithy_query(query="operation", operation="ListWirelessDevices")` — output `NextToken`
 //! (`@length` 0..4096, neither `@required` nor `@default`), `@paginated` with
 //! `outputToken=NextToken` and `pageSize=MaxResults`.
@@ -88,6 +90,15 @@ async fn read_page(router: &MultiServiceRouter, case: &str, uri: &str) -> Page {
     }
 }
 
+/// What the TERMINAL page of one listing reports in the token member.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TerminalToken {
+    /// No token member at all — every form of this listing but the multicast-group one.
+    Absent,
+    /// The member, carrying the empty string — the multicast-group-filtered listing.
+    Empty,
+}
+
 /// Walk every page of one listing, asserting the token rule on each page, and return the
 /// ids served in order together with how many pages it took.
 async fn walk(
@@ -95,8 +106,9 @@ async fn walk(
     case: &str,
     filters: &str,
     max_results: i64,
+    terminal: TerminalToken,
 ) -> (Vec<String>, usize) {
-    walk_from(router, case, filters, max_results, None).await
+    walk_from(router, case, filters, max_results, None, terminal).await
 }
 
 /// [`walk`], resumed from `start_token` when the traversal begins part way through the list.
@@ -106,6 +118,7 @@ async fn walk_from(
     filters: &str,
     max_results: i64,
     start_token: Option<String>,
+    terminal: TerminalToken,
 ) -> (Vec<String>, usize) {
     let mut ids: Vec<String> = Vec::new();
     let mut pages = 0usize;
@@ -125,21 +138,33 @@ async fn walk_from(
             );
         }
         ids.extend(page.ids);
-        match page.token {
+        match page.token.as_deref() {
             // A page that continues the traversal names its resume point: the member is
             // served, carrying a non-empty token.
-            Some(next) => {
-                assert!(
-                    !next.is_empty(),
-                    "case {case:?}: a continuing page must carry a non-empty token, got {next:?}"
-                );
-                token = Some(next);
+            Some(next) if !next.is_empty() => {
+                token = Some(next.to_string());
             }
-            // The terminal page: the member is absent, not present-and-empty and not null.
+            // The terminal page, reported the way this listing reports it: the member
+            // carrying the empty string, or no member at all — never null.
+            Some(_) => {
+                assert_eq!(
+                    terminal,
+                    TerminalToken::Empty,
+                    "case {case:?}: the terminal page served an empty NextToken after \
+                     {pages} page(s)"
+                );
+                break;
+            }
             None => {
+                assert_eq!(
+                    terminal,
+                    TerminalToken::Absent,
+                    "case {case:?}: the terminal page served no NextToken member after \
+                     {pages} page(s)"
+                );
                 assert!(
                     !page.token_member_served,
-                    "case {case:?}: the terminal page must omit NextToken, got it served after \
+                    "case {case:?}: a token member reported as null is neither answer, after \
                      {pages} page(s)"
                 );
                 break;
@@ -193,9 +218,10 @@ async fn join_task(router: &MultiServiceRouter, task_id: &str, device_id: &str) 
     );
 }
 
-/// RULE: the device listing serves `NextToken` only while a further page exists — every
-/// continuing page carries a non-empty token and the terminal page omits the member — whatever
-/// the page size, the filter and the number of devices the traversal covers.
+/// RULE: the device listing names a further page with a non-empty `NextToken` and ends the
+/// traversal the way the request's filter decides — the multicast-group listing serves the
+/// member carrying the empty string, every other form of the listing serves no member —
+/// whatever the page size, the filter and the number of devices the traversal covers.
 #[tokio::test]
 async fn the_device_listing_serves_a_token_only_while_a_further_page_exists() {
     let router = router();
@@ -245,17 +271,20 @@ async fn the_device_listing_serves_a_token_only_while_a_further_page_exists() {
         );
     }
 
-    // (case, the filter the walk is narrowed by, the devices it must serve)
-    let filters: Vec<(String, String, Vec<String>)> = vec![
+    // (case, the filter the walk is narrowed by, the devices it must serve, what its terminal
+    // page reports in the token member)
+    let filters: Vec<(String, String, Vec<String>, TerminalToken)> = vec![
         (
             "unfiltered".to_string(),
             String::new(),
             every_device.clone(),
+            TerminalToken::Absent,
         ),
         (
             "filtered by the destination".to_string(),
             format!("&destinationName={DESTINATION}"),
             every_device.clone(),
+            TerminalToken::Absent,
         ),
         (
             "filtered by the LoRaWAN device type".to_string(),
@@ -265,6 +294,7 @@ async fn the_device_listing_serves_a_token_only_while_a_further_page_exists() {
                 ids.sort();
                 ids
             },
+            TerminalToken::Absent,
         ),
         (
             "filtered by the Sidewalk device type".to_string(),
@@ -274,6 +304,7 @@ async fn the_device_listing_serves_a_token_only_while_a_further_page_exists() {
                 ids.sort();
                 ids
             },
+            TerminalToken::Absent,
         ),
         (
             "filtered by the FUOTA task".to_string(),
@@ -283,6 +314,7 @@ async fn the_device_listing_serves_a_token_only_while_a_further_page_exists() {
                 ids.sort();
                 ids
             },
+            TerminalToken::Absent,
         ),
         (
             "filtered by the multicast group".to_string(),
@@ -292,20 +324,28 @@ async fn the_device_listing_serves_a_token_only_while_a_further_page_exists() {
                 ids.sort();
                 ids
             },
+            TerminalToken::Empty,
+        ),
+        (
+            "filtered by a multicast group no device joined".to_string(),
+            "&multicastGroupId=mg-00000000-0000-0000-0000-000000000000".to_string(),
+            Vec::new(),
+            TerminalToken::Empty,
         ),
         (
             "a destination no device uses".to_string(),
             "&destinationName=NoSuchDestination".to_string(),
             Vec::new(),
+            TerminalToken::Absent,
         ),
     ];
 
     // Both published `MaxResults` bounds (0, the modelled default and "no page size", and
     // 250) plus the sizes that split the slices above into several pages.
     for max_results in [MAX_RESULTS_MIN, 1, 2, 3, 5, 6, MAX_RESULTS_MAX] {
-        for (filter_case, filters, expected) in &filters {
+        for (filter_case, filters, expected, terminal) in &filters {
             let case = format!("{filter_case} at maxResults={max_results}");
-            let (served, pages) = walk(&router, &case, filters, max_results).await;
+            let (served, pages) = walk(&router, &case, filters, max_results, *terminal).await;
             assert_eq!(
                 served, *expected,
                 "case {case:?}: expected exactly {expected:?} served in ascending id order, \
@@ -371,8 +411,16 @@ async fn a_resumed_traversal_ends_with_no_token_member() {
         }
 
         // Follow the rest of the traversal: the page that exhausts the list carries no token
-        // member at all.
-        let (served, _) = walk_from(&router, case, "", *max_results, token).await;
+        // member at all, this walk being the unfiltered listing.
+        let (served, _) = walk_from(
+            &router,
+            case,
+            "",
+            *max_results,
+            token,
+            TerminalToken::Absent,
+        )
+        .await;
         assert_eq!(
             served.len(),
             4 - (*hops * *max_results as usize).min(4),

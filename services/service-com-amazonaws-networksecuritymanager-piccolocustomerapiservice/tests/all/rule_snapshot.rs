@@ -835,7 +835,9 @@ async fn create_rule_snapshot_refuses_identifiers_no_rule_answers_to() {
 }
 
 /// RULE: `clientToken` is `@idempotencyToken` — replaying a request with the same token
-/// answers with the original call's result and freezes nothing a second time.
+/// AND the same parameters answers with the original call's result and freezes nothing a
+/// second time, while the same token carrying DIFFERENT parameters is not that retry and is
+/// refused (the comparison itself has its own suite in `client_token_reuse`).
 #[tokio::test]
 async fn replaying_a_client_token_answers_with_the_first_snapshot() {
     let emulator = Emulator::new();
@@ -867,10 +869,6 @@ async fn replaying_a_client_token_answers_with_the_first_snapshot() {
             "the same token and the same parameters",
             serde_json::json!({ "clientToken": "token-one", "tags": { "take": "first" } }),
         ),
-        (
-            "the same token with other parameters",
-            serde_json::json!({ "clientToken": "token-one", "tags": { "take": "second" } }),
-        ),
         ("a different token", serde_json::json!({ "clientToken": "token-two" })),
         ("no token at all", serde_json::json!({})),
     ] {
@@ -886,6 +884,21 @@ async fn replaying_a_client_token_answers_with_the_first_snapshot() {
             retry.json
         );
     }
+
+    // The same token with other parameters is a different request, which the token cannot
+    // answer for.
+    let refused = emulator
+        .create_snapshot(
+            &rule_arn,
+            serde_json::json!({ "clientToken": "token-one", "tags": { "take": "second" } }),
+        )
+        .await;
+    assert_eq!(
+        refused.status, 400,
+        "case the same token with other parameters: expected 400, got {} {:?}",
+        refused.status, refused.json
+    );
+
     assert_eq!(
         emulator.snapshots_len(),
         1,

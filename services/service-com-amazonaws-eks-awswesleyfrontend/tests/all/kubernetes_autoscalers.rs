@@ -84,7 +84,7 @@ const IDLE_PROGRAM: [&str; 3] = ["sh", "-c", "echo served"];
 /// its own, which performs commands inside the container until the session's own budget
 /// ends it — work the cluster observes, and far more of it than the container's CPU
 /// request covers.
-const LOADED_PROGRAM: [&str; 3] = ["sh", "-c", "while true; do : ; done"];
+pub(crate) const LOADED_PROGRAM: [&str; 3] = ["sh", "-c", "while true; do : ; done"];
 
 /// The program the target's container runs while it WAITS between its commands: the same
 /// loop with no end of its own, performing the same commands until the same budget ends
@@ -112,16 +112,21 @@ fn deployments_path() -> String {
     format!("/apis/apps/v1/namespaces/{NAMESPACE}/deployments")
 }
 
-/// A Deployment of one replica whose container asks for CPU and memory, runs `program`
-/// and whose containers keep running (`keeps_running`) or end (which is what stopping the
-/// load looks like to the cluster).
-fn deployment(name: &str, keeps_running: bool, program: [&str; 3]) -> Value {
+/// A Deployment of `replicas` replicas whose container asks for CPU and memory, runs
+/// `program` and whose containers keep running (`keeps_running`) or end (which is what
+/// stopping the load looks like to the cluster).
+pub(crate) fn deployment(
+    name: &str,
+    replicas: u64,
+    keeps_running: bool,
+    program: [&str; 3],
+) -> Value {
     json!({
         "apiVersion": "apps/v1",
         "kind": "Deployment",
         "metadata": { "name": name },
         "spec": {
-            "replicas": 1,
+            "replicas": replicas,
             "selector": { "matchLabels": { "app": name } },
             "template": {
                 "metadata": { "labels": { "app": name } },
@@ -193,7 +198,7 @@ async fn create_deployment(
         case,
         "POST",
         &deployments_path(),
-        Some(&deployment(name, keeps_running, program)),
+        Some(&deployment(name, 1, keeps_running, program)),
     )
     .await
 }
@@ -1020,12 +1025,13 @@ async fn an_autoscaler_scales_its_target_back_in_when_its_pods_stop_doing_work()
         );
         // What this case is about is the count the MEASUREMENT computes once the work has
         // stopped, so the object asks for a scale IN to be acted on as soon as it is
-        // recommended: `behavior.scaleDown.stabilizationWindowSeconds` otherwise defaults
-        // to the published 300 seconds, over which the HIGHEST recent recommendation is
+        // recommended: a rule that states no window of its own is held to the one the
+        // CONTROLLER holds such a move for, over which the HIGHEST recent recommendation is
         // what the controller applies — so whether a scale in is taken inside this case at
         // all would turn on which side of the target's own moves a sync of the controller
         // happened to fall. The window itself is what
-        // `autoscaler_scale_in_stabilization.rs` is about.
+        // `autoscaler_scale_in_stabilization.rs` is about, and what a client that states
+        // none of it observes is `autoscaler_window_a_client_states_none_of.rs`.
         manifest["spec"]["behavior"] = json!({ "scaleDown": { "stabilizationWindowSeconds": 0 } });
         let created = dial(&config, case, "POST", &autoscalers_path(), Some(&manifest)).await;
         assert_eq!(
@@ -1059,7 +1065,7 @@ async fn an_autoscaler_scales_its_target_back_in_when_its_pods_stop_doing_work()
         // it any more. The replacement states the count the autoscaler took the target TO,
         // so the move back to the lower bound is the controller's own rather than
         // something this write asked for.
-        let mut replacement = deployment(&target, keeps_running, program);
+        let mut replacement = deployment(&target, 1, keeps_running, program);
         replacement["spec"]["replicas"] = json!(4);
         let replaced = dial(
             &config,
@@ -1675,7 +1681,7 @@ async fn an_autoscalers_observed_count_is_the_replicas_its_target_runs() {
 
         let target = format!("observed-{asked}");
         let name = format!("{target}-hpa");
-        let mut manifest = deployment(&target, true, IDLE_PROGRAM);
+        let mut manifest = deployment(&target, 1, true, IDLE_PROGRAM);
         manifest["spec"]["replicas"] = json!(asked);
         let created = dial(&config, case, "POST", &deployments_path(), Some(&manifest)).await;
         assert_eq!(
@@ -1815,7 +1821,7 @@ async fn an_autoscaler_reports_no_observed_count_until_a_sync_has_observed_its_t
     for (case, replicas) in rows {
         let target = format!("observed-{replicas}");
         let name = format!("{target}-hpa");
-        let mut manifest = deployment(&target, true, IDLE_PROGRAM);
+        let mut manifest = deployment(&target, 1, true, IDLE_PROGRAM);
         manifest["spec"]["replicas"] = json!(replicas);
         let created = dial(&config, case, "POST", &deployments_path(), Some(&manifest)).await;
         assert_eq!(

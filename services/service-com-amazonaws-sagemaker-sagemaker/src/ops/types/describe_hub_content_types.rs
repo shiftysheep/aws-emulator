@@ -18,6 +18,7 @@ pub struct DescribeHubContentInput {
     pub hub_content_type: String,
     pub hub_content_name: String,
     pub hub_content_version: Option<String>,
+    pub included_data: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#DescribeHubContentResponse")]

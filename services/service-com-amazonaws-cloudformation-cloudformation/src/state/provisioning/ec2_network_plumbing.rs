@@ -85,6 +85,13 @@ pub(in crate::state) const EC2_SUBNET_NETWORK_ACL_ASSOCIATION: &str =
 pub(in crate::state) const EC2_CUSTOMER_GATEWAY: &str = "AWS::EC2::CustomerGateway";
 pub(in crate::state) const EC2_PREFIX_LIST: &str = "AWS::EC2::PrefixList";
 
+/// The error code Amazon EC2 refuses a parameter value it cannot read with.
+///
+/// Read by [`super::Owner::handler_error_class`]: the CUSTOMER GATEWAY's provider maps none of
+/// that service's refusals under this code, so the class it reports one in is the plugin's own
+/// for a service that failed rather than the class the code itself falls in.
+pub(in crate::state) const EC2_INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
+
 /// Which of this module's types one resource is.
 ///
 /// Visible to the whole of this service's state module, because it travels with

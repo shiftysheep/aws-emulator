@@ -97,11 +97,6 @@ impl Answer {
             .unwrap_or_default()
     }
 
-    /// Whether the answer carries an `entities` list at all.
-    fn has_entities(&self) -> bool {
-        self.body["entities"].is_array()
-    }
-
     /// The `nextToken` the answer carries, if any.
     fn next_token(&self) -> Option<String> {
         self.body["nextToken"].as_str().map(str::to_string)
@@ -423,20 +418,34 @@ async fn every_list_serves_the_same_page_bound() {
         );
         default_page_lengths.push((row, absent.entity_ids().len()));
 
-        // One past each published bound is refused at the boundary rather than corrected
-        // to a page size: the derivation never admits a value outside the modelled range.
-        for max_results in [MAX_RESULTS_FLOOR - 1, MAX_RESULTS_CEILING + 1] {
-            let refused = row.page(&router, Some(max_results), None).await;
+        // A value OUTSIDE each published bound is admitted and served a page: this endpoint
+        // does not hold a request to the `@range` its model declares for the member, so the
+        // page size is held to the operation's own published ceiling instead — a value above
+        // it serves the ceiling, one below the floor serves the smallest page.
+        for (max_results, expected) in [
+            (MAX_RESULTS_FLOOR - 1, MAX_RESULTS_FLOOR as usize),
+            (MAX_RESULTS_CEILING + 1, MAX_RESULTS_CEILING as usize),
+        ] {
+            let served = row.page(&router, Some(max_results), None).await;
             assert_eq!(
-                refused.status, 400,
+                served.status, 200,
                 "case {} maxResults={max_results}: a value outside @range(1, 100) must be \
-                 refused, got {} with {:?}",
-                row.operation, refused.status, refused.body
+                 served, got {} with {:?}",
+                row.operation, served.status, served.body
+            );
+            assert_eq!(
+                served.entity_ids().len(),
+                expected,
+                "case {} maxResults={max_results}: the page must carry {expected} records, got \
+                 {:?}",
+                row.operation,
+                served.entity_ids().len()
             );
             assert!(
-                !refused.has_entities(),
-                "case {} maxResults={max_results}: a refusal must carry no page, got {:?}",
-                row.operation, refused.body
+                served.next_token().is_some(),
+                "case {} maxResults={max_results}: with {RECORDS} records stored, a page of \
+                 {expected} must carry a nextToken, got {:?}",
+                row.operation, served.body
             );
         }
     }

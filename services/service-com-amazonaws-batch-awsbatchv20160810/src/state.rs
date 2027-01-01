@@ -4358,6 +4358,17 @@ pub fn job_definition_reference_name(reference: &str) -> &str {
     short.rsplit_once(':').map_or(short, |(name, _)| name)
 }
 
+/// The REVISION a job-definition reference names, and `None` for a reference that names
+/// none — a bare name or an ARN with no revision suffix, both of which name "the latest
+/// active revision" rather than one of their own.
+///
+/// The counterpart of [`job_definition_reference_name`], over the same parse of the forms
+/// a `jobDefinition` member accepts, for a caller that needs the revision a reference
+/// qualifies itself with without resolving it against the store.
+pub fn job_definition_reference_revision(reference: &str) -> Option<i32> {
+    parse_job_definition_reference(reference).and_then(|(_, revision)| revision)
+}
+
 /// How AWS Batch words the refusal of a `JobStateTimeLimitAction$maxTimeSeconds` outside
 /// the member's documented bounds: one fixed sentence that states the wait time is invalid
 /// and the closed range it had to fall in, written `[<min>..<max>]`.

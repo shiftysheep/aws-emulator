@@ -94,7 +94,20 @@ pub(super) fn is_engine_builtin(function: &str) -> bool {
             .any(|(name, ..)| name.eq_ignore_ascii_case(function))
         || super::text_builtins::is_text_builtin(function)
         || super::sleep_builtin::is_sleep_builtin(function)
+        || ARRAY_FUNCTIONS
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(function))
+        || super::instant_fields::is_date_part(function)
 }
+
+/// The ARRAY functions PostgreSQL documents for asking how many elements a value of an array
+/// type holds, with the number of arguments each takes: `cardinality(anyarray)`, "the total
+/// number of elements in the array, or 0 if the array is empty", and `array_length(anyarray,
+/// integer)`, "the length of the requested array dimension" ("Array Functions and Operators").
+///
+/// Only the PostgreSQL family has them; a call of one on a MySQL cluster is refused as that
+/// engine refuses a function it does not have, by the definition itself.
+const ARRAY_FUNCTIONS: &[(&str, i32)] = &[("cardinality", 1), ("array_length", 2)];
 
 /// The function a client asks the server which ENGINE it is talking to with: `VERSION()` in
 /// the MySQL Reference Manual's "Information Functions" ("the version of the MySQL server")
@@ -124,11 +137,12 @@ pub(super) fn register_engine_version(
     conn: &Connection,
     engine: EngineFamily,
     version: &str,
+    session: &super::session_settings::SessionSettings,
 ) -> ::rusqlite::Result<()> {
     if version.is_empty() {
         return Ok(());
     }
-    register_setting_function(conn, engine, version)?;
+    register_setting_function(conn, engine, version, session)?;
     let answer = Value::Text(version_sentence(engine, version));
     conn.create_scalar_function(
         VERSION_FUNCTION,
@@ -232,17 +246,21 @@ fn register_setting_function(
     conn: &Connection,
     engine: EngineFamily,
     version: &str,
+    session: &super::session_settings::SessionSettings,
 ) -> ::rusqlite::Result<()> {
     if engine != EngineFamily::PostgreSql {
         return Ok(());
     }
     let server_version = version.to_string();
+    let session = session.clone();
     conn.create_scalar_function(
         SETTING_FUNCTION,
         // The parameter's name, and whether a parameter the server does not hold is answered
         // as NULL rather than refused.
         -1,
-        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        // NOT deterministic: the value of a call is what the SESSION holds for that parameter
+        // now, which a `SET` of an earlier statement of the session may have changed.
+        FunctionFlags::SQLITE_UTF8,
         move |context| {
             let named = match context.len() {
                 1 | 2 => context.get::<String>(0)?,
@@ -253,6 +271,11 @@ fn register_setting_function(
                 }
             };
             let missing_is_null = context.len() == 2 && context.get::<bool>(1).unwrap_or(false);
+            // What this SESSION holds for the parameter comes first: a `SET` of one of its
+            // statements is what the next one reads back ([`super::session_settings`]).
+            if let Some(held) = session.value(&named) {
+                return Ok(Value::Text(held));
+            }
             if named.eq_ignore_ascii_case(SERVER_VERSION_SETTING) {
                 return Ok(Value::Text(server_version.clone()));
             }
@@ -287,12 +310,114 @@ pub(super) fn register_engine_builtins(
     engine: EngineFamily,
     database: &str,
     deadline: &super::sleep_builtin::StatementDeadline,
+    session: &super::session_settings::SessionSettings,
 ) -> ::rusqlite::Result<()> {
-    dialect_time::register_time_functions(conn, move || Some(engine.dialect()))?;
+    // The clock readings that are the session's own LOCAL time are read in the zone the
+    // SESSION holds, which a `SET TIME ZONE` of one of its statements changes; the ones whose
+    // names say they are UTC are not moved by it
+    // ([`::service_common::sql_dialect_time::register_time_functions_in_zone`]).
+    let zone_of_statement = session.clone();
+    dialect_time::register_time_functions_in_zone(
+        conn,
+        move || Some(engine.dialect()),
+        move || zone_of_statement.zone(),
+    )?;
     super::text_builtins::register_text_builtins(conn, engine)?;
     super::sleep_builtin::register_sleep_builtin(conn, engine, deadline)?;
-    for (name, family, answer) in INFORMATION_FUNCTIONS {
+    // And the WRITER of an instant a statement writes out as text, which is written in the
+    // zone the session holds too ([`super::postgres::zoned_instant_writer`]).
+    let zone_of_value = session.clone();
+    conn.create_scalar_function(
+        super::postgres::zoned_instant_writer(),
+        1,
+        FunctionFlags::SQLITE_UTF8,
+        move |context| Ok(zoned_instant(context.get_raw(0), &zone_of_value.zone())),
+    )?;
+    // ... and the READER of one a statement WRITES, which names an instant against that same
+    // zone where the text it is written in carries none
+    // ([`super::postgres::instant_input_reader`]).
+    let zone_of_input = session.clone();
+    conn.create_scalar_function(
+        super::postgres::instant_input_reader(),
+        1,
+        FunctionFlags::SQLITE_UTF8,
+        move |context| Ok(instant_input(context.get_raw(0), &zone_of_input.zone())),
+    )?;
+    // And the FIELD a statement takes out of a date and time, which is a field of the instant
+    // as the SESSION's clock reads it ([`super::instant_fields`]). PostgreSQL's own function;
+    // the MySQL family has none of that name, so a call of it there is refused as the engine
+    // refuses a function it does not have.
+    let zone_of_field = session.clone();
+    let dialect = engine.dialect();
+    conn.create_scalar_function(
+        super::instant_fields::DATE_PART_FUNCTION,
+        2,
+        FunctionFlags::SQLITE_UTF8,
+        move |context| {
+            if dialect != SqlEngineFamily::PostgreSql {
+                return Err(::rusqlite::Error::UserFunctionError(
+                    format!(
+                        "{UNDEFINED_FUNCTION_PREFIX}{}",
+                        super::instant_fields::DATE_PART_FUNCTION
+                    )
+                    .into(),
+                ));
+            }
+            let field = context.get::<String>(0).unwrap_or_default();
+            let written = match context.get_raw(1) {
+                ::rusqlite::types::ValueRef::Null => return Ok(Value::Null),
+                ::rusqlite::types::ValueRef::Text(bytes)
+                | ::rusqlite::types::ValueRef::Blob(bytes) => {
+                    String::from_utf8_lossy(bytes).into_owned()
+                }
+                ::rusqlite::types::ValueRef::Integer(number) => number.to_string(),
+                ::rusqlite::types::ValueRef::Real(number) => number.to_string(),
+            };
+            match super::instant_fields::field_of(&field, &written, &zone_of_field.zone()) {
+                Ok(Some(value)) => Ok(Value::Real(value)),
+                Ok(None) => Ok(Value::Null),
+                Err(refusal) => Err(::rusqlite::Error::UserFunctionError(refusal.into())),
+            }
+        },
+    )?;
+    // And the ARRAY functions of that family ([`ARRAY_FUNCTIONS`]): this data plane holds an
+    // array as the JSON document of its elements, so how many elements a value holds is read
+    // off that document rather than from anything the statement says.
+    for (name, arguments) in ARRAY_FUNCTIONS {
         let name = *name;
+        let dialect = engine.dialect();
+        conn.create_scalar_function(
+            name,
+            *arguments,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            move |context| {
+                if dialect != SqlEngineFamily::PostgreSql {
+                    return Err(::rusqlite::Error::UserFunctionError(
+                        format!("{UNDEFINED_FUNCTION_PREFIX}{name}").into(),
+                    ));
+                }
+                let held = elements_of(context.get_raw(0));
+                Ok(match context.len() {
+                    // `array_length` is asked for ONE dimension: the first is the one a
+                    // one-dimensional value has, and every other dimension of it is none —
+                    // "returns NULL … if the dimension does not exist".
+                    2 => match (held, context.get::<i64>(1).unwrap_or_default()) {
+                        (Some(elements), 1) if !elements.is_empty() => {
+                            Value::Integer(elements.len() as i64)
+                        }
+                        _ => Value::Null,
+                    },
+                    // `cardinality` counts every element the value holds, which for a nested
+                    // value is the elements of its own arrays.
+                    _ => match held {
+                        Some(elements) => Value::Integer(counted(&elements)),
+                        None => Value::Null,
+                    },
+                })
+            },
+        )?;
+    }
+    for (name, family, answer) in INFORMATION_FUNCTIONS {        let name = *name;
         let family = *family;
         let answer = *answer;
         // The value is the DATABASE the call addressed, resolved once here: it is a fact of
@@ -316,9 +441,171 @@ pub(super) fn register_engine_builtins(
     Ok(())
 }
 
-/// The value a system-information function of `family` answers with on a connection serving
-/// `database`.
+/// The ELEMENTS a value of an array type holds, read off the JSON document this data plane
+/// holds an array as, and `None` for a value that is no array at all — which is what the array
+/// functions above answer NULL for, there being no array to measure.
+fn elements_of(value: ::rusqlite::types::ValueRef<'_>) -> Option<Vec<::serde_json::Value>> {
+    let text = match value {
+        ::rusqlite::types::ValueRef::Text(bytes) | ::rusqlite::types::ValueRef::Blob(bytes) => {
+            String::from_utf8_lossy(bytes).into_owned()
+        }
+        _ => return None,
+    };
+    match ::serde_json::from_str::<::serde_json::Value>(&text) {
+        Ok(::serde_json::Value::Array(elements)) => Some(elements),
+        _ => None,
+    }
+}
+
+/// How many elements `elements` holds in all: the elements of a nested value's own arrays,
+/// which is what `cardinality` counts.
 ///
+/// Bounded by the parse that produced the document, whose own nesting limit is what bounds
+/// this walk — the same bound the array OUTPUT format relies on (`crate::state::array_output`).
+fn counted(elements: &[::serde_json::Value]) -> i64 {
+    elements
+        .iter()
+        .map(|element| match element {
+            ::serde_json::Value::Array(nested) => counted(nested),
+            _ => 1,
+        })
+        .sum()
+}
+
+/// The LOCAL date and time a written value carries and the OFFSET written after it, and `""`
+/// for a value that carries none.
+///
+/// The offset is looked for in the TIME part alone — the part after the separator between the
+/// date and the clock — so the `-` of a date is never read as the sign of an offset, and a
+/// value that is a date alone carries no offset at all.
+/// ISO 8601's `Z` is the offset it names, UTC.
+pub(super) fn split_written_offset(written: &str) -> (&str, &str) {    let Some(clock_at) = written
+        .char_indices()
+        .find(|(_, character)| *character == ' ' || character.eq_ignore_ascii_case(&'T'))
+        .map(|(index, character)| index + character.len_utf8())
+    else {
+        return (written, "");
+    };
+    let time = &written[clock_at..];
+    if let Some(without) = time.strip_suffix(['Z', 'z']) {
+        return (&written[..clock_at + without.len()], UTC_DESIGNATOR);
+    }
+    let (clock, offset) = dialect_time::split_offset(time);
+    (&written[..clock_at + clock.len()], offset)
+}
+
+/// The offset ISO 8601's `Z` names, as this module's reading of an offset writes one.
+const UTC_DESIGNATOR: &str = "+00";
+
+/// The INSTANT the input `value` names, held as the UTC text this data plane keeps instants
+/// in.
+///
+/// A `timestamp with time zone` holds an instant, and input that carries NO zone names one
+/// only against the session's own: PostgreSQL reads such a value "in the current time zone"
+/// ("Date/Time Types"), so the text `2026-03-04 23:45:00` written in a session five and a half
+/// hours ahead of UTC is the instant `2026-03-04 18:15:00+00`. Input that DOES carry a zone
+/// names its instant by itself, whatever the session holds, and is held as the same instant.
+///
+/// Input that is no date and time at all is held as it stands: nothing here decides what such
+/// a value means, and the type's own reading of it is not this function's to refuse.
+fn instant_input(value: ::rusqlite::types::ValueRef<'_>, zone: &str) -> Value {
+    let written = match value {
+        ::rusqlite::types::ValueRef::Null => return Value::Null,
+        ::rusqlite::types::ValueRef::Text(bytes) | ::rusqlite::types::ValueRef::Blob(bytes) => {
+            String::from_utf8_lossy(bytes).into_owned()
+        }
+        ::rusqlite::types::ValueRef::Integer(number) => return Value::Integer(number),
+        ::rusqlite::types::ValueRef::Real(number) => return Value::Real(number),
+    };
+    let text = written.trim();
+    let (local, offset) = split_written_offset(text);
+    let Some(seconds) = dialect_time::epoch_seconds_of(local) else {
+        return Value::Text(written);
+    };
+    // The zone the input is read against: the one it carries, and the SESSION's where it
+    // carries none.
+    let read_in = match offset.is_empty() {
+        true => zone,
+        false => offset,
+    };
+    let instant = seconds as f64 - f64::from(dialect_time::zone_offset_seconds(read_in, seconds as f64))
+        + fraction_of(local);
+    Value::Text(at_its_own_precision(
+        &dialect_time::postgres_timestamp_text_in_zone(instant, dialect_time::UTC_ZONE),
+        local,
+    ))
+}
+
+/// The INSTANT `value` names, written out in the time zone `zone`.
+///
+/// PostgreSQL stores a `timestamp with time zone` as an instant and RENDERS it in the
+/// session's own zone — "when a timestamp with time zone value is output, it is always
+/// converted from UTC to the current timezone zone" ("Date/Time Types") — so a statement that
+/// writes one out as text gets the session's zone and not the zone it was written in. The
+/// instant itself is read from the value the database holds ([`dialect_time::split_offset`]
+/// and [`dialect_time::epoch_seconds_of`], the one reading of a written date and time this
+/// tree has) and re-stated in `zone` by the same module the clock readings go through.
+///
+/// A value that is no date and time at all is answered as it stands: nothing here decides
+/// what such a value means.
+fn zoned_instant(value: ::rusqlite::types::ValueRef<'_>, zone: &str) -> Value {
+    let held = match value {
+        ::rusqlite::types::ValueRef::Null => return Value::Null,
+        ::rusqlite::types::ValueRef::Text(bytes) | ::rusqlite::types::ValueRef::Blob(bytes) => {
+            String::from_utf8_lossy(bytes).into_owned()
+        }
+        ::rusqlite::types::ValueRef::Integer(number) => number.to_string(),
+        ::rusqlite::types::ValueRef::Real(number) => number.to_string(),
+    };
+    let written = held.trim();
+    let (local, offset) = split_written_offset(written);
+    let Some(seconds) = dialect_time::epoch_seconds_of(local) else {
+        return Value::Text(held);
+    };
+    // The value's own offset is where it stands: a value the database holds without one is
+    // the UTC the engine behind this data plane keeps instants in.
+    let from_utc = dialect_time::zone_offset_seconds(offset, seconds as f64);
+    let instant = seconds as f64 - f64::from(from_utc) + fraction_of(local);
+    Value::Text(at_its_own_precision(
+        &dialect_time::postgres_timestamp_text_in_zone(instant, zone),
+        local,
+    ))
+}
+
+/// The fraction of a second the written date and time `local` carries, and none where it
+/// carries no fraction at all.
+pub(super) fn fraction_of(local: &str) -> f64 {
+    local
+        .split_once('.')
+        .map(|(_, fraction)| format!("0.{fraction}"))
+        .and_then(|fraction| fraction.parse::<f64>().ok())
+        .unwrap_or_default()
+}
+
+/// `rendered` with the fractional seconds the SOURCE value carried, which is the precision
+/// PostgreSQL prints a value at: it writes the digits the value has and no trailing zeros, so
+/// a whole second carries no fraction at all.
+fn at_its_own_precision(rendered: &str, local: &str) -> String {
+    let (time, offset) = split_written_offset(rendered);
+    let Some((clock, fraction)) = time.split_once('.') else {
+        return rendered.to_string();
+    };
+    // The digits the source carried bound what is printed: a value the database holds to the
+    // second prints none, and one holding a fraction prints it with its trailing zeros
+    // dropped, as the server does.
+    let carried = local.split_once('.').map_or(0, |(_, digits)| digits.len());
+    let kept = fraction
+        .get(..carried.min(fraction.len()))
+        .unwrap_or_default()
+        .trim_end_matches('0');
+    match kept.is_empty() {
+        true => format!("{clock}{offset}"),
+        false => format!("{clock}.{kept}{offset}"),
+    }
+}
+
+/// The value a system-information function of `family` answers with on a connection serving
+/// `database`.///
 /// A MySQL session that has selected no database answers NULL for `DATABASE()` — "returns
 /// NULL if there is no default database" — which is the position a call that names none is in
 /// on that family, and a MySQL SCHEMA *is* a database, so `SCHEMA()` answers the same name.
@@ -424,7 +711,7 @@ mod tests {
         ];
         for (case, engine, database, sql, expected) in rows {
             let conn = Connection::open_in_memory().expect("the engine opens");
-            register_engine_builtins(&conn, *engine, database, &Default::default())
+            register_engine_builtins(&conn, *engine, database, &Default::default(), &Default::default())
                 .expect("the built-ins define");
             let answered: ::rusqlite::Result<Option<String>> =
                 conn.query_row(sql, [], |row| row.get(0));
@@ -453,7 +740,7 @@ mod tests {
         // a call naming no `database` is in; a PostgreSQL one always has a current database —
         // the cluster's own default, which is the catalog this front end reports.
         let conn = Connection::open_in_memory().expect("the engine opens");
-        register_engine_builtins(&conn, EngineFamily::MySql, "", &Default::default())
+        register_engine_builtins(&conn, EngineFamily::MySql, "", &Default::default(), &Default::default())
             .expect("the built-ins define");
         let answered: Option<String> = conn
             .query_row("SELECT DATABASE()", [], |row| row.get(0))
@@ -463,7 +750,7 @@ mod tests {
             "case \"a call that named no database\": expected no database, got {answered:?}"
         );
         let conn = Connection::open_in_memory().expect("the engine opens");
-        register_engine_builtins(&conn, EngineFamily::PostgreSql, "", &Default::default())
+        register_engine_builtins(&conn, EngineFamily::PostgreSql, "", &Default::default(), &Default::default())
             .expect("the built-ins define");
         let answered: Option<String> = conn
             .query_row("SELECT current_database()", [], |row| row.get(0))
@@ -531,9 +818,10 @@ mod tests {
         // definition, so the connection carries exactly the row's own built-ins.
         let conn = Connection::open_in_memory().expect("the engine opens");
         for (case, engine, published, reports, release) in rows {
-            register_engine_builtins(&conn, *engine, "appdb", &Default::default())
+            register_engine_builtins(&conn, *engine, "appdb", &Default::default(), &Default::default())
                 .expect("the built-ins define");
-            register_engine_version(&conn, *engine, published).expect("the version defines");
+            register_engine_version(&conn, *engine, published, &Default::default())
+                .expect("the version defines");
             let answered: String = conn
                 .query_row("SELECT version()", [], |row| row.get(0))
                 .expect("the function answers");
@@ -554,9 +842,9 @@ mod tests {
         // A cluster no control plane answered about publishes no version, so there is
         // nothing for either function to report and neither is defined.
         let conn = Connection::open_in_memory().expect("the engine opens");
-        register_engine_builtins(&conn, EngineFamily::PostgreSql, "appdb", &Default::default())
+        register_engine_builtins(&conn, EngineFamily::PostgreSql, "appdb", &Default::default(), &Default::default())
             .expect("the built-ins define");
-        register_engine_version(&conn, EngineFamily::PostgreSql, "")
+        register_engine_version(&conn, EngineFamily::PostgreSql, "", &Default::default())
             .expect("nothing is defined");
         for sql in ["SELECT version()", "SELECT aurora_version()"] {
             let answered: ::rusqlite::Result<String> = conn.query_row(sql, [], |row| row.get(0));
@@ -579,9 +867,10 @@ mod tests {
     #[test]
     fn a_statement_reads_the_servers_own_configuration_parameters() {
         let conn = Connection::open_in_memory().expect("the engine opens");
-        register_engine_builtins(&conn, EngineFamily::PostgreSql, "appdb", &Default::default())
+        let session = super::super::session_settings::SessionSettings::default();
+        register_engine_builtins(&conn, EngineFamily::PostgreSql, "appdb", &Default::default(), &session)
             .expect("the built-ins define");
-        register_engine_version(&conn, EngineFamily::PostgreSql, "17.9")
+        register_engine_version(&conn, EngineFamily::PostgreSql, "17.9", &session)
             .expect("the version defines");
 
         // (case, the parameter, the value the server holds for it)
@@ -641,9 +930,9 @@ mod tests {
         // at all, so a statement calling it is refused as the engine refuses a function it
         // does not have.
         let conn = Connection::open_in_memory().expect("the engine opens");
-        register_engine_builtins(&conn, EngineFamily::MySql, "appdb", &Default::default())
+        register_engine_builtins(&conn, EngineFamily::MySql, "appdb", &Default::default(), &Default::default())
             .expect("the built-ins define");
-        register_engine_version(&conn, EngineFamily::MySql, "8.0.mysql_aurora.3.10.3")
+        register_engine_version(&conn, EngineFamily::MySql, "8.0.mysql_aurora.3.10.3", &Default::default())
             .expect("the version defines");
         let answered: ::rusqlite::Result<String> =
             conn.query_row("SELECT current_setting('server_version')", [], |row| {

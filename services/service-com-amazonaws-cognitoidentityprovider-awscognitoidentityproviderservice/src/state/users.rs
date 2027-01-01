@@ -737,6 +737,44 @@ impl User {
         self.user_last_modified_date = now;
     }
 
+    /// Whether this user holds NO password at all: one has never been set for it.
+    ///
+    /// A user can exist without one — a sign-up that carried no `Password`, which a
+    /// pool offering passwordless sign-in accepts — and a PASSWORD flow asked to
+    /// sign such a user in has nothing to check the credential it carries against,
+    /// which is a different answer from a password that does not match
+    /// ([`PASSWORD_NOT_SET_MESSAGE`]). Read wherever a password flow judges this
+    /// user's credential, so the two are never conflated.
+    ///
+    /// A user whose password was WITHDRAWN has had one ([`User::withdraw_password`]
+    /// keeps it in this user's history), so it is not this: its password sign-in
+    /// fails on the credential, as it does for any other user whose stored password
+    /// the request does not match.
+    #[must_use]
+    pub fn holds_no_password(&self) -> bool {
+        self.password.is_none() && self.password_history.is_empty()
+    }
+
+    /// Take this user's password away as of `now`, recording the one it held in this
+    /// user's history.
+    ///
+    /// What a deactivation of the native provider does for a "native username +
+    /// password user": "they can't use their password to sign in"
+    /// (`AdminDisableProviderForUser` in this service's model). The withdrawn
+    /// password stays in the history the pool's `PasswordHistorySize` is read
+    /// against ([`UserPool::restricts_password_reuse`]) — it is a password this user
+    /// HAS had — which is also what tells such a user apart from one that never had
+    /// a password at all ([`User::holds_no_password`]).
+    pub fn withdraw_password(&mut self, now: SystemTime) {
+        if let Some(withdrawn) = self.password.take() {
+            self.password_history.insert(0, withdrawn);
+            self.password_history.truncate(MAX_PASSWORD_HISTORY_PER_USER);
+        }
+        self.password_permanent = false;
+        self.password_set_at = None;
+        self.user_last_modified_date = now;
+    }
+
     /// This user's passwords, most recently set FIRST: the one it holds now,
     /// then the ones it held before it, as far back as
     /// [`MAX_PASSWORD_HISTORY_PER_USER`] keeps them.

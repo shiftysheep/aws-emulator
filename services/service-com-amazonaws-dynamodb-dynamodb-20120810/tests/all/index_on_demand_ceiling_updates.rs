@@ -17,11 +17,10 @@
 //! RULE 2: each dimension of the maximum is set and cleared through its own member — "to
 //! remove the maximum `OnDemandThroughput` that is currently set on your table, set the value
 //! of `MaxReadRequestUnits` to -1" (`OnDemandThroughput$MaxReadRequestUnits`, which
-//! `MaxWriteRequestUnits` repeats) — and the sentinel CLEARS the stored maximum rather than
-//! being stored: the ANSWER to the call that removed one states that removal through the
-//! member it was asked through, and from the next READ on the dimension has no maximum to
-//! report and is absent from the block, an index capped in neither dimension reporting no
-//! block at all.
+//! `MaxWriteRequestUnits` repeats) — and the sentinel is one of the values that member TAKES:
+//! the answer to the call that removed a maximum states the removal through the member it was
+//! asked through, and every later read reports the same value for that dimension, while a
+//! dimension no request ever named has no maximum to report and is absent from the block.
 //!
 //! The rows span what the rules generalise over: which member an update names (the table's own
 //! ceiling, an index's ceiling, an index's provisioned pair, an index's warm throughput, an
@@ -197,7 +196,7 @@ async fn an_update_reports_updating_only_for_work_that_outlives_the_call() {
 }
 
 #[tokio::test]
-async fn the_removal_value_clears_an_index_maximum_rather_than_being_stored() {
+async fn the_removal_value_is_stored_and_read_back_as_the_maximum_a_dimension_carries() {
     let router = emulator();
     let table = "CeilingCleared";
     table_with_index(
@@ -207,9 +206,10 @@ async fn the_removal_value_clears_an_index_maximum_rather_than_being_stored() {
     )
     .await;
 
-    // Each step: the ceiling the update asks for, the block the update's own ANSWER carries —
-    // which states a dimension this very call removed through the member it was removed with —
-    // and the block a later READ reports, which carries only the maxima in force.
+    // Each step: the ceiling the update asks for, the block the update's own ANSWER carries,
+    // and the block a later READ reports — the same one, because the removal value is a value
+    // the setting carries for a dimension with no maximum rather than an erasure of the
+    // member.
     let steps: [(&str, Value, Value, Value); 5] = [
         (
             "one dimension raised",
@@ -221,7 +221,7 @@ async fn the_removal_value_clears_an_index_maximum_rather_than_being_stored() {
             "the read dimension cleared",
             json!({"MaxReadRequestUnits": -1}),
             json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": 10}),
-            json!({"MaxWriteRequestUnits": 10}),
+            json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": 10}),
         ),
         (
             "the read dimension set again",
@@ -233,13 +233,13 @@ async fn the_removal_value_clears_an_index_maximum_rather_than_being_stored() {
             "the write dimension cleared",
             json!({"MaxWriteRequestUnits": -1}),
             json!({"MaxReadRequestUnits": 1, "MaxWriteRequestUnits": -1}),
-            json!({"MaxReadRequestUnits": 1}),
+            json!({"MaxReadRequestUnits": 1, "MaxWriteRequestUnits": -1}),
         ),
         (
             "the last dimension cleared too",
             json!({"MaxReadRequestUnits": -1}),
-            json!({"MaxReadRequestUnits": -1}),
-            Value::Null,
+            json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": -1}),
+            json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": -1}),
         ),
     ];
 

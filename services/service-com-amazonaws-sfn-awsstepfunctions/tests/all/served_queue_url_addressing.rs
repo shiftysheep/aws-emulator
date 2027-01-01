@@ -7,11 +7,11 @@
 //!
 //! RULE: a service-integration call is performed against the TARGET's own Region — the
 //! Region the queue its `QueueUrl` addresses lives in — and the resource its access request
-//! is decided over is that queue's own ARN, Region included. A queue url AWS publishes
-//! carries that Region in its authority (`sqs.<region>.amazonaws.com`); a url this emulator
-//! reports while it is served carries the one address the emulator answers on, which serves
-//! every Region at once, so where the queue is comes from the account's own queues instead
-//! of from the Region the execution happens to run in.
+//! is decided over is that queue's own ARN, Region included. A queue url carries that Region
+//! in its authority (`sqs.<region>.<zone>`), and the ZONE a url this emulator reports is
+//! written in is the one the address it is SERVED at resolves in, so every url it hands out
+//! leads back to this process; which queue such a url addresses is decided by where the
+//! account's own queues are held rather than by the Region the execution happens to run in.
 //!
 //! `tests/all/cross_region_task_targets.rs` is the same rule over urls that DO name a
 //! Region, and this suite borrows its harness (the emulator, the role, the machine and the
@@ -57,8 +57,7 @@ struct Row {
     grant: Grant,
 }
 
-const ROWS: &[Row] = &[
-    Row {
+const ROWS: &[Row] = &[    Row {
         case: "another Region of the same continent, granted on the far queue",
         served_at: "https://127.0.0.1:9297",
         queue_region: "us-east-1",
@@ -104,6 +103,41 @@ const ROWS: &[Row] = &[
     },
 ];
 
+/// The url Amazon SQS reports for the queue called `name` of `region` while this emulator is
+/// served at `served_at`: that service's host for the queue's own Region, written in the zone
+/// the served address resolves in and carrying its port.
+///
+/// Composed here from the parts the rule names rather than taken out of any answer, so a row
+/// fails if the service starts reporting urls on some other host.
+fn reported_url(served_at: &str, region: &str, name: &str) -> String {
+    let authority = served_at
+        .split_once("://")
+        .map_or(served_at, |(_scheme, rest)| rest)
+        .trim_end_matches('/');
+    let (host, port) = match authority.strip_prefix('[') {
+        // A bracketed IPv6 literal carries colons of its own, so its port follows the bracket.
+        Some(literal) => match literal.split_once("]:") {
+            Some((host, port)) => (host.to_string(), Some(port.to_string())),
+            None => (literal.trim_end_matches(']').to_string(), None),
+        },
+        None => match authority.rsplit_once(':') {
+            Some((host, port)) => (host.to_string(), Some(port.to_string())),
+            None => (authority.to_string(), None),
+        },
+    };
+    // An address literal names no zone of its own, so what resolves it is the zone RFC 6761
+    // reserves for the loopback interface; a named host is a zone already.
+    let zone = match host.parse::<std::net::IpAddr>().is_ok() {
+        true => "localhost".to_string(),
+        false => host,
+    };
+    let service_host = match port {
+        Some(port) => format!("sqs.{region}.{zone}:{port}"),
+        None => format!("sqs.{region}.{zone}"),
+    };
+    format!("https://{service_host}/{ACCOUNT}/{name}")
+}
+
 /// Every row: the send is made in the Region that holds the queue the url addresses, and
 /// the access request it is subject to is over THAT queue's ARN — so a grant on it is
 /// what allows the send, and a grant on the same name elsewhere is a grant on another
@@ -115,9 +149,10 @@ async fn a_region_less_url_is_addressed_to_the_region_holding_its_queue() {
         let emulator = Emulator::served_at(row.served_at);
         let name = format!("served-target-{index}");
         let url = emulator.queue_in(row.queue_region, &name).await;
-        // The url a client is handed while the emulator is served names the address it is
-        // served at and NOT the queue's Region, which is the whole point of the row.
-        let expected_url = format!("{}/{ACCOUNT}/{name}", row.served_at);
+        // The url a client is handed while the emulator is served carries the queue's own
+        // Region on a host in the zone the served address resolves in, which is what makes it
+        // both parseable and reachable.
+        let expected_url = reported_url(row.served_at, row.queue_region, &name);
         assert_eq!(
             url, expected_url,
             "case {case:?}: expected the served url {expected_url:?}, got {url:?}"
@@ -217,17 +252,22 @@ async fn a_region_less_url_addresses_the_executions_own_region_when_it_holds_the
     ];
 
     for (index, (case, other_region)) in rows.into_iter().enumerate() {
-        let emulator = Emulator::served_at("https://127.0.0.1:9297");
+        let served_at = "https://127.0.0.1:9297";
+        let emulator = Emulator::served_at(served_at);
         let name = format!("taken-in-both-{index}");
         let near_url = emulator.queue_in(REGION, &name).await;
         let far_url = emulator.queue_in(other_region, &name).await;
-        // One served address, so both queues are addressed by the same string: which queue
-        // it names is what the row is about.
-        assert_eq!(
-            near_url, far_url,
-            "case {case:?}: expected one served url for the name in both Regions, got \
-             {near_url:?} and {far_url:?}"
-        );
+        // Each queue is reported on the service host of its OWN Region, in the zone the served
+        // address resolves in — so the two strings differ exactly where the Regions do, and
+        // which queue either of them addresses here is what the row is about.
+        for (region, reported) in [(REGION, &near_url), (other_region, &far_url)] {
+            let expected = reported_url(served_at, region, &name);
+            assert_eq!(
+                reported, &expected,
+                "case {case:?}: expected the queue of {region} to be reported at \
+                 {expected:?}, got {reported:?}"
+            );
+        }
 
         let near_arn = queue_arn(REGION, &name);
         let role_arn = emulator

@@ -201,8 +201,8 @@ async fn make_read(
             )
             .await;
             assert_eq!(
-                status, 403,
-                "case {case:?}: expected HTTP 403 for an instance the account does not hold, \
+                status, 400,
+                "case {case:?}: expected HTTP 400 for an instance the account does not hold, \
                  got {status} {body}"
             );
             assert_eq!(

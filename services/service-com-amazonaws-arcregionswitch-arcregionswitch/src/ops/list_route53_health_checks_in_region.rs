@@ -202,16 +202,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The token names the health check the walk last served — the hosted zone, record
         // and Region one is for; a value this service did not serialise carries no such
-        // check. A token it cannot recover a page from is an invalid argument, which this
-        // operation models its own 400 for; the wording of the refusal is the service's one
-        // token wording.
-        let resume_after = crate::state::next_token_key(input.next_token.as_deref()).map_err(
-            |message| {
-                ListRoute53HealthChecksInRegionErrorModeled::IllegalArgumentException(
-                    IllegalArgumentException { message },
-                )
-            },
-        )?;
+        // check, so it is refused as every paginated operation of this service refuses an
+        // unusable page marker: one wording and one code for a page marker nothing can be
+        // resumed from, whatever else the operation's own model declares.
+        let resume_after = crate::state::resume_after(input.next_token.as_deref())?;
         // `maxResults` is constrained `@range(1..100)`; an absent one asks for as many as
         // that range allows.
         let page_size = crate::state::page_size(input.max_results);

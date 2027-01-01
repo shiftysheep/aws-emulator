@@ -228,14 +228,18 @@ fn outputs_with_no_value(body: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether `id` has the 32-lowercase-hexadecimal form every identifier Mail Manager mints
-/// carries, ignoring the `a-` an `ArchiveId` opens with.
+/// Whether `id` has the form every identifier Mail Manager mints carries: the resource kind's own
+/// type prefix — `a-` for an archive, `rs-` for a rule set, `tp-` for a traffic policy, and none
+/// for an address list or a relay — followed by 32 lowercase hexadecimal characters.
 fn is_mail_manager_id(id: &str) -> bool {
-    let digits = id.strip_prefix("a-").unwrap_or(id);
-    digits.len() == 32
-        && digits
-            .chars()
-            .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase())
+    ["a-", "rs-", "tp-", ""].iter().any(|prefix| {
+        id.strip_prefix(prefix).is_some_and(|digits| {
+            digits.len() == 32
+                && digits
+                    .chars()
+                    .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase())
+        })
+    })
 }
 
 /// The tag set Mail Manager reports for one resource, by the ARN the stack published.

@@ -517,15 +517,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::contributor_insights::Access::Throttled,
                 now,
             );
-            return Err(
-                DeleteItemErrorModeled::ProvisionedThroughputExceededException(
-                    crate::state::throughput_exceeded(
-                        &crate::state::write_throttled_resource(&region, &name, &throttle),
-                        &throttle,
-                    ),
-                )
-                .into(),
-            );
+            return Err(crate::state::throughput_exceeded(
+                &crate::state::write_throttled_resource(&region, &name, &throttle),
+                &throttle,
+            )
+            .into_error(
+                DeleteItemErrorModeled::ProvisionedThroughputExceededException,
+                DeleteItemErrorModeled::ThrottlingException,
+            )
+            .into());
         }
         let removed = store
             .delete_item(&region, &name, now, &key)

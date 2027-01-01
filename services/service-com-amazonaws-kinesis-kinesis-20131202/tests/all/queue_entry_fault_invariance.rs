@@ -10,7 +10,8 @@
 //! the value it carried ("One of ResourceNotFoundException, InvalidArgumentException,
 //! ThrottlingException, or InternalFailureException",
 //! `smithy_query(query="shape",shape="UpdateQueueRecordsVisibilityErrorEntry")`), and in the
-//! sentence the FORM of its own value earns on these three batches — a value written entirely in
+//! sentence the FORM of its own value earns on every batch of the surface — a value written entirely
+//! in
 //! the alphabet a receive hands a handle out in quoted back, every other value in one fixed
 //! sentence — whichever record path the operation addresses. Nothing of the batch AROUND the
 //! entry may enter it: not how many entries the batch carries, not which position the entry sits
@@ -52,13 +53,15 @@ const DRAWN_SEED: &str = "kinesis-queue-entry-fault-invari";
 /// into a long run.
 const DRAWN_BATCHES: usize = 12;
 
-/// The three batch operations that name a record by its receipt handle without acknowledging it,
-/// each with the record path it addresses: the two whose names say DEAD LETTER address the queue's
-/// dead-letter records, the third its own.
-const BATCH_OPERATIONS: [&str; 3] = [
+/// Every batch operation that names a record by its receipt handle,
+/// each with the record path it addresses: the ones whose names say DEAD LETTER address the queue's
+/// dead-letter records, the others its own.
+const BATCH_OPERATIONS: [&str; 5] = [
     "UpdateQueueRecordsVisibility",
     "UpdateDeadLetterQueueRecordsVisibility",
     "RestoreDeadLetterQueueRecords",
+    "AcknowledgeQueueRecords",
+    "AcknowledgeDeadLetterQueueRecords",
 ];
 
 /// One entry of `operation`'s batch carrying `handle`, with the rest of the members that entry shape
@@ -91,7 +94,7 @@ fn drawn_value_pool() -> Vec<String> {
         "cmVjZWlwdC1oYW5kbGUtbm9uZQ==".to_string(),
         "cmVjZWlwdC1oYW5kbGU".to_string(),
         aws_smithy_types::base64::encode("c".repeat(64)),
-        "The receipt handle is not valid.".to_string(),
+        "The input receipt handle is invalid.".to_string(),
     ]
 }
 
@@ -180,7 +183,7 @@ async fn a_drawn_batch_reports_every_entry_from_its_own_handle() {
                     (
                         (*handle).to_string(),
                         INVALID_ARGUMENT_EXCEPTION.to_string(),
-                        unresolvable_handle_message(operation, handle),
+                        unresolvable_handle_message(handle),
                     )
                 })
                 .collect();

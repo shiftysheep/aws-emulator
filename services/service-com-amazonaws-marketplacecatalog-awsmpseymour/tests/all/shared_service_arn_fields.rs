@@ -117,9 +117,11 @@ fn emulator() -> MultiServiceRouter {
                 }],
             },
         );
-        store
-            .resource_policies
-            .insert(format!("{ENTITY_TYPE}/{ENTITY_ID}"), POLICY.to_string());
+        store.store_resource_policy(
+            format!("{ENTITY_TYPE}/{ENTITY_ID}"),
+            POLICY.to_string(),
+            std::time::SystemTime::now(),
+        );
         store.assessments.insert(
             ASSESSMENT_ID.to_string(),
             AssessmentRecord {

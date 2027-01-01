@@ -460,7 +460,7 @@ const CONNECTOR_ROWS: &[ConnectorRow] = &[
         case: "a second connector reached either way, defining an access token of its own",
         connection_type: "PRODUCTBOARD",
         connection_properties: &[],
-        credentials: &["accessToken"],
+        credentials: &["access_token"],
         endpoint_defaults: &[
             (
                 "AuthorizationCodeUrl",

@@ -244,12 +244,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> BatchCreateRelate
         }
         // "This operation supports only the Comment related item type", and
         // "the content isn't comment content" fails the whole request: the
-        // content is one value applied to every case, so it is judged once.
+        // content is one value applied to every case, so it is judged once, and
+        // the refusal names the type the request asked for.
         if !matches!(input.content, RelatedItemInputContent::Comment(_)) {
             return Err(BatchCreateRelatedItemErrorModeled::ValidationException(
-                crate::state::content_is_not_a_comment(crate::state::related_item_content_type(
-                    &input.content,
-                )),
+                crate::state::related_item_type_not_supported(
+                    crate::state::related_item_content_member(&input.content),
+                ),
             )
             .into());
         }

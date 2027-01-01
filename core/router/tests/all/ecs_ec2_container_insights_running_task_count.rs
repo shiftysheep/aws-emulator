@@ -549,7 +549,11 @@ async fn network(router: &MultiServiceRouter, case: &str) -> String {
 /// (`echo ECS_CLUSTER=<cluster> >> /etc/ecs/ecs.config`), which is the documented way to join
 /// an instance to a cluster.
 async fn launch_into(router: &MultiServiceRouter, subnet: &str, cluster: &str, case: &str) -> String {
-    let user_data = format!("#!/bin/bash\necho ECS_CLUSTER={cluster} >> /etc/ecs/ecs.config\n");
+    // Carried base64, as "user data must be base64-encoded"
+    // (`RunInstancesRequest$UserData`) and as a client's own SDK sends it.
+    let user_data = ::aws_smithy_types::base64::encode(format!(
+        "#!/bin/bash\necho ECS_CLUSTER={cluster} >> /etc/ecs/ecs.config\n"
+    ));
     let launched = ec2(
         router,
         "RunInstances",

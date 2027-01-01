@@ -21,7 +21,11 @@
 //!   ([`::service_common::kms_key`], the tree's one reading of a caller-supplied key
 //!   identifier), so a create that names such a key is REFUSED with the operation's modelled
 //!   validation error and nothing is written: a memory reported as created under a key its own
-//!   writes could never use is a memory every later write would fail against.
+//!   writes could never use is a memory every later write would fail against. The refusal states
+//!   what the create could not DO rather than which of the two facts stopped it
+//!   ([`key_grant_missing`]): this family resolves the key by TAKING the grant below on it, so
+//!   every key it cannot take that grant on is refused in the one sentence, naming the key the
+//!   request carried and the permission an operator grants to repair it.
 //! * this service has to be AUTHORIZED on it, and not on its own say-so: the authorization has
 //!   to be one AWS KMS itself holds. So a create that names a customer managed key TAKES a
 //!   grant on it before the memory exists ([`take`]) — for the Regional service principal this
@@ -30,7 +34,9 @@
 //!   was taken for (`GrantConstraints$SourceArn`, "the ARN of an Amazon Web Services resource
 //!   on behalf of which the request is made", whose constraint "ensures that the principal can
 //!   use the KMS key only when the request is made on behalf of the specified resource"), under
-//!   the name of that memory, so a retried create asks for the grant it already holds. A
+//!   a name whose trailing component is that memory's own id ([`grant_name`]), so the key's
+//!   grants can be attributed to the memories holding them and a retried create asks for the
+//!   grant it already holds. A
 //!   key KMS will not let this service take that grant on is a key the memory cannot be
 //!   encrypted under, so that create is refused and nothing is written. `kms:ListGrants` on the
 //!   key is then the record of what authorization this service holds on it, which is what a key
@@ -100,19 +106,49 @@ const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
 /// use its owner turned off, and a key whose state admits no cryptographic operation at all.
 const INVALID_STATE_CODES: [&str; 2] = ["DisabledException", "KMSInvalidStateException"];
 
-/// What this control plane answers a create whose key is not a symmetric encryption key.
+/// Why a create naming a key the memory cannot be encrypted under failed, as the MEMORY family
+/// states it: the grant that create had to take on the key was not to be had.
 ///
-/// The whole text is FIXED for the class — it names neither the key nor the kind of key it is —
-/// so one sentence answers every key whose material those operations cannot be performed with.
-pub const ONLY_SYMMETRIC_KEYS_SUPPORTED: &str = "Only symmetric KMS keys are supported";
+/// ONE sentence for every such key, because taking the grant is HOW this family resolves the key
+/// a create names (see the module docs): whatever KMS answered — a key no data key is drawn
+/// from, a key in a state that admits no cryptographic use — what the create could not do is
+/// take `kms:CreateGrant` on it, and that is what the caller is told, so a client matching on the
+/// refusal has one string to match and one remedy to act on. The only variable part is the key
+/// the REQUEST named, carried verbatim: it is the caller's own value, and the key an operator
+/// has to repair.
+#[must_use]
+pub fn key_grant_missing(requested_key_arn: &str) -> String {
+    format!(
+        "Provided encryption key {requested_key_arn} is missing required \
+         {KMS_CREATE_GRANT_ACTION} permission."
+    )
+}
 
-/// What this control plane answers a create whose key is in a state that admits no cryptographic
-/// operation — a key its owner disabled, one whose deletion is scheduled, one still being
-/// created.
+/// The KMS action a memory's authorization on its key is TAKEN with, spelled as a key policy or
+/// an identity policy names it — the permission a refusal above points an operator at.
+const KMS_CREATE_GRANT_ACTION: &str = "kms:CreateGrant";
+
+/// The prefix the grant a memory holds on its key is NAMED under, which the memory's own id
+/// follows ([`grant_name`]).
 ///
-/// Fixed for the class in the same way: WHICH state the key is in is KMS's to report, and this
-/// sentence says only that the key is in one no operation can be performed under.
-pub const KEY_IN_INVALID_STATE: &str = "The specified KMS key is in an invalid state";
+/// `GrantName`'s own `^[a-zA-Z0-9:/_-]+$`
+/// (`smithy_query(query="shape",shape="CreateGrantRequest",member="Name",model_path="services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json")`)
+/// admits it, as it admits every `MemoryId`.
+const MEMORY_GRANT_NAME_PREFIX: &str = "bedrock-agentcore-memory";
+
+/// The `Name` the grant a memory holds on its key is minted under: this service's memory family,
+/// then the memory's OWN id as its trailing component.
+///
+/// A grant on a key is attributed to the resource that holds it by its name — `kms:ListGrants`
+/// is what a key's owner audits, and a key shared by many memories carries one grant each — so
+/// the name ENDS in the id `CreateMemory` answered with: a reader splits it off to map a grant
+/// back to its memory, and a per-memory retirement is targeted by it. It is also what makes a
+/// retried create ask for the grant it already holds rather than a second one
+/// ([`GrantFor::name`]).
+#[must_use]
+pub fn grant_name(memory_id: &str) -> String {
+    format!("{MEMORY_GRANT_NAME_PREFIX}-{memory_id}")
+}
 
 /// The encryption-context entry a cryptographic operation for a MEMORY carries: the ARN of the
 /// memory whose data the key seals.
@@ -193,11 +229,13 @@ impl KeyGrantRefusal {
         self.code == ACCESS_DENIED_CODE
     }
 
-    /// What a create refused on this answer states, where the answer is NOT an authorization
-    /// one: the fixed sentence of the class when KMS answered about the key's own STATE
-    /// ([`KEY_IN_INVALID_STATE`]) — the same sentence [`memory_key_refusal`] states for such a
-    /// key, so one key is never worded two ways — and KMS's own sentence for every other answer
-    /// about the key, there being no class of this service's to word it.
+    /// What a resource family that relays KMS's own answer states for it, where that answer is
+    /// NOT an authorization one: the fixed sentence of the class when KMS answered about the
+    /// key's own STATE ([`super::KEY_IN_INVALID_STATE`]), and KMS's own sentence for every other
+    /// answer about the key, there being no class of this service's to word it.
+    ///
+    /// The MEMORY family words none of these: it states what the create could not do
+    /// ([`key_grant_missing`]) whatever KMS answered about the key.
     #[must_use]
     pub fn stated_message(&self) -> &str {
         if INVALID_STATE_CODES.contains(&self.code.as_str()) {
@@ -208,20 +246,26 @@ impl KeyGrantRefusal {
     }
 }
 
-/// The modelled validation error a create naming a key memory data cannot be encrypted under
-/// is refused with: the sentence states which key failed and why.
+/// The modelled validation error a create naming a key memory data cannot be encrypted under is
+/// refused with: the grant this family could not take on the key the request named
+/// ([`key_grant_missing`]), inside the envelope every validation refusal of the memory family
+/// opens with the operation that asked ([`super::memory_validation_failed`]).
+///
+/// `operation` is the operation the caller asked for, and `requested_key_arn` the value its
+/// `encryptionKeyArn` carried, verbatim.
 ///
 /// `reason` is [`VALIDATION_REASON_FIELD_VALIDATION_FAILED`] — a member of the request names a
 /// key that cannot serve it — and the member that failed is reported in the `fieldList` the
 /// shape declares for exactly that.
-pub fn memory_key_rejected(stated: String) -> ValidationException {
+#[must_use]
+pub fn memory_key_rejected(operation: &str, requested_key_arn: &str) -> ValidationException {
+    let why = key_grant_missing(requested_key_arn);
     ValidationException {
-        reason: VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
         field_list: Some(vec![ValidationExceptionField {
             name: ENCRYPTION_KEY_ARN_MEMBER.to_string(),
-            message: stated.clone(),
+            message: why.clone(),
         }]),
-        message: stated,
+        ..super::memory_validation_failed(operation, &why)
     }
 }
 
@@ -240,18 +284,18 @@ pub fn is_usable_for_memory_data(described: &::service_common::kms_key::Describe
 /// Why the key KMS described cannot encrypt a memory's data, as the operation's modelled
 /// validation error — and `None` for a key that can ([`is_usable_for_memory_data`]).
 ///
-/// The STATE comes first: a key no cryptographic operation can be performed under right now is
-/// one nothing could be encrypted with whatever kind of key it is, so that is the class such a
-/// key is refused in even when its material disqualifies it too.
+/// ONE refusal for both facts: a key in a state that admits no use and a key no data key is
+/// drawn from are equally keys this family could not take the memory's grant on, which is what
+/// the refusal states ([`memory_key_rejected`]), so the caller reads the same sentence for either
+/// and a key that fails both is not worded two ways.
 #[must_use]
 pub fn refusal_for(
+    operation: &str,
+    requested_key_arn: &str,
     described: &::service_common::kms_key::DescribedKey,
 ) -> Option<ValidationException> {
-    if described.state_that_admits_no_use().is_some() {
-        return Some(memory_key_rejected(KEY_IN_INVALID_STATE.to_string()));
-    }
-    (!described.is_symmetric_encryption())
-        .then(|| memory_key_rejected(ONLY_SYMMETRIC_KEYS_SUPPORTED.to_string()))
+    (!is_usable_for_memory_data(described))
+        .then(|| memory_key_rejected(operation, requested_key_arn))
 }
 
 /// Why the key a create's `encryption_key_arn` names cannot encrypt that memory's data, as the
@@ -265,6 +309,7 @@ pub fn refusal_for(
 /// A READ: it asks and judges, and changes nothing in KMS.
 pub async fn memory_key_refusal(
     ctx: &smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
     region: &str,
     encryption_key_arn: Option<&str>,
 ) -> Option<ValidationException> {
@@ -277,7 +322,7 @@ pub async fn memory_key_refusal(
             ::service_common::kms_key::KeyAnswer::Absent
             | ::service_common::kms_key::KeyAnswer::Unknown => return None,
         };
-    refusal_for(&described)
+    refusal_for(operation, requested, &described)
 }
 
 /// Take the grant the memory `memory_arn` names needs on the key `encryption_key_arn` names, for
@@ -496,14 +541,14 @@ mod tests {
         /// The `KeySpec` and `KeyUsage` KMS stated, each `None` where it stated none.
         key_spec: Option<&'static str>,
         key_usage: Option<&'static str>,
-        /// The sentence a create naming the key is refused with, or `None` for a key it is
-        /// served under.
-        refused_with: Option<&'static str>,
+        /// Whether a create naming the key is refused, as against served under it.
+        refused: bool,
     }
 
     /// RULE: a memory's data can be encrypted only under a SYMMETRIC ENCRYPTION key whose state
-    /// admits cryptographic use; a key that fails either test is refused with the fixed sentence
-    /// of the class it failed, and nothing KMS stated none of disqualifies a key.
+    /// admits cryptographic use; a key that fails either test is refused in the ONE sentence this
+    /// family states a key it could not take the memory's grant on, naming the key the request
+    /// carried, and nothing KMS stated none of disqualifies a key.
     ///
     /// The rows differ along what the rule generalises over: the KIND of key material (RSA and
     /// elliptic-curve pairs, a post-quantum pair, a MAC key, the symmetric encryption key
@@ -520,93 +565,103 @@ mod tests {
                 key_state: enabled,
                 key_spec: Some("SYMMETRIC_DEFAULT"),
                 key_usage: Some("ENCRYPT_DECRYPT"),
-                refused_with: None,
+                refused: false,
             },
             Row {
                 case: "a key KMS stated no spec or usage for",
                 key_state: enabled,
                 key_spec: None,
                 key_usage: None,
-                refused_with: None,
+                refused: false,
             },
             Row {
                 case: "a state this emulator does not know",
                 key_state: "SomeStateNobodyPublished",
                 key_spec: Some("SYMMETRIC_DEFAULT"),
                 key_usage: Some("ENCRYPT_DECRYPT"),
-                refused_with: None,
+                refused: false,
             },
             Row {
                 case: "an RSA key pair",
                 key_state: enabled,
                 key_spec: Some("RSA_2048"),
                 key_usage: Some("ENCRYPT_DECRYPT"),
-                refused_with: Some(ONLY_SYMMETRIC_KEYS_SUPPORTED),
+                refused: true,
             },
             Row {
                 case: "an elliptic-curve key pair",
                 key_state: enabled,
                 key_spec: Some("ECC_NIST_P384"),
                 key_usage: Some("SIGN_VERIFY"),
-                refused_with: Some(ONLY_SYMMETRIC_KEYS_SUPPORTED),
+                refused: true,
             },
             Row {
                 case: "a post-quantum signing key pair",
                 key_state: enabled,
                 key_spec: Some("ML_DSA_65"),
                 key_usage: Some("SIGN_VERIFY"),
-                refused_with: Some(ONLY_SYMMETRIC_KEYS_SUPPORTED),
+                refused: true,
             },
             Row {
                 case: "a MAC key, which is symmetric but authenticates rather than encrypts",
                 key_state: enabled,
                 key_spec: Some("HMAC_256"),
                 key_usage: Some("GENERATE_VERIFY_MAC"),
-                refused_with: Some(ONLY_SYMMETRIC_KEYS_SUPPORTED),
+                refused: true,
             },
             Row {
                 case: "a symmetric key reserved for another use",
                 key_state: enabled,
                 key_spec: Some("SYMMETRIC_DEFAULT"),
                 key_usage: Some("GENERATE_VERIFY_MAC"),
-                refused_with: Some(ONLY_SYMMETRIC_KEYS_SUPPORTED),
+                refused: true,
             },
             Row {
                 case: "a key its owner turned off",
                 key_state: "Disabled",
                 key_spec: Some("SYMMETRIC_DEFAULT"),
                 key_usage: Some("ENCRYPT_DECRYPT"),
-                refused_with: Some(KEY_IN_INVALID_STATE),
+                refused: true,
             },
             Row {
                 case: "a key whose deletion is scheduled",
                 key_state: "PendingDeletion",
                 key_spec: Some("SYMMETRIC_DEFAULT"),
                 key_usage: Some("ENCRYPT_DECRYPT"),
-                refused_with: Some(KEY_IN_INVALID_STATE),
+                refused: true,
             },
             Row {
                 case: "a key whose state admits no use and whose material cannot encrypt",
                 key_state: "PendingImport",
                 key_spec: Some("RSA_4096"),
                 key_usage: None,
-                refused_with: Some(KEY_IN_INVALID_STATE),
+                refused: true,
             },
         ];
+        // The value the request carried, which the refusal names verbatim: an alias rather than
+        // the key's own ARN, so the sentence cannot be read off the key KMS resolved.
+        let requested = "alias/the-memory-key";
+        let expected = format!(
+            "Validation failed during CreateMemory: Provided encryption key {requested} is \
+             missing required kms:CreateGrant permission."
+        );
         for row in rows {
             let described = described(row.key_state, row.key_spec, row.key_usage);
             let usable = is_usable_for_memory_data(&described);
             assert_eq!(
-                usable,
-                row.refused_with.is_none(),
+                usable, !row.refused,
                 "case {:?}: expected usable={}, got {usable}",
-                row.case,
-                row.refused_with.is_none()
+                row.case, !row.refused
             );
-            let Some(expected) = row.refused_with else {
+            if !row.refused {
+                assert!(
+                    refusal_for("CreateMemory", requested, &described).is_none(),
+                    "case {:?}: expected no refusal of a usable key",
+                    row.case
+                );
                 continue;
-            };
-            let refusal = refusal_for(&described)
+            }
+            let refusal = refusal_for("CreateMemory", requested, &described)
                 .unwrap_or_else(|| panic!("case {:?}: expected a refusal", row.case));
             assert_eq!(
                 (
@@ -619,7 +674,7 @@ mod tests {
                         .map(|field| field.name.as_str())
                 ),
                 (
-                    expected,
+                    expected.as_str(),
                     VALIDATION_REASON_FIELD_VALIDATION_FAILED,
                     Some(ENCRYPTION_KEY_ARN_MEMBER)
                 ),
@@ -631,20 +686,71 @@ mod tests {
     }
 
     /// RULE: every `KeyState` that admits no cryptographic use refuses a create, in the one
-    /// sentence of that class — no state has a sentence of its own, and a state this emulator
-    /// does not know says nothing about the key.
+    /// sentence this family states a key it could not take the memory's grant on — no state has a
+    /// sentence of its own, and a state this emulator does not know says nothing about the key.
     ///
     /// The rows are every such state the key service publishes (source: its `KeyState` enum,
-    /// read through `service_common::kms_key::STATES_THAT_ADMIT_NO_USE`).
+    /// read through `service_common::kms_key::STATES_THAT_ADMIT_NO_USE`), each under more than
+    /// one operation name, since the refusal opens by naming the operation that asked.
     #[test]
     fn every_state_that_admits_no_use_refuses_a_create() {
-        for state in ::service_common::kms_key::STATES_THAT_ADMIT_NO_USE {
-            let described = described(state, Some("SYMMETRIC_DEFAULT"), Some("ENCRYPT_DECRYPT"));
-            let refusal = refusal_for(&described)
-                .unwrap_or_else(|| panic!("case the state {state:?}: expected a refusal"));
-            assert_eq!(
-                refusal.message, KEY_IN_INVALID_STATE,
-                "case the state {state:?}: expected {KEY_IN_INVALID_STATE:?}, got {refusal:?}"
+        for operation in ["CreateMemory", "SomeOtherMemoryCall"] {
+            for state in ::service_common::kms_key::STATES_THAT_ADMIT_NO_USE {
+                let key_arn = described(state, None, None).key_arn;
+                let described =
+                    described(state, Some("SYMMETRIC_DEFAULT"), Some("ENCRYPT_DECRYPT"));
+                let refusal = refusal_for(operation, &key_arn, &described).unwrap_or_else(|| {
+                    panic!("case {operation} under the state {state:?}: expected a refusal")
+                });
+                let expected = format!(
+                    "Validation failed during {operation}: Provided encryption key {key_arn} is \
+                     missing required kms:CreateGrant permission."
+                );
+                assert_eq!(
+                    refusal.message, expected,
+                    "case {operation} under the state {state:?}: expected {expected:?}, got \
+                     {refusal:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: the grant a memory holds on its key is named after the memory — the name's trailing
+    /// component is the memory's own id, so a reader of the key's grants attributes each to the
+    /// memory holding it — and that name is inside `GrantName`'s own pattern.
+    ///
+    /// The rows differ along the shape of the id: the minted `<name>-<suffix>`, a name carrying
+    /// the underscores and hyphens `MemoryId`'s pattern admits, and the longest id that pattern
+    /// allows (100 characters of stem plus the 11 the suffix contributes).
+    #[test]
+    fn a_memorys_grant_is_named_after_the_memory() {
+        let longest = format!("{}-0123456789", "M".repeat(100));
+        for (case, memory_id) in [
+            ("a minted id", "CustomerKeyMemory-a1b2c3d4e5".to_string()),
+            (
+                "an id whose name carries separators",
+                "My_memory-name-f6g7h8i9j0".to_string(),
+            ),
+            ("the longest id the pattern admits", longest),
+        ] {
+            let name = grant_name(&memory_id);
+            assert!(
+                name.ends_with(&format!("-{memory_id}")),
+                "case {case:?}: expected the grant name to end in -{memory_id}, got {name:?}"
+            );
+            assert_ne!(
+                name, memory_id,
+                "case {case:?}: expected the memory's id to be the name's trailing component, \
+                 got {name:?}"
+            );
+            // `GrantName`'s own `^[a-zA-Z0-9:/_-]+$`, read off the key service's model.
+            assert!(
+                !name.is_empty()
+                    && name.len() <= 256
+                    && name
+                        .chars()
+                        .all(|one| one.is_ascii_alphanumeric() || ":/_-".contains(one)),
+                "case {case:?}: expected a name GrantName admits, got {name:?}"
             );
         }
     }

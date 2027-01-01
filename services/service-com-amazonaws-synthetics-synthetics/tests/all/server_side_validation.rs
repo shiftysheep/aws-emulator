@@ -15,18 +15,14 @@
 //!    modelled maximum are served, and only a value past the service's own ceiling of 1000
 //!    is refused — naming the member `maxResults` and that ceiling.
 //!
-//! 3. **A `@pattern` requirement, in the dialect its OPERATION is recorded using.** The
-//!    recorded service words this one clause two ways, and the model says which an
-//!    operation takes: an operation that declares `ValidationException` in its own error set
-//!    quotes the expression as the model declares it, the whole-value `^` / `$` pair
-//!    included, while the three tagging operations — whose error set declares the
-//!    `BadRequestException` family and no `ValidationException`, yet which are recorded
-//!    answering `ValidationException` for a constraint failure, i.e. from the generic
-//!    request validator ahead of them — quote the expression that validator publishes, with
-//!    the pair dropped. What the service ACCEPTS is the same either way: the total match is
-//!    still enforced. The rule belongs to the service's refusal wording, not to one
-//!    operation, so the rows below span both families, several operations, and body,
-//!    URI-label and query-string members — with a URI label on each side of the split.
+//! 3. **A `@pattern` requirement, as this service's request validator PUBLISHES it.** The
+//!    recorded service quotes the expression with the model's whole-value `^` / `$` pair
+//!    dropped, because a Smithy `@pattern` is a find and that pair is the model's wrapping
+//!    rather than part of the grammar a value has to satisfy. What the service ACCEPTS is
+//!    unchanged: the total match is still enforced. The rule belongs to the validator in
+//!    front of every operation rather than to any one of them, so the rows below span both
+//!    modelled error families, several operations, and body, URI-label and query-string
+//!    members — with a URI label from each family.
 //!
 //! Every modelled constraint quoted here is read with
 //! `smithy_query(query="operation",operation="…",model_path="services/service-com-amazonaws-synthetics-synthetics/smithy-model/com-amazonaws-synthetics-synthetics.json")`.
@@ -249,18 +245,15 @@ struct PatternCase {
     /// The shape the member targets. Its `@pattern` is READ FROM the shipped model rather
     /// than written out here, so a row cannot pass against a re-spelled expression.
     shape: &'static str,
-    /// Whether the operation this row calls declares `ValidationException` in its own
-    /// modelled error set — which is what decides the dialect, see this suite's module doc.
-    declares_validation_exception: bool,
 }
 
-/// A `@pattern` requirement names the expression the OPERATION's dialect states: the
-/// declared one for an operation whose error set carries `ValidationException`, and the one
-/// the generic validator publishes ([`service_common::validation::unanchored`]) for an
-/// operation whose error set does not. The rows span both families, several operations and
-/// every binding — including a URI label on each side, so the dialect is not the binding's.
+/// A `@pattern` requirement names the expression this service's request validator publishes:
+/// the declared one with the model's whole-value pair dropped
+/// ([`service_common::validation::unanchored`]). The rows span both modelled error families,
+/// several operations and every binding — including a URI label from each family, so the
+/// rendering is neither the operation's nor the binding's.
 #[tokio::test]
-async fn a_reported_pattern_is_the_expression_its_operations_dialect_states() {
+async fn a_reported_pattern_is_the_expression_this_validator_publishes() {
     let aws = Synthetics::new("us-east-1");
 
     let cases = vec![
@@ -275,7 +268,6 @@ async fn a_reported_pattern_is_the_expression_its_operations_dialect_states() {
             member_path: "resourceArn",
             value: "not-an-arn",
             shape: "ResourceArn",
-            declares_validation_exception: false,
         },
         // The same member on the other two operations of that family, one of them a read.
         PatternCase {
@@ -286,7 +278,6 @@ async fn a_reported_pattern_is_the_expression_its_operations_dialect_states() {
             member_path: "resourceArn",
             value: "not-an-arn",
             shape: "ResourceArn",
-            declares_validation_exception: false,
         },
         PatternCase {
             case: "list-tags-for-resource-arn",
@@ -296,11 +287,10 @@ async fn a_reported_pattern_is_the_expression_its_operations_dialect_states() {
             member_path: "resourceArn",
             value: "not-an-arn",
             shape: "ResourceArn",
-            declares_validation_exception: false,
         },
         // A URI label bound the same way on an operation of the OTHER family: the member
-        // targets `CanaryArn`, the canary-only ARN shape, and the dialect differs even
-        // though the binding does not.
+        // targets `CanaryArn`, the canary-only ARN shape, and the rendering is the same
+        // though the error family is not.
         PatternCase {
             case: "list-associated-groups-arn",
             method: "POST",
@@ -309,7 +299,6 @@ async fn a_reported_pattern_is_the_expression_its_operations_dialect_states() {
             member_path: "resourceArn",
             value: "not-an-arn",
             shape: "CanaryArn",
-            declares_validation_exception: true,
         },
         // A BODY member of an implemented operation.
         PatternCase {
@@ -320,7 +309,6 @@ async fn a_reported_pattern_is_the_expression_its_operations_dialect_states() {
             member_path: "name",
             value: "Bad Name!",
             shape: "CanaryName",
-            declares_validation_exception: true,
         },
         // A second body member, with a different expression.
         PatternCase {
@@ -335,7 +323,6 @@ async fn a_reported_pattern_is_the_expression_its_operations_dialect_states() {
             member_path: "executionRoleArn",
             value: "role/CanaryRole",
             shape: "RoleArn",
-            declares_validation_exception: true,
         },
         // A third, whose expression carries escapes and a character class.
         PatternCase {
@@ -350,7 +337,6 @@ async fn a_reported_pattern_is_the_expression_its_operations_dialect_states() {
             member_path: "kmsKeyArn",
             value: "arn:aws:kms:us-east-1:123456789012:alias/synthetics",
             shape: "KmsKeyArn",
-            declares_validation_exception: true,
         },
         // A body member of ANOTHER operation, targeting the canary-only ARN shape.
         PatternCase {
@@ -361,7 +347,6 @@ async fn a_reported_pattern_is_the_expression_its_operations_dialect_states() {
             member_path: "resourceArn",
             value: "not-an-arn",
             shape: "CanaryArn",
-            declares_validation_exception: true,
         },
         // A URI-LABEL member on a read operation.
         PatternCase {
@@ -372,7 +357,6 @@ async fn a_reported_pattern_is_the_expression_its_operations_dialect_states() {
             member_path: "name",
             value: "BADNAME",
             shape: "CanaryName",
-            declares_validation_exception: true,
         },
         // A QUERY-STRING member.
         PatternCase {
@@ -383,7 +367,6 @@ async fn a_reported_pattern_is_the_expression_its_operations_dialect_states() {
             member_path: "dryRunId",
             value: "not-a-uuid",
             shape: "UUID",
-            declares_validation_exception: true,
         },
     ];
 
@@ -395,22 +378,17 @@ async fn a_reported_pattern_is_the_expression_its_operations_dialect_states() {
         member_path,
         value,
         shape,
-        declares_validation_exception,
     } in cases
     {
         let declared = declared_pattern(shape);
         // The row proves something only if the model's own expression CARRIES the
-        // whole-value pair: that pair is the only difference between the two dialects.
+        // whole-value pair: that pair is what the published rendering drops.
         assert!(
             declared.starts_with('^') && declared.ends_with('$'),
             "case {case}: the modelled pattern {declared:?} is not anchored, so this row \
              asserts nothing"
         );
-        let stated = if declares_validation_exception {
-            declared.clone()
-        } else {
-            service_common::validation::unanchored(&declared)
-        };
+        let stated = service_common::validation::unanchored(&declared);
 
         let answer = aws.call(method, &path, body).await;
         assert_eq!(

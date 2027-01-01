@@ -245,7 +245,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::upload_content::stored_upload_content(ctx, &record).await;
             let processing =
                 crate::state::upload_content::reported_processing(&record.r#type, &stored, now);
-            uploads.push(record.to_upload(&processing));
+            let locator =
+                crate::state::upload_content::published_upload_url(ctx, &record, &stored);
+            uploads.push(record.to_upload(&processing, locator));
         }
 
         Ok(ListUploadsOutput {

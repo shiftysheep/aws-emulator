@@ -214,6 +214,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.expire_deleted_payment_managers(now);
         store.expire_deleted_payment_connectors(now);
 
+        // A configuration the REQUEST names has to name a credential provider of this
+        // account's token vault, exactly as the create's does: the ARN is a value the
+        // caller supplied, so an ARN that is not one a payment credential provider of
+        // this vault reports is a member this service refuses, in the sentence that names
+        // that member. Nothing is written for it, so no connector reports credentials
+        // that are not there.
+        //
+        // Resolved BEFORE the resources this route's path addresses, as the create
+        // resolves it: a reference the body carries to a resource of another store is part
+        // of the input contract this operation validates, so an unresolvable
+        // `credentialProviderArn` is this 400 whatever the path's two ids name.
+        for configuration in input.credential_provider_configurations.iter().flatten() {
+            let Some(arn) = crate::state::configured_credential_provider_arn(configuration) else {
+                // An `awsBilling` configuration names the account's own Marketplace
+                // service-linked role rather than a credential provider of the token
+                // vault, so there is no provider of this account to resolve.
+                continue;
+            };
+            if !crate::state::holds_payment_credential_provider(
+                &store.payment_credential_providers,
+                arn,
+            ) {
+                return Err(UpdatePaymentConnectorErrorModeled::ValidationException(
+                    crate::state::credential_provider_arn_unresolved(),
+                )
+                .into());
+            }
+        }
+
         // A replayed request carrying the same `clientToken` answers with the connector
         // as that token's update left it, rather than applying the change a second
         // time: "If this token matches a previous request, the service ignores the
@@ -340,30 +369,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             )
             .into());
-        }
-
-        // A configuration the REQUEST names has to name a credential provider of this
-        // account's token vault, exactly as the create's does: the ARN is a value the
-        // caller supplied, so an ARN that is not one a payment credential provider of
-        // this vault reports is a member this service refuses, in the sentence that names
-        // that member. Nothing is written for it, so no connector reports credentials
-        // that are not there.
-        for configuration in input.credential_provider_configurations.iter().flatten() {
-            let Some(arn) = crate::state::configured_credential_provider_arn(configuration) else {
-                // An `awsBilling` configuration names the account's own Marketplace
-                // service-linked role rather than a credential provider of the token
-                // vault, so there is no provider of this account to resolve.
-                continue;
-            };
-            if !crate::state::holds_payment_credential_provider(
-                &store.payment_credential_providers,
-                arn,
-            ) {
-                return Err(UpdatePaymentConnectorErrorModeled::ValidationException(
-                    crate::state::credential_provider_arn_unresolved(),
-                )
-                .into());
-            }
         }
 
         // The checks above read the stored connector and this handler holds the store's

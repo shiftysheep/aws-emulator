@@ -38,6 +38,28 @@ pub fn inventory_certificate_not_found_message(certificate_identifier: &str) -> 
     format!("Could not find certificate {certificate_identifier} in the inventory.")
 }
 
+/// The `ValidationException` message a read of the organization's Certificate inventory
+/// refuses a continuation token it cannot resume from with — whatever was wrong with it: a
+/// token this service never issued, one it cannot decode, one naming no position in the
+/// inventory, or one issued for a different certificate ("a NextToken from a request for a
+/// different certificate returns ValidationException", `ListInventoryUsages` doc).
+///
+/// Two parts. `member` is the input member that carried the token, reported as its
+/// JSON-pointer path — a value taken from the request shape, so a token presented in another
+/// member names THAT member instead. The sentence after it is fixed for the whole class and
+/// carries nothing of the request: no token, id, length or limit, because the token is opaque
+/// and a caller cannot repair it — the only remedy is to restart the walk.
+///
+/// The inventory reads take their continuation token as a plain `String` bounded 1..2048
+/// (`smithy_query(query="operation", operation="ListInventoryUsages")`) and report an
+/// unusable input member by its path, while the certificate reads of this service bound the
+/// same member as the `NextToken` shape (1..10000, with the latin-1 `@pattern`) and state
+/// their own sentences for the class ([`INVALID_NEXT_TOKEN_MESSAGE`],
+/// [`INVALID_NEXT_TOKEN_RECEIVED`], [`pagination_token_message`]).
+pub fn malformed_continuation_token_message(member: &str) -> String {
+    format!("/{member}: A continuation token is malformed")
+}
+
 /// The identifier the inventory addresses the certificate `certificate_body` holds by: the
 /// lowercase hex SHA-256 digest of its DER bytes.
 ///
@@ -175,6 +197,34 @@ mod tests {
                 usage.agent_reported.is_none(),
                 "case {case:?}: a usage ACM observed itself carries no provider detail, got \
                  {usage:?}"
+            );
+        }
+    }
+
+    /// RULE: a read of the inventory reports a continuation token it cannot resume from by
+    /// the JSON-pointer path of the input member the token arrived in, followed by the one
+    /// fixed sentence for the class.
+    #[test]
+    fn a_malformed_continuation_token_is_reported_by_its_member_path() {
+        // (the member, the message owed). The first is the member every inventory read
+        // carries its continuation token in
+        // (`smithy_query(query="operation", operation="ListInventoryUsages")`); the others
+        // are differently named members, so the path is shown to be composed from the member
+        // rather than fixed to one spelling. The sentences are spelled out rather than built,
+        // so the text itself is part of the check.
+        let rows: &[(&str, &str)] = &[
+            ("NextToken", "/NextToken: A continuation token is malformed"),
+            (
+                "ContinuationToken",
+                "/ContinuationToken: A continuation token is malformed",
+            ),
+            ("Marker", "/Marker: A continuation token is malformed"),
+        ];
+        for (member, owed) in rows {
+            let message = malformed_continuation_token_message(member);
+            assert_eq!(
+                message, *owed,
+                "case {member:?}: expected {owed:?}, got {message:?}"
             );
         }
     }

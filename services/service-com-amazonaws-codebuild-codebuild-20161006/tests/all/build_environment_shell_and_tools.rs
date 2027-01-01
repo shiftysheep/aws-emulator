@@ -19,7 +19,7 @@
 
 use serde_json::{json, Value};
 
-use super::project_build_lifecycle::{create_project, emulator, merged, settled_build};
+use super::project_build_lifecycle::{create_project, emulator, merged, phase_of, settled_build};
 
 /// The image every row that does not name one runs on.
 const STANDARD_IMAGE: &str = "aws/codebuild/standard:7.0";
@@ -215,6 +215,102 @@ async fn a_builds_commands_run_in_the_source_directory_it_publishes() {
         "case \"a later phase reading from there\": expected the cd to carry into the next \
          phase, got {build}"
     );
+}
+
+/// RULE: every build ENVIRONMENT already presents the standard directory for TEMPORARY
+/// FILES, whatever compute type the build runs on, so a command of it may enter that
+/// directory, write under it and read back what it wrote before anything of the build lies
+/// there — while a directory the environment does NOT present is still one the commands
+/// cannot enter.
+///
+/// The rows differ along what the rule generalises over: the compute type the environment is
+/// given (a general-purpose container, and the Lambda compute whose storage is read-only
+/// apart from this one directory) and what the command does with the directory.
+#[tokio::test]
+async fn the_environment_presents_the_directory_for_temporary_files() {
+    // (case, the environment type, the compute type)
+    let environments: [(&str, &str, &str); 2] = [
+        (
+            "general-purpose container compute",
+            "LINUX_CONTAINER",
+            "BUILD_GENERAL1_SMALL",
+        ),
+        (
+            "lambda compute, whose storage is read-only apart from it",
+            "LINUX_LAMBDA_CONTAINER",
+            "BUILD_LAMBDA_2GB",
+        ),
+    ];
+    // The commands of ONE phase, in order: each of them is about the directory the
+    // environment presents, and the last ones read what the ones before them did.
+    let commands = [
+        "test -d /tmp",
+        "cd /tmp",
+        "test \"$(pwd)\" = /tmp",
+        "printf kept > /tmp/held.txt",
+        "test \"$(cat /tmp/held.txt)\" = kept",
+    ];
+
+    for (index, (case, environment_type, compute_type)) in environments.iter().enumerate() {
+        let router = emulator();
+        let environment = json!({"environment": {
+            "type": environment_type,
+            "image": STANDARD_IMAGE,
+            "computeType": compute_type,
+        }});
+        let project = format!("temporary-directory-{index}");
+        let buildspec = format!(
+            "version: 0.2\nphases:\n  build:\n    commands:\n{}",
+            commands
+                .iter()
+                .map(|command| format!("      - '{command}'\n"))
+                .collect::<String>()
+        );
+        create_project(
+            &router,
+            &project,
+            merged(
+                json!({"source": {"type": "NO_SOURCE", "buildspec": buildspec}}),
+                environment.clone(),
+            ),
+        )
+        .await;
+        let build = settled_build(&router, &project, json!({})).await;
+        assert_eq!(
+            (
+                build["buildStatus"].clone(),
+                phase_of(&build, "BUILD").unwrap_or_default()["phaseStatus"].clone(),
+            ),
+            (json!("SUCCEEDED"), json!("SUCCEEDED")),
+            "case {case:?}: every command about the temporary directory must succeed, got \
+             {build}"
+        );
+
+        // The control: a directory the environment presents none of is one the commands
+        // cannot enter, so the build that tries fails on that very command.
+        let absent = format!("temporary-directory-absent-{index}");
+        create_project(
+            &router,
+            &absent,
+            merged(
+                json!({"source": {"type": "NO_SOURCE", "buildspec":
+                    "version: 0.2\nphases:\n  build:\n    commands:\n      \
+                     - 'cd /no-such-directory'\n"}}),
+                environment,
+            ),
+        )
+        .await;
+        let refused = settled_build(&router, &absent, json!({})).await;
+        assert_eq!(
+            (
+                refused["buildStatus"].clone(),
+                phase_of(&refused, "BUILD").unwrap_or_default()["phaseStatus"].clone(),
+            ),
+            (json!("FAILED"), json!("FAILED")),
+            "case {case:?}: a directory the environment does not present cannot be entered, \
+             got {refused}"
+        );
+    }
 }
 
 /// RULE: `uname` writes what the image the build runs ON is — the kernel every managed image

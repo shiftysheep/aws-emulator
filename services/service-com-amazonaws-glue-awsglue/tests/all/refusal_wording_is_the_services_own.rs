@@ -10,11 +10,12 @@
 //! RULE under test: a refusal's status, error class and message are the service's own — the
 //! message is AWS's fixed text for that error class verbatim, and its only variable parts are
 //! the names, ids, types and limits the REQUEST or the STATE supplies. So a refusal whose
-//! recorded sentence carries no value echoes nothing back (the crawl-state conflicts, the log
-//! surface's miss, the resource-policy ARN verdict), and one whose sentence does carry a value
-//! carries exactly the part the service words — the parameter a number was expected at, the
-//! connection type a test was asked for, the connection name a batch entry asked to delete, the
-//! account and the id a data quality run was addressed by — and nothing else of the request.
+//! recorded sentence carries no value echoes nothing back (the start's crawl-state conflict, the
+//! log surface's miss, the resource-policy ARN verdict), and one whose sentence does carry a
+//! value carries exactly the part the service words — the crawler a stop found no crawl on, the
+//! parameter a number was expected at, the connection type a test was asked for, the connection
+//! name a batch entry asked to delete, the account and the id a data quality run was addressed
+//! by — and nothing else of the request.
 //!
 //! The rows below are tables spanning what the rule generalises over: the resource name a
 //! request addresses (length, case and the characters a name shape admits), the value's class
@@ -99,9 +100,9 @@ async fn refusal(
 // The sentences that carry nothing of the request
 // ---------------------------------------------------------------------------
 
-/// `StopCrawler` for a crawler with no crawl under way states the RUN STATE it found, in
-/// fixed text that carries no part of the request: the `Name` the call was addressed with is
-/// nowhere in it, so every row of the table reads the same sentence.
+/// `StopCrawler` for a crawler with no crawl under way states the RUN STATE it found, naming
+/// the crawler it refused: the `Name` the call was addressed with is the sentence's one
+/// variable part, so every row of the table reads its own sentence back.
 #[tokio::test]
 async fn the_stop_of_an_idle_crawler_states_the_run_state_it_found() {
     for (case, name) in addressed_names("stop-wording") {
@@ -119,13 +120,10 @@ async fn the_stop_of_an_idle_crawler_states_the_run_state_it_found() {
             code.ends_with("CrawlerNotRunningException"),
             "case {case}: expected CrawlerNotRunningException, got {code}"
         );
+        let expected = format!("Crawler with name {name} is not running");
         assert_eq!(
-            message, "Crawler is not running.",
-            "case {case}: expected AWS's fixed sentence, got {message:?}"
-        );
-        assert!(
-            carries_nothing_of(&message, &name),
-            "case {case}: the sentence carries no part of the request, got {message:?}"
+            message, expected,
+            "case {case}: expected {expected:?}, got {message:?}"
         );
     }
 }
@@ -175,6 +173,11 @@ async fn the_log_surface_states_its_own_miss_for_an_unresolved_run() {
         assert_eq!(
             message, "Job run id not found",
             "case {case}: expected AWS's fixed sentence, got {message:?}"
+        );
+        let run_id = body["RunId"].as_str().unwrap_or_default();
+        assert!(
+            carries_nothing_of(&message, run_id),
+            "case {case}: the sentence carries no part of the request, got {message:?}"
         );
     }
 

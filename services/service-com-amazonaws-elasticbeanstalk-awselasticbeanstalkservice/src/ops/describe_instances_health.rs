@@ -6,7 +6,10 @@
 //! `DescribeEnvironmentResources` reports — carrying the members the request's
 //! `AttributeNames` selected. The health itself is derived from the environment's stored
 //! health in `crate::state`, which is also where `DescribeEnvironmentHealth`'s
-//! `InstancesHealth` summary is counted from, so the two reports cannot disagree. This is
+//! `InstancesHealth` summary is counted from, so the two reports cannot disagree. The
+//! report needs the enhanced-health agent those instances run, which reports once the
+//! environment's initial deployment has finished, so an environment whose launch has not
+//! got past its first phase is refused for the state it is in. This is
 //! the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -220,6 +223,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::missing_environment_message(Some(environment_id.as_str()), None),
             )
         })?;
+
+        // "This operation requires enhanced health reporting." Enhanced health is
+        // reported BY the health agent the environment's instances run, which is
+        // reporting once that environment's initial deployment has finished — so
+        // an environment whose initial launch has not got past its first phase
+        // ([`crate::state::Environment::initial_launch_phase`], the same phase the
+        // service will not act on, `TerminateEnvironment`) has no health report to
+        // serve, and the call is refused for the state the environment is in. The
+        // report is served from the moment the clock has completed that launch,
+        // which is the CONDITION a client polls this read for.
+        if environment.initial_launch_phase().is_some() {
+            return Err(DescribeInstancesHealthError::invalid_parameter_value(
+                crate::state::environment_invalid_state_message(
+                    &environment.environment_name,
+                    crate::state::STATUS_READY,
+                ),
+            ));
+        }
 
         // "Specify the pagination token returned by a previous call." One
         // environment's inventory is bounded

@@ -476,23 +476,28 @@ async fn the_cluster_lifecycle_is_computed_from_persisted_state() {
         resource_id.starts_with("cluster-"),
         "case \"create\": expected a cluster-prefixed resource id, got {resource_id:?}"
     );
-    // The cluster's endpoints are addresses this emulator answers its document wire on, which
-    // the create opened through the core: an endpoint is an address the service ANSWERS on, and
-    // a name in Amazon DocumentDB's own DNS zone resolves to nothing here. The suite that
-    // drives a session on the published pair is `tests/all/cluster_endpoint_own_address.rs`;
-    // here the pair is only read back as the create published it.
+    // The cluster's endpoints are the two hosts this emulator answers the cluster's document
+    // wire at, which the create opened through the core: an endpoint is an address the service
+    // ANSWERS on, and a name in Amazon DocumentDB's own DNS zone resolves to nothing here. Each
+    // is the name the cluster mints for the path it fronts, under the zone this emulator
+    // announces. The suite that asserts the names' form over a table and drives a session on the
+    // published pair is `tests/all/cluster_endpoint_names.rs` beside
+    // `tests/all/cluster_endpoint_own_address.rs`; here the pair is only read back as the create
+    // published it.
     let endpoint = text(&created, "Endpoint");
     assert!(
-        !endpoint.ends_with("docdb.amazonaws.com")
-            && endpoint
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|host| host.is_loopback()),
-        "case \"create\": the cluster endpoint must be an address this emulator answers on, \
-         got {endpoint:?} in {created}"
+        !endpoint.ends_with(SERVICE_DNS_SUFFIX)
+            && endpoint.starts_with("my-cluster.cluster-")
+            && ::service_common::data_plane_addressing::names_the_loopback_interface(&endpoint)
+            && ::service_common::data_plane_addressing::addressed_port(Some(&endpoint)).is_none(),
+        "case \"create\": the cluster endpoint must be the name this cluster mints for its write \
+         path, naming the interface this emulator answers on and carrying no port, got \
+         {endpoint:?} in {created}"
     );
     let reader = text(&created, "ReaderEndpoint");
     assert!(
         reader != endpoint
+            && reader.starts_with("my-cluster.cluster-ro-")
             && ::service_common::data_plane_addressing::names_the_loopback_interface(&reader)
             && ::service_common::data_plane_addressing::addressed_port(Some(&reader)).is_none(),
         "case \"create\": the reader endpoint fronts the cluster's OTHER path, so it is \
@@ -1617,9 +1622,8 @@ async fn renaming_a_cluster_rekeys_it_and_moves_its_arn_and_endpoints() {
         )
         .await;
     let resource_id = text(&created, "DbClusterResourceId");
-    // The address this cluster's own socket answers on, which it publishes for both of its
-    // endpoints: the rename below must not move it, because it is the socket's and not the
-    // name's.
+    // The names this cluster publishes for its two endpoints: AWS mints them from the cluster's
+    // own identifier, so the rename below moves them with it.
     let endpoint_before = text(&created, "Endpoint");
     docdb
         .ok(
@@ -1679,11 +1683,18 @@ async fn renaming_a_cluster_rekeys_it_and_moves_its_arn_and_endpoints() {
         format!("arn:aws:rds:{REGION}:000000000000:cluster:after"),
         "case \"rename\": the ARN follows the name, got {renamed}"
     );
+    let endpoint_after = text(&renamed, "Endpoint");
     assert_eq!(
-        text(&renamed, "Endpoint"),
-        endpoint_before,
-        "case \"rename\": the cluster is served at the address its own socket answers on, and a \
-         rename does not move a socket, got {renamed}"
+        endpoint_after,
+        endpoint_before.replacen("before.", "after.", 1),
+        "case \"rename\": a cluster's endpoints are minted from its identifier, so the rename \
+         moves the first label of each and nothing else, got {renamed}"
+    );
+    assert_eq!(
+        text(&renamed, "ReaderEndpoint"),
+        endpoint_after.replacen(".cluster-", ".cluster-ro-", 1),
+        "case \"rename\": the read path's name follows the rename as the write path's does, got \
+         {renamed}"
     );
     assert_eq!(
         text(&renamed, "DbClusterResourceId"),

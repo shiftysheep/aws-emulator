@@ -506,8 +506,9 @@ async fn a_delete_withdraws_the_named_access_and_tracks_its_status() {
     }
 }
 
-/// RULE 4 — every delete whose target access is absent is refused
-/// `ResourceNotFoundException` and writes nothing.
+/// RULE 4 — every delete whose target access is absent is refused and writes nothing: the
+/// instance it names is resolved as an authorization decision first, everything else is a
+/// `ResourceNotFoundException`.
 #[tokio::test]
 async fn a_delete_of_an_access_that_is_not_granted_is_refused() {
     let (router, instance_arn) = organization_router();
@@ -518,11 +519,12 @@ async fn a_delete_of_an_access_that_is_not_granted_is_refused() {
     let before = assigned(&router, &instance_arn, case.account_id, &granted_set).await;
 
     // Each row changes ONE part of the identity the granted assignment carries, plus the
-    // two resources the call resolves before it.
-    let refused: Vec<(&str, Value)> = vec![
+    // two resources the call resolves before it, and names the wire code it earns.
+    let refused: Vec<(&str, Value, &str)> = vec![
         (
             "an InstanceArn no instance is held under",
             assignment_body(UNKNOWN_INSTANCE_ARN, &granted_set, &case),
+            "AccessDeniedException",
         ),
         (
             "a PermissionSetArn no create minted",
@@ -531,10 +533,12 @@ async fn a_delete_of_an_access_that_is_not_granted_is_refused() {
                 &unknown_permission_set_arn(&instance_arn),
                 &case,
             ),
+            "ResourceNotFoundException",
         ),
         (
             "a permission set that holds no assignment",
             assignment_body(&instance_arn, &empty_set, &case),
+            "ResourceNotFoundException",
         ),
         (
             "another account",
@@ -546,6 +550,7 @@ async fn a_delete_of_an_access_that_is_not_granted_is_refused() {
                     ..case
                 },
             ),
+            "ResourceNotFoundException",
         ),
         (
             "the other principal type",
@@ -557,6 +562,7 @@ async fn a_delete_of_an_access_that_is_not_granted_is_refused() {
                     ..case
                 },
             ),
+            "ResourceNotFoundException",
         ),
         (
             "another principal id",
@@ -568,9 +574,10 @@ async fn a_delete_of_an_access_that_is_not_granted_is_refused() {
                     ..case
                 },
             ),
+            "ResourceNotFoundException",
         ),
     ];
-    for (label, body) in refused {
+    for (label, body, expected) in refused {
         let (status, answer) = call(&router, "DeleteAccountAssignment", &body).await;
         assert_eq!(
             status, 400,
@@ -578,8 +585,8 @@ async fn a_delete_of_an_access_that_is_not_granted_is_refused() {
         );
         assert_eq!(
             error_code(&answer),
-            "ResourceNotFoundException",
-            "case {label:?}: expected ResourceNotFoundException, got {answer}"
+            expected,
+            "case {label:?}: expected {expected}, got {answer}"
         );
     }
 
@@ -664,7 +671,7 @@ async fn an_unknown_deletion_request_id_is_refused() {
         reported["PrincipalId"]
     );
 
-    // An unknown `InstanceArn` is a missing resource for the poll too, not a status.
+    // An unknown `InstanceArn` is the authorization decision for the poll too, not a status.
     let (status, body) = describe(&router, UNKNOWN_INSTANCE_ARN, &request_id).await;
     assert_eq!(
         status, 400,
@@ -673,7 +680,7 @@ async fn an_unknown_deletion_request_id_is_refused() {
     );
     assert_eq!(
         error_code(&body),
-        "ResourceNotFoundException",
-        "expected ResourceNotFoundException, got {body}"
+        "AccessDeniedException",
+        "expected AccessDeniedException, got {body}"
     );
 }

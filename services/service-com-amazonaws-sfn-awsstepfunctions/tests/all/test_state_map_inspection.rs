@@ -23,8 +23,10 @@
 //!    `Catch` declares for that error does not save it — and an EXECUTION's `Map` state,
 //!    whose items really run, ends with the same error and the same sentence. This
 //!    operation starts no Map Run, so the threshold it weighs the count against is the
-//!    one the state DECLARES, in either processor mode; a state that declares none has
-//!    no threshold and its iteration's own error is what it fails with;
+//!    one the state DECLARES, in either processor mode; a state whose threshold admits no
+//!    failed iteration at all — the figure zero, a share no item of the state fits inside,
+//!    a member the definition never wrote — has no budget for a failure to go past, so
+//!    its iteration's own error is what it fails with;
 //! 3. a failed-iteration count describing more iterations than the state HAS is a
 //!    defect of the request, refused 400 in the service's own sentence;
 //! 4. a failure a `Catch` of the state took over reports the document that catcher's
@@ -348,7 +350,8 @@ struct ThresholdCase {
 
 /// A `Map` state whose failed-iteration count goes past the threshold it declared fails
 /// with the BREACH of that threshold; a count the threshold still tolerates — and a state
-/// that declares no threshold at all — leaves the iteration's own error standing.
+/// whose threshold tolerates no failed iteration at all, which is none to go past — leaves
+/// the iteration's own error standing.
 ///
 /// Rows vary along the processor's mode, which form of the threshold the state declares
 /// (count, percentage, both, neither), where the count falls against it (under, at,
@@ -380,15 +383,19 @@ async fn a_map_state_past_its_tolerated_failure_threshold_fails_with_the_breach(
             error: THRESHOLD_ERROR,
             cause: THRESHOLD_CAUSE,
         },
+        // A threshold of NONE tolerates no failed iteration, so there is no budget for one
+        // to go past: what ends the state is the failure its iteration raised, under that
+        // iteration's own error — the name the state's `Retry` and `Catch` are matched
+        // against. RECORDED.
         ThresholdCase {
-            case: "a declared threshold of none is exceeded by the first failure",
+            case: "a declared threshold of none leaves the first failure's own error",
             members: r#""ItemsPath":"$.refs","ToleratedFailureCount":0"#.to_string(),
             distributed: true,
             items: "[1,2,3]",
             failures: Some(1),
             status: "FAILED",
-            error: THRESHOLD_ERROR,
-            cause: THRESHOLD_CAUSE,
+            error: ITERATION_ERROR,
+            cause: ITERATION_CAUSE,
         },
         ThresholdCase {
             case: "no threshold declared at all: there is none to exceed",
@@ -477,7 +484,7 @@ async fn a_map_state_past_its_tolerated_failure_threshold_fails_with_the_breach(
         },
         ThresholdCase {
             case: "an inline state's own threshold catcher does not save it either",
-            members: format!(r#""ItemsPath":"$.refs","ToleratedFailureCount":0,{CATCH_THRESHOLD}"#),
+            members: format!(r#""ItemsPath":"$.refs","ToleratedFailureCount":1,{CATCH_THRESHOLD}"#),
             distributed: false,
             items: "[1,2,3]",
             failures: Some(2),

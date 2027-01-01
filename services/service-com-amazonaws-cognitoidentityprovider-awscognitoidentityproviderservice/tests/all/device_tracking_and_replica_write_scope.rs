@@ -549,9 +549,10 @@ async fn a_registered_device_answers_its_claim_without_a_session() {
         "a claim that proves nothing is refused, got {status} with {payload}"
     );
 
-    // The exchange belongs to the sign-in of ITS OWN pool and app client: a
-    // response that echoes the same served block through another pool's app
-    // client answers it for nobody, so no sign-in is completed there.
+    // The exchange belongs to the sign-in of ITS OWN pool and user: a response that
+    // echoes the same served block through another POOL's app client names a user that
+    // pool does not hold, so the refusal is the user that cannot be found there and no
+    // sign-in is completed.
     let (status, payload) = call(
         &router,
         "RespondToAuthChallenge",
@@ -571,8 +572,8 @@ async fn a_registered_device_answers_its_claim_without_a_session() {
     .await;
     assert_eq!(
         (status, error_code(&payload)),
-        (400, "NotAuthorizedException"),
-        "another pool's app client answers no exchange of this one, got {status} with {payload}"
+        (400, "UserNotFoundException"),
+        "another pool's app client holds no user of this exchange, got {status} with {payload}"
     );
     assert!(
         payload.get("AuthenticationResult").is_none(),

@@ -1883,14 +1883,18 @@ pub fn unresolvable_host_id<E>(host_id: &str) -> Scaffolded<E> {
 /// The code and sentence EC2 reports for ONE Dedicated Host id a BATCH could not resolve, as
 /// an `UnsuccessfulItem` of that batch names it.
 ///
-/// A batch item is about the ONE id it carries in `UnsuccessfulItem$ResourceId`, so the
-/// sentence quotes that id on its own ([`invalid_id_message`], this service's one wording for
-/// a value it cannot read as a resource id) rather than the set sentence a refusal of the
-/// WHOLE request answers with ([`unresolvable_host_ids_message`], which lists every id the
-/// request named). The code is the same either way: to EC2 a host id it never issued is NOT
-/// VALID rather than merely absent, whatever its shape.
+/// One wording answers an unresolvable Dedicated Host id wherever it is reported — the set
+/// sentence [`unresolvable_host_ids_message`] builds — and WHICH ids it lists is the only
+/// thing that differs: a refusal of the WHOLE request lists every id the request could not
+/// resolve, while a batch item is about the ONE id it carries in
+/// `UnsuccessfulItem$ResourceId` and so lists that id alone. The code is the same either way:
+/// to EC2 a host id it never issued is NOT VALID rather than merely absent, whatever its
+/// shape.
 pub fn unresolvable_host_id_item_fault(host_id: &str) -> (&'static str, String) {
-    (INVALID_HOST_ID_MALFORMED, invalid_id_message(host_id))
+    (
+        INVALID_HOST_ID_MALFORMED,
+        unresolvable_host_ids_message([host_id]),
+    )
 }
 
 /// The message EC2 answers Dedicated Host ids it cannot resolve with, built from the ids the

@@ -740,7 +740,7 @@ async fn a_request_refused_for_a_bound_leaves_the_store_as_it_was() {
             .await;
         let event_time = reply.served_feature(EVENT_TIME_FEATURE);
         let feature_a = reply.served_feature("feature_a");
-        let expires_at = reply.body.get("ExpiresAt").cloned();
+        let expires_at = reply.body.get("ExpiresAt").cloned().unwrap_or(Value::Null);
         assert_eq!(
             (
                 reply.status,
@@ -748,7 +748,7 @@ async fn a_request_refused_for_a_bound_leaves_the_store_as_it_was() {
                 feature_a.as_str(),
                 expires_at.clone()
             ),
-            (200, EVENT_TIME, "original", None),
+            (200, EVENT_TIME, "original", Value::Null),
             "case {case:?}: expected the seeded record to be served unchanged and with no \
              ExpiresAt, got {} with body {}",
             reply.status,

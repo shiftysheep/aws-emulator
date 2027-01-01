@@ -265,11 +265,32 @@ async fn create_function_with_versions(
         created.text()
     );
     for version in 2..=versions {
+        // "Lambda doesn't publish a version if the function's configuration and code haven't
+        // changed since the last version", and what the rule compares is the FUNCTION's own
+        // code and configuration — a description the publish request states is not a change to
+        // it — so each version comes from a change followed by a publish. The window the
+        // change opens is brought forward rather than waited out.
+        crate::function_lifecycle::make_update_due(engine);
+        let described = call(
+            router,
+            "PUT",
+            &format!("{FUNCTIONS_URI}/{name}/configuration"),
+            &json!({ "Description": format!("snapshot {version}") }),
+        )
+        .await;
+        assert_eq!(
+            described.status,
+            200,
+            "describing {name:?} for version {version} must succeed, got {} {}",
+            described.status,
+            described.text()
+        );
+        crate::function_lifecycle::make_update_due(engine);
         let published = call(
             router,
             "POST",
             &format!("{FUNCTIONS_URI}/{name}/versions"),
-            &json!({ "Description": format!("snapshot {version}") }),
+            &Value::Null,
         )
         .await;
         assert_eq!(

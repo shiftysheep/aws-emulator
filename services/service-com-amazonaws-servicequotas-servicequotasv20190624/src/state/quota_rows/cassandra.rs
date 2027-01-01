@@ -101,13 +101,24 @@ fn throughput(
 /// the static data of a logical partition (`L-5823D982`) closes with the quotas-page
 /// reference in the DETAIL voice, and the concurrent PITR restores (`L-F41E662B`) are counted
 /// PER SUBSCRIBER with the figure stated in the sentence and no closing stop. The table-level
-/// write throughput the first of those bindings displaced is published under `L-29E90199`,
-/// the code it vacated.
+/// write throughput the first of those bindings displaced is published under `L-3D8ED127`, the
+/// code the recorded listing binds it to.
 ///
 /// The nested-UDT depth, the partition-key column count, the simultaneous CQL connections,
 /// the tables of a Region and the columns of one table the other bindings displaced name no
 /// code any source available here states, so they are published under no row rather than
 /// under another quota's code.
+///
+/// That listing states four further bindings: the TABLE-level WRITE throughput is the quota
+/// published under `L-3D8ED127` (40,000, with the sentence it states for the plane, which
+/// words it as a table PER REGION), the SCHEMA size the quota published under `L-E08A04C1`
+/// (358,400 BYTES), the TABLES one UDT may be referenced by the quota published under
+/// `L-089904FB` (a hundred) and the size of a single Amazon S3 OBJECT an import may read the
+/// quota published under `L-D5E49767` (with the sentence it states for the plane). The
+/// resource TAG plane the first of those displaced is published under `L-29E90199`, the code
+/// that binding vacated; the CQL statements of one batch, the ACCOUNT-level READ throughput
+/// and the size of a single COLUMN VALUE the other three displaced name no code any source
+/// available here states, so they too are published under no row.
 pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
     vec![
         quota("Max clustering key size", 850.0)
@@ -119,16 +130,17 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
                  additional storage are added to the raw size of each clustering column for \
                  metadata.",
             )),
-        // UNSOURCED MEMBER: the plane phrase of this ACCOUNT-level row is stated by no
-        // source — only the table-level row's whole sentence (`L-17766544`) is — so it
-        // carries the class's sentence with the plane its own name states.
-        throughput(
-            "L-089904FB",
-            "Account-level read throughput quota",
-            80_000.0,
-            true,
-            "all tables in this account in the region",
-        ),
+        // The TABLES ONE UDT may be referenced by, which the recorded listing publishes under
+        // THIS code at a hundred — the mirror of the per-table UDT plane published under
+        // `L-96FEFC6D`. Its own sentence is not among the data available here, so the row
+        // carries the UDT-reference class's wording with the plane its own name states (the
+        // sentence `L-96FEFC6D` states for the other side of the same reference), marked here
+        // rather than cited. The ACCOUNT-level READ throughput this code had carried is left
+        // with no code of its own and is therefore published under no row (see the module
+        // header).
+        quota("Max number of tables per UDT", 100.0)
+            .code("L-089904FB")
+            .describe("The maximum number of tables that can reference a UDT."),
         throughput(
             "L-17766544",
             "Table-level read throughput quota",
@@ -137,22 +149,15 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
             "a table in the region",
         ),
         // UNSOURCED BINDING: no source names the quota Keyspaces publishes under
-        // `L-29E90199` — the ACCOUNT-level write throughput it had carried is published under
-        // `L-2C5B14BD` below, in the provisioned-mode form the recorded listing states for
-        // that code — so this code carries the TABLE-level write throughput that binding
-        // displaced rather than resolving to nothing.
-        //
-        // UNSOURCED MEMBER: the plane phrase of the table-level WRITE row is stated by no
-        // source — only the table-level READ row's whole sentence (`L-17766544`) is — so it
-        // carries the class's sentence with the plane its own name states.
-        throughput(
-            "L-29E90199",
-            "Table-level write throughput quota",
-            40_000.0,
-            false,
-            "a table in the region",
-        )
-        .fixed(),
+        // `L-29E90199` — the TABLE-level write throughput it had carried is published under
+        // `L-3D8ED127` below, the code the recorded listing binds it to — so this code carries
+        // the resource TAG plane that binding displaced rather than resolving to nothing. The
+        // adjustability is this code's own published member, which the row it carries does not
+        // change.
+        quota("Max number of tags per resource", 50.0)
+            .code("L-29E90199")
+            .fixed()
+            .describe("The maximum number of tags that a keyspace or table can have."),
         // The ACCOUNT-level write throughput of PROVISIONED tables, which the recorded
         // listing publishes under THIS code at 80,000 under the name that states the capacity
         // mode the default applies in. Keyspaces words this plane OUTSIDE the
@@ -193,17 +198,19 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
                  storage are added to the raw size of each column included in the partition \
                  key for metadata.",
             )),
-        // UNSOURCED BINDING: no source names the quota Keyspaces publishes under
-        // `L-3D8ED127`, so the code carries the plane the sourced `L-66D0104D` binding
-        // displaced — the resource TAG plane — rather than resolving to nothing. The
-        // concurrent-restore plane that binding displaced in turn is left with no code of
-        // its own and is published under no row.
-        //
-        // The recorded listing publishes this code as one that CAN be raised, which is the
-        // one published member of the row a source does state.
-        quota("Max number of tags per resource", 50.0)
-            .code("L-3D8ED127")
-            .describe("The maximum number of tags that a keyspace or table can have."),
+        // The TABLE-level WRITE throughput, which the recorded listing publishes under THIS
+        // code at 40,000 with the sentence it states for the plane — the throughput voice of
+        // [`throughput`] around the plane this row is allocated to, which this row words as a
+        // table PER REGION. The resource TAG plane this code had carried is published under
+        // `L-29E90199` above, the code this binding vacated. The adjustability is this code's
+        // own published member, which the row it carries does not change.
+        throughput(
+            "L-3D8ED127",
+            "Table-level write throughput quota",
+            40_000.0,
+            false,
+            "a table per region",
+        ),
         // The data POINT-IN-TIME RECOVERY may restore, which the recorded listing publishes
         // under THIS code, measures in TERABYTES, publishes at five and words with the
         // sentence it states for the plane — the window the restore is bounded by included.
@@ -312,15 +319,33 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
         quota("Max number of multi-Region replicas per table", 6.0)
             .code("L-C63C913D")
             .describe("The maximum number of Regions that a table can be replicated to."),
-        quota("Max size of a single column value", 1.0)
+        // The size of ONE Amazon S3 OBJECT an import operation may read, which the recorded
+        // listing publishes under THIS code with the sentence it states for the plane. Neither
+        // the name nor the unit nor the limit that listing publishes it at is among the data
+        // available here, so the row carries the name in the import class's `Max … from Amazon
+        // S3` voice and keeps this code's own unit and limit, each marked here rather than
+        // cited. The single-column value size this code had carried is left with no code of its
+        // own and is therefore published under no row (see the module header).
+        quota("Max size of a single S3 object per import from Amazon S3", 1.0)
             .code("L-D5E49767")
             .unit("Megabytes")
             .fixed()
-            .describe("The maximum size of the value of a single column."),
-        quota("Max number of CQL statements per batch", 30.0)
+            .describe(
+                "The maximum size of a single Amazon S3 object in an import operation.",
+            ),
+        // The SCHEMA size, which the recorded listing publishes under THIS code in BYTES at
+        // 358,400 — the one plane of this data model Keyspaces measures in bytes beside the
+        // clustering- and partition-key sizes. Its own sentence is not among the data available
+        // here, so the row carries this service's plain size wording (the voice its row and
+        // column sizes are published in) around the plane its own name states, marked here
+        // rather than cited. The CQL statements of one batch this code had carried are left
+        // with no code of their own and are therefore published under no row (see the module
+        // header).
+        quota("Max Schema size", 358_400.0)
             .code("L-E08A04C1")
+            .unit("Bytes")
             .fixed()
-            .describe("The maximum number of statements supported in a single batch."),
+            .describe("The maximum size of a table schema."),
         quota("Max number of partition keys per IN clause", 100.0)
             .code("L-E7DB0CFF")
             .describe("The maximum number of partition keys supported in an IN clause."),

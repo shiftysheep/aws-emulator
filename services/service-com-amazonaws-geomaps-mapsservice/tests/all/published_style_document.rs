@@ -811,7 +811,7 @@ async fn a_layer_is_declared_only_when_its_tiles_carry_it() {
         ("traffic=All", &["traffic_flow", "traffic_incidents"]),
         (
             "contour-density=Medium&terrain=Hillshade&travel-modes=Truck",
-            &["contour_lines", "hillshade", "logistics"],
+            &["contours", "hillshade", "logistics"],
         ),
         ("travel-modes=Transit", &["transit"]),
     ];
@@ -824,7 +824,7 @@ async fn a_layer_is_declared_only_when_its_tiles_carry_it() {
                 *name,
                 "traffic_flow"
                     | "traffic_incidents"
-                    | "contour_lines"
+                    | "contours"
                     | "hillshade"
                     | "logistics"
                     | "transit"

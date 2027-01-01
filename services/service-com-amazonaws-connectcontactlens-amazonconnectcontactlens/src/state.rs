@@ -14,6 +14,10 @@
 //! later — drives through the one shared engine. The operation handler never writes a
 //! segment; the only state change it makes is materialising the 24-hour expiry the
 //! clock already made due, plus the page cursor it hands back.
+//!
+//! Everything here is keyed by the INSTANCE an `InstanceId` addresses rather than by the
+//! string that addressed it ([`session_key`], [`rule_key`]), because an Amazon Connect
+//! instance is addressed in two forms and both name one instance.
 
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
@@ -38,6 +42,22 @@ pub const MAX_PAGE_SIZE: i32 = 100;
 /// A real-time analysis session is identified by the `(InstanceId, ContactId)` pair the
 /// operation takes; neither half alone is unique.
 pub type SessionKey = (String, String);
+
+/// The key the analysis session of one contact is held under: the instance the `InstanceId`
+/// ADDRESSES ([`crate::service::instance_id::addressed_instance`]) and the contact's own
+/// identifier.
+///
+/// An Amazon Connect instance is addressed in two forms — the identifier it is known by and
+/// that identifier as the resource of the instance's ARN — and both address ONE instance, so
+/// both are held under one key: otherwise the session written for an instance under one form
+/// would be invisible to a caller naming the other.
+#[must_use]
+pub fn session_key(instance_id: &str, contact_id: &str) -> SessionKey {
+    (
+        crate::service::instance_id::addressed_instance(instance_id).to_string(),
+        contact_id.to_string(),
+    )
+}
 
 /// One contact's real-time analysis session: the segments Amazon Connect has produced
 /// for it so far, when analysis started (which drives [`VOICE_DATA_RETENTION`]), and
@@ -97,7 +117,7 @@ impl AnalysisSession {
 
     /// The `(InstanceId, ContactId)` key this session is stored under.
     pub fn key(&self) -> SessionKey {
-        (self.instance_id.clone(), self.contact_id.clone())
+        session_key(&self.instance_id, &self.contact_id)
     }
 
     /// Whether this session's voice data is already past [`VOICE_DATA_RETENTION`] at
@@ -118,6 +138,16 @@ pub type RuleTags = HashMap<String, String>;
 /// A rule is identified by the instance it belongs to and its own identifier; a rule
 /// identifier is unique within one Amazon Connect instance, not across instances.
 pub type RuleKey = (String, String);
+
+/// The key one rule's tags are held under: the instance the `InstanceId` ADDRESSES and the
+/// rule's own identifier, for the reason [`session_key`] gives.
+#[must_use]
+pub fn rule_key(instance_id: &str, rule_id: &str) -> RuleKey {
+    (
+        crate::service::instance_id::addressed_instance(instance_id).to_string(),
+        rule_id.to_string(),
+    )
+}
 
 /// Where an opaque `NextToken` resumes: the session it belongs to, and the index of the
 /// first segment the next page returns.
@@ -209,22 +239,19 @@ impl ComAmazonawsConnectcontactlensAmazonconnectcontactlensState {
     /// instance rather than of a contact, so this is independent of any session.
     pub fn put_rule_tags(
         &mut self,
-        instance_id: impl Into<String>,
-        rule_id: impl Into<String>,
+        instance_id: &str,
+        rule_id: &str,
         tags: impl IntoIterator<Item = (String, String)>,
     ) -> Option<RuleTags> {
-        self.rule_tags.insert(
-            (instance_id.into(), rule_id.into()),
-            tags.into_iter().collect(),
-        )
+        self.rule_tags
+            .insert(rule_key(instance_id, rule_id), tags.into_iter().collect())
     }
 
     /// The tags on one rule of one instance, or `None` when no rule of that instance is
     /// known by that identifier — which is also the answer for a matched category that
     /// names no rule at all.
     pub fn rule_tags(&self, instance_id: &str, rule_id: &str) -> Option<&RuleTags> {
-        self.rule_tags
-            .get(&(instance_id.to_string(), rule_id.to_string()))
+        self.rule_tags.get(&rule_key(instance_id, rule_id))
     }
 
     /// Drop a session and every cursor minted against it.

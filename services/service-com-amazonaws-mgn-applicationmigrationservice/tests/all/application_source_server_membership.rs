@@ -285,6 +285,7 @@ async fn membership_round_trips_through_state_for_every_shape_of_request() {
     } in cases()
     {
         let mgn = Mgn::new();
+        mgn.initialize().await;
         let application_id = create_application(&mgn, case, "billing-app").await;
         let ids: Vec<String> = (0..servers)
             .map(|ordinal| seed_server(&mgn, ordinal + 1, EMULATOR_ACCOUNT, None))
@@ -397,6 +398,7 @@ async fn an_id_the_account_holds_no_record_of_is_refused_and_writes_nothing() {
         for (case, real_application, picks, absent_server, reported) in rows {
             let case = &format!("{operation}: {case}");
             let mgn = Mgn::new();
+            mgn.initialize().await;
             let application_id = create_application(&mgn, case, "billing-app").await;
             // Ordinal 1 is a server of the served account; ordinal 2 belongs to another
             // account, so this account holds no record of it.
@@ -497,6 +499,7 @@ async fn a_membership_the_request_cannot_be_served_against_conflicts() {
 
     for (case, operation, archived, in_other, in_target) in rows {
         let mgn = Mgn::new();
+        mgn.initialize().await;
         let target = create_application(&mgn, case, "billing-app").await;
         let other = create_application(&mgn, case, "payroll-app").await;
         let starts_in = match (in_other, in_target) {
@@ -541,7 +544,7 @@ async fn a_membership_the_request_cannot_be_served_against_conflicts() {
 
 /// RULE: the account precondition is read ahead of every per-resource check, so an account
 /// this store holds no onboarding of is told about the ACCOUNT rather than about a resource —
-/// the linked account an `accountID` member addresses, and the served account once its own
+/// the linked account an `accountID` member addresses, and the signing account once its own
 /// record is taken back out.
 #[tokio::test]
 async fn both_operations_refuse_an_account_holding_no_onboarding() {
@@ -560,6 +563,7 @@ async fn both_operations_refuse_an_account_holding_no_onboarding() {
         for (case, withdrawn, account) in rows {
             let case = &format!("{operation}: {case}");
             let mgn = Mgn::new();
+            mgn.initialize().await;
             // A well-formed request on a store that holds the resources, so the only thing
             // that could refuse it is the account precondition.
             let application_id = create_application(&mgn, case, "billing-app").await;
@@ -591,6 +595,7 @@ async fn both_operations_refuse_an_account_holding_no_onboarding() {
 #[tokio::test]
 async fn a_missing_source_server_is_worded_as_this_service_words_one() {
     let mgn = Mgn::new();
+    mgn.initialize().await;
     let application_id = create_application(&mgn, "wording", "billing-app").await;
 
     for operation in ["AssociateSourceServers", "DisassociateSourceServers"] {

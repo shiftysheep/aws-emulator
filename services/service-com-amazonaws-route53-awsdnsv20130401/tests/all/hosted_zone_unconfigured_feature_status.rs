@@ -3,12 +3,14 @@
 //! End-to-end coverage of ONE rule about the FEATURE STATUS a hosted-zone projection
 //! reports for a zone nothing has configured: `AcceleratedRecoveryStatus` is "the current
 //! status of accelerated recovery for the hosted zone"
-//! (`HostedZoneFeatures$AcceleratedRecoveryStatus`), so a zone no `UpdateHostedZoneFeatures`
-//! has asked a setting of reports the OFF status — the status such a zone is in — while a
-//! PRIVATE zone, which the feature does not apply to, reports no such member at all.
+//! (`HostedZoneFeatures$AcceleratedRecoveryStatus`), and every value it can carry names a
+//! state a REQUEST for the feature put the zone in, so a zone no `UpdateHostedZoneFeatures`
+//! has asked a setting of reports NO such member at all — on a public zone, which the feature
+//! applies to but which nothing has configured, as much as on a PRIVATE zone, which the
+//! feature does not apply to.
 //!
-//! The WRITE path reads a zone holding no setting as one whose feature is off, exactly as
-//! the read reports it: a disable asked for on such a zone asks for no change and is refused
+//! The WRITE path reads a zone holding no setting as one whose feature is off, which the read
+//! reports nothing of: a disable asked for on such a zone asks for no change and is refused
 //! as invalid input rather than served as a no-op.
 //!
 //! One zone and one reader are ONE row of that class, so the tables below span it: zones
@@ -76,14 +78,15 @@ impl ZoneRow {
     }
 
     /// The `AcceleratedRecoveryStatus` any projection of this row's zone must report while
-    /// nothing has configured the feature on it: the OFF status on a public zone, because the
-    /// member reports the status the zone is IN and such a zone's feature is off, and nothing
-    /// at all on a private one, which the feature does not apply to.
+    /// nothing has configured the feature on it: NONE at all, whichever kind of zone the row
+    /// is. The member reports the state a request for the feature put the zone in, and no
+    /// request has put this one in any — a public zone has not been asked a setting of it, and
+    /// a private zone cannot be.
     ///
     /// Kept a row accessor so a table row names what a projection of THAT row must carry
     /// in one place.
     fn expected_status(&self) -> Option<&'static str> {
-        (!self.private).then_some(ACCELERATED_RECOVERY_DISABLED)
+        None
     }
 }
 
@@ -196,7 +199,7 @@ fn assert_container(case: &str, reader: &str, reply: &Reply) {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn every_projection_of_a_zone_nothing_configured_reports_the_off_status_for_the_feature() {
+async fn every_projection_of_a_zone_nothing_configured_reports_no_status_for_the_feature() {
     // The rule: the member reports a feature that has been CONFIGURED on the zone, so no
     // projection of a zone nothing has configured carries it — not of a public zone and not
     // of a private one. The rows span the zone; the readers span every single-zone
@@ -252,8 +255,7 @@ async fn every_projection_of_a_zone_nothing_configured_reports_the_off_status_fo
     );
 
     // The account-wide listing's summary ROW reports the status its own zone is in, so a
-    // listing of zones none of which hold a setting reports the off status for each zone the
-    // feature applies to.
+    // listing of zones none of which hold a setting reports the member for none of them.
     let expected_rows: Vec<&str> = rows
         .iter()
         .filter_map(|row| row.expected_status())

@@ -31,8 +31,10 @@
 //!   name the request sent ([`crate::state::unknown_index_named`]);
 //! * a `SearchVector` whose length differs from the index's `Dimensions`, and a
 //!   `SearchConditionExpression` that reads an attribute outside the index's search
-//!   schema, reads a schema element any way other than by pinning it with `=`, or leaves
-//!   a `HASH` element unpinned, are refused as `ValidationException`s;
+//!   schema, reaches inside one, reads an `INLINE_FILTER` element outside the filter
+//!   language's comparison vocabulary, or names the `HASH` element anywhere other than in
+//!   one equality the whole condition is conjoined with, are refused as
+//!   `ValidationException`s;
 //! * a caller the policies in force do not let read the vector index the request names — the
 //!   resource such a request acts on is that INDEX's own ARN
 //!   ([`crate::state::authorization::addressed_resource`]) — is answered
@@ -367,69 +369,78 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // applied to the entry below, so there is no name to refuse here.
         //
         // How the condition may read the index's search schema, from
-        // `SearchVectors$SearchConditionExpression` and
+        // `SearchVectors$SearchConditionExpression`, the vector-search filter reference and
         // `SearchSchemaElement$SearchSchemaElementType`:
         //
-        // * "Only top-level attributes from the search schema can be referenced";
-        // * a schema element is read by PINNING it with `=` and no other way. The model
-        //   states that for the `HASH` elements ("Only the equality operator (=) is
-        //   supported for HASH attributes"); the service applies it to the `INLINE_FILTER`
-        //   elements too, which is the behaviour recorded for a range comparator over one
-        //   of them, and each role is refused with its own sentence;
+        // * "Only top-level attributes from the search schema can be referenced" — an
+        //   attribute outside the schema, and a path that reaches INSIDE a schema
+        //   attribute rather than reading it, are refused
+        //   ([`SEARCH_SCHEMA_ATTRIBUTE_MESSAGE`]);
+        // * an `INLINE_FILTER` element is "an attribute projected into the vector index for
+        //   filtering at the storage layer during search", and what a condition may do to
+        //   one is what the index can filter by: the comparisons that ask whether its value
+        //   is, is not, or is among the values the request carried hold of any element,
+        //   while the ORDERINGS — `<`, `<=`, `>`, `>=` and `BETWEEN` — read it as a
+        //   quantity and are given an operand type they do not take unless the table
+        //   declares that element a number ([`declared_attribute_type`]);
         // * a `HASH` element partitions the index, and "when specified, you must provide
         //   this attribute's value in the SearchConditionExpression" — so a search of an
-        //   index that declares one must pin it, whether or not it carries a condition at
-        //   all. An `INLINE_FILTER` element is "optional in the
+        //   index that declares one must name it in exactly one equality the whole
+        //   condition is conjoined with ([`check_partition_condition`]), whether or not it
+        //   carries a condition at all. An `INLINE_FILTER` element is "optional in the
         //   SearchConditionExpression", so a condition may leave it out.
-        let reads = condition
+        let references = condition
             .as_ref()
-            .map(crate::state::ParsedCondition::attribute_reads)
+            .map(crate::state::ParsedCondition::attribute_references)
             .unwrap_or_default();
-        for (attribute, kinds) in &reads {
-            if !index
+        for reference in &references {
+            let Some(element) = index
                 .search_schema
                 .iter()
-                .any(|element| &element.attribute_name == attribute)
-            {
+                .find(|element| element.attribute_name == reference.attribute)
+            else {
+                return Err(lift(crate::state::RequestError::Validation(
+                    SEARCH_SCHEMA_ATTRIBUTE_MESSAGE.to_string(),
+                )));
+            };
+            if reference.read == crate::state::AttributeRead::Nested {
+                // A path into a schema attribute addresses something that attribute HOLDS,
+                // which is not one of the top-level attributes a condition may reference.
                 return Err(lift(crate::state::RequestError::Validation(
                     SEARCH_SCHEMA_ATTRIBUTE_MESSAGE.to_string(),
                 )));
             }
-            if kinds
-                .iter()
-                .any(|kind| *kind != crate::state::AttributeRead::Equality)
-            {
-                // One sentence whatever ROLE the schema gave the element: the refusal is
-                // about the COMPARATOR the condition used ([`INVALID_COMPARATOR_MESSAGE`]).
-                return Err(lift(crate::state::RequestError::Validation(
-                    INVALID_COMPARATOR_MESSAGE.to_string(),
-                )));
+            // How a `HASH` element may be read is its own rule, stated once below over
+            // every reference to it, because what is wrong with a misplaced one is the
+            // PLACEMENT of the whole condition and not any one reference. An
+            // `INLINE_FILTER` element is filtered on in the index itself, so what a
+            // condition may do to it is what the index can filter by: an ORDERING reads it
+            // as a quantity, which the index holds only for an element the table declares a
+            // number ([`declared_attribute_type`]).
+            if element.search_schema_element_type != crate::state::SEARCH_SCHEMA_PARTITION_KEY {
+                if let crate::state::AttributeRead::Ordering(operator) = reference.read {
+                    let declared = declared_attribute_type(&reference.attribute, table);
+                    if declared != Some(crate::state::NUMBER_ATTRIBUTE_TYPE) {
+                        return Err(lift(crate::state::RequestError::Validation(
+                            ordering_needs_a_number_message(
+                                operator,
+                                &reference.attribute,
+                                declared.unwrap_or_default(),
+                            ),
+                        )));
+                    }
+                }
             }
         }
-        let partition_pinned = |element: &SearchSchemaElement| {
-            reads
-                .get(&element.attribute_name)
-                .is_some_and(|kinds| kinds.contains(&crate::state::AttributeRead::Equality))
-        };
-        if index
-            .search_schema
-            .iter()
-            .filter(|element| {
-                element.search_schema_element_type == crate::state::SEARCH_SCHEMA_PARTITION_KEY
-            })
-            .any(|element| !partition_pinned(element))
-        {
-            // A request that carries NO condition at all over an index that partitions is
-            // missing the member itself, which is what AWS states; one that carries a
-            // condition leaving an element unpinned is told which value the condition owes.
-            let message = if input.search_condition_expression.is_none() {
-                SEARCH_CONDITION_REQUIRED_MESSAGE
-            } else {
-                PARTITION_KEY_REQUIRED_MESSAGE
-            };
-            return Err(lift(crate::state::RequestError::Validation(
-                message.to_string(),
-            )));
+        for element in index.search_schema.iter().filter(|element| {
+            element.search_schema_element_type == crate::state::SEARCH_SCHEMA_PARTITION_KEY
+        }) {
+            check_partition_condition(
+                &element.attribute_name,
+                &references,
+                input.search_condition_expression.is_some(),
+            )
+            .map_err(lift)?;
         }
         let Some(distance) = DistanceFunction::resolve(&index.distance_function) else {
             return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
@@ -547,19 +558,6 @@ const SEARCH_SCHEMA_ATTRIBUTE_MESSAGE: &str =
     "Only top-level attributes from the vector index search schema can be referenced in a \
      SearchConditionExpression";
 
-/// How a condition that reads a search-schema element any other way than by pinning it
-/// with `=` is refused, whichever ROLE the schema gave that element.
-///
-/// The refusal is about the COMPARATOR the condition used, not about the element it was
-/// used on: the recorded service answers this one sentence both for a range comparator over
-/// an `INLINE_FILTER` element and for a `HASH` element read by anything but `=`, so neither
-/// role has a sentence of its own. The model's words for the rule ("Only the equality
-/// operator (=) is supported for HASH attributes" —
-/// `SearchVectors$SearchConditionExpression`) are its documentation of it, not the sentence
-/// the wire carries, which names the member and the comparator.
-const INVALID_COMPARATOR_MESSAGE: &str =
-    "Invalid SearchConditionExpression: Invalid comparator used in SearchConditionExpression";
-
 /// How a search of an index that partitions by a `HASH` search-schema element is refused
 /// when the condition does not pin it: "When specified, you must provide this attribute's
 /// value in the SearchConditionExpression" (`SearchSchemaElement$SearchSchemaElementType`).
@@ -573,6 +571,121 @@ const PARTITION_KEY_REQUIRED_MESSAGE: &str =
 /// index whose search schema partitions.
 const SEARCH_CONDITION_REQUIRED_MESSAGE: &str =
     "SearchConditionExpression must be provided when SearchSchema has a HASH key";
+
+/// The `AttributeType` the table declares for one attribute, which for a search-schema
+/// attribute is always present: an element naming an attribute the declaration does not
+/// define is refused ([`crate::state::SEARCH_SCHEMA_ATTRIBUTE_UNDECLARED_MESSAGE`]).
+///
+/// What it decides: an inline filter is "an attribute projected into the vector index for
+/// filtering at the storage layer during search"
+/// (`SearchSchemaElement$SearchSchemaElementType`), and the orderings — `<`, `<=`, `>`, `>=`
+/// and the `BETWEEN` range they bound together — ask the index for the values ABOVE or
+/// BELOW one, which it answers only for the type it holds as a quantity
+/// ([`crate::state::NUMBER_ATTRIBUTE_TYPE`]). A condition that orders an element of any
+/// other declared type is refused over that restriction
+/// ([`ordering_needs_a_number_message`]).
+fn declared_attribute_type<'t>(
+    attribute: &str,
+    table: &'t crate::state::Table,
+) -> Option<&'t str> {
+    table
+        .attribute_definitions
+        .iter()
+        .find(|definition| definition.attribute_name == attribute)
+        .map(|definition| definition.attribute_type.as_str())
+}
+
+/// How a condition that ORDERS a search-schema element the table does not declare a number
+/// is refused.
+///
+/// A vector index filters an `INLINE_FILTER` element "at the storage layer during search"
+/// (`SearchSchemaElement$SearchSchemaElementType`), and the orderings — `<`, `<=`, `>`, `>=`
+/// and the `BETWEEN` range they bound together — read that element as a QUANTITY, which the
+/// index holds only for an element the table declares a number
+/// ([`crate::state::NUMBER_ATTRIBUTE_TYPE`]). So the refusal states that restriction itself
+/// rather than the condition language's generic operand-type clause: the sentence is fixed
+/// apart from the three values it names, each read off the request and the index it
+/// addresses — the comparator as the expression wrote it, the attribute the expression named
+/// it on, and the type the table's `AttributeDefinitions` declares for that attribute
+/// ([`declared_attribute_type`]).
+fn ordering_needs_a_number_message(
+    operator: &str,
+    attribute: &str,
+    attribute_type: &str,
+) -> String {
+    format!(
+        "SearchConditionExpression allows this operator only on Number (N) attributes; \
+         operator: {operator}, attribute: {attribute}, attribute type: {attribute_type}"
+    )
+}
+
+/// How a condition that names the `HASH` element somewhere other than in one equality the
+/// whole condition is conjoined with is refused.
+///
+/// A `HASH` element "partitions the vector index for independent scaling"
+/// (`SearchSchemaElement$SearchSchemaElementType`), so the search reads ONE partition of
+/// it: the condition has to fix which, and a reference under an `OR` or a `NOT`, or one
+/// that admits a RANGE or a SET of values, fixes none. The sentence names the attribute,
+/// which comes from the index's own definition, and is fixed otherwise.
+fn partition_key_placement_message(attribute: &str) -> String {
+    format!(
+        "SearchConditionExpression must use = on the HASH attribute, not inside OR or NOT; \
+         HASH attribute: {attribute}"
+    )
+}
+
+/// How a condition that names the `HASH` element in more than one condition is refused:
+/// each would fix a different partition, and a search reads one, so AWS tells the caller to
+/// make a call per value. Fixed text throughout.
+const ONE_PARTITION_CONDITION_MESSAGE: &str =
+    "SearchConditionExpression must contain only one condition on the HASH attribute; to \
+     search more than one HASH value, make one SearchVectors call for each value";
+
+/// Hold a search's condition to how it may read ONE `HASH` search-schema element: the
+/// element has to be named in exactly one equality against a value the request carried,
+/// and that equality has to be one every result satisfies — conjoined with the rest of the
+/// condition rather than sitting under an `OR` or a `NOT`.
+///
+/// `stated` says whether the request carried a `SearchConditionExpression` at all, which is
+/// what tells a condition that left the element out from a request that stated no condition
+/// to leave it out of.
+fn check_partition_condition(
+    attribute: &str,
+    references: &[crate::state::AttributeReference],
+    stated: bool,
+) -> Result<(), crate::state::RequestError> {
+    let naming: Vec<&crate::state::AttributeReference> = references
+        .iter()
+        .filter(|reference| reference.attribute == attribute)
+        .collect();
+    if naming.is_empty() {
+        // A request that carries NO condition at all over an index that partitions is
+        // missing the member itself, which is what AWS states; one that carries a condition
+        // leaving the element out is told which value the condition owes.
+        let message = if stated {
+            PARTITION_KEY_REQUIRED_MESSAGE
+        } else {
+            SEARCH_CONDITION_REQUIRED_MESSAGE
+        };
+        return Err(crate::state::RequestError::Validation(message.to_string()));
+    }
+    // WHERE and HOW the element is named is asked first: a condition that names it twice
+    // under an `OR` has misplaced it as well, and the placement is the defect that explains
+    // the other.
+    if naming.iter().any(|reference| {
+        !reference.conjunctive || reference.read != crate::state::AttributeRead::Equality
+    }) {
+        return Err(crate::state::RequestError::Validation(
+            partition_key_placement_message(attribute),
+        ));
+    }
+    if naming.len() > 1 {
+        return Err(crate::state::RequestError::Validation(
+            ONE_PARTITION_CONDITION_MESSAGE.to_string(),
+        ));
+    }
+    Ok(())
+}
 
 /// The modelled server error for a request that cannot reach this service's store.
 fn store_unavailable() -> SearchVectorsError {

@@ -66,7 +66,11 @@ fn presigned_query() -> String {
 
 /// Fetch `uri` the way a client fetches a presigned URL: the presigned query appended, and
 /// NO `Authorization` header at all.
-async fn fetch_presigned(router: &MultiServiceRouter, uri: &str) -> Answer {
+///
+/// `pub(crate)`: the suite that pins what a policy CONDITIONED on the presentation decides
+/// ([`super::policy_condition_key_context`]) fetches the same way, so both read one spelling
+/// of "the credential travelled in the query string".
+pub(crate) async fn fetch_presigned(router: &MultiServiceRouter, uri: &str) -> Answer {
     let separator = if uri.contains('?') { '&' } else { '?' };
     send_unsigned(
         router,

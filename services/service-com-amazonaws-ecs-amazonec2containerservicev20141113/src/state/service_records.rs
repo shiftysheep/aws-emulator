@@ -1403,14 +1403,6 @@ pub struct AttachmentRecord {
     /// the resource is in place, or an agent has reported a status that progression does
     /// not pass through.
     pub next_status_due_at: Option<SystemTime>,
-    /// Whether the attach of this attachment's resource is one an AGENT OF THIS ACCOUNT
-    /// completes and reports (`SubmitAttachmentStateChanges`), which is what Amazon ECS
-    /// leaves the attachment `ATTACHING` for: true for the interface of a task placed on a
-    /// container instance registered to the cluster, false for a task on the infrastructure
-    /// Amazon Web Services manages and for every other kind of attachment
-    /// ([`AGENT_ATTACH_WINDOW`]). Recorded with the placement, which is where the host is
-    /// known ([`AttachmentRecord::begin_attaching`]).
-    pub awaits_agent_attach: bool,
     /// The interface AMAZON VPC created for this attachment, as that store holds it
     /// ([`super::awsvpc_interfaces`]) — the three details that belong to the interface
     /// itself, which is why they are reported from here rather than derived
@@ -1449,17 +1441,6 @@ pub const EXPRESS_GATEWAY_ACTIVE: &str = "ACTIVE";
 /// where existing tasks complete current requests without starting new tasks. After all
 /// tasks stop, the service and infrastructure are permanently removed."
 pub const EXPRESS_GATEWAY_DRAINING: &str = "DRAINING";
-
-/// `ExpressGatewayServiceStatusCode` of an Express service whose drain has run its course —
-/// the terminal status of the `DeleteExpressGatewayService` doc's "After all tasks stop, the
-/// service and infrastructure are permanently removed".
-///
-/// The RECORD is kept, exactly as the record of a service deleted through `DeleteService` is
-/// ("Services in the DRAINING or INACTIVE status can still be viewed with the DescribeServices
-/// API operation"), so a client that waits for the delete to finish reads the terminal status
-/// rather than an identifier that resolves to nothing. The name it held is free again from that
-/// instant.
-pub const EXPRESS_GATEWAY_INACTIVE: &str = "INACTIVE";
 
 /// The CPU units an Express service's task takes when the request names none —
 /// `CreateExpressGatewayService$cpu`: "The default value for an Express service is 256
@@ -1810,7 +1791,8 @@ pub struct ExpressGatewayServiceRecord {
     /// materialises it.
     pub rollout_due_at: Option<SystemTime>,
     /// When the drain a delete started finishes — "After all tasks stop, the service and
-    /// infrastructure are permanently removed", which is when the record goes.
+    /// infrastructure are permanently removed", which is when the record goes: from that
+    /// instant the `serviceArn` resolves to nothing, exactly as one never created does.
     pub removal_due_at: Option<SystemTime>,
 }
 

@@ -12,11 +12,13 @@
 //! the same way for every operation addressed by one — a record of the kind the ARN carries,
 //! held under the id it carries, and for an entity held under the `EntityType` the ARN
 //! carries, so a record of another kind or another entity type is NOT the resource that ARN
-//! names. The tag read (`ListTagsForResource`), the tag writes (`TagResource`,
-//! `UntagResource`) and the existence question the resource-policy surface asks
-//! (`PutResourcePolicy`) therefore serve exactly the same ARNs and refuse exactly the same
-//! ones, and what the read reports is read off the record the question answered — the ARN the
-//! record itself carries, not the one the request was written with.
+//! names. The tag read (`ListTagsForResource`) and the tag writes (`TagResource`,
+//! `UntagResource`) therefore serve exactly the same ARNs and refuse exactly the same ones,
+//! and what the read reports is read off the record the question answered — the ARN the
+//! record itself carries, not the one the request was written with. The resource-policy
+//! surface asks the same question of the same records, and refuses an ARN whose id a record
+//! of another kind or another entity type CONTRADICTS
+//! (`resource_policy_held_kind_contradiction.rs`).
 //!
 //! The rows differ along the kind of the record (entity, change set, assessment), the entity
 //! type, the resource type the ARN names the id under, the region the ARN was written for,
@@ -696,7 +698,8 @@ async fn every_tagging_operation_refuses_an_arn_naming_no_held_record() {
 }
 
 /// The resource-policy surface asks the same question of the same records: `PutResourcePolicy`
-/// serves an ARN naming a held ENTITY and refuses one naming no held record with the sentence
+/// serves an ARN naming a held ENTITY and refuses one whose id a record of this catalog
+/// CONTRADICTS — held under another entity type or another resource kind — with the sentence
 /// this service states a missing entity in, and what it attached is read back for exactly that
 /// resource.
 #[tokio::test]
@@ -720,7 +723,9 @@ async fn the_resource_policy_surface_resolves_the_same_record() {
 
     // (case, the ARN, the sentence the refusal states). Every resource-policy operation is
     // documented for an ENTITY, so what such a call did not find is an entity whatever kind
-    // of resource the ARN it was given names.
+    // of resource the ARN it was given names. An id this catalog holds NO record of
+    // contradicts nothing, so it is not among these rows
+    // (`resource_policy_held_kind_contradiction.rs` covers it).
     let rows: Vec<(&str, String)> = vec![
         (
             "a held entity's id under another entity type",
@@ -731,8 +736,8 @@ async fn the_resource_policy_surface_resolves_the_same_record() {
             catalog_arn("AmiProduct", &held.offer_id),
         ),
         (
-            "an id this catalog holds no record of, under an entity type",
-            catalog_arn("AmiProduct", "ent-00000000dead"),
+            "a held change set's id under an entity type",
+            catalog_arn("AmiProduct", &held.change_set_id),
         ),
     ];
     for (case, arn) in &rows {

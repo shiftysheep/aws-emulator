@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The `EnvironmentLinks` a manifest declares wire NOTHING together, because the
-//! composition that would read them creates no environment to carry them.
+//! The `EnvironmentLinks` a manifest declares are CARRIED by the environment the
+//! composition launched from that manifest.
 //!
 //! The rule under test: a link is "defined in the environment's manifest"
-//! (`EnvironmentLink`) and is carried by the environment that manifest describes
-//! — and a `ComposeEnvironments` call describes none, so a manifest set whose
-//! members link to each other is answered `200` with no `EnvironmentDescription`
-//! and leaves no environment reporting a link, under the linked names or under
-//! any other.
+//! (`EnvironmentLink`) and is carried by the environment that manifest
+//! describes — and a `ComposeEnvironments` call launches one environment per
+//! manifest, so each of them reports the links its own manifest declared, with
+//! `EnvironmentLink$EnvironmentName` ("the name of the linked environment (the
+//! dependency)") completed by the request's `GroupName` exactly as the
+//! environment's own name is. A manifest that declares no link leaves its
+//! environment reporting an empty list.
 //!
 //! The rows span how the manifests can name each other: a link to a name a
 //! `GroupName` completes, a link to a plain name, a manifest that declares
@@ -28,15 +30,16 @@ use crate::harness::{Emulator, SOLUTION_STACK};
 const GROUP_NAME: &str = "dev";
 
 /// One manifest of the group: the version label whose bundle carries it, the
-/// `EnvironmentName` it declares, the links it declares as it writes them and the
-/// environment name the group completes its own name to — the name nothing
-/// answers to after the call.
+/// `EnvironmentName` it declares, the links it declares as it writes them, the
+/// environment name the group completes its own name to, and the links the
+/// composed environment then REPORTS — written out rather than recomputed.
 struct Row {
     case: &'static str,
     version_label: &'static str,
     manifest_name: &'static str,
     links: &'static [(&'static str, &'static str)],
     composed_name: &'static str,
+    reported_links: &'static [(&'static str, &'static str)],
 }
 
 fn rows() -> Vec<Row> {
@@ -47,6 +50,7 @@ fn rows() -> Vec<Row> {
             manifest_name: "cel-front+",
             links: &[("WORKERQUEUE", "cel-worker+")],
             composed_name: "cel-front-dev",
+            reported_links: &[("WORKERQUEUE", "cel-worker-dev")],
         },
         Row {
             case: "a manifest linking to a plain name, and to two environments",
@@ -54,6 +58,7 @@ fn rows() -> Vec<Row> {
             manifest_name: "cel-worker+",
             links: &[("CACHE", "cel-cache"), ("FRONT", "cel-front+")],
             composed_name: "cel-worker-dev",
+            reported_links: &[("CACHE", "cel-cache"), ("FRONT", "cel-front-dev")],
         },
         Row {
             case: "a manifest declaring no link at all",
@@ -61,14 +66,23 @@ fn rows() -> Vec<Row> {
             manifest_name: "cel-cache",
             links: &[],
             composed_name: "cel-cache",
+            reported_links: &[],
         },
     ]
 }
 
-/// RULE: a linked manifest set composes no environment, so nothing carries the
-/// links it declared.
+/// The links `row` expects, as the pairs a read reports them in.
+fn expected_links(row: &Row) -> Vec<(String, String)> {
+    row.reported_links
+        .iter()
+        .map(|(link_name, target)| ((*link_name).to_string(), (*target).to_string()))
+        .collect()
+}
+
+/// RULE: a linked manifest set composes an environment per manifest, each
+/// carrying the links its own manifest declared.
 #[tokio::test]
-async fn a_linked_manifest_set_wires_nothing_together() {
+async fn a_linked_manifest_set_wires_the_group_together() {
     let case = "a linked manifest set";
     let emulator = Emulator::with_object_storage();
     given_application(&emulator, case).await;
@@ -94,43 +108,58 @@ async fn a_linked_manifest_set_wires_nothing_together() {
         "case {case:?}: expected HTTP 200 from ComposeEnvironments, got {} and body {}",
         composed.status, composed.body
     );
-    assert!(
-        composed_environment_names(&composed).is_empty(),
-        "case {case:?}: expected no environment to be reported, got {:?} and body {}",
+    let expected: Vec<String> = rows
+        .iter()
+        .map(|row| row.composed_name.to_string())
+        .collect();
+    assert_eq!(
+        composed_environment_names(&composed),
+        expected,
+        "case {case:?}: expected one environment per manifest, got {:?} and body {}",
         composed_environment_names(&composed),
         composed.body
     );
-    assert!(
-        reported_links(&composed).is_empty(),
-        "case {case:?}: expected no link to be reported, got {:?} and body {}",
-        reported_links(&composed),
-        composed.body
-    );
+    // The composing call itself reports the links of every component it
+    // composed.
+    for (row, member) in rows.iter().zip(composed.elements_at("Environments/member")) {
+        assert_eq!(
+            reported_links(&member),
+            expected_links(row),
+            "case {:?}: unexpected links on the composing call's answer, got body {}",
+            row.case,
+            composed.body
+        );
+    }
 
-    // And no read reports one either: nothing was created for any manifest, so
-    // there is no environment under a linked name to carry a link.
+    // And a read reports them too: the links are on the stored record rather
+    // than on the one answer.
     let (environments, described) = described_environments(&emulator, case).await;
-    assert!(
-        environments.is_empty(),
-        "case {case:?}: expected the application to hold no environment, got body {}",
+    assert_eq!(
+        environments.len(),
+        rows.len(),
+        "case {case:?}: expected the application to hold one environment per manifest, got body {}",
         described.body
     );
     for row in &rows {
         let named = emulator
             .call(
                 "DescribeEnvironments",
-                &[
-                    ("EnvironmentNames.member.1", row.composed_name),
-                    ("IncludeDeleted", "true"),
-                ],
+                &[("EnvironmentNames.member.1", row.composed_name)],
             )
             .await;
-        assert!(
-            composed_environment_names(&named).is_empty(),
-            "case {:?}: expected no environment under {:?}, got {:?} and body {}",
+        let members = named.elements_at("Environments/member");
+        let [member] = members.as_slice() else {
+            panic!(
+                "case {:?}: expected exactly one environment under {:?}, got body {}",
+                row.case, row.composed_name, named.body
+            );
+        };
+        assert_eq!(
+            reported_links(member),
+            expected_links(row),
+            "case {:?}: unexpected links read back for {:?}, got body {}",
             row.case,
             row.composed_name,
-            composed_environment_names(&named),
             named.body
         );
     }

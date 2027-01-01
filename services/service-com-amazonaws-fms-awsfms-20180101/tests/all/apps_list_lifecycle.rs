@@ -558,16 +558,15 @@ async fn the_arn_region_and_the_tags_come_from_the_request() {
                     "case {:?} in {region}: the list must carry the tags the create sent",
                     case.name
                 );
-                let indexed: Vec<(String, String)> = store
-                    .tags_by_arn
-                    .get(&arn)
-                    .expect("the created list's ARN is in the tag index")
+                let resolved: Vec<(String, String)> = store
+                    .tags_for_arn(&arn)
+                    .expect("the created list's ARN resolves to its record")
                     .iter()
                     .map(|tag| (tag.key.clone(), tag.value.clone()))
                     .collect();
                 assert_eq!(
-                    indexed, sent_tags,
-                    "case {:?} in {region}: the ARN-keyed tag index must agree with the record",
+                    resolved, sent_tags,
+                    "case {:?} in {region}: the ARN must resolve to the tags on the record",
                     case.name
                 );
             });
@@ -671,10 +670,9 @@ async fn without_an_administrator_the_write_is_refused_and_stores_nothing() {
 
     with_store(&engine, |store| {
         assert!(
-            store.apps_lists.is_empty() && store.tags_by_arn.is_empty(),
-            "a refused write must store nothing, got {:?} and {:?}",
-            store.apps_lists,
-            store.tags_by_arn
+            store.apps_lists.is_empty(),
+            "a refused write must store nothing, got {:?}",
+            store.apps_lists
         );
     });
 }

@@ -92,7 +92,10 @@ const CONNECTORS: &[ConnectorRow] = &[
         display_name: "Snowflake",
         vendor: VENDOR_SELF,
         category: "DATABASE",
-        authentication_types: &["BASIC", "OAUTH2"],
+        // The warehouse is reached with the KEY PAIR of one of its users, through the vendor's
+        // authorization server, or with an account of the warehouse itself, in the order its
+        // own row publishes them.
+        authentication_types: &["CUSTOM", "OAUTH2", "BASIC"],
     },
     ConnectorRow {
         connection_type: "REDSHIFT",

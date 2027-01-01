@@ -525,6 +525,12 @@ async fn an_ec2_fleet_places_the_root_volume_its_version_describes() {
                     "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId",
                     &template_id,
                 ),
+                // "You must specify a value, otherwise the request fails"
+                // (`FleetLaunchTemplateSpecificationRequest$Version`).
+                p(
+                    "LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version",
+                    "$Default",
+                ),
                 p("Type", FLEET_TYPE_INSTANT),
                 p("TargetCapacitySpecification.TotalTargetCapacity", "1"),
                 p("TargetCapacitySpecification.OnDemandTargetCapacity", "1"),

@@ -687,8 +687,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the same item written by a `PutItem` is: an update must not leave an item an
             // index cannot represent. An EMPTY index key is the one of the three the update
             // is told about as the update's own defect
-            // ([`crate::state::Table::check_index_keys_of_update`]).
-            table.check_index_keys_of_update(&item).map_err(lift)?;
+            // ([`crate::state::Table::check_index_key_values_of_update`]).
+            table.check_index_key_types(&item).map_err(lift)?;
+            table
+                .check_index_key_values_of_update(&item)
+                .map_err(lift)?;
+            // And to the shape every VECTOR index over the attributes it carries was built
+            // for ([`crate::state::Table::vector_write_refusal`]), stated in the voice the
+            // value it refused came in: a vector this request SPELLED is refused as the
+            // parameter it was sent as, while one this update COMPUTED from what the item
+            // held — a `list_append`, an assignment to one of its elements — breaks the
+            // index's schema and is refused as that
+            // ([`crate::state::VectorWriteRefusal::voice_of_update`]).
+            if let Some(refusal) = table.vector_write_refusal(&item) {
+                let voice = refusal
+                    .voice_of_update(&update, crate::state::VectorRefusalVoice::ItemParameter);
+                return Err(lift(refusal.stated(voice)));
+            }
         }
 
         // The write is ADMITTED before it lands, against the capacity the table is
@@ -723,15 +738,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::contributor_insights::Access::Throttled,
                 now,
             );
-            return Err(
-                UpdateItemErrorModeled::ProvisionedThroughputExceededException(
-                    crate::state::throughput_exceeded(
-                        &crate::state::write_throttled_resource(&region, &name, &throttle),
-                        &throttle,
-                    ),
-                )
-                .into(),
-            );
+            return Err(crate::state::throughput_exceeded(
+                &crate::state::write_throttled_resource(&region, &name, &throttle),
+                &throttle,
+            )
+            .into_error(
+                UpdateItemErrorModeled::ProvisionedThroughputExceededException,
+                UpdateItemErrorModeled::ThrottlingException,
+            )
+            .into());
         }
 
         if !creates_nothing {

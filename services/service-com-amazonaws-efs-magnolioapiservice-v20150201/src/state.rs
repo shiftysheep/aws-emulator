@@ -1644,3 +1644,42 @@ pub fn service_state<Eng: Send + Sync + 'static>(
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsEfsMagnolioapiserviceV20150201State>)
 }
+
+/// End the `creating` phase of the file system `file_system_id` at `now`, because the work
+/// that phase stands for has already finished.
+///
+/// A file system this service creates is `creating` for [`CREATING_FOR`], the span its own
+/// provisioning takes. A file system another service PROVISIONED — the one an AWS Backup
+/// restore of an Amazon EFS recovery point creates — has already been provisioned by the time
+/// that service's own work ends: that work is what reports the file system as the resource it
+/// created, and it reports it only once it is there to use, so the phase is over at the
+/// instant that work ended rather than a span after the create call it made. Nothing is
+/// invented: the transition is the one
+/// [`ComAmazonawsEfsMagnolioapiserviceV20150201State::materialize_due_transitions`] applies,
+/// with its due instant brought forward to `now`, so a file system this is called for is
+/// reported exactly as one whose span has elapsed.
+///
+/// Answers whether a `creating` file system was found and settled: a file system this account
+/// does not hold, one already past that phase, and an engine whose store cannot be reached
+/// leave it `false` and change nothing.
+///
+/// Call it with NO guard of this store held.
+pub fn settle_provisioned_file_system<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    file_system_id: &str,
+    now: SystemTime,
+) -> bool {
+    let Some(state) = service_state(engine) else {
+        return false;
+    };
+    let mut store = state.lock();
+    let Some(file_system) = store.file_systems.get_mut(file_system_id) else {
+        return false;
+    };
+    if file_system.life_cycle_state != LIFE_CYCLE_CREATING {
+        return false;
+    }
+    file_system.available_at = now;
+    store.materialize_due_transitions(now);
+    true
+}

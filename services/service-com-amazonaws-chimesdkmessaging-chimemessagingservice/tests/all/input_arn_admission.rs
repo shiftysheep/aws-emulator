@@ -15,12 +15,14 @@
 //! * every other ARN-typed input member — the same class, worded by what the VALUE names:
 //!   a value that names a CHANNEL takes the Channel sentence whatever member carried it, and
 //!   so does a `ChannelFlowArn`, which the API words no sentence of its own for; every other
-//!   value an identity-typed member (`MemberArn`, `ChannelModeratorArn`, a `SearchChannels`
-//!   field value) cannot be read from — not an ARN, another vendor's, one of this family
-//!   hanging off no app instance, the app instance itself, or an identity path whose id is
-//!   outside the grammar an identity is created under — names no kind the API words a
-//!   refusal for and takes the generic "An invalid ARN was supplied for the input
-//!   parameter.";
+//!   value an identity-typed member (`MemberArn`, `ChannelModeratorArn`) cannot be read from
+//!   — not an ARN, another vendor's, one of this family hanging off no app instance, the app
+//!   instance itself, or an identity path whose id is outside the grammar an identity is
+//!   created under — names no kind the API words a refusal for and takes the generic "An
+//!   invalid ARN was supplied for the input parameter."; the one such member whose own
+//!   documentation NAMES the kind it holds — a `SearchChannels` field value, documented to
+//!   hold `AppInstanceUserArns` — states that kind for a value INSIDE the app-instance scope
+//!   that names no identity, a value outside that scope still taking the generic sentence;
 //! * the `x-amz-chime-bearer` header, which names the `AppInstanceUser` or
 //!   `AppInstanceBot` the call is made as — HTTP 401 `UnauthorizedClientException`, `Code`
 //!   `Unauthorized`, "An invalid app instance user ARN was supplied for the
@@ -68,6 +70,11 @@ const INVALID_CHANNEL_ARN: &str = "An invalid Channel ARN was supplied for the i
 /// The `Message` every other ARN-typed member is refused with when its value cannot name
 /// the kind that member addresses and names no kind this API words a refusal for.
 const INVALID_ARN: &str = "An invalid ARN was supplied for the input parameter.";
+/// The `Message` a member whose own documentation NAMES the kind it holds as an app instance
+/// USER — a `SearchChannels` field value — is refused with when its value cannot be read as
+/// one. Fixed text: no value from the request appears in it either.
+const INVALID_APP_INSTANCE_USER_ARN: &str =
+    "An invalid app instance user ARN was supplied for the input parameter.";
 /// The `Message` an `x-amz-chime-bearer` that names no app instance identity is refused
 /// with. The header's NAME is part of the fixed text.
 const INVALID_BEARER: &str =
@@ -129,6 +136,11 @@ impl Emulator {
         // app instance's scope is answered only against the app instance the family holds
         // ([`crate::channel_messaging::publish_app_instance`]).
         crate::channel_messaging::publish_app_instance(&engine, APP_INSTANCE);
+        // The identities these cases name EXIST, because a create records its caller as the
+        // channel's creator and as its first participant, and a participant has to name an
+        // identity the family holds — registered the way Chime SDK Identity registers one it
+        // creates ([`crate::channel_membership::publish_identities`]).
+        crate::channel_membership::publish_identities(&engine, &[CREATOR, MEMBER, BOT]);
         let mut router = MultiServiceRouter::new();
         router
             .set_request_authentication(false)
@@ -315,29 +327,36 @@ fn not_a_channel() -> Vec<(&'static str, String)> {
 }
 
 /// The ARNs that satisfy the pattern but name no app instance IDENTITY, each with the
-/// sentence its refusal owes: the refusal names a kind only where the API words one — the
-/// CHANNEL a value names — and every other value an identity-typed member cannot be read
-/// from takes the generic sentence, which names none.
-fn not_an_identity() -> Vec<(&'static str, String, &'static str)> {
+/// sentence its refusal owes at a member that names NO kind and the sentence it owes at the
+/// one member whose own documentation names the kind it holds (a `SearchChannels` field
+/// value): the refusal names a kind only where the API words one — the CHANNEL a value names,
+/// and the app instance USER such a member is documented to hold — and a value that names
+/// nothing in this service's app-instance scope at all takes the generic sentence at every
+/// member, which names none.
+fn not_an_identity() -> Vec<(&'static str, String, &'static str, &'static str)> {
     vec![
         (
             "the app instance's own ARN",
             APP_INSTANCE.to_string(),
             INVALID_ARN,
+            INVALID_APP_INSTANCE_USER_ARN,
         ),
         (
             "a channel of the app instance",
             format!("{APP_INSTANCE}/channel/c1"),
+            INVALID_CHANNEL_ARN,
             INVALID_CHANNEL_ARN,
         ),
         (
             "another vendor's ARN of the same shape",
             CREATOR.replace(":chime:", ":iam:"),
             INVALID_ARN,
+            INVALID_ARN,
         ),
         (
             "another resource of this family, outside the app-instance scope",
             "arn:aws:chime:us-east-1:111122223333:vc/vc1".to_string(),
+            INVALID_ARN,
             INVALID_ARN,
         ),
         (
@@ -349,12 +368,14 @@ fn not_an_identity() -> Vec<(&'static str, String, &'static str)> {
             "an identity path whose id is past the identity-id length",
             format!("{APP_INSTANCE}/user/{}", "u".repeat(65)),
             INVALID_ARN,
+            INVALID_APP_INSTANCE_USER_ARN,
         ),
         (
             // The same grammar's character rule: an id must begin and end alphanumeric.
             "an identity path whose id begins with the identifier punctuation",
             format!("{APP_INSTANCE}/user/-alice"),
             INVALID_ARN,
+            INVALID_APP_INSTANCE_USER_ARN,
         ),
     ]
 }
@@ -630,7 +651,7 @@ async fn an_arn_that_cannot_name_its_members_resource_kind_is_refused_as_a_bad_r
 
     // ---- a member that names an app instance IDENTITY: a body member, an `@httpLabel`,
     // ---- a list element in a body, and a nested list element inside a structure ----
-    for (kind, arn, message) in not_an_identity() {
+    for (kind, arn, message, at_a_kind_naming_member) in not_an_identity() {
         let requests: Vec<(&str, &'static str, String, Option<Value>)> = vec![
             (
                 "CreateChannelMembership",
@@ -681,14 +702,6 @@ async fn an_arn_that_cannot_name_its_members_resource_kind_is_refused_as_a_bad_r
                     "MemberArns": [arn],
                 })),
             ),
-            (
-                "SearchChannels",
-                "POST",
-                "/channels?operation=search".to_string(),
-                Some(json!({
-                    "Fields": [{ "Key": "MEMBERS", "Values": [arn], "Operator": "INCLUDES" }]
-                })),
-            ),
         ];
         for (operation, method, uri, body) in requests {
             cases.push(Case {
@@ -703,14 +716,36 @@ async fn an_arn_that_cannot_name_its_members_resource_kind_is_refused_as_a_bad_r
                 message,
             });
         }
+
+        // The one identity-typed member whose own documentation NAMES the kind it holds — a
+        // `SearchChannels` field value, "The values must be `AppInstanceUserArns` specified
+        // as a list of strings" — states that kind's sentence for a value inside this
+        // service's app-instance scope that names no identity, where a member that names no
+        // kind states the generic one. A value that names a CHANNEL still says so, whichever
+        // member carried it, and one that names nothing in that scope at all takes the
+        // generic sentence at every member.
+        cases.push(Case {
+            label: format!("SearchChannels, the field value is {kind}"),
+            bearer: Some(CREATOR.to_string()),
+            method: "POST",
+            uri: "/channels?operation=search".to_string(),
+            body: Some(json!({
+                "Fields": [{ "Key": "MEMBERS", "Values": [arn], "Operator": "INCLUDES" }]
+            })),
+            status: 400,
+            code: "BadRequest",
+            error_shape: "BadRequestException",
+            message: at_a_kind_naming_member,
+        });
     }
 
     // ---- a value that is no ARN AT ALL. Only `SearchChannels` can carry one: its
     // ---- `SearchFieldValue` is modelled with the pattern `[\s\S]*`
     // ---- (`smithy_query(query="shape",shape="SearchFieldValues")`), so the request
     // ---- boundary admits any text, while every other member here is a `ChimeArn` the
-    // ---- boundary refuses before the handler. A value that cannot be read as an ARN takes
-    // ---- the generic sentence, which states exactly that.
+    // ---- boundary refuses before the handler. Such a value names nothing in the
+    // ---- app-instance scope, so it takes the generic sentence even at this member, whose
+    // ---- own documentation names the kind it holds.
     for (kind, value, message) in [
         ("text that is no ARN", "alice".to_string(), INVALID_ARN),
         (

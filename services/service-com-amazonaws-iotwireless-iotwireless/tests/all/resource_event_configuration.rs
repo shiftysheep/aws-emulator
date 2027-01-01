@@ -50,7 +50,7 @@ const TOPIC_STATUSES: &[&str] =
 /// Source: the sections `GetResourceEventConfiguration` returns and their members
 /// (`smithy_query(query="closure", operation="GetResourceEventConfiguration")`) — the
 /// four whose resource-id topic is a `WirelessDeviceIdEventTopic`.
-const DEVICE_TOPICS: &[&str] = &[
+pub(crate) const DEVICE_TOPICS: &[&str] = &[
     "DeviceRegistrationState.Sidewalk.AmazonIdEventTopic",
     "DeviceRegistrationState.WirelessDeviceIdEventTopic",
     "Join.LoRaWAN.DevEuiEventTopic",
@@ -63,13 +63,13 @@ const DEVICE_TOPICS: &[&str] = &[
 
 /// Every event topic a WIRELESS GATEWAY publishes, from the same source: the one section
 /// whose resource-id topic is a `WirelessGatewayIdEventTopic`.
-const GATEWAY_TOPICS: &[&str] = &[
+pub(crate) const GATEWAY_TOPICS: &[&str] = &[
     "ConnectionStatus.LoRaWAN.GatewayEuiEventTopic",
     "ConnectionStatus.WirelessGatewayIdEventTopic",
 ];
 
 /// `GET /event-configurations/{Identifier}?identifierType=…`.
-async fn get_event_configuration(
+pub(crate) async fn get_event_configuration(
     router: &MultiServiceRouter,
     identifier_type: &str,
     identifier: &str,
@@ -84,7 +84,7 @@ async fn get_event_configuration(
 }
 
 /// `PATCH /event-configurations/{Identifier}?identifierType=…`.
-async fn update_event_configuration(
+pub(crate) async fn update_event_configuration(
     router: &MultiServiceRouter,
     identifier_type: &str,
     identifier: &str,
@@ -152,7 +152,7 @@ fn defaulted(topics: &[&str]) -> BTreeMap<String, String> {
 
 /// Seed a destination, since `CreateWirelessDevice.DestinationName` is resolved against
 /// real state.
-async fn seed_destination(router: &MultiServiceRouter, name: &str) -> String {
+pub(crate) async fn seed_destination(router: &MultiServiceRouter, name: &str) -> String {
     let (status, body) = call(
         router,
         Method::POST,
@@ -174,7 +174,7 @@ async fn seed_destination(router: &MultiServiceRouter, name: &str) -> String {
 }
 
 /// Seed a wireless device of `device_type` and return its minted `Id`.
-async fn seed_device(
+pub(crate) async fn seed_device(
     router: &MultiServiceRouter,
     destination: &str,
     device_type: &str,
@@ -194,7 +194,7 @@ async fn seed_device(
 }
 
 /// Seed a wireless gateway and return its minted `Id`.
-async fn seed_gateway(router: &MultiServiceRouter, gateway_eui: &str) -> String {
+pub(crate) async fn seed_gateway(router: &MultiServiceRouter, gateway_eui: &str) -> String {
     let (status, created) = call(
         router,
         Method::POST,

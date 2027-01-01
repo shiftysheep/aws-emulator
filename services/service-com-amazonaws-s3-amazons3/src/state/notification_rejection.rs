@@ -124,11 +124,12 @@ pub enum NotificationConfigurationRejection {
         /// The FIFO resource's ARN, as the request spelled it.
         arn: String,
     },
-    /// A configuration whose `Id` is longer than [`MAX_NOTIFICATION_ID_CHARS`]: the length is a
-    /// rule about that VALUE rather than about the document, so S3 refuses it as the ARGUMENT
-    /// it is — the sentence states the limit the identifier broke, and the member and the value
-    /// travel in the `<ArgumentName>` / `<ArgumentValue>` pair beside it
-    /// ([`NotificationConfigurationRejection::argument`]).
+    /// A configuration whose `Id` is longer than [`MAX_NOTIFICATION_ID_CHARS`]: that length is
+    /// bounded by the published notification-configuration SCHEMA, so a document carrying a
+    /// longer identifier is one that does not validate against that schema and S3 refuses it
+    /// as the DOCUMENT it is — the same code, status and sentence a document S3 cannot read at
+    /// all earns ([`Self::MalformedDocument`]), naming no argument, where a value the schema
+    /// admits and the API cannot use is an `InvalidArgument` naming its member.
     IdTooLong {
         /// The identifier that is too long, as the request spelled it.
         id: String,
@@ -163,13 +164,10 @@ impl std::fmt::Display for NotificationConfigurationRejection {
                  common event type.",
             ),
             Self::DuplicateConfigurationId { .. } => f.write_str(DUPLICATE_CONFIGURATION_ID_MESSAGE),
-            // Fixed text stating the PUBLISHED limit the identifier was judged against; the
-            // identifier itself travels in the `<ArgumentValue>` beside it rather than in the
-            // sentence, and how long it actually was is no part of either.
-            Self::IdTooLong { .. } => write!(
-                f,
-                "ID length exceeded allowed limit of {MAX_NOTIFICATION_ID_CHARS}"
-            ),
+            // The identifier's length is bounded by the published schema, so a document
+            // carrying a longer one does not validate against it and states exactly what any
+            // other such document states.
+            Self::IdTooLong { .. } => f.write_str(MALFORMED_XML_MESSAGE),
             Self::InvalidDestinationArn { .. } => f.write_str(UNPARSEABLE_DESTINATION_MESSAGE),
             Self::DestinationArnPattern { pattern, .. } => {
                 write!(f, "{UNSATISFIED_ARN_CONSTRAINT_MESSAGE}{pattern}")
@@ -192,18 +190,19 @@ impl NotificationConfigurationRejection {
     /// Two codes from S3's published "Error responses" list, both HTTP 400, told apart the
     /// way [`WebsiteConfigurationRejection::code`] tells them apart: a VALUE the container
     /// carries that the member it arrived on cannot accept — an unpublished event, a filter
-    /// rule name that is no `FilterRuleName`, an identifier past the length the API allows one,
-    /// a destination reference that is no ARN of its
+    /// rule name that is no `FilterRuleName`, a destination reference that is no ARN of its
     /// service, two configurations that cannot hold beside each other — is
     /// [`INVALID_ARGUMENT_CODE`], and the refusal names that field in its `<ArgumentName>` /
-    /// `<ArgumentValue>` pair ([`Self::argument`]). A container whose every value is
+    /// `<ArgumentValue>` pair ([`Self::argument`]). A document that does not validate against
+    /// the PUBLISHED SCHEMA — one S3 cannot read at all, and one whose identifier is longer
+    /// than that schema bounds — is [`MALFORMED_XML_CODE`]. A container whose every value is
     /// acceptable and which still asks for more than the service carries out — more
     /// configurations than the fixed, non-adjustable per-bucket cap
     /// [`MAX_NOTIFICATION_CONFIGURATIONS_PER_BUCKET`] — is [`INVALID_REQUEST_CODE`]: nothing
     /// is wrong with any one configuration in it, so no argument is named either.
     pub fn code(&self) -> &'static str {
         match self {
-            Self::MalformedDocument => MALFORMED_XML_CODE,
+            Self::MalformedDocument | Self::IdTooLong { .. } => MALFORMED_XML_CODE,
             Self::TooManyConfigurations => INVALID_REQUEST_CODE,
             _ => INVALID_ARGUMENT_CODE,
         }
@@ -242,8 +241,8 @@ impl NotificationConfigurationRejection {
     ///   value, there being no one name the pair is wrong in;
     /// * a destination reference that is no ARN of its service names the MEMBER it arrived on
     ///   (`Topic`, `Queue`, `CloudFunction`) and echoes the value as sent;
-    /// * an identifier two configurations share, and one past the length the API allows one,
-    ///   name the `Id` and echo that identifier as sent.
+    /// * an identifier two configurations share names the `Id` and echoes that identifier as
+    ///   sent.
     ///
     /// Every other rejection answers `None`: the message is what states the rule each of them
     /// broke, and naming a field S3 is not known to name in those documents would invent one.
@@ -267,7 +266,6 @@ impl NotificationConfigurationRejection {
             Self::DuplicateConfigurationId { id } => {
                 Some((CONFIGURATION_ID_ARGUMENT, Some(id.as_str())))
             }
-            Self::IdTooLong { id } => Some((CONFIGURATION_ID_ARGUMENT, Some(id.as_str()))),
             _ => None,
         }
     }

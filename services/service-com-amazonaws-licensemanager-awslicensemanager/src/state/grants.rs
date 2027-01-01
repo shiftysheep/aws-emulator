@@ -24,7 +24,7 @@ use crate::ops::types::{
 };
 
 use super::{
-    fresh_id, region_rejection, tag_list_rejection, text_rejection,
+    fresh_id, region_rejection, text_rejection,
     ComAmazonawsLicensemanagerAwslicensemanagerState, ARN_SERVICE,
 };
 
@@ -56,6 +56,12 @@ pub const GRANT_STATUS_PENDING_ACCEPT: &str = "PENDING_ACCEPT";
 /// admits, which the model documents as creating and activating the grant in one
 /// request.
 pub const GRANT_STATUS_ACTIVE: &str = "ACTIVE";
+
+/// The terminal status a deleted grant carries: `DeleteGrant` "deletes the specified
+/// grant", and the record it leaves reports that deletion rather than disappearing —
+/// the same shape the license slice holds a deleted license in
+/// ([`super::LICENSE_STATUS_DELETED`]). One of the modelled `GrantStatus` values.
+pub const GRANT_STATUS_DELETED: &str = "DELETED";
 
 /// How this service refuses an activation the grant's principal does not admit.
 ///
@@ -181,6 +187,10 @@ pub struct GrantInput<'a> {
     pub grant_type: Option<&'a str>,
     pub options: Option<&'a Options>,
     pub tags: Option<&'a [Tag]>,
+    /// Who named the tag keys this request carries
+    /// ([`super::TagKeyOrigin`]), which is what decides whether one in the reserved
+    /// namespace may be stored.
+    pub tag_origin: super::TagKeyOrigin,
 }
 
 /// Why the grant body `input` carries is unacceptable, or `None` when every member
@@ -228,7 +238,11 @@ pub fn grant_input_rejection(input: &GrantInput<'_>) -> Option<String> {
                 })
         })
         .or_else(|| input.options.and_then(options_rejection))
-        .or_else(|| input.tags.and_then(tag_list_rejection))
+        .or_else(|| {
+            input
+                .tags
+                .and_then(|tags| super::tag_list_rejection_from(tags, input.tag_origin))
+        })
 }
 
 /// Why the `Options` a grant request carries are unacceptable, or `None` when they
@@ -323,6 +337,32 @@ impl ComAmazonawsLicensemanagerAwslicensemanagerState {
         self.tags.remove(arn);
         self.grant_client_tokens.retain(|_, minted| minted != arn);
         Some(grant)
+    }
+
+    /// Record the DELETION of the grant `arn` names: the record moves to the terminal
+    /// [`GRANT_STATUS_DELETED`] and carries the reason the request stated, so a later
+    /// `GetGrant` reports the deletion rather than nothing. `None` when no grant is
+    /// held under that ARN.
+    ///
+    /// The record is KEPT, as a deleted license's is ([`super::LicenseDeletion`]): the
+    /// delete reports a `GrantStatus`, which a record that had gone could not carry.
+    /// A grant already in that status is left exactly as it stands, so a repeat of the
+    /// delete changes nothing at all — one accepted delete, one deleted grant, one
+    /// recorded reason.
+    pub fn record_grant_deletion(
+        &mut self,
+        arn: &str,
+        status_reason: Option<String>,
+    ) -> Option<StoredGrant> {
+        let grant = self.grants.get_mut(arn)?;
+        if grant.status == GRANT_STATUS_DELETED {
+            return Some(grant.clone());
+        }
+        grant.status = GRANT_STATUS_DELETED.to_string();
+        if status_reason.is_some() {
+            grant.status_reason = status_reason;
+        }
+        Some(grant.clone())
     }
 
     /// A `g-<32 hex>` id no stored grant is using.

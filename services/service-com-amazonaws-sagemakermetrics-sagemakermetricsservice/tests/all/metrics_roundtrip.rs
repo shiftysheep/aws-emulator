@@ -664,7 +664,7 @@ async fn put_metrics_reports_per_index_failures_and_persists_the_rest() {
     assert!(errors.is_empty(), "baseline must be accepted, got {errors:?}");
 
     let batch: &[RawPoint] = &[
-        // A point whose name carries no character at all: outside the modelled expression.
+        // A point whose name carries no character at all addresses no series.
         ("", T0 + 5, Some(5), 9.0),
         // A new coordinate: stored.
         ("loss", T0 + 1, Some(1), 0.5),
@@ -998,9 +998,9 @@ async fn a_modelled_constraint_violation_is_reported_per_item_inside_a_200() {
             ServedAs::Query("Complete"),
         ),
         (
-            // The same member's same bounds on the read side: a name that STATES a value
-            // outside them is the per-query `ValidationError` this service reports, as the
-            // write side reports `VALIDATION_ERROR` at the point's index below.
+            // The same member on the read side: a name that STATES a value outside the
+            // member's modelled bounds selects the series stored under it, as the write side
+            // ingests a point carrying one below.
             "metric-name-past-its-length",
             "POST",
             "/BatchGetMetrics",
@@ -1011,7 +1011,7 @@ async fn a_modelled_constraint_violation_is_reported_per_item_inside_a_200() {
                 "Period": "IterationNumber",
                 "XAxisType": "IterationNumber",
             }] }),
-            ServedAs::Query("ValidationError"),
+            ServedAs::Query("Complete"),
         ),
         (
             // ExperimentEntityName's documentation states the name must be entirely
@@ -1040,8 +1040,8 @@ async fn a_modelled_constraint_violation_is_reported_per_item_inside_a_200() {
             ServedAs::Refused(400, "Invalid resource."),
         ),
         (
-            // Step is modelled @range min 0: one point's own value, reported at that
-            // point's index.
+            // Step is modelled @range min 0: a point below it is one point's own value, and
+            // this partial-success batch ingests it.
             "negative-step",
             "PUT",
             "/BatchPutMetrics",
@@ -1049,7 +1049,7 @@ async fn a_modelled_constraint_violation_is_reported_per_item_inside_a_200() {
                 "TrialComponentName": "tc-boundary",
                 "MetricData": raw_metric_data(&[("loss", T0, Some(-1), 1.0)]),
             }),
-            ServedAs::ReportedAtItsIndex("VALIDATION_ERROR"),
+            ServedAs::Ingested,
         ),
         (
             "metric-name-past-its-length-on-a-point",
@@ -1059,6 +1059,24 @@ async fn a_modelled_constraint_violation_is_reported_per_item_inside_a_200() {
                 "TrialComponentName": "tc-boundary",
                 "MetricData": [{
                     "MetricName": long_name,
+                    "Timestamp": T0,
+                    "Step": 0,
+                    "Value": 1.0,
+                }],
+            }),
+            ServedAs::Ingested,
+        ),
+        (
+            // A point whose name carries no character at all addresses no series, so there
+            // is nothing for its value to belong to: that is this operation's own per-index
+            // verdict rather than a refusal of the call.
+            "metric-name-empty-on-a-point",
+            "PUT",
+            "/BatchPutMetrics",
+            json!({
+                "TrialComponentName": "tc-boundary",
+                "MetricData": [{
+                    "MetricName": "",
                     "Timestamp": T0,
                     "Step": 0,
                     "Value": 1.0,

@@ -174,9 +174,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     async fn handle(
         &self,
-        mut input: Self::Input,
+        input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // Everything this call decides and records happens under the store lock, in
+        // `mint`; the publication below runs with that lock RELEASED, because it reaches
+        // EventBridge's own handler, which may call back into this emulator.
+        let output = self.mint(input, ctx)?;
+        crate::state::publish_service_events(ctx, &self.engine).await;
+        Ok(output)
+    }
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateFHIRDatastore<Eng> {
+    /// Mint the data store and record it, answering what this operation reports.
+    ///
+    /// Synchronous on purpose: the store lock is taken and dropped inside this one
+    /// function, so the caller can publish what it queued with no lock held.
+    fn mint(
+        &self,
+        mut input: CreateFHIRDatastoreInput,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+    ) -> Result<CreateFHIRDatastoreOutput, CreateFHIRDatastoreError> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateFHIRDatastoreErrorModeled::InternalServerException(
                 InternalServerException {
@@ -411,6 +430,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(token) = input.client_token {
             store.record_client_token(token, &id, fingerprint);
         }
+        // AWS HealthLake publishes every lifecycle status a data store enters
+        // onto the account's default EventBridge bus, so the transient status
+        // this call answers with is published as the record entering it. The
+        // transition the clock still owes is published by the clock pump
+        // `publish_service_events` starts, so a client that watches the bus
+        // rather than polling still sees the data store become usable.
+        store.queue_datastore_event(&id, now);
         Ok(output)
     }
 }

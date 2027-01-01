@@ -330,16 +330,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // A SCHEDULED job queues no execution until its window opens, and this
-        // emulator does not schedule: it would have to report a job as dispatched
-        // that nothing dispatched. So the member it cannot honour is refused with the
-        // modelled client error rather than answered with a wrong outcome.
-        if input.scheduling_config.is_some() {
-            return Err(invalid(
-                "schedulingConfig is not supported: this emulator dispatches a job's \
-                 executions when the job is created"
-                    .to_string(),
-            ));
+        // A job created with a `schedulingConfig.startTime` "will begin rollout of the job
+        // document to all devices in the target group" at that instant: the member's window
+        // — at least thirty minutes ahead and at most a year — is read against the server's
+        // own clock, and a value outside it is refused with the modelled client error before
+        // anything is written, so the refused job id names no job afterwards
+        // (`crate::state::job_scheduling`).
+        let now = ::service_common::iot_job_executions::now_epoch_seconds();
+        let scheduled_start_at =
+            crate::state::scheduled_start_at(input.scheduling_config.as_ref(), now)
+                .map_err(invalid)?;
+
+        // What the rest of a `schedulingConfig` asks for is NOT honoured here: `endTime`
+        // "is the time a job will stop rollout of the job document", `endBehavior`
+        // "specifies the end behavior for all job executions after a job reaches the
+        // selected endTime" and `maintenanceWindows` sets up "a recurring maintenance
+        // window" — each of them work this emulator would have to report as carried out
+        // while nothing carried it out. So a configuration carrying one of them, and one
+        // carrying no `startTime` to roll out at either, is refused with the modelled
+        // client error rather than answered with a wrong outcome.
+        if let Some(scheduling_config) = input.scheduling_config.as_ref() {
+            let unhonoured = scheduling_config.end_time.is_some()
+                || scheduling_config.end_behavior.is_some()
+                || scheduling_config
+                    .maintenance_windows
+                    .as_ref()
+                    .is_some_and(|windows| !windows.is_empty());
+            if unhonoured || scheduled_start_at.is_none() {
+                return Err(invalid(
+                    "schedulingConfig is not supported beyond startTime: this emulator \
+                     begins a job's rollout at its startTime and dispatches every other \
+                     job's executions when the job is created"
+                        .to_string(),
+                ));
+            }
         }
 
         // Every ARN this request mints, and every pre-signed URL the job's document ends up
@@ -495,7 +519,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|tag| (tag.key, tag.value))
             .collect();
 
-        let now = ::service_common::iot_job_executions::now_epoch_seconds();
         // The identity and the lifecycle come from the shared record's constructor (a
         // job that is rolling out), the rest from this request.
         let job = crate::state::RegisteredJob {
@@ -542,6 +565,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "Metadata which can be used to manage the job": the tag plane addresses a job
             // by its ARN and reads this very set, so the tags the create named outlive it.
             tags,
+            // A job whose rollout is still ahead of it is SCHEDULED: it has no execution on
+            // any device yet, and the status its creator records is the one a reader
+            // reports until the window opens (`crate::state::job_scheduling`).
+            status: match scheduled_start_at {
+                Some(_) => crate::state::SCHEDULED_JOB_STATUS.to_string(),
+                None => crate::state::iot_jobs::JOB_STATUS_IN_PROGRESS.to_string(),
+            },
             ..crate::state::RegisteredJob::in_progress(
                 input.job_id.clone(),
                 crate::state::job_arn(&region, &input.job_id),
@@ -553,7 +583,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request this operation refuses creates neither the job nor an execution for
         // the targets that did resolve. Only the DECISION and the writes are inside
         // the locks; the bounded work above is not.
-        let store = state.lock();
+        let mut store = state.lock();
         // The document the job's executions carry is resolved against the job's own
         // parameters AND the attributes of the package versions its association names,
         // read out of the catalog this store holds: both kinds of placeholder are
@@ -628,16 +658,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Targeting a thing with a job IS creating that thing's job execution: it is
         // QUEUED, at version 1, and carries the job's document and in-progress
         // timeout, which is what the device then polls for, starts and reports on.
+        //
+        // A job whose window has not opened targets those same devices and hands them
+        // nothing YET: its rollout is parked until its `startTime`
+        // (`crate::state::job_scheduling`), so no execution exists on any device before
+        // then and the first reader after that instant finds the rollout carried out.
         let mut pending = executions.lock();
-        if let Err(quota) = crate::state::queue_job_executions(
-            &mut pending,
-            &job.job_id,
-            resolved_document.as_deref(),
-            job.in_progress_timeout_minutes,
-            &targeted_things,
-            now,
-        ) {
-            return Err(over_limit(quota));
+        let scheduled_rollout = scheduled_start_at.map(|start_at| crate::state::ScheduledJobRollout {
+            start_at,
+            // Reported back by every reader of the job, for the whole life of the job, as the
+            // create stated it.
+            scheduling_config: input.scheduling_config.clone().unwrap_or_default(),
+            // What the rollout will write when the window opens.
+            pending: Some(crate::state::PendingJobRollout {
+                targeted_things: targeted_things.clone(),
+                document: resolved_document.clone(),
+                in_progress_timeout_minutes: job.in_progress_timeout_minutes,
+            }),
+        });
+        if scheduled_rollout.is_none() {
+            if let Err(quota) = crate::state::queue_job_executions(
+                &mut pending,
+                &job.job_id,
+                resolved_document.as_deref(),
+                job.in_progress_timeout_minutes,
+                &targeted_things,
+                now,
+            ) {
+                return Err(over_limit(quota));
+            }
         }
 
         // The response is built from the record that is about to be persisted, so
@@ -648,10 +697,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             description: job.description.clone(),
         };
         let job_id = job.job_id.clone();
+        // The rollout a scheduled job owes is parked BEFORE the register, because the park is
+        // what the account's ceiling on parked rollouts is enforced at: past it nothing is
+        // parked and the create is refused with the modelled limit error, rather than this
+        // store growing with the requests that reach it. A job created under an id whose
+        // earlier job was deleted starts from no parked rollout at all rather than
+        // inheriting the one that job was waiting on.
+        match scheduled_rollout {
+            Some(rollout) => {
+                if let Err(ceiling) = store.schedule_job_rollout(&job_id, rollout) {
+                    return Err(over_limit(format!(
+                        "the maximum of {ceiling} scheduled job rollouts is already reached"
+                    )));
+                }
+            }
+            None => {
+                store.release_job_rollout(&job_id);
+            }
+        }
         // The store refuses the same two cases checked above, under the one lock this
         // whole decision is taken under — so each is answered with the modelled error
         // for that case here as well, and a refused register writes nothing.
         if let Err(refusal) = registry.register(job) {
+            // Including the rollout just parked: a create the registry refused leaves no
+            // rollout behind either.
+            store.release_job_rollout(&job_id);
             return Err(match refusal {
                 crate::state::iot_jobs::RegisterRefusal::AlreadyRegistered => {
                     CreateJobErrorModeled::ResourceAlreadyExistsException(
@@ -678,8 +748,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         drop(pending);
         drop(registry);
         drop(store);
-        for thing_name in &targeted_things {
-            crate::state::notify_next(&*self.engine, thing_name);
+        if scheduled_start_at.is_none() {
+            for thing_name in &targeted_things {
+                crate::state::notify_next(&*self.engine, thing_name);
+            }
         }
         Ok(output)
     }

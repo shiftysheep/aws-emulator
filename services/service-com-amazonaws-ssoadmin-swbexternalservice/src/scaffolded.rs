@@ -181,28 +181,26 @@ impl SerializableStruct for ValidationException {
 ///
 /// A Smithy model binds one `@httpError` to each error shape, but IAM Identity Center does
 /// not send those statuses. It is an awsJson1_1 service, and its recorded wire responses
-/// answer a refusal of the REQUEST — its values, the state of the resource it names, a
-/// quota or a limit — with HTTP 400 whatever 4xx the shape declares:
+/// answer EVERY modelled client fault with HTTP 400 whatever 4xx the shape declares:
 /// `ServiceQuotaExceededException` (`@httpError` 402, recorded on a second
-/// `CreateInstance`) and `ResourceNotFoundException` (`@httpError` 404, recorded on a
+/// `CreateInstance`), `ResourceNotFoundException` (`@httpError` 404, recorded on a
 /// `DescribeTrustedTokenIssuer` of a deleted issuer and on a `DescribeApplicationProvider`
-/// of an unknown ARN) are all recorded as 400. Clients branch on the status as well as the
-/// code, so the pair has to be the pair the service really sends; the `__type` and the
-/// members stay the model's, only the status is the service's.
+/// of an unknown ARN) and `AccessDeniedException` (`@httpError` 403, recorded on a
+/// `DescribeInstance` of an ARN this account holds no instance under) are all recorded as
+/// 400. Clients branch on the status as well as the code — a proxy rule or a retry policy
+/// reads 403 as an authentication fault and 400 as a malformed request — so the pair has to
+/// be the pair the service really sends; the `__type` and the members stay the model's, only
+/// the status is the service's.
 ///
-/// Two statuses are NOT folded in:
+/// That classification — the error's FAULT rather than its shape's `@httpError`, with a 5xx
+/// kept so an SDK's retry classifier still sees a server fault — is stated once for every
+/// awsJson service in this tree whose recording shows it, and read from there rather than
+/// spelled again here.
 ///
-/// * `403` — an authentication/authorization refusal, which the framework answers with
-///   403 before any handler runs too, so the modelled `AccessDeniedException` and the
-///   framework's own refusal agree. No recording contradicts it.
-/// * `5xx` — a server fault is not a refusal of the request, and an SDK's retry
-///   classifier keys on that difference.
+/// The framework's own authentication refusal, answered with 403 before any handler runs,
+/// is not a modelled error of an operation and never passes through here.
 pub fn modeled_error_status(modeled_status: u16) -> u16 {
-    match modeled_status {
-        403 => 403,
-        400..=499 => 400,
-        other => other,
-    }
+    ::service_common::awsjson_fault_status::wire_http_status(modeled_status)
 }
 
 /// An operation's error channel: either the synthetic scaffold signal, or one of the
@@ -331,6 +329,45 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.query_error_code(),
             // Same reason: the synthetic shape carries no `awsQueryError` trait.
             Self::ValidationException(_) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The statuses this service's own error shapes declare, each named with the shape it
+    /// comes from. SOURCE:
+    /// `smithy_query(query="shape",shape="ValidationException,AccessDeniedException,ServiceQuotaExceededException,ConflictException,ResourceNotFoundException,ThrottlingException,InternalServerException",model_path="services/service-com-amazonaws-ssoadmin-swbexternalservice/smithy-model/com-amazonaws-ssoadmin-swbexternalservice.json")`,
+    /// plus each published bound of the client/server split and one past it.
+    const ROWS: &[(&str, u16, u16)] = &[
+        ("ValidationException, @httpError(400)", 400, 400),
+        ("ServiceQuotaExceededException, @httpError(402)", 402, 400),
+        ("AccessDeniedException, @httpError(403)", 403, 400),
+        ("ResourceNotFoundException, @httpError(404)", 404, 400),
+        ("ConflictException, @httpError(409)", 409, 400),
+        ("ThrottlingException, @httpError(429)", 429, 400),
+        ("InternalServerException, @httpError(500)", 500, 500),
+        ("the lowest client status", 400, 400),
+        ("the highest client status", 499, 400),
+        ("the lowest server status", 500, 500),
+        ("a server status past the lowest", 503, 503),
+    ];
+
+    /// Every modelled CLIENT fault of this service goes on the wire as 400 — the
+    /// `AccessDeniedException` its model binds to `@httpError(403)` included, because a
+    /// client that routes on the status must read this service's refusals the way it reads
+    /// the real endpoint's — and a server fault keeps its 5xx, which is what an SDK's retry
+    /// classifier branches on.
+    #[test]
+    fn every_modeled_client_fault_is_answered_at_400_and_a_server_fault_is_kept() {
+        for (case, modeled, expected) in ROWS {
+            let actual = modeled_error_status(*modeled);
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: a modelled {modeled} must render as {expected}, got {actual}"
+            );
         }
     }
 }

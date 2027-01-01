@@ -19,9 +19,10 @@
 //!   each view read through its definition AS IT NOW STANDS — and the reading bounds the
 //!   window it scans; every query that breaks one of those is a `ValidationException` (400)
 //!   carrying the clause it broke, and records nothing;
-//! * an admitted query is RECORDED and its run is over when the submission answers, so
-//!   `GetTelemetryQueryResults` reports `Complete`, the rows the scan matched and the
-//!   statistics of that scan — and reports the same thing however often it is asked;
+//! * an admitted query is RECORDED while its run is still in flight, so it reads back
+//!   `Running` until that run settles and `GetTelemetryQueryResults` then reports `Complete`,
+//!   the rows the scan matched and the statistics of that scan — and reports the same thing
+//!   however often it is asked;
 //! * the rows are what the statement answers over the telemetry the account holds, which is
 //!   none: a statement that reports records answers no rows, and one that aggregates them
 //!   answers the one row SQL folds an empty input into;
@@ -40,6 +41,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use aws_smithy_schema::codec::{Codec, FinishSerializer};
 use aws_smithy_schema::serde::{SerializableStruct, ShapeSerializer};
@@ -80,7 +82,7 @@ use omni::state::{
     session_not_found_message, table_not_found_message, time_range_not_bounded_message,
     view_bind_failure_message, DEFAULT_DATASTORE, INVALID_SQL, QUERY_MUST_BE_A_SELECT_QUERY,
     QUERY_MUST_BE_ONE_STATEMENT, QUERY_MUST_NAME_A_DATASTORE, QUERY_STATUS_COMPLETE,
-    SESSION_TERMINATED_MESSAGE, TELEMETRY_QUERY_NOT_FOUND_MESSAGE,
+    QUERY_STATUS_RUNNING, SESSION_TERMINATED_MESSAGE, TELEMETRY_QUERY_NOT_FOUND_MESSAGE,
 };
 
 use super::validation_message_wording::error_envelope;
@@ -95,6 +97,18 @@ const ACCESS_KEY_ID: &str = "AKIDTELEMETRY";
 /// The window a query bounds its scan with, over a field name a caller is free to pick: the
 /// rule is about bounding a range, not about which field carries the instants.
 const WINDOW: &str = "WHERE timestamp BETWEEN '2026-01-01T00:00:00Z' AND '2026-01-02T00:00:00Z'";
+
+/// How long a suite waits for a submitted query's run to leave `Running`.
+///
+/// A query runs out of band of the submission that accepted it, so what a suite waits for is
+/// the CONDITION — the record reporting a terminal status — polled with
+/// [`SETTLE_POLL_INTERVAL`] until it holds. The deadline is the generous outer bound that
+/// turns a run that never settles into a named failure instead of a hung test: far above the
+/// service's own bound on one run, so no case can reach it by running on a loaded host.
+pub(crate) const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How often that condition is looked at again.
+pub(crate) const SETTLE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// The request metadata a caller signing with `access_key_id` arrives with: a caller's
 /// identity is read off the SigV4 credential scope.
@@ -218,19 +232,52 @@ impl Omni {
             .await
     }
 
+    /// One whole page of `query_id`'s results, read once the run that produces them is no
+    /// longer in flight.
+    ///
+    /// A submitted query runs out of band of its submission, so a read taken straight after the
+    /// start may well report the run still going: this polls the record until it reports a
+    /// terminal status, which is the condition every assertion about what a run PRODUCED waits
+    /// on. A read the service refuses is answered as the refusal it is, so a suite can still
+    /// assert one.
     pub(crate) async fn results_of(
         &self,
         query_id: &str,
     ) -> Result<GetTelemetryQueryResultsOutput, GetTelemetryQueryResultsError> {
-        self.results(GetTelemetryQueryResultsInput {
-            query_id: query_id.to_string(),
-            next_token: None,
-            max_results: None,
-        })
-        .await
+        let deadline = Instant::now() + SETTLE_DEADLINE;
+        loop {
+            let read = self
+                .results(GetTelemetryQueryResultsInput {
+                    query_id: query_id.to_string(),
+                    next_token: None,
+                    max_results: None,
+                })
+                .await?;
+            if read.status != QUERY_STATUS_RUNNING {
+                return Ok(read);
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the run of {query_id:?} never left {QUERY_STATUS_RUNNING:?}, got {read:?}"
+            );
+            ::tokio::time::sleep(SETTLE_POLL_INTERVAL).await;
+        }
     }
 
-    async fn stop_query(&self, query_id: &str) -> Result<(), StopTelemetryQueryError> {
+    /// Wait until `query_id`'s run is no longer in flight, and answer the status it settled in.
+    ///
+    /// For a suite that then reads the results its own way — paged, or over the wire — so that
+    /// what it reads is what the run produced rather than the empty record of a run still going.
+    pub(crate) async fn settled(&self, query_id: &str) -> String {
+        self.results_of(query_id)
+            .await
+            .unwrap_or_else(|error| {
+                panic!("the query {query_id:?} is the caller's to read: {error:?}")
+            })
+            .status
+    }
+
+    pub(crate) async fn stop_query(&self, query_id: &str) -> Result<(), StopTelemetryQueryError> {
         StopTelemetryQuery::new(Arc::clone(&self.engine))
             .handle(
                 StopTelemetryQueryInput {
@@ -409,7 +456,7 @@ async fn a_submitted_query_is_recorded_and_its_results_are_read_back() {
         .expect("the query the caller submitted is the caller's to read");
     assert_eq!(
         read.status, QUERY_STATUS_COMPLETE,
-        "the run is over when the submission answered, got {read:?}"
+        "the run settles complete, got {read:?}"
     );
     // The account's datastore holds no telemetry record, so the aggregation folds an empty
     // input into its one row, the scan reports the nothing it read, and what the run MATCHED
@@ -511,7 +558,7 @@ async fn a_statement_answers_over_the_telemetry_the_account_holds() {
         );
         assert_eq!(
             read.status, QUERY_STATUS_COMPLETE,
-            "case {case:?}: the run is over, got {:?}",
+            "case {case:?}: the run settled complete, got {:?}",
             read.status
         );
     }
@@ -638,7 +685,7 @@ async fn a_view_is_a_queryable_table_only_while_the_account_defines_it_as_one() 
             .expect("the results")
             .status,
         QUERY_STATUS_COMPLETE,
-        "the run over the view is over when the submission answered"
+        "the run over the view settles complete"
     );
 
     // Rows differ along what the account redefines the view as, because a query over a view
@@ -695,7 +742,7 @@ async fn a_view_is_a_queryable_table_only_while_the_account_defines_it_as_one() 
                         .unwrap_or_else(|error| panic!("case {case:?}: readable: {error:?}"))
                         .status,
                     QUERY_STATUS_COMPLETE,
-                    "case {case:?}: the run is over when the submission answered"
+                    "case {case:?}: the run settles complete"
                 );
             }
             Some(message) => {
@@ -853,6 +900,13 @@ async fn a_result_read_is_paged_and_refuses_a_token_it_did_not_mint() {
         )
         .await
         .expect("a bounded query over the account's datastore");
+    // The rows a page carries are the ones the RUN produced, so the pages are read once that
+    // run has settled.
+    assert_eq!(
+        omni.settled(&submitted.query_id).await,
+        QUERY_STATUS_COMPLETE,
+        "the run settles complete before its results are paged"
+    );
 
     // Rows differ along the page size asked for, at each published bound of `maxResults`
     // (`@range(min: 1, max: 1000)`) and with none named at all: the one row the run answers

@@ -260,16 +260,25 @@ async fn strand(emulator: &Emulator, row: &Row) {
     );
 }
 
-/// The composite component `GetEntity` reports under the last segment of
-/// `path`, or `Value::Null` when it reports none.
+/// The composite component `GetEntity` reports at `path`, found by the whole
+/// `componentPath` it is addressed by, or `Value::Null` when it reports none.
+///
+/// By path rather than by the `Name` the response map is keyed under, because
+/// the seed's declarations put a composite component named `inner` at two
+/// depths and only one of them fits that map.
 async fn reported(emulator: &Emulator, workspace: &str, path: &str) -> Value {
     let read = emulator.get_entity(workspace, ENTITY).await;
     assert_eq!(
         read.status, 200,
         "GetEntity in workspace {workspace:?}: expected 200, got {read:?}"
     );
-    let name = path.rsplit('/').next().unwrap_or(path);
-    read.member("components")[COMPONENT]["compositeComponents"][name].clone()
+    read.member("components")[COMPONENT]["compositeComponents"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
+        .into_values()
+        .find(|composite| composite["componentPath"].as_str() == Some(path))
+        .unwrap_or(Value::Null)
 }
 
 /// RULE: a stored composite component is patched and removed through its
@@ -354,11 +363,26 @@ async fn a_stored_composite_component_stays_writable_without_its_declaration() {
             row.case
         );
         let gone = reported(&emulator, row.case, row.path).await;
-        assert!(
-            gone.is_null(),
-            "case {:?}: the removed composite component must be reported no more, got {gone:?}",
-            row.case
-        );
+        match row.recreate_refusal {
+            // The declaration still stands, so nothing says the composite
+            // component is no longer one the component has — but everything a
+            // caller had set on it went with the record the delete removed. That
+            // the record itself is gone is what the second delete below shows.
+            None => assert_eq!(
+                gone["description"].as_str(),
+                None,
+                "case {:?}: the delete must take what a caller set on the composite component \
+                 away, got {gone:?}",
+                row.case
+            ),
+            // Nothing declares the path any more, so nothing reports it at all.
+            Some(_) => assert!(
+                gone.is_null(),
+                "case {:?}: the removed composite component must be reported no more, got \
+                 {gone:?}",
+                row.case
+            ),
+        }
 
         // Removing it again has nothing to act on: the path now names no record,
         // so it is answered by the rule for a path that holds none — the

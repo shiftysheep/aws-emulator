@@ -206,6 +206,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let tags = crate::state::tag_map(input.resource_tags.unwrap_or_default())
             .map_err(CreateExportErrorModeled::ValidationException)?;
 
+        // An export holds at most `crate::state::MAX_TAGS_PER_RESOURCE` tags however they
+        // arrive, so a create seeding more than that is refused exactly as a `TagResource`
+        // past the ceiling is: the quota is the resource's, not one operation's, and an
+        // export no tagging call could have reached is not one a create may persist.
+        crate::state::created_tags_within_quota(&tags)
+            .map_err(CreateExportErrorModeled::ValidationException)?;
+
         // "The QueryStatement is an SQL statement. Data Exports only supports a limited
         // subset of the SQL syntax. … To view the available tables and columns, see the
         // Data Exports table dictionary" (the modelled doc for `Export`, quoted above):

@@ -413,10 +413,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// A 500 `InternalServiceErrorException`: the store holding Signer's revocation records
 /// could not be reached, which is a fault of the emulator rather than of the request.
+///
+/// `code` is left unset, for the reason [`validation`] states: a refusal this READ words
+/// itself carries a body of `message` alone. The authorization refusal is the one the two
+/// endpoints of this route share ([`signer_authorization`]), so it keeps the body that gate
+/// words everywhere.
 fn server_error(message: impl Into<String>) -> GetRevocationStatusError {
     GetRevocationStatusErrorModeled::InternalServiceErrorException(InternalServiceErrorException {
         message: Some(message.into()),
-        code: Some("InternalServiceErrorException".to_string()),
+        code: None,
     })
     .into()
 }
@@ -427,12 +432,18 @@ fn server_error(message: impl Into<String>) -> GetRevocationStatusError {
 /// the kind of resource its member names, or a `certificateHashes` carrying too many
 /// entries, or one that identifies no certificate.
 ///
-/// `code` is the modelled shape's own name, which is what a refusal of the request's own
-/// values reports.
+/// The body carries `message` and NOTHING else: this read answers a refusal of the
+/// request's own values with the member that states what was wrong, and the error's TYPE
+/// travels where the protocol puts it — the `x-amzn-errortype` header and the envelope's
+/// `__type` — so the `code` member the model also declares on the shape is left unset
+/// rather than filled with the shape's own name, which would restate the type inside the
+/// body and show a client a member no answer of this route carries. The control plane's
+/// endpoint of this route words its own refusals the same way, so one request reads alike
+/// at either of them.
 fn validation(message: String) -> GetRevocationStatusError {
     GetRevocationStatusErrorModeled::ValidationException(ValidationException {
         message: Some(message),
-        code: Some(VALIDATION_EXCEPTION_CODE.to_string()),
+        code: None,
     })
     .into()
 }
@@ -448,8 +459,4 @@ const JOB_ARN_QUERY: &str = "jobArn";
 /// The wire name of the `platformId` input member, as `@httpQuery` binds it — the name a
 /// refusal of that member states.
 const PLATFORM_ID_QUERY: &str = "platformId";
-
-/// The `code` member of this operation's 400: the modelled error shape's own
-/// name, which is what a refusal of the request's values reports.
-const VALIDATION_EXCEPTION_CODE: &str = "ValidationException";
 

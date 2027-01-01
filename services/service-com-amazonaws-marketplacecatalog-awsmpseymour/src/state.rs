@@ -90,6 +90,11 @@ pub use detail_contracts::*;
 mod held_record;
 pub use held_record::*;
 
+/// The resource-based policies this catalog holds, and the bound the store of
+/// them is kept inside.
+mod resource_policies;
+pub use resource_policies::*;
+
 /// The only catalog this service serves.
 ///
 /// Every operation's `Catalog` member documents "Fixed value: AWSMarketplace",
@@ -2468,8 +2473,10 @@ pub struct ComAmazonawsMarketplacecatalogAwsmpseymourState {
     ///
     /// Only an ENTITY resource is ever a key here: a resource-based policy is
     /// attached to, reported for and cleared on an entity
-    /// ([`Self::policy_key_for`]).
-    pub resource_policies: BTreeMap<String, String>,
+    /// ([`Self::policy_key_for`]). Written through
+    /// [`Self::store_resource_policy`], which holds it inside
+    /// [`RESOURCE_POLICY_QUOTA`].
+    pub resource_policies: BTreeMap<String, ResourcePolicyRecord>,
 }
 
 impl ComAmazonawsMarketplacecatalogAwsmpseymourState {

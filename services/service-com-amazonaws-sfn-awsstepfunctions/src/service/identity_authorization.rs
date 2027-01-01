@@ -120,7 +120,7 @@ use super::authorization_details::AuthorizedResource;
 /// to cover to grant it: an API about state machines is judged against the state machines of
 /// the Region (`arn:<partition>:states:<region>:<account>:stateMachine:*`), one about
 /// activities against its activities, and so on down [`API_RESOURCE_TYPE`]. An API that is
-/// about no one resource type — a tagging call, and the two that decide a definition the
+/// about no one resource type — a tagging call, and the one that decides a single STATE the
 /// request itself carries, acting on no resource of the account — is judged against every
 /// resource of this service ([`crate::state::every_resource_arn`]), the ARN with both the
 /// type and the name wildcarded.
@@ -143,10 +143,11 @@ pub fn any_resource(operation: &str, region: &str) -> String {
 /// the three `SendTask*` calls a worker settles a task with), an execution API (every read,
 /// stop and redrive of one execution, and the Map Runs of one), or a Map Run API. An empty
 /// row is an API about no one type: the tagging calls take "the ARN for the Step Functions
-/// state machine or activity", so they are about both, and the two calls that decide a
-/// DEFINITION the request itself carries act on no resource of the account at all — a call
-/// of one of those is refused on every resource of this service, the TYPE wildcarded as
-/// well as the name.
+/// state machine or activity", so they are about both, and the call that decides a single
+/// STATE the request itself carries acts on no resource of the account at all — a call of
+/// one of those is refused on every resource of this service, the TYPE wildcarded as well
+/// as the name. A definition VALIDATED is not one of them: the definition is a state
+/// machine's own, and AWS authorizes that call against the state machines of the Region.
 ///
 /// Source: every operation `smithy_query(query="digest",model_path="services/service-com-amazonaws-sfn-awsstepfunctions/smithy-model/com-amazonaws-sfn-awsstepfunctions.json")`
 /// binds, with the resource each one's own documentation says it acts on. Public, so the
@@ -223,9 +224,15 @@ pub const API_RESOURCE_TYPE: &[(&str, &str)] = &[
         crate::state::STATE_MACHINE_RESOURCE,
     ),
     // "You can validate that a state machine definition is correct without creating a
-    // state machine resource": the same definition-only API as `TestState` above, about no
-    // resource of the account and so about no one resource type.
-    ("ValidateStateMachineDefinition", ""),
+    // state machine resource": the call acts on no resource of the account — but AWS
+    // authorizes the action against the STATE MACHINES of the Region all the same, so a
+    // statement has to cover `stateMachine:*` to grant it and a refusal names that ARN.
+    // It is told from `TestState` beside it, which decides ONE STATE rather than a state
+    // machine definition and is about no one resource type.
+    (
+        "ValidateStateMachineDefinition",
+        crate::state::STATE_MACHINE_RESOURCE,
+    ),
 ];
 
 /// The resource type `operation`'s API is about, and `None` for an API about no one type —

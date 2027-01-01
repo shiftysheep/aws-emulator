@@ -36,13 +36,14 @@ use crate::harness::{
 const PAST_THE_TRANSITION: Duration =
     EVENT_RULE_TRANSITION_SPAN.saturating_add(Duration::from_millis(400));
 
-/// Regions the rows draw from. Catalog source: the `Region` shape the model
-/// declares for the members of `Regions` — `@length(2..25)` and
-/// `@pattern("^([a-z]{1,4})-([a-z]{1,15}-)+([0-9])$")` — so the rows differ in
-/// prefix length, middle-segment length, segment count and total length.
+/// Regions the rows draw from. Catalog source: the Region table of the commercial
+/// partition, as the service crate publishes it
+/// (`state::partition_regions::regions_of`) — a Region that satisfies the modelled
+/// `Region` shape but names no Region of the partition is refused rather than served. The
+/// rows still differ in geography, in middle-segment length and in total code length.
 const COMMONPLACE_REGION: &str = "us-east-1";
 const SECOND_REGION: &str = "eu-west-1";
-const FOUR_SEGMENTS: &str = "us-gov-east-1";
+const ANOTHER_GEOGRAPHY: &str = "ap-southeast-4";
 
 /// A well-formed `NotificationConfigurationArn` this emulator never minted — the
 /// arn pattern is satisfied, so a refusal comes from the handler rather than
@@ -108,7 +109,7 @@ fn cases() -> Vec<DeleteCase> {
             source: "aws.health".to_string(),
             event_type: "AWS Health Event".to_string(),
             event_pattern: Some(r#"{"detail":{"eventTypeCategory":["issue"]}}"#.to_string()),
-            regions: vec![FOUR_SEGMENTS.to_string()],
+            regions: vec![ANOTHER_GEOGRAPHY.to_string()],
             rules: 3,
             delete_index: 0,
             settled: false,
@@ -121,7 +122,7 @@ fn cases() -> Vec<DeleteCase> {
             regions: vec![
                 COMMONPLACE_REGION.to_string(),
                 SECOND_REGION.to_string(),
-                FOUR_SEGMENTS.to_string(),
+                ANOTHER_GEOGRAPHY.to_string(),
             ],
             rules: 3,
             delete_index: 1,
@@ -419,7 +420,7 @@ async fn a_delete_frees_the_pair_and_the_room_the_rule_held() {
             json!({
                 "source": "aws.cloudwatch",
                 "eventType": "CloudWatch Alarm State Change",
-                "regions": [COMMONPLACE_REGION, FOUR_SEGMENTS],
+                "regions": [COMMONPLACE_REGION, ANOTHER_GEOGRAPHY],
             }),
         ),
     ];

@@ -162,8 +162,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             IMPORT_SNAPSHOT_TASK_TAGGABLE_RESOURCE, IMPORT_TASK_STATE_ACTIVE,
             ImportSnapshotTaskSpec, MAX_CLIENT_TOKEN_CHARS, MAX_KMS_KEY_ID_CHARS,
             MAX_STORED_BYTES, MAX_STORED_IMPORT_SNAPSHOT_TASKS, imported_disk_image_bytes,
-            import_snapshot_task_payload_bytes, request_region, require_service_state,
-            resource_count_exceeded, tags_from_specifications, unusable_vm_import_service_role,
+            import_snapshot_task_payload_bytes, invalid_import_disk_image_format, request_region,
+            require_service_state, resource_count_exceeded, tags_from_specifications,
+            unusable_vm_import_service_role,
         };
 
         // An import task names no Region of its own (it carries no ARN and no zone), so the
@@ -231,10 +232,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .iter()
             .find(|known| known.eq_ignore_ascii_case(format))
         else {
-            return Err(Scaffolded::invalid_parameter_value(format!(
-                "Invalid value '{format}' for format. Valid values: {}",
-                IMPORT_SNAPSHOT_DISK_IMAGE_FORMATS.join(" | ")
-            )));
+            // A format outside that set is refused the way VM Import/Export refuses a
+            // parameter value it cannot read at all
+            // ([`crate::state::invalid_vm_import_parameter_message`]), which is how the
+            // `license-type` of an import beside it is refused.
+            return Err(invalid_import_disk_image_format(format));
         };
 
         // "The tags to apply to the import snapshot task during creation"

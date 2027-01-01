@@ -4,8 +4,11 @@
 //!
 //! THE RULE UNDER TEST: a plan whose `reportConfiguration` names a destination has a report
 //! generated after each of its executions — the report is WRITTEN into the Amazon S3 bucket
-//! that configuration names, and `generatedReportDetails` reports the key of the object the
-//! object store took. A destination the store refuses is reported as the modelled
+//! that configuration names, as a PDF document, and `generatedReportDetails` reports WHERE it
+//! went as the full `s3://` URI of that object: the configured bucket and prefix, then a name
+//! stating whose report it is (`ExecutionReport-`, the account, the plan id the plan ARN
+//! carries and the execution id, whose key separator is carried as a hyphen) and the `.pdf`
+//! extension. A destination the store refuses is reported as the modelled
 //! `FailedReportOutput` for what it answered: `invalidResource` for a bucket it holds none
 //! of, `insufficientPermissions` for a bucket the configured `bucketOwner` does not own, and
 //! `configurationError` for a configuration that names no destination at all. A plan that
@@ -21,8 +24,9 @@
 use serde_json::{json, Value};
 
 use crate::switch_support::{
-    approval_step, create_plan, decide, get_execution, plan_request, poll_until_state, role_arn,
-    start_execution, workflow_of, Emulator, ACCOUNT, DELIVERY_DEADLINE, POLL_INTERVAL,
+    approval_step, create_plan, decide, get_execution, object_address, plan_request,
+    poll_until_state, report_document, role_arn, start_execution, workflow_of, Emulator, ACCOUNT,
+    DELIVERY_DEADLINE, POLL_INTERVAL, S3_SCHEME,
 };
 
 /// The Region every execution here targets, which is also the Region the report is written
@@ -188,14 +192,32 @@ async fn the_end_of_an_execution_generates_the_report_its_plan_configures() {
             }
             Reported::Object => {
                 let report = the_one_report(&emulator, case, &plan_arn, &execution_id).await;
-                let expected_key = format!("{}{plan_name}/{execution_id}.json", row.prefix);
-                let key = report["reportOutput"]["s3ReportOutput"]["s3ObjectKey"]
+                let bucket = row.bucket.unwrap_or_default();
+                let location = report["reportOutput"]["s3ReportOutput"]["s3ObjectKey"]
                     .as_str()
                     .unwrap_or_default()
                     .to_string();
-                assert_eq!(
-                    key, expected_key,
-                    "case {case:?}: expected the report at {expected_key:?}, got {report}"
+
+                // WHERE the report is, as a location a client can hand to any consumer of an
+                // S3 URI: the scheme, the configured bucket and prefix, the name stating
+                // whose report it is, and the extension of the document it is.
+                let folder = format!("{S3_SCHEME}{bucket}/{}", row.prefix);
+                let stem = format!(
+                    "ExecutionReport-{ACCOUNT}-{}-{}-",
+                    plan_id(&plan_arn),
+                    execution_id.replace('/', "-")
+                );
+                assert!(
+                    location.starts_with(&folder),
+                    "case {case:?}: expected the report under {folder:?}, got {location:?}"
+                );
+                assert!(
+                    location[folder.len()..].starts_with(&stem),
+                    "case {case:?}: expected the report named {stem:?}…, got {location:?}"
+                );
+                assert!(
+                    location.ends_with(".pdf"),
+                    "case {case:?}: expected a PDF document, got {location:?}"
                 );
                 assert!(
                     report["reportGenerationTime"].is_number(),
@@ -203,22 +225,23 @@ async fn the_end_of_an_execution_generates_the_report_its_plan_configures() {
                      {report}"
                 );
 
-                // The key names an object the object store really holds, carrying what this
-                // execution came to.
-                let bucket = row.bucket.unwrap_or_default();
+                // The location names an object the object store really holds, which is a PDF
+                // carrying what this execution came to.
+                let (named_bucket, key) = object_address(&location);
+                assert_eq!(
+                    named_bucket, bucket,
+                    "case {case:?}: expected the location to name the configured bucket, got \
+                     {location:?}"
+                );
                 let (status, stored) = emulator
                     .s3(TARGET_REGION, "GET", &format!("/{bucket}/{key}"), &[])
                     .await;
                 assert_eq!(
                     status, 200,
-                    "case {case:?}: expected the report object to be served, got {status}"
+                    "case {case:?}: expected the report object at {key:?} to be served, got \
+                     {status}"
                 );
-                let document: Value = serde_json::from_slice(&stored).unwrap_or_else(|error| {
-                    panic!(
-                        "case {case:?}: expected a JSON report, got {error} from {}",
-                        String::from_utf8_lossy(&stored)
-                    )
-                });
+                let document = report_document(case, &stored);
                 assert_eq!(
                     document["executionId"].as_str(),
                     Some(execution_id.as_str()),
@@ -309,6 +332,14 @@ async fn one_execution_generates_one_report() {
         "case {case:?}: expected the same report on a second read, got {:?}",
         reports.first()
     );
+}
+
+/// The plan id a plan ARN carries: everything after its resource segment, which is what the
+/// report's name states the plan as.
+fn plan_id(plan_arn: &str) -> &str {
+    plan_arn
+        .split_once(":plan/")
+        .map_or(plan_arn, |(_, plan_id)| plan_id)
 }
 
 /// The `CreateBucketConfiguration` a bucket outside `us-east-1` is created with: "If you

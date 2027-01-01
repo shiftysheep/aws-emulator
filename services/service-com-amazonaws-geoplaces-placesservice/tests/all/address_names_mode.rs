@@ -11,11 +11,15 @@
 //! `GetPlaceRequest$AddressNamesMode` and
 //! `ReverseGeocodeRequest$AddressNamesMode`).
 //!
-//! So the member CHOOSES a naming, and the choice shows in the address
-//! components: by default a US county comes back as "name for the county or
-//! sub-region" (`Address$SubRegion$Name`) — the bare name — and under
-//! `Administrative` as the official administrative name of that county, the
-//! division word included. Nothing else about the response changes with it.
+//! So the member CHOOSES a naming, and every component reports the OFFICIAL
+//! administrative name the authority records for the area under both of them:
+//! `Address$SubRegion$Name` is "name for the county or sub-region" — the county's
+//! own name — and that name is the official administrative one, so a request that
+//! asks for `Administrative` is answered with the same names, and the
+//! administrative division word a display title writes beside the name belongs to
+//! the `Title`/`Label` of the place that IS the sub-region and to no component.
+//! A client keying on a component therefore reads one string for one county
+//! whether or not the member was sent.
 //!
 //! Each test is a TABLE whose rows differ along what the rule generalises over —
 //! the country of the address, whether its sub-region carries a division word, the
@@ -41,79 +45,70 @@ struct NamingRow {
     place: (&'static str, &'static str),
     /// `Language` the row asks the text to be rendered in, where it asks for one.
     language: Option<&'static str>,
-    /// `Address.SubRegion.Name` with no `AddressNamesMode`: the normalized name.
-    normalized: &'static str,
-    /// `Address.SubRegion.Name` under `AddressNamesMode: Administrative`.
-    administrative: &'static str,
+    /// `Address.SubRegion.Name`, under every naming: the name of the county or
+    /// sub-region, which is both its normalized and its official administrative
+    /// name.
+    name: &'static str,
 }
 
 /// The rows: every kind of sub-region the catalog holds, in three countries.
 ///
 /// SOURCE of the names: the catalog's own seeded areas (`us_area` with `county()`
 /// or `bare_sub_region()`, and the French and Ukrainian records, in
-/// `crate::state`'s seed). A US county is held as `(bare name, division word)`, so
-/// its administrative name is the two written together; an area the seed holds
-/// under no division word, and any area outside the United States, has one name
-/// only.
+/// `crate::state`'s seed). A US county is held as `(bare name, division word)`,
+/// and the component reports the name; the division word reaches a response only
+/// through the `Title`/`Label` of the place that IS the county.
 fn rows() -> Vec<NamingRow> {
     vec![
         NamingRow {
             case: "us-county-point-of-interest",
             place: ("Space Needle", "PointOfInterest"),
             language: None,
-            normalized: "King",
-            administrative: "King County",
+            name: "King",
         },
         NamingRow {
             case: "us-county-city-district",
             place: ("Capitol Hill", "District"),
             language: None,
-            normalized: "King",
-            administrative: "King County",
+            name: "King",
         },
         NamingRow {
             case: "us-county-the-sub-region-itself",
             place: ("King County", "SubRegion"),
             language: None,
-            normalized: "King",
-            administrative: "King County",
+            name: "King",
         },
         NamingRow {
             case: "us-county-point-address",
             place: ("400 Broad Street", "PointAddress"),
             language: None,
-            normalized: "King",
-            administrative: "King County",
+            name: "King",
         },
         NamingRow {
             case: "us-county-named-like-its-locality",
             place: ("Empire State Building", "PointOfInterest"),
             language: None,
-            normalized: "New York",
-            administrative: "New York County",
+            name: "New York",
         },
         NamingRow {
             case: "us-county-named-unlike-its-locality",
             place: ("Lamar County", "SubRegion"),
             language: None,
-            normalized: "Lamar",
-            administrative: "Lamar County",
+            name: "Lamar",
         },
         NamingRow {
             case: "us-county-in-another-region",
             place: ("Golden Gate Bridge", "PointOfInterest"),
             language: None,
-            normalized: "San Francisco",
-            administrative: "San Francisco County",
+            name: "San Francisco",
         },
         NamingRow {
             // A federal district is its own county-equivalent under no division
-            // word, so its administrative name IS its bare name.
+            // word at all.
             case: "us-sub-region-with-no-division-word",
             place: ("White House", "PointOfInterest"),
             language: None,
-            normalized: "District of Columbia",
-            administrative: "District of Columbia",
+            name: "District of Columbia",
         },
         NamingRow {
             // "Administrative currently applies only to addresses in the United
@@ -121,25 +116,22 @@ fn rows() -> Vec<NamingRow> {
             case: "non-us-address",
             place: ("Tour Eiffel", "PointOfInterest"),
             language: None,
-            normalized: "Paris",
-            administrative: "Paris",
+            name: "Paris",
         },
         NamingRow {
             case: "non-us-address-in-another-script",
             place: ("Сімферополь", "Locality"),
             language: None,
-            normalized: "Автономна Республіка Крим",
-            administrative: "Автономна Республіка Крим",
+            name: "Автономна Республіка Крим",
         },
         NamingRow {
             // The naming is chosen on top of the language rendering, not instead
-            // of it: a non-US address keeps the name the requested language gives
-            // it under either naming.
+            // of it: an address keeps the name the requested language gives it
+            // under either naming.
             case: "non-us-address-rendered-in-another-language",
             place: ("Сімферополь", "Locality"),
             language: Some("en"),
-            normalized: "Autonomous Republic of Crimea",
-            administrative: "Autonomous Republic of Crimea",
+            name: "Autonomous Republic of Crimea",
         },
     ]
 }
@@ -160,47 +152,6 @@ fn sub_region_name(item: &Value) -> String {
         .get("SubRegion")
         .map(|sub_region| text(sub_region, "Name"))
         .unwrap_or_default()
-}
-
-/// `Address.SubRegion.Name` overwritten with `name`: the one member the naming is
-/// allowed to change, so that two bodies differing in nothing else compare equal.
-///
-/// A result renders the places it reports BESIDE it — its main address, the
-/// crossings near it — under its own naming, so the member appears at every
-/// address the item carries and is rewritten wherever it sits.
-fn with_sub_region_name(item: &Value, name: &str) -> Value {
-    let mut rewritten = item.clone();
-    rename_sub_regions(&mut rewritten, name);
-    rewritten
-}
-
-/// Rewrite `SubRegion.Name` of every address nested anywhere in `value`.
-fn rename_sub_regions(value: &mut Value, name: &str) {
-    match value {
-        Value::Object(members) => {
-            if let Some(sub_region) = members
-                .get_mut("Address")
-                .and_then(|address| address.get_mut("SubRegion"))
-            {
-                // Only an `Address$SubRegion` — a structure with a `Name` — is
-                // renamed: a geocode item nests `Address.SubRegion` under
-                // `MatchScores` as a score and under `ParsedQuery` as the spans
-                // the query named, and neither carries a name to choose.
-                if sub_region.get("Name").is_some_and(Value::is_string) {
-                    sub_region["Name"] = json!(name);
-                }
-            }
-            for nested in members.values_mut() {
-                rename_sub_regions(nested, name);
-            }
-        }
-        Value::Array(values) => {
-            for nested in values {
-                rename_sub_regions(nested, name);
-            }
-        }
-        _ => {}
-    }
 }
 
 /// Every `Address.SubRegion.Name` an item carries, its own first and then those of
@@ -237,9 +188,10 @@ fn collect_sub_region_names(value: &Value, names: &mut Vec<String>) {
 }
 
 /// GetPlace reports the sub-region under the naming the request's
-/// `AddressNamesMode` asks for — the bare name by default, the official
-/// administrative name of a US county under `Administrative` — and changes NOTHING
-/// else in the response.
+/// `AddressNamesMode` asks for — the name of the county or sub-region, which is
+/// its official administrative name too — and changes NOTHING else in the
+/// response, so a request that asks for `Administrative` is answered with the
+/// same body one that asks for nothing is.
 #[tokio::test]
 async fn get_place_names_the_address_components_as_address_names_mode_asks() {
     let emulator = Emulator::new();
@@ -267,26 +219,69 @@ async fn get_place_names_the_address_components_as_address_names_mode_asks() {
 
         assert_eq!(
             sub_region_name(&defaulted),
-            row.normalized,
-            "case {}: with no AddressNamesMode the sub-region is the normalized name, got {:?}",
+            row.name,
+            "case {}: with no AddressNamesMode the sub-region is the name of the county, got {:?}",
             row.case,
             sub_region_name(&defaulted)
         );
         assert_eq!(
             sub_region_name(&administrative),
-            row.administrative,
-            "case {}: under AddressNamesMode={ADMINISTRATIVE} the sub-region is the official \
-             administrative name, got {:?}",
+            row.name,
+            "case {}: under AddressNamesMode={ADMINISTRATIVE} the sub-region is that same \
+             official administrative name, got {:?}",
             row.case,
             sub_region_name(&administrative)
         );
         assert_eq!(
-            with_sub_region_name(&administrative, &sub_region_name(&defaulted)),
-            defaulted,
-            "case {}: the naming changes the sub-region's name and nothing else, got \
-             {administrative:?} against {defaulted:?}",
+            administrative, defaulted,
+            "case {}: the naming leaves every component under the name the authority records, \
+             got {administrative:?} against {defaulted:?}",
             row.case
         );
+    }
+}
+
+/// WHERE the administrative division word belongs: not in the `SubRegion`
+/// component of any address, under any naming, but in the display name of the
+/// place that IS the sub-region — its `Title` and its `Address.Label`.
+///
+/// The rows are US county records of the catalog, in four regions: each is
+/// displayed by its name and its division word and reports the name alone as the
+/// component, whether or not `Administrative` was asked for.
+#[tokio::test]
+async fn the_division_word_names_the_sub_region_place_and_never_its_component() {
+    let emulator = Emulator::new();
+    // SOURCE: the catalog's seeded sub-regions (`county()` in `crate::state`'s
+    // seed), as `(catalog name, component name)`.
+    let rows = [
+        ("King County", "King"),
+        ("Pierce County", "Pierce"),
+        ("Thurston County", "Thurston"),
+        ("Spokane County", "Spokane"),
+        ("Lamar County", "Lamar"),
+    ];
+    for (title, component) in rows {
+        let place = seeded(&emulator, (title, "SubRegion"));
+        for naming in [None, Some(ADMINISTRATIVE)] {
+            let query = naming
+                .map(|naming| format!("?address-names-mode={naming}"))
+                .unwrap_or_default();
+            let body = emulator
+                .get_ok(title, &format!("/v2/place/{}{query}", place.place_id))
+                .await;
+            assert_eq!(
+                sub_region_name(&body),
+                component,
+                "case {title} ({naming:?}): the component is the name alone, got {:?}",
+                sub_region_name(&body)
+            );
+            assert!(
+                text(&body, "Title").starts_with(title),
+                "case {title} ({naming:?}): the place that IS the sub-region is displayed by \
+                 its administrative name, got {:?}",
+                text(&body, "Title")
+            );
+        }
     }
 }
 
@@ -343,29 +338,24 @@ async fn geocode_and_reverse_geocode_name_the_address_components_the_same_way() 
             );
             for (defaulted, administrative) in defaulted.iter().zip(administrative.iter()) {
                 // Only an item of the row's own place carries the row's expected
-                // names; every other item the query answered with must still be
-                // named identically under both namings, bar its own sub-region.
+                // name; every other item the query answered with must still be
+                // named identically under both namings.
                 if text(defaulted, "PlaceId") == place.place_id {
                     if operation == "Geocode" {
                         named_by_geocode += 1;
                     }
                     assert_eq!(
                         (sub_region_name(defaulted), sub_region_name(administrative)),
-                        (
-                            row.normalized.to_string(),
-                            row.administrative.to_string()
-                        ),
-                        "case {case}: expected the sub-region named {:?} by default and {:?} \
-                         under {ADMINISTRATIVE}, got {defaulted:?} / {administrative:?}",
-                        row.normalized,
-                        row.administrative
+                        (row.name.to_string(), row.name.to_string()),
+                        "case {case}: expected the sub-region named {:?} under both namings, \
+                         got {defaulted:?} / {administrative:?}",
+                        row.name
                     );
                 }
                 assert_eq!(
-                    with_sub_region_name(administrative, &sub_region_name(defaulted)),
-                    *defaulted,
-                    "case {case}: the naming changes the sub-region's name and nothing else, \
-                     got {administrative:?} against {defaulted:?}"
+                    administrative, defaulted,
+                    "case {case}: the naming leaves every component under the name the \
+                     authority records, got {administrative:?} against {defaulted:?}"
                 );
             }
         }
@@ -377,41 +367,41 @@ async fn geocode_and_reverse_geocode_name_the_address_components_the_same_way() 
     );
 }
 
-/// The administrative name of each US sub-region the catalog seeds, keyed by the
-/// bare name `Address.SubRegion.Name` reports by default.
+/// The sub-regions the catalog seeds in the United States, by the name
+/// `Address.SubRegion.Name` reports: the component names the county, and names it
+/// the same whether or not `Administrative` was asked for, so this is also the
+/// name an administrative answer carries.
 ///
 /// SOURCE: the seeded US areas in `crate::state` — `us_area` holds a sub-region
-/// either as `county(name)`, whose official administrative name writes the division
-/// word beside the bare name, or as `bare_sub_region(name)`, whose administrative
-/// name IS that name because the division writes no word beside it.
-const US_ADMINISTRATIVE_NAMES: [(&str, &str); 5] = [
-    ("District of Columbia", "District of Columbia"),
-    ("King", "King County"),
-    ("Lamar", "Lamar County"),
-    ("New York", "New York County"),
-    ("San Francisco", "San Francisco County"),
+/// either as `county(name)` or as `bare_sub_region(name)`, and either way the
+/// component reports `name`.
+const US_SUB_REGION_NAMES: [&str; 8] = [
+    "District of Columbia",
+    "Denver",
+    "King",
+    "Lamar",
+    "Los Angeles",
+    "New York",
+    "Pierce",
+    "San Francisco",
 ];
 
-/// `Address.SubRegion.Name` an item must report under `Administrative`: the official
-/// administrative name where the address is in the United States, and the name it
-/// already reports everywhere else — "`Administrative` currently applies only to
-/// addresses in the United States".
+/// `Address.SubRegion.Name` an item must report under `Administrative`: the name
+/// the authority records for the area, which is the one it already reports.
 fn expected_administrative(case: &str, item: &Value) -> String {
-    let bare = sub_region_name(item);
+    let name = sub_region_name(item);
     let country_code2 = address(item)
         .get("Country")
         .map(|country| text(country, "Code2"))
         .unwrap_or_default();
-    if bare.is_empty() || country_code2 != "US" {
-        return bare;
+    if name.is_empty() || country_code2 != "US" {
+        return name;
     }
-    US_ADMINISTRATIVE_NAMES
-        .iter()
-        .find(|(normalized, _)| *normalized == bare)
-        .map(|(_, administrative)| administrative.to_string())
-        .unwrap_or_else(|| {
-            panic!("case {case}: the catalog seeds a US sub-region {bare:?} this table does not name")
-        })
+    assert!(
+        US_SUB_REGION_NAMES.contains(&name.as_str()),
+        "case {case}: the catalog seeds a US sub-region {name:?} this table does not name"
+    );
+    name
 }
 
 /// One ReverseGeocode request: the place whose position it queries, and the request
@@ -503,13 +493,13 @@ fn reverse_rows() -> Vec<ReverseRow> {
 /// request: whatever the page size, the radius, the place-type filter, the
 /// additional features, the intended use, the heading, the political view or the
 /// language asked with it, each item of the answer reports its sub-region under the
-/// naming the member chose — and the two answers differ in nothing else, so a
-/// request that asks for `Administrative` never gets the byte-identical body one
-/// that asks for nothing gets.
+/// name the authority records for it — and the two answers differ in nothing,
+/// because every component the catalog holds is already the official
+/// administrative one.
 #[tokio::test]
 async fn reverse_geocode_names_the_components_beside_every_other_request_member() {
     let emulator = Emulator::new();
-    let mut renamed_items = 0_usize;
+    let mut checked_items = 0_usize;
     for row in reverse_rows() {
         let place = seeded(&emulator, row.place);
         let mut defaulted_body = json!({"QueryPosition": [place.position[0], place.position[1]]});
@@ -553,7 +543,6 @@ async fn reverse_geocode_names_the_components_beside_every_other_request_member(
         );
 
         for (defaulted_item, administrative_item) in defaulted.iter().zip(administrative.iter()) {
-            let normalized = sub_region_name(defaulted_item);
             let expected = expected_administrative(row.case, defaulted_item);
             assert_eq!(
                 sub_region_name(administrative_item),
@@ -563,44 +552,39 @@ async fn reverse_geocode_names_the_components_beside_every_other_request_member(
                 row.case,
                 sub_region_name(administrative_item)
             );
-            if expected != normalized {
-                renamed_items += 1;
-            }
+            checked_items += 1;
             // The naming reaches every address the item carries, not its own
-            // alone: a place it reports beside itself — its main address — is
-            // rendered under the same naming, and belongs to the same sub-region,
-            // so one name answers for all of them.
-            for (names, expected) in [
-                (nested_sub_region_names(defaulted_item), &normalized),
-                (nested_sub_region_names(administrative_item), &expected),
+            // alone: a place it reports beside itself — its main address, the
+            // crossings near it — is rendered under the same naming, and belongs
+            // to the same sub-region, so one name answers for all of them.
+            for names in [
+                nested_sub_region_names(defaulted_item),
+                nested_sub_region_names(administrative_item),
             ] {
                 assert!(
-                    names.iter().all(|name| name == expected),
+                    names.iter().all(|name| *name == expected),
                     "case {}: expected every address of the item to name the sub-region \
                      {expected:?}, got {names:?}",
                     row.case
                 );
             }
             assert_eq!(
-                with_sub_region_name(administrative_item, &normalized),
-                *defaulted_item,
-                "case {}: the naming changes the sub-region's name and nothing else, got \
-                 {administrative_item:?} against {defaulted_item:?}",
+                administrative_item, defaulted_item,
+                "case {}: the naming leaves every component under the name the authority \
+                 records, got {administrative_item:?} against {defaulted_item:?}",
                 row.case
             );
         }
     }
     assert!(
-        renamed_items > 0,
-        "case fixture: no item came back renamed, so the table never reached the administrative \
-         naming"
+        checked_items > 0,
+        "case fixture: no item was read, so the table never reached the administrative naming"
     );
 }
 
-/// An operation that models no `AddressNamesMode` reports the normalized names:
-/// SearchText, SearchNearby, Autocomplete and Suggest have no naming to choose, so
-/// a US county comes back as its bare name there whatever any other request asked
-/// for.
+/// An operation that models no `AddressNamesMode` reports the same names as one
+/// that does: SearchText, SearchNearby, Autocomplete and Suggest have no naming to
+/// choose, and a US county comes back under its own name there as everywhere else.
 #[tokio::test]
 async fn an_operation_without_the_member_reports_the_normalized_names() {
     let emulator = Emulator::new();
@@ -619,8 +603,8 @@ async fn an_operation_without_the_member_reports_the_normalized_names() {
         .await;
     assert_eq!(
         sub_region_name(&administrative),
-        "King County",
-        "case primed: expected the administrative name, got {:?}",
+        "King",
+        "case primed: expected the name the authority records, got {:?}",
         sub_region_name(&administrative)
     );
 
@@ -644,8 +628,8 @@ async fn an_operation_without_the_member_reports_the_normalized_names() {
         assert_eq!(
             sub_region_name(found),
             "King",
-            "case {case}: an operation with no AddressNamesMode reports the normalized name, \
-             got {:?}",
+            "case {case}: an operation with no AddressNamesMode reports the name of the \
+             county, got {:?}",
             sub_region_name(found)
         );
     }

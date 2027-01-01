@@ -67,7 +67,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 // What a start answers for a request that breaks one of the model's own rules about its
-// input, which is judged before the references the request carries are resolved. A child
+// input, which is judged after the references the request carries are resolved. A child
 // module of this suite rather than a suite of its own because this crate's `tests/all.rs`
 // declares each suite by hand and a fix may not edit that file.
 #[path = "collaboration_trained_model_inference_jobs/input_validation_precedence.rs"]

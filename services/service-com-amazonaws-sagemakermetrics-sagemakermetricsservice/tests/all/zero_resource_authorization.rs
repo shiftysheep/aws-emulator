@@ -95,13 +95,13 @@ fn bodies() -> Vec<(&'static str, String, Permitted)> {
             },
         ),
         (
-            // Both readers read this one: the envelope refuses it for carrying no query —
-            // HTTP 500 stating no detail — and that refusal is worded only for a caller IAM
-            // permits.
+            // Both readers read this one: the envelope refuses it for stating a batch below
+            // its member's modelled minimum — HTTP 400 with that sentence — and that refusal
+            // is worded only for a caller IAM permits.
             "no queries, in a body every layer reads",
             r#"{"MetricQueries":[]}"#.to_string(),
             Permitted {
-                status: 500,
+                status: 400,
                 results: None,
             },
         ),

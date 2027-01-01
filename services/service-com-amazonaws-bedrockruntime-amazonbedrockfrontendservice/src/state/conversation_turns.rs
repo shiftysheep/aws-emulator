@@ -21,6 +21,12 @@
 //! its FIRST message in the submitted list, which is how a caller finds the
 //! message it has to move the block out of.
 //!
+//! A message also carries a BOUNDED number of attachments of each kind: "you can
+//! include up to 20 images" and "up to five documents"
+//! (`smithy_query(query="doc",shape="Message",member="content")`), so a content
+//! list carrying more attachments of a kind than the model reads is refused naming
+//! that message's own `content`.
+//!
 //! Both Converse surfaces read this from here, so one conversation is accepted or
 //! refused identically by `Converse` and `ConverseStream`.
 
@@ -45,6 +51,11 @@ pub fn same_turn_tool_blocks_message(index: usize) -> String {
 ///
 /// The caller answers it with its own modelled `ValidationException` (400).
 pub fn validate_turn_composition(messages: &[Message]) -> Result<(), String> {
+    for message in messages {
+        if let Some(refusal) = attachment_violation(message) {
+            return Err(refusal.to_string());
+        }
+    }
     for (index, turn) in turns(messages) {
         let requests = turn
             .iter()
@@ -62,6 +73,49 @@ pub fn validate_turn_composition(messages: &[Message]) -> Result<(), String> {
 /// Whether one message carries a block `wanted` accepts.
 fn carries(message: &Message, wanted: impl Fn(&ContentBlock) -> bool) -> bool {
     message.content.iter().any(wanted)
+}
+
+/// The most IMAGES one message's content may carry: "you can include up to 20
+/// images" (`smithy_query(query="doc",shape="Message",member="content")`).
+pub const MAX_IMAGES_PER_MESSAGE: usize = 20;
+
+/// The most DOCUMENTS one message's content may carry: "you can include up to five
+/// documents" (the same member's documentation).
+pub const MAX_DOCUMENTS_PER_MESSAGE: usize = 5;
+
+/// What a message carrying more IMAGES than the model reads is refused with.
+///
+/// Fixed text for this refusal class — it names neither the message nor the count
+/// submitted, so the wording is the whole requirement — closing on the published
+/// restriction itself, "you can include up to 20 images"
+/// (`smithy_query(query="doc",shape="Message",member="content")`).
+pub const TOO_MANY_IMAGES_MESSAGE: &str =
+    "Too many images in the request. You can include up to 20 images.";
+
+/// What a message carrying more DOCUMENTS than the model reads is refused with,
+/// closing on that member's other published restriction, "you can include up to
+/// five documents".
+pub const TOO_MANY_DOCUMENTS_MESSAGE: &str =
+    "Too many documents in the request. You can include up to five documents.";
+
+/// The refusal one message earns for the first kind of attachment it carries more
+/// of than the model reads, or `None` when it is inside every published limit.
+///
+/// Counted over the message's OWN content list, which is what the member's
+/// documentation bounds, and over the attachments as the request carries them — a
+/// block referring to its payload by location counts like one carrying it inline,
+/// since the model reads the same attachment either way.
+fn attachment_violation(message: &Message) -> Option<&'static str> {
+    let counted = |wanted: fn(&ContentBlock) -> bool| {
+        message.content.iter().filter(|block| wanted(block)).count()
+    };
+    if counted(|block| matches!(block, ContentBlock::Image(_))) > MAX_IMAGES_PER_MESSAGE {
+        return Some(TOO_MANY_IMAGES_MESSAGE);
+    }
+    if counted(|block| matches!(block, ContentBlock::Document(_))) > MAX_DOCUMENTS_PER_MESSAGE {
+        return Some(TOO_MANY_DOCUMENTS_MESSAGE);
+    }
+    None
 }
 
 /// The turns `messages` is, each as (the index of its first message, its messages).

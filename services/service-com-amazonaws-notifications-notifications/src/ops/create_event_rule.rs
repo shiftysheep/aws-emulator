@@ -201,6 +201,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // Every Region the rule is asked to cover has to BE a Region: the
+        // modelled `Region` constrains a code's shape and nothing else, so a
+        // value shaped like a Region code that names none is refused here, as a
+        // fact of the request, before the configuration it names is resolved —
+        // a caller that mistyped a Region is told so rather than told the
+        // configuration does not exist.
+        if let Some(refusal) = crate::state::regions_outside_the_partition(&input.regions) {
+            return Err(CreateEventRuleErrorModeled::ValidationException(refusal).into());
+        }
+
         // The store is the only place an EventRule exists; without it there is
         // nothing to create in, which is a server fault, not a client error.
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {

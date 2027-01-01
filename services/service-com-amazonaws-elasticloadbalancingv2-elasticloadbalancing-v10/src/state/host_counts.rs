@@ -368,21 +368,21 @@ struct Checked {
     /// pass failed to resolve — the difference between a load balancer in no security group
     /// and one whose association is unknown ([`super::health_check_firewall::CheckSource`]).
     source_groups_resolved: bool,
-    /// The ports a LOAD BALANCER of this store answers a connection on behind this
-    /// registration — the ports that load balancer's own listeners hold — for a registration
-    /// naming a load balancer of this store outright (an `alb` one); `None` for every other,
-    /// whose address is resolved against the account's own interfaces instead
-    /// ([`Inventory::answering_ports`]).
+    /// The LOAD BALANCER of this store this registration names OUTRIGHT (an `alb` one), and
+    /// the ports it answers a connection on — the ports its own listeners hold. `None` for
+    /// every other registration, whose address is resolved against the account's own
+    /// interfaces instead ([`Inventory::answering`]).
     ///
     /// A load balancer answers a connection to a port one of its listeners holds and nothing on
-    /// any other, so this is what a check of such a registration finds.
-    load_balancer_ports: Option<Vec<i32>>,
-    /// The ports every OWN network interface of a load balancer of this store answers a
-    /// connection on, keyed by `NetworkInterfaceId` — the one reading of this store's load
-    /// balancers a pass takes, SHARED by every registration of it so one reading costs one
-    /// allocation ([`answering_ports_at_addresses`] turns it into the addresses those
-    /// interfaces hold).
-    answering_interface_ports: ListenerPortsByInterface,
+    /// any other, so this is what a check of such a registration finds; WHAT it answers there
+    /// is that load balancer's own listener to say ([`judged_load_balancer_answers`]).
+    load_balancer_behind: Option<AnsweringLoadBalancer>,
+    /// Every OWN network interface of a load balancer of this store, as the load balancer
+    /// behind it and the ports it answers a connection on, keyed by `NetworkInterfaceId` — the
+    /// one reading of this store's load balancers a pass takes, SHARED by every registration of
+    /// it so one reading costs one allocation ([`answering_at_addresses`] turns it into the
+    /// addresses those interfaces hold).
+    answering_interfaces: AnsweringInterfaces,
     /// The REQUEST this group's health check makes of the registration, for a group whose
     /// check speaks HTTP semantics, and `None` for every other — see [`HealthCheckRequest`].
     health_check_request: Option<HealthCheckRequest>,
@@ -400,12 +400,24 @@ struct Checked {
     lambda: Option<crate::service::lambda_health_check::Probe>,
 }
 
-/// The ports each OWN network interface of a load balancer of this store answers a connection
-/// on: the ports that load balancer's listeners hold, keyed by `NetworkInterfaceId`.
+/// What stands behind one own network interface of a load balancer of this store, or behind a
+/// registration naming such a load balancer outright: the load balancer, and the ports it
+/// answers a connection on.
+#[derive(Debug, Clone)]
+struct AnsweringLoadBalancer {
+    /// The load balancer's own ARN, which is what the ANSWER it gives a check is then read off
+    /// ([`judged_load_balancer_answers`]).
+    load_balancer_arn: String,
+    /// The ports its own listeners hold, which are the ports it answers a connection on.
+    ports: Vec<i32>,
+}
+
+/// Each OWN network interface of a load balancer of this store, keyed by
+/// `NetworkInterfaceId`.
 ///
 /// Read once per pass under the guard that reads the registrations ([`load_balancer_ports`]),
 /// and shared by every registration of it.
-type ListenerPortsByInterface = Arc<HashMap<String, Vec<i32>>>;
+type AnsweringInterfaces = Arc<HashMap<String, AnsweringLoadBalancer>>;
 
 /// The request ONE health check of an HTTP/HTTPS target group MAKES, and what makes its answer
 /// a success.
@@ -499,7 +511,10 @@ pub fn check_registrations<Eng: Send + Sync + 'static>(
         named_registrations(&store, &listening, registrations, now)
     };
     let observations = observe_all_connected(engine, &checked);
-    fold_observations(&mut state.lock(), &observations, now);
+    let mut guard = state.lock();
+    let mut observations = observations;
+    judged_load_balancer_answers(&guard, &mut observations, now);
+    fold_observations(&mut guard, &observations, now);
 }
 
 /// Publish every host-count datapoint the clock has already made due, and start the one
@@ -669,7 +684,7 @@ fn publish_due_checks<Eng: Send + Sync + 'static>(engine: &Eng) {
         return;
     };
     let observations = observe_all_connected(engine, &opened.checked);
-    closed_pass(engine, &state, &observations, &opened);
+    closed_pass(engine, &state, observations, &opened);
 }
 
 /// [`publish_due_checks`] with the HEALTH CHECK of every `lambda` registration the pass made
@@ -683,7 +698,7 @@ async fn publish_due_checks_over<Eng: Send + Sync + 'static>(
         return;
     };
     let observations = observe_all_due(engine, callback, &opened.checked).await;
-    closed_pass(engine, &state, &observations, &opened);
+    closed_pass(engine, &state, observations, &opened);
 }
 
 /// Where one pass stands: the instants it reads the store against, and the registrations it
@@ -735,13 +750,15 @@ fn opened_pass<Eng: Send + Sync + 'static>(
 fn closed_pass<Eng: Send + Sync + 'static>(
     engine: &Eng,
     state: &::engine::ServiceState<ElbState>,
-    observations: &[(String, TargetKey, Option<Observed>)],
+    observations: Vec<Looked>,
     opened: &OpenPass,
 ) {
     super::host_lifecycle::settle_gone_hosts(engine, state, opened.now);
+    let mut observations = observations;
     let published = {
         let mut store = state.lock();
-        fold_observations(&mut store, observations, opened.now);
+        judged_load_balancer_answers(&store, &mut observations, opened.now);
+        fold_observations(&mut store, &observations, opened.now);
         due_datapoints(&mut store, opened.now, opened.instant)
     };
     append_datapoints(engine, published, opened.now);
@@ -812,6 +829,13 @@ fn registrations_to_check(
             if checked.len() >= MAX_CHECKS_PER_PASS {
                 return checked;
             }
+            if !group.serves_the_zone_of(target) {
+                // Nothing routes to the zone this registration sits in, so no node of the load
+                // balancer health-checks it at all: the zone-enablement reading comes BEFORE
+                // the checking ([`super::TargetGroupRecord::serves_the_zone_of`]), and such a
+                // registration reports the wiring rather than a health.
+                continue;
+            }
             checked.push(checked_registration(
                 store,
                 &standing,
@@ -826,22 +850,28 @@ fn registrations_to_check(
     checked
 }
 
-/// The ports every own network interface of a load balancer of this store answers a connection
-/// on ([`ListenerPortsByInterface`]).
+/// Each own network interface of a load balancer of this store, as the load balancer behind it
+/// and the ports it answers a connection on ([`AnsweringInterfaces`]).
 ///
 /// A load balancer answers a connection to a port one of its LISTENERS holds and nothing on any
 /// other, and it answers it at every address its own interfaces hold — so this is what stands
 /// behind a registration naming one of those addresses, exactly as a guest's own servers stand
 /// behind a registration naming an instance's address ([`guest_ports_behind`]).
-fn load_balancer_ports(store: &ElbState) -> ListenerPortsByInterface {
-    let mut by_interface: HashMap<String, Vec<i32>> = HashMap::new();
+fn load_balancer_ports(store: &ElbState) -> AnsweringInterfaces {
+    let mut by_interface: HashMap<String, AnsweringLoadBalancer> = HashMap::new();
     for load_balancer in store.load_balancers.values() {
         if load_balancer.network_interface_ids.is_empty() {
             continue;
         }
         let ports = listener_ports_of(store, load_balancer);
         for interface_id in &load_balancer.network_interface_ids {
-            by_interface.insert(interface_id.clone(), ports.clone());
+            by_interface.insert(
+                interface_id.clone(),
+                AnsweringLoadBalancer {
+                    load_balancer_arn: load_balancer.arn.clone(),
+                    ports: ports.clone(),
+                },
+            );
         }
     }
     Arc::new(by_interface)
@@ -884,6 +914,9 @@ fn named_registrations(
                 return None;
             }
             let target = group.targets.get(key)?;
+            if !group.serves_the_zone_of(target) {
+                return None;
+            }
             Some(checked_registration(
                 store,
                 &standing,
@@ -903,7 +936,7 @@ fn named_registrations(
 /// store answer a connection on ([`load_balancer_ports`]).
 struct Standing<'a> {
     listening: &'a super::target_servers::ListeningWorkloads,
-    answering: &'a ListenerPortsByInterface,
+    answering: &'a AnsweringInterfaces,
 }
 
 /// What one check of the registration `key` of `group` reads: where it is stored, what it
@@ -960,13 +993,16 @@ fn checked_registration(
         // ports the workload behind it serves.
         serves_health_check_port,
         health_check_port,
-        // And, for a registration naming a LOAD BALANCER of this store, the ports that load
-        // balancer answers a connection on.
-        load_balancer_ports: (group.target_type == LOAD_BALANCER_TARGET_TYPE)
+        // And, for a registration naming a LOAD BALANCER of this store, that load balancer and
+        // the ports it answers a connection on.
+        load_balancer_behind: (group.target_type == LOAD_BALANCER_TARGET_TYPE)
             .then(|| store.load_balancers.get(&target.id))
             .flatten()
-            .map(|targeted| listener_ports_of(store, targeted)),
-        answering_interface_ports: Arc::clone(standing.answering),
+            .map(|targeted| AnsweringLoadBalancer {
+                load_balancer_arn: targeted.arn.clone(),
+                ports: listener_ports_of(store, targeted),
+            }),
+        answering_interfaces: Arc::clone(standing.answering),
         guarding_group_ids: GuardingGroups::clone(&target.guarded_by),
         source_group_ids,
         source_interface_ids,
@@ -1022,9 +1058,9 @@ async fn observe_all_due<Eng: Send + Sync + 'static>(
     engine: &Eng,
     callback: &EmbeddedEmulator,
     checked: &[Checked],
-) -> Vec<(String, TargetKey, Option<Observed>)> {
+) -> Vec<Looked> {
     let mut observations = observe_all(engine, checked);
-    for (target, observed) in checked.iter().zip(observations.iter_mut()) {
+    for (target, looked) in checked.iter().zip(observations.iter_mut()) {
         let Some(probe) = target.lambda.as_ref().filter(|_| target.check_due) else {
             continue;
         };
@@ -1034,7 +1070,7 @@ async fn observe_all_due<Eng: Send + Sync + 'static>(
         // malformed answer in place of a response, or an answer that never arrived
         // ([`super::target_health::CheckFailure`]), which is what the verdict those checks
         // reach is then reported under.
-        observed.2 = crate::service::lambda_health_check::observed(callback, probe).await;
+        looked.observed = crate::service::lambda_health_check::observed(callback, probe).await;
     }
     observations
 }
@@ -1051,13 +1087,50 @@ async fn observe_all_due<Eng: Send + Sync + 'static>(
 fn observe_all_connected<Eng: Send + Sync + 'static>(
     engine: &Eng,
     checked: &[Checked],
-) -> Vec<(String, TargetKey, Option<Observed>)> {
+) -> Vec<Looked> {
     observe_all(engine, checked)
         .into_iter()
         .zip(checked.iter())
         .filter(|(_, target)| !(target.check_due && target.lambda.is_some()))
         .map(|(observation, _)| observation)
         .collect()
+}
+
+/// What ONE look of a pass found about one registration, and where it is stored.
+///
+/// `observed` is what the look OBSERVED, and `None` for a registration this reading performs
+/// no check of at all ([`observe`]). `answered_by` is the load balancer whose own listener
+/// answers a check of this registration, for a check whose answer is still to be read off it
+/// ([`judged_load_balancer_answers`]).
+#[derive(Debug)]
+struct Looked {
+    /// The target group holding the registration.
+    target_group_arn: String,
+    /// The registration's key in that group.
+    key: TargetKey,
+    /// What the look observed ([`observation`]).
+    observed: Option<Observed>,
+    /// The LOAD BALANCER of this store whose listener answers a check of this registration,
+    /// with the request that check makes — `None` where nothing of this store answers it, or
+    /// where a server of this emulator already did ([`health_check_answers`]).
+    answered_by: Option<LoadBalancerProbe>,
+}
+
+/// A health check whose answer is a LOAD BALANCER of this store's to give: which load balancer,
+/// which of its listeners the check connects to, and the request the check makes.
+///
+/// Resolved with NO guard of this store held — the address behind a registration is the
+/// account's EC2 record ([`answering_at_addresses`]) — and read against that load balancer's own
+/// listener under the guard the pass takes to fold what it observed
+/// ([`judged_load_balancer_answers`]).
+#[derive(Debug)]
+struct LoadBalancerProbe {
+    /// The load balancer standing behind the registration.
+    load_balancer_arn: String,
+    /// The port the check connects to, which selects the listener of its that answers.
+    port: Option<i32>,
+    /// The path the check requests and the criterion its answer is judged by.
+    request: HealthCheckRequest,
 }
 
 /// What one check of each registration in `checked` observed, one entry per registration the
@@ -1068,10 +1141,7 @@ fn observe_all_connected<Eng: Send + Sync + 'static>(
 /// addresses its network interfaces hold, the instances it reports running and the ports
 /// those instances' guests are listening on — so the cost of a pass does not grow with the
 /// number of registrations times the size of the inventory.
-fn observe_all<Eng: Send + Sync + 'static>(
-    engine: &Eng,
-    checked: &[Checked],
-) -> Vec<(String, TargetKey, Option<Observed>)> {
+fn observe_all<Eng: Send + Sync + 'static>(engine: &Eng, checked: &[Checked]) -> Vec<Looked> {
     if checked.is_empty() {
         return Vec::new();
     }
@@ -1128,7 +1198,7 @@ fn observe_all<Eng: Send + Sync + 'static>(
         }
         Inventory {
             guest_ports,
-            answering_ports: answering_ports_at_addresses(&store, checked),
+            answering: answering_at_addresses(&store, checked),
             interface_networks,
             // The pairs of VPCs an ACTIVE peering joins, which is what makes a check from one
             // of them reach an address the other holds
@@ -1205,13 +1275,83 @@ fn observe_all<Eng: Send + Sync + 'static>(
         .iter()
         .zip(health_check_answers(engine, checked))
         .map(|(target, answered)| {
-            (
-                target.target_group_arn.clone(),
-                target.key.clone(),
-                observation(target, held.as_ref(), answered),
-            )
+            let observed = observation(target, held.as_ref(), answered);
+            Looked {
+                target_group_arn: target.target_group_arn.clone(),
+                key: target.key.clone(),
+                observed,
+                // A check that REACHED the registration and that no server of this emulator
+                // answered is one a LOAD BALANCER of this store may be the thing behind: what
+                // it answers is that load balancer's own listener to say, and is read off it
+                // under this store's guard ([`judged_load_balancer_answers`]).
+                answered_by: (observed == REACHED && answered.is_none())
+                    .then(|| load_balancer_probe(target, held.as_ref()))
+                    .flatten(),
+            }
         })
         .collect()
+}
+
+/// The LOAD BALANCER of this store that stands behind `target`, as the probe its health check
+/// is then answered by — `None` for a registration none stands behind, and for a check whose
+/// group makes no request whose answer could be judged ([`HealthCheckRequest`]).
+///
+/// Two registrations name one: an `alb` group's, which names that load balancer by its ARN
+/// ("if the target type is `alb`, specify the ARN of the Application Load Balancer target",
+/// `TargetDescription$Id`), and an `ip` group's naming an ADDRESS one of its own network
+/// interfaces holds — the same two readings that decide which ports such a registration answers
+/// on ([`listens_on_health_check_port`]).
+fn load_balancer_probe(target: &Checked, held: Option<&Inventory>) -> Option<LoadBalancerProbe> {
+    let request = target.health_check_request.clone()?;
+    let behind = target
+        .load_balancer_behind
+        .as_ref()
+        .or_else(|| held?.answering(target))?;
+    Some(LoadBalancerProbe {
+        load_balancer_arn: behind.load_balancer_arn.clone(),
+        port: target.health_check_port,
+        request,
+    })
+}
+
+/// Read the answer every check of `looks` is still owed off the LOAD BALANCER of this store that
+/// gives it, and fail the check whose answer its group's own criterion rejects.
+///
+/// The counterpart of [`observation`]'s judging for the target this emulator answers through its
+/// own control plane rather than through a server of a workload: a load balancer answers a
+/// connection with whatever its LISTENER answers it with
+/// ([`crate::service::data_plane::health_check_answer`]), so a check of such a registration is
+/// judged by that status exactly as a check of any other target is judged by the status its
+/// server gave — and a listener answering a status the group's `Matcher` rejects is the model's
+/// own response-code mismatch ([`super::target_health::CheckFailure::ResponseCode`]).
+///
+/// Taken under the guard the pass folds what it observed under, because the answer is read out
+/// of THIS store: a listener whose actions changed since the look was taken answers what it
+/// answers now. A load balancer this store no longer holds, and one whose listener gives this
+/// reading no status at all, leave the check as the look found it: nothing is failed on
+/// silence.
+fn judged_load_balancer_answers(store: &ElbState, looks: &mut [Looked], now: SystemTime) {
+    for look in looks {
+        let Some(probe) = look.answered_by.as_ref() else {
+            continue;
+        };
+        let Some(record) = store.load_balancers.get(&probe.load_balancer_arn) else {
+            continue;
+        };
+        let Some(status) = crate::service::data_plane::health_check_answer(
+            store,
+            record,
+            probe.port,
+            HEALTH_CHECK_METHOD,
+            &probe.request.path,
+            now,
+        ) else {
+            continue;
+        };
+        if !super::matcher_admits(&probe.request.matcher, status) {
+            look.observed = Some(Observed::Failed(CheckFailure::ResponseCode(status)));
+        }
+    }
 }
 
 /// The status the server behind each registration of `checked` answered its group's
@@ -1380,8 +1520,8 @@ fn behind_instance(
     }
 }
 
-/// The ports a LOAD BALANCER of this store answers a connection on at each ADDRESS its own
-/// network interfaces hold, keyed by that address.
+/// Each ADDRESS an own network interface of a load balancer of this store holds, as the load
+/// balancer behind it and the ports it answers a connection on.
 ///
 /// The counterpart of [`guest_ports_behind`] for the other workload of this emulator a
 /// registration can name an address of: a load balancer answers a connection to a port one of
@@ -1393,22 +1533,19 @@ fn behind_instance(
 /// The load balancers' own side was read under this store's guard, with the registrations
 /// ([`load_balancer_ports`]); the addresses are the account's EC2 records, read under the guard
 /// this pass already holds.
-fn answering_ports_at_addresses(
+fn answering_at_addresses(
     store: &ec2::ComAmazonawsEc2Amazonec2State,
     checked: &[Checked],
-) -> HashMap<String, Vec<i32>> {
-    let mut answering: HashMap<String, Vec<i32>> = HashMap::new();
-    let Some(by_interface) = checked
-        .first()
-        .map(|target| &target.answering_interface_ports)
-    else {
+) -> HashMap<String, AnsweringLoadBalancer> {
+    let mut answering: HashMap<String, AnsweringLoadBalancer> = HashMap::new();
+    let Some(by_interface) = checked.first().map(|target| &target.answering_interfaces) else {
         return answering;
     };
     if by_interface.is_empty() {
         return answering;
     }
     for interface in store.network_interfaces.values() {
-        let Some(ports) = interface
+        let Some(behind) = interface
             .network_interface_id
             .as_deref()
             .and_then(|id| by_interface.get(id))
@@ -1416,7 +1553,7 @@ fn answering_ports_at_addresses(
             continue;
         };
         for address in interface_addresses_of(interface) {
-            answering.entry(address).or_insert_with(|| ports.clone());
+            answering.entry(address).or_insert_with(|| behind.clone());
         }
     }
     answering
@@ -1437,10 +1574,11 @@ struct Inventory {
     /// an instance that is up, whose own program was performed in full, and that runs no server
     /// at all.
     guest_ports: HashMap<String, Vec<i32>>,
-    /// The ports a LOAD BALANCER of this store answers a connection on at each address its own
-    /// interfaces hold, keyed by that address ([`answering_ports_at_addresses`]). An address
-    /// absent from this is one no load balancer of this store answers at.
-    answering_ports: HashMap<String, Vec<i32>>,
+    /// Each address an own interface of a load balancer of this store holds, as the load
+    /// balancer behind it and the ports it answers a connection on
+    /// ([`answering_at_addresses`]). An address absent from this is one no load balancer of
+    /// this store answers at.
+    answering: HashMap<String, AnsweringLoadBalancer>,
     /// Every `VpcId` the inventory holds.
     vpcs: HashSet<String>,
     /// Every private IPv4 and IPv6 address a network interface of the account holds.
@@ -1499,13 +1637,13 @@ impl Inventory {
         self.guest_ports.get(&target.id).map(Vec::as_slice)
     }
 
-    /// The ports a load balancer of this store answers a connection on at the ADDRESS one
-    /// registration names — `None` for a registration naming no such address.
-    fn answering_ports(&self, target: &Checked) -> Option<&[i32]> {
+    /// The load balancer of this store that answers at the ADDRESS one registration names, with
+    /// the ports it answers on — `None` for a registration naming no such address.
+    fn answering(&self, target: &Checked) -> Option<&AnsweringLoadBalancer> {
         if target.target_type != IP_TARGET_TYPE {
             return None;
         }
-        self.answering_ports.get(&target.id).map(Vec::as_slice)
+        self.answering.get(&target.id)
     }
 
     /// The security groups GOVERNING traffic to what one registration names, as the account's
@@ -1693,8 +1831,8 @@ fn listens_on_health_check_port(target: &Checked, held: Option<&Inventory>) -> b
     };
     // A load balancer of this store answers the ports its own listeners hold — the registration
     // that names one of them outright.
-    if let Some(ports) = target.load_balancer_ports.as_deref() {
-        return ports.contains(&port);
+    if let Some(behind) = target.load_balancer_behind.as_ref() {
+        return behind.ports.contains(&port);
     }
     let Some(held) = held else {
         return true;
@@ -1707,8 +1845,8 @@ fn listens_on_health_check_port(target: &Checked, held: Option<&Inventory>) -> b
         return guest_ports.contains(&port);
     }
     // And a load balancer of this store answers at every address its own interfaces hold.
-    if let Some(ports) = held.answering_ports(target) {
-        return ports.contains(&port);
+    if let Some(behind) = held.answering(target) {
+        return behind.ports.contains(&port);
     }
     if target.scheduled {
         // The workload another emulated service's scheduler runs stands behind the
@@ -1838,16 +1976,12 @@ fn instance_is_running(instance: &ec2::InstanceRecord) -> bool {
 /// group's own scheduled checks, and what an observation of nothing leaves behind, are decided
 /// per registration against the cadence it is checked at
 /// ([`super::TargetGroupRecord::observed_check`]).
-fn fold_observations(
-    store: &mut ElbState,
-    observations: &[(String, TargetKey, Option<Observed>)],
-    now: SystemTime,
-) {
-    for (target_group_arn, key, observed) in observations {
-        let Some(group) = store.target_groups.get_mut(target_group_arn) else {
+fn fold_observations(store: &mut ElbState, looks: &[Looked], now: SystemTime) {
+    for look in looks {
+        let Some(group) = store.target_groups.get_mut(&look.target_group_arn) else {
             continue;
         };
-        group.observed_check(key, *observed, now);
+        group.observed_check(&look.key, look.observed, now);
     }
 }
 
@@ -2479,8 +2613,8 @@ mod tests {
                 scheduled: true,
                 serves_health_check_port: None,
                 health_check_port: Some(row.health_check_port),
-                load_balancer_ports: None,
-                answering_interface_ports: ListenerPortsByInterface::default(),
+                load_balancer_behind: None,
+                answering_interfaces: AnsweringInterfaces::default(),
                 guarding_group_ids: Vec::new().into(),
                 source_group_ids: Vec::new(),
                 source_interface_ids: Vec::new(),
@@ -2543,7 +2677,13 @@ mod tests {
             // by a load balancer's own, which is why it is absent from this set.
             customer_addresses: HashSet::from(["10.0.1.7".to_string()]),
             running: HashSet::from(["i-0123456789abcdef0".to_string()]),
-            answering_ports: HashMap::from([(load_balancer_address.clone(), vec![443])]),
+            answering: HashMap::from([(
+                load_balancer_address.clone(),
+                AnsweringLoadBalancer {
+                    load_balancer_arn: "an-answering-load-balancer".to_string(),
+                    ports: vec![443],
+                },
+            )]),
             ..Inventory::default()
         };
         let rows: &[ObserveRow] = &[
@@ -2696,8 +2836,13 @@ mod tests {
                 scheduled: row.scheduled,
                 serves_health_check_port: row.serves,
                 health_check_port: Some(443),
-                load_balancer_ports: row.load_balancer_ports.map(<[i32]>::to_vec),
-                answering_interface_ports: ListenerPortsByInterface::default(),
+                load_balancer_behind: row.load_balancer_ports.map(|ports| {
+                    AnsweringLoadBalancer {
+                        load_balancer_arn: "a-registered-load-balancer".to_string(),
+                        ports: ports.to_vec(),
+                    }
+                }),
+                answering_interfaces: AnsweringInterfaces::default(),
                 guarding_group_ids: Vec::new().into(),
                 source_group_ids: Vec::new(),
                 source_interface_ids: Vec::new(),
@@ -2816,8 +2961,8 @@ mod tests {
                     scheduled: true,
                     serves_health_check_port: Some(true),
                     health_check_port: Some(443),
-                    load_balancer_ports: None,
-                    answering_interface_ports: ListenerPortsByInterface::default(),
+                    load_balancer_behind: None,
+                    answering_interfaces: AnsweringInterfaces::default(),
                     guarding_group_ids: declared.into(),
                     source_group_ids: vec![load_balancer_group.clone()],
                     source_interface_ids: vec![load_balancer_interface.clone()],
@@ -2920,8 +3065,8 @@ mod tests {
                     scheduled: false,
                     serves_health_check_port: None,
                     health_check_port: Some(443),
-                    load_balancer_ports: None,
-                    answering_interface_ports: ListenerPortsByInterface::default(),
+                    load_balancer_behind: None,
+                    answering_interfaces: AnsweringInterfaces::default(),
                     guarding_group_ids: Vec::new().into(),
                     source_group_ids: vec![load_balancer_group.clone()],
                     source_interface_ids: vec![load_balancer_interface.clone()],

@@ -16,10 +16,10 @@
 //! `PlatformDescription` models.
 //!
 //! The table is the service's OWN published catalog, `eb::state::SOLUTION_STACKS`
-//! (what `ListAvailableSolutionStacks` reports), read row by row — and, for the
-//! description, version by version over the versions that branch serves
+//! (what `ListAvailableSolutionStacks` reports), read row by row — and version by
+//! version over the versions that branch publishes
 //! (`SolutionStack::published_versions`: its current release and the one that
-//! release superseded, the second addressed by ARN alone) — rather than written
+//! release superseded) — rather than written
 //! out here: its rows span the
 //! categories, the two operating systems
 //! and their versions, platforms that run one language and platforms that run
@@ -173,9 +173,11 @@ async fn summary_of(
 }
 
 /// Every version a LISTING names, as `(the branch's catalog row, that version)`:
-/// one per branch, the branch's recommended release, since "Each platform branch
-/// has a single recommended platform version"
-/// (`PlatformDescription$PlatformLifecycleState`).
+/// the one release each branch RECOMMENDS, since "each platform branch has a
+/// single recommended platform version, typically the most recent one"
+/// (`PlatformDescription$PlatformLifecycleState`) and a listing names that one.
+/// The release it superseded is still published — describable and launchable by
+/// its own ARN ([`published_catalog`]) — but no listing recommends it.
 fn listed_catalog() -> Vec<(&'static eb::state::SolutionStack, String)> {
     eb::state::SOLUTION_STACKS
         .iter()
@@ -183,10 +185,11 @@ fn listed_catalog() -> Vec<(&'static eb::state::SolutionStack, String)> {
         .collect()
 }
 
-/// Every version the catalog SERVES, as `(the branch's catalog row, that version)`:
+/// Every version the catalog PUBLISHES, as `(the branch's catalog row, that version)`:
 /// each branch's current release and the one it superseded
-/// (`SolutionStack::published_versions`), flattened so every served version is one row
-/// of the tables below. Both are addressed by ARN; only the first is listed.
+/// (`SolutionStack::published_versions`), flattened so every published version is one row
+/// of the tables below. Both are addressed by ARN and described in full; only the
+/// current one is named by a listing ([`listed_catalog`]).
 fn published_catalog() -> Vec<(&'static eb::state::SolutionStack, String)> {
     eb::state::SOLUTION_STACKS
         .iter()
@@ -321,7 +324,7 @@ async fn every_published_version_summarises_its_catalog_record() {
         assert_eq!(
             summary.value("PlatformLifecycleState"),
             expected_lifecycle_state(stack, &platform_version),
-            "case {case:?}: a listed version is its branch's recommended one, got {}",
+            "case {case:?}: only a branch's newest release is its recommended one, got {}",
             summary.body
         );
         assert_eq!(
@@ -662,7 +665,7 @@ async fn a_filter_term_on_a_projected_member_selects_by_the_catalog() {
         },
         // The version life-cycle state, in the spelling the response carries and
         // in the lower-case one `PlatformFilter$Values` documents: the version a
-        // listing names for a branch is that branch's recommended one.
+        // listing names for a branch is the one that branch recommends.
         FilterCase {
             case: "PlatformLifecycleState = Recommended",
             attribute: "PlatformLifecycleState",
@@ -704,17 +707,14 @@ async fn a_filter_term_on_a_projected_member_selects_by_the_catalog() {
             .into_iter()
             .map(str::to_string)
             .collect();
-        let mut expected: Vec<String> = eb::state::SOLUTION_STACKS
-            .iter()
-            .flat_map(|stack| {
+        let mut expected: Vec<String> = listed_catalog()
+            .into_iter()
+            .filter(|(stack, version)| {
                 let (_, tiers) = branch_of(&emulator, stack.branch_name);
-                [stack.platform_version.to_string()]
-                    .into_iter()
-                    .filter(move |version| holds(stack, &tiers, version))
-                    .map(|version| {
-                        eb::state::platform_arn_of(TEST_REGION, stack.branch_name, &version)
-                    })
-                    .collect::<Vec<String>>()
+                holds(stack, &tiers, version)
+            })
+            .map(|(stack, version)| {
+                eb::state::platform_arn_of(TEST_REGION, stack.branch_name, &version)
             })
             .collect();
         expected.sort();

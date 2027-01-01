@@ -23,8 +23,7 @@
 //! configuration's read and delete
 //! quote that ARN by itself — "The resource ARN '<arn>' was not found." The boundary test pins
 //! both sentences beside the kind-naming
-//! reads of the other families.
-//!
+//! reads of the other families.//!
 //! The rows span what the rule generalises over: why the ARN resolves to nothing (nothing ever
 //! created it, it was created and deleted, it was created, updated and then deleted, it was
 //! created with no target Region at all and deleted, it is a stored configuration reached
@@ -398,11 +397,10 @@ async fn every_distribution_configuration_route_names_the_kind_of_an_arn_it_cann
             );
         }
 
-        // The family's own READ of the same ARN quotes that ARN alone: which sentence a
-        // refusal carries follows the ROUTE the lookup was made on, and a configuration's own
-        // read — of either family — is the route that quotes its ARN.
+        // The family's own READ of the same ARN reports it the same way: which sentence a
+        // refusal carries follows the RESOURCE reported missing, so every route of this family
+        // names the kind its ARN identifies.
         let case = format!("GetDistributionConfiguration on {row}");
-        let read_expected = arn_sentence(arn);
         let read_message = assert_reports_missing(
             &router,
             &case,
@@ -410,14 +408,13 @@ async fn every_distribution_configuration_route_names_the_kind_of_an_arn_it_cann
             "GET",
             &distribution_read(arn),
             None,
-            &read_expected,
+            &expected,
         )
         .await;
         let skeleton = read_message.replace(arn.as_str(), "<arn>");
-        let read_fixed = arn_sentence("<arn>");
         assert_eq!(
-            skeleton, read_fixed,
-            "case {case:?}: expected the fixed text {read_fixed:?}, got {skeleton:?}"
+            skeleton, fixed_text,
+            "case {case:?}: expected the fixed text {fixed_text:?}, got {skeleton:?}"
         );
     }
 
@@ -432,7 +429,7 @@ async fn every_distribution_configuration_route_names_the_kind_of_an_arn_it_cann
     )
     .await;
     let (_, _, repeated) = &rows[0];
-    let expected = arn_sentence(repeated);
+    let expected = kind_sentence("DistributionConfiguration", repeated);
     assert_reports_missing(
         &router,
         "the same dead ARN read through the family's own read",
@@ -498,13 +495,6 @@ async fn the_infrastructure_read_and_delete_quote_the_arn_alone() {
             None,
             infrastructure.as_str(),
         ),
-        (
-            "the read of a distribution configuration nothing created",
-            "GET",
-            distribution_read(&distribution),
-            None,
-            distribution.as_str(),
-        ),
     ];
 
     for (case, method, uri, body, arn) in &arn_only {
@@ -526,6 +516,14 @@ async fn the_infrastructure_read_and_delete_quote_the_arn_alone() {
         format!("arn:aws:imagebuilder:{REGION}:{ACCOUNT}:component/absent-component/1.0.0/1");
     let pipeline = format!("arn:aws:imagebuilder:{REGION}:{ACCOUNT}:image-pipeline/absent-pipeline");
     let kind_naming: Vec<KindNamingRoute> = vec![
+        KindNamingRoute {
+            case: "the read of a distribution configuration nothing created",
+            method: "GET",
+            uri: distribution_read(&distribution),
+            body: None,
+            kind: "DistributionConfiguration",
+            arn: distribution.clone(),
+        },
         KindNamingRoute {
             case: "the delete of a distribution configuration nothing created",
             method: "DELETE",

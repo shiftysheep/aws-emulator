@@ -126,8 +126,8 @@ pub fn is_managed_policy_arn(arn: &str) -> bool {
 }
 
 /// Whether `arns` names anything that is not an IAM managed policy
-/// ([`is_managed_policy_arn`]) — the condition
-/// [`NOT_A_MANAGED_POLICY_ARN_MESSAGE`] is the refusal of.
+/// ([`is_managed_policy_arn`]) — the condition a `PolicyArns` refusal is answered for
+/// ([`policy_arn_defect`] says which of AWS's two sentences it states).
 ///
 /// A session policy is "a managed policy ARN to use as a managed session policy", so an ARN
 /// that names any other resource scopes nothing: the mint is refused rather than served under
@@ -138,19 +138,101 @@ pub fn names_a_non_managed_policy(arns: &[String]) -> bool {
     arns.iter().any(|arn| !is_managed_policy_arn(arn))
 }
 
+/// Why a `PolicyArns` entry names no IAM managed policy, which decides which of AWS's two
+/// sentences the refusal states.
+///
+/// AWS tells a value that is TOO LONG to name a policy from one that names something else: an
+/// ARN that addresses a policy of an account and carries a path or a friendly name past the
+/// length IAM holds one to names no policy that could exist, and is reported as an ARN of the
+/// parameter that is not valid — the one refusal of this member that quotes the value — while
+/// every other value is reported as not being a managed policy ARN at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PolicyArnDefect<'a> {
+    /// The value names no IAM managed policy: not an ARN, an ARN of another vendor or Region,
+    /// one addressing another resource, one whose account segment is no account, or one whose
+    /// name is outside IAM's own character class for a policy name.
+    NotAManagedPolicy,
+    /// The value addresses a policy of an account, and its path or friendly name is LONGER
+    /// than IAM holds one to ([`MAX_POLICY_NAME_CHARS`], [`MAX_POLICY_PATH_CHARS`]), so no
+    /// policy of that ARN can exist. The sentence for this class quotes the ARN, which is why
+    /// the class carries it — bounded by `arnType`'s own `@length` ceiling
+    /// ([`ARN_MAX_CHARS`]), which the boundary walk applies to this member before any handler
+    /// is asked, so the quoted value can never be longer than the model admits.
+    TooLongToNameAPolicy(&'a str),
+}
+
+impl PolicyArnDefect<'_> {
+    /// The sentence AWS refuses this class with.
+    ///
+    /// The class that quotes the value states its fixed text, the ARN the request carried, and
+    /// the full stop that closes the sentence; the other names nothing of the request at all.
+    #[must_use]
+    pub fn message(self) -> String {
+        match self {
+            Self::NotAManagedPolicy => NOT_A_MANAGED_POLICY_ARN_MESSAGE.to_string(),
+            Self::TooLongToNameAPolicy(arn) => {
+                format!("The specified ARN in the PolicyArns parameter is not valid: {arn}.")
+            }
+        }
+    }
+}
+
+/// Why the `PolicyArns` a request names are refused, or `None` when every entry names an IAM
+/// managed policy.
+///
+/// The whole list is judged at once and the FIRST entry that names no managed policy decides
+/// the class, which is why one sentence says "at least one". Asked by every operation whose
+/// input carries `PolicyArns`, so no two of them word one entry's refusal differently.
+#[must_use]
+pub fn policy_arn_defect(arns: &[String]) -> Option<PolicyArnDefect<'_>> {
+    let offending = arns
+        .iter()
+        .find(|arn| !is_managed_policy_arn(arn))?
+        .as_str();
+    Some(if too_long_to_name_a_policy(offending) {
+        PolicyArnDefect::TooLongToNameAPolicy(offending)
+    } else {
+        PolicyArnDefect::NotAManagedPolicy
+    })
+}
+
+/// Whether `arn` addresses a policy of an account and is too long to name one: the ARN form is
+/// there and the path or the friendly name it carries is past IAM's own bound for it
+/// ([`MAX_POLICY_NAME_CHARS`], [`MAX_POLICY_PATH_CHARS`]).
+fn too_long_to_name_a_policy(arn: &str) -> bool {
+    use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam;
+
+    let Some(parsed) = iam::parse_policy_arn(arn) else {
+        return false;
+    };
+    if parsed.account != iam::AWS_MANAGED_POLICY_ACCOUNT
+        && !::service_common::arn::is_account_id(&parsed.account)
+    {
+        return false;
+    }
+    parsed.policy_name.chars().count() > MAX_POLICY_NAME_CHARS
+        || parsed.path.chars().count() > MAX_POLICY_PATH_CHARS
+}
+
 /// Why a value set on the ROLE ARN of a mint names no role, which decides which of AWS's two
 /// sentences the refusal states.
 ///
 /// The member is "the Amazon Resource Name (ARN) of the role that the caller is assuming", and
-/// AWS tells apart a value it could not read as the ARN of a role at all from one that DOES
-/// address a role and whose role name is not one IAM could hold: the first is a defect of the
-/// request's ARN, the second of the role it names.
+/// AWS tells a value that is TOO LONG to name a role from every other value that names none:
+/// an ARN that addresses a role of an account whose role name is past the length IAM holds one
+/// to names no role that could exist and is reported as the ROLE's ARN being invalid, while a
+/// value that is no role ARN at all — including one whose role name carries a character no IAM
+/// role name may carry — is reported as the REQUEST's ARN being invalid. Neither sentence
+/// interpolates anything: not the member the value was carried on, not the value and not the
+/// reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoleArnDefect {
     /// The value is not an IAM role ARN of an account: not an ARN, an ARN of another vendor or
-    /// Region, or one whose resource addresses something other than a role.
+    /// Region, one whose resource addresses something other than a role, one outside what
+    /// `arnType` itself admits ([`within_arn_type`]), or one whose role name is outside IAM's
+    /// own character class for a role name.
     NotARoleArn,
-    /// The value addresses a role, and the role NAME is outside what IAM holds a role name to
+    /// The value addresses a role, and the role NAME is LONGER than IAM holds a role name to
     /// ([`MAX_ROLE_NAME_CHARS`]), so no role of that name can exist.
     UnusableRoleName,
 }
@@ -161,7 +243,7 @@ impl RoleArnDefect {
     #[must_use]
     pub fn message(self) -> &'static str {
         match self {
-            Self::NotARoleArn => "Request ARN is invalid",
+            Self::NotARoleArn => INVALID_REQUEST_ARN_MESSAGE,
             Self::UnusableRoleName => "Role ARN is invalid",
         }
     }
@@ -169,18 +251,24 @@ impl RoleArnDefect {
 
 /// Why `arn` names no IAM role a mint can be a session of, or `None` when it names one.
 ///
-/// Read in two steps, because AWS states them differently ([`RoleArnDefect`]): the ARN form
-/// first ([`super::parse_role_arn`], the one reading of a role ARN this service has), and then
-/// the role NAME against what IAM holds one to.
+/// Read in the two steps AWS states differently ([`RoleArnDefect`]): the ARN form
+/// ([`super::parse_role_arn`], the one reading of a role ARN this service has), what `arnType`
+/// itself admits ([`within_arn_type`]) and the role name's own character class first, and the
+/// role name's LENGTH after.
 #[must_use]
 pub fn role_arn_defect(arn: &str) -> Option<RoleArnDefect> {
     let Some(role) = super::parse_role_arn(arn) else {
         return Some(RoleArnDefect::NotARoleArn);
     };
-    let characters = role.name.chars().count();
-    let usable = characters <= MAX_ROLE_NAME_CHARS && role_name_regex().is_match(&role.name);
-    (!usable).then_some(RoleArnDefect::UnusableRoleName)
+    if !within_arn_type(arn) || !role_name_regex().is_match(&role.name) {
+        return Some(RoleArnDefect::NotARoleArn);
+    }
+    (role.name.chars().count() > MAX_ROLE_NAME_CHARS).then_some(RoleArnDefect::UnusableRoleName)
 }
+
+/// How AWS refuses a value on an ARN-valued member of a mint that names no resource of that
+/// member's form: fixed text about the ARN the REQUEST carried, interpolating nothing.
+pub const INVALID_REQUEST_ARN_MESSAGE: &str = "Request ARN is invalid";
 
 /// How AWS refuses a malformed `PrincipalArn` — "the Amazon Resource Name (ARN) of the SAML
 /// provider in IAM that describes the IdP" (`AssumeRoleWithSAMLRequest$PrincipalArn`). Fixed
@@ -214,7 +302,8 @@ fn saml_provider_name_regex() -> &'static ::regex::Regex {
     })
 }
 
-/// Whether `arn` names an IAM ROLE a mint can be a session of: an IAM role ARN of an account
+/// Whether `arn` names an IAM ROLE a mint can be a session of: a value inside what `arnType`
+/// itself admits ([`within_arn_type`]) that is an IAM role ARN of an account
 /// ([`super::parse_role_arn`]) whose role name is one IAM could hold
 /// ([`MAX_ROLE_NAME_CHARS`]). [`role_arn_defect`] says WHY a value does not.
 #[must_use]
@@ -664,6 +753,164 @@ mod tests {
             assert_eq!(
                 defect, expected,
                 "case {case:?}: expected {expected:?}, got {defect:?}"
+            );
+        }
+    }
+
+    /// RULE: an ARN-valued member tells ONE class of value apart from the rest — a value that
+    /// addresses a resource of the member's form and is TOO LONG to name one is refused as a
+    /// defect of THAT resource, and every other value that names no such resource as a defect
+    /// of the request's ARN.
+    ///
+    /// The rows span what the rule generalises over: which MEMBER carries the value (the role
+    /// ARN of a mint, a managed session policy's ARN), which side of the name's length bound
+    /// the value sits on, and every other way a value fails to name the resource (no ARN,
+    /// another vendor, another resource type, a Region where the form carries none, an account
+    /// segment that is no account, a character the name's own class excludes).
+    #[test]
+    fn an_arn_too_long_to_name_its_resource_is_the_resources_own_defect() {
+        let account = "123456789012";
+        let role_prefix = format!("arn:aws:iam::{account}:role/");
+        // (case, the role ARN, the defect expected)
+        let role_rows: Vec<(&str, String, Option<RoleArnDefect>)> = vec![
+            (
+                "a role ARN of this account",
+                format!("{role_prefix}demo"),
+                None,
+            ),
+            (
+                "a role name at IAM's own maximum",
+                format!("{role_prefix}{}", "R".repeat(MAX_ROLE_NAME_CHARS)),
+                None,
+            ),
+            (
+                "a role name one character past IAM's own maximum",
+                format!("{role_prefix}{}", "R".repeat(MAX_ROLE_NAME_CHARS + 1)),
+                Some(RoleArnDefect::UnusableRoleName),
+            ),
+            (
+                "a role ARN padded to `arnType`'s own ceiling",
+                format!(
+                    "{role_prefix}{}",
+                    "R".repeat(ARN_MAX_CHARS - role_prefix.chars().count())
+                ),
+                Some(RoleArnDefect::UnusableRoleName),
+            ),
+            (
+                "a role name outside IAM's own character class",
+                format!("{role_prefix}a role"),
+                Some(RoleArnDefect::NotARoleArn),
+            ),
+            (
+                "a role name carrying a character a name may not",
+                format!("{role_prefix}demo\u{7F}"),
+                Some(RoleArnDefect::NotARoleArn),
+            ),
+            (
+                "an ARN truncated at the length floor",
+                "arn:aws:iam::aws:rol".to_string(),
+                Some(RoleArnDefect::NotARoleArn),
+            ),
+            (
+                "an IAM user",
+                format!("arn:aws:iam::{account}:user/emulator"),
+                Some(RoleArnDefect::NotARoleArn),
+            ),
+            (
+                "a role ARN carrying a Region",
+                format!("arn:aws:iam:us-east-1:{account}:role/demo"),
+                Some(RoleArnDefect::NotARoleArn),
+            ),
+            (
+                "no ARN at all",
+                "r".repeat(ARN_MIN_CHARS),
+                Some(RoleArnDefect::NotARoleArn),
+            ),
+            ("nothing", String::new(), Some(RoleArnDefect::NotARoleArn)),
+        ];
+        for (case, arn, expected) in role_rows {
+            let defect = role_arn_defect(&arn);
+            assert_eq!(
+                defect, expected,
+                "case {case:?}: expected {expected:?}, got {defect:?}"
+            );
+            assert_eq!(
+                names_an_iam_role(&arn),
+                expected.is_none(),
+                "case {case:?}: the two readings of the member must agree"
+            );
+        }
+
+        let quoting = |arn: &str| {
+            format!("The specified ARN in the PolicyArns parameter is not valid: {arn}.")
+        };
+        let managed = "arn:aws:iam::aws:policy/ReadOnlyAccess".to_string();
+        let over_the_name_bound = format!(
+            "arn:aws:iam::{account}:policy/{}",
+            "N".repeat(MAX_POLICY_NAME_CHARS + 1)
+        );
+        let over_the_path_bound = format!(
+            "arn:aws:iam::{account}:policy/{}/scope",
+            "p".repeat(MAX_POLICY_PATH_CHARS)
+        );
+        // (case, the ARNs named as managed session policies, the sentence expected)
+        let policy_rows: Vec<(&str, Vec<String>, Option<String>)> = vec![
+            ("none named", Vec::new(), None),
+            ("a managed policy", vec![managed.clone()], None),
+            (
+                "a policy name at IAM's own maximum",
+                vec![format!(
+                    "arn:aws:iam::{account}:policy/{}",
+                    "N".repeat(MAX_POLICY_NAME_CHARS)
+                )],
+                None,
+            ),
+            (
+                "a policy name one character past IAM's own maximum",
+                vec![over_the_name_bound.clone()],
+                Some(quoting(&over_the_name_bound)),
+            ),
+            (
+                "a policy path past IAM's own maximum",
+                vec![over_the_path_bound.clone()],
+                Some(quoting(&over_the_path_bound)),
+            ),
+            (
+                "a policy name outside IAM's own character class",
+                vec![format!("arn:aws:iam::{account}:policy/session scope")],
+                Some(NOT_A_MANAGED_POLICY_ARN_MESSAGE.to_string()),
+            ),
+            (
+                "an IAM role",
+                vec![format!("arn:aws:iam::{account}:role/demo")],
+                Some(NOT_A_MANAGED_POLICY_ARN_MESSAGE.to_string()),
+            ),
+            (
+                "an account segment that is no account",
+                vec!["arn:aws:iam::nobody:policy/session-scope".to_string()],
+                Some(NOT_A_MANAGED_POLICY_ARN_MESSAGE.to_string()),
+            ),
+            (
+                "an ARN truncated at the length floor",
+                vec!["arn:aws:iam::aws:pol".to_string()],
+                Some(NOT_A_MANAGED_POLICY_ARN_MESSAGE.to_string()),
+            ),
+            (
+                "a managed policy beside one too long to name a policy",
+                vec![managed.clone(), over_the_name_bound.clone()],
+                Some(quoting(&over_the_name_bound)),
+            ),
+        ];
+        for (case, arns, expected) in policy_rows {
+            let stated = policy_arn_defect(&arns).map(PolicyArnDefect::message);
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+            assert_eq!(
+                names_a_non_managed_policy(&arns),
+                expected.is_some(),
+                "case {case:?}: the two readings of the member must agree"
             );
         }
     }

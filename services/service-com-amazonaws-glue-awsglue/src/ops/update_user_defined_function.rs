@@ -196,6 +196,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // "The owner type" is a `PrincipalType`, so a definition declaring a value outside that
+        // enum states no owner this catalog can record and nothing is written for it
+        // (`crate::state::owner_type_outside_set`) — the same question the create asks of the
+        // same definition.
+        if crate::state::owner_type_outside_set(&input.function_input) {
+            return Err(UpdateUserDefinedFunctionErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(crate::state::messages::OWNER_TYPE_NOT_VALID.to_string()),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
         let mut store = state.lock();
         let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name)
         else {
@@ -203,10 +217,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.database_name,
             )));
         };
-        if !database.functions.contains_key(&input.function_name) {
-            return Err(not_found(crate::state::messages::function_not_found(
-                &input.function_name,
-            )));
+        let Some(governed_by) = database
+            .functions
+            .get(&input.function_name)
+            .map(|function| function.governance_mode.clone())
+        else {
+            return Err(not_found(
+                crate::state::messages::FUNCTION_NOT_FOUND.to_string(),
+            ));
+        };
+        // The governance mode is fixed at the create, so the definition this update writes is
+        // judged against the mode the function ALREADY has: a Lake Formation-governed function
+        // has to go on naming the location its artifacts live under
+        // (`crate::state::artifact_location_missing`), so an update is no way to leave one
+        // stored without it either.
+        if crate::state::artifact_location_missing(&governed_by, &input.function_input) {
+            return Err(
+                UpdateUserDefinedFunctionErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(
+                            crate::state::messages::LAKE_FORMATION_ARTIFACT_LOCATION_REQUIRED
+                                .to_string(),
+                        ),
+                        from_federation_source: None,
+                    },
+                )
+                .into(),
+            );
         }
         // The name the submitted definition states, which is where the record belongs after
         // this write: the same name for an update that leaves it alone, another for one that
@@ -223,9 +260,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     UpdateUserDefinedFunctionErrorModeled::AlreadyExistsException(
                         AlreadyExistsException {
-                            message: Some(crate::state::messages::function_already_exists(
-                                destination,
-                            )),
+                            message: Some(
+                                crate::state::messages::FUNCTION_ALREADY_EXISTS.to_string(),
+                            ),
                         },
                     )
                     .into(),
@@ -235,9 +272,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Taken out and put back under the name the definition states, so a rename moves the
         // one record rather than leaving a second under the old key.
         let Some(mut function) = database.functions.remove(&input.function_name) else {
-            return Err(not_found(crate::state::messages::function_not_found(
-                &input.function_name,
-            )));
+            return Err(not_found(
+                crate::state::messages::FUNCTION_NOT_FOUND.to_string(),
+            ));
         };
         function.apply_input(&input.function_input);
         let stored_under = renamed_to.unwrap_or_else(|| input.function_name.clone());

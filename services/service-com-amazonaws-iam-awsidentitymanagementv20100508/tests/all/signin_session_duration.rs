@@ -14,11 +14,11 @@
 //! `maxSigninSessionDurationType`'s published range is refused before the operation runs, and
 //! a service-linked role's duration cannot be set or reset at all.
 //!
-//! What a read of a record holding NO setting of its own reports belongs to the record
-//! ([`Record::unset_report`]): a ROLE's read reports the duration that applies to it, which
-//! is the default of one hour (the table for that rule is
-//! `tests/all/role_signin_session_duration.rs`), while a login profile's reports the setting
-//! the profile holds and so carries no member at all.
+//! What a read of a record holding NO setting of its own reports is the duration that APPLIES
+//! to it ([`Record::unset_report`]): the one-hour session of a role, and the twelve-hour
+//! console session of a login profile (the tables for that rule are
+//! `tests/all/role_signin_session_duration.rs` and
+//! `tests/all/login_profile_signin_session_duration.rs`).
 //!
 //! No single recorded request is the specification, so each suite here is a TABLE whose
 //! rows differ along what the rule generalises over: the record the setting lives on (role,
@@ -180,17 +180,18 @@ impl Record {
 
     /// What a read reports for a record holding NO setting of its own.
     ///
-    /// A ROLE's read reports the duration that APPLIES to the role — "if this setting is not
+    /// Either record's read reports the duration that APPLIES to it — "if this setting is not
     /// set, the existing session duration behavior applies"
-    /// (`Role$MaxSigninSessionDuration`), which is the one-hour session a role has without a
-    /// setting of its own, and the floor of the member's published range. A LOGIN PROFILE's
-    /// read reports the setting the profile holds, so a profile holding none carries no
-    /// member: a duration invented for it would tell a caller the profile carries a setting
-    /// it does not.
+    /// (`Role$MaxSigninSessionDuration`), and `LoginProfile$MaxSigninSessionDuration` words
+    /// the same default "if no value is configured" — which for a role is the one-hour session
+    /// it has without a setting of its own and for a login profile the twelve-hour console
+    /// session its user signs in to. The tables for that rule are
+    /// `tests/all/role_signin_session_duration.rs` and
+    /// `tests/all/login_profile_signin_session_duration.rs`.
     fn unset_report(self) -> Option<&'static str> {
         match self {
             Self::Role => Some("3600"),
-            Self::LoginProfile => None,
+            Self::LoginProfile => Some("43200"),
         }
     }
 }

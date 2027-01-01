@@ -77,19 +77,28 @@ pub fn inapplicable_compute_resource_detail(resources: &ComputeResource) -> Opti
 /// two halves of one rule read alike wherever a caller meets them.
 pub const FARGATE_CAPACITY: &str = "Fargate";
 
-/// The `computeResources` members that belong to Amazon EC2 and Spot capacity ALONE, paired
-/// with whether `resources` states each one, in the order AWS Batch lists them.
+/// The `computeResources` members a CREATE is held to on Fargate capacity, paired with whether
+/// `resources` states each one, in the order AWS Batch lists them.
 ///
-/// The set is the one this service already holds an update to
+/// They are the members of the set this service holds an UPDATE to
 /// ([`super::FARGATE_UNUPDATABLE_PARAMETERS`], minus the three members of that list which are
-/// not `computeResources` members of a create at all): each one's own doc carries the note
-/// "this parameter isn't applicable to jobs that are running on Fargate resources. Don't
-/// specify it." (`smithy_query(query="shape", shape="ComputeResource")`). A create and an
-/// update therefore read ONE member set, and the unit test below pins that.
+/// not `computeResources` members of a create at all) that a create is recorded REFUSING: each
+/// one's own doc carries the note "this parameter isn't applicable to jobs that are running on
+/// Fargate resources. Don't specify it." (`smithy_query(query="shape",
+/// shape="ComputeResource")`), so the create's set is a subset of the update's and the unit
+/// test below pins that.
+///
+/// The AMI SELECTION is NOT one of them. `ec2Configuration` carries the same doc note — and the
+/// update refuses it — but a note is guidance and not a modelled constraint, and a create
+/// stating it on Fargate capacity is recorded being ACCEPTED: the environment settles and reads
+/// the entries back verbatim, so this service stores the list it was sent on every compute type
+/// rather than refusing it on two of them ([`super::described_compute_resource`]). Nothing acts
+/// on it for Fargate capacity, which launches no machine of this environment's own
+/// ([`super::managed_instances`]).
 ///
 /// A member is STATED when it is present and carries something: an empty list, an empty map
 /// and an empty string name no EC2 resource, so they state nothing for Fargate to reject.
-fn ec2_only_members(resources: &ComputeResource) -> [(&'static str, bool); 10] {
+fn ec2_only_members(resources: &ComputeResource) -> [(&'static str, bool); 9] {
     let stated_text = |value: &Option<String>| {
         value
             .as_deref()
@@ -101,13 +110,6 @@ fn ec2_only_members(resources: &ComputeResource) -> [(&'static str, bool); 10] {
             stated_text(&resources.allocation_strategy),
         ),
         ("bidPercentage", resources.bid_percentage.is_some()),
-        (
-            "ec2Configuration",
-            resources
-                .ec2_configuration
-                .as_ref()
-                .is_some_and(|entries| !entries.is_empty()),
-        ),
         ("ec2KeyPair", stated_text(&resources.ec2_key_pair)),
         ("imageId", stated_text(&resources.image_id)),
         ("instanceRole", stated_text(&resources.instance_role)),
@@ -135,9 +137,9 @@ fn ec2_only_members(resources: &ComputeResource) -> [(&'static str, bool); 10] {
 /// launched in the compute environment" and carries the note that it "isn't applicable to jobs
 /// that are running on Fargate resources. Don't specify it."
 /// (`smithy_query(query="doc", shape="ComputeResource", member="tags")`). The rule is the
-/// note, not the one member: the refusal names whichever member of [`ec2_only_members`] the
-/// request stated, in that set's order, so one request draws one deterministic refusal however
-/// many it states — and it binds to BOTH Fargate `CRType` values
+/// member SET, not the one member: the refusal names whichever member of [`ec2_only_members`]
+/// the request stated, in that set's order, so one request draws one deterministic refusal
+/// however many it states — and it binds to BOTH Fargate `CRType` values
 /// ([`super::FARGATE_COMPUTE_TYPES`]), the member being inapplicable to the capacity rather
 /// than to one spelling of it.
 pub fn fargate_inapplicable_compute_resource_detail(resources: &ComputeResource) -> Option<String> {
@@ -473,7 +475,9 @@ mod tests {
     /// The rows vary along the member stated (every form it takes: a scalar, a number, a list,
     /// a map, a structure), the compute type it is stated on (both Fargate spellings and the
     /// types the member applies to), and the EMPTY form of each collection, which names no
-    /// Amazon EC2 resource at all.
+    /// Amazon EC2 resource at all. The AMI selection is in the table on the ACCEPT side: it is
+    /// no member of the set a create is held to, on either Fargate spelling, and a request
+    /// carrying it beside one that IS draws the refusal of that other member.
     #[test]
     fn a_member_amazon_ec2_capacity_owns_does_not_apply_to_fargate() {
         // (case, the compute type, the compute resources, the member the refusal must name)
@@ -560,13 +564,32 @@ mod tests {
                 Some("launchTemplate"),
             ),
             (
-                "an ec2Configuration on FARGATE",
+                "an ec2Configuration on FARGATE, the AMI selection a create may state anywhere",
                 "FARGATE",
                 ComputeResource {
                     ec2_configuration: Some(vec![selection(None)]),
                     ..resources("FARGATE")
                 },
-                Some("ec2Configuration"),
+                None,
+            ),
+            (
+                "an ec2Configuration on FARGATE_SPOT, the other Fargate type",
+                "FARGATE_SPOT",
+                ComputeResource {
+                    ec2_configuration: Some(vec![selection(Some("ami-0123456789abcdef0"))]),
+                    ..resources("FARGATE_SPOT")
+                },
+                None,
+            ),
+            (
+                "an ec2Configuration beside a member Fargate does refuse",
+                "FARGATE",
+                ComputeResource {
+                    ec2_configuration: Some(vec![selection(None)]),
+                    image_id: Some("ami-0123456789abcdef0".to_string()),
+                    ..resources("FARGATE")
+                },
+                Some("imageId"),
             ),
             (
                 "two EC2-only members on FARGATE draw the first of the set",

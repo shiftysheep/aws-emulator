@@ -75,6 +75,12 @@ const PUBLISHED_NEXT_ROW: &[PublishedEntry] = &[
 const LAST_OF_THE_SECOND_ROW: &str = "shield-hgv-weight_per_axle_restriction";
 const FIRST_OF_THE_THIRD_ROW: &str = "shield-hgv-weight_per_axle_restriction_usa";
 
+/// The sign of the run a DARK sheet's index publishes at a width of its own: the
+/// one figure inside the run the two schemes do not share, so the entries listed
+/// after it on that sheet sit a pixel further along than the light sheet's index
+/// reports and the ones listed before it do not move.
+const WIDENED_ON_A_DARK_SHEET: &str = "shield-hgv-length_restriction";
+
 /// Every entry of the run is reported at its published rectangle and at the
 /// published offset the rectangles before it add up to.
 #[tokio::test]
@@ -233,16 +239,17 @@ async fn the_run_wraps_where_the_next_sign_no_longer_fits() {
 }
 
 /// The run is packed from the plates of the SHEET it is served for: the dark
-/// sheet draws the United States highway plates wider, so every offset of the
-/// run that follows them is the light sheet's offset plus that difference —
-/// which is what makes the offsets a running sum of published widths rather
-/// than a table keyed on the icon's name.
+/// sheet draws the United States highway plates wider and its own drawing of the
+/// European length sign a pixel wider again, so every offset of the run that
+/// follows one of them is the light sheet's offset plus that difference — which
+/// is what makes the offsets a running sum of published widths rather than a
+/// table keyed on the icon's name.
 #[tokio::test]
 async fn the_dark_sheet_shifts_the_run_by_its_own_wider_plates() {
     let emulator = Emulator::new();
-    // The two plates the two schemes draw differently, read from the catalog so
-    // the shift is the difference the published indexes report and not a
-    // constant restated here.
+    // The two plates the two schemes draw differently BEFORE the run, read from
+    // the catalog so the shift is the difference the published indexes report
+    // and not a constant restated here.
     let widened: u32 = ["shield-US-Hwy-1-2", "shield-US-Hwy-3"]
         .into_iter()
         .map(|plate| {
@@ -255,25 +262,42 @@ async fn the_dark_sheet_shifts_the_run_by_its_own_wider_plates() {
         "case \"catalog\": the dark sheet draws the United States highway plates wider, got a \
          difference of {widened}"
     );
+    // The sign INSIDE the run the two schemes draw differently: it shifts only
+    // the entries the index lists after it, which is what tells a shared shift
+    // apart from a running sum.
+    let widened_inside = restriction_shield_box(ColorSchemeKind::Dark, WIDENED_ON_A_DARK_SHEET).0
+        - restriction_shield_box(ColorSchemeKind::Light, WIDENED_ON_A_DARK_SHEET).0;
+    let listed_after = PUBLISHED_TAIL
+        .iter()
+        .position(|(name, _, _, _)| *name == WIDENED_ON_A_DARK_SHEET)
+        .expect("the run carries the sign the dark sheet draws wider");
 
     for style in MapStyleKind::ALL {
         for (file, ratio) in [("sprites.json", 1_u32), ("sprites@2x.json", 2)] {
             let dark = sprite_index(&emulator, style, ColorSchemeKind::Dark, file).await;
-            for (name, width, height, offset) in PUBLISHED_TAIL {
+            for (place, (name, width, height, offset)) in PUBLISHED_TAIL.iter().enumerate() {
                 let case = format!("{}/Dark/{file}/{name}", style.as_wire());
                 let entry = dark
                     .get(*name)
                     .unwrap_or_else(|| panic!("case {case:?}: the index must describe {name}"));
                 let actual = entry_rectangle(&case, name, entry);
-                let expected = ((offset + widened) * ratio, width * ratio, height * ratio);
+                // The dark sheet's own figure for the sign it draws wider, and
+                // the shift that figure leaves on the entries listed after it.
+                let own_width = width + if place == listed_after { widened_inside } else { 0 };
+                let shift = widened + if place > listed_after { widened_inside } else { 0 };
+                let expected = (
+                    (offset + shift) * ratio,
+                    own_width * ratio,
+                    height * ratio,
+                );
                 assert_eq!(
                     (actual.0, actual.2, actual.3),
                     expected,
                     "case {case:?}: expected the published {}x{} rectangle at x {}, got \
                      {}x{} at x {}",
-                    width * ratio,
+                    own_width * ratio,
                     height * ratio,
-                    (offset + widened) * ratio,
+                    (offset + shift) * ratio,
                     actual.2,
                     actual.3,
                     actual.0
@@ -307,7 +331,7 @@ fn no_icon_of_the_run_is_reported_at_its_familys_box() {
         let (family, actual) = if name.starts_with("shield-hgv-") {
             (
                 (RESTRICTION_SHIELD_BOX, RESTRICTION_SHIELD_BOX),
-                restriction_shield_box(name),
+                restriction_shield_box(ColorSchemeKind::Light, name),
             )
         } else {
             (

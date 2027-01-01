@@ -46,11 +46,14 @@ const PORTS: [i64; 2] = [8080, 9090];
 const CLIENT_EXCEPTION: &str = "ClientException";
 
 /// The whole sentence a `discoveryName` outside the shape the member documents earns: fixed text
-/// stating the rule the name has to satisfy.
+/// stating the rule the name has to satisfy, with NO variable part — the same sentence for every
+/// way a name can be outside the shape, closing on the refusal's own wording of where a hyphen
+/// may not stand (with the right single quotation mark Amazon ECS words it with).
 const INVALID_DISCOVERY_NAME: &str =
     "The discovery name that you provided is invalid. This must be unique within the AWS Cloud \
      Map namespace. Up to 64 characters are allowed. The characters can include lowercase \
-     letters, numbers, underscores (_), and hyphens (-). The name can't start with a hyphen.";
+     letters, numbers, underscores (_), and hyphens (-). A hyphen can\u{2019}t be the first \
+     character.";
 
 /// The whole sentence a `portName` naming no declared port mapping earns, with the value the
 /// request sent — the only thing about it a caller can correct.

@@ -177,6 +177,91 @@ impl SerializableStruct for ValidationException {
     }
 }
 
+/// The `Message` member of the synthetic unmodeled-refusal shape.
+///
+/// Spelled `Message` because that is how this service spells the member on every refusal
+/// its own model DOES declare (`smithy_query(query="shape",shape="InvalidRequestException")`),
+/// so a client reads one member whichever layer refused it.
+static UNMODELED_REFUSAL_MESSAGE: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#UnmodeledRefusal$Message",
+        "smithy.framework",
+        "Message",
+    ),
+    ShapeType::String,
+    "Message",
+    0,
+)
+.with_xml_name("Message");
+
+/// Schema for the synthetic unmodeled-refusal shape — the BODY (`{"Message": …}`) of a
+/// refusal this service states with an error code its Smithy model does not declare.
+///
+/// In the `smithy.framework` namespace for the same reason as [`NOT_IMPLEMENTED_SCHEMA`]:
+/// the shape is not in this service's model, so it must not collide with a modeled one.
+/// The wire error code and the HTTP status travel beside it, on [`UnmodeledRefusal`],
+/// because a schema only shapes the body.
+pub static UNMODELED_REFUSAL_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "smithy.framework#UnmodeledRefusal",
+        "smithy.framework",
+        "UnmodeledRefusal",
+    ),
+    ShapeType::Structure,
+    &[&UNMODELED_REFUSAL_MESSAGE],
+);
+
+/// The wire error code AWS answers a caller IAM does not permit with — what a client
+/// branches on to go and change a policy rather than its request. The authorization layer
+/// sits in front of the service, so this service's own model declares no such shape.
+pub const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
+
+/// One refusal this service states with an error code its model does not declare.
+///
+/// It carries its own wire code, HTTP status and message precisely because the shape is
+/// not in the model, so there is no `#[operation_error]` variant that could render it.
+#[derive(Debug, Clone)]
+pub struct UnmodeledRefusal {
+    /// The wire error code (`__type`, and `x-amzn-errortype` where the protocol sets it).
+    pub code: &'static str,
+    /// The HTTP status.
+    pub status: u16,
+    /// The message this refusal carries.
+    pub message: String,
+}
+
+impl UnmodeledRefusal {
+    /// The refusal of a caller IAM does not permit: [`ACCESS_DENIED_CODE`] at the status
+    /// this service's frontend renders every client refusal with ([`frontend_status`]),
+    /// carrying `message` — which the gate that took the decision composes.
+    pub fn access_denied(message: impl Into<String>) -> Self {
+        Self {
+            code: ACCESS_DENIED_CODE,
+            // 403 is the status of the identity class, which `frontend_status` folds onto
+            // the plain 400 this service answers every client refusal with, so an
+            // authorization refusal arrives beside the modeled ones rather than as a
+            // status of its own.
+            status: frontend_status(403),
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for UnmodeledRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for UnmodeledRefusal {}
+
+impl SerializableStruct for UnmodeledRefusal {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        s.write_string(&UNMODELED_REFUSAL_MESSAGE, self.message.as_str())?;
+        Ok(())
+    }
+}
+
 /// The status this service's frontend answers a modeled failure with, given the
 /// status that failure's shape declares.
 ///
@@ -210,6 +295,10 @@ pub enum Scaffolded<E> {
     NotImplemented(NotImplemented),
     /// A modeled error the operation declares. Renders with the model's own status.
     Modeled(E),
+    /// A refusal this service states with a code its model does not declare — so it
+    /// cannot travel as [`Modeled`](Self::Modeled). Renders with the status and the code
+    /// the refusal itself carries.
+    Unmodeled(UnmodeledRefusal),
     /// The request was refused as invalid. Renders as HTTP 400 with the error code
     /// `ValidationException`.
     ///
@@ -246,6 +335,16 @@ impl<E> Scaffolded<E> {
     pub fn validation(message: impl Into<String>) -> Self {
         Self::ValidationException(ValidationException::new(message))
     }
+
+    /// Refuse the request the way AWS refuses a caller IAM does not permit:
+    /// [`ACCESS_DENIED_CODE`], carrying `message`.
+    ///
+    /// The decision and the wording both live in the gate that takes it
+    /// (`crate::service::pass_role`); this constructor is only how they travel, because
+    /// the code is not a shape this service's model declares.
+    pub fn access_denied(message: impl Into<String>) -> Self {
+        Self::Unmodeled(UnmodeledRefusal::access_denied(message))
+    }
 }
 
 impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
@@ -253,6 +352,7 @@ impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
         match self {
             Self::NotImplemented(e) => std::fmt::Display::fmt(e, f),
             Self::Modeled(e) => std::fmt::Display::fmt(e, f),
+            Self::Unmodeled(e) => std::fmt::Display::fmt(e, f),
             Self::ValidationException(e) => std::fmt::Display::fmt(e, f),
         }
     }
@@ -265,6 +365,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
         match self {
             Self::NotImplemented(e) => e.source(),
             Self::Modeled(e) => e.source(),
+            Self::Unmodeled(e) => e.source(),
             Self::ValidationException(e) => e.source(),
         }
     }
@@ -279,6 +380,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
         match self {
             Self::NotImplemented(e) => e,
             Self::Modeled(e) => e.as_serializable(),
+            Self::Unmodeled(e) => e,
             Self::ValidationException(e) => e,
         }
     }
@@ -287,6 +389,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
         match self {
             Self::NotImplemented(_) => &NOT_IMPLEMENTED_SCHEMA,
             Self::Modeled(e) => e.variant_schema(),
+            Self::Unmodeled(_) => &UNMODELED_REFUSAL_SCHEMA,
             Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
         }
     }
@@ -299,6 +402,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
         match self {
             Self::NotImplemented(_) => "NotImplemented",
             Self::Modeled(e) => e.shape_name(),
+            Self::Unmodeled(e) => e.code,
             Self::ValidationException(_) => "ValidationException",
         }
     }
@@ -315,6 +419,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
         match self {
             Self::NotImplemented(_) => 501,
             Self::Modeled(e) => frontend_status(e.http_status()),
+            Self::Unmodeled(e) => e.status,
             Self::ValidationException(_) => 400,
         }
     }
@@ -326,8 +431,8 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             // envelope carries the signal on the query protocols too.
             Self::NotImplemented(_) => None,
             Self::Modeled(e) => e.query_error_code(),
-            // Same reason: the synthetic shape carries no `awsQueryError` trait.
-            Self::ValidationException(_) => None,
+            // Same reason: neither synthetic shape carries an `awsQueryError` trait.
+            Self::Unmodeled(_) | Self::ValidationException(_) => None,
         }
     }
 }

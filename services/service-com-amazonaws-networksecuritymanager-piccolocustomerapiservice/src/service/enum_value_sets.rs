@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The ORDER this service lists an enumerated type's admissible values in when the
-//! boundary refuses a value outside that type, and the RENDERING of a `@pattern` it quotes.
+//! boundary refuses a value outside that type.
 //!
 //! RULE: a refusal of a value outside an enumerated type lists that type's admissible set
 //! in the order the front door's own TABLE of those values is walked — the table's
@@ -12,35 +12,34 @@
 //!
 //! The order is COMPUTED from the values themselves, so it belongs to the enumerated TYPE
 //! and is wired in for EVERY enum of this model: every member targeting one enum is
-//! listed alike, in any operation, in whatever binding carried the value, at any depth,
-//! and a type the model gains needs nothing added here.
+//! listed alike, in any operation, in whatever binding carried the value, at any depth —
+//! a set nested inside a clause stated at a collection member included — and a type the
+//! model gains needs nothing added here.
 //!
-//! Only the ORDER is this service's own. Everything else — the counted envelope, the
-//! clause, the member path, the value the clause echoes and every other constraint class's
-//! requirement — comes from
-//! [`::service_common::validation_message::aws_validation_refusal`], the fleet's one home
-//! for how AWS states a boundary refusal, so this service cannot word a constraint
-//! differently from the services that state the same sentence. Two renderings are that
-//! home's rather than the framework's, and both now reach this service: a `@pattern`
-//! requirement is quoted WITHOUT the whole-value anchors the model wraps it in
-//! (`::service_common::validation::unanchored`), and a COLLECTION that broke its `@length`
-//! is stated with no value at all. The CHECK is always the model's pattern as written;
-//! only the quoting changes.
+//! Only the ORDER is this module's. Everything else about how a refusal is stated — the
+//! counted envelope, the clause, the member path, the value the clause quotes and every
+//! other constraint class's requirement — is [`super::stated_refusal`]'s and the fleet's
+//! shared home's, so this service cannot word a constraint differently from the services
+//! that state the same sentence.
 
-use ::service_common::validation_message::{aws_validation_refusal, in_hashed_enum_order};
-use ::smithy_server_runtime::{Refusal, Refused};
+use ::service_common::validation_message::{hashed_enum_order, in_hashed_enum_order};
+use ::smithy_server_runtime::Violation;
 
-/// How this service states `refusal`, or `None` to keep the framework's wording.
+/// `violation` with an enumerated type's admissible values in the order this service lists
+/// them; every other violation class comes back untouched.
+pub(super) fn in_this_services_order(violation: &Violation) -> Violation {
+    in_hashed_enum_order(violation)
+}
+
+/// `declared`, an enumerated type's admissible values as the model declares them, in the
+/// order this service lists them.
 ///
-/// `None` for anything that is not an input-constraint refusal: an authentication failure
-/// is a different fault, with its own code and status, and nothing about it is this
-/// service's to word.
-pub(super) fn refused(refusal: &Refusal) -> Option<Refused> {
-    let Refusal::Invalid(violations) = refusal else {
-        return None;
-    };
-    // Each violation is re-ordered BEFORE the envelope words it: only the values of an
-    // enum clause move, and every other violation class comes back untouched.
-    let stated = Refusal::Invalid(violations.iter().map(in_hashed_enum_order).collect());
-    aws_validation_refusal(&stated)
+/// The same order [`in_this_services_order`] puts a reported member's own clause in, over
+/// the same shared derivation, so a set nested inside a clause stated at a COLLECTION member
+/// reads exactly like one stated at a member the walk reported.
+pub(super) fn stated_values(declared: &[String]) -> Vec<String> {
+    hashed_enum_order(declared)
+        .into_iter()
+        .map(str::to_string)
+        .collect()
 }

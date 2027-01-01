@@ -94,6 +94,17 @@ pub(crate) fn names(settings: &[Value]) -> Vec<String> {
         .collect()
 }
 
+/// A value the setting `entry` publishes admits: the first of its own value set where the
+/// report publishes one, and otherwise any value at all — a setting bounded to no set takes
+/// whatever the caller writes.
+pub(crate) fn admitted_value(entry: &Value) -> String {
+    entry
+        .pointer("/EnumValues")
+        .and_then(Value::as_array)
+        .and_then(|values| values.first())
+        .map_or_else(|| "1".to_string(), |value| text(value, ""))
+}
+
 #[tokio::test]
 async fn the_report_publishes_the_settings_of_the_named_engines_own_settings_structure() {
     let emulator = Emulator::new();
@@ -265,14 +276,18 @@ async fn the_published_set_is_the_one_a_connection_attribute_bag_is_held_to() {
     ];
 
     for (index, (engine_name, endpoint_type)) in rows.iter().enumerate() {
-        let published = names(&settings_of(&emulator, engine_name, engine_name).await);
+        let report = settings_of(&emulator, engine_name, engine_name).await;
+        let published = names(&report);
 
-        // A bag built out of the report's own first three names is accepted, and the created
-        // endpoint carries it.
-        let bag = published
+        // A bag built out of the report's own first three settings is accepted, and the created
+        // endpoint carries it. Each attribute is GIVEN a value its setting admits: a setting
+        // the report publishes a value set for takes one of those values and nothing else
+        // (`a_setting_published_with_a_value_set_takes_exactly_those_values`), whatever the
+        // name beside it would take.
+        let bag = report
             .iter()
             .take(3)
-            .map(|name| format!("{name}=1"))
+            .map(|entry| format!("{}={}", text(entry, "/Name"), admitted_value(entry)))
             .collect::<Vec<String>>()
             .join(";");
         let identifier = format!("settings-report-{index}");
@@ -372,8 +387,30 @@ async fn a_setting_published_with_a_value_set_takes_exactly_those_values() {
         );
     }
 
-    // And a value outside the advertised set is refused rather than stored.
-    for value in ["wal2json", "PGLOGICAL", ""] {
+    // A value the set carries in another spelling is the same value: DMS reads these values
+    // without regard to case or the characters separating their words — its own documentation
+    // writes them in more than one spelling — and the endpoint holds the spelling the model
+    // publishes.
+    let created = emulator
+        .ok(
+            "PGLOGICAL",
+            "CreateEndpoint",
+            &json!({
+                "EndpointIdentifier": "plugin-name-spelling",
+                "EndpointType": "source",
+                "EngineName": "postgres",
+                "PostgreSQLSettings": { "PluginName": "PGLOGICAL" },
+            }),
+        )
+        .await;
+    assert_eq!(
+        text(&created, "/Endpoint/PostgreSQLSettings/PluginName"),
+        "pglogical",
+        "case \"PGLOGICAL\": expected the endpoint to hold the modelled spelling, got {created}"
+    );
+
+    // And a value NO spelling of the advertised set names is refused rather than stored.
+    for value in ["wal2json", "pg-logical-2", ""] {
         let (status, response) = emulator
             .call(
                 "CreateEndpoint",

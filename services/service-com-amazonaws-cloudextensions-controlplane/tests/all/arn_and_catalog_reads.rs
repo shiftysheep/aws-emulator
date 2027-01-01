@@ -39,7 +39,12 @@ const TAG_BAD_SYNTAX: &str = "Invalid input resource arn: bad syntax";
 /// The sentence it answers for an ARN whose vendor field names another service.
 const TAG_FOREIGN_VENDOR: &str = "Invalid input resource arn: expected vendor cloudextensions";
 
-/// The class both of those refusals of the value carry.
+/// The sentence it answers for an ARN of this vendor that does not satisfy the ARN grammar
+/// the model declares (`Arn`, len 20..1011 over this service's own production): the layer
+/// read the value as an ARN, and no resource of this service can be named that way.
+const TAG_INVALID_ARN: &str = "Invalid input resource arn";
+
+/// The class every one of those refusals of the value carries.
 const TAG_BAD_REQUEST: &str = "BadRequestException";
 
 /// The class the layer's not-found carries, which is the layer's own and not one this model
@@ -132,10 +137,10 @@ struct ArnCase {
     message: &'static str,
 }
 
-/// RULE: the resolution decides the answer. A `resourceArn` of this vendor that resolves to
-/// no resource is the layer's not-found whatever its spelling — a value past the length any
-/// ARN of this service has among them — while an ARN of ANOTHER vendor, and a value that is
-/// no ARN at all, are refusals of the value itself.
+/// RULE: the resolution decides the answer. A `resourceArn` that satisfies the ARN grammar
+/// the model declares and resolves to no resource is the layer's not-found, while a value
+/// the layer refuses from its text alone — an ARN of ANOTHER vendor, one outside that
+/// grammar, and a value that is no ARN at all — is a refusal of the input itself.
 ///
 /// The rows span what the rule generalises over: the resource class an ARN names, the
 /// partition and account fields, a value past the modelled length and one below it, a value
@@ -148,14 +153,27 @@ async fn an_arn_that_names_no_resource_is_the_layers_not_found() {
 
     let rows = [
         ArnCase {
+            // Past the modelled `@length`, so no resource of this service can be named this
+            // way: the value is an input defect and nothing is looked up for it.
             case: "an ARN of this vendor far past the length the model declares",
             resource_arn: format!(
                 "arn:aws:cloudextensions:{REGION}:{ACCOUNT}:profiles/{}",
                 "a".repeat(1100)
             ),
-            status: 404,
-            class: TAG_NOT_FOUND_CLASS,
-            message: TAG_NOT_FOUND,
+            status: 400,
+            class: TAG_BAD_REQUEST,
+            message: TAG_INVALID_ARN,
+        },
+        ArnCase {
+            // Inside the length, and outside the production: the resource field of an ARN of
+            // this service names its collection in lowercase.
+            case: "an ARN of this vendor outside the production the model declares",
+            resource_arn: format!(
+                "arn:aws:cloudextensions:{REGION}:{ACCOUNT}:Profiles/{profile_id}"
+            ),
+            status: 400,
+            class: TAG_BAD_REQUEST,
+            message: TAG_INVALID_ARN,
         },
         ArnCase {
             case: "an ARN of this vendor naming a profile this account does not hold",

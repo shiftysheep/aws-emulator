@@ -177,7 +177,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // such a token is refused whatever the request named.
         let resume = crate::state::endpoint_cursor(
             input.next_token.as_deref(),
-            Self::NAME,
             &inventory,
             &region,
             Some(scope),

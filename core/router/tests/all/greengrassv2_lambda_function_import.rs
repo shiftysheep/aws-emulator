@@ -232,6 +232,56 @@ async fn create_function(
     );
 }
 
+/// Wait until `name` has settled out of the state its creation leaves it in: "During this
+/// time, you can't invoke or modify the function", so the configuration change below is
+/// refused until the creation has completed. The CONDITION is polled on the function's own
+/// configuration rather than waiting out the span.
+async fn await_active(router: &MultiServiceRouter, name: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        let (status, configuration) = lambda(
+            router,
+            "GET",
+            &format!("/2015-03-31/functions/{name}/configuration"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "setup: GetFunctionConfiguration({name:?}) must answer 200, got {status} \
+             {configuration}"
+        );
+        if text(&configuration, "/State") == "Active" {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "setup: {name:?} must leave the state its creation left it in, got {configuration}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+}
+
+/// `lambda:UpdateFunctionConfiguration` describing the function, which is what gives the
+/// publish that follows a snapshot of its own to freeze: "Lambda doesn't publish a version if
+/// the function's configuration and code haven't changed since the last version", and what
+/// that rule compares is the FUNCTION's own code and configuration — a description the publish
+/// request states overrides only the description of a version the call publishes.
+async fn describe_function(router: &MultiServiceRouter, name: &str, description: &str) {
+    await_active(router, name).await;
+    let (status, updated) = lambda(
+        router,
+        "PUT",
+        &format!("/2015-03-31/functions/{name}/configuration"),
+        Some(&json!({ "Description": description })),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "setup: UpdateFunctionConfiguration({name:?}) must answer 200, got {status} {updated}"
+    );
+}
+
 /// `lambda:PublishVersion`, optionally overriding the version's description — "a description
 /// for the version to override the description in the function configuration".
 async fn publish_version(
@@ -281,6 +331,11 @@ async fn publish_version(
 
 /// The published versions every row below reads: the first function's two versions, each with
 /// its own description, and the second function's one version, which carries none.
+///
+/// The first function's SECOND version follows a change to the function itself, because
+/// "Lambda doesn't publish a version if the function's configuration and code haven't changed
+/// since the last version" — publishing again with only another description on the request
+/// answers the version already standing.
 async fn published_versions(router: &MultiServiceRouter) -> Vec<Published> {
     create_function(
         router,
@@ -307,14 +362,10 @@ async fn published_versions(router: &MultiServiceRouter) -> Vec<Published> {
             Some(FIRST_VERSION_DESCRIPTION),
         )
         .await,
-        publish_version(
-            router,
-            FIRST_FUNCTION,
-            FIRST_HANDLER,
-            FIRST_RUNTIME,
-            Some(SECOND_VERSION_DESCRIPTION),
-        )
-        .await,
+        {
+            describe_function(router, FIRST_FUNCTION, SECOND_VERSION_DESCRIPTION).await;
+            publish_version(router, FIRST_FUNCTION, FIRST_HANDLER, FIRST_RUNTIME, None).await
+        },
         publish_version(router, SECOND_FUNCTION, SECOND_HANDLER, SECOND_RUNTIME, None).await,
     ]
 }

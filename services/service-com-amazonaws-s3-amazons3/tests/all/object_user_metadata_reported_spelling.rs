@@ -17,8 +17,10 @@
 //! Headers*) — and only its visible US-ASCII bytes reach a deserialized `Metadata` map at all,
 //! so a pair carrying a byte outside that set is stored as the ISO-8859-1 text its bytes spell
 //! rather than being dropped, and is reported as the RFC 2047 `Q` encoded word of that text,
-//! whose own UTF-8 bytes re-state the octets the write sent. Every value such a field value CAN
-//! carry — an encoded word a client wrote itself among them — comes back exactly as sent
+//! whose own UTF-8 bytes re-state the octets the write sent. A pair a field value CAN carry is
+//! stored as the text it states — an encoded word's own text where the client wrote one — and
+//! reported as that text, or as the `Q` word of it where a field cannot carry it, which is why a
+//! client that wrote the canonical word of its text reads that very word back
 //! ([`super::object_user_metadata_opaque_values`] pins that half over the value forms a request
 //! states as text).
 //!
@@ -29,13 +31,14 @@
 //! Every assertion drives a real SIGNED request at an emulator, so what is pinned is the wire
 //! behaviour over the bytes the write really put on the wire.
 
-use super::object_user_metadata_opaque_values::{canonical_word, reported_word, NOTE_HEADER};
+use super::object_user_metadata_opaque_values::{reported_word, NOTE_HEADER};
 use super::signed_request_bytes_as_sent::{emulator_holding, send, Reading, Signed};
 
 /// RULE: a pair carrying a byte outside the visible US-ASCII a text copy of a header value
 /// admits is stored as the ISO-8859-1 text its bytes spell and reported as the `Q` encoded word
-/// of that text, and a pair a response field value carries as itself — an encoded word the client
-/// spelled itself among them — comes back as sent.
+/// of that text, and a pair a response field value carries as itself comes back as the text it
+/// states — an encoded word as the word of the text it spells, which for the canonical spelling
+/// is the word the client sent.
 ///
 /// The rows differ along what the value's bytes carry: the ISO-8859-1 spelling of text with a
 /// space in it, bytes that spell no text in any other encoding, US-ASCII text, US-ASCII text
@@ -68,9 +71,9 @@ async fn a_pair_whose_bytes_are_not_us_ascii_is_reported_as_the_word_of_its_text
             "left\tright".to_string(),
         ),
         (
-            "a Q word in US-ASCII bytes, which comes back as the word that was sent",
+            "a Q word in US-ASCII bytes, which comes back as the word of the text it states",
             b"=?UTF-8?Q?caf=C3=A9?=".to_vec(),
-            canonical_word("=?UTF-8?Q?caf=C3=A9?="),
+            reported_word("caf\u{e9}"),
         ),
     ];
 

@@ -286,11 +286,11 @@ async fn every_not_found_carries_only_the_request_derived_message() {
             "MicroVM not found: microvm-00000000-0000-0000-0000-000000000000".to_string(),
         ),
         (
-            "auth token for a value that addresses no MicroVM of this API",
+            "auth token for a handle this API holds no MicroVM under",
             "POST",
             "/2025-09-09/microvms/no-such-microvm/auth-token".to_string(),
             Some(token_body.clone()),
-            "MicroVM not found: <invalid-microvm-id>".to_string(),
+            "MicroVM not found: no-such-microvm".to_string(),
         ),
         (
             "run from an image that does not exist",

@@ -244,53 +244,67 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await;
 
-        let mut store = state.lock();
-        store.settle_lifecycle();
-        store.settle_export_jobs();
-        // The same three decisions again, because the store is only this
-        // handler's for the span of a lock: a repeat under the same token, a
-        // data store deleted, or a store filled, while the output was being
-        // written is answered exactly as it would have been before the write —
-        // no job record has been persisted yet.
-        if let Some(answered) = replayed(&store, &input, &fingerprint)? {
-            return Ok(answered);
-        }
-        gate_datastore(&store, &input.datastore_id)?;
-        refuse_a_full_store(&store)?;
+        // The record this start persists, decided and written under the store lock —
+        // taken and dropped inside this block, so the publication that follows reaches
+        // EventBridge with no lock of this service held.
+        let output = {
+            let mut store = state.lock();
+            store.settle_lifecycle();
+            store.settle_export_jobs();
+            // The same three decisions again, because the store is only this
+            // handler's for the span of a lock: a repeat under the same token, a
+            // data store deleted, or a store filled, while the output was being
+            // written is answered exactly as it would have been before the write —
+            // no job record has been persisted yet.
+            if let Some(answered) = replayed(&store, &input, &fingerprint)? {
+                return Ok(answered);
+            }
+            gate_datastore(&store, &input.datastore_id)?;
+            refuse_a_full_store(&store)?;
 
-        let now = ::std::time::SystemTime::now();
-        // The status the clock owes this job is the one its run warrants, and
-        // the `Message` travels WITH that status, so the record cannot report
-        // failure text while it is still `SUBMITTED`.
-        let owed = run.owed();
-        let job = crate::state::ExportJob {
-            id: id.clone(),
-            datastore_id: input.datastore_id,
-            name: input.job_name,
-            // A job AWS answers in a non-terminal status owes the clock one
-            // transition. The due instant is stored on the record and
-            // materialised by whichever call reads it next; nothing sleeps.
-            status: crate::state::JobStatus::Submitted,
-            pending: Some((
-                ::std::time::Instant::now() + crate::state::EXPORT_JOB_RUN,
-                owed.0,
-                owed.1,
-            )),
-            submitted_at: crate::state::recorded_instant(now),
-            ended_at: None,
-            output_data_config: input.output_data_config,
-            data_access_role_arn: Some(input.data_access_role_arn),
-            message: None,
-            client_token: input.client_token,
-            request_fingerprint: fingerprint,
-        };
+            let now = ::std::time::SystemTime::now();
+            // The status the clock owes this job is the one its run warrants, and
+            // the `Message` travels WITH that status, so the record cannot report
+            // failure text while it is still `SUBMITTED`.
+            let owed = run.owed();
+            let job = crate::state::ExportJob {
+                id: id.clone(),
+                datastore_id: input.datastore_id,
+                name: input.job_name,
+                // A job AWS answers in a non-terminal status owes the clock one
+                // transition. The due instant is stored on the record and
+                // materialised by whichever call reads it next; nothing sleeps.
+                status: crate::state::JobStatus::Submitted,
+                pending: Some((
+                    ::std::time::Instant::now() + crate::state::EXPORT_JOB_RUN,
+                    owed.0,
+                    owed.1,
+                )),
+                submitted_at: crate::state::recorded_instant(now),
+                ended_at: None,
+                output_data_config: input.output_data_config,
+                data_access_role_arn: Some(input.data_access_role_arn),
+                message: None,
+                client_token: input.client_token,
+                request_fingerprint: fingerprint,
+            };
 
-        let output = StartFHIRExportJobOutput {
-            job_id: job.id.clone(),
-            job_status: job.status.as_wire().to_string(),
-            datastore_id: Some(job.datastore_id.clone()),
+            let output = StartFHIRExportJobOutput {
+                job_id: job.id.clone(),
+                job_status: job.status.as_wire().to_string(),
+                datastore_id: Some(job.datastore_id.clone()),
+            };
+            store.export_jobs.insert(id.clone(), job);
+            // AWS HealthLake publishes every status a FHIR job enters onto the
+            // account's default EventBridge bus, so the status this call answers
+            // with is published as the job entering it; the terminal one the clock
+            // still owes is published by the pump `publish_service_events` starts,
+            // so a client that waits on the bus instead of polling
+            // `DescribeFHIRExportJob` is woken when the job finishes.
+            store.queue_export_job_event(&id, now);
+            output
         };
-        store.export_jobs.insert(id, job);
+        crate::state::publish_service_events(ctx, &self.engine).await;
         Ok(output)
     }
 }

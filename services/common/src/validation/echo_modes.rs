@@ -196,6 +196,31 @@ pub(super) fn refusing_of_built_input(
                     // The same one read as `MappedRenderings`, quoting one leaf value up to
                     // the ceiling the service states: the lists are collected on the same
                     // condition and from the same built input.
+                    mapped_renderings_quoting_up_to(
+                        violations,
+                        input,
+                        schema,
+                        max_echo,
+                        StructureForm::MembersSet,
+                    )
+                }
+                Echoes::DeclaredMappedRenderingsQuotingUpTo(max_echo, shapes) => {
+                    // That same read, with a STRUCTURE rendered over every member its shape
+                    // declares: one body serves both, so the two structure forms cannot come
+                    // with two spellings of the read itself.
+                    mapped_renderings_quoting_up_to(
+                        violations,
+                        input,
+                        schema,
+                        max_echo,
+                        StructureForm::MembersDeclaredBy(shapes),
+                    )
+                }
+                Echoes::MappedRenderingsRenderingUpTo(max_positions, max_render) => {
+                    // The same one read as `MappedRenderingsOver`, keeping a composite's
+                    // rendering — and with it the value a clause quotes — up to the ceiling the
+                    // service states: the lists are collected on the same condition and from
+                    // the same built input.
                     let wanted = violations
                         .iter()
                         .any(|violation| list_of_element(&violation.path).is_some());
@@ -204,14 +229,16 @@ pub(super) fn refusing_of_built_input(
                     } else {
                         HashMap::new()
                     };
-                    let (violations, echoes) = echoed_over(
+                    let (violations, echoes) = echoed_over_rendering_up_to(
                         violations,
                         input,
                         schema,
-                        MAX_RECORDED_LEAVES,
+                        max_positions,
                         StructureForm::MembersSet,
                         MapForm::Entries,
-                        max_echo,
+                        max_render,
+                        max_render,
+                        SensitiveValues::Disclosed,
                         None,
                     )
                     .into_iter()
@@ -703,4 +730,47 @@ pub(super) fn refusing_of_built_input(
                     }
                 }
             }
+}
+
+/// The read both quoting modes of the MAPPED renderings run — `MappedRenderingsQuotingUpTo`
+/// and `DeclaredMappedRenderingsQuotingUpTo` — over the structure form each states.
+///
+/// One body for both, rather than one per mode: this crate is linked into every service and
+/// into the one test binary that links them all, so a second spelling of this walk is a
+/// second copy of it in every one of those links.
+///
+/// The lists are only ever READ for a violation found on a list ELEMENT, so a request that
+/// broke no such constraint pays nothing for them.
+fn mapped_renderings_quoting_up_to(
+    violations: Vec<Violation>,
+    input: &dyn SerializableStruct,
+    schema: &Schema,
+    max_echo: usize,
+    structures: StructureForm,
+) -> Refusing {
+    let wanted = violations
+        .iter()
+        .any(|violation| list_of_element(&violation.path).is_some());
+    let lists = if wanted {
+        submitted_lists(input, schema)
+    } else {
+        HashMap::new()
+    };
+    let (violations, echoes) = echoed_over(
+        violations,
+        input,
+        schema,
+        MAX_RECORDED_LEAVES,
+        structures,
+        MapForm::Entries,
+        max_echo,
+        None,
+    )
+    .into_iter()
+    .unzip();
+    Refusing {
+        violations,
+        lists,
+        echoes,
+    }
 }

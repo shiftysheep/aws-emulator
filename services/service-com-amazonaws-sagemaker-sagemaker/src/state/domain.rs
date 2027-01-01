@@ -128,10 +128,6 @@ pub fn app_network_access(app_network_access_type: &str) -> &'static str {
 /// EFS file system for the domain. Defaults to Enabled."
 pub const DEFAULT_HOME_EFS_FILE_SYSTEM_CREATION: &str = "Enabled";
 
-/// `TagPropagation`'s documented default: "Indicates whether custom tag propagation is
-/// supported for the domain. Defaults to DISABLED."
-pub const DEFAULT_TAG_PROPAGATION: &str = "DISABLED";
-
 /// A fresh `DomainId`: `d-` and the twelve lowercase characters the modelled `DomainId`
 /// pattern admits after it (`^d-(-*[a-z0-9]){1,61}$`).
 ///
@@ -300,24 +296,45 @@ pub fn resolved_default_user_settings(mut settings: UserSettings) -> UserSetting
     settings
 }
 
+/// `AutoMountHomeEFS`'s resolved value for a USER PROFILE whose write named none: the
+/// domain's value applies to the profile — recorded behaviour. It is the one member of the
+/// enum the model reserves for a profile ("The DefaultAsDomain value is only supported for
+/// user profiles. Do not use the DefaultAsDomain value when setting this parameter for a
+/// domain.", `smithy_query(query="shape", shape="UserSettings", member="AutoMountHomeEFS")`),
+/// which is why a profile resolves to it where a DOMAIN resolves to
+/// [`DEFAULT_AUTO_MOUNT_HOME_EFS`].
+pub const USER_PROFILE_AUTO_MOUNT_HOME_EFS: &str = "DefaultAsDomain";
+
 /// A user profile's `UserSettings` as a write STORES them, i.e. what every reader of the
-/// profile reports: exactly the collection the write carried, and NOTHING where it carried
-/// none.
+/// profile reports: the collection the write carried, with each member the service resolves
+/// for a PROFILE filled in, and NOTHING where the write carried no collection at all.
 ///
 /// `UserSettings` is an optional member of a profile with no modelled default
 /// (`smithy_query(query="operation", operation="DescribeUserProfile")`), and whether it is
 /// there is what tells a client that the profile overrides its domain's defaults from that it
-/// inherits them — so a profile whose write named no settings carries none, and no member
-/// inside the collection is filled in for a request that did not state it. (A DOMAIN's
-/// `DefaultUserSettings` is a different member: it is required on that create, so every domain
-/// carries the collection and the members SageMaker resolves for a domain are resolved there,
-/// [`resolved_default_user_settings`].)
+/// inherits them — so a profile whose write named no settings carries none. Inside a
+/// collection the write DID carry, the member the service resolves for a profile is reported
+/// as resolved rather than as absent:
+///
+/// * `AutoMountHomeEFS` — whether the home EFS volume is auto-mounted, which for a profile
+///   that does not state it is the domain's own value
+///   ([`USER_PROFILE_AUTO_MOUNT_HOME_EFS`]).
+///
+/// Every value the write DID carry is kept exactly as it was sent: this fills gaps and
+/// overrides nothing. (A DOMAIN's `DefaultUserSettings` is a different member: it is required
+/// on that create, so every domain carries the collection and the members SageMaker resolves
+/// for a domain are resolved there, [`resolved_default_user_settings`].)
 ///
 /// Named here, beside the domain's own resolution, so the create and the update of one profile
 /// cannot store the collection differently and so this one decision has one place.
 #[must_use]
 pub fn stored_user_profile_settings(settings: Option<UserSettings>) -> Option<UserSettings> {
-    settings
+    settings.map(|mut settings| {
+        settings
+            .auto_mount_home_efs
+            .get_or_insert_with(|| USER_PROFILE_AUTO_MOUNT_HOME_EFS.to_string());
+        settings
+    })
 }
 
 /// How `CreateDomain` states that the request named no network for the domain to
@@ -533,10 +550,12 @@ pub fn app_network_access_type_locked_by_apps(arn: &str) -> String {
 /// the member-creates they make are refused; a test that needs the domain settled sets the
 /// stored instant itself.
 ///
-/// The members the request did not carry stay `None`: the model documents a default for
-/// `AppNetworkAccessType`, `HomeEfsFileSystemCreation` and `TagPropagation` only, so
-/// those three are resolved ONCE here on the write path and every other optional member
-/// is reported exactly as the create sent it rather than as a value nobody asked for.
+/// The members the request did not carry stay `None`: `AppNetworkAccessType` and
+/// `HomeEfsFileSystemCreation` are resolved ONCE here on the write path, because each one
+/// decides what this domain's create PROVISIONS — the network its apps run in and whether
+/// it is given a home volume at all — so the domain carries a value for them whatever the
+/// request said. Every other optional member is reported exactly as the create sent it
+/// rather than as a value nobody asked for.
 /// `tags` is stored so a later `ListTags` reports what the create carried.
 #[derive(Debug, Clone)]
 pub struct Domain {
@@ -564,7 +583,12 @@ pub struct Domain {
     /// derived count, so a uid is never handed to a second member even after the first one is
     /// deleted.
     pub home_efs_uids_allocated: u32,
-    pub tag_propagation: String,
+    /// Whether custom tag propagation is configured for this domain, i.e. what
+    /// `TagPropagation` reports. `None` until a `CreateDomain` or an `UpdateDomain`
+    /// supplied a value: nothing this domain holds is decided by the setting, so a domain
+    /// whose writes never named it holds no value for it and the member is reported by
+    /// neither reader rather than as a setting nobody chose.
+    pub tag_propagation: Option<String>,
     pub status: String,
     /// Why this domain is in a failure status, i.e. the `FailureReason` a reader reports
     /// beside the status. `None` until the clock settles a domain whose provisioning could

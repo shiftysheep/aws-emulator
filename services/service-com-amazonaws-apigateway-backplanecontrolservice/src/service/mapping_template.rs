@@ -216,6 +216,26 @@ impl Overrides {
         }
     }
 
+    /// Apply every HEADER this side states over `carried`, the header field lines the request
+    /// or response being built already carries.
+    ///
+    /// An override is FINAL: it replaces whatever was carried under that name — a name a
+    /// mapping already put there carries the overriding value alone — and a name nothing
+    /// carried is appended on its own. A header name is compared without regard to case, as
+    /// HTTP compares one, and the stated spelling is the one that travels.
+    ///
+    /// The ONE reading of that application, because it is one rule wherever the parameters of
+    /// an integration request are assembled: the onward request of an `HTTP` integration
+    /// ([`crate::service::invoke::http_integration`]) and the headers an `AWS` integration
+    /// carries to the service it calls ([`crate::service::invoke::aws_integration`]) apply it
+    /// alike.
+    pub fn apply_to_headers(&self, carried: &mut Vec<(String, String)>) {
+        for (name, value) in &self.header {
+            carried.retain(|(held, _)| !held.eq_ignore_ascii_case(name));
+            carried.push((name.clone(), value.clone()));
+        }
+    }
+
     /// The value this side carries for the override member path `member`, or `None` when it
     /// states nothing for it.
     ///

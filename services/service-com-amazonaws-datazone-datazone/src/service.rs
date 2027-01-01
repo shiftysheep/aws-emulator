@@ -256,10 +256,11 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
     }
 
     fn can_handle(&self, parts: &http::request::Parts) -> bool {
-        // The data portal a domain reports (`portalUrl`) is addressed by its HOST — the
-        // host this service itself published, naming the domain, the service and the Region
-        // over the address this emulator answers on — or by the plane PATH that reaches the
-        // same portal on this emulator's own endpoint. A request for it may resolve
+        // The data portal a domain reports (`portalUrl`) is addressed by the plane PATH on
+        // this emulator's own endpoint — the address a response publishes — or by the HOST a
+        // portal is known by, naming the domain, the studio and the Region over the portal
+        // domain, for a client whose own resolver sends that name here. A request for it may
+        // resolve
         // no routing key of its own — a client holding a URL addresses it by address, which
         // names no service — so this claim is what decides that this service's model,
         // protocol and envelope answer it. It opens no surface: `can_handle` only selects the

@@ -88,18 +88,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-arcregionswitch-arcregi
 // here — hence the `ListPlanExecutionsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-// `InternalServerException` and `IllegalArgumentException` — shapes the SERVICE models,
-// which this operation does not list — are widened in through `extra_errors`, so an
-// unreachable shared store has a modelled server failure to answer with, and a `nextToken`
-// this service never issued is refused with the shape it models for an invalid argument.
+// `InternalServerException` — a shape the SERVICE models, which this operation does not
+// list — is widened in through `extra_errors`, so an unreachable shared store has a
+// modelled server failure to answer with. A `nextToken` this service never issued is
+// refused through the shared page-marker refusal, which is not one of this operation's
+// modelled shapes.
 #[smithy_macros::operation_error(
     "com.amazonaws.arcregionswitch#ListPlanExecutions",
-    extra_errors = ["IllegalArgumentException", "InternalServerException"]
+    extra_errors = ["InternalServerException"]
 )]
 #[derive(Debug)]
 pub enum ListPlanExecutionsErrorModeled {
     AccessDeniedException(AccessDeniedException),
-    IllegalArgumentException(IllegalArgumentException),
     InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
 }
@@ -122,6 +122,15 @@ pub type ListPlanExecutionsError =
 impl From<ListPlanExecutionsErrorModeled> for ListPlanExecutionsError {
     fn from(modeled: ListPlanExecutionsErrorModeled) -> Self {
         Self::Scaffolded(crate::scaffolded::Scaffolded::Modeled(modeled))
+    }
+}
+
+/// The same for a refusal the scaffold channel words (`Scaffolded::validation`).
+impl From<crate::scaffolded::Scaffolded<ListPlanExecutionsErrorModeled>>
+    for ListPlanExecutionsError
+{
+    fn from(scaffolded: crate::scaffolded::Scaffolded<ListPlanExecutionsErrorModeled>) -> Self {
+        Self::Scaffolded(scaffolded)
     }
 }
 
@@ -175,15 +184,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The token names the execution the walk last served; a value this service did not
-        // serialise carries no such execution, so it is an invalid argument, refused with
-        // the shape this service models for one, in this service's one wording for that.
-        let resume_after = crate::state::next_token_key(input.next_token.as_deref()).map_err(
-            |message| {
-                ListPlanExecutionsErrorModeled::IllegalArgumentException(
-                    IllegalArgumentException { message },
-                )
-            },
-        )?;
+        // serialise carries no such execution, so it is refused as every paginated operation
+        // of this service refuses an unusable page marker.
+        let resume_after = crate::state::resume_after(input.next_token.as_deref())?;
         // `maxResults` is `@range(1..100)` with `@default: 100`, so a deserialized input
         // always carries a page size inside that range.
         let page_size = crate::state::page_size(Some(input.max_results));

@@ -9,9 +9,9 @@
 
 use super::*;
 
-// Parts of this module, split off so no file in this crate runs past the project's length
-// limit. Everything they declare is re-exported right here, so every path that named one of
-// those shapes still resolves.
+// The parts this module is split into, so no file in this crate runs past the project's
+// length limit. Everything each part declares is re-exported here, so every path that
+// named one of those shapes still resolves.
 mod cluster_shapes;
 mod studio_settings_shapes;
 mod wire_value_sets;
@@ -1639,6 +1639,12 @@ pub struct GlobalInferenceGatewayRoutingWeights {
 #[derive(Debug, Clone, Default)]
 pub struct HubS3StorageConfig {
     pub s3_output_path: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#HubSecurityConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct HubSecurityConfig {
+    pub kms_key_id: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#UiTemplate")]

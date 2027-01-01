@@ -3,19 +3,22 @@
 //! The BULK migration-planning surface and the onboarding call it needs, end to end over
 //! HTTP.
 //!
-//! THE RULE UNDER TEST: the account this emulator serves is one this service is initialized in,
+//! THE RULE UNDER TEST: the account this emulator serves is one this service is initialized in
+//! from the moment the store comes up, and an account a concluded `InitializeService` recorded is
+//! one as well,
 //! so every operation of the bulk surface whose model declares `UninitializedAccountException`
 //! answers a request acting on it by the operation's
 //! OWN contract — `CreateWave` mints its wave, `StartImport` starts the import of the object it
 //! was pointed at, `StartExport` starts the export of the account's records, and the listings
-//! answer their items list — whether or not an `InitializeService` call was made first, while an
-//! account this store holds no initialization of is refused.
+//! answer their items list — while an
+//! account this store holds no initialization of is refused, which is where the served account's
+//! record taken back out leaves it.
 //!
 //! The rows differ along what the rule generalises over: WHICH gated entry point of the bulk
 //! surface is called (a create, the two task starters, three listings), the FORM of the request
 //! (members present or absent, a `clientToken`, tags, the destination key), WHICH answer the
 //! operation owes it (a 201, the modelled 202 with a task, a 200 items list), HOW MANY records
-//! the sheet an import places and WHETHER the client made the onboarding call at all.
+//! the sheet an import places and WHETHER the account's initialization is recorded.
 //!
 //! What this suite adds to its siblings is the BULK surface read as one table:
 //! `import_runs_without_onboarding.rs`
@@ -137,9 +140,11 @@ fn bulk_calls() -> Vec<BulkCall> {
     ]
 }
 
-/// RULE: every gated entry point of the bulk surface answers the served account by the
-/// operation's own contract — with no onboarding call made and after one alike, the record being
-/// what decides it — and answers the account refusal once that record is taken back out.
+/// RULE: every gated entry point of the bulk surface answers the account whose initialization
+/// this service holds a record of by the operation's own contract — the record being what decides
+/// it — and answers the account refusal while it holds none: the served account comes up holding
+/// one, the client's own call records it again, and taking it back out is what refuses the same
+/// calls.
 #[tokio::test]
 async fn the_bulk_surface_serves_the_account_this_emulator_serves() {
     // (how the store stands, whether it holds the account's initialization)
@@ -153,9 +158,12 @@ async fn the_bulk_surface_serves_the_account_this_emulator_serves() {
             // this row's precondition left in the store.
             let emulator = Imports::fresh().await;
             emulator.stage(SHEET_KEY, SHEET).await;
-            if precondition == "the client's own onboarding call made" {
+            if precondition != "a store nothing has been called on" {
                 emulator.initialize().await;
-            } else if !onboarded {
+            }
+            if !onboarded {
+                // A store comes up holding the served account's initialization, so a row about
+                // an account holding none takes that record back out.
                 emulator.withdraw_initialization();
             }
 
@@ -179,14 +187,14 @@ async fn the_bulk_surface_serves_the_account_this_emulator_serves() {
             }
             assert_eq!(
                 status, call.served_status,
-                "case {:?} ({precondition}): the served account must be answered {}, got {status} \
-                 with {answer:?}",
+                "case {:?} ({precondition}): the onboarded account must be answered {}, got \
+                 {status} with {answer:?}",
                 call.case, call.served_status
             );
             assert_ne!(
                 error_code(&answer),
                 UNINITIALIZED,
-                "case {:?} ({precondition}): the served account must never be told it is \
+                "case {:?} ({precondition}): an onboarded account must never be told it is \
                  uninitialized, got {answer:?}",
                 call.case
             );

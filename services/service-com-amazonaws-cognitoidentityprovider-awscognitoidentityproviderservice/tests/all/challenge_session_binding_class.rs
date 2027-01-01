@@ -6,27 +6,30 @@
 //!
 //! The rule under test: **a challenge response resolves its `Session` before
 //! anything it carries: a session this service DID issue that this request may
-//! not answer with — one issued for another app client, one presented with
-//! `ChallengeResponses.USERNAME` naming another user than the session was
-//! started for, or one whose user may no longer sign in at all — is refused as a
-//! session that is not this request's: `NotAuthorizedException` with "Invalid
-//! session for the user.", the class "thrown when a user isn't authorized"
+//! not answer with — one presented with `ChallengeResponses.USERNAME` naming
+//! another user than the session was started for, or one whose user may no longer
+//! sign in at all — is refused as a session that is not this request's:
+//! `NotAuthorizedException` with "Invalid session for the user.", the class
+//! "thrown when a user isn't authorized"
 //! (`smithy_query(query="shape",shape="NotAuthorizedException")`), and NOT the
-//! code/session mismatch a value this service never issued earns. No such
-//! refusal SPENDS the session it resolved, and none of them moves the user it
-//! named.**
+//! code/session mismatch a value this service never issued earns. A session issued
+//! in ANOTHER pool names a user this pool does not hold, which is the user that
+//! cannot be found; a session of another APP CLIENT of the same pool is this
+//! request's — the session identifies the user and the pool, not one app client.
+//! No such refusal SPENDS the session it resolved, and none of them moves the user
+//! it named.**
 //!
 //! What this suite adds to the classification table the sibling suite
-//! `challenge_session_refusal_class.rs` drives (a session of another app client,
-//! of another pool, of another user, and a value nothing issued at each modelled
-//! `SessionType` bound): the refusals of the same response that must stay
-//! separate from the session-binding one, the state of the user a refused
-//! response named, the user DEACTIVATED while its challenge stood — refused
-//! without anything about the user, with the session still answerable once it
-//! may sign in again — and the outstanding challenge session a sign-out of its
-//! user leaves standing, since a sign-out invalidates the TOKENS a user holds
-//! and an outstanding challenge is none of them. Each is driven through both
-//! operations that answer a challenge where both can carry it.
+//! `challenge_session_refusal_class.rs` drives (a session of another pool, of
+//! another user, and a value nothing issued at each modelled `SessionType`
+//! bound): the refusals of the same response that must stay separate from the
+//! session-binding one, the state of the user a refused response named, the user
+//! DEACTIVATED while its challenge stood — refused without anything about the
+//! user, with the session still answerable once it may sign in again — and the
+//! outstanding challenge session a sign-out of its user leaves standing, since a
+//! sign-out invalidates the TOKENS a user holds and an outstanding challenge is
+//! none of them. Each is driven through both operations that answer a challenge
+//! where both can carry it.
 //!
 //! Every pool, app client, user and session here is real: it comes from
 //! `CreateUserPool`, `CreateUserPoolClient`, `AdminCreateUser` and
@@ -350,7 +353,7 @@ async fn the_other_refusals_of_the_same_response_keep_their_own_classes() {
 async fn a_refused_response_leaves_the_user_it_named_where_it_stood() {
     let router = router();
     let here = fixture(&router, "binding-user-state").await;
-    let other_client = app_client(&router, &here.user_pool_id, "binding-user-state-other").await;
+    let elsewhere_pool = fixture(&router, "binding-user-state-other-pool").await;
 
     // The user the refused responses name, and the user whose session they
     // present: a refusal moves neither.
@@ -358,27 +361,38 @@ async fn a_refused_response_leaves_the_user_it_named_where_it_stood() {
     let issued_to = "binding-user-state-issued";
     user(&router, &here.user_pool_id, named).await;
     user(&router, &here.user_pool_id, issued_to).await;
+    user(&router, &elsewhere_pool.user_pool_id, named).await;
     let session =
         challenge_session(&router, &here.user_pool_id, &here.client_id, issued_to).await;
-    let elsewhere =
-        challenge_session(&router, &here.user_pool_id, &other_client, named).await;
+    // A session of ANOTHER pool, started for a user of that pool.
+    let elsewhere = challenge_session(
+        &router,
+        &elsewhere_pool.user_pool_id,
+        &elsewhere_pool.client_id,
+        named,
+    )
+    .await;
 
-    // The rows differ along which binding fails: the app client the session was
-    // issued for, or the user it was started for.
-    for (case, presented, responded_for) in [
+    // The rows differ along which binding fails: the POOL the session was issued in
+    // — whose user this pool does not hold — or the user the response names.
+    for (case, presented, responded_for, code, message) in [
         (
-            "a session issued for another app client",
+            "a session issued in another pool",
             elsewhere.as_str(),
             named,
+            "UserNotFoundException",
+            "User does not exist.",
         ),
         (
             "a response naming another user",
             session.as_str(),
             named,
+            NOT_AUTHORIZED,
+            SESSION_NOT_FOR_THIS_REQUEST,
         ),
     ] {
-        // Every row names THIS app client, so the first fails on the session's
-        // own app client and the second on the user the response names.
+        // Every row names THIS app client, so the first fails on the pool the
+        // session was issued in and the second on the user the response names.
         let body = response_body(
             "AdminRespondToAuthChallenge",
             &here.user_pool_id,
@@ -390,8 +404,8 @@ async fn a_refused_response_leaves_the_user_it_named_where_it_stood() {
         let (status, payload) = call(&router, "AdminRespondToAuthChallenge", &body).await;
         assert_eq!(
             (status, error_code(&payload), error_message(&payload)),
-            (REFUSED, NOT_AUTHORIZED, SESSION_NOT_FOR_THIS_REQUEST),
-            "case {case:?}: expected the session-binding class, got {status} with {payload}"
+            (REFUSED, code, message),
+            "case {case:?}: expected {code} {message:?}, got {status} with {payload}"
         );
 
         // The user the response named still stands where the challenge left it:

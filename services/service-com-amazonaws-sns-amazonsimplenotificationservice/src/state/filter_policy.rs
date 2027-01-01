@@ -38,6 +38,7 @@
 //!   walker alone, so no part of a policy names anything to call, load or evaluate, and
 //!   nothing here opens a socket, a process, a file or an environment lookup.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use serde_json::Value;
@@ -1245,23 +1246,67 @@ enum Source<'a> {
 }
 
 impl Source<'_> {
-    /// The values the property `name` holds, or `None` when the source does not carry
-    /// that property at all — which is what the `exists` operator asks about.
+    /// The values the property `name` holds, and what `{"exists": …}` finds of that
+    /// property ([`Presence`]).
+    ///
+    /// Both answers come from ONE reading of the property, because they are two sides of
+    /// the same question: a property the source carries in a form this part of the message
+    /// does not define holds nothing a condition can compare, and is nothing the presence
+    /// test reads either. The values are `None` when the source does not carry the property
+    /// at all, and when it carries it in such a form.
     ///
     /// A property may hold SEVERAL values (a `String.Array` message attribute, a JSON
     /// array in the body), and a condition matching any one of them matches the
     /// property.
-    fn property(&self, name: &str) -> Option<Vec<Value>> {
+    fn read(&self, name: &str) -> (Option<Vec<Value>>, Presence) {
         // At most [`MAX_VALUES_PER_PROPERTY`] values of the property are read, so the list
         // a caller publishes cannot grow the matching (or the copy it makes) without
         // limit.
         match self {
-            Source::Attributes(attributes) => attributes.get(name).map(attribute_values),
-            Source::Body(Value::Object(members)) => members.get(name).map(|value| match value {
-                Value::Array(items) => items.iter().take(MAX_VALUES_PER_PROPERTY).cloned().collect(),
-                other => vec![other.clone()],
-            }),
-            Source::Body(_) => None,
+            Source::Attributes(attributes) => {
+                if attributes.is_empty() {
+                    // A message published with NO attributes at all carries nothing of the
+                    // part this policy reads, so neither flag holds of any property of it.
+                    return (None, Presence::Unreadable);
+                }
+                let Some(attribute) = attributes.get(name) else {
+                    return (None, Presence::Absent);
+                };
+                match attribute_values(attribute) {
+                    Some(values) => (Some(values), Presence::Present),
+                    // An attribute carrying its value in a form its own declared type does
+                    // not define holds nothing to compare, and nothing `exists` reads
+                    // ([`attribute_values`]).
+                    None => (None, Presence::Unreadable),
+                }
+            }
+            Source::Body(Value::Object(members)) => {
+                if members.is_empty() {
+                    return (None, Presence::Unreadable);
+                }
+                let Some(held) = members.get(name) else {
+                    return (None, Presence::Absent);
+                };
+                let values = match held {
+                    Value::Array(items) => items
+                        .iter()
+                        .take(MAX_VALUES_PER_PROPERTY)
+                        .map(written_value)
+                        .collect(),
+                    one => vec![written_value(one)],
+                };
+                // A key present with a LEAF value is what `exists` reads; one holding a
+                // composite is an intermediate node, which the operator does not read
+                // — and which is not absent either.
+                let presence = if holds_a_leaf(held) {
+                    Presence::Present
+                } else {
+                    Presence::Unreadable
+                };
+                (Some(values), presence)
+            }
+            // A body that is not a JSON object holds no property to read.
+            Source::Body(_) => (None, Presence::Unreadable),
         }
     }
 
@@ -1293,39 +1338,6 @@ impl Source<'_> {
                 .filter(|item| item.is_object())
                 .collect(),
             _ => Vec::new(),
-        }
-    }
-
-    /// What `{"exists": …}` finds of the property `name` in this source ([`Presence`]).
-    fn presence(&self, name: &str) -> Presence {
-        match self {
-            Source::Attributes(attributes) => {
-                if attributes.is_empty() {
-                    // A message published with NO attributes at all carries nothing of the
-                    // part this policy reads, so neither flag holds of any property of it.
-                    return Presence::Unreadable;
-                }
-                if attributes.contains_key(name) {
-                    Presence::Present
-                } else {
-                    Presence::Absent
-                }
-            }
-            Source::Body(Value::Object(members)) => {
-                if members.is_empty() {
-                    return Presence::Unreadable;
-                }
-                match members.get(name) {
-                    // A key present with a LEAF value is what `exists` reads; one holding a
-                    // composite is an intermediate node, which the operator does not read
-                    // — and which is not absent either.
-                    Some(value) if holds_a_leaf(value) => Presence::Present,
-                    Some(_) => Presence::Unreadable,
-                    None => Presence::Absent,
-                }
-            }
-            // A body that is not a JSON object holds no property to read.
-            Source::Body(_) => Presence::Unreadable,
         }
     }
 }
@@ -1366,7 +1378,8 @@ fn holds_a_leaf(value: &Value) -> bool {
     }
 }
 
-/// One message attribute as the values a filter policy matches it against.
+/// One message attribute as the values a filter policy matches it against, or `None` when
+/// the attribute takes part in no match at all — neither a comparison nor the presence test.
 ///
 /// "String.Array – Strings, numbers, true, false and null" (`MessageAttributeValue`
 /// doc): an array-typed attribute holds every element as a value of its own, so a
@@ -1382,38 +1395,63 @@ fn holds_a_leaf(value: &Value) -> bool {
 /// member (admitted by `anything-but`) from a `String` holding the text of the same array
 /// (withheld), whose set would otherwise depend on whether the publisher's text happens to
 /// parse as JSON.
-fn attribute_values(value: &MessageAttributeValue) -> Vec<Value> {
+///
+/// A declared type is also a promise about the FORM of the value, and `String.Array` is the
+/// one type whose form is a document: its value is the JSON of the list the type names — an
+/// array of the scalars the doc above lists, or one such scalar, which is the list of that
+/// one value. A value outside that grammar — text that is no JSON, an object, an array
+/// holding a composite — is no list at all, so the attribute holds nothing a policy can read
+/// and takes part in NO match, the `exists` test included: the publish is served and the
+/// value is delivered as it was sent, but no condition is applied to a list that was never
+/// written.
+fn attribute_values(value: &MessageAttributeValue) -> Option<Vec<Value>> {
     let Some(text) = value.string_value.as_deref() else {
-        return Vec::new();
+        return Some(Vec::new());
     };
-    let as_text = || vec![Value::String(text.to_string())];
+    let as_text = || Some(vec![Value::String(text.to_string())]);
     // The custom label a publisher may append to a data type does not change what the
     // value MEANS, so the type is read without it.
     match super::attribute_data_type(value) {
         super::NUMBER_DATA_TYPE => match serde_json::from_str::<Value>(text) {
-            Ok(number @ Value::Number(_)) => vec![number],
+            Ok(number @ Value::Number(_)) => Some(vec![number]),
             // A `Number` whose value is not a number this service can read is matched as
             // the text the publisher sent, which is all there is of it.
             _ => as_text(),
         },
         super::STRING_DATA_TYPE if value.data_type == super::STRING_ARRAY_DATA_TYPE => {
             match serde_json::from_str::<Value>(text) {
-                Ok(Value::Array(items)) => {
-                    items.into_iter().take(MAX_VALUES_PER_PROPERTY).collect()
-                }
-                _ => as_text(),
+                // The members are read as the document WRITES them ([`written`]), the way
+                // every value a JSON document carries is read here.
+                Ok(Value::Array(items)) if items.iter().all(is_a_scalar) => Some(
+                    items
+                        .iter()
+                        .take(MAX_VALUES_PER_PROPERTY)
+                        .map(written_value)
+                        .collect(),
+                ),
+                // One scalar is the list of that one value.
+                Ok(ref scalar) if is_a_scalar(scalar) => Some(vec![written_value(scalar)]),
+                // Anything else is no list of values at all (see the doc above).
+                _ => None,
             }
         }
         // A `String` is ONE value, so its text is never read as the list a `String.Array`
         // spells the same way: text that reads as a JSON array holds no value to compare
         // (see the doc above).
         super::STRING_DATA_TYPE => match serde_json::from_str::<Value>(text) {
-            Ok(Value::Array(_)) => Vec::new(),
+            Ok(Value::Array(_)) => Some(Vec::new()),
             _ => as_text(),
         },
-        super::BINARY_DATA_TYPE => Vec::new(),
+        super::BINARY_DATA_TYPE => Some(Vec::new()),
         _ => as_text(),
     }
+}
+
+/// Whether `value` is one of the SCALARS a list of values may hold: "Strings, numbers, true,
+/// false and null" (`MessageAttributeValue$DataType` doc), which is every JSON value that is
+/// not a document of its own.
+fn is_a_scalar(value: &Value) -> bool {
+    !matches!(value, Value::Object(_) | Value::Array(_))
 }
 
 /// Whether `source` satisfies the policy `policy`: EVERY property the policy names is
@@ -1464,8 +1502,7 @@ fn matches_policy(
                     )
             }),
             Value::Array(conditions) => {
-                let held = source.property(name);
-                let presence = source.presence(name);
+                let (held, presence) = source.read(name);
                 conditions.iter().any(|condition| {
                     matches_condition(condition, held.as_deref(), presence, budget)
                 })
@@ -1538,29 +1575,61 @@ fn matches_operator(
         // carry has none.
         return false;
     };
-    match name.as_str() {
+    matches_value_operator(name, argument, values, budget)
+}
+
+/// Whether the operator `name`, reading `argument`, holds for any of the values `values`
+/// the judged property holds.
+///
+/// This is every operator that judges a VALUE — each of the vocabulary but the presence
+/// test, which asks about the property itself and so is answered by [`matches_operator`]
+/// alone. It is reached twice: for a condition of a policy property, and for the one
+/// operator a negation nests ([`matches_any`]), which judges the same value by the same
+/// reading.
+fn matches_value_operator(
+    name: &str,
+    argument: &Value,
+    values: &[Value],
+    budget: &mut MatchBudget,
+) -> bool {
+    match name {
         PREFIX_OPERATOR => values.iter().any(|value| {
             matches_affix(value, argument, budget, |held, affix| held.starts_with(affix))
         }),
         SUFFIX_OPERATOR => values.iter().any(|value| {
             matches_affix(value, argument, budget, |held, affix| held.ends_with(affix))
         }),
-        EQUALS_IGNORE_CASE_OPERATOR => values.iter().any(|value| {
-            let (Some(held), Some(wanted)) = (value.as_str(), argument.as_str()) else {
+        EQUALS_IGNORE_CASE_OPERATOR => {
+            let Some(wanted) = argument.as_str() else {
                 return false;
             };
-            // Only the argument's own length is ever compared.
-            budget.charge_bytes(wanted.len()) && held.eq_ignore_ascii_case(wanted)
-        }),
-        WILDCARD_OPERATOR => values.iter().any(|value| {
-            let (Some(held), Some(pattern)) = (value.as_str(), argument.as_str()) else {
+            // The pattern is compared in the form the policy document writes it
+            // ([`written`]), read ONCE for the whole condition rather than once per value
+            // the property holds.
+            let wanted = written(wanted);
+            values.iter().any(|value| {
+                let Some(held) = value.as_str() else {
+                    return false;
+                };
+                // Only the pattern's own length is ever read.
+                budget.charge_bytes(wanted.len()) && held.eq_ignore_ascii_case(&wanted)
+            })
+        }
+        WILDCARD_OPERATOR => {
+            let Some(pattern) = argument.as_str() else {
                 return false;
             };
-            // The match walks the pattern and the value once each, so both lengths are
-            // what it reads.
-            budget.charge_bytes(pattern.len().saturating_add(held.len()))
-                && ::service_common::event_pattern::matches_wildcard(pattern, held)
-        }),
+            let pattern = written(pattern);
+            values.iter().any(|value| {
+                let Some(held) = value.as_str() else {
+                    return false;
+                };
+                // The match walks the pattern and the value once each, so both lengths are
+                // what it reads.
+                budget.charge_bytes(pattern.len().saturating_add(held.len()))
+                    && ::service_common::event_pattern::matches_wildcard(&pattern, held)
+            })
+        }
         // A NEGATED condition: the message is withheld when the argument matches, and
         // also when the budget ran out before the argument could be judged.
         ANYTHING_BUT_OPERATOR => values
@@ -1581,25 +1650,58 @@ fn matches_operator(
     }
 }
 
-/// Whether `value` is one of the values `wanted` names: one value, or any of a list of
-/// them — the argument form `anything-but` takes, which may itself be an operator object.
+/// Whether `value` is one of the values `wanted` names: one value, any of a list of
+/// them, or the one the operator it nests picks out — the argument forms `anything-but`
+/// takes.
 ///
-/// Each option the argument lists is a comparison of its own, so each is charged.
+/// The nested operator is handed ONE pattern, or a LIST of them, and the negation then
+/// excludes what ANY of those patterns picks out: that is the form the grammar admits
+/// wherever an operator nests inside the negation, which is why a policy listing several
+/// case-folded values under one `anything-but` is read as the values it names rather than
+/// as a condition nothing satisfies. Each option and each pattern is a comparison of its
+/// own, so each is charged.
 fn matches_any(wanted: &Value, value: &Value, budget: &mut MatchBudget) -> bool {
     match wanted {
         Value::Array(options) => options
             .iter()
             .any(|option| budget.charge(1) && equals(value, option)),
         Value::Object(operator) => {
+            let one_operator = operator.iter().next().filter(|_| operator.len() == 1);
+            let Some((name, nested)) = one_operator else {
+                // An operator object carries exactly one operator; a negation of anything
+                // else excludes no value, so the condition it sits in is not applied and
+                // the message is withheld.
+                return true;
+            };
+            if !NEGATABLE_OPERATORS.contains(&name.as_str()) {
+                // An operator the negation cannot read names nothing it excludes, so the
+                // condition is not applied: a subscriber whose negation was not judged is
+                // withheld the message rather than handed it. The write paths refuse such
+                // a condition, so no stored policy reaches this.
+                return true;
+            }
             // The one value being judged is the property's own, which is there: a nested
             // operator reads a VALUE, and `exists` is not one the grammar admits inside a
             // negation ([`NEGATABLE_OPERATORS`]).
-            matches_operator(
-                operator,
-                Some(std::slice::from_ref(value)),
-                Presence::Present,
-                budget,
-            )
+            let held = std::slice::from_ref(value);
+            match nested {
+                Value::Array(patterns) => {
+                    // Each pattern the operator is handed is a comparison of its own, so
+                    // each is charged — exactly as each option of the flat list above is —
+                    // and a budget that runs out ENDS the walk rather than reading the
+                    // patterns it has nothing left to judge.
+                    for pattern in patterns {
+                        if !budget.charge(1) {
+                            return false;
+                        }
+                        if matches_value_operator(name, pattern, held, budget) {
+                            return true;
+                        }
+                    }
+                    false
+                }
+                one => matches_value_operator(name, one, held, budget),
+            }
         }
         option => budget.charge(1) && equals(value, option),
     }
@@ -1608,7 +1710,8 @@ fn matches_any(wanted: &Value, value: &Value, budget: &mut MatchBudget) -> bool 
 /// Whether the string `value` begins or ends with what `argument` names, by `test`.
 ///
 /// The argument is a string, or `{"equals-ignore-case": "…"}` — the case-insensitive
-/// form of the same affix match. The bytes the comparison reads are charged to `budget`.
+/// form of the same affix match — and either is compared in the form the policy document
+/// writes it ([`written`]). The bytes the comparison reads are charged to `budget`.
 fn matches_affix(
     value: &Value,
     argument: &Value,
@@ -1620,11 +1723,15 @@ fn matches_affix(
     };
     match argument {
         // Only the affix's own length is read, whichever end it is at.
-        Value::String(affix) => budget.charge_bytes(affix.len()) && test(held, affix),
+        Value::String(affix) => {
+            let affix = written(affix);
+            budget.charge_bytes(affix.len()) && test(held, &affix)
+        }
         Value::Object(operator) if operator.len() == 1 => {
             match operator.get(EQUALS_IGNORE_CASE_OPERATOR).and_then(Value::as_str) {
                 // The case-folded form reads both sides whole.
                 Some(affix) => {
+                    let affix = written(affix);
                     budget.charge_bytes(affix.len().saturating_add(held.len()))
                         && test(&held.to_ascii_lowercase(), &affix.to_ascii_lowercase())
                 }
@@ -1676,11 +1783,68 @@ fn matches_numeric(relations: &[Value], value: &Value, budget: &mut MatchBudget)
 /// Whether a value held by the message equals a value the policy names.
 ///
 /// A number equals a number of the same VALUE however either was spelled (`1` and `1.0`
-/// are one number), and every other value is compared as JSON: a string to a string, a
-/// boolean to a boolean, null to null.
+/// are one number), a string equals the text the policy document WRITES ([`written`]), and
+/// every other value is compared as JSON: a boolean to a boolean, null to null.
 fn equals(held: &Value, wanted: &Value) -> bool {
     match (held, wanted) {
         (Value::Number(held), Value::Number(wanted)) => held.as_f64() == wanted.as_f64(),
+        (Value::String(held), Value::String(wanted)) => {
+            let wanted = written(wanted);
+            held.as_str() == &*wanted
+        }
         _ => held == wanted,
+    }
+}
+
+/// A string as the JSON document that carried it WRITES it: its characters with the escape
+/// sequences a JSON document spells them with, and without the quotes around it.
+///
+/// A filter policy is a JSON document, and the two things it is matched against are not: a
+/// message attribute carries the characters its publisher sent, as text. So the policy's own
+/// value is not what the document holds — the parse that read the document decoded it — and
+/// matching compares the two in the form the document WRITES rather than in the form the
+/// parse left. A policy listing a value whose quotes are escaped matches the attribute value
+/// that carries those escapes, and a policy escaping them a second time matches neither that
+/// value nor the unescaped one, because each names a different text.
+///
+/// Where the value being judged came from a JSON document of its own — a message body, the
+/// members of a `String.Array` attribute — it is written back the same way ([`written_value`]),
+/// so the two sides are compared in one form: such a value matches a policy value exactly when
+/// the two decode to the same string, whichever escapes either document spelled it with.
+///
+/// This reading belongs to Amazon SNS's subscription filter policies alone: the shared matcher
+/// an EventBridge event pattern is read by
+/// ([`::service_common::event_pattern`]) compares a pattern as the parse left it, and the two
+/// answer alike for every pattern holding nothing a document spells differently — so a pattern
+/// carrying a quote or a backslash is where they part, and this is not a difference to settle
+/// by pushing either reading into the other.
+fn written(text: &str) -> Cow<'_, str> {
+    // Nothing a JSON document spells differently from the text itself: the form IS the text,
+    // and no copy of it is made.
+    if !text
+        .bytes()
+        .any(|byte| byte == b'"' || byte == b'\\' || byte < 0x20)
+    {
+        return Cow::Borrowed(text);
+    }
+    match serde_json::to_string(text) {
+        // What the writer produces is the string with the quotes around it.
+        Ok(quoted) => Cow::Owned(
+            quoted
+                .get(1..quoted.len().saturating_sub(1))
+                .unwrap_or(text)
+                .to_string(),
+        ),
+        Err(_) => Cow::Borrowed(text),
+    }
+}
+
+/// One value a JSON document carries, in the form that document writes it: a string spelled
+/// as [`written`] spells it, and every other value as it stands, since a number, a boolean
+/// and null are written as they are read.
+fn written_value(value: &Value) -> Value {
+    match value.as_str() {
+        Some(text) => Value::String(written(text).into_owned()),
+        None => value.clone(),
     }
 }

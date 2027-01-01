@@ -13,7 +13,10 @@
 //!    '<member path>' failed to satisfy constraint: Member must not be null` — while a member
 //!    omitted from INSIDE a structure the request did carry is stated by its position alone,
 //!    `Value at '<member path>' …`, the structure being what the service read there. The member
-//!    path is the request's own either way, however deeply the member is nested.
+//!    path is the request's own either way, however deeply the member is nested. An OPERATION
+//!    whose refusals this service words by the member's position alone states an absence that
+//!    way too, there being no slot it fills with a value for any member of that operation;
+//!    `tests/all/refusal_subject_follows_the_operation.rs` is the suite for that half.
 //! 2. An enum clause lists the admitted values in the order the SERVICE publishes that enum
 //!    in; for `GuardrailFilterStrength` that is `[HIGH, LOW, MEDIUM, NONE]`, not the order the
 //!    model declares them in (`NONE, LOW, MEDIUM, HIGH`, weakest to strongest). The order is
@@ -48,6 +51,15 @@ const ONE_VIOLATION: &str = "1 validation error detected: ";
 /// (`aws_smithy_schema_server::constraints` reports the member as missing; the words are
 /// AWS's).
 const MUST_NOT_BE_NULL: &str = "Member must not be null";
+
+/// The subject a clause about an absence opens with where what the service read at the member
+/// is the absence itself: the `null` a member of the request's own top level serializes as.
+const NULL_SUBJECT: &str = "Value null";
+
+/// The subject a clause opens with where there is no serialization to state at the member the
+/// service read: one omitted from INSIDE a structure the request carried, and every clause of
+/// an operation this service words by the member's position alone.
+const POSITION_SUBJECT: &str = "Value";
 
 /// The sentence a topic carrying more example phrases than the quota admits is refused with.
 /// Spelled out here rather than read off the crate, so a re-wording of it fails this suite
@@ -113,76 +125,93 @@ fn filter_without(member: &str) -> Value {
     guardrail(json!({ "contentPolicyConfig": { "filtersConfig": [filter] } }))
 }
 
+/// One row: a request with one `@required` member left out, the member path the clause names,
+/// and the subject that clause opens with.
+struct Row {
+    case: &'static str,
+    method: &'static str,
+    path: String,
+    body: Option<Value>,
+    /// The member path the clause is reported at.
+    member: String,
+    /// The subject the clause opens with: the absence's serialization, or the position alone.
+    subject: &'static str,
+}
+
 #[tokio::test]
 async fn a_clause_about_an_omitted_member_states_what_the_request_held() {
     let emu = emulator();
-    // (case, method, path, body, the member path the clause is reported at)
-    let rows: Vec<(&str, &str, String, Option<Value>, String)> = vec![
-        (
-            "CreateGuardrail without its required name",
-            "POST",
-            "/guardrails".to_string(),
-            Some(guardrail_without("name")),
-            "name".to_string(),
-        ),
-        (
-            "CreateGuardrail without blockedInputMessaging",
-            "POST",
-            "/guardrails".to_string(),
-            Some(guardrail_without("blockedInputMessaging")),
-            "blockedInputMessaging".to_string(),
-        ),
-        (
-            "CreateGuardrail without blockedOutputsMessaging",
-            "POST",
-            "/guardrails".to_string(),
-            Some(guardrail_without("blockedOutputsMessaging")),
-            "blockedOutputsMessaging".to_string(),
-        ),
-        (
-            "CreateGuardrail with a content filter carrying no inputStrength",
-            "POST",
-            "/guardrails".to_string(),
-            Some(filter_without("inputStrength")),
-            "contentPolicyConfig.filtersConfig.1.member.inputStrength".to_string(),
-        ),
-        (
-            "CreateGuardrail with a content filter carrying no outputStrength",
-            "POST",
-            "/guardrails".to_string(),
-            Some(filter_without("outputStrength")),
-            "contentPolicyConfig.filtersConfig.1.member.outputStrength".to_string(),
-        ),
-        (
-            "CreateGuardrail with a content filter carrying no type",
-            "POST",
-            "/guardrails".to_string(),
-            Some(filter_without("type")),
-            "contentPolicyConfig.filtersConfig.1.member.type".to_string(),
-        ),
-        (
-            "CreateAdvancedPromptOptimizationJob without its outputConfig",
-            "POST",
-            "/advanced-prompt-optimization-jobs".to_string(),
-            Some(json!({
+    let rows: Vec<Row> = vec![
+        Row {
+            case: "CreateGuardrail without its required name",
+            method: "POST",
+            path: "/guardrails".to_string(),
+            body: Some(guardrail_without("name")),
+            member: "name".to_string(),
+            subject: NULL_SUBJECT,
+        },
+        Row {
+            case: "CreateGuardrail without blockedInputMessaging",
+            method: "POST",
+            path: "/guardrails".to_string(),
+            body: Some(guardrail_without("blockedInputMessaging")),
+            member: "blockedInputMessaging".to_string(),
+            subject: NULL_SUBJECT,
+        },
+        Row {
+            case: "CreateGuardrail without blockedOutputsMessaging",
+            method: "POST",
+            path: "/guardrails".to_string(),
+            body: Some(guardrail_without("blockedOutputsMessaging")),
+            member: "blockedOutputsMessaging".to_string(),
+            subject: NULL_SUBJECT,
+        },
+        Row {
+            case: "CreateGuardrail with a content filter carrying no inputStrength",
+            method: "POST",
+            path: "/guardrails".to_string(),
+            body: Some(filter_without("inputStrength")),
+            member: "contentPolicyConfig.filtersConfig.1.member.inputStrength".to_string(),
+            subject: POSITION_SUBJECT,
+        },
+        Row {
+            case: "CreateGuardrail with a content filter carrying no outputStrength",
+            method: "POST",
+            path: "/guardrails".to_string(),
+            body: Some(filter_without("outputStrength")),
+            member: "contentPolicyConfig.filtersConfig.1.member.outputStrength".to_string(),
+            subject: POSITION_SUBJECT,
+        },
+        Row {
+            case: "CreateGuardrail with a content filter carrying no type",
+            method: "POST",
+            path: "/guardrails".to_string(),
+            body: Some(filter_without("type")),
+            member: "contentPolicyConfig.filtersConfig.1.member.type".to_string(),
+            subject: POSITION_SUBJECT,
+        },
+        // Another operation of this service, whose refusals it words by the member's POSITION
+        // alone whatever the member held: an absence of its own top level is stated that way
+        // too.
+        Row {
+            case: "CreateAdvancedPromptOptimizationJob without its outputConfig",
+            method: "POST",
+            path: "/advanced-prompt-optimization-jobs".to_string(),
+            body: Some(json!({
                 "jobName": "no-output-config",
                 "inputConfig": { "s3Uri": "s3://prompts/input.jsonl" },
                 "modelConfigurations": [{ "modelId": "amazon.nova-lite-v1:0" }],
             })),
-            "outputConfig".to_string(),
-        ),
+            member: "outputConfig".to_string(),
+            subject: POSITION_SUBJECT,
+        },
     ];
 
-    for (case, method, path, body, member) in rows {
-        let reply = emu.call(method, &path, body).await;
+    for row in rows {
+        let case = row.case;
+        let reply = emu.call(row.method, &row.path, row.body).await;
         let stated = refusal_message(case, &reply);
-        // The subject of the clause: the `null` a top-level member the request omitted
-        // serializes as, and the position alone for one omitted from inside a structure the
-        // request carried (rule 1).
-        let subject = match member.contains('.') {
-            true => "Value",
-            false => "Value null",
-        };
+        let (member, subject) = (row.member, row.subject);
         let expected = format!(
             "{ONE_VIOLATION}{subject} at '{member}' failed to satisfy constraint: \
              {MUST_NOT_BE_NULL}"

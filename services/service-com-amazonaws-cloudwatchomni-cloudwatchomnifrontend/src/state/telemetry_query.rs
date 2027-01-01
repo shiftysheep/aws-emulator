@@ -48,11 +48,18 @@
 //!
 //! ## What a run answers
 //!
-//! The run is the scan, and it happens when the query is SUBMITTED: the telemetry is in
-//! this process, so the scan is bounded by the store rather than by anything a caller waits
-//! for, and the record is complete before the start answers. `Running` is the status of a
-//! run still going and `Cancelled` the status a stop that reached one would record; neither
-//! is a status this store leaves a record in, because no run of it outlives its submission.
+//! A submitted query is ASYNCHRONOUS: `StartTelemetryQuery` "submits the provided query string
+//! for execution" and says to "use GetTelemetryQueryResults to poll for results and check query
+//! status", so the submission records the query `Running` and answers with its id, and the run
+//! happens out of band of that submission ([`run`]). The status is therefore the lifecycle of
+//! the record rather than a property of one call: `Running` while the run is in flight, and then
+//! the terminal status whoever ended it wrote — `Complete` or `Failed` from the run itself
+//! ([`super::ComAmazonawsCloudwatchomniCloudwatchomnifrontendState::settle_telemetry_query`]),
+//! `Cancelled` from a caller that stopped it
+//! ([`super::ComAmazonawsCloudwatchomniCloudwatchomnifrontendState::cancel_telemetry_query`]).
+//! A terminal status is final: the first of the two to reach the record wins, so a run that
+//! stops after a cancellation records nothing over it, which is what makes a stopped query read
+//! back the same `Cancelled` and the same empty result set on every later read.
 //!
 //! The rows a run reports are what EVALUATING the submitted statement over the telemetry its
 //! scan reads projects ([`evaluation`]) — not the records the scan matched: a projection that
@@ -68,11 +75,14 @@
 
 mod derived_schema;
 mod evaluation;
+mod run;
 
 pub use evaluation::{RunCancellation, RunPermit, MAX_RUN_WAIT, TELEMETRY_INSTANT_FIELD};
+pub use run::run_telemetry_query;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
+use std::sync::atomic::Ordering;
 
 use ::sqlparser::ast::{
     BinaryOperator, Expr, ObjectName, ObjectNamePart, Query, SetExpr, Statement, Visit, Visitor,
@@ -90,9 +100,20 @@ use ::sqlparser::ast::{
 /// work done under the store lock.
 pub const TELEMETRY_QUERY_RETAINED: usize = 1_000;
 
-/// `QueryStatus`'s value for a query whose run finished, which every run of this store has
-/// by the time the start that submitted it answers.
+/// `QueryStatus`'s value for a query whose run is still in flight, which a submitted query is
+/// recorded under until something ends it.
+pub const QUERY_STATUS_RUNNING: &str = "Running";
+
+/// `QueryStatus`'s value for a query whose run finished.
 pub const QUERY_STATUS_COMPLETE: &str = "Complete";
+
+/// `QueryStatus`'s value for a query a caller STOPPED while its run was in flight.
+///
+/// The enum distinguishes a run that broke ([`QUERY_STATUS_FAILED`]) from one the caller ended
+/// on purpose, so a stop that reaches a running query records this rather than the failure of
+/// the run it cut short — and with no result set, because a stopped query answers no partial
+/// rows.
+pub const QUERY_STATUS_CANCELLED: &str = "Cancelled";
 
 /// `QueryStatus`'s value for a run that did not produce a result.
 ///
@@ -344,7 +365,8 @@ pub struct StoredTelemetryQuery {
     pub query_string: String,
     /// When the query was submitted.
     pub submitted_at: ::aws_smithy_types::DateTime,
-    /// The status its run reached, a `QueryStatus` value.
+    /// The status its run has reached, a `QueryStatus` value: [`QUERY_STATUS_RUNNING`] from
+    /// the submission until the run settles it or a stop cancels it.
     pub status: String,
     /// The columns its run projected, in the order it projected them.
     ///
@@ -363,6 +385,14 @@ pub struct StoredTelemetryQuery {
     pub records_scanned: i64,
     /// How many of them matched the query.
     pub records_matched: i64,
+    /// What tells this query's run to stop, read by the engine as it works
+    /// ([`RunCancellation`]).
+    ///
+    /// Held on the record because the run outlives the submission that handed it over: a stop
+    /// addresses the query by its id, and what it has to reach is the run in flight for that
+    /// id. A record whose run is over keeps it, already set or not, so nothing has to be
+    /// pruned beside the record it belongs to.
+    pub cancellation: RunCancellation,
 }
 
 impl StoredTelemetryQuery {
@@ -374,6 +404,12 @@ impl StoredTelemetryQuery {
         } else {
             0
         }
+    }
+
+    /// Whether its run is still in flight, which is the one status anything may still write a
+    /// terminal one over.
+    pub fn is_running(&self) -> bool {
+        self.status == QUERY_STATUS_RUNNING
     }
 }
 
@@ -396,6 +432,25 @@ pub struct TelemetryScan {
     pub records_scanned: i64,
     /// How many records the run matched.
     pub records_matched: i64,
+}
+
+impl TelemetryScan {
+    /// What a run that produced no result at all answers: the failed status and nothing else.
+    ///
+    /// `StartTelemetryQuery` models no error for a query that only fails once it RUNS, so this
+    /// is what the status reports instead — for a run the engine could not complete and for one
+    /// that did not answer at all ([`run`]).
+    #[must_use]
+    pub fn unfinished() -> Self {
+        Self {
+            status: QUERY_STATUS_FAILED.to_string(),
+            columns: Vec::new(),
+            rows: Vec::new(),
+            bytes_scanned: 0.0,
+            records_scanned: 0,
+            records_matched: 0,
+        }
+    }
 }
 
 /// A query string the store ADMITTED: the statement it is, and the definition of each view
@@ -473,14 +528,7 @@ impl AdmittedQuery {
                     outcome = "run_failed",
                     "cloudwatchomni telemetry query run"
                 );
-                return TelemetryScan {
-                    status: QUERY_STATUS_FAILED.to_string(),
-                    columns: Vec::new(),
-                    rows: Vec::new(),
-                    bytes_scanned: 0.0,
-                    records_scanned: 0,
-                    records_matched: 0,
-                };
+                return TelemetryScan::unfinished();
             }
         };
         TelemetryScan {
@@ -547,6 +595,64 @@ impl super::ComAmazonawsCloudwatchomniCloudwatchomnifrontendState {
             self.telemetry_queries.remove(&oldest);
         }
         self.telemetry_queries.insert(query.query_id.clone(), query);
+    }
+
+    /// Record what the run of `query_id` produced, where that run is still the one the record
+    /// is waiting for.
+    ///
+    /// Written by the run itself rather than by the submission, because the run happens out of
+    /// band of it ([`run`]). A record the store no longer holds has nothing left to write on,
+    /// and one that has already reached a TERMINAL status is not written over: a caller that
+    /// stopped the query is what put that status there, and the run it cut short does not
+    /// un-cancel it.
+    pub fn settle_telemetry_query(&mut self, query_id: &str, scan: TelemetryScan) {
+        let Some(stored) = self
+            .telemetry_queries
+            .get_mut(query_id)
+            .filter(|held| held.is_running())
+        else {
+            return;
+        };
+        stored.status = scan.status;
+        stored.columns = scan.columns;
+        stored.rows = scan.rows;
+        stored.bytes_scanned = scan.bytes_scanned;
+        stored.records_scanned = scan.records_scanned;
+        stored.records_matched = scan.records_matched;
+    }
+
+    /// Stop the query `owner` submitted under `query_id`: `None` when that caller submitted
+    /// none under it, and otherwise whether THIS call is the one that cancelled a run in
+    /// flight.
+    ///
+    /// "Stops a running telemetry query": a run still in flight is told to stop
+    /// ([`RunCancellation`]) and its record reaches the terminal status of a query the caller
+    /// ended, with no result set at all — a stopped run answers no partial rows, and the run it
+    /// cut short writes nothing over that status afterwards
+    /// ([`Self::settle_telemetry_query`]).
+    ///
+    /// A query that is already over is left exactly as it is, and the call is still a success:
+    /// the operation is `@idempotent`, so a stop repeated on a query this caller stopped
+    /// answers the same success and changes neither the status nor the rows, and stopping a run
+    /// that finished on its own changes nothing about what it produced.
+    pub fn cancel_telemetry_query(&mut self, owner: &str, query_id: &str) -> Option<bool> {
+        let stored = self
+            .telemetry_queries
+            .get_mut(query_id)
+            .filter(|held| held.owner == owner)?;
+        if !stored.is_running() {
+            return Some(false);
+        }
+        // The engine is told to stop before the status is written, so the run that is still in
+        // flight is already on its way out when the record reports the cancellation.
+        stored.cancellation.store(true, Ordering::SeqCst);
+        stored.status = QUERY_STATUS_CANCELLED.to_string();
+        stored.columns.clear();
+        stored.rows.clear();
+        stored.bytes_scanned = 0.0;
+        stored.records_scanned = 0;
+        stored.records_matched = 0;
+        Some(true)
     }
 
     /// The query `owner` submitted under `query_id`, or `None` when that caller submitted

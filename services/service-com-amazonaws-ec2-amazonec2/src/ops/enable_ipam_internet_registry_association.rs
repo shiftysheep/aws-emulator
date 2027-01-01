@@ -1,15 +1,32 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op EnableIpamInternetRegistryAssociation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `EnableIpamInternetRegistryAssociation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: enables the delegated RPKI setup of an IPAM internet registry association from
+//! the BPKI certificate details the internet registry answered the child request with, by moving
+//! the association into the transient `enable-in-progress` state with the clock owing it
+//! `enable-complete` — the state "after enabling, you can create Route Origin Authorizations
+//! (ROAs)" makes the precondition of a ROA write. This is the ONLY file to touch for this
+//! operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`EnableIpamInternetRegistryAssociation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The five certificate details are what the caller took from the Parent Response XML
+//! (`RpkiVersion`, `ServiceUri`, `ChildHandle`, `ParentHandle`, `ParentBpkiTa`), so the request
+//! is held to carrying each of them; the modelled
+//! [`crate::ops::types::IpamInternetRegistryAssociation`] shape has no member for any of them, so
+//! none is retained — what the enable leaves behind is the STATE, which is what every later
+//! reader of the association sees.
+//!
+//! The refusals, in the order the service answers them: a `DryRun` request a caller holds the
+//! permissions for is `DryRunOperation` and writes nothing, answered before any parameter is
+//! resolved — the recorded behaviour of this operation, which answers it even for a request whose
+//! association id is malformed: the flag asks whether the CALLER holds the permissions, which
+//! nothing else in the request bears on. Then something that is not an
+//! `IpamInternetRegistryAssociationId` at all is
+//! `InvalidIpamInternetRegistryAssociationId.Malformed` and a required detail the request left
+//! empty is `MissingParameter`, both before anything is resolved; a well-formed association id
+//! this account holds no association for is
+//! `InvalidIpamInternetRegistryAssociationId.NotFound`; and an association whose state does not
+//! admit an enable ([`crate::state::ipam_internet_registry_association_state_is_enableable`]) is
+//! `IncorrectState` naming the state the store holds it in.
 //!
 //! ## Shape of an operation
 //!
@@ -83,6 +100,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -151,18 +169,137 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `EnableIpamInternetRegistryAssociation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(EnableIpamInternetRegistryAssociationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("EnableIpamInternetRegistryAssociation"))
+        // `ctx` carries request metadata only; this operation reads none of it — the association
+        // is named in the request and reports the Region of the IPAM it belongs to
+        // (`IpamInternetRegistryAssociation$IpamRegion`), so the store is not per-Region. The
+        // store is reached through the engine held on `self`.
+        let _ = ctx;
+
+        // "Checks whether you have the required permissions for the operation, without actually
+        // making the request" (`DryRun`): a question about the CALLER, which nothing else in the
+        // request bears on, so it is answered FIRST — the recorded behaviour of this operation,
+        // which answers `DryRunOperation` even for a request whose association id is malformed.
+        // Every caller of this emulator is permitted, and nothing is written.
+        if input.dry_run == Some(true) {
+            return Err(state::dry_run_operation());
+        }
+
+        // The request's own FORM first, before anything is resolved and before the DryRun arm
+        // below: "not an id of this kind at all" is a malformed request rather than an
+        // association that does not exist.
+        let association_id = input.ipam_internet_registry_association_id.as_str();
+        if !state::ipam_internet_registry_association_id_is_well_formed(association_id) {
+            return Err(state::invalid_ipam_internet_registry_association_id_malformed(
+                association_id,
+            ));
+        }
+
+        // The five BPKI details the registry's Parent Response XML carries are each modelled
+        // `@required` and `clientOptional`, so a request that left one out reaches this handler
+        // as an empty string rather than being refused at the boundary — which is EC2's
+        // `MissingParameter`, not a request to enable with nothing.
+        for (parameter, value) in [
+            ("RpkiVersion", input.rpki_version.as_str()),
+            ("ServiceUri", input.service_uri.as_str()),
+            ("ChildHandle", input.child_handle.as_str()),
+            ("ParentHandle", input.parent_handle.as_str()),
+            ("ParentBpkiTa", input.parent_bpki_ta.as_str()),
+        ] {
+            if value.is_empty() {
+                return Err(state::missing_parameter(format!(
+                    "The request must contain the parameter {parameter}"
+                )));
+            }
+        }
+
+        // "A unique, case-sensitive identifier to ensure that the operation completes no more
+        // than one time" (`ClientToken`): the token is retained for the process's lifetime, so
+        // its length is held to the bound every client token in this crate is.
+        if input
+            .client_token
+            .as_ref()
+            .is_some_and(|token| token.chars().count() > state::MAX_CLIENT_TOKEN_CHARS)
+        {
+            return Err(state::invalid_parameter_value(format!(
+                "clientToken accepts at most {} characters",
+                state::MAX_CLIENT_TOKEN_CHARS
+            )));
+        }
+
+        // The request's own form and the permission question have both been answered above.
+        let handle = state::require_service_state(&*self.engine)?;
+        let mut store = handle.lock();
+        // The clock first: an association whose `pending-enable` or whose own `enable-complete`
+        // has fallen due is already there, so whether this request is admissible is asked of the
+        // state the association is ACTUALLY in.
+        store.materialize_due_transitions();
+
+        // Idempotency: "if this token matches a previous request, the operation ignores the
+        // request, but does not return an error" (`ClientToken`) — one token names the one
+        // association its call enabled, so a replay answers that association as it now stands and
+        // enables nothing a second time. Resolved before the state question below, because a
+        // replay of a call whose move has since settled must not be refused for the state that
+        // move reached.
+        if let Some(enabled_id) = input.client_token.as_deref().and_then(|token| {
+            store
+                .ipam_internet_registry_association_enable_client_tokens
+                .get(token)
+                .cloned()
+        }) {
+            return store
+                .ipam_internet_registry_association(&enabled_id)
+                .map(|record| EnableIpamInternetRegistryAssociationOutput {
+                    ipam_internet_registry_association: Some(record.view.clone()),
+                })
+                .ok_or_else(|| {
+                    state::internal_error(format!(
+                        "a client token names the {kind} '{enabled_id}', which is not stored",
+                        kind = state::RESOURCE_TYPE_IPAM_INTERNET_REGISTRY_ASSOCIATION,
+                    ))
+                });
+        }
+
+        // The association itself: an id this account holds no association for is refused with
+        // the association's own `NotFound` code, and an association in a state that does not
+        // admit an enable is refused for the STATE it is in — one already enabled, one being
+        // enabled, one being disabled or deleted. The state is read from the STORE, never from
+        // the request.
+        state::require_known_ipam_internet_registry_association(&store, association_id)?;
+        let held_state = store
+            .ipam_internet_registry_association(association_id)
+            .map(|record| record.state().to_string())
+            .unwrap_or_default();
+        if !state::ipam_internet_registry_association_state_is_enableable(&held_state) {
+            return Err(state::ipam_internet_registry_association_incorrect_state(
+                association_id,
+                &held_state,
+            ));
+        }
+
+        // The move itself, through the store's one writer: the association is answered in the
+        // non-terminal `enable-in-progress` state with `enable-complete` owed by the clock, so a
+        // caller acting straight after this call still sees the transient state — and a ROA write
+        // made in that window is refused for it.
+        let view = store
+            .begin_ipam_internet_registry_association_enablement(association_id)
+            .ok_or_else(|| {
+                state::internal_error(format!(
+                    "the {kind} '{association_id}' resolved a moment ago is not in the store any \
+                     more",
+                    kind = state::RESOURCE_TYPE_IPAM_INTERNET_REGISTRY_ASSOCIATION,
+                ))
+            })?;
+        if let Some(token) = input.client_token.clone() {
+            // The token's own bytes, charged for the reason every byte a caller chose the length
+            // of is charged: nothing this store retains is stored uncharged.
+            store.add_stored_bytes(token.len());
+            store
+                .ipam_internet_registry_association_enable_client_tokens
+                .insert(token, association_id.to_string());
+        }
+
+        Ok(EnableIpamInternetRegistryAssociationOutput {
+            ipam_internet_registry_association: Some(view),
+        })
     }
 }

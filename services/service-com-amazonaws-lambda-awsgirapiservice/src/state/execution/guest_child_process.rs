@@ -266,13 +266,22 @@ const MAX_CHILD_STACK_BYTES: usize = 16 * 1024 * 1024;
 /// invocation an environment serves has the whole of it.
 pub const MAX_CHILDREN_PER_RUN: usize = 256;
 
+/// The process id the environment's OWN process reports.
+///
+/// One execution environment runs ONE process of the function's own — the runtime and the
+/// handler it loads are that process — so the id a run reads for itself is the first one, and it
+/// is the same id whichever language's runtime asks for it ([`super::host_posix`]'s `getpid`,
+/// and the node runtime's `process.pid`). The children that really run take theirs from above it
+/// ([`NEXT_CHILD_ID`]).
+pub const ENVIRONMENT_PROCESS_ID: u32 = 1;
+
 /// The process id the NEXT child that really runs in this process reports.
 ///
 /// A child that ran has an identity of its own, and this is it: ids are handed out as children
 /// run, so two children never report one id and a call that performed nothing is handed none at
 /// all. It begins above the id the environment's own process reports
-/// ([`super::host_posix`]'s `getpid`).
-static NEXT_CHILD_ID: AtomicU32 = AtomicU32::new(2);
+/// ([`ENVIRONMENT_PROCESS_ID`]).
+static NEXT_CHILD_ID: AtomicU32 = AtomicU32::new(ENVIRONMENT_PROCESS_ID + 1);
 
 /// What one call of the seam asked for: the program, where it runs and what it may read.
 #[derive(Debug, Default)]

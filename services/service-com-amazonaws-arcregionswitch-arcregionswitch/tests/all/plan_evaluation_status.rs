@@ -800,8 +800,9 @@ async fn evaluation_refuses_an_unknown_plan_and_an_unissued_token() {
         );
         assert_eq!(
             error_code(&body),
-            "IllegalArgumentException",
-            "case {case:?}: expected IllegalArgumentException, got {body}"
+            "ValidationException",
+            "case {case:?}: expected the code a page marker nothing can be resumed from is \
+             refused under, got {body}"
         );
     }
 }

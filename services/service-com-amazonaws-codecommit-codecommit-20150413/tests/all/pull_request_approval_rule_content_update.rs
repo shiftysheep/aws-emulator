@@ -10,7 +10,9 @@
 //! rule an approval rule template originated is refused with
 //! `CannotModifyApprovalRuleFromTemplateException` and keeps the content the template
 //! gave it. A content signature the request carries is a precondition on the content
-//! being replaced.
+//! being replaced, and a value that is not the stored content's signature is refused with
+//! ONE fixed sentence for the whole class — the error shape's own documentation sentence
+//! and the read that reports this rule's signature, disclosing no hash at all.
 //!
 //! The tables span what that rule generalises over: the shape and size of the
 //! replacement document (the 1- and 3000-character bounds of `ApprovalRuleContent`,
@@ -517,54 +519,211 @@ async fn a_request_naming_no_rule_the_pull_request_can_change_is_refused() {
     }
 }
 
-#[tokio::test]
-async fn the_precondition_refusal_states_the_class_s_sentence_quoting_the_supplied_hash() {
-    let original = document(1, &[]);
-    let fixture = fixture(&original).await;
-    let stored = content_sha256(&original);
+/// The sentence this operation refuses a failed content-signature precondition with,
+/// written here independently of the service: the error shape's own documentation
+/// sentence (`smithy_query(query="doc",shape="InvalidRuleContentSha256Exception")` gives
+/// "The SHA-256 hash signature for the rule content is not valid.") followed by the read
+/// that reports a pull request's approval rule signature, the one
+/// `existingRuleContentSha256` documents. It is ALL fixed text: no digest, no rule name
+/// and no pull request id.
+const PRECONDITION_SENTENCE: &str = "The SHA-256 hash signature for the rule content is \
+                                     not valid. You can retrieve the signature for this \
+                                     rule by using GetPullRequest.";
 
-    // Rows differ along the FORM of the failing signature: a well-formed digest of
-    // nothing stored, one hex character short, and a stale digest in the other case
-    // of a document that is not the stored one. Every one of them fails the same
-    // comparison, so every one carries the same sentence.
-    for supplied in [
-        "0".repeat(64),
-        stored[..63].to_string(),
-        content_sha256(&document(3, &[])).to_uppercase(),
-    ] {
-        let mut body = fixture.update_body(OWN_RULE, &document(2, &[]));
-        body["existingRuleContentSha256"] = json!(supplied);
-        let (code, message) = error_with_message(
+/// The documents a row's rule is created with, spanning the shape and size of an approval
+/// rule document: the minimum one, a pool of several ARNs, and one at the modelled
+/// 3000-character maximum. Each gives the comparison a DIFFERENT stored signature.
+fn stored_documents() -> Vec<(&'static str, String)> {
+    vec![
+        ("one approval, no pool", document(1, &[])),
+        (
+            "several approvals and a pool",
+            document(
+                5,
+                &[
+                    "arn:aws:iam::000000000000:user/one",
+                    "arn:aws:sts::000000000000:assumed-role/Release/*",
+                ],
+            ),
+        ),
+        ("the 3000-character maximum", padded_document(3000)),
+    ]
+}
+
+/// The ways a supplied signature can fail to be the stored content's, given what is
+/// stored and what would replace it. `RuleContentSha256` carries no constraint at all
+/// (`smithy_query(query="shape",shape="RuleContentSha256")`), so a value of any form
+/// reaches the comparison.
+fn failing_signatures(stored: &str, replacement: &str) -> Vec<(&'static str, String)> {
+    let digest = content_sha256(stored);
+    vec![
+        (
+            "the digest of another document",
+            content_sha256(&document(9, &["arn:aws:iam::000000000000:user/other"])),
+        ),
+        ("the digest of the replacement", content_sha256(replacement)),
+        ("a well-formed digest of nothing stored", "0".repeat(64)),
+        ("one hex character short", digest[..63].to_string()),
+        ("one hex character too long", format!("{digest}a")),
+        ("the right length but not hex", "z".repeat(64)),
+        ("prose", "not-a-signature".to_string()),
+        ("an empty value", String::new()),
+        (
+            "a stale digest in upper case",
+            content_sha256(&document(3, &[])).to_uppercase(),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn the_precondition_refusal_states_the_class_s_fixed_sentence() {
+    let fixture = fixture(&document(1, &[])).await;
+    let replacement = document(2, &["arn:aws:iam::000000000000:user/reviewer"]);
+
+    // Rows differ along what is STORED — the shape and size of the guarded document, so
+    // the comparison holds a different signature each time — and along the FORM of the
+    // failing signature: the digest of another document, the digest of the replacement, a
+    // well-formed digest of nothing stored, one hex character short and one too long, a
+    // string of the right length that is not hex, prose, an empty value, and a stale
+    // digest in the other hex case. Every one of them fails the same comparison, so every
+    // one carries the same fixed sentence, which discloses no hash whatever was sent.
+    for (document_index, (document_case, stored)) in stored_documents().into_iter().enumerate() {
+        let name = format!("guarded-{document_index}");
+        ok(
+            &fixture.router,
+            "CreatePullRequestApprovalRule",
+            &json!({
+                "pullRequestId": fixture.pull_request_id,
+                "approvalRuleName": name,
+                "approvalRuleContent": stored,
+            }),
+        )
+        .await;
+        let stored_digest = content_sha256(&stored);
+
+        for (signature_case, supplied) in failing_signatures(&stored, &replacement) {
+            let case = format!("{document_case} / {signature_case}");
+            let mut body = fixture.update_body(&name, &replacement);
+            body["existingRuleContentSha256"] = json!(supplied);
+            let (code, message) = error_with_message(
+                &fixture.router,
+                "UpdatePullRequestApprovalRuleContent",
+                &body,
+                CLIENT_ERROR_STATUS,
+            )
+            .await;
+            assert_eq!(
+                code, "InvalidRuleContentSha256Exception",
+                "case {case:?}: expected InvalidRuleContentSha256Exception, got {code:?}"
+            );
+            assert_eq!(
+                message, PRECONDITION_SENTENCE,
+                "case {case:?}: expected the class's fixed sentence, got {message:?}"
+            );
+            // The sentence has NO variable part: neither the signature the store holds,
+            // nor the one the caller sent, nor the resources the request addressed.
+            assert!(
+                !message.contains(&stored_digest),
+                "case {case:?}: the refusal must not disclose the stored signature, got \
+                 {message:?}"
+            );
+            if !supplied.is_empty() {
+                assert!(
+                    !message.contains(supplied.as_str()),
+                    "case {case:?}: the refusal must not echo the supplied signature, got \
+                     {message:?}"
+                );
+            }
+            assert!(
+                !message.contains(&name) && !message.contains(&fixture.pull_request_id),
+                "case {case:?}: the refusal names neither the rule nor the pull request, got \
+                 {message:?}"
+            );
+
+            // And the refused update wrote nothing.
+            let rule = fixture.reported_rule(&name).await;
+            assert_eq!(
+                rule.get("approvalRuleContent").and_then(Value::as_str),
+                Some(stored.as_str()),
+                "case {case:?}: a refused update must leave the stored content"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_digest_from_an_earlier_revision_is_refused_with_the_class_s_fixed_sentence() {
+    let fixture = fixture(&document(1, &[])).await;
+    // Any valid replacement: the refusals below never reach the content, because the
+    // precondition is decided before it is stored.
+    let attempted = document(4, &[]);
+
+    // The rule is walked through a chain of revisions, each applied with the signature of
+    // the content it replaces. Every digest the chain leaves behind WAS the stored
+    // content's signature and is no longer, so it fails the same comparison as a digest
+    // that was never stored — rows differing along how many revisions ago the caller's
+    // digest was current.
+    let mut stored = document(1, &[]);
+    let mut superseded: Vec<String> = Vec::new();
+    for (step, replacement) in [
+        document(7, &["arn:aws:iam::000000000000:user/first-revision"]),
+        document(8, &["arn:aws:iam::000000000000:user/second-revision"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let current = content_sha256(&stored);
+        let mut body = fixture.update_body(OWN_RULE, &replacement);
+        body["existingRuleContentSha256"] = json!(current);
+        ok(
             &fixture.router,
             "UpdatePullRequestApprovalRuleContent",
             &body,
-            CLIENT_ERROR_STATUS,
         )
         .await;
+        superseded.push(current);
+        stored = replacement;
+        let stored_digest = content_sha256(&stored);
+
+        for (older, supplied) in superseded.iter().enumerate() {
+            let behind = superseded.len() - older;
+            let case = format!("revision {step} / {behind} revision(s) behind");
+            let mut body = fixture.update_body(OWN_RULE, &attempted);
+            body["existingRuleContentSha256"] = json!(supplied);
+            let (code, message) = error_with_message(
+                &fixture.router,
+                "UpdatePullRequestApprovalRuleContent",
+                &body,
+                CLIENT_ERROR_STATUS,
+            )
+            .await;
+            assert_eq!(
+                code, "InvalidRuleContentSha256Exception",
+                "case {case:?}: expected InvalidRuleContentSha256Exception, got {code:?}"
+            );
+            assert_eq!(
+                message, PRECONDITION_SENTENCE,
+                "case {case:?}: expected the class's fixed sentence, got {message:?}"
+            );
+            assert!(
+                !message.contains(&stored_digest) && !message.contains(supplied.as_str()),
+                "case {case:?}: the refusal discloses no hash at all, got {message:?}"
+            );
+        }
+
+        // The chain is where the applied update left it, and the read the sentence names
+        // reports the signature a retry would carry.
+        let rule = fixture.reported_rule(OWN_RULE).await;
         assert_eq!(
-            code, "InvalidRuleContentSha256Exception",
-            "case {supplied:?}: expected InvalidRuleContentSha256Exception, got {code:?}"
+            rule.get("approvalRuleContent").and_then(Value::as_str),
+            Some(stored.as_str()),
+            "revision {step}: the stored content must be the revision applied, got {rule}"
         );
         assert_eq!(
-            message,
-            format!(
-                "The SHA-256 hash for the current rule content does not match the hash you \
-                 provided: {supplied}. Use GetPullRequest to get the SHA-256 of the current \
-                 approval rule."
-            ),
-            "case {supplied:?}: unexpected refusal text {message:?}"
-        );
-        // The STORED signature is not in the sentence: the named read reports that one,
-        // and what the sentence quotes back is the value the caller itself sent.
-        assert!(
-            !message.contains(stored.as_str()),
-            "case {supplied:?}: the refusal must not disclose the stored signature, got \
-             {message:?}"
-        );
-        assert!(
-            message.contains(supplied.as_str()),
-            "case {supplied:?}: the refusal quotes the signature the request carried, got \
-             {message:?}"
+            rule.get("ruleContentSha256").and_then(Value::as_str),
+            Some(stored_digest.as_str()),
+            "revision {step}: GetPullRequest must report the digest of the stored content, \
+             got {rule}"
         );
     }
 }

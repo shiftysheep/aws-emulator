@@ -497,12 +497,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
         }
-        // `CreatedBy` is "the person or entity who created the table": the identity this
-        // request speaks for. The emulator publishes one long-term identity, the one STS
-        // reports for these credentials, so that is the principal recorded here — never a
-        // name built out of the request's access key id, which is a credential id and not
-        // a principal any AWS rule renders into an IAM ARN.
-        let created_by = crate::state::request_principal();
+        // `CreatedBy` is "the person or entity who created the table": the IAM entity this
+        // request speaks for, resolved from the credential it signed with — the role behind an
+        // assumed-role session, the user behind a long-term key, else the one long-term
+        // identity this emulator publishes
+        // ([`crate::state::creating_principal`]). Never a name built out of the request's
+        // access key id, which is a credential id and not a principal any AWS rule renders
+        // into an IAM ARN. It is also the principal Lake Formation renders a table's
+        // creation-time grants for, so what is recorded here is what authorizes the
+        // creator's own later read of the table.
+        let created_by = crate::state::creating_principal(&*self.engine, ctx);
 
         // The catalog's OWN pre-conditions on this create, settled before the table's metadata
         // object is written: the create lands in a database this catalog holds, under a name no

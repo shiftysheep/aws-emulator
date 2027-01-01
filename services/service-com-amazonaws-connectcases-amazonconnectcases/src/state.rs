@@ -1777,6 +1777,26 @@ pub fn related_item_content_type(content: &RelatedItemInputContent) -> &'static 
     }
 }
 
+/// The MEMBER of `RelatedItemInputContent` a request filled in, spelled as the
+/// request spells it on the wire.
+///
+/// The sibling of [`related_item_content_type`], which spells the same choice as
+/// the `RelatedItemType` value it corresponds to: a refusal that names the type
+/// the REQUEST stated quotes the union member as sent
+/// (`smithy_query(query="shape",shape="RelatedItemInputContent")` names them
+/// `contact`, `comment`, `file`, `sla`, `connectCase` and `custom`), while a
+/// stored item's `type` member carries the enumerated value.
+pub fn related_item_content_member(content: &RelatedItemInputContent) -> &'static str {
+    match content {
+        RelatedItemInputContent::Contact(_) => "contact",
+        RelatedItemInputContent::Comment(_) => "comment",
+        RelatedItemInputContent::File(_) => "file",
+        RelatedItemInputContent::Sla(_) => "sla",
+        RelatedItemInputContent::connectCase(_) => "connectCase",
+        RelatedItemInputContent::Custom(_) => "custom",
+    }
+}
+
 /// A layout's `content` in the COMPLETE form the service keeps it in: a
 /// `basic` layout has both of its panels, and each panel has a `sections` list
 /// — empty where the request named no section — while everything the request

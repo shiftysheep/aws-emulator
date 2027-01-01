@@ -192,6 +192,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::settle_due_job_timeouts`]), so what this call acts on is the
         // rollout the clock has already decided.
         crate::state::settle_due_job_timeouts(&*self.engine, now);
+        // A job created with a `schedulingConfig.startTime` begins its rollout at that
+        // instant, owed whether or not anybody asks, so the rollouts the clock has already
+        // made due are carried out first: a cancel acts on the executions that instant
+        // created as well ([`crate::state::start_due_scheduled_job_rollouts`]).
+        crate::state::start_due_scheduled_job_rollouts(&*self.engine, now);
 
         // LOCK ORDER: the shared jobs store first, the shared execution store second, as
         // `crate::state::job_store` documents. ONE lookup of the job, held for the whole
@@ -256,10 +261,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         // The response is built from the record this call just wrote, so what the cancel
         // reports and what a later reader reads are one value.
-        Ok(CancelJobOutput {
+        let cancelled = CancelJobOutput {
             job_arn: Some(job.job_arn.clone()),
             job_id: Some(job.job_id.clone()),
             description: job.description.clone(),
-        })
+        };
+        // A cancelled job rolls out to nothing further, so a rollout parked for a window
+        // that had not opened is released with it (`crate::state::job_scheduling`) rather
+        // than waiting for an instant that will roll out nothing. The shared stores are
+        // released first, so the documented lock order is not crossed.
+        drop(pending);
+        drop(registry);
+        if let Some(state) = crate::state::service_state(&*self.engine) {
+            state.lock().release_job_rollout(&input.job_id);
+        }
+        Ok(cancelled)
     }
 }

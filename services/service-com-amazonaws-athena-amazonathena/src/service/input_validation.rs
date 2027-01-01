@@ -317,7 +317,7 @@ pub fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
         .cloned()
         .collect();
     let stated =
-        service_common::validation_message::aws_validation_refusal_over_elements_quoting_withholding_violations(
+        service_common::validation_message::aws_validation_refusal_over_collections_quoting_withholding_violations(
             &Refusal::Invalid(stated),
             INPUT_SCHEMAS,
             quoted_pattern,
@@ -326,6 +326,10 @@ pub fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
             // the collection the elements belong to is not quoted back.
             |_| None,
             withholds_value,
+            // A constraint one of a MAP's VALUES broke is stated at the map member over the
+            // value shape's whole declared set, which the framework's walk reports at the
+            // offending entry instead ([`super::map_value_clauses`]).
+            super::map_value_clauses::map_value_clause,
         )?;
     Some(Refused {
         // The code travels with the message, as it must: a client branches on the code.

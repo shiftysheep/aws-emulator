@@ -94,15 +94,32 @@ pub const CALLBACK_STATE_TIMED_OUT: &str = "TIMED_OUT";
 /// the same thing.
 pub const CALLBACK_CLOSED_MESSAGE: &str = "The callback is either timed out or already completed";
 
-/// The `ErrorType` a callback that TIMED OUT carries, which is what the waiting handler is told
-/// and what `CallbackTimedOutDetails$Error` reports: the SERVICE's own name for that failure
-/// class — the operation family and the way it ended — rather than anything a client sent.
+/// The `ErrorType` a callback that timed out on its OWN window carries, which is what the
+/// waiting handler is told and what `CallbackTimedOutDetails$Error` reports: the SERVICE's own
+/// name for that failure class — the operation family and the way it ended — rather than
+/// anything a client sent.
+///
+/// A callback has TWO windows, so a closing names WHICH of them lapsed: this one for the
+/// callback's own `TimeoutSeconds` and [`CALLBACK_HEARTBEAT_LAPSED_ERROR_TYPE`] for its
+/// `HeartbeatTimeoutSeconds`.
 ///
 /// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
 /// `lambda.durable-history-reports-callback-timeout-error-type`, where the event of a wait whose
 /// window closed with nothing signalled carries this type and NO message, the service naming the
 /// class rather than wording a sentence about it.
 pub const CALLBACK_TIMED_OUT_ERROR_TYPE: &str = "Callback.Timeout";
+
+/// The `ErrorType` a callback whose HEARTBEAT window lapsed carries: the same class named for
+/// the window that closed it, because "the heartbeat timeout for the callback operation" is a
+/// window of its own — the external system stopped reporting progress — rather than the whole
+/// callback's time running out.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
+/// `lambda.durable-callback-heartbeat-lapse-records-callback-timed-out-event`, where a callback
+/// configured with a heartbeat window shorter than its own timeout and left un-heartbeated
+/// records a `CallbackTimedOut` event whose `Error.Payload.ErrorType` is this — the heartbeat,
+/// not the overall timeout.
+pub const CALLBACK_HEARTBEAT_LAPSED_ERROR_TYPE: &str = "Callback.Heartbeat";
 
 /// What one CALLBACK of a durable execution is: the operation it belongs to, the window it is
 /// open for, and what it came to.
@@ -234,7 +251,13 @@ impl DurableExecutionRecord {
     /// `HeartbeatTimeoutSeconds` have passed since the last heartbeat — or since it was minted,
     /// where none has arrived — is closed — "the callback ID token has either expired" — and it would have been owed at
     /// the same instant even if nobody had called. The event is timed at the instant the window
-    /// closed rather than at the call that noticed it.
+    /// closed rather than at the call that noticed it, and the error it carries names WHICH of
+    /// the callback's two windows lapsed ([`CALLBACK_HEARTBEAT_LAPSED_ERROR_TYPE`] for the
+    /// heartbeat, [`CALLBACK_TIMED_OUT_ERROR_TYPE`] for the callback's own timeout): the two are
+    /// configured independently, so which one closed the callback is what the waiting handler
+    /// and the history are told. The EARLIER window is the one that closed it, and a callback
+    /// whose two windows fall due at the same instant lapsed for want of a heartbeat, the
+    /// window that says the external system stopped reporting.
     ///
     /// Nothing is closed on an execution that is no longer running: its history is closed, and
     /// a callback of it can take no further event.
@@ -242,24 +265,27 @@ impl DurableExecutionRecord {
         if self.status != EXECUTION_STATUS_RUNNING {
             return;
         }
-        let closed: Vec<(String, SystemTime)> = self
+        let closed: Vec<(String, SystemTime, &'static str)> = self
             .callbacks
             .iter()
             .filter(|(_id, callback)| callback.is_waiting())
             .filter_map(|(id, callback)| {
-                let due = [callback.timeout_due, callback.heartbeat_due]
-                    .into_iter()
-                    .flatten()
-                    .filter(|due| now >= *due)
-                    .min()?;
-                Some((id.clone(), due))
+                let (due, error_type) = [
+                    (callback.heartbeat_due, CALLBACK_HEARTBEAT_LAPSED_ERROR_TYPE),
+                    (callback.timeout_due, CALLBACK_TIMED_OUT_ERROR_TYPE),
+                ]
+                .into_iter()
+                .filter_map(|(due, error_type)| due.map(|due| (due, error_type)))
+                .filter(|(due, _)| now >= *due)
+                .min_by_key(|(due, _)| *due)?;
+                Some((id.clone(), due, error_type))
             })
             .collect();
-        for (id, due) in closed {
+        for (id, due, error_type) in closed {
             // The error the closed window IS: the service's own type for the class and nothing
             // else, so the event reports the failure rather than a sentence about it.
             let error = ErrorObject {
-                error_type: Some(CALLBACK_TIMED_OUT_ERROR_TYPE.to_string()),
+                error_type: Some(error_type.to_string()),
                 ..ErrorObject::default()
             };
             let Some(callback) = self.callbacks.get_mut(&id) else {
@@ -569,6 +595,21 @@ fn polled_for_run(
     // callback still is for the run, whatever has already been signalled to it, and the
     // resume is what hands the run what arrived.
     let paused = held.is_paused();
+    // An execution that has ENDED — a caller stopped it, or its own `ExecutionTimeout` fell due
+    // — takes no further event and hands its run nothing: "the execution transitions to STOPPED
+    // status and cannot be resumed. Any in-progress operations are terminated"
+    // (`StopDurableExecution`), and the operation this run is waiting on is one of them. So the
+    // WAIT ends here rather than going on for a signal that could no longer be recorded: the
+    // call itself is refused, which is what ends the run — a run left waiting would hold
+    // whatever is waiting on IT (a chained invocation of this execution, whose own caller reads
+    // its outcome) for as long as the host suspends it.
+    if !held.is_live() {
+        return Err(format!(
+            "this run's durable execution has ended {}, so the callback it waits on can no \
+             longer be signalled",
+            held.status
+        ));
+    }
     let callback = held
         .callbacks
         .get(&callback_id)

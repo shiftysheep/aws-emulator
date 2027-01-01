@@ -92,17 +92,47 @@ pub fn missing_advanced_configuration_violation(
         .iter()
         .filter(|entry| entry.advanced_configuration.is_none())
         .find_map(|entry| stated(&entry.target_group_arn))
-        .map(|_| ADVANCED_CONFIGURATION_REQUIRED_MESSAGE.to_string())
+        .map(|_| {
+            advanced_configuration_required_message(deployment_strategy_wording(
+                configuration.strategy.as_deref(),
+            ))
+        })
 }
 
-/// `ClientException$message` for that condition: ONE fixed sentence naming the member and
-/// the list it is required across, and nothing of the request.
+/// `ClientException$message` for that condition: the member, the list member it is required
+/// across as the wire spells that member, and the deployment STRATEGY that imposes the
+/// requirement — nothing of the request's own values.
 ///
-/// RECORDED only as far as "advancedConfiguration field is required for all " — the refusal's
-/// opening, which the recorded refusal of a `LINEAR` service whose load balancer carries no
-/// configuration begins with; the sentence is completed here rather than left a fragment.
-pub const ADVANCED_CONFIGURATION_REQUIRED_MESSAGE: &str =
-    "advancedConfiguration field is required for all load balancers.";
+/// A caller reading this refusal has to be able to tell WHICH strategy asked for the
+/// settings, because the same `loadBalancers` list is accepted under the rolling one; the
+/// strategy is therefore named in the words its own documentation gives it
+/// ([`deployment_strategy_wording`]).
+pub fn advanced_configuration_required_message(strategy: &str) -> String {
+    format!(
+        "advancedConfiguration field is required for all loadBalancers when using the \
+         {strategy} deployment strategy"
+    )
+}
+
+/// How a refusal WORDS the deployment strategy a request named: the words
+/// `DeploymentConfiguration$strategy` itself gives each of its values — "`ROLLING` - ... the
+/// rolling update (`ROLLING`) deployment strategy", "`BLUE_GREEN` - A blue/green deployment
+/// strategy", "`LINEAR` - A *linear* deployment strategy", "`CANARY` - A *canary* deployment
+/// strategy".
+///
+/// A configuration naming no strategy has already been defaulted to the rolling one
+/// ([`super::deployment_configuration`]), so that is what an unnamed strategy is worded as;
+/// a value outside the modelled set has been refused before any rule here is reached, and is
+/// worded as it was carried rather than as something it is not.
+pub fn deployment_strategy_wording(strategy: Option<&str>) -> &str {
+    match strategy {
+        Some(DEPLOYMENT_STRATEGY_BLUE_GREEN) => "blue/green",
+        Some(DEPLOYMENT_STRATEGY_LINEAR) => "linear",
+        Some(DEPLOYMENT_STRATEGY_CANARY) => "canary",
+        Some(DEPLOYMENT_STRATEGY_ROLLING) | None => "rolling update",
+        Some(named) => named,
+    }
+}
 
 /// The refusal a `loadBalancers` list earns for the blue/green settings its entries carry,
 /// or `None` when every `advancedConfiguration` in it configures a shift that could be
@@ -289,6 +319,91 @@ mod tests {
                 "case {case:?}: expected {expected:?}, got {answer:?}"
             );
         }
+    }
+
+    /// RULE: a `loadBalancers` entry carrying no blue/green settings is refused under a
+    /// strategy that shifts traffic, in a sentence naming the member, the list member as the
+    /// wire spells it, and the strategy that imposed the requirement.
+    ///
+    /// The rows span what the rule generalises over: every value of the model's
+    /// `DeploymentStrategy` enum
+    /// (`smithy_query(query="shape",shape="DeploymentStrategy")` — `ROLLING`, `BLUE_GREEN`,
+    /// `LINEAR`, `CANARY`), a configuration naming no strategy at all, an entry that carries
+    /// the settings, and an entry attaching the other kind of load balancer.
+    #[test]
+    fn the_missing_configuration_refusal_names_the_strategy_that_asked_for_it() {
+        let configured = |strategy: Option<&str>| DeploymentConfiguration {
+            strategy: strategy.map(str::to_string),
+            ..DeploymentConfiguration::default()
+        };
+        // (case, the strategy named, whether the entry carries the settings, the refusal)
+        let rows: &[(&str, Option<&str>, bool, Option<&str>)] = &[
+            (
+                "a blue/green rollout over an entry carrying none",
+                Some(DEPLOYMENT_STRATEGY_BLUE_GREEN),
+                false,
+                Some(
+                    "advancedConfiguration field is required for all loadBalancers when \
+                     using the blue/green deployment strategy",
+                ),
+            ),
+            (
+                "a linear rollout over an entry carrying none",
+                Some(DEPLOYMENT_STRATEGY_LINEAR),
+                false,
+                Some(
+                    "advancedConfiguration field is required for all loadBalancers when \
+                     using the linear deployment strategy",
+                ),
+            ),
+            (
+                "a canary rollout over an entry carrying none",
+                Some(DEPLOYMENT_STRATEGY_CANARY),
+                false,
+                Some(
+                    "advancedConfiguration field is required for all loadBalancers when \
+                     using the canary deployment strategy",
+                ),
+            ),
+            (
+                "a rolling update over an entry carrying none",
+                Some(DEPLOYMENT_STRATEGY_ROLLING),
+                false,
+                None,
+            ),
+            ("a configuration naming no strategy", None, false, None),
+            (
+                "a linear rollout over an entry carrying them",
+                Some(DEPLOYMENT_STRATEGY_LINEAR),
+                true,
+                None,
+            ),
+        ];
+        for (case, strategy, carries, expected) in rows {
+            let entries = vec![entry(
+                Some(BLUE),
+                carries.then(|| advanced(Some(GREEN), Some(ROLE))),
+            )];
+            let answer =
+                missing_advanced_configuration_violation(&configured(*strategy), &entries);
+            assert_eq!(
+                answer.as_deref(),
+                *expected,
+                "case {case:?}: expected {expected:?}, got {answer:?}"
+            );
+        }
+        // An entry attaching a CLASSIC load balancer names no target group and shifts no
+        // traffic between two of them, so it is not held to carrying the settings.
+        let classic = vec![entry(None, None)];
+        let answer = missing_advanced_configuration_violation(
+            &configured(Some(DEPLOYMENT_STRATEGY_LINEAR)),
+            &classic,
+        );
+        assert!(
+            answer.is_none(),
+            "case \"a classic load balancer under a linear rollout\": expected no refusal, \
+             got {answer:?}"
+        );
     }
 
     /// RULE: the cardinality refusal states the limit, its subject and the count the

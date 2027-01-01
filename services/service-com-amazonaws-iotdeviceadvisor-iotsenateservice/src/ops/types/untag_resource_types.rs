@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-iotdeviceadvisor-iotsenateservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.iotdeviceadvisor#UntagResourceRequest")]
+// `skip_validation` names the key list: Device Advisor does not judge `tagKeys` by the
+// `len 0..50` `TagKeyList` publishes — an untag naming MORE keys than that is served, because
+// removing keys cannot grow the resource past its tag quota — so the member's constraint
+// traits (its own and its element's) are dropped from the boundary walk and the rules the
+// service does apply to a key live in `crate::state::tag_set`.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.iotdeviceadvisor#UntagResourceRequest",
+    skip_validation = ["tagKeys"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct UntagResourceInput {
     pub resource_arn: String,

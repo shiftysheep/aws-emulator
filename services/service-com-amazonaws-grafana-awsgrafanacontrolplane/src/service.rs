@@ -54,8 +54,8 @@
 //! minted a workspace API key or a service-account token does with it. That API is not
 //! in the Smithy model, so it is claimed by the ADDRESS the request names and the
 //! CREDENTIAL it presents — this emulator's own announced endpoint with a bearer key that
-//! names the workspace, the announced endpoint's workspace path, or the host the real
-//! service publishes for a workspace — and served from the two seams below;
+//! names the workspace, the workspace's path beneath that endpoint, or the host Amazon
+//! Managed Grafana itself publishes for a workspace — and served from the two seams below;
 //! [`workspace_api`] is the module that answers it.
 //!
 //! ## How a refusal of a request this service would not read is worded
@@ -78,6 +78,7 @@ pub mod body_door;
 pub mod identity_gate;
 pub mod ignored_page_size;
 pub mod no_content_framing;
+pub mod tag_entry_bounds;
 pub mod workspace_api;
 
 use no_content_framing::NoContentRestJson;
@@ -117,10 +118,10 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     ///
     /// Mounting this service also records it as the publisher of its workspaces' ENDPOINT NAMES
-    /// ([`crate::state::register_published_names`]): the value `WorkspaceDescription$endpoint`
-    /// carries is one a client RESOLVES before it dials, and which address each workspace's
-    /// Grafana HTTP API answers at is this service's own fact, so a resolver of this emulator
-    /// reads it out of that register rather than holding a copy of the workspaces.
+    /// ([`crate::state::register_published_names`]): the host Amazon Managed Grafana publishes
+    /// for a workspace is a name a client RESOLVES before it dials, and which address each
+    /// workspace's Grafana HTTP API answers at is this service's own fact, so a resolver of this
+    /// emulator reads it out of that register rather than holding a copy of the workspaces.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         crate::state::register_published_names(&*engine);
         Self {

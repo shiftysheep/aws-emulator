@@ -19,19 +19,17 @@
 //! the clause — the envelope, the member path, the echoed value, and the requirement of
 //! every other constraint class — is the framework's and is unchanged.
 //!
-//! RULE 3 (how every client-error refusal CLOSES): a refusal the FRONT DOOR decides itself
-//! states its sentence and NOTHING after it, while one this service SURFACES from the plane
-//! behind that front door closes with the envelope of the call that decided it — that service,
-//! the status this answer carries, the id this answer names its request by, and the attempts
-//! the call took. The three surfaced conditions and the shape of that envelope are spanned by
-//! `surfaced_refusal_envelope.rs`; here each row says which of the two closings its condition
-//! takes. The id of the request is reported in the header this protocol names a request in,
-//! fresh per call, whichever closing the message takes.
+//! RULE 3 (how every client-error refusal CLOSES): a refusal states its sentence and NOTHING
+//! after it. What a Java client prints past that sentence — the service it called, the status
+//! of the answer, the id the answer named its request by, and the attempts the call took — is
+//! assembled by that CLIENT from the response's status line and its request-id header, so no
+//! body this service serializes carries it (`surfaced_refusal_envelope.rs` spans that half).
+//! The id of the request is reported in the header this protocol names a request in, fresh per
+//! call, and nowhere else.
 //!
 //! RULE 3 is about the BODY, not only its text: the body of a refusal carries the sentence in
 //! `message` and the error class in `__type`, and nothing else, so two refusals of ONE
-//! condition the front door decides carry the same body byte for byte while each names its own
-//! call in the header.
+//! condition carry the same body byte for byte while each names its own call in the header.
 //!
 //! RULE 4 (which input a refusal names): a value that could be no identifier this
 //! service ever minted is refused by naming the INPUT MEMBER the request carried it on
@@ -59,8 +57,7 @@
 //! member, and whether the member is bound to the query string, to the body, or to a
 //! structure nested inside a list in the body; rule 3 over the error class and its
 //! status (400, 402, 403, 404, 409), the operation that answers it, the plane it
-//! belongs to, which of the two closings its condition takes, and whether the sentence it
-//! closes carries anything built from the request.
+//! belongs to, and whether the sentence it states carries anything built from the request.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -68,19 +65,24 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::harness::{
-    answered_call, client_token, extra_region, targets, Emulator, ACCOUNT_ID, REGION, SIGNING_NAME,
+    assert_no_client_envelope, client_token, extra_region, targets, Emulator, ACCOUNT_ID, REGION,
+    SIGNING_NAME,
 };
 
-/// How a missing MONITOR is worded: the fixed prefix `Monitor [`, the monitor's ARN,
-/// and `] doesn't exist`. The ARN namespace comes from the harness constant the other
-/// suites build an expected ARN from, so this expectation stays tied to the one
-/// definition of it.
+/// How a missing MONITOR is worded by the operations that READ or REMOVE one: the fixed prefix
+/// `Monitor [`, the monitor's ARN, and `] doesn't exist`. The ARN namespace comes from the
+/// harness constant the other suites build an expected ARN from, so this expectation stays
+/// tied to the one definition of it.
 fn monitor_not_found(region: &str, monitor_name: &str) -> String {
     format!(
         "Monitor [arn:aws:{SIGNING_NAME}:{region}:{ACCOUNT_ID}:monitor/{monitor_name}] \
          doesn't exist"
     )
 }
+
+/// How the UPDATE of a monitor words the same absence: a wholly fixed sentence, naming no ARN
+/// at all (`state::updated_monitor_not_found`).
+const UPDATED_MONITOR_NOT_FOUND: &str = "monitor doesn't exist";
 
 /// How a missing SCOPE is worded — a DIFFERENT fixed prefix from a monitor's, around
 /// the same ARN form.
@@ -131,8 +133,8 @@ struct EnumRow {
 
 /// A `ResourceNotFoundException` answer: 404, that code, and nothing else.
 ///
-/// The SENTENCE is what rule 1 is about, so that is what is compared; the envelope that
-/// closes it is rule 3's, and is asserted whole by rule 3's own suites below.
+/// The SENTENCE is what rule 1 is about, so that is what is compared; that the sentence is the
+/// WHOLE message is rule 3's, and is asserted by rule 3's own suites below.
 fn assert_not_found(case: &str, answer: &crate::harness::Answer, expected_message: &str) {
     assert_eq!(
         answer.status, 404,
@@ -152,8 +154,8 @@ fn assert_not_found(case: &str, answer: &crate::harness::Answer, expected_messag
     );
 }
 
-/// A `ValidationException` answer: 400, that code, and the SENTENCE the rule states — the
-/// closing a surfaced condition's message takes is rule 3's, asserted by rule 3's own suites.
+/// A `ValidationException` answer: 400, that code, and the SENTENCE the rule states — that the
+/// sentence is the whole message is rule 3's, asserted by rule 3's own suites.
 ///
 /// `pub(crate)` for the reason [`one_validation_error`] is: one spelling of what a constraint
 /// refusal has to be, shared with `crate::constraint_clause_value_and_order`.
@@ -180,9 +182,9 @@ pub(crate) fn assert_validation(
     );
 }
 
-/// RULE 1, for a monitor: every operation that addresses a monitor by name reports a
-/// name the store holds nothing under as the monitor's ARN in this service's
-/// missing-monitor wording.
+/// RULE 1, for a monitor: a name the store holds nothing under is reported in the wording the
+/// operation that resolved it words that absence with — the monitor's ARN for the reader and
+/// the delete, and the update plane's own fixed sentence for the update.
 ///
 /// The rows differ along the identifier's form and length — a plain name, a name
 /// carrying every character class `ResourceName`'s pattern `^[a-zA-Z0-9_.-]+$`
@@ -234,7 +236,7 @@ async fn a_missing_monitor_is_reported_by_its_arn() {
             &emulator
                 .update_monitor(&name, json!({ "clientToken": client_token(7) }))
                 .await,
-            &expected,
+            UPDATED_MONITOR_NOT_FOUND,
         );
     }
 }
@@ -593,43 +595,12 @@ fn client_error_statuses() -> BTreeSet<u16> {
     BTreeSet::from([400u16, 402, 403, 404, 409])
 }
 
-/// How a refusal's message CLOSES: at its sentence, or with the envelope of the call this
-/// service surfaced the refusal from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Closes {
-    /// The front door decided the condition, so the message is the sentence alone.
-    Sentence,
-    /// The plane behind the front door decided it, so the message closes with that call's
-    /// envelope (`surfaced_refusal_envelope.rs` spans which conditions those are).
-    SurfacedCall,
-}
-
-/// The whole message a refusal of `answer`'s kind must carry: its sentence, and the envelope
-/// of the surfaced call where the condition is one this service does not decide itself.
-fn whole_message(answer: &crate::harness::Answer, sentence: &str, closes: Closes) -> String {
-    match closes {
-        Closes::Sentence => sentence.to_string(),
-        Closes::SurfacedCall => {
-            format!(
-                "{sentence}{}",
-                answered_call(answer.status, &answer.request_id)
-            )
-        }
-    }
-}
-
-/// Assert `answer` is a client error whose message is `sentence` closed as `closes` says, and
+/// Assert `answer` is a client error whose message is `sentence` and nothing after it, and
 /// report the id its own header named the request by.
 ///
-/// The id is read off the answer's HEADER; where the message closes with a surfaced call, that
-/// is also the id the message has to state, so the two halves of one answer cannot name
-/// different calls.
-fn assert_envelope(
-    case: &str,
-    answer: &crate::harness::Answer,
-    sentence: &str,
-    closes: Closes,
-) -> String {
+/// The id is read off the answer's HEADER, which is the one place it is stated: no words of an
+/// answer name it.
+fn assert_envelope(case: &str, answer: &crate::harness::Answer, sentence: &str) -> String {
     assert!(
         (400..500).contains(&answer.status),
         "case {case:?}: expected a client error, got {} with body {}",
@@ -642,25 +613,23 @@ fn assert_envelope(
          got {:?}",
         answer.request_id
     );
-    let expected = whole_message(answer, sentence, closes);
     assert_eq!(
         answer.text("message"),
-        expected,
-        "case {case:?}: expected {expected:?}, got {:?}",
+        sentence,
+        "case {case:?}: expected {sentence:?}, got {:?}",
         answer.text("message")
     );
     answer.request_id.clone()
 }
 
-/// RULE 3: every client-error refusal this service answers states its sentence, and closes
-/// either there (a condition the front door decides) or with the envelope of the call it
-/// surfaced the refusal from — and names its own call in the header either way.
+/// RULE 3: every client-error refusal this service answers states its sentence, closes there,
+/// and names its own call in the header.
 ///
 /// The rows span the error classes this service refuses a client with and their statuses —
 /// `ValidationException` (400), `ServiceQuotaExceededException` (402),
 /// `AccessDeniedException` (403), `ResourceNotFoundException` (404) and
-/// `ConflictException` (409) — the operations that answer them, both closings, and both kinds
-/// of sentence: one built from the request (an ARN, a limit) and one wholly fixed.
+/// `ConflictException` (409) — the operations that answer them, and both kinds of sentence:
+/// one built from the request (an ARN, a limit) and one wholly fixed.
 #[tokio::test]
 async fn every_client_error_refusal_closes_as_its_condition_is_decided() {
     let emulator = Emulator::new();
@@ -697,45 +666,39 @@ async fn every_client_error_refusal_closes_as_its_condition_is_decided() {
         })
     };
 
-    // (case, the answer, the sentence that answer must word, how the message closes)
-    let rows: Vec<(&str, crate::harness::Answer, String, Closes)> = vec![
+    // (case, the answer, the sentence that answer's whole message must be)
+    let rows: Vec<(&str, crate::harness::Answer, String)> = vec![
         (
             "GetMonitor on a name the store holds nothing under",
             emulator.get_monitor(missing_monitor).await,
             monitor_not_found(REGION, missing_monitor),
-            Closes::SurfacedCall,
         ),
         (
             "DeleteMonitor on that same name",
             emulator.delete_monitor(missing_monitor).await,
             monitor_not_found(REGION, missing_monitor),
-            Closes::SurfacedCall,
         ),
         (
             "UpdateMonitor on that same name",
             emulator
                 .update_monitor(missing_monitor, json!({ "clientToken": client_token(12) }))
                 .await,
-            monitor_not_found(REGION, missing_monitor),
-            Closes::SurfacedCall,
+            UPDATED_MONITOR_NOT_FOUND.to_string(),
         ),
         (
             "GetScope on a well-formed id the store holds nothing under",
             emulator.get_scope(missing_scope).await,
             scope_not_found(REGION, missing_scope),
-            Closes::Sentence,
         ),
         (
             "DeleteScope on that same id",
             emulator.delete_scope(missing_scope).await,
             scope_not_found(REGION, missing_scope),
-            Closes::Sentence,
         ),
         (
             "GetScope on an identifier of another form",
             emulator.get_scope("not-a-scope-identifier").await,
             "The provided Scope ARN is not valid".to_string(),
-            Closes::SurfacedCall,
         ),
         (
             "CreateMonitor naming a scope nothing resolves",
@@ -743,13 +706,11 @@ async fn every_client_error_refusal_closes_as_its_condition_is_decided() {
                 .create_monitor(monitor_body("unparented", &absent_scope_arn))
                 .await,
             "scope supplied doesn't exist".to_string(),
-            Closes::SurfacedCall,
         ),
         (
             "ListMonitors resuming from a cursor this service never issued",
             emulator.list_monitors("?nextToken=zzzz").await,
             "NextToken provided isn't valid.".to_string(),
-            Closes::Sentence,
         ),
         (
             "ListTagsForResource on an ARN the store holds nothing under",
@@ -758,7 +719,6 @@ async fn every_client_error_refusal_closes_as_its_condition_is_decided() {
             // sentence naming nothing of the request (`state::TAGGED_RESOURCE_ABSENT`),
             // unlike the rows above, which name the resource they were asked for.
             "Resource was not found".to_string(),
-            Closes::Sentence,
         ),
         (
             "CreateScope claiming a second slot in the Region",
@@ -772,39 +732,28 @@ async fn every_client_error_refusal_closes_as_its_condition_is_decided() {
             format!(
                 "Maximum limit of [1] for resource [scope] exceeded for account [{ACCOUNT_ID}]."
             ),
-            Closes::Sentence,
         ),
         (
             "CreateMonitor of a name the store already holds",
             emulator.create_monitor(monitor_body(held, &scope_arn)).await,
             "Cannot create a monitor which already exists".to_string(),
-            Closes::Sentence,
         ),
     ];
 
     let mut statuses: BTreeSet<u16> = BTreeSet::new();
-    let mut closings: BTreeSet<&str> = BTreeSet::new();
     let mut request_ids: Vec<String> = Vec::new();
-    for (case, answer, sentence, closes) in &rows {
-        request_ids.push(assert_envelope(case, answer, sentence, *closes));
+    for (case, answer, sentence) in &rows {
+        request_ids.push(assert_envelope(case, answer, sentence));
+        assert_no_client_envelope(case, &answer.body.to_string());
         statuses.insert(answer.status);
-        closings.insert(match closes {
-            Closes::Sentence => "sentence",
-            Closes::SurfacedCall => "surfaced call",
-        });
     }
 
-    // The table spans the five client-error statuses this service refuses with, and both
-    // closings, so it is a table about the rule rather than about one of its halves.
+    // The table spans the five client-error statuses this service refuses with, so it is a
+    // table about the rule rather than about one class of it.
     assert_eq!(
         statuses,
         client_error_statuses(),
         "the rows must span every client-error status this service answers, got {statuses:?}"
-    );
-    assert_eq!(
-        closings.len(),
-        2,
-        "the rows must span both closings, got {closings:?}"
     );
     // Per REFUSAL, not per condition: no two of the refusals above named one request id.
     let distinct: BTreeSet<&String> = request_ids.iter().collect();
@@ -816,27 +765,23 @@ async fn every_client_error_refusal_closes_as_its_condition_is_decided() {
 }
 
 /// RULE 3's two halves that one refusal cannot show: the id a response names its request by
-/// is a fresh one per call, and a refusal the FRONT DOOR decides — one this service's handlers
-/// word out of their own store, and one the framework raises at the request boundary — carries
-/// no call envelope in its text at all.
+/// is a fresh one per call, and the words of a refusal — one this service's handlers word out
+/// of their own store, and one the framework raises at the request boundary — name no call at
+/// all.
 #[tokio::test]
 async fn each_refusal_names_its_own_call_and_a_front_door_refusal_carries_no_envelope() {
     let emulator = Emulator::new();
     let missing = "repeated-probe";
     let sentence = monitor_not_found(REGION, missing);
 
-    // The same condition, refused twice: one sentence, two calls, two ids — and each id is
-    // the one its own answer states, since this condition's message closes with it.
+    // The same condition, refused three times: one sentence, three calls, three ids — each
+    // stated in the header of its own answer and in no body.
     let mut ids: Vec<String> = Vec::new();
     for attempt in 0..3 {
         let answer = emulator.get_monitor(missing).await;
         let case = format!("attempt {attempt}");
-        ids.push(assert_envelope(
-            &case,
-            &answer,
-            &sentence,
-            Closes::SurfacedCall,
-        ));
+        assert_no_client_envelope(&case, &answer.body.to_string());
+        ids.push(assert_envelope(&case, &answer, &sentence));
     }
     let distinct: BTreeSet<&String> = ids.iter().collect();
     assert_eq!(
@@ -862,12 +807,7 @@ async fn each_refusal_names_its_own_call_and_a_front_door_refusal_carries_no_env
             emulator.list_monitors("?nextToken=zzzz").await,
         ),
     ] {
-        let message = answer.text("message");
-        assert!(
-            !message.contains("(Service: ") && !message.contains("Status Code: "),
-            "case {case:?}: a refusal the front door decides states its sentence alone, got \
-             {message:?}"
-        );
+        assert_no_client_envelope(case, &answer.body.to_string());
     }
 
     // And a SUCCESS still names the request it answered, so a client correlating on the
@@ -886,8 +826,7 @@ async fn each_refusal_names_its_own_call_and_a_front_door_refusal_carries_no_env
 }
 
 /// One row of the refusal-BODY table: the call that is refused, the status and the modelled
-/// error class it is refused with, the sentence its `message` must carry, and how that message
-/// closes.
+/// error class it is refused with, and the sentence its `message` must be.
 struct BodyRow {
     /// What this row varies, named in every assertion.
     case: &'static str,
@@ -898,28 +837,24 @@ struct BodyRow {
     /// The error class the model declares for this condition, as the protocol renders it.
     class: &'static str,
     sentence: String,
-    closes: Closes,
 }
 
 /// The whole of what a refused call carries: the status, and a body of the two members this
 /// protocol renders an error with — the sentence in `message` and the class in `__type`.
 ///
-/// Nothing is added to that body: the members are those two, and a condition the front door
-/// decides carries nothing of the call in its words at all — not the service that answered,
-/// not the status and not the id of the request, which travels in the header and is read from
-/// there. A condition this service SURFACES carries the envelope of the call that decided it,
-/// so its words state that call's status and id (once) and nothing more.
+/// Nothing is added to that body: the members are those two, and the words carry nothing of the
+/// call at all — not the service that answered, not the status and not the id of the request,
+/// which travels in the header and is read from there.
 fn assert_refusal_body(
     case: &str,
     answer: &crate::harness::Answer,
     status: u16,
     class: &str,
     sentence: &str,
-    closes: Closes,
 ) {
     // The status, the sentence and the id in the header are rule 3's own assertions, made by
     // the one helper that makes them; what follows is what the BODY adds to them.
-    assert_envelope(case, answer, sentence, closes);
+    assert_envelope(case, answer, sentence);
     assert_eq!(
         answer.status, status,
         "case {case:?}: expected HTTP {status}, got {} with body {}",
@@ -945,42 +880,23 @@ fn assert_refusal_body(
     );
 
     let rendered = answer.body.to_string();
-    if closes == Closes::Sentence {
-        // The clauses that name a CALL; this condition names none, the front door having
-        // decided it.
-        for names_a_call in [" (Service: ", "Status Code: ", "SDK Attempt Count"] {
-            assert!(
-                !rendered.contains(names_a_call),
-                "case {case:?}: {names_a_call:?} names a surfaced call, which this condition \
-                 is not, got {rendered}"
-            );
-        }
-        assert!(
-            !rendered.contains(&answer.request_id),
-            "case {case:?}: the id of the call belongs to the header alone, got {rendered}"
-        );
-    } else {
-        assert_eq!(
-            rendered.matches(&answer.request_id).count(),
-            1,
-            "case {case:?}: the surfaced call is named once, under this answer's own id, got \
-             {rendered}"
-        );
-    }
+    assert_no_client_envelope(case, &rendered);
+    assert!(
+        !rendered.contains(&answer.request_id),
+        "case {case:?}: the id of the call belongs to the header alone, got {rendered}"
+    );
 }
 
 /// RULE 3 at the BODY a refusal carries: the sentence in `message`, the class in `__type`,
 /// nothing else — so two refusals of one condition the FRONT DOOR decides carry the SAME body,
 /// while each names its own call in the header.
 ///
-/// This is the half one message comparison cannot show. A body that named a call it was not
-/// surfaced from would carry THAT call's request id inside `message`, so two refusals of one
-/// front-door condition would never compare equal and no exact-match assertion on such an
-/// error body could hold. A SURFACED condition is the other case, and its rows assert what
-/// their words may state: that call's status and this answer's own id, once.
+/// This is the half one message comparison cannot show. A body that named the call it answered
+/// would carry THAT call's request id inside `message`, so two refusals of one condition would
+/// never compare equal and no exact-match assertion on such an error body could hold.
 ///
 /// The rows span the status (400, 402, 403, 404, 409), the layer that refuses (a handler of
-/// this service, and the request boundary), the operation, both closings, and the kind of
+/// this service, and the request boundary), the operation, and the kind of
 /// sentence (built from the request, or wholly fixed). The 404 row is the teardown read of a
 /// tag/untag round trip — the scope is created, tagged, untagged and deleted — so it is the
 /// genuine not-found path a flow reaches after its own teardown.
@@ -1059,7 +975,6 @@ async fn a_refusal_body_carries_the_sentence_and_the_class_alone() {
             status: 404,
             class: "ResourceNotFoundException",
             sentence: scope_not_found(REGION, &scope_id),
-            closes: Closes::Sentence,
         },
         BodyRow {
             case: "a scope identifier of another form",
@@ -1069,7 +984,6 @@ async fn a_refusal_body_carries_the_sentence_and_the_class_alone() {
             status: 400,
             class: "ValidationException",
             sentence: "The provided Scope ARN is not valid".to_string(),
-            closes: Closes::SurfacedCall,
         },
         BodyRow {
             case: "a monitor name the store holds nothing under",
@@ -1079,7 +993,6 @@ async fn a_refusal_body_carries_the_sentence_and_the_class_alone() {
             status: 404,
             class: "ResourceNotFoundException",
             sentence: monitor_not_found(REGION, missing_monitor),
-            closes: Closes::SurfacedCall,
         },
         BodyRow {
             case: "a cursor this service never issued",
@@ -1089,7 +1002,6 @@ async fn a_refusal_body_carries_the_sentence_and_the_class_alone() {
             status: 400,
             class: "ValidationException",
             sentence: "NextToken provided isn't valid.".to_string(),
-            closes: Closes::Sentence,
         },
         BodyRow {
             case: "a page size past the declared maximum, raised at the boundary",
@@ -1103,7 +1015,6 @@ async fn a_refusal_body_carries_the_sentence_and_the_class_alone() {
                 "maxResults",
                 "Member must have value less than or equal to 25",
             ),
-            closes: Closes::Sentence,
         },
         BodyRow {
             case: "a second scope slot in the Region",
@@ -1119,7 +1030,6 @@ async fn a_refusal_body_carries_the_sentence_and_the_class_alone() {
             sentence: format!(
                 "Maximum limit of [1] for resource [scope] exceeded for account [{ACCOUNT_ID}]."
             ),
-            closes: Closes::Sentence,
         },
         BodyRow {
             case: "a monitor naming a scope nothing resolves",
@@ -1129,7 +1039,6 @@ async fn a_refusal_body_carries_the_sentence_and_the_class_alone() {
             status: 403,
             class: "AccessDeniedException",
             sentence: "scope supplied doesn't exist".to_string(),
-            closes: Closes::SurfacedCall,
         },
         BodyRow {
             case: "a monitor name the store already holds",
@@ -1139,7 +1048,6 @@ async fn a_refusal_body_carries_the_sentence_and_the_class_alone() {
             status: 409,
             class: "ConflictException",
             sentence: "Cannot create a monitor which already exists".to_string(),
-            closes: Closes::Sentence,
         },
     ];
 
@@ -1147,31 +1055,15 @@ async fn a_refusal_body_carries_the_sentence_and_the_class_alone() {
     for row in &rows {
         let first = emulator.call(row.method, &row.uri, row.body.clone()).await;
         let again = emulator.call(row.method, &row.uri, row.body.clone()).await;
-        assert_refusal_body(
-            row.case,
-            &first,
-            row.status,
-            row.class,
-            &row.sentence,
-            row.closes,
+        assert_refusal_body(row.case, &first, row.status, row.class, &row.sentence);
+        assert_refusal_body(row.case, &again, row.status, row.class, &row.sentence);
+        // One condition, refused twice: two calls each naming its own id, and one body
+        // between them.
+        assert_eq!(
+            first.body, again.body,
+            "case {:?}: two refusals of one condition carry one body, got {} then {}",
+            row.case, first.body, again.body
         );
-        assert_refusal_body(
-            row.case,
-            &again,
-            row.status,
-            row.class,
-            &row.sentence,
-            row.closes,
-        );
-        // One condition, refused twice: two calls each naming its own id, and — where the
-        // condition is the front door's own — one body between them.
-        if row.closes == Closes::Sentence {
-            assert_eq!(
-                first.body, again.body,
-                "case {:?}: two refusals of one condition carry one body, got {} then {}",
-                row.case, first.body, again.body
-            );
-        }
         assert_ne!(
             first.request_id, again.request_id,
             "case {:?}: each refusal names its own call, got {:?} twice",
@@ -1295,14 +1187,7 @@ async fn a_torn_down_scope_states_the_missing_scope_sentence_alone() {
         let mut ids: Vec<String> = Vec::new();
         for (step, answer) in &after {
             let row_case = format!("{case} / {step}");
-            assert_refusal_body(
-                &row_case,
-                answer,
-                404,
-                "ResourceNotFoundException",
-                &sentence,
-                Closes::Sentence,
-            );
+            assert_refusal_body(&row_case, answer, 404, "ResourceNotFoundException", &sentence);
             ids.push(answer.request_id.clone());
         }
         for (step, answer) in &after[1..] {
@@ -1556,22 +1441,8 @@ async fn every_query_plane_refusal_states_its_sentence_alone() {
     for row in &rows {
         let first = emulator.call(row.method, &row.uri, row.body.clone()).await;
         let again = emulator.call(row.method, &row.uri, row.body.clone()).await;
-        assert_refusal_body(
-            &row.case,
-            &first,
-            row.status,
-            row.class,
-            &row.sentence,
-            Closes::Sentence,
-        );
-        assert_refusal_body(
-            &row.case,
-            &again,
-            row.status,
-            row.class,
-            &row.sentence,
-            Closes::Sentence,
-        );
+        assert_refusal_body(&row.case, &first, row.status, row.class, &row.sentence);
+        assert_refusal_body(&row.case, &again, row.status, row.class, &row.sentence);
         assert_eq!(
             first.body, again.body,
             "case {:?}: two refusals of one condition carry one body, got {} then {}",

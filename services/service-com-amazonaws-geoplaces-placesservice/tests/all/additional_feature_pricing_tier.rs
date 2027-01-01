@@ -25,11 +25,8 @@ use crate::places_catalog::{
     assert_success, with_world_search_area, Emulator, Place, PRICING_BUCKET_HEADER,
 };
 
-/// The tier the catalog-search operations' core queries are charged in.
+/// The tier every core query — catalog search and type-ahead alike — is charged in.
 const CORE: &str = "Core";
-
-/// The tier the type-ahead operations' core queries are charged in.
-const LABEL: &str = "Label";
 
 /// The tier a request that declares `IntendedUse: Storage` is charged in: the
 /// per-operation docs say such a request "will be charged at a higher rate".
@@ -117,7 +114,7 @@ const PRICED: [Priced; 7] = [
         operation: "Suggest",
         beyond_core: &["TimeZone", "Phonemes", "Access", "CrossReferences"],
         declares_core: true,
-        base: LABEL,
+        base: CORE,
         stores: false,
     },
     Priced {
@@ -126,7 +123,7 @@ const PRICED: [Priced; 7] = [
         operation: "Autocomplete",
         beyond_core: &[],
         declares_core: true,
-        base: LABEL,
+        base: CORE,
         stores: false,
     },
 ];

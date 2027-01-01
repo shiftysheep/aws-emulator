@@ -200,10 +200,11 @@ fn acknowledged_state(case: &DocumentCase) -> Value {
 }
 
 /// The rows: one per document class the rule generalises over. The shadow names cover
-/// every character class the modelled `ShadowName` pattern admits
-/// (`^[$a-zA-Z0-9:_-]+$`, len 1..64 — `smithy_query(query="operation",
-/// operation="GetThingShadow")`), and the documents differ in shape, value type,
-/// section, size and update count.
+/// every character class the modelled `ShadowName` pattern admits that this service
+/// ADDRESSES (`^[$a-zA-Z0-9:_-]+$`, len 1..64 — `smithy_query(query="operation",
+/// operation="GetThingShadow")`; the pattern's `$` opens the reserved namespace, whose
+/// own suite holds it), and the documents differ in shape, value type, section, size and
+/// update count.
 fn document_cases() -> Vec<DocumentCase> {
     // A document large enough to span several KB, well inside the 8 KB state-document
     // quota the handler enforces.
@@ -232,11 +233,12 @@ fn document_cases() -> Vec<DocumentCase> {
             }),
         },
         DocumentCase {
-            name: "a named shadow whose name uses the pattern's '$' and ':'",
+            name: "a named shadow whose name uses the pattern's ':' and '_'",
             thing: "robot:arm_7",
-            // The `$` sits after the first character: a LEADING `$` names the service's
-            // own reserved namespace, which no request may address.
-            shadow: Some("package$:v2"),
+            // The pattern's `$` opens the service's own reserved namespace, which no request
+            // may address wherever in a name it sits, so the rest of the set is what a name
+            // of this form carries.
+            shadow: Some("package:v2_b"),
             updates: vec![json!({"state": {"reported": {"zones": [1, 2, 3], "ok": true}}})],
             expected_state: json!({"reported": {"zones": [1, 2, 3], "ok": true}}),
         },

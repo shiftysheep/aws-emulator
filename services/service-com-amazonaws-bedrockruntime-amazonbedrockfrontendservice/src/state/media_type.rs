@@ -141,6 +141,10 @@ pub fn agrees(detected: &str, declared: &str) -> bool {
     detected.eq_ignore_ascii_case(declared) || (is_text(detected) && is_text(declared))
 }
 
+/// The top-level type every image media type is registered under, which is what
+/// [`declared_mime`] names an image block's declared format with.
+pub const IMAGE_TYPE_PREFIX: &str = "image/";
+
 /// Whether `mime` is a type of the `text` top-level type.
 ///
 /// Read over BYTES: the value may be the `media_type` a caller's own body named,
@@ -179,7 +183,7 @@ pub fn detected_mime(bytes: &[u8]) -> String {
 ///
 /// Decided over the prefix that was decoded, so it is the same question for a long
 /// payload as for a short one. Empty bytes announce nothing and are not text.
-fn reads_as_text(bytes: &[u8]) -> bool {
+pub fn reads_as_text(bytes: &[u8]) -> bool {
     !bytes.is_empty()
         && ::std::str::from_utf8(bytes).is_ok_and(|text| {
             text.chars()
@@ -318,7 +322,9 @@ pub const SNIFFED_BYTES: usize = SNIFFED_BASE64_CHARACTERS / 4 * 3;
 /// request: the `system` blocks it opens with, a turn's own image and document
 /// blocks, those a `toolResult` carries back, and the image a `guardContent` block
 /// submits for the guardrail to read. A block whose source is an Amazon S3 location
-/// carries no bytes in the request, so there is nothing to read it against.
+/// carries no bytes in the request itself, so it is read against the bytes that
+/// location addresses, which are resolved into the block before this walk
+/// ([`super::s3_content_source`]).
 #[must_use]
 pub fn conversation_violation(
     system: Option<&Vec<crate::ops::types::SystemContentBlock>>,
@@ -344,7 +350,7 @@ pub fn conversation_violation(
 
 /// The media one SYSTEM block carries: the image a `guardContent` block submits for
 /// the guardrail to read, which is the only media that surface carries.
-fn system_media(block: &crate::ops::types::SystemContentBlock) -> Vec<(String, &[u8])> {
+pub fn system_media(block: &crate::ops::types::SystemContentBlock) -> Vec<(String, &[u8])> {
     match block {
         crate::ops::types::SystemContentBlock::guardContent(guard) => guard_media(guard),
         _ => Vec::new(),
@@ -374,7 +380,7 @@ fn sniffed_prefix(bytes: &[u8]) -> &[u8] {
 /// Every media block ONE content block carries, as (the MIME type it declared, its
 /// bytes). The bytes are BORROWED from the submitted request: a caller chose their
 /// size, so nothing here copies them.
-fn conversation_media(block: &crate::ops::types::ContentBlock) -> Vec<(String, &[u8])> {
+pub fn conversation_media(block: &crate::ops::types::ContentBlock) -> Vec<(String, &[u8])> {
     use crate::ops::types::{ContentBlock, ToolResultContentBlock};
     match block {
         ContentBlock::Image(image) => declared_image(image).into_iter().collect(),

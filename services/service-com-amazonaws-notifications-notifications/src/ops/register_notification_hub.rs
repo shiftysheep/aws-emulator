@@ -153,6 +153,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
 
+        // The Region a hub is registered in has to BE a Region, asked before the
+        // store is reached at all — a hub this service accepted in a Region that
+        // does not exist is one no deregister could name either. See
+        // `DeregisterNotificationHub`, which asks the same of the same member.
+        if let Some(refusal) =
+            crate::state::region_outside_the_partition(&input.notification_hub_region)
+        {
+            return Err(RegisterNotificationHubErrorModeled::ValidationException(refusal).into());
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             RegisterNotificationHubErrorModeled::InternalServerException(InternalServerException {
                 message: "the notifications store is unavailable".to_string(),

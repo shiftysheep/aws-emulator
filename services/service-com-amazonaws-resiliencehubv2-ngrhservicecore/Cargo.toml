@@ -16,6 +16,10 @@ service-common = { path = "../common" }
 # shared engine: `permissionModel.invokerRoleName` names a role this service has to be able
 # to assume, so `CreateService` and `UpdateService` resolve it before they write.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The V1 Resilience Hub service's own store, read through its state struct in the SAME
+# shared engine: `ImportPolicy` maps a V1 policy's RTO/RPO objectives into the V2 policy it
+# writes, and only the component that owns those records can say what they state.
+service-com-amazonaws-resiliencehub-awsresiliencehub = { workspace = true }
 # CloudFormation's own read of a stack's resources, made IN-PROCESS over `ctx.callback()`:
 # a `cfnStackArn` input source discovers the resources of that stack, and only the service
 # that owns them can say which they are.
@@ -52,11 +56,6 @@ emulator-core-build-support = { workspace = true }
 # Declares one module per `tests/all/<name>.rs`, so the crate's single integration-test
 # target picks up every suite without a hand-maintained list.
 automod = { workspace = true }
-# The V1 Resilience Hub service, mounted beside this one in `tests/all/
-# shared_signing_name_routing.rs`: the two share the `resiliencehub` SigV4 signing name, so
-# only a router holding BOTH can show that each claims just the path space its own model
-# binds.
-service-com-amazonaws-resiliencehub-awsresiliencehub = { workspace = true }
 # CloudFormation and the two services whose resources the stacks in
 # `tests/all/function_resource_discovery.rs` declare: a `cfnStackArn` input source discovers
 # the resources of a stack, so only a router holding the component that OWNS each one can

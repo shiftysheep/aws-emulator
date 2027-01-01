@@ -141,11 +141,13 @@ state.lock().register_dataset("arn:aws:personalize:us-east-1:123456789012:datase
 Both are idempotent and never discard what was already ingested; each answers `None`
 once the store holds its documented maximum, and `forget_dataset` / `forget_event_tracker`
 drop a target whose resource is gone. The Personalize control plane calls them over the
-SAME shared engine: `CreateDataset` registers the dataset ARN it mints (and the tracking
-id of an Action interactions dataset) and `DeleteDataset` forgets them, so a client
-talking to the running emulator creates its target over the wire. `CreateEventTracker`
-is still a scaffolded 501 there, so a tracker of its own has no wire path yet (filed as
-`issues/things-that-do-not-work/20261022T000000Z-personalize-control-plane-does-not-register-event-trackers-or-datasets-for-ingestion.md`).
+SAME shared engine, for EVERY kind of target this service ingests into, so a client talking
+to the running emulator creates the one it needs over the wire and never has to seed
+anything in process: `CreateDataset` registers the dataset ARN it mints (and the tracking id
+of an Action interactions dataset) and `DeleteDataset` forgets them, while
+`CreateEventTracker` registers the tracking id it mints for the tracker's own dataset group
+and `DeleteEventTracker` forgets it. In-process seeding is what a test of this crate ALONE
+uses, standing in for those creates — this service models no control-plane operation itself.
 `tests/all/ingestion.rs` drives this service alone, and
 `core/router/tests/all/personalize_ingestion_targets.rs` drives the whole create-then-ingest
-path over the wire.
+path over the wire, for a dataset ARN and for a tracker's tracking id alike.

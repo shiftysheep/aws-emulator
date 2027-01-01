@@ -224,19 +224,15 @@ pub fn serverless_platform_version_to_shape(
 }
 
 /// Apply the platform-version report's own documented `MaxRecords` default and bounds, as a
-/// page size; see [`PLATFORM_VERSION_MAX_RECORDS_BOUNDS`].
+/// page size; see [`PLATFORM_VERSION_MAX_RECORDS_BOUNDS`]. The window is this report's own; the
+/// refusal is the one sentence every report of this front door words it with
+/// ([`super::resolve_max_records_within`]).
 pub fn resolve_platform_version_max_records(requested: Option<i32>) -> Result<usize, String> {
-    let (low, high) = PLATFORM_VERSION_MAX_RECORDS_BOUNDS;
-    let value = match requested {
-        None => DEFAULT_PLATFORM_VERSION_MAX_RECORDS,
-        Some(value) if (low..=high).contains(&value) => value,
-        Some(value) => {
-            return Err(format!(
-                "Invalid value {value} for MaxRecords: must be between {low} and {high}"
-            ))
-        }
-    };
-    Ok(value as usize)
+    super::resolve_max_records_within(
+        requested,
+        DEFAULT_PLATFORM_VERSION_MAX_RECORDS,
+        PLATFORM_VERSION_MAX_RECORDS_BOUNDS,
+    )
 }
 
 /// One page of a PUBLISHED CATALOGUE, plus the `Marker` a follow-up call resumes from.

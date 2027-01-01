@@ -185,7 +185,7 @@ fn rows() -> Vec<Row> {
 async fn an_invocation_that_resolves_nothing_names_the_version_it_resolved() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
-    create_function(&router, HELD, 1).await;
+    create_function(&router, &engine, HELD, 1).await;
 
     for row in rows() {
         let case = row.case;
@@ -226,7 +226,7 @@ async fn an_invocation_that_resolves_nothing_names_the_version_it_resolved() {
 async fn an_invocation_that_resolves_is_not_refused_as_not_found() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
-    create_function(&router, HELD, 1).await;
+    create_function(&router, &engine, HELD, 1).await;
 
     for (case, reference, qualifier) in [
         ("the bare name", HELD.to_string(), None),

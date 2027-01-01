@@ -60,4 +60,51 @@ impl ComAmazonawsIotAwsiotserviceState {
     pub fn admits_child_thing_group(&self, parent_group_name: &str) -> bool {
         self.thing_group_hierarchy_depth(parent_group_name) < MAX_THING_GROUP_HIERARCHY_DEPTH
     }
+
+    /// WHICH HIERARCHY the group `thing_group_name` belongs to: the name of the group at the
+    /// top of its parent chain, which is the group itself when it has no parent.
+    ///
+    /// Read off the same chain the depth and `rootToParentThingGroups` are
+    /// ([`ComAmazonawsIotAwsiotserviceState::root_to_parent_thing_groups`]), so two groups
+    /// are in one hierarchy exactly when the records say they share a root. A name the
+    /// registry holds no group under is in no hierarchy and answers `None`.
+    pub fn thing_group_hierarchy_root(&self, thing_group_name: &str) -> Option<String> {
+        if !self.thing_groups.contains_key(thing_group_name) {
+            return None;
+        }
+        Some(
+            self.root_to_parent_thing_groups(thing_group_name)
+                .into_iter()
+                .next()
+                .map_or_else(|| thing_group_name.to_string(), |(name, _arn)| name),
+        )
+    }
+
+    /// The group the thing `thing_name` is ALREADY in that shares a hierarchy with
+    /// `thing_group_name`, and `None` when no membership it holds does.
+    ///
+    /// A thing belongs to at most one group per hierarchy, so a membership in another group
+    /// of the candidate's own hierarchy — a sibling, an ancestor or a descendant of it — is
+    /// what a further one is refused over ([`super::same_hierarchy_membership_message`]).
+    /// The candidate group itself is not such a membership: adding a thing to a group it is
+    /// already in records nothing new.
+    ///
+    /// The groups are read in registry order, so a thing in two groups of one hierarchy — a
+    /// state no write of this relation leaves — is refused over the same one of them on every
+    /// call.
+    pub fn thing_group_sharing_hierarchy_with(
+        &self,
+        thing_group_name: &str,
+        thing_name: &str,
+    ) -> Option<String> {
+        let root = self.thing_group_hierarchy_root(thing_group_name)?;
+        self.static_thing_groups_of(thing_name)
+            .into_iter()
+            .find(|held| {
+                held != thing_group_name
+                    && self
+                        .thing_group_hierarchy_root(held)
+                        .is_some_and(|held_root| held_root == root)
+            })
+    }
 }

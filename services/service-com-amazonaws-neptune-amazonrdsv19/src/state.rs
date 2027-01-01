@@ -672,18 +672,49 @@ pub fn resolve_backup_retention_period(requested: Option<i32>) -> Result<i32, St
 }
 
 /// Apply `MaxRecords`'s documented default and bounds, as a page size.
+///
+/// The caller answers the refusal with `InvalidParameterValue` — the Query API's own client
+/// error for a member VALUE outside the domain that member accepts, which is the code a client
+/// branches on — rather than with a synthetic `ValidationException`.
 pub fn resolve_max_records(requested: Option<i32>) -> Result<usize, String> {
-    let (low, high) = MAX_RECORDS_BOUNDS;
+    resolve_max_records_within(requested, DEFAULT_MAX_RECORDS, MAX_RECORDS_BOUNDS)
+}
+
+/// [`resolve_max_records`] for a report whose own `MaxRecords` member publishes a different
+/// `default` and `bounds` than the record reports do — the platform-version report publishes
+/// "Default: 20", "Constraints: Minimum 1, maximum 200".
+///
+/// The default, the bounds and the wording of the refusal stay in ONE reading, so two reports
+/// of this front door cannot word this one refusal differently.
+pub fn resolve_max_records_within(
+    requested: Option<i32>,
+    default: i32,
+    bounds: (i32, i32),
+) -> Result<usize, String> {
+    let (low, high) = bounds;
     let value = match requested {
-        None => DEFAULT_MAX_RECORDS,
+        None => default,
         Some(value) if (low..=high).contains(&value) => value,
-        Some(value) => {
-            return Err(format!(
-                "Invalid value {value} for MaxRecords: must be between {low} and {high}"
-            ))
-        }
+        Some(value) => return Err(max_records_out_of_range_message(value, low, high)),
     };
     Ok(value as usize)
+}
+
+/// How this front door words a `MaxRecords` outside the window its member publishes.
+///
+/// One sentence pair, built from the request and the member's own documented window: the value
+/// rejected, the member it was sent for and the bounds it must lie between, so a caller can fix
+/// the request from the text alone. The variable parts are the value and the two bounds;
+/// everything else is fixed, down to the period after `MaxRecords` and the capital in
+/// `Must` — a client that tells a paging-argument refusal apart from the other
+/// `InvalidParameterValue` causes of the same report by matching this text exactly matches it.
+///
+/// The pair ENDS at the maximum, with no period after it, which is how every report this
+/// service serves words it. (The DB cluster snapshot report closes the pair with a terminating
+/// period instead; it answers 501 here, so when it is implemented it states that ending itself
+/// rather than this one acquiring an ending per caller.)
+pub fn max_records_out_of_range_message(value: i32, low: i32, high: i32) -> String {
+    format!("Invalid value {value} for MaxRecords. Must be between {low} and {high}")
 }
 
 /// The filter names `DescribeDBClusters` and `DescribeDBInstances` document.

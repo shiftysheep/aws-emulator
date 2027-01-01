@@ -4,7 +4,7 @@
 //!
 //! Removes the stored resource set the request's `Identifier` names, so a later
 //! reader cannot see it: the record carries the set's document, its tags and the
-//! resources associated with it, and the ARN-keyed tag index entry goes with it.
+//! resources associated with it, so all three go with it.
 //! An identifier that names nothing is the modelled `ResourceNotFoundException`,
 //! and the organisation-scoped administrator gate is decided BEFORE the lookup,
 //! like every other Firewall Manager control-plane operation here.
@@ -230,18 +230,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Removing the record removes the set's document, its tags and the
         // resources associated with it in one step, because the record owns all
-        // three. An identifier that names no stored resource set has nothing to
+        // three — so the deleted set's tags go with it rather than outliving the
+        // resource. An identifier that names no stored resource set has nothing to
         // delete, which is the modelled "the specified resource was not found".
-        let Some(removed) = store.resource_sets.remove(&input.identifier) else {
+        if store.resource_sets.remove(&input.identifier).is_none() {
             return Err(DeleteResourceSetErrorModeled::ResourceNotFoundException(
                 crate::state::resource_not_found(),
             )
             .into());
-        };
-        // The ARN-keyed tag index is maintained from the record, so the deleted
-        // resource set's tags go with it rather than outliving the resource: the
-        // record is gone, and the store's single index writer drops its entry.
-        store.refresh_tag_index(&removed.arn);
+        }
         Ok(DeleteResourceSetOutput)
     }
 }

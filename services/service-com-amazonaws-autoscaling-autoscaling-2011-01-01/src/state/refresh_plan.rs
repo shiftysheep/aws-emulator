@@ -48,6 +48,15 @@
 //! holds more instances than its desired capacity
 //! ([`StoredInstanceRefresh::replacement_window`]).
 //!
+//! Whichever way round the two moves are made, the group never has fewer members ATTACHED
+//! to it — in service, or taken out of service and still draining — than the floor keeps:
+//! the member an in-place replacement takes out stays attached, reported `Terminating`,
+//! until the replacement launched for it is in service ([`Drain`]), so the capacity the
+//! floor is read against is met by the draining member and its replacement together rather
+//! than by neither of them. That is what `MinHealthyPercentage` buys a caller: the count of
+//! the group's attached members never falls below that percentage of its desired capacity,
+//! rounded up, at any instant of the refresh.
+//!
 //! # One replacement, two moves and the span between them
 //!
 //! A replacement is a COMPOSITE of two moves the service owes an instance, and neither is
@@ -63,15 +72,16 @@
 //! puts each checkpoint it reaches ([`super::refresh_checkpoint_events`]) inside the window a
 //! client that waits for one allows.
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use crate::ops::types::DesiredConfiguration;
 
 use super::{
-    refresh_members::NextRefreshMember, AutoScalingState, FailedLifecycleStep, GroupLaunch,
-    InstanceLifecycle, InstanceLifecycleChange, LaunchDestination, StoredGroup,
-    StoredInstanceRefresh, INSTANCE_REFRESH_REPLACEMENT, LAUNCH_TRANSITION, MEMBER_TERMINATION,
-    REFRESH_FAILED, REFRESH_IN_PROGRESS, REFRESH_ROLLBACK_FAILED, UNPLACED_INSTANCE_MESSAGE,
+    refresh_members::NextRefreshMember, refresh_strategy, root_volume_refresh, AutoScalingState,
+    FailedLifecycleStep, GroupLaunch, InstanceLifecycle, InstanceLifecycleChange,
+    LaunchDestination, StoredGroup, StoredInstanceRefresh, INSTANCE_REFRESH_REPLACEMENT,
+    LAUNCH_TRANSITION, MEMBER_TERMINATION, REFRESH_FAILED, REFRESH_IN_PROGRESS,
+    REFRESH_ROLLBACK_FAILED, UNPLACED_INSTANCE_MESSAGE,
 };
 
 /// What the status reason of a refresh Amazon EC2 could not place a replacement for says.
@@ -82,6 +92,13 @@ const UNLAUNCHABLE_REPLACEMENT_REASON: &str =
 /// place one: a different sentence, because a different thing could not be done.
 const UNLAUNCHABLE_ROLLBACK_REPLACEMENT_REASON: &str =
     "The instance refresh rollback failed because a replacement instance could not be launched.";
+
+/// And what the status reason of a ROOT-VOLUME refresh says when Amazon EC2 would not replace
+/// a member's root volume: a different sentence again, because that refresh launches no
+/// replacement instance at all — the work it could not do is the replacement of the volume
+/// ([`super::root_volume_refresh::start_replacement`]).
+const UNREPLACEABLE_ROOT_VOLUME_REASON: &str =
+    "The instance refresh failed because the root volume of an instance could not be replaced.";
 
 /// How a refresh makes room for the replacement of one instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +118,47 @@ pub enum ReplacementWindow {
 /// So the steps a refresh of a group holding `n` instances owes are `n` times this, plus
 /// the one that brings the refresh itself to a terminal status.
 pub const STEPS_PER_REPLACEMENT: u32 = 2;
+
+/// How long a member a refresh takes OUT of service stays attached to its group — reported
+/// `Terminating`, draining, and so still counted among the members the group keeps — before
+/// it leaves.
+///
+/// Which of the two a take-out gets follows from the move that was made BEFORE it: the
+/// member a refresh takes out once its replacement is already serving is one the group no
+/// longer needs, while the member it takes out before that replacement exists is the only
+/// thing standing in for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Drain {
+    /// The replacement that stands in for the member is ALREADY in service, so it leaves
+    /// over the span every member a group takes out of service leaves over
+    /// ([`MEMBER_TERMINATION`]).
+    ReplacementIsInService,
+    /// The replacement has NOT been launched yet, so the member leaves no earlier than the
+    /// instant that replacement is in service: the refresh's own step from this move to the
+    /// launch ([`INSTANCE_REFRESH_REPLACEMENT`]) plus the span that launch takes to come into
+    /// service ([`LAUNCH_TRANSITION`]). Until then the group counts it among its attached
+    /// members, which is what holds the group at the floor its refresh runs under (see the
+    /// module docs).
+    UntilReplacementIsInService,
+}
+
+impl Drain {
+    /// The span the member stays attached for.
+    ///
+    /// Never shorter than the span every member a group takes out of service leaves over
+    /// ([`MEMBER_TERMINATION`], which is itself held above the span Amazon EC2 takes to end
+    /// the instance), so a member a refresh replaces leaves the group on the same terms as
+    /// any other and the floor above is a span this service holds rather than one two
+    /// independently chosen constants happen to agree on.
+    fn span(self) -> Duration {
+        match self {
+            Self::ReplacementIsInService => MEMBER_TERMINATION,
+            Self::UntilReplacementIsInService => (INSTANCE_REFRESH_REPLACEMENT
+                + LAUNCH_TRANSITION)
+                .max(MEMBER_TERMINATION),
+        }
+    }
+}
 
 /// The replacement of ONE instance, while the refresh is part way through it.
 #[derive(Debug, Clone)]
@@ -217,6 +275,23 @@ impl StoredInstanceRefresh {
         }
     }
 
+    /// Whether this refresh has an instance left to replace: a member of the group, or an
+    /// instance of its warm pool, it has not replaced yet.
+    ///
+    /// What decides whether the warmup it runs under is owed at all: the warmup is the wait
+    /// "before moving on to replacing the next instance"
+    /// ([`Self::instance_warmup`]), so it stands between one replacement and the next and a
+    /// refresh with none left has nothing to move on to. A member it is WAITING on is one it
+    /// still means to replace ([`super::refresh_members`]), so it counts among them.
+    #[must_use]
+    pub fn has_a_replacement_left(&self) -> bool {
+        !self.pending_instance_ids.is_empty()
+            || self
+                .warm_pool
+                .as_ref()
+                .is_some_and(|warm_pool| !warm_pool.pending_instance_ids.is_empty())
+    }
+
     /// Whether taking ONE of the `held` instances of a group configured for
     /// `desired_capacity` out of service would leave fewer serving than this refresh's floor
     /// keeps.
@@ -300,6 +375,18 @@ impl AutoScalingState {
         let starting_window = refresh.replacement_window(self.groups.get(&group_name));
         let in_flight = refresh.in_flight.clone();
         let percentage_before = refresh.percentage_complete;
+        // A refresh under the strategy that replaces ROOT VOLUMES replaces no member at all:
+        // the image goes onto the volume the member boots from and the member itself stays
+        // where it is, so the pair of moves a member's replacement is made in is not the move
+        // it owes ([`super::root_volume_refresh`]). A ROLLBACK replaces back the instances a
+        // refresh ADDED to the group, and such a refresh added none, so a rollback of one
+        // replaces members like any other.
+        let replaces_root_volumes =
+            !rolling_back && refresh_strategy::replaces_root_volumes(&refresh.strategy);
+
+        if replaces_root_volumes {
+            return self.advance_root_volume_replacement(engine, index, due, percentage_before);
+        }
 
         match in_flight {
             // Nothing in flight: the next instance's replacement starts with the move the
@@ -351,6 +438,10 @@ impl AutoScalingState {
                             &instance_id,
                             &cause,
                             due,
+                            // Nothing stands in for this member yet, so it keeps standing in
+                            // for itself: it drains until the replacement this refresh
+                            // launches for it is in service.
+                            Drain::UntilReplacementIsInService,
                         );
                         None
                     }
@@ -406,16 +497,22 @@ impl AutoScalingState {
                 // running: "a time period, in seconds, during which an instance refresh
                 // waits before moving on to replacing the next instance after a new
                 // instance enters the `InService` state"
-                // ([`StoredInstanceRefresh::instance_warmup`]). So the next move — the next
-                // replacement's first, or this refresh's own completion once none is left —
-                // comes due at the end of that wait, plus the delay the refresh holds for
-                // where this replacement's progress reached a checkpoint it runs under
-                // ([`StoredInstanceRefresh::checkpoint_hold`]); a rollback replaces the
-                // refresh's own replacements back rather than making progress through it, so
-                // it passes no checkpoint.
+                // ([`StoredInstanceRefresh::instance_warmup`]). The wait therefore stands
+                // BETWEEN two replacements — it is what the NEXT one waits out — so a refresh
+                // with one left waits it before starting that one, and one with none left has
+                // nothing to move on TO and is not held by it
+                // ([`StoredInstanceRefresh::has_a_replacement_left`]). Plus the delay the
+                // refresh holds for where this replacement's progress reached a checkpoint it
+                // runs under ([`StoredInstanceRefresh::checkpoint_hold`]); a rollback replaces
+                // the refresh's own replacements back rather than making progress through it,
+                // so it passes no checkpoint.
                 let mut progressed_to = None;
                 if let Some(refresh) = self.instance_refreshes.get_mut(index) {
-                    let warmup = refresh.instance_warmup();
+                    let warmup = if refresh.has_a_replacement_left() {
+                        refresh.instance_warmup()
+                    } else {
+                        Duration::ZERO
+                    };
                     let checkpoint_hold = if rolling_back {
                         std::time::Duration::ZERO
                     } else {
@@ -439,8 +536,132 @@ impl AutoScalingState {
         }
     }
 
+    /// Retire the one move a ROOT-VOLUME refresh at `index` owes at `due`, answering whether
+    /// it had one.
+    ///
+    /// Such a refresh replaces the members' root volumes rather than the members, so ONE move
+    /// is a whole replacement: the image the configuration gives that member goes onto the
+    /// volume it boots from and the member stays in service under the id it already had
+    /// ([`super::root_volume_refresh`]). WHICH member it replaces next, and the members it
+    /// waits on or is held on, are the refresh's own in every strategy
+    /// ([`super::refresh_members`]), so they are read here exactly as the replacement of a
+    /// member reads them; `false` says it has none left, which is what brings the refresh to a
+    /// terminal status.
+    ///
+    /// A replacement Amazon EC2 will not carry out ends the refresh, the way a replacement it
+    /// could not place ends one — with the sentence for the work THIS refresh could not do
+    /// ([`UNREPLACEABLE_ROOT_VOLUME_REASON`]).
+    fn advance_root_volume_replacement<Eng: Send + Sync + 'static>(
+        &mut self,
+        engine: &Eng,
+        index: usize,
+        due: SystemTime,
+        percentage_before: i32,
+    ) -> bool {
+        let Some(refresh) = self.instance_refreshes.get(index) else {
+            return false;
+        };
+        let group_name = refresh.auto_scaling_group_name.clone();
+        let desired_configuration = refresh.desired_configuration.clone();
+        let instance_id = match self.next_refresh_member(index) {
+            NextRefreshMember::Member(instance_id) => instance_id,
+            NextRefreshMember::Waiting(condition) => {
+                self.wait_for_refresh_member(index, condition, due);
+                return true;
+            }
+            NextRefreshMember::None => return false,
+        };
+        // A member a lifecycle hook of the group is HOLDING is moved by nothing but the
+        // resolution of that hold, so the refresh waits for it rather than putting a new root
+        // volume under an instance that is part way through a transition — the same wait the
+        // replacement of a member takes ([`Self::instance_is_held_by_lifecycle_hook`]).
+        if self.instance_is_held_by_lifecycle_hook(&group_name, &instance_id) {
+            if let Some(refresh) = self.instance_refreshes.get_mut(index) {
+                refresh.next_step_due = Some(due + INSTANCE_REFRESH_REPLACEMENT);
+            }
+            return true;
+        }
+        // The configuration the refresh is moving the group ONTO: its own desired
+        // configuration, and otherwise the group's own launch source — a refresh that states
+        // none refreshes the group's members onto what the group itself names, which is the
+        // launch source a replacement of a member would have launched from.
+        let (launch_template, mixed_instances_policy) = match desired_configuration.as_ref() {
+            Some(desired) => (
+                desired.launch_template.clone(),
+                desired.mixed_instances_policy.clone(),
+            ),
+            None => {
+                let group = self.groups.get(&group_name);
+                (
+                    group.and_then(|group| group.launch_template.clone()),
+                    group.and_then(|group| group.mixed_instances_policy.clone()),
+                )
+            }
+        };
+        let instance_type = self
+            .groups
+            .get(&group_name)
+            .and_then(|group| {
+                group
+                    .instances
+                    .iter()
+                    .find(|instance| instance.instance_id == instance_id)
+            })
+            .and_then(|instance| instance.instance_type.clone());
+        let image_id = root_volume_refresh::refreshed_image(
+            engine,
+            launch_template.as_ref(),
+            mixed_instances_policy.as_ref(),
+            instance_type.as_deref(),
+        );
+        if !root_volume_refresh::start_replacement(engine, &instance_id, image_id.as_deref(), due) {
+            self.fail_refresh_with(index, UNREPLACEABLE_ROOT_VOLUME_REASON, due);
+            return true;
+        }
+        // What the member now RUNS is the image its root device holds, which is the one it was
+        // replaced onto: the group reports that image for the member, as Amazon EC2 reports it
+        // for the instance once the swap it owes is made.
+        if let Some(image_id) = image_id.clone() {
+            if let Some(instance) = self.groups.get_mut(&group_name).and_then(|group| {
+                group
+                    .instances
+                    .iter_mut()
+                    .find(|instance| instance.instance_id == instance_id)
+            }) {
+                instance.image_id = Some(image_id);
+            }
+        }
+        // A refresh that has started replacing is IN PROGRESS, which is what it reports from
+        // its first move until it has none left.
+        if let Some(refresh) = self.instance_refreshes.get_mut(index) {
+            refresh.status = REFRESH_IN_PROGRESS.to_string();
+        }
+        self.record_completed_replacement(index, &instance_id, false);
+        // The warmup stands between this replacement and the NEXT one, and the checkpoint hold
+        // where this one's progress reached a threshold the refresh runs under — the same two
+        // waits a replacement of a member leaves the next move due at.
+        let mut progressed_to = None;
+        if let Some(refresh) = self.instance_refreshes.get_mut(index) {
+            let warmup = if refresh.has_a_replacement_left() {
+                refresh.instance_warmup()
+            } else {
+                Duration::ZERO
+            };
+            progressed_to = Some(refresh.percentage_complete);
+            let checkpoint_hold =
+                refresh.checkpoint_hold(percentage_before, refresh.percentage_complete);
+            refresh.next_step_due =
+                Some(due + INSTANCE_REFRESH_REPLACEMENT + warmup + checkpoint_hold);
+        }
+        if let Some(progressed_to) = progressed_to {
+            self.announce_refresh_checkpoint(index, percentage_before, progressed_to, due);
+        }
+        true
+    }
+
     /// Make the SECOND of a replacement's two moves and record the replacement it
-    /// completed, answering whether the move could be made.    ///
+    /// completed, answering whether the move could be made.
+    ///
     /// `false` says Amazon EC2 could not place the replacement this move had to launch,
     /// which is a launch failure the caller ends the refresh on ([`Self::fail_refresh`]).
     /// The move itself is the other half of the window's pair: a surge takes the instance
@@ -466,6 +687,10 @@ impl AutoScalingState {
                     &replaced_instance_id,
                     second.cause,
                     second.at,
+                    // The replacement this surge launched came into service over the span
+                    // before this move, so the member it stands in for is one the group no
+                    // longer needs.
+                    Drain::ReplacementIsInService,
                 );
             }
             ReplacementWindow::InPlace => {
@@ -566,23 +791,37 @@ impl AutoScalingState {
     /// as EC2 launch failures", so the instance stays pending, unreplaced, and the refresh
     /// fails rather than reporting progress nothing made.
     fn fail_refresh(&mut self, index: usize, rolling_back: bool, due: SystemTime) {
+        let reason = if rolling_back {
+            UNLAUNCHABLE_ROLLBACK_REPLACEMENT_REASON
+        } else {
+            UNLAUNCHABLE_REPLACEMENT_REASON
+        };
+        if let Some(refresh) = self.instance_refreshes.get_mut(index) {
+            if rolling_back {
+                refresh.status = REFRESH_ROLLBACK_FAILED.to_string();
+            }
+        }
+        self.fail_refresh_with(index, reason, due);
+    }
+
+    /// End the refresh at `index` because the work its next replacement needed could not be
+    /// done, stating `reason` as the explanation it reports.
+    ///
+    /// THE ONE place a refresh is brought to a failed rest: the instance it was about to
+    /// replace stays pending and unreplaced, the progress it had made stands, and the status
+    /// reason says WHICH work could not be done — the launch of a replacement instance, or the
+    /// replacement of a member's root volume. A refresh already moved to the rollback's own
+    /// failed status keeps it, since a rollback that could not finish is not a refresh that
+    /// failed.
+    fn fail_refresh_with(&mut self, index: usize, reason: &str, due: SystemTime) {
         let Some(refresh) = self.instance_refreshes.get_mut(index) else {
             return;
         };
         refresh.in_flight = None;
-        refresh.status = if rolling_back {
-            REFRESH_ROLLBACK_FAILED.to_string()
-        } else {
-            REFRESH_FAILED.to_string()
-        };
-        refresh.status_reason = Some(
-            if rolling_back {
-                UNLAUNCHABLE_ROLLBACK_REPLACEMENT_REASON
-            } else {
-                UNLAUNCHABLE_REPLACEMENT_REASON
-            }
-            .to_string(),
-        );
+        if refresh.status != REFRESH_ROLLBACK_FAILED {
+            refresh.status = REFRESH_FAILED.to_string();
+        }
+        refresh.status_reason = Some(reason.to_string());
         refresh.end_time = Some(due);
         refresh.next_step_due = None;
     }
@@ -661,7 +900,11 @@ impl AutoScalingState {
     /// The instance leaves through the one path a member of a group leaves it by: it is
     /// reported `Terminating` until its span is due, the Amazon EC2 instance is shut down
     /// where it lives, and a termination hook of the group holds it exactly as it holds
-    /// every other termination ([`AutoScalingState::terminate_group_instances`]).
+    /// every other termination ([`AutoScalingState::terminate_group_instances`]). HOW LONG
+    /// that span is, and so how long the group keeps counting the member among the ones it
+    /// has attached, is what `drain` says ([`Drain`]) — the Amazon EC2 instance is shut down
+    /// at `now` either way, so a refresh that takes a member out before launching its
+    /// replacement still dips the account's running instances below the group's capacity.
     pub(super) fn take_refresh_instance_out<Eng: Send + Sync + 'static>(
         &mut self,
         engine: &Eng,
@@ -669,11 +912,12 @@ impl AutoScalingState {
         instance_id: &str,
         cause: &str,
         now: SystemTime,
+        drain: Drain,
     ) {
         let Some(arn) = self.groups.get(group_name).map(|group| group.arn.clone()) else {
             return;
         };
-        let due = now + MEMBER_TERMINATION;
+        let due = now + drain.span();
         let replaced = [instance_id.to_string()];
         self.terminate_group_instances(engine, group_name, &replaced, now, due);
         self.record_instance_lifecycle_change(
@@ -823,7 +1067,16 @@ impl AutoScalingState {
                         .replaced_instance_ids
                         .retain(|instance_id| *instance_id != launched);
                 }
-                self.take_refresh_instance_out(engine, &group_name, &launched, &cause, now);
+                self.take_refresh_instance_out(
+                    engine,
+                    &group_name,
+                    &launched,
+                    &cause,
+                    now,
+                    // The member this surge stood in for is staying, so the surge is capacity
+                    // the group no longer needs.
+                    Drain::ReplacementIsInService,
+                );
                 return;
             }
             // The gap the replacement left is filled from the group's own launch source —

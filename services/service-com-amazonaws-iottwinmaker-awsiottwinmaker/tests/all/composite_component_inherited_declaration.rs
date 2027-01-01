@@ -471,13 +471,25 @@ async fn a_path_no_declaration_on_the_chain_supplies_is_refused() {
         let read = emulator
             .get_entity(WORKSPACE, &format!("{case}Update"))
             .await;
-        assert_eq!(
-            read.member("components")["Comp"]["compositeComponents"]
-                .as_object()
-                .map(|map| map.len())
-                .unwrap_or_default(),
-            0,
-            "case {case:?}: a refused update must store no composite component, got {read:?}"
+        // Nothing was stored at the refused path: the component still reports
+        // only the composite components its component type declares, none of
+        // which is addressed by the path this update named.
+        let reported_paths: Vec<String> = read.member("components")["Comp"]["compositeComponents"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default()
+            .values()
+            .map(|composite| {
+                composite["componentPath"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect();
+        assert!(
+            !reported_paths.contains(&component_path.to_string()),
+            "case {case:?}: a refused update must store no composite component at \
+             {component_path:?}, got {reported_paths:?}"
         );
     }
 }

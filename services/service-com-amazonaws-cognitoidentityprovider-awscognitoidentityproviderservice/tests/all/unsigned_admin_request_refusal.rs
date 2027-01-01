@@ -48,10 +48,17 @@ const MISSING_CREDENTIAL_MESSAGE: &str = "Missing Authentication Token";
 /// named a principal whose policies could be read.
 const AUTHORIZATION_DENIAL: &str = "AccessDenied";
 
-/// The status an authentication failure travels with, which is the emulator's front door's
-/// own rather than this endpoint's modelled-refusal status: the request never reached an
-/// operation.
-const REFUSED_STATUS: u16 = 403;
+/// The status an authentication failure travels with. A request that presented NO
+/// credential is a malformed REQUEST — the caller left a required presentation off — rather
+/// than an identity this endpoint refuses, so AWS answers it with the client-error status
+/// this API answers a request it cannot accept with, and a client branching on the status
+/// takes the "fix the request / refresh the credential chain" path rather than the
+/// "this principal may not do this" one.
+const REFUSED_STATUS: u16 = 400;
+
+/// The status an authorization denial travels with, which no row of this suite may be
+/// answered: it is what a RESOLVED principal gets, and none of these requests named one.
+const DENIAL_STATUS: u16 = 403;
 
 /// A `UserPoolId` nothing created, in the form `UserPoolIdType`'s pattern demands, so a row
 /// that is SERVED is answered by the handler rather than refused at the boundary.
@@ -232,7 +239,7 @@ async fn an_unsigned_call_to_a_signed_operation_names_the_missing_credential() {
              {status} with {payload}"
         );
         assert_ne!(
-            status, REFUSED_STATUS,
+            status, DENIAL_STATUS,
             "case {operation:?} signed: a signed call must not be refused at the front door, got \
              {payload}"
         );
@@ -323,7 +330,7 @@ async fn the_self_service_surface_is_served_unsigned() {
                  authentication, got {status} with {payload}"
             );
             assert_ne!(
-                status, REFUSED_STATUS,
+                status, DENIAL_STATUS,
                 "case {case:?} {presentation:?}: a self-service operation must not be refused at \
                  the front door, got {payload}"
             );

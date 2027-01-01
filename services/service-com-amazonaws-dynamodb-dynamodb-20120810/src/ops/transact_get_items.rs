@@ -252,6 +252,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut responses: Vec<ItemResponse> = Vec::with_capacity(input.transact_items.len());
         let mut keyed: std::collections::BTreeSet<(String, crate::state::ItemKey)> =
             std::collections::BTreeSet::new();
+        // The items this transaction reads, in the order its elements name them, which is the
+        // order a cancellation reports its reasons in.
+        let mut addressed: Vec<(String, crate::state::ItemKey)> =
+            Vec::with_capacity(input.transact_items.len());
         // Whether any two elements came to one item of one table, which is a rule about the
         // TRANSACTION rather than about any one element: it is therefore decided BELOW,
         // once every element has been resolved against the table it names, so a transaction
@@ -363,6 +367,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .key_of_transact_key_map(&requested.get.key)
                 .map_err(|refusal| refused_key(at, input.transact_items.len(), refusal))?;
             repeats_an_item |= !keyed.insert((name.clone(), key.clone()));
+            addressed.push((name.clone(), key.clone()));
             let item = table.items.get(&key).cloned();
             // What this `Get` contributes to the transaction's aggregate: the bytes the
             // item it found stores, and nothing for a key that held none.
@@ -414,6 +419,57 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // An item a TRANSACTION is committing cancels this read: such an item is being changed
+        // by an operation that has not finished, so there is no consistent view of it for an
+        // atomic read to answer with, and `TransactionCanceledException` reports that per
+        // element as `TransactionConflict` ("Cancellation reason codes and possible error
+        // messages"). It is the registry the write path asks the other way round
+        // ([`crate::state::TransactionLocks::held`]). Asked once every element has been
+        // resolved, and before any budget is touched, so a cancelled read debits nothing.
+        let contended: Vec<usize> = addressed
+            .iter()
+            .enumerate()
+            .filter(|(_, (table, key))| {
+                store.transaction_locks.held(&region, table, key, now)
+            })
+            .map(|(at, _)| at)
+            .collect();
+        if !contended.is_empty() {
+            // Each element the contention cancelled is COUNTED against the table it
+            // addressed, by the rule the transactional write follows
+            // ([`crate::state::record_transaction_conflict`]).
+            for at in &contended {
+                if let Some((table, _)) = addressed.get(*at) {
+                    crate::state::record_transaction_conflict(&mut store, &region, table, now);
+                }
+            }
+            let codes: Vec<&str> = (0..addressed.len())
+                .map(|at| {
+                    if contended.contains(&at) {
+                        crate::state::CANCELLATION_CODE_TRANSACTION_CONFLICT
+                    } else {
+                        crate::state::CANCELLATION_CODE_NONE
+                    }
+                })
+                .collect();
+            let cancellation_reasons: Vec<CancellationReason> = codes
+                .iter()
+                .map(|code| CancellationReason {
+                    code: Some((*code).to_string()),
+                    message: (*code == crate::state::CANCELLATION_CODE_TRANSACTION_CONFLICT)
+                        .then(|| crate::state::TRANSACTION_ONGOING_MESSAGE.to_string()),
+                    item: None,
+                })
+                .collect();
+            return Err(TransactGetItemsErrorModeled::TransactionCanceledException(
+                TransactionCanceledException {
+                    message: Some(crate::state::transaction_cancelled_message(&codes)),
+                    cancellation_reasons: Some(cancellation_reasons),
+                },
+            )
+            .into());
+        }
+
         // The aggregate the reads above came to, held to the documented transaction quota:
         // "the aggregate size of the items in the transaction cannot exceed 4 MB" — a
         // hundred items each inside the 400 KB item ceiling can still ask for more than one
@@ -443,15 +499,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .read_admits(now)
             {
                 record_key_activity(&*self.engine, &store, &region, &key_activity, true, now);
-                return Err(
-                    TransactGetItemsErrorModeled::ProvisionedThroughputExceededException(
-                        crate::state::read_throughput_exceeded(
-                            &crate::state::table_arn(&region, name),
-                            throttle,
-                        ),
-                    )
-                    .into(),
-                );
+                return Err(crate::state::read_throughput_exceeded(
+                    &crate::state::table_arn(&region, name),
+                    throttle,
+                )
+                .into_error(
+                    TransactGetItemsErrorModeled::ProvisionedThroughputExceededException,
+                    TransactGetItemsErrorModeled::ThrottlingException,
+                )
+                .into());
             }
         }
         for (name, units) in &per_table {

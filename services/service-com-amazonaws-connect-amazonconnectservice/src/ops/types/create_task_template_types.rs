@@ -25,6 +25,7 @@ pub struct CreateTaskTemplateInput {
     pub status: Option<String>,
     pub fields: Vec<TaskTemplateField>,
     pub client_token: Option<String>,
+    pub tags: Option<std::collections::HashMap<String, String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#CreateTaskTemplateResponse")]

@@ -1035,15 +1035,30 @@ pub const MAX_CUSTOM_MODELS_PER_ACCOUNT: usize = 100;
 pub const CUSTOM_MODEL_NOT_FOUND_MESSAGE: &str = "Custom model not found.";
 
 /// The sentence Amazon Bedrock states for a model identifier it cannot resolve to a
-/// model at all: RECORDED behaviour, and FIXED text — it quotes no part of the request,
-/// not the identifier, not the account and not the region, so the sentence has no variable
-/// part to fill in.
+/// model at all, where the surface that reads the identifier names the RESOURCE the request
+/// addresses: RECORDED behaviour, and FIXED text — a request that addresses one model has
+/// nothing to tell its caller apart, so the sentence has no variable part to fill in.
 ///
 /// Taken from the Bedrock Runtime emulator, which states the same refusal for the same
 /// class on the inference surface, rather than spelled a second time here: one wording for
 /// one sentence, on every API of this service that reads such a member.
+///
+/// A surface that reads the identifier out of a CONFIGURATION the request carries states the
+/// same sentence over the identifier it read ([`invalid_model_identifier`]).
 pub const INVALID_MODEL_IDENTIFIER_MESSAGE: &str =
     ::service_com_amazonaws_bedrockruntime_amazonbedrockfrontendservice::state::INVALID_MODEL_IDENTIFIER_MESSAGE;
+
+/// [`INVALID_MODEL_IDENTIFIER_MESSAGE`] stated over the identifier it was read for.
+///
+/// RECORDED behaviour for the surface whose model identifiers arrive inside a CONFIGURATION
+/// the request carries rather than as the resource the request addresses: such a request can
+/// name several models at once, so the refusal names the one value this service could not
+/// read as a model. The fixed text is the same sentence; the identifier is the only variable
+/// part, and it is the value the request submitted, quoted as it arrived.
+#[must_use]
+pub fn invalid_model_identifier(identifier: &str) -> String {
+    format!("The provided model identifier {identifier} is invalid.")
+}
 
 /// How a value submitted to a member that IDENTIFIES a model — a `ModelIdentifier`, an
 /// `ImportedModelIdentifier`, a `baseModelIdentifier`, a `modelId` — and which this
@@ -1094,6 +1109,10 @@ impl UnresolvedModel {
     /// the value in it; the missing `foundation-model` ARN echoes the ARN the request
     /// addressed, because that is the resource it reports absent and that is how the
     /// catalogue's own read is recorded reporting it.
+    ///
+    /// Read from [`Self::message_on`], which is the reading an operation takes: the sentence an
+    /// identifier this service could not read draws is a property of the operation, so this is
+    /// the half of it that holds for every operation outside that catalogue.
     #[must_use]
     pub fn message(self, identifier: &str) -> String {
         match self {
@@ -1113,7 +1132,74 @@ impl UnresolvedModel {
             Self::UnreadableIdentifier => INVALID_MODEL_IDENTIFIER_MESSAGE.to_string(),
         }
     }
+
+    /// The sentence `operation` answers this refusal with, for the identifier it was reached
+    /// over.
+    ///
+    /// An identifier this service could not read draws one of THREE sentences, and which one
+    /// follows from the operation that read it and from how the caller SPELLED the value:
+    ///
+    /// * on the operations that word an ARN apart
+    ///   ([`ARN_SPELLED_MODEL_IDENTIFIER_REFUSALS`]), a value spelled as an ARN
+    ///   ([`spelled_as_an_arn`]) is an ARN this service cannot use here — it names a resource
+    ///   of a family the operation does not resolve the member against — and is reported as
+    ///   that ([`PROVIDED_ARN_INVALID`]);
+    /// * on an operation that reads its model identifiers out of a CONFIGURATION the request
+    ///   carries ([`CONFIGURATION_READ_MODEL_IDENTIFIER_REFUSALS`]), the sentence NAMES the
+    ///   value it was read for ([`invalid_model_identifier`]): such a request can carry
+    ///   several models at once, so the refusal says which one was not read;
+    /// * every other value is an identifier of the model the operation ADDRESSES that this
+    ///   service could not read, and the sentence for that class has no variable part
+    ///   ([`INVALID_MODEL_IDENTIFIER_MESSAGE`]).
+    ///
+    /// Every other reading is [`Self::message`]'s, whatever the operation.
+    #[must_use]
+    pub fn message_on(self, operation: &str, identifier: &str) -> String {
+        if matches!(self, Self::UnreadableIdentifier) {
+            if spelled_as_an_arn(identifier)
+                && ARN_SPELLED_MODEL_IDENTIFIER_REFUSALS.contains(&operation)
+            {
+                return PROVIDED_ARN_INVALID.to_string();
+            }
+            if CONFIGURATION_READ_MODEL_IDENTIFIER_REFUSALS.contains(&operation) {
+                return invalid_model_identifier(identifier);
+            }
+        }
+        self.message(identifier)
+    }
 }
+
+/// The operations that read their model identifiers out of a CONFIGURATION the request
+/// carries rather than as the resource the request ADDRESSES, whose refusal of an identifier
+/// this service could not read NAMES that identifier ([`invalid_model_identifier`]).
+///
+/// A CATALOG keyed by the OPERATION, for the reason
+/// [`ARN_SPELLED_MODEL_IDENTIFIER_REFUSALS`] is: which layer reads a submitted identifier, and
+/// what it can tell its caller about the value, is a property of the operation.
+/// `simparity-wire-aws-v1` records the evaluation create answering the model-identifier
+/// sentence OVER the value its `inferenceConfig` carried; such a configuration names up to two
+/// models at once ("automated jobs support a single model or inference profile, and jobs that
+/// use human workers support two models or inference profiles"), so the one value the service
+/// could not read is what the refusal has to tell apart, where an operation addressing ONE
+/// model has nothing to tell apart. An operation not listed here states the sentence for the
+/// class with no variable part.
+const CONFIGURATION_READ_MODEL_IDENTIFIER_REFUSALS: &[&str] = &["CreateEvaluationJob"];
+
+/// The operations whose refusal of a model identifier this service could not read states the
+/// ARN sentence ([`PROVIDED_ARN_INVALID`]) for a value SPELLED as an ARN
+/// ([`spelled_as_an_arn`]) rather than the model-identifier sentence.
+///
+/// A CATALOG read off the corpus, keyed by the OPERATION for the reason the self-read catalog's
+/// own entries are ([`SELF_READ_IDENTIFIER_SHAPES`]): one of several layers that read a
+/// submitted identifier is in front of each operation, and which one is a property of that
+/// operation. `simparity-wire-aws-v1` records the DELETE of a custom model answering the
+/// model-identifier sentence for a `modelIdentifier` of another spelling that names no model and
+/// the ARN sentence for one spelled as an ARN that names none — the same two sentences that
+/// operation's entry in the self-read catalog states for the values the member's own form
+/// refuses ([`SelfReadIdentifier::arn_sentence`]), so the layer that refuses such a value, the
+/// modelled walk ahead of the handler or the handler itself, does not change the words. An
+/// operation not listed here states one sentence for every spelling.
+const ARN_SPELLED_MODEL_IDENTIFIER_REFUSALS: &[&str] = &["DeleteCustomModel"];
 
 /// How `identifier` — a value submitted to a model-identifying member that this service
 /// resolved to no model — is refused, where `resolved_against` are the ARN resource types

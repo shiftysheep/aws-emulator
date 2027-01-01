@@ -434,7 +434,7 @@ struct RefusalCase {
     /// The `InstanceArn` it names, or `None` for the account's own instance.
     instance_arn: Option<&'static str>,
     /// The wire error code and HTTP status it must earn. IAM Identity Center answers every
-    /// non-403 refusal of a request with HTTP 400 (`crate::scaffolded::modeled_error_status`).
+    /// refusal of a request with HTTP 400 (`crate::scaffolded::modeled_error_status`).
     code: &'static str,
 }
 

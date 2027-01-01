@@ -303,15 +303,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A scheduled action only exists against a registered scalable target: "You
         // cannot create a scheduled action until you have registered the resource as a
-        // scalable target."
-        if !state.targets.contains_key(&key.target) {
+        // scalable target." The target's own ARN is read here, because the identifier it
+        // carries is the one the action's ARN names its target by.
+        let Some(target) = state.targets.get(&key.target) else {
             return Err(PutScheduledActionErrorModeled::ObjectNotFoundException(
                 ObjectNotFoundException {
                     message: Some(crate::state::target_not_registered_message(&key.target)),
                 },
             )
             .into());
-        }
+        };
+        let target_id = crate::state::scalable_target_id(&target.arn);
 
         // The action's name is scoped to its target, so the SAME name on another resource
         // or dimension is another action, not this one.
@@ -348,7 +350,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into());
                 }
-                (scheduled_action_arn(&key), timestamp_of(now))
+                (scheduled_action_arn(&key, &target_id), timestamp_of(now))
             }
         };
 

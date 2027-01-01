@@ -57,8 +57,8 @@ const AGENT_REGISTRY_CONTROL: &str = "agent-registry-control";
 const UNRECOGNIZED_TYPES: &str = "Unrecognized resource types";
 
 /// The two resource types under test.
-const REGISTRY_TYPE: &str = "AWS::AgentRegistry::Registry";
-const RECORD_TYPE: &str = "AWS::AgentRegistry::RegistryRecord";
+pub(crate) const REGISTRY_TYPE: &str = "AWS::AgentRegistry::Registry";
+pub(crate) const RECORD_TYPE: &str = "AWS::AgentRegistry::RegistryRecord";
 
 /// The status the control plane settles a created registry at, and the one a created record
 /// settles at (`RegistryStatus`, `RegistryRecordStatus`).
@@ -77,7 +77,7 @@ fn registry_arn_prefix() -> String {
 
 /// CloudFormation and the service that OWNS both declared types, on ONE engine as
 /// `core/router/src/lib.rs` mounts them.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.register_service(
@@ -95,7 +95,7 @@ fn emulator() -> MultiServiceRouter {
 
 /// Call one Agent Registry control-plane operation over its own restJson1 wire, on the method
 /// and URI its `@http` binding names, signed for the name its model declares.
-async fn agent_registry(
+pub(crate) async fn agent_registry(
     router: &MultiServiceRouter,
     method: &str,
     uri: &str,
@@ -133,7 +133,7 @@ async fn agent_registry(
 
 /// The `RegistryId` one `RegistryIdentifier` names: the segment after the ARN's own `registry/`
 /// path, which is the single path segment every call on a registry is addressed by.
-fn registry_id_of(identifier: &str) -> &str {
+pub(crate) fn registry_id_of(identifier: &str) -> &str {
     let after_path = identifier
         .split_once("registry/")
         .map_or(identifier, |(_, rest)| rest);
@@ -143,21 +143,21 @@ fn registry_id_of(identifier: &str) -> &str {
 }
 
 /// The `RecordId` one `RegistryRecordArn` names: the segment after its `record/` path.
-fn record_id_of(record_arn: &str) -> &str {
+pub(crate) fn record_id_of(record_arn: &str) -> &str {
     record_arn
         .split_once("record/")
         .map_or(record_arn, |(_, record_id)| record_id)
 }
 
 /// `GetRegistry` for one identifier.
-async fn get_registry(router: &MultiServiceRouter, identifier: &str) -> (u16, Value) {
+pub(crate) async fn get_registry(router: &MultiServiceRouter, identifier: &str) -> (u16, Value) {
     let uri = format!("/registries/{}", registry_id_of(identifier));
     agent_registry(router, "GET", &uri, None).await
 }
 
 /// `GetRegistryRecord` for one record ARN: the registry and the record it names are the two
 /// labels that read is addressed by.
-async fn get_record(router: &MultiServiceRouter, record_arn: &str) -> (u16, Value) {
+pub(crate) async fn get_record(router: &MultiServiceRouter, record_arn: &str) -> (u16, Value) {
     let uri = format!(
         "/registries/{}/records/{}",
         registry_id_of(record_arn),
@@ -167,7 +167,7 @@ async fn get_record(router: &MultiServiceRouter, record_arn: &str) -> (u16, Valu
 }
 
 /// The registry ARNs `ListRegistries` reports for this account and Region.
-async fn listed_registries(router: &MultiServiceRouter, case: &str) -> Vec<String> {
+pub(crate) async fn listed_registries(router: &MultiServiceRouter, case: &str) -> Vec<String> {
     let (status, answered) =
         agent_registry(router, "POST", "/registries-list", Some(json!({}))).await;
     assert_eq!(
@@ -187,7 +187,11 @@ async fn listed_registries(router: &MultiServiceRouter, case: &str) -> Vec<Strin
 }
 
 /// The record ARNs `ListRegistryRecords` reports for one registry.
-async fn listed_records(router: &MultiServiceRouter, case: &str, identifier: &str) -> Vec<String> {
+pub(crate) async fn listed_records(
+    router: &MultiServiceRouter,
+    case: &str,
+    identifier: &str,
+) -> Vec<String> {
     let uri = format!("/registries/{}/records-list", registry_id_of(identifier));
     let (status, answered) = agent_registry(router, "POST", &uri, Some(json!({}))).await;
     assert_eq!(
@@ -231,7 +235,7 @@ where
 }
 
 /// Create a stack, then wait for it to settle and answer the `DescribeStacks` body.
-async fn create_and_settle(
+pub(crate) async fn create_and_settle(
     router: &MultiServiceRouter,
     case: &str,
     stack_name: &str,
@@ -253,7 +257,7 @@ async fn create_and_settle(
 /// Assert the stack rested in `CREATE_COMPLETE`, naming — for a create that did NOT — the
 /// failure reasons the owning service's own refusal was reported on the resource with, which is
 /// where a deployment says WHY it rolled back.
-async fn assert_create_completed(
+pub(crate) async fn assert_create_completed(
     router: &MultiServiceRouter,
     case: &str,
     stack_name: &str,
@@ -289,7 +293,7 @@ struct Row {
 /// A `Descriptors` value per `RecordType`, as the type's own property spells it — every member
 /// of that structure with its initial letter upper-cased
 /// (`smithy_query(query="shape",shape="Descriptors")`).
-fn descriptors_for(record_type: &str) -> Value {
+pub(crate) fn descriptors_for(record_type: &str) -> Value {
     match record_type {
         "MCP" => json!({
             "McpServer": {

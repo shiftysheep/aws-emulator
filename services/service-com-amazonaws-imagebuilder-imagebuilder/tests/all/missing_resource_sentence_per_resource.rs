@@ -266,7 +266,7 @@ fn routes_of(kind: &str, region: &str, arn: &str) -> Vec<Route> {
                 method: "GET",
                 uri: format!("/GetDistributionConfiguration?distributionConfigurationArn={arn}"),
                 body: None,
-                sentence: Sentence::Arn,
+                sentence: Sentence::Kind,
             },
             Route {
                 operation: "DeleteDistributionConfiguration",

@@ -184,12 +184,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = st::request_region(ctx.parts());
 
         // `startUrl` is "The URL for the Amazon Web Services access portal": the
-        // page the user is sent to in order to approve this device. A portal
-        // exists only for an IAM Identity Center instance of the account, so a
-        // URL that names no instance's portal — whatever its form — names
-        // nothing this authorization could ever be approved at. It is settled
-        // FIRST, before any credential is read and before anything is minted or
-        // stored.
+        // page the user is sent to in order to approve this device. Its FORM is
+        // read first — a value that is not a URL at all names no portal, no
+        // instance and nothing else that could be resolved from it, so it is
+        // refused as the malformed start URL it is, under the sentence of that
+        // condition. A value that IS a URL goes on to be resolved against the
+        // account's portals below, and a URL naming none of them is the generic
+        // malformed request: the two conditions stay distinguishable, so a client
+        // can tell "that is not a URL" from "that URL names no instance".
+        if !st::is_absolute_uri(&input.start_url) {
+            return Err(modeled(
+                StartDeviceAuthorizationErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        error: Some("invalid_request".to_string()),
+                        reason: None,
+                        error_description: Some(st::DESCRIPTION_INVALID_START_URL.to_string()),
+                    },
+                ),
+            ));
+        }
+
+        // A portal exists only for an IAM Identity Center instance of the account,
+        // so a URL that names no instance's portal names nothing this
+        // authorization could ever be approved at. It is settled before any
+        // credential is read and before anything is minted or stored.
         //
         // Resolving the portal settles the account's IAM Identity Center
         // enablement, as every call that resolves an instance does, so a request

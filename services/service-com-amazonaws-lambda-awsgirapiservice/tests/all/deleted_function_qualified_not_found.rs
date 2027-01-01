@@ -198,7 +198,7 @@ fn assert_resolved_refusal(label: &str, operation: &str, named: Option<&str>, an
 async fn a_qualified_read_of_a_deleted_function_names_the_qualified_arn() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
-    create_function(&router, FUNCTION, PUBLISHED_VERSIONS).await;
+    create_function(&router, &engine, FUNCTION, PUBLISHED_VERSIONS).await;
     let aliased = create_alias(
         &router,
         FUNCTION,
@@ -237,7 +237,7 @@ async fn a_qualified_read_of_a_deleted_function_names_the_qualified_arn() {
     // The control: the same name created again holds version 1 of the NEW function, and
     // still holds no alias — so the sentence tracks what resolves now, not what the name
     // once was.
-    create_function(&router, FUNCTION, 1).await;
+    create_function(&router, &engine, FUNCTION, 1).await;
     let present = get_function(&router, FUNCTION, Some("1")).await;
     assert_eq!(
         present.status,

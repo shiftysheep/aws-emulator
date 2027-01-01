@@ -14,13 +14,17 @@
 //! command and device it names, and from then on the control plane's
 //! `GetCommandExecution` computes its answer from that one record — `CREATED` until a
 //! device takes it up, then the status the device reported, carrying the command's ARN,
-//! the device's ARN, the parameters the start handed the device and the execution
-//! timeout the start was given — while `DeleteCommandExecution` refuses the execution
+//! the device's ARN, the EFFECTIVE parameters of the execution (the ones the start
+//! supplied plus the value every parameter the command declares that the start did not
+//! supply assumes) and the execution timeout
+//! the start was given — while `DeleteCommandExecution` refuses the execution
 //! until it reaches a terminal status and then removes it from the shared store, for the
 //! device's plane as well as the control plane's.
 //!
 //! The rows differ along what the rule generalises over: whether the start carries
-//! parameters and of which modelled types, whether it sets an execution timeout, and
+//! parameters and of which modelled types, whether the COMMAND declares values of its
+//! own for its parameters (and whether the start overrides them), whether it sets an
+//! execution timeout, and
 //! which terminal status the device finishes with (including a rejection, which a device
 //! may only make before it starts the work).
 //!
@@ -60,9 +64,15 @@ struct CommandCase {
     case: &'static str,
     command_id: &'static str,
     thing_name: &'static str,
+    /// The `mandatoryParameters` the command is CREATED with, as the create body renders
+    /// them; empty for a command that declares no parameter of its own.
+    declared_parameters: &'static str,
     /// The `parameters` the start carries, as the request body renders them; empty for
     /// a start that carries none.
     parameters: &'static str,
+    /// The `parameters` the control plane must report for the execution: the supplied
+    /// ones over the declared ones. Empty when the execution carries none at all.
+    effective_parameters: &'static str,
     /// `executionTimeoutSeconds`, when the row sets one
     /// (`CommandExecutionTimeoutInSeconds` is modelled `range 1..`).
     timeout_seconds: Option<i64>,
@@ -78,7 +88,9 @@ const COMMAND_CASES: &[CommandCase] = &[
         case: "no parameters, no timeout, the device succeeds",
         command_id: "handoff-reboot",
         thing_name: "cmd-laser-1",
+        declared_parameters: "",
         parameters: "",
+        effective_parameters: "",
         timeout_seconds: None,
         reports_progress: true,
         terminal_status: "SUCCEEDED",
@@ -87,9 +99,19 @@ const COMMAND_CASES: &[CommandCase] = &[
         case: "a parameter of every modelled type, a timeout, the device fails",
         command_id: "handoff_set-temperature",
         thing_name: "cmd-laser:line-2_A",
+        declared_parameters: "",
         // `CommandParameterValue` carries one member per parameter type (`S`, `B`, `I`,
         // `L`, `D`, `BIN`, `UL`); a blob travels base64 (`AAEC` is 0x00 0x01 0x02).
         parameters: r#"{
+            "s": { "S": "on" },
+            "b": { "B": false },
+            "i": { "I": 3 },
+            "l": { "L": 9000000000 },
+            "d": { "D": 0.5 },
+            "bin": { "BIN": "AAEC" },
+            "ul": { "UL": "18446744073709551615" }
+        }"#,
+        effective_parameters: r#"{
             "s": { "S": "on" },
             "b": { "B": false },
             "i": { "I": 3 },
@@ -106,7 +128,9 @@ const COMMAND_CASES: &[CommandCase] = &[
         case: "one parameter, a short timeout, the device rejects it",
         command_id: "handoff-eject",
         thing_name: "cmd-laser-3",
+        declared_parameters: "",
         parameters: r#"{ "mode": { "S": "off" } }"#,
+        effective_parameters: r#"{ "mode": { "S": "off" } }"#,
         // Minutes rather than the modelled minimum of 1 second: this row drives the
         // device's own calls AFTER the read, and a timer that falls due in the middle
         // of the lifecycle would legitimately move the execution to `TIMED_OUT` before
@@ -116,13 +140,78 @@ const COMMAND_CASES: &[CommandCase] = &[
         reports_progress: false,
         terminal_status: "REJECTED",
     },
+    CommandCase {
+        case: "a command declaring a default the start supplies nothing for",
+        command_id: "handoff-declared-default",
+        thing_name: "cmd-laser-4",
+        // `CommandParameter$defaultValue` is "the value assumed by the parameter if no
+        // other value is assigned to it", so an execution started without `mode`
+        // carries the command's own value for it.
+        declared_parameters: r#"[
+            { "name": "mode", "type": "STRING", "defaultValue": { "S": "eco" } }
+        ]"#,
+        parameters: "",
+        effective_parameters: r#"{ "mode": { "S": "eco" } }"#,
+        timeout_seconds: None,
+        reports_progress: true,
+        terminal_status: "SUCCEEDED",
+    },
+    CommandCase {
+        case: "a start overriding one declared parameter, beside a defaulted one",
+        command_id: "handoff-declared-mixed",
+        thing_name: "cmd-laser-5",
+        // `CommandParameter$value` is the "parameter value that overrides the default
+        // value, if set", so `level` assumes 2 and not 9; a dotted name is a
+        // `CommandParameterName` (`^[.$a-zA-Z0-9_-]+$`) like any other, and an unsigned
+        // long is carried as the decimal string its shape declares.
+        declared_parameters: r#"[
+            { "name": "mode", "type": "STRING", "defaultValue": { "S": "eco" } },
+            {
+                "name": "pump.rate_1-a",
+                "type": "UNSIGNEDLONG",
+                "defaultValue": { "UL": "18446744073709551615" }
+            },
+            {
+                "name": "level",
+                "type": "INTEGER",
+                "value": { "I": 2 },
+                "defaultValue": { "I": 9 }
+            }
+        ]"#,
+        parameters: r#"{ "mode": { "S": "turbo" } }"#,
+        effective_parameters: r#"{
+            "mode": { "S": "turbo" },
+            "pump.rate_1-a": { "UL": "18446744073709551615" },
+            "level": { "I": 2 }
+        }"#,
+        timeout_seconds: Some(900),
+        reports_progress: true,
+        terminal_status: "SUCCEEDED",
+    },
 ];
 
 /// The parameters a row carries, or `None` when it carries none.
 fn parameters_of(case: &CommandCase) -> Option<Value> {
-    (!case.parameters.is_empty()).then(|| {
-        serde_json::from_str(case.parameters).unwrap_or_else(|why| {
-            panic!("case {:?}: the row's parameters must be JSON: {why}", case.case)
+    json_of(case, case.parameters)
+}
+
+/// The parameters a row's execution must be reported with, or `None` when it carries
+/// none at all.
+fn effective_parameters_of(case: &CommandCase) -> Option<Value> {
+    json_of(case, case.effective_parameters)
+}
+
+/// The `mandatoryParameters` a row's command is created with, or `None` when it declares
+/// none.
+fn declared_parameters_of(case: &CommandCase) -> Option<Value> {
+    json_of(case, case.declared_parameters)
+}
+
+/// One of a row's JSON fields, parsed; `None` for the empty field.
+fn json_of(case: &CommandCase, rendered: &str) -> Option<Value> {
+    (!rendered.is_empty()).then(|| {
+        serde_json::from_str(rendered).unwrap_or_else(|why| {
+            panic!("case {:?}: the row's JSON must parse: {why}", case.case)
         })
     })
 }
@@ -186,14 +275,26 @@ fn a_started_command_execution_is_the_one_the_control_plane_reads_and_deletes() 
                 let thing = case.thing_name;
                 let target = format!("arn:aws:iot:{REGION}:{ACCOUNT_ID}:thing/{thing}");
                 let command = format!("arn:aws:iot:{REGION}:{ACCOUNT_ID}:command/{}", case.command_id);
-                let parameters = parameters_of(case);
 
                 // The command the execution runs has to EXIST: the control plane creates
-                // it, and the data plane resolves the `commandArn` against that record.
+                // it, and the data plane resolves the `commandArn` against that record. A
+                // command of the `AWS-IoT` namespace carries the bytes its devices run, and
+                // this one is DYNAMIC — a payload template with the preprocessor that
+                // renders it — because its executions carry per-execution `parameters`,
+                // which a command with a static payload does not admit. A row whose command
+                // DECLARES parameters of its own creates it with them, which is what makes
+                // their declared values part of the executions started from it.
+                let mut create = json!({
+                    "payloadTemplate": "{\"cmd\":\"${mode}\"}",
+                    "preprocessor": { "awsJsonSubstitution": { "outputFormat": "JSON" } },
+                });
+                if let Some(declared) = declared_parameters_of(case) {
+                    create["mandatoryParameters"] = declared;
+                }
                 let (status, _, rendered, _) = control(
                     "PUT",
                     format!("/commands/{}", case.command_id),
-                    "{}".to_string(),
+                    create.to_string(),
                 );
                 assert_eq!(
                     status, 200,
@@ -217,7 +318,7 @@ fn a_started_command_execution_is_the_one_the_control_plane_reads_and_deletes() 
 
                 // The DEVICE plane starts the execution.
                 let mut start = json!({ "targetArn": target, "commandArn": command });
-                if let Some(parameters) = parameters.clone() {
+                if let Some(parameters) = parameters_of(case) {
                     start["parameters"] = parameters;
                 }
                 if let Some(seconds) = case.timeout_seconds {
@@ -298,13 +399,14 @@ fn a_started_command_execution_is_the_one_the_control_plane_reads_and_deletes() 
                      got {rendered}"
                 );
                 assert_eq!(
-                    parameters.clone().unwrap_or(Value::Null),
+                    effective_parameters_of(case).unwrap_or(Value::Null),
                     reported
                         .get("parameters")
                         .cloned()
                         .unwrap_or(Value::Null),
                     "case {label:?}: the reported parameters are the ones the start handed \
-                     the device, got {rendered}"
+                     the device, the command's own declared values filling in for what it \
+                     did not supply, got {rendered}"
                 );
                 assert!(
                     reported["createdAt"].as_f64().is_some()

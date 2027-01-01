@@ -193,8 +193,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
             check_dimension_namespace, check_dimension_requires_resource_id, check_enum,
-            decode_next_token, encode_next_token, page_size, scaling_activity_of, take_page,
-            ScalingActivityRecord,
+            decode_next_token, encode_next_token, page_size, scaling_activity_of,
+            take_capped_page, ScalingActivityRecord,
         };
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
@@ -312,9 +312,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into_iter()
             .map(|activity| scaling_activity_of(activity, now))
             .collect();
-        let (scaling_activities, next_token) = take_page(rendered, page_size, |activity| {
-            encode_next_token(&region, &[&activity.activity_id])
-        });
+        let (scaling_activities, next_token) =
+            take_capped_page(rendered, page_size, crate::state::DEFAULT_PAGE_CAP, |activity| {
+                encode_next_token(&region, &[&activity.activity_id])
+            });
 
         Ok(DescribeScalingActivitiesOutput {
             scaling_activities: Some(scaling_activities),

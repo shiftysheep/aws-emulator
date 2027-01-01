@@ -3967,21 +3967,27 @@ pub fn mint_uuid_token(label: &str, mint: u64) -> String {
 /// nothing else — so a value minted for one seed is the same every time any read asks for
 /// it, which is what lets a UUID be derived from a resource's own immutable id rather than
 /// stored beside it. [`mint_uuid_token`] is this reading over the store's counter.
+///
+/// What a caller gets is a CANONICAL RFC 4122 VERSION-4 UUID: a UUID carries its version in
+/// the first nibble of the third group and its variant in the first nibble of the fourth, and
+/// a client that validates or round-trips an id this service minted — before sending it back
+/// in the member it came from — parses it as the version the id declares. Raw digest bytes
+/// declare whatever version and variant the digest happens to spell, which is a version no
+/// generator defines for most seeds, so the two nibbles are set by the maintained `uuid`
+/// crate's own builder (`Builder::from_random_bytes`, which writes the version-4 and RFC 4122
+/// variant bits over the 16 bytes it is given) rather than by hand. The remaining 122 bits
+/// stay the digest's, so the value is still the one seed's own and still the same on every
+/// read.
 pub fn uuid_of_seed(seed: &str) -> String {
     use ::sha2::{Digest, Sha256};
 
     let digest = Sha256::digest(seed);
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);
-    let hex = ::hex::encode(bytes);
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    )
+    ::uuid::Builder::from_random_bytes(bytes)
+        .into_uuid()
+        .hyphenated()
+        .to_string()
 }
 
 /// `arn:aws:rds:<region>:<account>:db:<identifier>`.

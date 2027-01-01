@@ -12,8 +12,8 @@
 //!   `GetMaintenanceWindowExecution` — sees the run reach a terminal status and reach the one
 //!   its work came to: `SUCCESS` where every dispatch's work completed, and the failure of one
 //!   that did not, with "the details explaining the status"
-//!   (`MaintenanceWindowExecution$StatusDetails`) carrying the sentence the serving service
-//!   failed it with.
+//!   (`MaintenanceWindowExecution$StatusDetails`) carrying the run's own verdict over the tasks
+//!   it dispatched.
 //! * A dispatch lasts as long as the work it handed over does, so an invocation's own
 //!   `StartTime`/`EndTime` bracket that work rather than a span of this emulator's own: a
 //!   command whose script states it waited longer than that span is an invocation that ran for
@@ -265,8 +265,8 @@ async fn a_run_is_driven_by_the_windows_own_reads() {
     let case_role = "the driven-work rows";
     let role = window_service_role(&emulator, case_role, "window-driven-work-role").await;
 
-    // (case, the script the runbook's one step runs, the status the run must reach, what its
-    // StatusDetails must name)
+    // (case, the script the runbook's one step runs, the status the run must reach, the
+    // StatusDetails it must state)
     let rows: [(&str, &str, &str, Option<&str>); 2] = [
         (
             "work that answers",
@@ -278,7 +278,11 @@ async fn a_run_is_driven_by_the_windows_own_reads() {
             "work that raises",
             "def handler(events, context):\n    raise ValueError(\"the runbook could not go on\")\n",
             "FAILED",
-            Some("ValueError"),
+            // A run is an ORCHESTRATION of the tasks the window registered, so what explains
+            // its failure is its own verdict over them; the sentence the service that
+            // performed the work answered explains the INVOCATION
+            // (`all/maintenance_window_reports_what_its_automation_came_to.rs`).
+            Some("One or more tasks in the orchestration failed."),
         ),
     ];
 
@@ -306,7 +310,7 @@ async fn a_run_is_driven_by_the_windows_own_reads() {
         );
 
         // The read of ONE run reports the same, and explains a status that is not a success
-        // with the sentence the service that performed the work answered.
+        // with the run's own verdict over the tasks it dispatched.
         let read = read_run(&emulator, case, &run_id).await;
         assert_eq!(
             status_of(&read),
@@ -320,14 +324,11 @@ async fn a_run_is_driven_by_the_windows_own_reads() {
                     .is_none_or(|detail| detail.is_empty()),
                 "case {case:?}: a run that succeeded has nothing to explain, got {read}"
             ),
-            Some(named) => {
-                let detail = read["StatusDetails"].as_str().unwrap_or_default();
-                assert!(
-                    detail.contains(named) && detail.contains("work"),
-                    "case {case:?}: expected the StatusDetails to name the step and {named:?}, \
-                     got {read}"
-                );
-            }
+            Some(stated) => assert_eq!(
+                read["StatusDetails"].as_str(),
+                Some(stated),
+                "case {case:?}: expected the StatusDetails to state {stated:?}, got {read}"
+            ),
         }
     }
 }

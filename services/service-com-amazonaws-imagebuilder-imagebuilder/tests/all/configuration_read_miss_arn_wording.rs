@@ -255,7 +255,7 @@ const DISTRIBUTION: Family = Family {
     minted: "distributionConfigurationArn",
     read: "/GetDistributionConfiguration?distributionConfigurationArn=",
     delete: "/DeleteDistributionConfiguration?distributionConfigurationArn=",
-    read_kind: None,
+    read_kind: Some("DistributionConfiguration"),
 };
 
 /// The infrastructure configuration, as the model addresses it.

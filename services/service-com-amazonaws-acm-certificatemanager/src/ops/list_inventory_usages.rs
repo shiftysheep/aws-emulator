@@ -341,6 +341,13 @@ const TOTAL_COUNT_EXACT: &str = "EXACT";
 /// happen in the assembled emulator (the engine IS the shared store).
 const STORE_UNAVAILABLE: &str = "The Certificate inventory store is unavailable.";
 
+/// The input member this operation's continuation token arrives in, as the model names it
+/// (`ListInventoryUsages.NextToken`,
+/// `smithy_query(query="operation", operation="ListInventoryUsages")`). The refusal below
+/// reports the member by this name, so the path it states is the path of the member the
+/// request really carried the token in.
+const NEXT_TOKEN_MEMBER: &str = "NextToken";
+
 /// `ResourceNotFoundException` carrying `message`: the refusal for an inventory the
 /// organization has not configured yet, and for an identifier the inventory holds no
 /// certificate with.
@@ -357,16 +364,18 @@ fn not_found(message: String) -> ListInventoryUsagesError {
 ///
 /// Every step is fallible on purpose: the token is caller-supplied, so no value read out of
 /// it may panic the handler, and a forged-but-well-encoded token is refused rather than
-/// silently answering some other certificate's page. The refusal states the sentence the
-/// certificate-scoped reads of this service answer the whole class in
-/// ([`crate::state::INVALID_NEXT_TOKEN_MESSAGE`]).
+/// silently answering some other certificate's page. The refusal names the input member the
+/// token arrived in and states the one sentence for the class
+/// ([`crate::state::malformed_continuation_token_message`]).
 fn decode_next_token(
     token: &str,
     certificate_identifier: &str,
 ) -> Result<String, ListInventoryUsagesError> {
     crate::state::decode_page_cursor(token, certificate_identifier).ok_or_else(|| {
         ListInventoryUsagesErrorModeled::ValidationException(ValidationException {
-            message: Some(crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string()),
+            message: Some(crate::state::malformed_continuation_token_message(
+                NEXT_TOKEN_MEMBER,
+            )),
         })
         .into()
     })

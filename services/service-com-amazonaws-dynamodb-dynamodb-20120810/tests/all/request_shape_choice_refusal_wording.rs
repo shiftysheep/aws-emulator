@@ -402,9 +402,9 @@ fn metrics_clause(value: &str) -> String {
 }
 
 /// The clause the returned-values member's states: the requirement ALONE, over the set that
-/// check names — the declared spellings, read out with the value that reports nothing last.
+/// check names — the service's own spellings, read out with the value that reports nothing last.
 const RETURN_VALUES_CLAUSE: &str = "Failed to satisfy constraint: Member must satisfy enum \
-                                    value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]";
+                                    value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]";
 
 /// One row of the report-member table: the case, the members it states outside their sets
 /// as `(member, value)` pairs, and the clauses its refusal must state in order.
@@ -796,13 +796,14 @@ async fn a_batched_writes_request_map_decides_which_clauses_its_refusal_counts()
     }
 
     // A KEY that names no table is NOT masking: it is counted beside the clauses of the
-    // other members the same request broke, in front of them, and quotes the map as the JSON
-    // the request carried — a map key being a JSON property name.
+    // other members the same request broke, in front of them, and quotes the map in the
+    // request-model rendering every clause about that member carries.
+    let request_items = json!({"ab": [{"PutRequest": {"Item": {"pk": {"S": "k"}}}}]});
     let stated = refusal(
         &router,
         "a key that names no table, beside a report member outside its set",
         "BatchWriteItem",
-        json!({"RequestItems": {"ab": [{"PutRequest": {"Item": {"pk": {"S": "k"}}}}]},
+        json!({"RequestItems": request_items.clone(),
                "ReturnConsumedCapacity": "BOGUS"}),
     )
     .await;
@@ -812,7 +813,7 @@ async fn a_batched_writes_request_map_decides_which_clauses_its_refusal_counts()
              failed to satisfy constraint: Map keys must satisfy constraint: [Member must have \
              length less than or equal to 255, Member must have length greater than or equal to \
              3, Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+]",
-            r#"{"ab":[{"PutRequest":{"Item":{"pk":{"S":"k"}}}}]}"#
+            crate::coral_value_rendering::write_request_items(&request_items)
         ),
         capacity_clause("BOGUS"),
     ]);

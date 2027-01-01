@@ -27,7 +27,7 @@
 
 use bytes::Bytes;
 
-use crate::map_assets::{assert_ok, body_text, decode_jpeg, error_code, header, Emulator};
+use crate::map_assets::{assert_ok, body_text, decode_png, error_code, header, Emulator};
 
 /// A `GetTile` address under the basemap tileset, at a zoom the catalog serves.
 const TILE: &str = "/v2/tiles/vector.basemap/10/165/360";
@@ -345,17 +345,18 @@ async fn a_value_at_a_modeled_bound_is_served() {
     );
 }
 
-/// The two bytes every JPEG opens with: the start-of-image marker (ITU-T T.81
-/// B.1).
-const JPEG_SIGNATURE: [u8; 2] = [0xff, 0xd8];
+/// The eight bytes every PNG opens with
+/// (<https://www.w3.org/TR/png/#5PNG-file-signature>).
+const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
 
-/// A static map is a JPEG, announced as one, whose frame header carries the
+/// A static map is a PNG, announced as one, whose frame header carries the
 /// pixel size the request asked for.
 #[tokio::test]
-async fn a_static_map_is_a_jpeg_of_the_requested_size() {
+async fn a_static_map_is_a_png_of_the_requested_size() {
     let emulator = Emulator::new();
-    // Rows: the two file names (so both pixel ratios), each framing form, and
-    // the smallest size the model admits.
+    // Rows: the two file names (so both pixel ratios), each framing form, the
+    // smallest size the model admits, and each style `StaticMapStyle` names —
+    // the encoding is the operation's in every row.
     let rows = [
         (
             "/v2/static/map?width=320&height=240&center=-122.335,47.608&zoom=12",
@@ -377,24 +378,39 @@ async fn a_static_map_is_a_jpeg_of_the_requested_size() {
             256,
             128,
         ),
+        (
+            "/v2/static/map?width=320&height=240&center=-122.335,47.608&zoom=12&style=Standard",
+            320,
+            240,
+        ),
+        (
+            "/v2/static/map?width=320&height=240&center=-122.335,47.608&zoom=12&style=Satellite",
+            320,
+            240,
+        ),
+        (
+            "/v2/static/map@2x?width=320&height=240&center=-122.335,47.608&zoom=12&style=Satellite",
+            640,
+            480,
+        ),
     ];
     for (path, width, height) in rows {
         let response = emulator.get(path).await;
         assert_ok(path, &response);
         assert_eq!(
             header(&response, "content-type"),
-            "image/jpeg",
-            "case {path:?}: a static map is served as a JPEG, got {:?}",
+            "image/png",
+            "case {path:?}: a static map is served as a PNG, got {:?}",
             header(&response, "content-type")
         );
         let body = response.body();
         assert_eq!(
-            body.get(..2),
-            Some(&JPEG_SIGNATURE[..]),
-            "case {path:?}: the body must open with the JPEG start-of-image marker, got {:?}",
-            body.get(..2)
+            body.get(..PNG_SIGNATURE.len()),
+            Some(&PNG_SIGNATURE[..]),
+            "case {path:?}: the body must open with the PNG signature, got {:?}",
+            body.get(..PNG_SIGNATURE.len())
         );
-        let (decoded_width, decoded_height, _) = decode_jpeg(path, body);
+        let (decoded_width, decoded_height, _) = decode_png(path, body);
         assert_eq!(
             (decoded_width, decoded_height),
             (width, height),

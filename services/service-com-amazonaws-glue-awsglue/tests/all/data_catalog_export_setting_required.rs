@@ -33,7 +33,7 @@
 use serde_json::{json, Map, Value};
 
 use crate::data_catalog_export_configuration::emulator_with_s3_tables;
-use crate::wire::{call, error_code, error_message, ok};
+use crate::wire::{call, error_code, ok, stated_message};
 
 /// The whole `Message` the refusal carries: the requirement this API states for the setting,
 /// inside the JSON object this operation carries every refusal of its input in. Written out
@@ -109,10 +109,10 @@ async fn a_write_that_states_no_export_setting_is_refused() {
             error_code(&body)
         );
         assert_eq!(
-            error_message(&body),
+            stated_message(&body),
             EXPORT_SETTING_REQUIRED,
             "case {case:?}: expected {EXPORT_SETTING_REQUIRED:?}, got {:?}",
-            error_message(&body)
+            stated_message(&body)
         );
 
         // Nothing was configured: the read reports every export off, which is what a catalog
@@ -289,10 +289,10 @@ async fn a_setting_outside_the_published_set_is_refused_with_the_value_set() {
         })
         .to_string();
         assert_eq!(
-            error_message(&body),
+            stated_message(&body),
             expected,
             "case {case:?}: expected {expected:?}, got {:?}",
-            error_message(&body)
+            stated_message(&body)
         );
     }
 

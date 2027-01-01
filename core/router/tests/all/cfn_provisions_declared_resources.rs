@@ -284,7 +284,10 @@ fn physical_id(resources: &[(String, String)], logical_id: &str) -> String {
 /// Whether `name` satisfies the documented Amazon S3 general purpose bucket naming rules
 /// this suite can check: 3 to 63 characters, only lowercase letters, numbers, dots and
 /// hyphens, beginning and ending with a letter or a number.
-fn is_legal_bucket_name(name: &str) -> bool {
+///
+/// Shared with the other suites of this binary that read a name CloudFormation GENERATED for a
+/// bucket against those rules, so the rules are spelled here once.
+pub(crate) fn is_legal_bucket_name(name: &str) -> bool {
     let length = (MIN_BUCKET_NAME_LEN..=MAX_BUCKET_NAME_LEN).contains(&name.len());
     let charset = name.chars().all(|character| {
         character.is_ascii_lowercase()

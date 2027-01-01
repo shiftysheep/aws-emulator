@@ -65,22 +65,19 @@ impl Resp {
 /// Open a plaintext RESP session on the address the control plane published, over an ordinary
 /// socket of THIS MACHINE.
 ///
-/// The client of a cache whose endpoint publishes the pair its own SOCKET answers at — a cache
-/// cluster's own endpoints, which are that one socket's
-/// ([`crate::published_cache_endpoint_is_a_pair_a_client_dials`] dials them), and a serverless
-/// cache's two roles, whose port no request configures
-/// ([`crate::serverless_cache_endpoint_answers_a_host_socket`] dials both over this very
-/// client). The assertion is what pins the endpoint to this machine: the core binds its
-/// listeners on the operator-chosen interface, loopback by default, so such an endpoint is
-/// published at this machine's own loopback address — and one published by NAME is published
-/// under the zone RFC 6761 reserves for that same interface
+/// The client of an endpoint whose pair is its own SOCKET's: a SERVERLESS cache's two roles, whose
+/// port no request configures ([`crate::serverless_cache_endpoint_answers_a_host_socket`] dials
+/// both over this very client), and the LISTENER the core opened for any other cache
+/// ([`crate::published_cache_endpoint_answers_an_ordinary_socket`]). The assertion is what pins the
+/// endpoint to this machine: the core binds its listeners on the operator-chosen interface,
+/// loopback by default, so such an endpoint is published at this machine's own loopback address —
+/// and one published by NAME is published under the zone RFC 6761 reserves for that same interface
 /// (`service_common::data_plane_addressing::names_the_loopback_interface`, the tree's one
 /// reading of that question), which a client RESOLVES to it.
 ///
-/// A REPLICATION GROUP's ROLE endpoints — a shard's `PrimaryEndpoint` and `ReaderEndpoint` — are
-/// published at an address of the ROLE's own rather than at the one its socket answers on, so
-/// they are reached through [`open_in_vpc`] instead: the vantage point such an endpoint is
-/// reachable from.
+/// Every endpoint of a CACHE CLUSTER or a replication group carries the port that cache's engine
+/// accepts connections on, which no socket of this process is bound on, so those are reached
+/// through [`open_in_vpc`] instead: the vantage point such an endpoint is reachable from.
 pub(crate) async fn open(case: &str, address: &str, port: &str) -> Session {
     assert!(
         ::service_common::data_plane_addressing::names_the_loopback_interface(address),
@@ -107,11 +104,10 @@ pub(crate) async fn open_tls(case: &str, address: &str, port: &str) -> Session {
 /// Open a plaintext RESP session on the published endpoint of a cache placed in a VPC of the
 /// account, as a client INSIDE that VPC reaches it.
 ///
-/// Each NODE of such a cache is published at an endpoint of its own — the address its socket is
-/// dialable on, or that node's own address in the loopback block where a connection to one is
-/// accepted there, carrying that socket's own port
-/// ([`crate::vpc_node_addresses_and_interface_release`]) — and one vantage point every such
-/// endpoint is reachable from is inside the VPC, so the connection is
+/// Each NODE of such a cache is published at an endpoint of its own — that node's own address in
+/// the loopback block, carrying the port the cache's engine accepts connections on
+/// ([`crate::published_cache_endpoint_carries_its_engines_port`]) — and one vantage point every
+/// such endpoint is reachable from is inside the VPC, so the connection is
 /// opened through the register of the data planes this emulator serves
 /// ([`service_common::dialable_data_planes`]), exactly as the code of a function attached to
 /// that VPC opens one.
@@ -487,11 +483,12 @@ async fn a_cache_is_reached_at_the_address_it_publishes() {
 async fn a_memcached_cluster_publishes_an_address_of_its_own_per_endpoint() {
     // A Memcached cluster's nodes replicate nothing, so each is served by a socket of its OWN
     // over its own items, beside the socket serving the cluster's `.cfg` configuration
-    // endpoint — and what each of them publishes is the pair ITS socket answers at, so the
-    // endpoints of one cluster are told apart by that pair rather than being one socket
-    // wearing three names. A name in ElastiCache's own zone, and a name of this service's
-    // composed onto a zone of this emulator's, are both names nothing on this machine
-    // resolves, so neither is an endpoint a client could dial.
+    // endpoint — and each of them is published at an ADDRESS of its own, carrying the one port
+    // the cluster's engine accepts connections on, so the endpoints of one cluster are told
+    // apart by that address rather than being one socket wearing three names. A name in
+    // ElastiCache's own zone, and a name of this service's composed onto a zone of this
+    // emulator's, are both names nothing on this machine resolves, so neither is an endpoint a
+    // client could dial.
     let emulator = Emulator::new();
     let (address, port) = cluster_endpoint(
         &emulator,
@@ -505,7 +502,8 @@ async fn a_memcached_cluster_publishes_an_address_of_its_own_per_endpoint() {
     );
     assert!(
         port.parse::<u16>().is_ok_and(|port| port > 0),
-        "a Memcached node carries the port the socket serving it answers on, got {port:?}"
+        "a Memcached node carries the port its cluster's engine accepts connections on, got \
+         {port:?}"
     );
     let described = emulator
         .call(

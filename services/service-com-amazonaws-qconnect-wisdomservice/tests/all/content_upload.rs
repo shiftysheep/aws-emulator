@@ -1003,11 +1003,16 @@ async fn a_start_against_a_knowledge_base_that_cannot_take_content_is_refused() 
             None,
         ),
         (
+            // The upload is addressed INSIDE a knowledge base, so a label that is no
+            // identifier of this service leaves the front door no resource to authorize and
+            // the call never reaches the modelled label constraint: that stage's own 401 is
+            // the answer, which the `nested_route_authorization` suite states the whole rule
+            // and its evidence for.
             "a label outside the modelled UuidOrArn pattern".to_string(),
             "not-a-knowledge-base".to_string(),
-            400,
-            "ValidationException",
-            None,
+            401,
+            "UnauthorizedException",
+            Some("Unauthorized".to_string()),
         ),
     ];
     // Every modelled knowledge-base type content cannot be uploaded to, by id and by

@@ -177,6 +177,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // including its status and how its targets are getting on with it — is the one the
         // clock's own rollout decision left.
         crate::state::settle_due_job_timeouts(&*self.engine, now);
+        // A job created with a `schedulingConfig.startTime` begins its rollout at that
+        // instant, which is owed whether or not anybody asks, so the rollouts the clock has
+        // already made due are carried out before this call reads either store
+        // ([`crate::state::start_due_scheduled_job_rollouts`]) — the job this call reports is
+        // the one that instant left.
+        crate::state::start_due_scheduled_job_rollouts(&*self.engine, now);
+
+        // The schedule a job's rollout is still parked under is this service's own state, so
+        // it is read before the shared stores are taken, in the documented lock order.
+        let scheduled = crate::state::service_state(&*self.engine).and_then(|state| {
+            let scheduled = state.lock().scheduled_job_rollout(&input.job_id).cloned();
+            scheduled
+        });
 
         // LOCK ORDER: the shared jobs store first, the shared execution store second,
         // as `crate::state::job_store` documents.
@@ -203,7 +216,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "An S3 link to the job document": reported for a job created from one,
             // and left out for a job whose document the request carried inline.
             document_source: job.document_source.clone(),
-            job: Some(crate::state::to_job(job, &pending, now)),
+            job: Some(crate::state::to_job(job, &pending, scheduled.as_ref(), now)),
         })
     }
 }

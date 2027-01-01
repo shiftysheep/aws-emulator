@@ -821,7 +821,7 @@ async fn a_key_policy_denying_create_grant_refuses_the_grant_and_the_cluster() {
     let denial = message(&direct);
     let clause = format!(
         "is not authorized to perform: kms:CreateGrant on resource: {key_arn} with an explicit \
-         deny in a resource-based policy."
+         deny in a resource-based policy"
     );
     assert!(
         denial.starts_with("User: ") && denial.ends_with(&clause),

@@ -208,7 +208,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this page resumes after it ([`page_marker`]); the response echoes the
         // marker verbatim, so it is kept as the caller sent it. A caller may
         // resume with the bare id or with the `/hostedzone/`-prefixed `Id` a
-        // response handed it back, as everywhere else this API takes a zone id.
+        // response handed it back, as everywhere else this API takes a zone id. A
+        // marker naming no zone of this listing identifies no page of it and is
+        // refused there.
         let marker = input.marker.clone().unwrap_or_default();
         let resume_after = normalize_zone_id(&marker).to_string();
         let private_only = input.hosted_zone_type.as_deref() == Some(PRIVATE_HOSTED_ZONE);
@@ -231,10 +233,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
         // The store keys zones by id in a BTreeMap, so this walk is a stable
-        // total order and a marker always resumes at the same place. The walk is
-        // the order the marker POSITIONS the page in, FILTERED as the request
-        // asked: a marker naming a zone outside the listing it was sent to resumes
-        // where that id sorts in this listing. Only the id travels with each row,
+        // total order and a marker always resumes at the same place. It is the
+        // order the marker names a zone OF, FILTERED as the request asked: a
+        // marker naming a zone outside the listing it was sent to identifies no
+        // page of that listing and is refused. Only the id travels with each row,
         // so the records the cursor skips are never projected.
         let matching = store
             .zones
@@ -245,7 +247,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .map(|zone| (zone.id.clone(), zone));
 
-        let page = marked_page(matching, &resume_after, page_size as usize);
+        let page = marked_page(matching, &resume_after, page_size as usize)
+            .map_err(ListHostedZonesErrorModeled::InvalidInput)?;
         let is_truncated = page.is_truncated();
         // The ONE hosted-zone projection every read of a zone shares
         // ([`crate::state::StoredZone::to_hosted_zone`]), so a row of this listing

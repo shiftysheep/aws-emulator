@@ -71,6 +71,8 @@
 //!   modified.
 //! * `S3StorageConfig` (HubS3StorageConfig) — The Amazon S3 storage configuration for the
 //!   hub.
+//! * `SecurityConfig` (HubSecurityConfig) — The security configuration for the hub, including
+//!   the customer managed key that encrypts hub content.
 //! * `CreatedBy` (UserContext) — Information about the user who created the hub.
 //! * `LastModifiedBy` (UserContext) — Information about the user who last modified the hub.
 //!
@@ -182,6 +184,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             hub_description: Some(hub.description.clone()),
             hub_search_keywords: hub.search_keywords.clone(),
             s3_storage_config: hub.s3_storage_config.clone(),
+            // The key reference the create declared, as the key's own service resolved it
+            // then: "DescribeHub returns the key ARN" (`HubSecurityConfig$KmsKeyId`), which
+            // is the value the record already holds, so this read resolves nothing of its
+            // own and a hub that named no key reports no configuration.
+            security_config: hub.security_config.clone(),
             hub_status: hub.status.clone(),
             failure_reason: hub.failure_reason.clone(),
             creation_time: crate::state::timestamp(hub.creation_time),

@@ -292,7 +292,7 @@ impl KeyPolicy {
         );
         match self {
             Self::DenyingTheRole => {
-                format!("{head} with an explicit deny in a resource-based policy.")
+                format!("{head} with an explicit deny in a resource-based policy")
             }
             Self::Delegated => {
                 format!("{head} because no identity-based policy allows the {DECRYPT_ACTION} action")

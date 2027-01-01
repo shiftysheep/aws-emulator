@@ -68,8 +68,9 @@ fn quoted_handle_message(handle: &str) -> String {
 }
 
 /// The sentence an ACKNOWLEDGEMENT of the queue's DEAD-LETTER records states for such a value when
-/// it is written as no such token, which is what that batch records.
-const ACKNOWLEDGED_HANDLE_IS_INVALID: &str = "The receipt handle is not valid.";
+/// it is written as no such token, which is the same fixed sentence every operation of the surface
+/// states for it.
+const ACKNOWLEDGED_HANDLE_IS_INVALID: &str = "The input receipt handle is invalid.";
 
 /// The sentence a handle this queue DID issue whose record has left flight earns. Entirely fixed
 /// text as well: the entry reports the handle it carried in its own member.

@@ -11,9 +11,10 @@
 //!    call is refused with the modelled `ValidationException` BEFORE any resource is looked
 //!    up — the refusal cannot depend on whether the resource named exists, because on such
 //!    an instance none ever can;
-//! 2. the instance itself — an `InstanceArn` this account holds no instance for is a
-//!    missing resource, the modelled `ResourceNotFoundException`, never the refusal above,
-//!    which belongs to a RESOLVED instance;
+//! 2. the instance itself — an `InstanceArn` this account holds no instance for was
+//!    authorized against nothing, so it is the modelled `AccessDeniedException` carrying the
+//!    authorization sentence of the action the operation is authorized by, never the
+//!    refusal above, which belongs to a RESOLVED instance;
 //! 3. and, where the request names one, the permission set WITHIN that instance — never
 //!    created, already deleted, or held under another instance is the same answer either
 //!    way, the modelled `ResourceNotFoundException`.
@@ -151,15 +152,46 @@ async fn the_withdrawn_gate_answers_one_message_across_the_surface() {
     );
 }
 
-/// STEP 2, over the same table: an `InstanceArn` this account holds no instance for is a
-/// missing resource on every operation of the surface, with the crate's single wording for
-/// that condition — the gate above is not the answer, because it belongs to a resolved
-/// instance.
+/// The `sso:` actions whose authorization refusal AWS words with the RESOURCE clause.
+///
+/// SOURCE: this service's recorded refusals of an unresolvable `InstanceArn`; every other
+/// action of the surface takes the short form, which names the caller and the action alone.
+const ACTIONS_REFUSED_ON_THE_RESOURCE: [&str; 7] = [
+    "AttachManagedPolicyToPermissionSet",
+    "CreateAccountAssignment",
+    "DeleteInlinePolicyFromPermissionSet",
+    "DescribePermissionSet",
+    "DetachManagedPolicyFromPermissionSet",
+    "ListAccountsForProvisionedPermissionSet",
+    "ListManagedPoliciesInPermissionSet",
+];
+
+/// The sentence AWS refuses `operation` with for an `InstanceArn` nothing answers for,
+/// written out here rather than read from the crate, so a wording that drifted fails here.
+fn expected_authorization_refusal(operation: &str, instance_arn: &str) -> String {
+    let principal = ::service_common::caller_principal::ambient_user_arn();
+    if ACTIONS_REFUSED_ON_THE_RESOURCE.contains(&operation) {
+        format!(
+            "User: {principal} is not authorized to perform: sso:{operation} on resource: \
+             {instance_arn} because the resource does not exist in this Region, no \
+             resource-based policies allow access, or a resource-based policy explicitly \
+             denies access because no resource-based policy allows the sso:{operation} \
+             action"
+        )
+    } else {
+        format!("User: {principal} is not authorized to perform: sso:{operation}")
+    }
+}
+
+/// STEP 2, over the same table: an `InstanceArn` this account holds no instance for is
+/// refused as an AUTHORIZATION outcome on every operation of the surface — the sentence of
+/// the action that operation is authorized by — because the call is authorized against the
+/// instance before anything is looked up. The gate above is not the answer, because it
+/// belongs to a resolved instance.
 #[tokio::test]
 async fn an_unknown_instance_answers_one_message_across_the_surface() {
     let (engine, _instance_arn) = organization_engine();
     let router = router_over(engine);
-    let expected = state::instance_not_found_message(UNKNOWN_INSTANCE_ARN);
     assert_both_halves_covered("an unknown instance", UNKNOWN_INSTANCE_ARN);
 
     for variant in VARIANTS {
@@ -167,8 +199,8 @@ async fn an_unknown_instance_answers_one_message_across_the_surface() {
             let (status, body) = call(&router, case.operation, &case.body).await;
             assert_refusal(
                 &case.label,
-                "ResourceNotFoundException",
-                &expected,
+                "AccessDeniedException",
+                &expected_authorization_refusal(case.operation, UNKNOWN_INSTANCE_ARN),
                 status,
                 &body,
             );

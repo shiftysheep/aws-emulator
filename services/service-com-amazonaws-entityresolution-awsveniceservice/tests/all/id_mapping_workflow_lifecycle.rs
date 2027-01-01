@@ -1208,9 +1208,9 @@ async fn an_unknown_id_mapping_workflow_or_job_is_refused_with_resource_not_foun
     let started = start_id_mapping_job(&emulator, name, None).await;
     let job_id = string_member(&started.body, "jobId");
 
-    // A job id of the modelled form that the workflow does not hold is the missing JOB;
-    // a workflow that does not exist is the missing WORKFLOW, whichever job is asked
-    // for.
+    // The resource this reader addresses is the JOB: a job id of the modelled form the
+    // store holds no job for reads as the missing job, naming that id, whether the
+    // workflow holds other jobs or does not exist at all.
     let unknown_job = get_id_mapping_job(&emulator, name, &"0".repeat(32)).await;
     assert_eq!(
         (
@@ -1221,9 +1221,10 @@ async fn an_unknown_id_mapping_workflow_or_job_is_refused_with_resource_not_foun
         (
             404,
             Some("ResourceNotFoundException"),
-            "IdMappingJob Not Found".to_string(),
+            format!("ID Mapping job ID: {} not found", "0".repeat(32)),
         ),
-        "an unknown job id must read as the missing job, got {unknown_job:?}"
+        "an unknown job id must read as the missing job, naming that job id, got \
+         {unknown_job:?}"
     );
     let unknown_workflow = get_id_mapping_job(&emulator, "never-created", &job_id).await;
     assert_eq!(
@@ -1231,8 +1232,9 @@ async fn an_unknown_id_mapping_workflow_or_job_is_refused_with_resource_not_foun
             unknown_workflow.status,
             string_member(&unknown_workflow.body, "message"),
         ),
-        (404, "IdMappingWorkflow Not Found".to_string()),
-        "an unknown workflow must read as the missing workflow, got {unknown_workflow:?}"
+        (404, format!("ID Mapping job ID: {job_id} not found")),
+        "a job asked for on a workflow that does not exist is the missing JOB too, got \
+         {unknown_workflow:?}"
     );
 
     // The ARN form of the label addresses the SAME job as the name.
@@ -1262,7 +1264,7 @@ async fn an_unknown_id_mapping_workflow_or_job_is_refused_with_resource_not_foun
     let orphan = get_id_mapping_job(&emulator, name, &job_id).await;
     assert_eq!(
         (orphan.status, string_member(&orphan.body, "message")),
-        (404, "IdMappingJob Not Found".to_string()),
+        (404, format!("ID Mapping job ID: {job_id} not found")),
         "a workflow recreated under the same name must inherit no run, got {orphan:?}"
     );
     assert_eq!(

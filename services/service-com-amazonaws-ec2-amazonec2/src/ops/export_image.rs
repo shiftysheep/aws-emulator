@@ -216,11 +216,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // exports an AMI in are the members of the modelled `DiskImageFormat` enum, so a value
         // outside it names no format at all. The boundary validator refuses a spelling outside
         // the enum in VM Import/Export's own words for a parameter it cannot read
-        // ([`crate::state::invalid_vm_import_parameter_message`]); this is the backstop that
+        // ([`crate::state::invalid_disk_image_format_message`]); this is the backstop that
         // keeps one the store would then report from reaching the task, and answers the same
         // sentence so the two sides of dispatch cannot drift apart.
         if !DISK_IMAGE_FORMAT_VALUES.contains(&input.disk_image_format.as_str()) {
-            return Err(invalid_export_disk_image_format(&input.disk_image_format));
+            return Err(invalid_export_disk_image_format());
         }
 
         // "A description of the image being exported. The maximum length is 255 characters"

@@ -502,6 +502,14 @@ impl DurableExecutionRecord {
     /// while it was running or while it was paused
     /// ([`DurableExecutionRecord::materialize`] and [`Self::materialize_lifecycle`]).
     pub(super) fn time_out(&mut self, due: SystemTime) {
+        // The operations the run had open when the timeout fell due are cut off by it, exactly
+        // as a caller's stop cuts them off — closed while the execution is still running and
+        // its history still takes events, because a run blocked on work outside itself can
+        // close nothing once the execution has ended
+        // (`super::durable_steps::terminate_open_operations`). The timeout is the SERVICE's
+        // own, so the reason each cut-off carries is the one the execution ends with.
+        let error = execution_timed_out_error(self.execution_timeout_seconds());
+        super::durable_steps::terminate_open_operations(self, Some(&error), due);
         self.status = EXECUTION_STATUS_TIMED_OUT.to_string();
         self.ended = Some(due);
         self.timeout_due = None;

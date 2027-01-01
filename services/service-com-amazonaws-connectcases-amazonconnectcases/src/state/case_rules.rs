@@ -341,6 +341,99 @@ pub fn unknown_case_rules_in(member: &str, ids: &[String]) -> ValidationExceptio
     }
 }
 
+/// Every field option a case rule names ON a field of the domain, as
+/// `(fieldId, optionValues)` in the order the rule states them: a field-options
+/// rule's parent field carries the `parentFieldOptionValue` of each mapping, and
+/// its child field the `childFieldOptionValues` those mappings allow.
+///
+/// The sibling of [`case_rule_field_ids`], over the same rule: that one answers
+/// WHICH fields a rule acts upon, this one WHICH options of each it names, so a
+/// write can resolve both before the rule is stored. The values come from the
+/// request verbatim, without repeats, and a field the rule names no option on
+/// has no entry. Linear in the mapping count, which the model caps at
+/// [`MAX_PARENT_CHILD_FIELD_OPTIONS_MAPPINGS`].
+pub fn case_rule_field_option_values(rule: &CaseRuleDetails) -> Vec<(String, Vec<String>)> {
+    let CaseRuleDetails::fieldOptions(options) = rule else {
+        return Vec::new();
+    };
+    let mappings = &options.parent_child_field_options_mappings;
+    let parent = mappings
+        .iter()
+        .map(|mapping| mapping.parent_field_option_value.clone());
+    let child = mappings
+        .iter()
+        .flat_map(|mapping| mapping.child_field_option_values.iter().cloned());
+    [
+        (options.parent_field_id.clone(), distinct(parent)),
+        (options.child_field_id.clone(), distinct(child)),
+    ]
+    .into_iter()
+    .filter_map(|(field_id, values)| {
+        let field_id = field_id?;
+        (!values.is_empty()).then_some((field_id, values))
+    })
+    .collect()
+}
+
+/// `values` in the order they were given, without repeats and without the EMPTY
+/// value: `ParentChildFieldOptionValue` admits the empty string
+/// (`smithy_query(query="shape", shape="ParentChildFieldOptionsMapping")`), which
+/// selects no option of the field rather than naming one.
+fn distinct<I: IntoIterator<Item = String>>(values: I) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    values
+        .into_iter()
+        .filter(|value| !value.is_empty() && seen.insert(value.clone()))
+        .collect()
+}
+
+/// The modelled 400 for a case rule whose references the domain cannot resolve:
+/// the field ids it names that do not exist, and then the options it names on
+/// each of those fields — which cannot exist either, since the field they would
+/// belong to does not.
+///
+/// Every finding of ONE rule is reported in one message, its clauses joined with
+/// `; `, rather than only the first: a caller that fixes the field ids would
+/// otherwise be refused a second time for the options it had already sent. The
+/// first clause is [`unknown_fields_in`]'s, so a rule and a layout state an
+/// unresolvable field reference in the same words; each later clause names one
+/// field and the options named on it, both taken from the REQUEST verbatim and
+/// rendered by [`name_ids`] so one request cannot make the refusal grow without
+/// bound.
+pub fn unresolvable_case_rule_references(
+    member: &str,
+    unknown_fields: &[String],
+    unknown_field_options: &[(String, Vec<String>)],
+) -> ValidationException {
+    let mut message = unknown_fields_in(member, unknown_fields).message;
+    for (field_id, values) in unknown_field_options {
+        message.push_str(&format!(
+            "; The following field options do not exist in field {field_id}: {}",
+            name_ids(values)
+        ));
+    }
+    ValidationException { message }
+}
+
+/// [`unresolvable_case_rule_references`] for the rule a write carries: the
+/// options clause is reported for each field the rule names options on that is
+/// among `unknown_fields`, in the order [`case_rule_field_option_values`] states
+/// them.
+///
+/// The ONE place a write refuses a rule whose references do not resolve, so the
+/// create and the update path cannot report one rule's findings differently.
+pub fn unresolvable_case_rule_rule(
+    member: &str,
+    rule: &CaseRuleDetails,
+    unknown_fields: &[String],
+) -> ValidationException {
+    let unknown_field_options: Vec<(String, Vec<String>)> = case_rule_field_option_values(rule)
+        .into_iter()
+        .filter(|(field_id, _)| unknown_fields.iter().any(|unknown| unknown == field_id))
+        .collect();
+    unresolvable_case_rule_references(member, unknown_fields, &unknown_field_options)
+}
+
 /// The `RuleType` of a stored rule: the member of the `CaseRuleDetails` union it
 /// holds, which is what names its type.
 ///

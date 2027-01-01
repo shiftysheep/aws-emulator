@@ -11,25 +11,25 @@
 //! nonexistent; and a plane left with no code of its own is published under no row rather
 //! than under a code minted for it.
 //!
-//! The codes pinned here are `apigateway`'s and `sns`': the `glue` catalog
+//! The codes pinned here are `apigateway`'s: the `glue` catalog
 //! this suite was first written for has none left, because the quota its last such code
 //! publishes is now sourced (`L-2E9FB93F`, the concurrent observations generation runs of an
 //! account), so the whole-catalog half of the rule is still asserted over `glue` below while
-//! the per-row half is asserted on codes that still carry a displaced plane. The two `fsx`
+//! the per-row half is asserted on a code that still carries a displaced plane. The two `fsx`
 //! codes it pinned before are sourced bindings now (`L-0CD18A5D` and `L-7D5FDD38` publish the
 //! Lustre Persistent Intelligent-Tiering throughput capacity and the per-file-system OpenZFS
 //! SSD capacity), and so is the `elasticloadbalancing` code it pinned after them
-//! (`L-CE3125E5` publishes the registered instances of one Classic Load Balancer), so the
-//! per-row half moved to codes whose own quota is still unsourced.
+//! (`L-CE3125E5` publishes the registered instances of one Classic Load Balancer) and the
+//! `sns` code it pinned after that (`L-BCD4AAF3` publishes the account's SMS message spend),
+//! so the per-row half moved to codes whose own quota is still unsourced.
 //!
 //! The converse half — a quota whose own code no source states is published under NO code —
 //! is asserted by `glue_default_rows_under_their_published_codes.rs` and
 //! `glue_account_planes_under_their_published_codes.rs`, which own it; this suite owns the
 //! half above, so each invariant lives in one place.
 //!
-//! The table spans what the rule generalises over rather than repeating one row: two codes
-//! of two different services, carrying a COUNTED per-Region plane and a COUNTED
-//! account-wide plane that two different sourced bindings displaced, read through BOTH
+//! The table spans what the rule generalises over rather than repeating one row: a code
+//! carrying a COUNTED per-Region plane that a sourced binding displaced, read through BOTH
 //! listings and BOTH code-keyed single reads and driven through the increase path, because
 //! the code is what a client acts on.
 //!
@@ -58,12 +58,11 @@ struct Vacated {
 
 /// The codes this suite pins.
 ///
-/// SOURCE: the recorded `ListAWSDefaultServiceQuotas` responses of `apigateway` and
-/// of `sns` carry a row for each code below while naming no quota for it, and state
-/// the quota published under `L-B97207D0` (the account's edge-optimized APIs) and
-/// `L-A30AD1BE` (the `UntagResource` transaction rate); each row below
+/// SOURCE: the recorded `ListAWSDefaultServiceQuotas` response of `apigateway` carries a row
+/// for the code below while naming no quota for it, and states
+/// the quota published under `L-B97207D0` (the account's edge-optimized APIs); the row below
 /// is the
-/// plane one of those bindings left without a code, at the limit and with the sentence this
+/// plane that binding left without a code, at the limit and with the sentence this
 /// catalog has
 /// carried it under. So the row is not a claim that AWS publishes that plane under that code
 /// — what is asserted here is that the code keeps resolving, and that the plane it carries is
@@ -83,21 +82,6 @@ const VACATED: &[Vacated] = &[
         ),
         took_by: "L-B97207D0",
         took_by_quota_name: "Edge-optimized APIs",
-    },
-    // A COUNTED ACCOUNT-WIDE plane of another service, under a code whose own quota no source
-    // states: the plane the sourced `L-A30AD1BE` binding displaced. The recording reports a
-    // row carrying NEITHER a window nor a usage metric under this code, which is why the plane
-    // it carries is a counted one rather than the displaced rate.
-    Vacated {
-        service_code: "sns",
-        quota_code: "L-BCD4AAF3",
-        quota_name: "FIFO Topics per Account",
-        value: 1000.0,
-        description: Some(
-            "The maximum number of FIFO topics in this account in the current Region.",
-        ),
-        took_by: "L-A30AD1BE",
-        took_by_quota_name: "UntagResource Transactions per Second",
     },
 ];
 

@@ -523,3 +523,44 @@ pub fn read_map_run_arn(arn: &str, endpoint_region: &str) -> Result<(), String> 
     resource_path(arn, resource)?;
     arn_within_region(arn, region, endpoint_region)
 }
+
+/// WHICH ARN an operation QUOTES when it resolves nothing for the state machine ARN
+/// `submitted`: the resource that answers for nothing.
+///
+/// The counterpart of [`absent_reference_condition`], which answers which CONDITION such a
+/// refusal states, and read off the same qualifier beside what the store holds
+/// (`holds_the_state_machine`, whether a record answers for the state machine the ARN is
+/// an ARN of):
+///
+/// * a VERSION-qualified ARN identifies one published version, which is the resource that
+///   answers for nothing wherever its state machine stands, so the ARN is quoted as
+///   submitted;
+/// * an ALIAS-qualified ARN names no resource of its own — an alias is a pointer into a
+///   state machine's versions — so where the STATE MACHINE itself is gone, what answers
+///   for nothing is that state machine and the refusal names its own unqualified ARN: an
+///   alias is deleted with the machine it belonged to, and naming the alias would report a
+///   resource that was never the subject. Where the state machine IS there, the reference
+///   the request appended is the thing the store holds nothing under, and it is quoted as
+///   submitted. It is the same reading a listing already makes when the resource it
+///   reports missing is the state machine behind a qualifier the caller appended
+///   (`crate::ops::list_executions`);
+/// * an unqualified ARN is the state machine's own and is quoted as submitted.
+///
+/// A map-run LABELED ARN carries no qualifier at all ([`StateMachineArn::label`]), so it
+/// is quoted as submitted like every other unqualified form.
+#[must_use]
+pub fn absent_reference_subject<'a>(
+    parsed: &StateMachineArn,
+    submitted: &'a str,
+    holds_the_state_machine: bool,
+) -> &'a str {
+    let alias = parsed
+        .qualifier
+        .as_deref()
+        .filter(|_| parsed.label().is_none())
+        .is_some_and(|qualifier| qualifier_version(qualifier).is_none());
+    match alias && !holds_the_state_machine {
+        true => crate::service::request_conditions::unqualified_arn(submitted),
+        false => submitted,
+    }
+}

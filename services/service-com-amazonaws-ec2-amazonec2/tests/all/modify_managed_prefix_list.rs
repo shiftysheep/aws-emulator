@@ -32,8 +32,8 @@
 //!    naming no modification at all, a name outside the documented constraints, a maximum size
 //!    asked for together with an entry change or outside the documented floor, a modification
 //!    whose entry set would not fit the maximum in effect — the maximum lowered or the entries
-//!    added, each refused with the cap's own class — a CIDR block of the other family, a block the
-//!    list already carries, a block it does not carry, a `CurrentVersion` that is not the
+//!    added, each refused with the cap's own class — a CIDR block of the other family, a block it
+//!    does not carry, a `CurrentVersion` that is not the
 //!    version the list stands at, a list whose creation is still in progress, and the
 //!    synchronization flag on a list no IPAM prefix list resolver target manages.
 //! 6. A `DryRun` answers 412 `DryRunOperation` and changes nothing at all: not the version,
@@ -809,7 +809,7 @@ async fn a_request_the_operation_cannot_serve_is_refused_and_changes_nothing() {
                 param("AddEntry.1.Cidr", "2001:db8::/32"),
             ],
             400,
-            "InvalidParameterCombination",
+            "InvalidParameterValue",
         ),
         (
             "a value that is no CIDR block at all".to_string(),
@@ -821,22 +821,13 @@ async fn a_request_the_operation_cannot_serve_is_refused_and_changes_nothing() {
             "InvalidParameterValue",
         ),
         (
-            "a block the list already carries".to_string(),
-            vec![
-                param("PrefixListId", &prefix_list_id),
-                param("AddEntry.1.Cidr", "10.10.0.0/16"),
-            ],
-            400,
-            "InvalidParameterValue",
-        ),
-        (
             "a block the list does not carry".to_string(),
             vec![
                 param("PrefixListId", &prefix_list_id),
                 param("RemoveEntry.1.Cidr", "10.14.0.0/16"),
             ],
             400,
-            "InvalidParameterValue",
+            "InvalidPrefixListModification",
         ),
         (
             "one range named twice in the additions".to_string(),

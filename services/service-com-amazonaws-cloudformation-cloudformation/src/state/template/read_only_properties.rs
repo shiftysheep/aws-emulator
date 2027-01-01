@@ -406,6 +406,23 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
         resource_type: super::SNS_TOPIC,
         read_only: &[SNS_TOPIC_ARN],
     },
+    // `AWS::Signer::SigningProfile` and `AWS::Lambda::CodeSigningConfig`: the values each owning
+    // service ASSIGNS the resource it created. A signing profile's name, ARN, version and version
+    // ARN are all minted by `PutSigningProfile` — none of them a member of that call, which takes
+    // only the platform, the validity period and the tags — and a code signing configuration's
+    // `csc-` id and the ARN around it are minted by `CreateCodeSigningConfig`, whose members are
+    // the publishers, the policy, the description and the tags. Each type publishes them as its
+    // `Fn::GetAtt` attributes, so a template round-tripped out of a stack read carries them; the
+    // declaration is deployed as though it had not, and what every reader reports is the value the
+    // owning service holds ([`crate::state::provisioning::code_signing`]).
+    ReadOnlyProperties {
+        resource_type: crate::state::provisioning::code_signing::SIGNER_SIGNING_PROFILE,
+        read_only: crate::state::provisioning::code_signing::PROFILE_ATTRIBUTES,
+    },
+    ReadOnlyProperties {
+        resource_type: crate::state::provisioning::code_signing::LAMBDA_CODE_SIGNING_CONFIG,
+        read_only: crate::state::provisioning::code_signing::CODE_SIGNING_CONFIG_ATTRIBUTES,
+    },
     // `AWS::SNS::TopicPolicy` and `AWS::SQS::QueuePolicy`: the `Id` each of the two PLURAL
     // policy types publishes, which is the identifier CloudFormation itself assigns the policy
     // resource — the generated physical id its `Ref` returns ([`super::SNS_TOPIC_POLICY`] says

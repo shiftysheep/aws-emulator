@@ -1065,10 +1065,17 @@ pub fn instance_tag_already_targeted<E>(
 }
 
 /// Refuse a target tag list this service will not store: more tags than
-/// [`MAX_EVENT_WINDOW_TARGET_TAGS`], a key in the namespace AWS reserves for its own tags, or
-/// one whose key or value is longer than EC2 documents ([`validate_tag_size`]) — the COUNT
-/// bound asked BEFORE the per-tag ones, so the work is proportional to a length this service
-/// serves rather than to one the caller chose.
+/// [`MAX_EVENT_WINDOW_TARGET_TAGS`], or one whose key or value is longer than EC2 documents
+/// ([`validate_tag_size`]) — the COUNT bound asked BEFORE the per-tag ones, so the work is
+/// proportional to a length this service serves rather than to one the caller chose.
+///
+/// The `aws:` namespace EC2 reserves is NOT one of those rules. "Do not use the `aws:` prefix
+/// … it is reserved for AWS use" bounds what a request may PUT ON a resource, which is why
+/// this service's `CreateTags` and the tag specifications of its creates answer it
+/// ([`reserved_tag_prefix_message`]); an event window target names the tag an instance has to
+/// CARRY for the window's events to fall in it, so the key is a SELECTOR rather than a tag
+/// being written, and a selector naming a key of that namespace — the keys AWS's own services
+/// put on an account's instances — is accepted and matches the instances that carry it.
 pub fn validate_event_window_target_tags<E>(tags: &[Tag]) -> Result<(), Scaffolded<E>> {
     if tags.len() > MAX_EVENT_WINDOW_TARGET_TAGS {
         return Err(Scaffolded::invalid_parameter_value(
@@ -1077,16 +1084,6 @@ pub fn validate_event_window_target_tags<E>(tags: &[Tag]) -> Result<(), Scaffold
     }
     for tag in tags {
         let key = tag.key.as_deref().unwrap_or_default();
-        // "Do not use the `aws:` prefix … it is reserved for AWS use": a target names the tag
-        // an instance has to CARRY for the window's events to fall in it, and no request of
-        // this account can put a key of that namespace on an instance, so a window targeting
-        // one could never match anything. Refused in the ONE sentence this service answers a
-        // reserved key prefix with ([`reserved_tag_prefix_message`]).
-        if key.starts_with(crate::state::RESERVED_TAG_PREFIX) {
-            return Err(Scaffolded::invalid_parameter_value(
-                reserved_tag_prefix_message(key),
-            ));
-        }
         validate_tag_size(key, tag.value.as_deref().unwrap_or_default())?;
     }
     Ok(())

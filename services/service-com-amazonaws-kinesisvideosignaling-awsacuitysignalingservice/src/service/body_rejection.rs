@@ -14,7 +14,10 @@
 //! RULE: that refusal is announced under the error shape THIS MODEL declares for an invalid
 //! input value — [`super::channel_refusal::INVALID_ARGUMENT`], "The value for this input
 //! parameter is invalid" (`smithy_query(query="shape", shape="InvalidArgumentException")`:
-//! errorKind client, httpError 400, bound to both routes). A `restJson1` client resolves a
+//! errorKind client, httpError 400, bound to both routes) — named in the form this LAYER names
+//! a shape in: qualified with the API namespace this endpoint's wire declares its shapes under
+//! ([`super::error_type_header`], which owns that form and the layer each form belongs to). A
+//! `restJson1` client resolves a
 //! failure's error shape from the `x-amzn-errortype` header and can resolve only a shape its
 //! model declares, so a name outside the model is a failure no generated client can classify:
 //! it falls through every typed branch, and a caller cannot tell a permanently bad argument
@@ -40,7 +43,8 @@ use ::smithy_server_runtime::{Refused, Violation};
 
 /// How this endpoint words a body it refused: the shared `length_or_enum_body` sentence,
 /// asked about the violations this endpoint APPLIES alone, announced under the shape this
-/// model declares for an invalid input value.
+/// model declares for an invalid input value, qualified as this layer qualifies a shape
+/// ([`super::error_type_header`]).
 ///
 /// A request whose only violations are requirements this endpoint does not apply is not a
 /// body rejection at all — the door answers `None` for it and the layers behind it serve the
@@ -53,7 +57,7 @@ pub fn applied_body_wording(refused: &[(Violation, SubmittedEcho)]) -> Option<Re
         .cloned()
         .collect();
     length_or_enum_body(&applied).map(|refused| Refused {
-        code: super::channel_refusal::INVALID_ARGUMENT.to_string(),
+        code: super::error_type_header::qualified(super::channel_refusal::INVALID_ARGUMENT),
         message: refused.message,
     })
 }
@@ -81,20 +85,24 @@ mod tests {
     ];
 
     /// RULE: a refused body is announced under the shape this MODEL declares for an invalid
-    /// input value — the one a `restJson1` client can resolve from the error-type header.
+    /// input value — the one a `restJson1` client can resolve from the error-type header —
+    /// qualified with the API namespace this layer names a shape under.
     #[test]
     fn a_refused_body_is_announced_under_a_shape_this_model_declares() {
         let answered = applied_body_wording(&[refused("clientId", ViolationKind::MinLength(1))])
             .expect("a length violation this endpoint applies is a body rejection");
         assert_eq!(
             answered.code,
-            super::super::channel_refusal::INVALID_ARGUMENT,
+            super::super::error_type_header::qualified(
+                super::super::channel_refusal::INVALID_ARGUMENT
+            ),
             "case \"an empty viewer client id\": expected the shape this model declares for an \
-             invalid input value, got {:?}",
+             invalid input value, qualified as this layer qualifies one, got {:?}",
             answered.code
         );
         assert!(
-            MODELLED_ERROR_SHAPES.contains(&answered.code.as_str()),
+            MODELLED_ERROR_SHAPES
+                .contains(&super::super::error_type_header::shape_named(&answered.code)),
             "case \"an empty viewer client id\": a refusal must be announced under one of this \
              model's shapes ({MODELLED_ERROR_SHAPES:?}), got {:?}",
             answered.code
@@ -219,11 +227,14 @@ mod tests {
                 assert_eq!(
                     (answered.code.as_str(), answered.message.as_str()),
                     (
-                        super::super::channel_refusal::INVALID_ARGUMENT,
+                        super::super::error_type_header::qualified(
+                            super::super::channel_refusal::INVALID_ARGUMENT
+                        )
+                        .as_str(),
                         INVALID_REQUEST_BODY
                     ),
-                    "case {case:?}: expected this model's shape for an invalid input value and \
-                     the one fixed sentence"
+                    "case {case:?}: expected this model's shape for an invalid input value, \
+                     qualified as this layer qualifies one, and the one fixed sentence"
                 );
             }
         }

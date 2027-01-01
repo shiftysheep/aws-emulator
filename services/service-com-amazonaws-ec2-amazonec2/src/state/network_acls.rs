@@ -176,6 +176,36 @@ pub fn network_acl_entry_already_exists<E>(rule_number: i32) -> Scaffolded<E> {
     )
 }
 
+/// How EC2 states a network ACL that cannot govern the subnet a request would put it in front
+/// of: `network ACL <acl-id> and subnet <subnet-id> belong to different networks`.
+///
+/// Fixed text around the two ids — the ACL the request named and the subnet the association it
+/// named binds — in the sentence this service words a cross-network PAIR with, which the
+/// cross-VPC association of a route table carries in the same shape
+/// (`crate::ops::associate_route_table`): the resource, its id, `and subnet`, the subnet's id
+/// and `belong to different networks`. The resource is `network ACL`, the way the API spells it.
+///
+/// Neither id needs the echo ceiling a caller-chosen value is quoted through: the ACL id is held
+/// to EC2's own id form before the store is read at all
+/// ([`crate::state::require_well_formed_id`]), and the subnet is the store's own.
+pub fn network_acl_subnet_network_mismatch_message(network_acl_id: &str, subnet_id: &str) -> String {
+    format!("network ACL {network_acl_id} and subnet {subnet_id} belong to different networks")
+}
+
+/// Refuse associating a subnet with a network ACL of another VPC: HTTP 400
+/// `InvalidParameterValue` — the code EC2 answers for a cross-network pair of a VPC association,
+/// as the route table's own cross-VPC association carries — with
+/// [`network_acl_subnet_network_mismatch_message`].
+pub fn network_acl_subnet_network_mismatch<E>(
+    network_acl_id: &str,
+    subnet_id: &str,
+) -> Scaffolded<E> {
+    crate::state::invalid_parameter_value(network_acl_subnet_network_mismatch_message(
+        network_acl_id,
+        subnet_id,
+    ))
+}
+
 /// `network_acl` as the CREATE answers it, where a READ of the same record omits two of each
 /// entry's members.
 ///

@@ -16,15 +16,33 @@ use super::*;
 /// Every row of that listing is published here, each under the `L-` code AWS mints for it,
 /// and every row of this catalog is one of the counted planes of this service: a count with
 /// `Unit` `None`, published as adjustable, over no window and against no usage series, which
-/// is what that listing states for the class. The sentence published under each code is not
-/// among the data available here, and this service has no SOURCED sentence of the class to
-/// take the wording from, so the rows publish none rather than a wording chosen here (see the
-/// module header of [`super`]).
+/// is what that listing states for the class.
+///
+/// THE SENTENCE each code publishes is stated by that listing too, and each row carries its
+/// own: the class is worded as the plane counted in this account in the current Region, and
+/// the two DEPLOYMENT planes are told apart by the deployment statuses their sentence names —
+/// which is the only thing that tells a caller what each of these four numbers counts.
 pub(in crate::state) fn launchwizard_quotas() -> Vec<QuotaRow> {
     vec![
-        quota("Settings Set", 50.0).code("L-B644EE89"),
-        quota("Active deployments", 75.0).code("L-E64920AC"),
-        quota("In-Progress Deployments", 10.0).code("L-0DE2E185"),
-        quota("Deployments", 300.0).code("L-067B0AC5"),
+        quota("Settings Set", 50.0).code("L-B644EE89").describe(
+            "The maximum number of settings sets that you can create in this account in the \
+             current Region.",
+        ),
+        quota("Active deployments", 75.0)
+            .code("L-E64920AC")
+            .describe(
+                "The maximum number of deployments with a status other than DELETED in this \
+                 account in the current Region.",
+            ),
+        quota("In-Progress Deployments", 10.0)
+            .code("L-0DE2E185")
+            .describe(
+                "The maximum number of in-progress deployments with a status of IN_PROGRESS or \
+                 DELETE_IN_PROGRESS in this account in the current Region.",
+            ),
+        quota("Deployments", 300.0).code("L-067B0AC5").describe(
+            "The maximum number of deployments that you can have in this account in the current \
+             Region.",
+        ),
     ]
 }

@@ -38,7 +38,7 @@
 use crate::db_instances::{
     call, expect_error, expect_ok, optional_text, text, wait_for_settle, REGION,
 };
-use crate::rds_s3_integration::{available_cluster, available_instance, emulator, kms};
+use crate::rds_s3_integration::{available_instance, emulator, kms};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The canonical account id every generated emulator presents.
@@ -88,6 +88,14 @@ struct Fixture {
 
 /// Stand the fixture up: the two sources every copy resolves, so no refusal below can come
 /// from a source that is missing or not yet available, and the key KMS holds.
+///
+/// The key is created FIRST because the cluster the copied cluster snapshot is taken from is
+/// created ENCRYPTED under it: a cluster-snapshot copy carries its source's encryption and
+/// cannot add any, so only a copy of an ENCRYPTED cluster snapshot may name a key at all, and
+/// it is a key-named copy these rows are about. The DB snapshot's own source stays
+/// unencrypted — that copy path does encrypt an unencrypted source ("If you specify this
+/// parameter when you copy an unencrypted snapshot, the copy is encrypted",
+/// `smithy_query(query="doc",shape="CopyDBSnapshotMessage",member="KmsKeyId")`).
 async fn fixture() -> Fixture {
     let (router, _engine) = emulator();
     available_instance(&router, SOURCE_INSTANCE, "mysql").await;
@@ -103,7 +111,34 @@ async fn fixture() -> Fixture {
         )
         .await,
     );
-    available_cluster(&router, SOURCE_CLUSTER, "aurora-postgresql").await;
+
+    let key_id = kms(&router)
+        .create_key()
+        .description("the key the copies below name")
+        .send()
+        .await
+        .expect("the emulated KMS creates the key")
+        .key_metadata()
+        .map(|metadata| metadata.key_id().to_string())
+        .expect("the created key reports its id");
+
+    expect_ok(
+        "create the encrypted source cluster",
+        call(
+            &router,
+            "CreateDBCluster",
+            &[
+                ("DBClusterIdentifier", SOURCE_CLUSTER.to_string()),
+                ("Engine", "aurora-postgresql".to_string()),
+                ("MasterUsername", "emuadmin".to_string()),
+                ("MasterUserPassword", "emu-Secret-99".to_string()),
+                ("StorageEncrypted", "true".to_string()),
+                ("KmsKeyId", key_arn(&key_id)),
+            ],
+        )
+        .await,
+    );
+    wait_for_settle();
     expect_ok(
         "snapshot the source cluster",
         call(
@@ -120,15 +155,6 @@ async fn fixture() -> Fixture {
     // source that holds data: the fixture waits that span out once, for both.
     wait_for_settle();
 
-    let key_id = kms(&router)
-        .create_key()
-        .description("the key the copies below name")
-        .send()
-        .await
-        .expect("the emulated KMS creates the key")
-        .key_metadata()
-        .map(|metadata| metadata.key_id().to_string())
-        .expect("the created key reports its id");
     Fixture { router, key_id }
 }
 

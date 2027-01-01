@@ -164,6 +164,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(state::network_insights_path_id_not_resolved(&path_id));
         }
 
+        // An analysis is an analysis OF this path, so it DEPENDS on the path and the path
+        // cannot be taken out from under it: the caller deletes the analyses first, which is
+        // what the refusal names ([`state::path_analyses_still_exist`], the sentence both
+        // halves of this surface refuse a delete their analyses forbid with, each under its own
+        // resource's in-use code). Asked BEFORE the dry run, so a probe is told the deletion
+        // would not have succeeded.
+        let analyses = store.network_insights_analyses_of(&path_id);
+        if !analyses.is_empty() {
+            return Err(state::path_analyses_still_exist(&path_id, &analyses));
+        }
+
         // The request is one that would have succeeded, so the dry run stops HERE: "If you
         // have the required permissions, the error response is DryRunOperation" (`DryRun`).
         // Nothing has been removed yet, and nothing is.

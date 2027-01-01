@@ -76,6 +76,12 @@
 //! an ARN of a kind it tags naming a resource it holds none of is ITS not-found per-resource
 //! failure.
 //!
+//! Amazon SageMaker is linked in both halves as well: every resource kind that service
+//! holds a tag set for carries ONE tag set, its own, so a tag written here is what its
+//! `ListTags` reports, a tag written there (at creation or through its `AddTags`) is what
+//! `GetResources` discovers, and a `sagemaker` ARN it holds no tag set for is ITS own
+//! refusal as a per-resource failure.
+//!
 //! The `apigateway` namespace is SHARED by two control planes, so [`visit`] offers
 //! an ARN of it to both: API Gateway's REST plane first, and — only for an ARN that
 //! plane does not address at all — API Gateway V2's. Each resolves against its own
@@ -105,6 +111,7 @@ use service_com_amazonaws_mediaconvert_mediaconvert as owner_mediaconvert;
 use service_com_amazonaws_mq_mq as owner_mq;
 use service_com_amazonaws_networkfirewall_networkfirewall_20201112 as owner_networkfirewall;
 use service_com_amazonaws_s3_amazons3 as owner_s3;
+use service_com_amazonaws_sagemaker_sagemaker as owner_sagemaker;
 use service_com_amazonaws_scheduler_awschronosservice as owner_scheduler;
 use service_com_amazonaws_secretsmanager_secretsmanager as owner_secretsmanager;
 use service_com_amazonaws_sfn_awsstepfunctions as owner_sfn;
@@ -320,6 +327,7 @@ pub fn visit<Eng: Send + Sync + 'static>(
         "mq" => mq(engine, arn, change),
         "network-firewall" => network_firewall(engine, arn, change),
         "s3" => s3(engine, arn, change),
+        "sagemaker" => sagemaker(engine, arn, change),
         "scheduler" => scheduler(engine, arn, change),
         "secretsmanager" => secretsmanager(engine, arn, change),
         "sns" => sns(engine, arn, change),
@@ -671,6 +679,19 @@ pub fn tagged_resources<Eng: Send + Sync + 'static>(
                 continue;
             }
             record(owner_s3::state::bucket_arn(name), bucket_tags(bucket));
+        }
+    }
+    if let Some(state) = owner_sagemaker::state::service_state(engine) {
+        // Every resource that service holds a tag set for, read off its OWN projection of
+        // them — the same stores its `ListTags` resolves an ARN through — so a resource
+        // created with `Tags` or tagged through its `AddTags` is in this one at once, and
+        // one it no longer holds is out of it. Each row is keyed by the ARN that service
+        // minted for the resource, which carries the Region the resource lives in, so the
+        // caller's Region filter applies to these rows exactly as it does to any other
+        // owner's. There is nothing for the clock to owe this projection: that service's
+        // spans move a resource's STATUS rather than taking the record away.
+        for (arn, tags) in state.lock().tagged_resources() {
+            record(arn, plain_tag_pairs!(&tags));
         }
     }
     if let Some(state) = owner_sns::state::service_state(engine) {
@@ -2219,6 +2240,90 @@ fn scheduler<Eng: Send + Sync + 'static>(
         // it moves here on exactly the same condition: only when the stored set changed.
         if changed {
             group.last_modification_date = Some(now);
+        }
+    }
+    Resolution::Present { tags: Some(pairs) }
+}
+
+/// Amazon SageMaker: every resource kind that service holds a tag set for — an experiment,
+/// a model, an endpoint, a notebook instance and the rest — whose tags are the resource's
+/// own.
+///
+/// The ARN is resolved by the SAME accessor that service's own `AddTags`, `DeleteTags` and
+/// `ListTags` resolve a `ResourceArn` with (its state's `tags_mut`, the one list of stores
+/// holding a record's tag set), so there is ONE tag set per resource: a tag written here is
+/// what its `ListTags` reports, a tag written there is what `GetResources` discovers, and a
+/// resource deleted through that service takes its tags with it, with no second copy of the
+/// resolution or the tags here to drift from it.
+///
+/// A `sagemaker` ARN that service holds no tag set for is that ARN's own per-resource
+/// failure carrying ITS refusal — the not-found sentence the owning resource FAMILY words
+/// (`owner_sagemaker::state::tagged_resource_not_found`), under the error code and the HTTP
+/// status that service's own tag operations answer the same fault at: `ValidationException`
+/// at 400 (its `crate::scaffolded::Scaffolded::validation` channel, which every one of
+/// those three refusals travels through). The sentence itself is composed by that service,
+/// never assembled here out of the ARN text.
+fn sagemaker<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    arn: &ParsedArn,
+    change: Option<&Change<'_>>,
+) -> Resolution {
+    /// One SageMaker tag record from a pair.
+    fn tag(key: &str, value: &str) -> owner_sagemaker::ops::types::Tag {
+        owner_sagemaker::ops::types::Tag {
+            key: key.to_string(),
+            value: value.to_string(),
+        }
+    }
+
+    let Some(state) = owner_sagemaker::state::service_state(engine) else {
+        return Resolution::Unowned;
+    };
+    // A hub-content ARN naming one VERSION of a content, or stopping short of naming a
+    // content, addresses no tag set at all — tags belong to the CONTENT — so that service
+    // refuses it as a malformed ARN rather than as a resource that is not there, and the
+    // per-resource entry carries that refusal instead of a not-found one.
+    if owner_sagemaker::state::unusable_hub_content_tag_arn(&arn.arn) {
+        return absent(
+            "ValidationException",
+            owner_sagemaker::state::INVALID_HUB_CONTENT_ARN.to_string(),
+        );
+    }
+    let mut store = state.lock();
+    // A tag write never brings a resource into being, so an ARN that service holds no
+    // record for is a per-resource failure carrying ITS not-found wording. The Region the
+    // sentence is resolved against is the ARN's own, which this endpoint has already held
+    // to the serving Region (`crate::state::addressable_arn`).
+    let Some(stored) = store.tags_mut(&arn.arn) else {
+        return absent(
+            "ValidationException",
+            owner_sagemaker::state::tagged_resource_not_found(&arn.region, &arn.arn),
+        );
+    };
+    let mut pairs = plain_tag_pairs!(stored);
+    if let Some(change) = change {
+        if let Err(would_hold) = change.apply(&mut pairs) {
+            return Resolution::TooManyTags(would_hold);
+        }
+        // The cap is that service's OWN, which a write through this API is held to exactly
+        // as a write through its `AddTags` is; the stored set is left untouched when the
+        // merge would pass it, because it is merged into a copy first.
+        if pairs.len() > owner_sagemaker::state::TAGS_PER_RESOURCE_QUOTA {
+            return Resolution::TooManyTags(pairs.len());
+        }
+        // In place, for the reason `option_tag_list!` gives.
+        match change {
+            Change::Upsert { tags: upserts, .. } => {
+                for (key, value) in upserts.iter() {
+                    match stored.iter_mut().find(|held| &held.key == key) {
+                        Some(held) => held.value = value.clone(),
+                        None => stored.push(tag(key, value)),
+                    }
+                }
+            }
+            Change::Remove(keys) => {
+                stored.retain(|held| !keys.iter().any(|removed| removed == &held.key))
+            }
         }
     }
     Resolution::Present { tags: Some(pairs) }

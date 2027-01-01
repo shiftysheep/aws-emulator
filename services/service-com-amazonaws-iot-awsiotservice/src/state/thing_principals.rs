@@ -186,6 +186,16 @@ pub enum ThingPrincipalRefusal {
         /// The `thingName` the request addressed.
         thing_name: String,
     },
+    /// The principal already holds a thing EXCLUSIVELY, so it may hold no second one:
+    /// `InvalidRequestException` (HTTP 400). Carries the principal as the relation reports
+    /// it and the name of the thing whose exclusive attachment stands.
+    ExclusiveThingAttached {
+        /// The principal the request carried, as the relation reports it.
+        principal: String,
+        /// The `thingName` of the thing the principal is exclusively attached to — read
+        /// from the attachment that stands, not from the request.
+        thing_name: String,
+    },
 }
 
 /// Which WRITE of the relation is answering a refusal of it.
@@ -253,6 +263,10 @@ impl ThingPrincipalRefusal {
                 "Thing {thing_name} cannot have more than {MAX_PRINCIPALS_PER_THING} \
                  attached principals"
             ),
+            Self::ExclusiveThingAttached {
+                principal,
+                thing_name,
+            } => exclusive_thing_attached_message(principal, thing_name),
         }
     }
 
@@ -265,6 +279,26 @@ impl ThingPrincipalRefusal {
             Self::MissingThing { .. } | Self::MissingPrincipal { .. }
         )
     }
+}
+
+/// How this service states that the principal a request names already holds a thing
+/// EXCLUSIVELY, so the relation will not give it a second one.
+///
+/// `thingPrincipalType` documents the two relations an attachment may be: "EXCLUSIVE_THING -
+/// Attaches the specified principal to the specified thing, exclusively. The thing will be
+/// the only thing that's attached to the principal"
+/// (`smithy_query(query="operation",operation="AttachThingPrincipal")`), so an exclusive
+/// attachment is the single-holder invariant that makes that principal identify ONE device,
+/// and a second thing would break it whichever relation the second attach asks for. The
+/// sentence states that fact and then names the two values a caller needs to act on it: the
+/// principal it sent, and the thing that holds it — the second read from the attachment that
+/// stands rather than from the request. Both halves of the fixed text end in a space before
+/// their value, and the sentence carries no trailing period.
+pub fn exclusive_thing_attached_message(principal: &str, thing_name: &str) -> String {
+    format!(
+        "Principal already has an exclusive Thing attached to it. Principal: {principal} \
+         Attached Exclusive Thing Name: {thing_name}"
+    )
 }
 
 /// How this service states that a value bound where it takes a thing principal is no
@@ -419,12 +453,30 @@ impl super::ComAmazonawsIotAwsiotserviceState {
     /// A pair already recorded is admissible and no nearer the ceiling, because recording it
     /// again adds nothing. Whether the thing EXISTS is not read here: that is the write's own
     /// check, so a caller about to register the thing can ask this first.
+    ///
+    /// The principal's own EXCLUSIVE attachment is read here as well: an attachment recorded
+    /// EXCLUSIVE_THING makes its thing "the only thing that's attached to the principal", so
+    /// a principal that holds one takes no second thing
+    /// ([`exclusive_thing_attached_message`]) whichever relation the second attach asks for.
     pub fn thing_principal_refusal_for(
         &self,
         thing_name: &str,
         principal: &ResolvedThingPrincipal,
     ) -> Option<ThingPrincipalRefusal> {
         let thing = self.things.get(thing_name)?;
+        // An EXCLUSIVE attachment makes its thing "the only thing that's attached to the
+        // principal", so the holder decides first: the pair that IS the exclusive attachment
+        // is admissible however often it is recorded again, and every other thing is refused
+        // ([`exclusive_thing_attached_message`]) whichever relation the attach asks for.
+        if let Some(holder) = self.thing_held_exclusively_by_principal(&principal.key) {
+            if holder != thing_name {
+                return Some(ThingPrincipalRefusal::ExclusiveThingAttached {
+                    principal: principal.reported.clone(),
+                    thing_name: holder,
+                });
+            }
+            return None;
+        }
         if thing.principals.contains_key(&principal.key) {
             return None;
         }
@@ -433,6 +485,21 @@ impl super::ComAmazonawsIotAwsiotserviceState {
                 thing_name: thing_name.to_string(),
             }
         })
+    }
+
+    /// The `thingName` of the thing the principal recorded under `key` holds EXCLUSIVELY, and
+    /// `None` when no attachment of that principal is an exclusive one.
+    ///
+    /// Read off the one record of the relation the two listings read
+    /// ([`Self::principal_thing_attachments`]), so the holder this answers is the thing those
+    /// listings report the exclusive attachment of; the rows are in thing-name order, so a
+    /// store that somehow held two exclusive attachments of one principal names the same one
+    /// of them on every call.
+    pub fn thing_held_exclusively_by_principal(&self, key: &str) -> Option<String> {
+        self.principal_thing_attachments(key)
+            .into_iter()
+            .find(|attachment| attachment.principal_type == EXCLUSIVE_THING_PRINCIPAL_TYPE)
+            .map(|attachment| attachment.thing_name)
     }
 
     /// Record that the already resolved `principal` is attached to the thing `thing_name`:

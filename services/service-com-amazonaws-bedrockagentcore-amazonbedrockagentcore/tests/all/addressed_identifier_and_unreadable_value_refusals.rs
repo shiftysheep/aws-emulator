@@ -12,8 +12,9 @@
 //!    operation that carries the member states it alike, and another member of the very same
 //!    request keeps the envelope;
 //! 2. a body value whose JSON class the modelled member it is bound to cannot be READ from
-//!    never became an input at all, so it is refused as a coercion failure — the CLASS of
-//!    value sent and the modelled type that value could not become, carried under the
+//!    never became an input at all, so it is refused as a coercion failure — the
+//!    deserialization layer's own `SerializationException`, which no model declares, carrying
+//!    the CLASS of value sent and the modelled type that value could not become under the
 //!    capitalised `Message` — rather than as a constraint violation. It is a property of the
 //!    DESERIALIZER, so it holds for every operation of this service, whatever surface it
 //!    belongs to;
@@ -35,9 +36,16 @@ use service_com_amazonaws_bedrockagentcore_amazonbedrockagentcore as agentcore;
 
 use super::harness::label;
 
-/// The error code every refusal in this suite carries, in the body's discriminator and on the
-/// `x-amzn-errortype` header.
+/// The error code the two IDENTIFIER refusals in this suite carry, in the body's
+/// discriminator and on the `x-amzn-errortype` header: the modelled shape, for a value that
+/// WAS read and then broke a rule the model declares.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// The error code a COERCION refusal carries instead: the deserialization layer's own shape,
+/// which no model declares, for a value that never became a value at all. RECORDED: this
+/// service answers that code for such a request, and it is the code every other request layer
+/// of this workspace answers the same sentence under.
+const SERIALIZATION_EXCEPTION: &str = "SerializationException";
 
 /// The header a `restJson1` client resolves a failure's error shape from.
 const ERROR_TYPE_HEADER: &str = service_common::error_type_locator::ERROR_TYPE_HEADER;
@@ -370,8 +378,8 @@ async fn an_unreadable_body_value_is_refused_as_a_coercion_failure() {
         );
         assert_eq!(
             refused.error_type.as_deref().unwrap_or(""),
-            VALIDATION_EXCEPTION,
-            "case {case:?}: expected {ERROR_TYPE_HEADER} {VALIDATION_EXCEPTION}, got {:?}",
+            SERIALIZATION_EXCEPTION,
+            "case {case:?}: expected {ERROR_TYPE_HEADER} {SERIALIZATION_EXCEPTION}, got {:?}",
             refused.error_type
         );
         assert_eq!(

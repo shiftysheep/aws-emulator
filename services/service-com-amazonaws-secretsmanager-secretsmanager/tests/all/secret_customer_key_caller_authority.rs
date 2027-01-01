@@ -38,6 +38,16 @@
 //! one granted it only on the replica Region's key is served the replica's and refused the
 //! primary's, and a replica left on the Amazon Web Services managed key is served to a
 //! caller holding no authority on any key at all.
+//!
+//! WHICH key a KEY CHANGE brings into it, which the last table spans: pointing a secret at
+//! another key re-points the secret — the key every version stored from then on is
+//! encrypted under — and touches no version it already holds, so that call is judged on the
+//! key it NAMES and never on the key the secret came from, and each read after it is judged
+//! on the key the version it returns was WRITTEN under. A caller granted only the new key
+//! can therefore re-point the secret and is still refused the versions the old key holds,
+//! and a caller granted only the old key goes on reading them until it is rolled onto the
+//! new one (the envelope half of the same rule is
+//! [`crate::secret_key_change_keeps_each_versions_key`]).
 
 use std::sync::Arc;
 
@@ -1223,4 +1233,264 @@ fn assert_replica_was_created(case: &str, replicated: &Value) {
         Some(REPLICA_STATUS_FAILED),
         "case {case:?}: the replica under its own Region's key was not created, got {entry}"
     );
+}
+
+/// The value the secret is rolled onto its new key with, written AFTER the key change, so a
+/// read tells the version the change left alone from the one the new key holds.
+const ROLLED_VALUE: &str = "the-value-written-after-the-key-change";
+
+/// The actions of THIS service the key-change rows need, granted on everything in every row:
+/// what each row turns on is the authority on the KEYS, so this service's own gate never
+/// decides it.
+const KEY_CHANGE_SERVICE_ACTIONS: [&str; 3] = [
+    "secretsmanager:UpdateSecret",
+    "secretsmanager:GetSecretValue",
+    "secretsmanager:DescribeSecret",
+];
+
+/// Which of the two keys the role's own identity policy lets it use — the authority a key
+/// change, and each read after it, is judged on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyGrant {
+    /// Neither key: the role holds this service's actions and no cryptographic authority.
+    Neither,
+    /// The key the secret is on, which is the key its stored version was written under.
+    OldKeyOnly,
+    /// Only the key the update points the secret at — the principal the documented key
+    /// change is for: an operator granted the new key and deliberately not the old one.
+    NewKeyOnly,
+    BothKeys,
+}
+
+impl KeyGrant {
+    const EVERY: [Self; 4] = [
+        Self::Neither,
+        Self::OldKeyOnly,
+        Self::NewKeyOnly,
+        Self::BothKeys,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Neither => "the role is granted neither key",
+            Self::OldKeyOnly => "the role is granted the old key only",
+            Self::NewKeyOnly => "the role is granted the new key only",
+            Self::BothKeys => "the role is granted both keys",
+        }
+    }
+
+    /// Whether the role may use the key the stored version was written under, which is what
+    /// decides every read of THAT version.
+    fn reaches_the_old_key(self) -> bool {
+        matches!(self, Self::OldKeyOnly | Self::BothKeys)
+    }
+
+    /// Whether the role may use the key the secret is pointed at, which is what decides
+    /// every read of a version written from the change onwards.
+    fn reaches_the_new_key(self) -> bool {
+        matches!(self, Self::NewKeyOnly | Self::BothKeys)
+    }
+
+    /// The identity-based document this row puts in force on the role: this service's
+    /// actions on everything, and the cryptographic actions on the keys this row names.
+    fn document(self, old_key_arn: &str, new_key_arn: &str) -> Value {
+        let keys: Vec<&str> = match self {
+            Self::Neither => Vec::new(),
+            Self::OldKeyOnly => vec![old_key_arn],
+            Self::NewKeyOnly => vec![new_key_arn],
+            Self::BothKeys => vec![old_key_arn, new_key_arn],
+        };
+        let mut statements = vec![json!({
+            "Effect": "Allow",
+            "Action": KEY_CHANGE_SERVICE_ACTIONS,
+            "Resource": "*",
+        })];
+        if !keys.is_empty() {
+            statements.push(json!({
+                "Effect": "Allow",
+                "Action": KEY_ACTIONS,
+                "Resource": keys,
+            }));
+        }
+        json!({"Version": "2012-10-17", "Statement": statements})
+    }
+}
+
+/// RULE: pointing a secret at another KMS key re-points the SECRET — the key every version
+/// stored from then on is encrypted under — and touches no version it already holds, so the
+/// call is judged on the key it NAMES and never on the key the secret came from, and a
+/// caller holding no cryptographic authority at all can make it. Each read is then judged on
+/// the key the version it returns was WRITTEN under: the version that existed at the change
+/// stays readable to a caller the old key admits, and only a version written after the
+/// change needs the new one.
+#[tokio::test]
+async fn a_key_change_needs_neither_key_and_leaves_every_version_readable_as_before() {
+    for (index, grant) in KeyGrant::EVERY.into_iter().enumerate() {
+        let case = grant.label();
+        let emulator = Emulator::new();
+        let old_key_arn = emulator.create_key(case, None).await;
+        let new_key_arn = emulator.create_key(case, None).await;
+        let name = format!("rolled-onto-another-key-{index}");
+        let created = emulator
+            .sm_ok(
+                case,
+                "CreateSecret",
+                &json!({
+                    "Name": &name,
+                    "KmsKeyId": &old_key_arn,
+                    "SecretString": SECRET_VALUE,
+                    "ClientRequestToken": fresh_token(),
+                }),
+            )
+            .await;
+        let secret_arn = reported_arn(&created, case);
+        let version_before = created["VersionId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the create reported no VersionId"))
+            .to_string();
+        given_role_policy(
+            &emulator.engine,
+            Some(&grant.document(&old_key_arn, &new_key_arn)),
+        );
+
+        // The key change itself, made by the role: it is served whichever keys the role may
+        // use, because it decrypts and re-encrypts nothing.
+        let (status, parsed) = emulator
+            .sm(
+                SESSION_KEY_ID,
+                "UpdateSecret",
+                &json!({
+                    "SecretId": &secret_arn,
+                    "KmsKeyId": &new_key_arn,
+                    "ClientRequestToken": fresh_token(),
+                }),
+            )
+            .await;
+        assert_eq!(
+            (status, parsed["ARN"].as_str()),
+            (200, Some(secret_arn.as_str())),
+            "case {case:?}: expected the key change to be served and to answer the secret's \
+             ARN, got {status} with {parsed}"
+        );
+        assert!(
+            parsed.get("VersionId").is_none_or(Value::is_null),
+            "case {case:?}: a key change stores no value, so it mints no version, got {parsed}"
+        );
+        let described = emulator
+            .sm_ok(case, "DescribeSecret", &json!({"SecretId": &secret_arn}))
+            .await;
+        assert_eq!(
+            described["KmsKeyId"].as_str(),
+            Some(new_key_arn.as_str()),
+            "case {case:?}: expected the secret to be on the key the update named, got \
+             {described}"
+        );
+
+        // The version that existed at the change is still held under the key it was written
+        // with, so the OLD key decides that read — before any new version exists.
+        assert_read(
+            &emulator,
+            case,
+            "the version that existed at the key change",
+            &json!({"SecretId": &secret_arn}),
+            grant.reaches_the_old_key()
+                .then_some((version_before.as_str(), SECRET_VALUE)),
+        )
+        .await;
+
+        // A value written AFTER the change is the one the new key holds, so that read is the
+        // one the NEW key decides...
+        let rolled = emulator
+            .sm_ok(
+                case,
+                "PutSecretValue",
+                &json!({
+                    "SecretId": &secret_arn,
+                    "SecretString": ROLLED_VALUE,
+                    "ClientRequestToken": fresh_token(),
+                }),
+            )
+            .await;
+        let version_after = rolled["VersionId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the write reported no VersionId"))
+            .to_string();
+        assert_read(
+            &emulator,
+            case,
+            "the version written after the key change",
+            &json!({"SecretId": &secret_arn}),
+            grant
+                .reaches_the_new_key()
+                .then_some((version_after.as_str(), ROLLED_VALUE)),
+        )
+        .await;
+
+        // ...while the version it demoted is still the old key's, and still reachable under
+        // the label a demoted version carries.
+        let served = assert_read(
+            &emulator,
+            case,
+            "the demoted version under AWSPREVIOUS",
+            &json!({"SecretId": &secret_arn, "VersionStage": "AWSPREVIOUS"}),
+            grant
+                .reaches_the_old_key()
+                .then_some((version_before.as_str(), SECRET_VALUE)),
+        )
+        .await;
+        if let Some(served) = served {
+            let stages: Vec<&str> = served["VersionStages"]
+                .as_array()
+                .unwrap_or_else(|| panic!("case {case:?}: no VersionStages in {served}"))
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            assert_eq!(
+                stages,
+                vec!["AWSPREVIOUS"],
+                "case {case:?}: expected the demoted version to report AWSPREVIOUS, got {served}"
+            );
+        }
+    }
+}
+
+/// Make the read `body` as the role and assert it: `expected` names the version id and the
+/// value it must answer, or `None` for a read the key the version was written under must
+/// refuse — `AccessDeniedException` carrying this service's own fixed sentence. Answers the
+/// served payload, so a caller can assert more of it.
+async fn assert_read(
+    emulator: &Emulator,
+    case: &str,
+    what: &str,
+    body: &Value,
+    expected: Option<(&str, &str)>,
+) -> Option<Value> {
+    let (status, parsed) = emulator.sm(SESSION_KEY_ID, "GetSecretValue", body).await;
+    let Some((version_id, value)) = expected else {
+        assert_eq!(
+            (
+                status,
+                error_code(&parsed).as_str(),
+                error_message(&parsed).as_str()
+            ),
+            (
+                ACCESS_DENIED_STATUS,
+                ACCESS_DENIED,
+                KMS_ACCESS_DENIED_MESSAGE
+            ),
+            "case {case:?}: expected the read of {what} to be refused, got {status} with {parsed}"
+        );
+        return None;
+    };
+    assert_eq!(
+        (
+            status,
+            parsed["VersionId"].as_str(),
+            parsed["SecretString"].as_str()
+        ),
+        (200, Some(version_id), Some(value)),
+        "case {case:?}: expected the read of {what} to answer {version_id} holding {value:?}, \
+         got {status} with {parsed}"
+    );
+    Some(parsed)
 }

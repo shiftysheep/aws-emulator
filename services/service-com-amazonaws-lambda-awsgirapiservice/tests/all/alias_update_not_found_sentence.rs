@@ -134,7 +134,7 @@ fn assert_update_refusal(case: &str, function: &str, alias: &str, answer: &Answe
 async fn an_update_of_an_alias_the_function_does_not_hold_names_it_by_its_arn() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
-    create_function(&router, "ua-ghosted", PUBLISHED_VERSIONS).await;
+    create_function(&router, &engine, "ua-ghosted", PUBLISHED_VERSIONS).await;
     // One alias that DOES exist, so each refusal below is about the name asked for rather
     // than about a function with no aliases at all.
     let created = create_alias(
@@ -212,7 +212,7 @@ async fn an_update_of_an_alias_the_function_does_not_hold_names_it_by_its_arn() 
 async fn an_update_after_the_alias_was_deleted_names_it_by_its_arn() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
-    create_function(&router, "ua-deleted", PUBLISHED_VERSIONS).await;
+    create_function(&router, &engine, "ua-deleted", PUBLISHED_VERSIONS).await;
 
     for (form, alias) in absent_alias_names() {
         let created = create_alias(

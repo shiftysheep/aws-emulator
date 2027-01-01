@@ -30,13 +30,15 @@
 //!   [`crate::service::envelope::VALIDATION_EXCEPTION`]), and nothing is ingested; a name
 //!   of blanks states no more than an absent member does
 //!   ([`crate::service::member_text`]), so it is answered the same way.
-//! * a DATA POINT whose own values lie outside the constraints its modelled shape declares
-//!   — [`crate::service::metric_name`] for its `MetricName`, [`MIN_STEP`] for its `Step` —
-//!   failed validation, so it is reported at its own index as `VALIDATION_ERROR` and stores
-//!   nothing, while every other point of the same batch is ingested. A point whose `Value`
-//!   is no measurement at all breaks no modelled constraint — the member is a plain double —
-//!   so it is the INGESTION of that point that fails, reported as `INTERNAL_ERROR` at its
-//!   own index.
+//! * a DATA POINT that states no `MetricName` to store its value under at all failed
+//!   validation, so it is reported at its own index as `VALIDATION_ERROR` and stores
+//!   nothing, while every other point of the same batch is ingested. Nothing else a point
+//!   carries is judged against the constraints its modelled shape declares: those bounds
+//!   report no point of this partial-success batch ([`crate::service::metric_name`] for
+//!   what a name IS held to, and [`names_no_series`]). A point whose `Value` is no
+//!   measurement at all breaks no modelled constraint — the member is a plain double — so it
+//!   is the INGESTION of that point that fails, reported as `INTERNAL_ERROR` at its own
+//!   index.
 //!
 //! What refuses a call before this handler runs at all is the envelope — a batch that names
 //! no trial component or carries no data at all ([`crate::service::envelope`]).
@@ -49,13 +51,10 @@
 //! The per-index codes this handler reports, each for the CLASS of fault the model documents
 //! it for, since a client branches on the code it is handed:
 //!
-//! * `VALIDATION_ERROR` — "The metric data failed validation.": a value the point carries
-//!   lies outside a constraint its member MODELS. That is a `MetricName` outside the
-//!   constraints its member models ([`crate::service::metric_name`]) — among them a name
-//!   carrying no character at all, which the member's modelled expression does not admit — a
-//!   `Step` below [`MIN_STEP`], and a name longer than the store holds
-//!   ([`crate::state::MAX_NAME_BYTES`]), in the series name or in the trial component the
-//!   batch is associated with — a name's SIZE being a fault in what was sent. The point
+//! * `VALIDATION_ERROR` — "The metric data failed validation.": the point states nothing to
+//!   store its value under ([`names_no_series`]), or names something longer than the store
+//!   holds ([`crate::state::MAX_NAME_BYTES`]), in the series name or in the trial component
+//!   the batch is associated with — a name's SIZE being a fault in what was sent. The point
 //!   stores nothing and every sibling of the same batch is ingested.
 //! * `CONFLICT_ERROR` — a different `Value` at a `(MetricName, Timestamp, Step)`
 //!   coordinate the series already holds. Writing the SAME value there again is accepted
@@ -75,10 +74,12 @@
 //!   the same batch is ingested, as for every other per-index code.
 //!
 //! Nothing else about a point is judged: an INFINITE `Value` is a number and is stored as
-//! one; a `MetricName` the modelled constraints admit is otherwise an opaque series key,
-//! stored as sent — in whatever characters, surrounding blanks kept, a name made of nothing
-//! but blanks included, since the member's modelled expression admits one — and read back
-//! under that same name; and every instant the modelled `Timestamp` can hold is storable, so no
+//! one; a `MetricName` that carries a character is an opaque series key, stored as sent — in
+//! whatever characters, however many of them, surrounding blanks kept, a name made of nothing
+//! but blanks and a name past the member's modelled `@length` maximum included — and read
+//! back under that same name; a `Step` is the iteration the point names, whatever whole
+//! number the member's width holds, including one below the member's modelled `@range`
+//! minimum; and every instant the modelled `Timestamp` can hold is storable, so no
 //! point is refused for the instant it names — at the resolution the store keeps, which is
 //! that instant quantised DOWN to the millisecond (`instant` below, and
 //! [`crate::state::MetricDatum`] for why that is the stored resolution). Two points of one
@@ -145,11 +146,6 @@ const CODE_INTERNAL_ERROR: &str = "INTERNAL_ERROR";
 const CODE_CONFLICT_ERROR: &str = "CONFLICT_ERROR";
 /// See [`CODE_METRIC_LIMIT_EXCEEDED`].
 const CODE_VALIDATION_ERROR: &str = "VALIDATION_ERROR";
-
-/// The smallest iteration a data point may name: `Step`'s modelled `@range` minimum, as
-/// `smithy_query(query="shape",shape="Step")` reports it. The model declares no maximum, so
-/// every greater iteration the member's width holds is a value.
-pub const MIN_STEP: i32 = 0;
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
@@ -230,22 +226,24 @@ fn names_a_trial_component(name: &str) -> bool {
     !crate::service::member_text::states_no_value(name)
 }
 
-/// Whether one data point carries a value outside a constraint its member MODELS — its
-/// `MetricName` outside what that member models ([`crate::service::metric_name`], this
-/// service's one reading of those constraints, which the sibling read side holds a query's
-/// own name to), or its `Step` below [`MIN_STEP`].
+/// Whether one data point states NO series to store its value under: its `MetricName`
+/// addresses none ([`crate::service::metric_name`], this service's one reading of what that
+/// member is held to, which the sibling read side selects a query's series by).
+///
+/// That is the ONE thing a point's own values are held to. The bounds the members of a point
+/// model — `MetricName`'s `@length 1..255` and `@pattern ^.+$`, `Step`'s `@range min 0` —
+/// report no point of this batch: a point is reported for what this service cannot STORE,
+/// and a name past that maximum or a step below that minimum is stored and read back like
+/// any other, so a point carrying one is ingested as sent. `Timestamp` carries no modelled
+/// constraint at all, so it is not judged either.
 ///
 /// A point this answers `true` for is reported at its own index ([`CODE_VALIDATION_ERROR`])
-/// and stores nothing. `Timestamp` carries no modelled constraint, so it is not judged here;
-/// a `Step` the request leaves unset states no value to judge.
-///
-/// A `MetricName` is judged by that one shared reading and by nothing else, so a name every
-/// modelled constraint admits — one made only of blanks included — is the opaque series key
-/// it is admitted as, and a name carrying no character at all is the modelled-expression
-/// violation that reading calls it.
-fn fails_modelled_validation(raw: &RawMetricData) -> bool {
-    !crate::service::metric_name::admits(&raw.metric_name)
-        || raw.step.is_some_and(|step| step < MIN_STEP)
+/// and stores nothing: there is no series for its value to belong to. Every other name is an
+/// opaque series key — one made only of blanks included — ingested under exactly as sent,
+/// held from here on only to what this store can hold
+/// ([`crate::state::MAX_NAME_BYTES`]).
+fn names_no_series(raw: &RawMetricData) -> bool {
+    !crate::service::metric_name::names_a_series(&raw.metric_name)
 }
 
 /// Whether one data point states no MEASUREMENT to ingest: its `Value` is not a number.
@@ -321,12 +319,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut errors: Vec<BatchPutMetricsError2> = Vec::new();
         let mut state = state.lock();
         for (index, raw) in input.metric_data.iter().enumerate() {
-            // What the point itself SAYS is judged first, through this service's one reading
-            // of each member's modelled constraints: a value outside a constraint its member
-            // models is metric data that failed validation, reported at its own index and
-            // storing nothing. Every instant the modelled timestamp can hold is storable at
-            // the millisecond resolution `instant` quantises it to, so it is not judged here.
-            if fails_modelled_validation(raw) {
+            // What the point itself SAYS is judged first, and the only thing it is held to
+            // is naming a series at all: a point stating no `MetricName` has nothing for its
+            // value to belong to, so it is reported at its own index and stores nothing.
+            // Every bound the members of a point model — the name's length and expression,
+            // the step's range, and the instant, which models none — reports no point of
+            // this batch: such a point is stored and read back like any other.
+            if names_no_series(raw) {
                 errors.push(failure(CODE_VALIDATION_ERROR, index));
                 continue;
             }
@@ -347,8 +346,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 value: raw.value,
             };
             // Stored under the name as written: trimming would silently rename a
-            // caller's metric, and the modelled constraints above admit a name carrying
-            // blanks. The trial component is created on first write rather than
+            // caller's metric, and a name carrying blanks is a key like any other.
+            // The trial component is created on first write rather than
             // required to exist: this service binds no operation that can create one
             // (SageMaker's own API owns `CreateTrialComponent`), so demanding existence
             // here would make ingestion unreachable in this emulator.

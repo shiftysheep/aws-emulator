@@ -74,7 +74,7 @@ fn build_graph_spec() -> String {
        build-graph:\n    \
          - identifier: base\n    \
          - identifier: leaf\n      \
-           depends-on:\n        \
+           depend-on:\n        \
              - base\n\
      phases:\n  \
        build:\n    \

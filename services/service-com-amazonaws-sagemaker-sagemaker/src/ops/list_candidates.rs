@@ -138,11 +138,15 @@ const SORT_BY_METRIC: &str = "METRIC";
 const SORT_ORDER_DESCENDING: &str = "DESCENDING";
 
 /// Why a request asking for `METRIC` order without naming the metric is refused: `SortMetric`
-/// is "required when SortBy is METRIC" (`ListCandidates$SortMetric`), and the operation models
-/// no error for a bad request, so it goes out through the validation channel.
+/// is "required when SortBy is METRIC" (`ListCandidates$SortMetric`) and it is required WITH
+/// both of its members (`LeaderboardSortMetric$CriterionName` and `$MetricName` are each
+/// `@required`), and the operation models no error for a bad request, so it goes out through
+/// the validation channel.
+///
+/// Fixed text in full, with no variable part: it names the members the request is missing and
+/// nothing of what it carried.
 const SORT_METRIC_REQUIRED: &str =
-    "SortMetric is required when SortBy is METRIC: name the criterion and the metric to sort \
-     the candidates by.";
+    "SortMetric with CriterionName and MetricName is required when SortBy is METRIC.";
 
 /// The `ListCandidates` operation.
 ///
@@ -302,19 +306,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .iter()
             .map(|(candidate, _)| candidate.candidate_id.as_str())
             .collect();
-        // The crate's one pagination walk, with this listing's own documented default page
-        // size. A token it cannot resolve against the current result set is refused in the
-        // crate's one wording — which is also what a caller gets for changing the filters or
-        // the order between pages, because the boundary it names is resolved against the set
-        // the new request computes ("use the same Filters, SortBy, SortMetric, and SortOrder as
-        // in the previous request").
-        let (page, next_token) = crate::state::name_page(
+        // "Use the same Filters, SortBy, SortMetric, and SortOrder as in the previous request.
+        // Otherwise, ListCandidates returns a ValidationException error"
+        // (`ListCandidates$NextToken`): the token this listing issues is BOUND to the ranking
+        // that produced it — this leaderboard, this sort and these filters — so a token
+        // presented under another ranking is refused rather than resolved against a set it
+        // names no boundary of, and this listing's own default page size cuts the page.
+        let ranking = crate::state::LeaderboardCandidateRanking {
+            leaderboard_arn: &leaderboard_arn,
+            sort_by: sort_by.unwrap_or_default(),
+            sort_metric: sort_metric.map_or(("", ""), |metric| {
+                (
+                    metric.criterion_name.as_str(),
+                    metric.metric_name.as_str(),
+                )
+            }),
+            sort_order: order,
+            filters: (dataset.unwrap_or_default(), criteria.unwrap_or_default()),
+        };
+        let (page, next_token) = crate::state::leaderboard_candidate_page(
             &ids,
             input.max_results,
             input.next_token.as_deref(),
             DEFAULT_PAGE_SIZE,
+            &ranking,
         )
-        .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN))?;
+        .map_err(crate::scaffolded::Scaffolded::validation)?;
 
         let items: Vec<LeaderboardCandidateSummary> = page
             .iter()

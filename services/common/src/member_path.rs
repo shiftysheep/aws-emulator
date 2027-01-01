@@ -67,6 +67,10 @@ const RANGE_TRAIT: &str = "smithy.api#range";
 /// match.
 const PATTERN_TRAIT: &str = "smithy.api#pattern";
 
+/// The trait one MEMBER of an enumerated shape carries its admissible value on
+/// ([`ModelledPaths::declared_enum_values`]).
+const ENUM_VALUE_TRAIT: &str = "smithy.api#enumValue";
+
 /// One bound of a `@length` trait node as the model writes it: a whole number of characters,
 /// elements or bytes.
 fn declared_bound(declared: &Value, bound: &str) -> Option<i64> {
@@ -256,6 +260,40 @@ impl ModelledPaths {
             declared.push(ViolationKind::Pattern(pattern.to_owned()));
         }
         declared
+    }
+
+    /// The values the ENUMERATED shape the member `reported` names targets admits, in the
+    /// order the model declares them — and `None` for a member the graph does not place, one it
+    /// places two ways that target different shapes, and one whose target is not an enumerated
+    /// shape.
+    ///
+    /// The value SET of an enumerated target is the one constraint
+    /// [`Self::declared_constraints`] cannot answer, because Smithy 2.0 declares those values as
+    /// the target shape's own MEMBERS (each carrying `@enumValue`, defaulting to the member's own
+    /// name) rather than as a trait on it. A refusal that states a set — the clause a collection
+    /// of enumerated elements earns, whose requirement is the element shape's whole declared set
+    /// — reads it here.
+    ///
+    /// The ORDER is the model's own declaration order, which is what the validating walk carries
+    /// on a violation of such a member too: a service that states a set in an order of its own
+    /// applies that derivation to these values exactly as it applies it to the walk's.
+    #[must_use]
+    pub fn declared_enum_values(&self, reported: &str) -> Option<Vec<&str>> {
+        let shape = self.shapes.get(self.declared_target(reported)?)?;
+        if shape.get("type").and_then(Value::as_str) != Some("enum") {
+            return None;
+        }
+        let members = shape.get("members")?.as_object()?;
+        let values: Vec<&str> = members
+            .iter()
+            .map(|(name, member)| {
+                traits_of(Some(member))
+                    .and_then(|traits| traits.get(ENUM_VALUE_TRAIT))
+                    .and_then(Value::as_str)
+                    .unwrap_or(name.as_str())
+            })
+            .collect();
+        (!values.is_empty()).then_some(values)
     }
 
     /// [`Self::declared_trait`] read against ONE operation's input alone: the traversal

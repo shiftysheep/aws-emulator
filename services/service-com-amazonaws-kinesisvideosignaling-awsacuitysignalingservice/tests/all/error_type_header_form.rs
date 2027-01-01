@@ -5,10 +5,12 @@
 //!
 //! The rule these pin, over a TABLE of failures rather than one recorded request:
 //!
-//! > Every failure this endpoint answers names its error in `x-amzn-errortype` as the error's
-//! > BARE name — the value `restJson1` defines for that header, with no namespace
-//! > before it and no locator suffix after it — whichever layer answered, while a success names
-//! > no error at all.
+//! > Every failure this endpoint answers names its error in `x-amzn-errortype`, as the
+//! > modelled shape's name with no locator suffix after it, in the form the LAYER that
+//! > answered writes: an operation's own modelled error by the BARE name `restJson1` defines
+//! > for that header, and a body the validator AHEAD of the operations refused by that same
+//! > modelled shape QUALIFIED with the API namespace this endpoint's wire declares its shapes
+//! > under. A success names no error at all.
 //!
 //! The rows differ along what the rule generalises over: the error CLASS (a body outside a
 //! modelled `@length`, a value outside an enumerated type's value set, an ARN the service
@@ -37,11 +39,12 @@ const GET_ICE_SERVER_CONFIG: &str = "/v1/get-ice-server-config";
 const SEND_ALEXA_OFFER_TO_MASTER: &str = "/v1/send-alexa-offer-to-master";
 
 /// What a header value may NOT carry beside the shape's name: a namespace separator, a path
-/// separator, or the separator a locator would hang off. `restJson1` names the shape by its
-/// bare name, so a value carrying any of these is not a name a client generated from this model
-/// can resolve against it. Spelled out here rather than read off the implementation, so this
-/// suite pins the wire form itself.
-const NOT_IN_A_BARE_NAME: [char; 3] = [':', '/', '#'];
+/// separator, or the separator a locator would hang off. The API namespace this endpoint
+/// qualifies a door-level refusal's shape with is dotted, so a value carrying any of these is
+/// not a name a client generated from this model resolves a shape from — the Smithy shape-id
+/// spelling included. Spelled out here rather than read off the implementation, so this suite
+/// pins the wire form itself.
+const NOT_IN_AN_ERROR_NAME: [char; 3] = [':', '/', '#'];
 
 /// The channel the rows address, registered the way the Kinesis Video control plane's
 /// `CreateSignalingChannel` registers one.
@@ -58,8 +61,12 @@ const CLIENT_ID_MAX: usize = 256;
 /// value: the shape this MODEL declares for an invalid input value
 /// (`smithy_query(query="shape", shape="InvalidArgumentException")`: errorKind client,
 /// httpError 400, bound to both routes). Spelled out here rather than read off the
-/// implementation, so this suite pins the wire identity too.
+/// implementation, so this suite pins the wire identity too — bare as an operation's own error
+/// carries it, and qualified with this endpoint's API namespace as the validator ahead of them
+/// carries it.
 const INVALID_ARGUMENT: &str = "InvalidArgumentException";
+const QUALIFIED_INVALID_ARGUMENT: &str =
+    "com.amazon.kinesis.video.v20170930.InvalidArgumentException";
 
 /// The emulator a row drives: the shared engine, and a router carrying this one service.
 fn emulator() -> (Arc<InMemoryEngine>, MultiServiceRouter) {
@@ -141,10 +148,10 @@ fn offer_body(arn: &str, sender: &str, payload: &str) -> String {
     .to_string()
 }
 
-/// The shape `answer` names, asserted to be named in the form `restJson1` defines whatever the
-/// shape is: the bare shape name, and nothing else.
+/// The shape `answer` names, asserted to be named in the form `restJson1` resolves one from
+/// whatever the shape is: the name, with no locator suffix behind it.
 ///
-/// Returned rather than compared here, so a row that knows which shape it expects asserts
+/// Returned rather than compared here, so a row that knows which value it expects asserts
 /// that too and a row whose shape the layer answering chooses still pins the form.
 fn named_shape(case: &str, answer: &Answered) -> String {
     let header = answer
@@ -152,8 +159,8 @@ fn named_shape(case: &str, answer: &Answered) -> String {
         .clone()
         .unwrap_or_else(|| panic!("case {case:?}: a failure must name its error shape, got {answer:?}"));
     assert!(
-        !header.is_empty() && !header.contains(NOT_IN_A_BARE_NAME),
-        "case {case:?}: expected x-amzn-errortype to carry the bare shape name, got {header:?}"
+        !header.is_empty() && !header.contains(NOT_IN_AN_ERROR_NAME),
+        "case {case:?}: expected x-amzn-errortype to carry the shape's name alone, got {header:?}"
     );
     assert_eq!(
         service_common::error_type_locator::header_shape_named(&header),
@@ -163,22 +170,24 @@ fn named_shape(case: &str, answer: &Answered) -> String {
     header
 }
 
-/// One failure row: the request, and the status and shape the endpoint owes it.
+/// One failure row: the request, and the status and value the endpoint owes it.
 struct Row {
     case: &'static str,
     route: &'static str,
     body: String,
     status: u16,
-    /// The bare error name a client must resolve from the header — the shape this model
-    /// declares for the class the failure belongs to.
+    /// The whole value a client must read from the header — the shape this model declares for
+    /// the class the failure belongs to, in the form the layer that answers it writes.
     shape: &'static str,
 }
 
 /// RULE: every failure of this endpoint — whichever class, whichever layer answers it and
-/// whichever shape that layer names — names that shape by its bare name in `x-amzn-errortype`,
-/// and the status and the sentence the layer chose are untouched by that.
+/// whichever shape that layer names — names that shape in `x-amzn-errortype` with no locator
+/// suffix, bare where an operation answered and qualified with this endpoint's API namespace
+/// where the validator ahead of them did, and the status and the sentence the layer chose are
+/// untouched by that.
 #[tokio::test]
-async fn every_failure_names_its_shape_by_its_bare_name() {
+async fn every_failure_names_its_shape_without_a_locator() {
     let (engine, router) = emulator();
     seed(&engine, ARN);
 
@@ -195,7 +204,7 @@ async fn every_failure_names_its_shape_by_its_bare_name() {
             })
             .to_string(),
             status: 400,
-            shape: INVALID_ARGUMENT,
+            shape: QUALIFIED_INVALID_ARGUMENT,
         },
         Row {
             // The modelled `Service` enumeration admits `TURN` alone
@@ -209,28 +218,28 @@ async fn every_failure_names_its_shape_by_its_bare_name() {
             })
             .to_string(),
             status: 400,
-            shape: INVALID_ARGUMENT,
+            shape: QUALIFIED_INVALID_ARGUMENT,
         },
         Row {
             case: "an empty ClientId",
             route: GET_ICE_SERVER_CONFIG,
             body: serde_json::json!({ "ChannelARN": ARN, "ClientId": "" }).to_string(),
             status: 400,
-            shape: INVALID_ARGUMENT,
+            shape: QUALIFIED_INVALID_ARGUMENT,
         },
         Row {
             case: "a SenderClientId past its modelled maximum",
             route: SEND_ALEXA_OFFER_TO_MASTER,
             body: offer_body(ARN, &"s".repeat(CLIENT_ID_MAX + 1), "eA=="),
             status: 400,
-            shape: INVALID_ARGUMENT,
+            shape: QUALIFIED_INVALID_ARGUMENT,
         },
         Row {
             case: "an empty MessagePayload",
             route: SEND_ALEXA_OFFER_TO_MASTER,
             body: offer_body(ARN, "alexa-1", ""),
             status: 400,
-            shape: INVALID_ARGUMENT,
+            shape: QUALIFIED_INVALID_ARGUMENT,
         },
         // ---- The service's OWN modelled errors: a value it cannot use, and a channel the
         // registry does not hold, on both routes.
@@ -240,14 +249,14 @@ async fn every_failure_names_its_shape_by_its_bare_name() {
             body: serde_json::json!({ "ChannelARN": "not-an-arn", "ClientId": "viewer-1" })
                 .to_string(),
             status: 400,
-            shape: "InvalidArgumentException",
+            shape: INVALID_ARGUMENT,
         },
         Row {
             case: "a ChannelARN the service cannot parse, on the offer route",
             route: SEND_ALEXA_OFFER_TO_MASTER,
             body: offer_body("arn:aws:kinesis:us-east-1:123456789012:stream/demo/1", "a-1", "eA=="),
             status: 400,
-            shape: "InvalidArgumentException",
+            shape: INVALID_ARGUMENT,
         },
         Row {
             case: "a well-formed channel ARN the registry does not hold, on the viewer route",
@@ -272,7 +281,7 @@ async fn every_failure_names_its_shape_by_its_bare_name() {
             body: serde_json::json!({ "ChannelARN": ARN, "SenderClientId": "alexa-1" })
                 .to_string(),
             status: 400,
-            shape: "InvalidArgumentException",
+            shape: INVALID_ARGUMENT,
         },
     ];
 
@@ -293,8 +302,8 @@ async fn every_failure_names_its_shape_by_its_bare_name() {
 }
 
 /// RULE, the half NO operation answers: a request this endpoint claims but no modelled
-/// operation names is answered by the definition's own renderer, and it carries the same bare
-/// form — whatever shape that renderer names, since no handler chose it.
+/// operation names is answered by the definition's own renderer, and it names its shape the
+/// same way — whatever shape that renderer names, since no handler chose it.
 #[tokio::test]
 async fn a_failure_no_operation_answered_names_its_shape_the_same_way() {
     let (engine, router) = emulator();

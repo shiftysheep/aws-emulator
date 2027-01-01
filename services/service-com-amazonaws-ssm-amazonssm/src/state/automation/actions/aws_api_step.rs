@@ -69,7 +69,7 @@ pub async fn run(claimed: &ClaimedAction, access: Option<&AwsAccess>) -> ActionO
         .await
     {
         Ok(answer) if (200..300).contains(&answer.status) => served(claimed, &answer),
-        Ok(answer) => ActionOutcome::Refused(super::RefusedCall::new(&service, &api, &answer)),
+        Ok(answer) => ActionOutcome::Refused(client_error(&api, &answer)),
         // A call that did not finish inside the step's OWN window established nothing: the
         // step stays parked and is reported as having outlived that window rather than as a
         // call this emulator refused.

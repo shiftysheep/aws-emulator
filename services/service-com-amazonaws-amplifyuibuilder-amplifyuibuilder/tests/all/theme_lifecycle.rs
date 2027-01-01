@@ -410,34 +410,64 @@ async fn a_created_theme_is_read_back_from_what_was_stored() {
     }
 }
 
-/// A `name` outside the published `@length(min: 1, max: 255)` of `ThemeName` is refused,
-/// and the refusal stores nothing.
+/// A `name` under the published minimum of `ThemeName` is refused by this service's own
+/// entity rule; a `name` PAST its published maximum is admitted, stored and read back,
+/// because this endpoint does not hold a request to the `@length` its model declares.
 #[tokio::test]
-async fn a_name_outside_the_published_bounds_is_refused() {
+async fn a_name_outside_the_published_bounds_is_served_except_when_it_is_empty() {
     let router = emulator();
 
-    // One past each published bound.
-    for length in [THEME_NAME_MIN_LENGTH - 1, THEME_NAME_MAX_LENGTH + 1] {
-        let refused = create(
-            &router,
-            json!({"name": name_of_length(length), "values": []}),
-        )
-        .await;
+    // Under the minimum, which for this shape is the empty name: the entity rule refuses it
+    // and the refusal mints nothing.
+    let refused = create(
+        &router,
+        json!({"name": name_of_length(THEME_NAME_MIN_LENGTH - 1), "values": []}),
+    )
+    .await;
+    assert_eq!(
+        refused.status, 400,
+        "case an empty name: an empty entity name must be refused, got {} with {:?}",
+        refused.status, refused.body
+    );
+    assert!(
+        refused.id().is_empty(),
+        "case an empty name: a refused create must mint no theme, got {:?}",
+        refused.body
+    );
+
+    // Past the maximum, and well past it: admitted, echoed and readable back under the name
+    // that was submitted.
+    for length in [
+        THEME_NAME_MAX_LENGTH + 1,
+        THEME_NAME_MAX_LENGTH * 2,
+        THEME_NAME_MAX_LENGTH * 4,
+    ] {
+        let name = name_of_length(length);
+        let created = create(&router, json!({"name": name, "values": []})).await;
         assert_eq!(
-            refused.status, 400,
-            "case name length {length}: a name outside @length(1, 255) must be refused, got \
-             {} with {:?}",
-            refused.status, refused.body
+            created.status, 200,
+            "case name length {length}: a name past @length(1, 255) must be served, got {} \
+             with {:?}",
+            created.status, created.body
         );
-        assert!(
-            refused.id().is_empty(),
-            "case name length {length}: a refused create must mint no theme, got {:?}",
-            refused.body
+        assert_eq!(
+            created.body["name"].as_str(),
+            Some(name.as_str()),
+            "case name length {length}: the created theme must echo the submitted name, got \
+             {:?}",
+            created.body["name"]
+        );
+        let read = get(&router, &created.id()).await;
+        assert_eq!(
+            read.body["name"].as_str(),
+            Some(name.as_str()),
+            "case name length {length}: reading the theme back must report the submitted \
+             name, got {:?}",
+            read.body
         );
     }
 
-    // Each bound itself is accepted, so the refusal above is about the bound and not about
-    // the member.
+    // Each published bound itself is accepted too.
     for length in [THEME_NAME_MIN_LENGTH, THEME_NAME_MAX_LENGTH] {
         let created = create(
             &router,

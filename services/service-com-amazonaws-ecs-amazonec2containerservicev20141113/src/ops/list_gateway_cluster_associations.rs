@@ -5,10 +5,10 @@
 //! request asks and paginated. A `gateway` filter naming a gateway this account resolves
 //! none of is refused, as it is everywhere else on this surface, rather than reported as a
 //! gateway holding no associations. A `status` filter names the SET of statuses to report, so
-//! how many entries carry them does not matter, while each VALUE is held to the statuses an
-//! association is ever in: an entry outside `GatewayClusterAssociationStatus` names a status
-//! this listing cannot filter by and is refused, as it is on the gateway and gateway-route
-//! listings.
+//! how many entries carry them does not matter: an entry outside
+//! `GatewayClusterAssociationStatus` names no status an association is ever in and selects none
+//! of them, and only a filter naming no readable status at all is refused, as it is on the
+//! gateway and gateway-route listings.
 //!
 //! ## Shape of an operation
 //!
@@ -171,12 +171,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The association status to filter the results by": a FILTER names the SET of statuses
         // to report, so how MANY entries name them does not matter and neither does a status named
         // twice — the dispatch boundary leaves the member to this reading
-        // ([`crate::ops::types::ListGatewayClusterAssociationsInput`]). Each VALUE is held to the
-        // statuses an association is ever in: an entry that is no `GatewayClusterAssociationStatus`
-        // names a status this listing cannot filter by, whatever else the filter carries, and is
-        // answered as the client action it is, naming the first such value — exactly as the
-        // gateway and gateway-route listings answer theirs
-        // ([`crate::state::gateway_status_filter_violation`]).
+        // ([`crate::ops::types::ListGatewayClusterAssociationsInput`]). An entry that is no
+        // `GatewayClusterAssociationStatus` names no status an association is ever in and so
+        // selects none of them; only a filter in which NO entry names one leaves this listing
+        // nothing to filter by, and that request is answered as the client action it is, naming
+        // the first entry it could not read — exactly as the gateway and gateway-route listings
+        // answer theirs ([`crate::state::gateway_status_filter_violation`]).
         let filtered_statuses = input.status.as_deref();
         if let Some(value) = filtered_statuses.and_then(|statuses| {
             crate::state::gateway_status_filter_violation(

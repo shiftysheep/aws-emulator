@@ -7,14 +7,16 @@
 //! only once every recommendation inside the autoscaler's scale-in stabilization
 //! window agrees with it — "the algorithm looks into previously computed desired
 //! states, and uses the highest value from the specified interval", the interval being
-//! `behavior.scaleDown.stabilizationWindowSeconds`, which "defaults to 300" — and the
-//! count the controller first saw the target running is one of those states, so a
-//! client that creates an autoscaler over a workload reads that workload's own replica
-//! count back however idle its pods measure. A recommendation to ADD replicas is
-//! applied at once, because the same member of `behavior.scaleUp` defaults to 0. A
-//! window the object states itself is what it is held to, and one outside the range
-//! that member is declared with — zero to 3600 seconds — is refused by admission with
-//! nothing stored.**
+//! `behavior.scaleDown.stabilizationWindowSeconds` — and the count the controller first
+//! saw the target running is one of those states, so a client that creates an
+//! autoscaler over a workload reads that workload's own replica count back however idle
+//! its pods measure. A recommendation to ADD replicas is applied at once, because the
+//! same member of `behavior.scaleUp` defaults to 0. A window the object states itself is
+//! what it is held to, a rule that states none is held to the one the CONTROLLER holds
+//! such a move for ([`CONTROLLER_SCALE_DOWN_STABILIZATION_WINDOW`], the published window
+//! counted in this controller's own syncs), and a window outside the range that member
+//! is declared with — zero to 3600 seconds — is refused by admission with nothing
+//! stored.**
 //!
 //! Why it matters here: the count an autoscaler reports as the target's observed one is
 //! what a client compares with the workload it applied. An autoscaler that acted on the
@@ -22,17 +24,19 @@
 //! inside a client's own session, which no cluster does.
 //!
 //! The rows differ along what the rule generalises over: the window the object states
-//! (none — so the published default — zero, and the published maximum), the DIRECTION
+//! (none — so the controller's own — zero, and the published maximum), the DIRECTION
 //! of the move the measurement recommends (in and out), and how far the target's count
 //! sits from the bounds the object states.
 //!
 //! Nothing here waits a span out or asserts on elapsed time: every settled state is
 //! reached by LOOKING AGAIN, and the rows that assert a move is NOT taken look again
-//! across several of the controller's own sync periods.
+//! across several of the controller's own sync periods — the first look always taken,
+//! and the rest only while the window that holds the move still runs.
 
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_eks_awswesleyfrontend::state::kubernetes_autoscaling::CONTROLLER_SCALE_DOWN_STABILIZATION_WINDOW;
 
 use crate::kubernetes_api::{dial, ApiAnswer, Kubeconfig};
 use crate::kubernetes_cluster_resources::{
@@ -44,12 +48,15 @@ use crate::kubernetes_cluster_resources::{
 const DEADLINE: Duration = Duration::from_secs(60);
 
 /// How often a polled condition is looked at again.
-const POLL_INTERVAL: Duration = Duration::from_millis(25);
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// How many times a target that must NOT move is looked at again: enough reads, at
 /// [`POLL_INTERVAL`] apart, to carry several of the controller's own syncs, whose period
-/// is this service's own completion span.
-const SYNCS_LOOKED_AT: usize = 60;
+/// is this service's own completion span. A count a WINDOW holds is only held while that
+/// window runs, so the looks also stop when it passes ([`held_for`]): the row asserts the
+/// count did not move while the window held it, and nothing here turns on how fast the
+/// host ran the loop.
+pub(crate) const SYNCS_LOOKED_AT: usize = 60;
 
 /// The namespace every object of this suite lives in.
 const NAMESPACE: &str = "default";
@@ -68,13 +75,13 @@ const TARGETED_SHARE: i64 = 50;
 
 /// The longest window the member is declared with: "greater than or equal to zero and
 /// less than or equal to 3600 (one hour)".
-const MAX_WINDOW_SECONDS: i64 = 3600;
+pub(crate) const MAX_WINDOW_SECONDS: i64 = 3600;
 
-fn autoscalers_path() -> String {
+pub(crate) fn autoscalers_path() -> String {
     format!("/apis/autoscaling/v2/namespaces/{NAMESPACE}/horizontalpodautoscalers")
 }
 
-fn deployments_path() -> String {
+pub(crate) fn deployments_path() -> String {
     format!("/apis/apps/v1/namespaces/{NAMESPACE}/deployments")
 }
 
@@ -105,7 +112,16 @@ fn deployment(name: &str, replicas: u64) -> Value {
 
 /// An autoscaler manifest over the Deployment `target`, stating `behavior` where the row
 /// asks for one.
-fn autoscaler(name: &str, target: &str, minimum: u64, maximum: u64, behavior: Option<Value>) -> Value {
+/// An autoscaler manifest over the Deployment `target`, targeting `targeted_share` of its
+/// request and stating `behavior` where the row asks for one.
+pub(crate) fn autoscaler(
+    name: &str,
+    target: &str,
+    minimum: u64,
+    maximum: u64,
+    targeted_share: i64,
+    behavior: Option<Value>,
+) -> Value {
     let mut spec = json!({
         "scaleTargetRef": { "apiVersion": "apps/v1", "kind": "Deployment", "name": target },
         "minReplicas": minimum,
@@ -114,7 +130,7 @@ fn autoscaler(name: &str, target: &str, minimum: u64, maximum: u64, behavior: Op
             "type": "Resource",
             "resource": {
                 "name": "cpu",
-                "target": { "type": "Utilization", "averageUtilization": TARGETED_SHARE },
+                "target": { "type": "Utilization", "averageUtilization": targeted_share },
             },
         }],
     });
@@ -130,7 +146,7 @@ fn autoscaler(name: &str, target: &str, minimum: u64, maximum: u64, behavior: Op
 }
 
 /// Read one autoscaler back.
-async fn read_autoscaler(config: &Kubeconfig, case: &str, name: &str) -> ApiAnswer {
+pub(crate) async fn read_autoscaler(config: &Kubeconfig, case: &str, name: &str) -> ApiAnswer {
     dial(
         config,
         case,
@@ -142,7 +158,7 @@ async fn read_autoscaler(config: &Kubeconfig, case: &str, name: &str) -> ApiAnsw
 }
 
 /// Poll the autoscaler `name` until `holds` answers true of it, and answer the last read.
-async fn autoscaler_until<Holds>(
+pub(crate) async fn autoscaler_until<Holds>(
     config: &Kubeconfig,
     case: &str,
     name: &str,
@@ -167,7 +183,7 @@ where
 }
 
 /// The replica count the Deployment `name` stands at, as a client reads it.
-async fn deployment_replicas(config: &Kubeconfig, case: &str, name: &str) -> Value {
+pub(crate) async fn deployment_replicas(config: &Kubeconfig, case: &str, name: &str) -> Value {
     let read = dial(
         config,
         case,
@@ -193,10 +209,21 @@ fn condition(read: &ApiAnswer, condition: &str) -> Option<Value> {
         .cloned()
 }
 
+/// How long a scale IN is held for an object stating `behavior`: the window that half
+/// states, and the one the CONTROLLER holds it for where it states none
+/// ([`CONTROLLER_SCALE_DOWN_STABILIZATION_WINDOW`]).
+pub(crate) fn held_for(behavior: Option<&Value>) -> Duration {
+    behavior
+        .and_then(|behavior| behavior["scaleDown"]["stabilizationWindowSeconds"].as_u64())
+        .map_or(CONTROLLER_SCALE_DOWN_STABILIZATION_WINDOW, Duration::from_secs)
+}
+
 /// A cluster with a node group whose nodes have joined, which is where the pods of this
 /// suite run — running the add-on that serves the metrics API the autoscaler's controller
 /// reads its target's usage from ([`crate::kubernetes_metrics_api::serving_metrics_api`]).
-async fn cluster_with_nodes(name: &str) -> (smithy_server_runtime::MultiServiceRouter, Kubeconfig) {
+pub(crate) async fn cluster_with_nodes(
+    name: &str,
+) -> (smithy_server_runtime::MultiServiceRouter, Kubeconfig) {
     let (router, engine, config) = published_cluster(name).await;
     active_nodegroup(&router, name, "workers").await;
     register_nodes(
@@ -239,7 +266,7 @@ async fn target_and_autoscaler(
         case,
         "POST",
         &autoscalers_path(),
-        Some(&autoscaler(name, name, minimum, maximum, behavior)),
+        Some(&autoscaler(name, name, minimum, maximum, TARGETED_SHARE, behavior)),
     )
     .await;
     assert_eq!(
@@ -376,7 +403,18 @@ async fn a_scale_in_is_held_for_the_window_while_a_scale_out_is_taken_at_once() 
             "case {case:?}: the count the controller acted on is the target's own, got \
              {settled:?}"
         );
-        for _ in 0..SYNCS_LOOKED_AT {
+        // The instant the window this row is held to passes, for a row that is held by one
+        // at all: the looks below stop there, so a host slow enough to spend the whole
+        // window inside the loop still reads only what the window covers
+        // ([`SYNCS_LOOKED_AT`]).
+        let window = held_for(behavior.as_ref());
+        let holds_until = (!window.is_zero()).then(|| Instant::now() + window);
+        for looked in 0..SYNCS_LOOKED_AT {
+            // The first look is always taken, so a host that spent the whole window
+            // getting here still reads the count once rather than asserting nothing.
+            if looked > 0 && holds_until.is_some_and(|until| Instant::now() >= until) {
+                break;
+            }
             tokio::time::sleep(POLL_INTERVAL).await;
             let read = read_autoscaler(&config, case, &name).await;
             assert_eq!(
@@ -456,7 +494,7 @@ async fn a_window_outside_the_range_it_is_declared_with_is_refused() {
             case,
             "POST",
             &autoscalers_path(),
-            Some(&autoscaler(name, "web", 1, 4, Some(behavior.clone()))),
+            Some(&autoscaler(name, "web", 1, 4, TARGETED_SHARE, Some(behavior.clone()))),
         )
         .await;
         assert_eq!(
@@ -488,6 +526,7 @@ async fn a_window_outside_the_range_it_is_declared_with_is_refused() {
                 "web",
                 1,
                 4,
+                TARGETED_SHARE,
                 Some(json!({
                     "scaleUp": { "stabilizationWindowSeconds": seconds },
                     "scaleDown": { "stabilizationWindowSeconds": seconds },

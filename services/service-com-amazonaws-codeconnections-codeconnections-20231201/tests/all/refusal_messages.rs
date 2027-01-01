@@ -49,7 +49,13 @@ fn sync_blocker_does_not_exist_message(blocker_id: &str) -> String {
 /// The sentence CodeConnections answers for an ARN that resolves to no CONNECTION,
 /// written out as the LITERAL the recorded service returns rather than read off the
 /// implementation's own constant, so rewording that constant fails this suite.
-const CONNECTION_NOT_FOUND_MESSAGE: &str = "No connection exists with the ARN";
+/// The sentence CodeConnections answers an unresolvable connection ARN with: the two fixed
+/// halves around the `ConnectionArn` the request supplied, written out here as the LITERAL
+/// TEMPLATE the recorded service returns rather than read off the implementation's own
+/// formatter.
+fn connection_not_found_message(connection_arn: &str) -> String {
+    format!("Connection with ARN {connection_arn} was not found")
+}
 
 /// The sentence the ARN-addressed tagging surface answers for an ARN of neither kind — a
 /// repository-link ARN naming no link, say.
@@ -232,8 +238,8 @@ fn assert_tailed_refusal(
 }
 
 /// Assert one refusal of the connection surface: the status, the wire code, and the exact
-/// fixed sentence — with no framework tail and no echo of the identifier that resolved to
-/// nothing.
+/// sentence — with no framework tail, and with nothing of the request in the text but
+/// `must_echo`, the identifier the sentence's template names.
 fn assert_bare_refusal(
     case: &str,
     status: u16,
@@ -241,7 +247,7 @@ fn assert_bare_refusal(
     expect_status: u16,
     expect_wire_code: &str,
     expect_message: &str,
-    must_not_echo: &str,
+    must_echo: &str,
 ) {
     assert_eq!(
         status, expect_status,
@@ -255,11 +261,11 @@ fn assert_bare_refusal(
     let message = refusal_message(case, body);
     assert_eq!(
         message, expect_message,
-        "case {case:?}: expected the fixed message {expect_message:?}, got {message:?}"
+        "case {case:?}: expected the message {expect_message:?}, got {message:?}"
     );
     assert!(
-        !message.contains(must_not_echo),
-        "case {case:?}: the refusal must not echo {must_not_echo:?}, got {message:?}"
+        message.contains(must_echo),
+        "case {case:?}: the refusal must name {must_echo:?}, got {message:?}"
     );
     assert!(
         !message.contains("(Service:"),
@@ -357,7 +363,9 @@ async fn create_sync_configuration(
     );
 }
 
-/// CAUSE 1 — every connection-addressed refusal states the service's fixed sentence.
+/// CAUSE 1 — every connection-addressed refusal states the service's one sentence for an ARN
+/// that resolves to no connection: `Connection with ARN <the ConnectionArn supplied> was not
+/// found`.
 ///
 /// The rows are the ways an ARN can fail to name a connection this service holds: an id
 /// never minted, a connection that was deleted, a live connection's id in another region,
@@ -365,14 +373,14 @@ async fn create_sync_configuration(
 /// resource kinds this service mints. `GetConnection` and `DeleteConnection` address a
 /// CONNECTION through the modelled `ConnectionArn`, whose `@pattern` is the
 /// connection-scoped expression, so a row that expression ADMITS is resolved by the handler
-/// and refused with the one fixed sentence, which does not carry the ARN, while a row it
+/// and refused with that sentence, carrying the ARN it was handed, while a row it
 /// does not admit (a host or repository-link ARN) never reaches the handler and is refused
 /// at the boundary in the validation dialect — the fourth column of each row.
 /// `ListTagsForResource` is addressed by RESOURCE ARN, which the model holds to the generic
 /// `AmazonResourceName`, so it resolves a connection, a host or a repository link and
 /// answers in the wording of the kind the ARN names — the third column.
 #[tokio::test]
-async fn an_unresolvable_connection_arn_is_refused_with_the_services_fixed_sentence() {
+async fn an_unresolvable_connection_arn_is_refused_with_the_services_sentence() {
     let router = router();
     let live = create(&router, "live-connection", "GitHub").await;
     let doomed = create(&router, "doomed-connection", "Bitbucket").await;
@@ -395,43 +403,48 @@ async fn an_unresolvable_connection_arn_is_refused_with_the_services_fixed_sente
     );
     // (case, the ARN, the message `ListTagsForResource` answers for it, whether the
     // modelled `ConnectionArn` expression admits it)
+    let never_minted = format!(
+        "arn:aws:codeconnections:{REGION}:{account}:connection/00000000-1111-2222-3333-444444444444"
+    );
+    let other_region = live.replace(REGION, "ca-central-1");
+    let other_account = live.replace(account, "314159265358");
+    let other_partition = live.replace("arn:aws:", "arn:aws-us-gov:");
+    let legacy_namespace = live.replace("codeconnections", "codestar-connections");
     let rows: Vec<(&str, String, String, bool)> = vec![
         (
             "a connection id this store never minted",
-            format!(
-                "arn:aws:codeconnections:{REGION}:{account}:connection/00000000-1111-2222-3333-444444444444"
-            ),
-            CONNECTION_NOT_FOUND_MESSAGE.to_string(),
+            never_minted.clone(),
+            connection_not_found_message(&never_minted),
             true,
         ),
         (
             "the ARN of a connection that was deleted",
             doomed.clone(),
-            CONNECTION_NOT_FOUND_MESSAGE.to_string(),
+            connection_not_found_message(&doomed),
             true,
         ),
         (
             "a live connection's id in another region",
-            live.replace(REGION, "ca-central-1"),
-            CONNECTION_NOT_FOUND_MESSAGE.to_string(),
+            other_region.clone(),
+            connection_not_found_message(&other_region),
             true,
         ),
         (
             "a live connection's id in another account",
-            live.replace(account, "314159265358"),
-            CONNECTION_NOT_FOUND_MESSAGE.to_string(),
+            other_account.clone(),
+            connection_not_found_message(&other_account),
             true,
         ),
         (
             "a live connection's id in the aws-us-gov partition",
-            live.replace("arn:aws:", "arn:aws-us-gov:"),
-            CONNECTION_NOT_FOUND_MESSAGE.to_string(),
+            other_partition.clone(),
+            connection_not_found_message(&other_partition),
             true,
         ),
         (
             "a live connection's id in the legacy codestar-connections namespace",
-            live.replace("codeconnections", "codestar-connections"),
-            CONNECTION_NOT_FOUND_MESSAGE.to_string(),
+            legacy_namespace.clone(),
+            connection_not_found_message(&legacy_namespace),
             true,
         ),
         (
@@ -462,7 +475,7 @@ async fn an_unresolvable_connection_arn_is_refused_with_the_services_fixed_sente
                 &body,
                 CLIENT_ERROR_STATUS,
                 "ResourceNotFoundException",
-                CONNECTION_NOT_FOUND_MESSAGE,
+                &connection_not_found_message(arn),
                 arn,
             );
         } else {
@@ -509,7 +522,7 @@ async fn an_unresolvable_connection_arn_is_refused_with_the_services_fixed_sente
                 &body,
                 CLIENT_ERROR_STATUS,
                 "ResourceNotFoundException",
-                CONNECTION_NOT_FOUND_MESSAGE,
+                &connection_not_found_message(arn),
                 arn,
             );
         } else {

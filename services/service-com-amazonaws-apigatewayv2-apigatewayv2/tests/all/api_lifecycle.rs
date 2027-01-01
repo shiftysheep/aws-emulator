@@ -642,7 +642,9 @@ fn api_cases() -> Vec<ApiCase> {
                 "name": "socket-api",
                 "protocolType": "WEBSOCKET",
                 "routeSelectionExpression": "$request.body.action",
-                "apiKeySelectionExpression": "$request.querystring.apiKey",
+                // One of the two expressions a WebSocket api may select an api key by
+                // (`api_key_selection_expression` owns that rule).
+                "apiKeySelectionExpression": "$context.authorizer.usageIdentifierKey",
                 "disableSchemaValidation": true
             }),
             expect_route_selection: "$request.body.action",

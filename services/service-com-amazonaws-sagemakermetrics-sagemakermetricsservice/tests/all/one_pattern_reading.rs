@@ -1,29 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The one reading of "does this modelled `@pattern` admit this value" both of this
-//! service's operations take.
+//! The one reading of "does this modelled `@pattern` admit this value" this service takes.
 //!
 //! RULE: wherever this service holds a request value to a `@pattern` the request boundary
 //! declares and does not apply (`skip_validation` in `crate::ops::types`), the question is
 //! answered by the workspace's one statement of it
 //! (`service_common::unapplied_patterns::modelled_pattern_admits`) over the member's own
 //! modelled expression — a FIND over the value, judged by the engine the framework's
-//! constraint walk validates with. So the wire outcome of each operation agrees, value for
-//! value, with what that one helper answers for that member's expression.
+//! constraint walk validates with. So the wire outcome agrees, value for value, with what
+//! that one helper answers for that member's expression.
 //!
-//! Both members that carry such an expression are driven here, each through the operation
-//! that owns it:
-//!
-//! * `MetricQuery.ResourceArn`, whose expression `BatchGetMetrics` resolves ahead of
-//!   everything else — a value outside it refuses the whole call;
-//! * `RawMetricData.MetricName`, whose expression `BatchPutMetrics` reports at the
-//!   offending point's own index inside a 200.
+//! The member that carries such an expression on the read path is `MetricQuery.ResourceArn`,
+//! whose expression `BatchGetMetrics` resolves ahead of everything else: a value outside it
+//! refuses the whole call. The other member the model writes a `@pattern` on,
+//! `RawMetricData.MetricName`, is held to NO expression on either path — a point's name is an
+//! opaque series key, stored and served as sent — which the second suite below pins against
+//! that same shared reading, so the two members cannot come to be judged the same way by
+//! accident.
 //!
 //! Each row asserts the helper's answer and the wire answer together, so a layer that went
 //! back to asking the question its own way would have to disagree with the shared reading to
-//! pass. Length bounds are each member's other constraint and are pinned by
-//! `modelled_input_constraints` and `query_metric_name_constraints`; every value here is well
-//! inside them, so the expression is the only thing deciding it.
+//! pass. The reference's length bound is pinned by `resource_arn_refusal` and the name's by
+//! `metric_name_as_sent`; every value here is well inside them, so the expression is the only
+//! thing the rows differ by.
 
 use std::sync::Arc;
 
@@ -37,13 +36,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 /// `MetricName`'s modelled `@pattern`, as
 /// `smithy_query(query="shape",shape="MetricName")` reports it, copied character for
-/// character. The handler reads it from `crate::service::metric_name::PATTERN`, which is
-/// crate-private, so this suite states the model's own text.
+/// character — the expression this service holds no value of that member to.
 const METRIC_NAME_PATTERN: &str = "^.+$";
-
-/// The per-point code a data point outside what its members model is reported under, as
-/// `smithy_query(query="shape",shape="PutMetricsErrorCode")` lists it.
-const CODE_VALIDATION_ERROR: &str = "VALIDATION_ERROR";
 
 /// The epoch second every point in this suite is written at.
 const T0: i64 = 1_700_000_000;
@@ -231,22 +225,23 @@ async fn a_resource_reference_is_judged_by_the_shared_reading_of_its_modelled_ex
     }
 }
 
-/// RULE (see the module header), on the write side: a `MetricName` that states a value is
-/// ingested exactly when the same shared reading admits it under that member's own modelled
-/// expression, and reported at its point's index when it does not.
+/// RULE (see the module header), on the other member the model writes an expression on:
+/// `RawMetricData.MetricName` is held to NO expression at all, so a name the shared reading
+/// of that member's own `^.+$` REFUSES is ingested all the same, and the query carrying that
+/// same name reads its series back rather than being failed for it.
 ///
 /// The rows differ along what `^.+$` generalises over: the characters a name carries
-/// (single-byte, multi-byte, surrounding blanks) and where the one class it does not admit —
-/// a line terminator — sits in the value. A name the expression admits is read back through
-/// `BatchGetMetrics`, so the point it carried is shown to be in the store rather than merely
+/// (single-byte, multi-byte, surrounding blanks) and where the one class that expression does
+/// not admit — a line terminator — sits in the value. Every row is read back through
+/// `BatchGetMetrics`, so each point is shown to be in the store rather than merely
 /// unreported.
 #[tokio::test]
-async fn a_metric_name_is_judged_by_the_shared_reading_of_its_modelled_expression() {
+async fn a_metric_name_is_held_to_no_modelled_expression() {
     let router = emulator();
     let resource_arn =
         format!("arn:aws:sagemaker:us-east-1:123456789012:experiment-trial-component/{COMPONENT}");
 
-    // (case, the name, whether the modelled expression admits it)
+    // (case, the name, whether the member's own modelled expression admits it)
     let rows: Vec<(&str, &str, bool)> = vec![
         ("a word", "loss", true),
         ("blanks around a word", "  val-loss  ", true),
@@ -258,6 +253,9 @@ async fn a_metric_name_is_judged_by_the_shared_reading_of_its_modelled_expressio
     ];
 
     for (index, (case, metric_name, admitted)) in rows.iter().enumerate() {
+        // The shared reading is stated per row so the rule is pinned against what that
+        // expression answers, not against a guess about it: the rows the reading refuses are
+        // exactly the ones this member is shown not to be held to.
         let shared = modelled_pattern_admits(METRIC_NAME_PATTERN, metric_name);
         assert_eq!(
             shared, *admitted,
@@ -271,59 +269,45 @@ async fn a_metric_name_is_judged_by_the_shared_reading_of_its_modelled_expressio
             "case {case:?}: one point's fate is reported inside a 200, got {status} ({body:?})"
         );
         let errors = body["Errors"].as_array().cloned().unwrap_or_default();
-        if *admitted {
-            assert!(
-                errors.is_empty(),
-                "case {case:?}: a name the shared reading admits is ingested, got {errors:?}"
-            );
-            let (read_status, read_body) =
-                send(
-                    &router,
-                    "POST",
-                    "/BatchGetMetrics",
-                    &json!({ "MetricQueries": [query(&resource_arn, metric_name)] }),
-                )
-                .await;
-            assert_eq!(
-                read_status, 200,
-                "case {case:?}: the read-back must be served, got {read_status} ({read_body:?})"
-            );
-            let result = &read_body["MetricQueryResults"][0];
-            let numbers = |member: &str| -> Vec<f64> {
-                result[member]
-                    .as_array()
-                    .unwrap_or_else(|| {
-                        panic!("case {case:?}: expected {member}, got {result:?}")
+        assert!(
+            errors.is_empty(),
+            "case {case:?}: the member's expression refuses no point, got {errors:?}"
+        );
+
+        let (read_status, read_body) = send(
+            &router,
+            "POST",
+            "/BatchGetMetrics",
+            &json!({ "MetricQueries": [query(&resource_arn, metric_name)] }),
+        )
+        .await;
+        assert_eq!(
+            read_status, 200,
+            "case {case:?}: the read-back must be served, got {read_status} ({read_body:?})"
+        );
+        let result = &read_body["MetricQueryResults"][0];
+        let numbers = |member: &str| -> Vec<f64> {
+            result[member]
+                .as_array()
+                .unwrap_or_else(|| panic!("case {case:?}: expected {member}, got {result:?}"))
+                .iter()
+                .map(|value| {
+                    value.as_f64().unwrap_or_else(|| {
+                        panic!("case {case:?}: {member} entries are numbers, got {result:?}")
                     })
-                    .iter()
-                    .map(|value| {
-                        value.as_f64().unwrap_or_else(|| {
-                            panic!("case {case:?}: {member} entries are numbers, got {result:?}")
-                        })
-                    })
-                    .collect()
-            };
-            #[allow(clippy::cast_precision_loss)]
-            let expected_x = vec![step as f64];
-            assert_eq!(
-                (
-                    result["Status"].as_str(),
-                    numbers("XAxisValues"),
-                    numbers("MetricValues")
-                ),
-                (Some("Complete"), expected_x, vec![1.5]),
-                "case {case:?}: expected the stored point back at step {step}, got {result:?}"
-            );
-        } else {
-            assert_eq!(
-                errors
-                    .iter()
-                    .map(|error| (error["Code"].as_str(), error["MetricIndex"].as_i64()))
-                    .collect::<Vec<_>>(),
-                vec![(Some(CODE_VALIDATION_ERROR), Some(0))],
-                "case {case:?}: expected {CODE_VALIDATION_ERROR} at the point's own index, \
-                 got {errors:?}"
-            );
-        }
+                })
+                .collect()
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let expected_x = vec![step as f64];
+        assert_eq!(
+            (
+                result["Status"].as_str(),
+                numbers("XAxisValues"),
+                numbers("MetricValues")
+            ),
+            (Some("Complete"), expected_x, vec![1.5]),
+            "case {case:?}: expected the stored point back at step {step}, got {result:?}"
+        );
     }
 }

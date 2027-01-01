@@ -126,6 +126,17 @@ pub fn dynamic_group_removal_message(thing_group_name: &str) -> String {
     )
 }
 
+/// How this service states that a thing is already in another group of the SAME HIERARCHY
+/// as the one a request asks to add it to.
+///
+/// A thing belongs to at most one group per hierarchy — the rule that makes a group-targeted
+/// job or policy reach a device once — so the two groups are what the sentence names: the
+/// group the request asked for and the group the thing is already in. The fixed text opens
+/// with the family noun and closes by stating the rule that was broken.
+pub fn same_hierarchy_membership_message(thing_group_name: &str, held_group_name: &str) -> String {
+    format!("Group {thing_group_name} and {held_group_name} are in the same hierarchy")
+}
+
 /// How this service states that the things a DYNAMIC thing group holds are not known.
 ///
 /// A dynamic group's members are the things its query selects, and this emulator does
@@ -168,6 +179,16 @@ pub enum MembershipRefusal {
     /// The group already holds [`MAX_THINGS_PER_THING_GROUP`] things; carries the
     /// group's name.
     ThingGroupFull(String),
+    /// The thing is already in another group of the SAME HIERARCHY as the group the write
+    /// names; carries the group the write asked for and the group the thing is already in,
+    /// which are the two names the refusal states
+    /// ([`same_hierarchy_membership_message`]).
+    SameHierarchy {
+        /// The `thingGroupName` the write asked to add the thing to.
+        thing_group_name: String,
+        /// The group of that hierarchy the thing is already in.
+        held_group_name: String,
+    },
 }
 
 impl MembershipRefusal {
@@ -195,6 +216,10 @@ impl MembershipRefusal {
                 "Thing group {thing_group_name} already holds the maximum of \
                  {MAX_THINGS_PER_THING_GROUP} things"
             ),
+            Self::SameHierarchy {
+                thing_group_name,
+                held_group_name,
+            } => same_hierarchy_membership_message(thing_group_name, held_group_name),
         }
     }
 }
@@ -244,6 +269,11 @@ impl super::ComAmazonawsIotAwsiotserviceState {
     /// since a dynamic group's membership is its query's. A thing already in the
     /// group writes nothing and succeeds: `AddThingToThingGroup` names no new
     /// identity, so repeating it leaves the same one membership.
+    ///
+    /// A thing belongs to at most ONE group per hierarchy, so a thing already in another
+    /// group of this group's hierarchy is refused
+    /// ([`Self::thing_group_sharing_hierarchy_with`]) rather than given a second membership
+    /// in it.
     pub fn add_thing_to_thing_group(
         &mut self,
         thing_group_name: &str,
@@ -265,7 +295,18 @@ impl super::ComAmazonawsIotAwsiotserviceState {
         if group.members.contains(thing_name) {
             return Ok(());
         }
-        if group.members.len() >= MAX_THINGS_PER_THING_GROUP {
+        // Read off the ONE resolution of the group above, so what the ceiling is read from
+        // and what the membership is written to are the same record.
+        let held_things = group.members.len();
+        if let Some(held_group_name) =
+            self.thing_group_sharing_hierarchy_with(thing_group_name, thing_name)
+        {
+            return Err(MembershipRefusal::SameHierarchy {
+                thing_group_name: thing_group_name.to_string(),
+                held_group_name,
+            });
+        }
+        if held_things >= MAX_THINGS_PER_THING_GROUP {
             return Err(MembershipRefusal::ThingGroupFull(
                 thing_group_name.to_string(),
             ));
@@ -435,6 +476,31 @@ impl super::ComAmazonawsIotAwsiotserviceState {
             return Err(MembershipRefusal::TooManyGroupsForThing(
                 thing_name.to_string(),
             ));
+        }
+
+        // A thing belongs to at most ONE group per hierarchy, so the membership this update
+        // would LEAVE is held to that rule as a whole: a bulk update that moves a thing from
+        // one group of a hierarchy to another is within it, while one that would leave the
+        // thing in two groups of one hierarchy is refused and writes nothing. The pairs are
+        // read in the set's own order, so the refusal names the same two groups whichever
+        // order the request spelled them in.
+        for thing_group_name in &groups {
+            let Some(root) = self.thing_group_hierarchy_root(thing_group_name) else {
+                continue;
+            };
+            if let Some(held_group_name) = groups
+                .iter()
+                .filter(|held| *held != thing_group_name)
+                .find(|held| {
+                    self.thing_group_hierarchy_root(held)
+                        .is_some_and(|held_root| held_root == root)
+                })
+            {
+                return Err(MembershipRefusal::SameHierarchy {
+                    thing_group_name: thing_group_name.clone(),
+                    held_group_name: held_group_name.clone(),
+                });
+            }
         }
 
         for thing_group_name in thing_groups_to_remove {

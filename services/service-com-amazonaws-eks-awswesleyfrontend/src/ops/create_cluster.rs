@@ -1252,6 +1252,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state::settle_cluster_grant(
             &*self.engine,
             &region,
+            &key.1,
             &cluster_arn,
             encryption_key.as_deref(),
         );

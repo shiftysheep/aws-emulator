@@ -39,6 +39,10 @@ pub enum NewPasswordChallengeRefusal {
     /// The response submits a value for an attribute the pool's schema does not
     /// declare.
     UnknownAttribute(String),
+    /// The response submits a value for an attribute the app client it was carried
+    /// by may not write ([`non_writable_attributes_message`]), carrying that app
+    /// client's id.
+    AttributeNotWritableByClient(String),
     /// The response submits a value that misses a constraint the pool's schema
     /// declares for its attribute, carrying the schema validation's own refusal
     /// for it ([`schema_constraint_refusal`]).
@@ -78,6 +82,9 @@ impl NewPasswordChallengeRefusal {
             Self::UnknownAttribute(name) => format!(
                 "Invalid attributes given, {name} is not a valid attribute of this user pool"
             ),
+            Self::AttributeNotWritableByClient(client_id) => {
+                non_writable_attributes_message(client_id)
+            }
             Self::AttributeOutsideDeclaredBound(report) => report.clone(),
             Self::RequiredAttributeUnset(name) => {
                 format!("Invalid attributes given, {name} is missing")
@@ -139,6 +146,21 @@ const IDENTITY_STORE_SERVICE: &str = "AWSIdentityStoreService";
 /// Amazon Cognito's own namespace.
 const USER_ALIAS_UNIQUE_ATTRIBUTE: &str = "aws:cognito:system.userAlias";
 
+/// How a challenge response that would write an attribute outside the answering app
+/// client's `WriteAttributes` grant is refused.
+///
+/// `WriteAttributes` is "the list of user attributes that you want your app client to
+/// have write access to. After your user authenticates in your app, their access token
+/// authorizes them to set or modify their own attribute value for any attribute in this
+/// list" (`CreateUserPoolClient.WriteAttributes` in this service's model), so an
+/// attribute outside it is one this client may not set on ANY path it authorizes — the
+/// challenge response that completes a first sign-in included. The sentence names the app
+/// client the request was made for, which is the one value it carries, and names neither
+/// the attributes submitted nor the grant that refused them.
+pub fn non_writable_attributes_message(client_id: &str) -> String {
+    format!("Input attributes include non-writable attributes for the client {client_id}.")
+}
+
 /// The `ChallengeResponses` entry a `NEW_PASSWORD_REQUIRED` response carries the
 /// chosen password in: `"ChallengeResponses": {"NEW_PASSWORD":
 /// "[new_password]", "USERNAME": "[username]"}` (`ChallengeResponses` in this
@@ -161,6 +183,7 @@ pub const CHALLENGE_USERNAME: &str = "USERNAME";
 pub fn answer_new_password_challenge(
     store: &mut ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState,
     user_pool_id: &str,
+    client_id: &str,
     session_username: &str,
     responses: &HashMap<String, String>,
     now: SystemTime,
@@ -214,6 +237,26 @@ pub fn answer_new_password_challenge(
     if let Some(unknown) = pool.unknown_attribute(&requested_names) {
         return Err(NewPasswordChallengeRefusal::UnknownAttribute(unknown));
     }
+    // The APP CLIENT the response was carried by bounds the attributes it may set,
+    // exactly as it bounds the ones a token it issued may set
+    // ([`UserPoolClient::writes_every_attribute`]): this response is made on that
+    // client's behalf, so an attribute outside its `WriteAttributes` grant is one it
+    // may not write here either. Refused before anything is written, so the user stays
+    // as the challenge left it — still owing the password change.
+    if store
+        .pool(user_pool_id)
+        .and_then(|pool| pool.clients.get(client_id))
+        .is_some_and(|client| {
+            !client.writes_every_attribute(requested_names.iter().map(String::as_str))
+        })
+    {
+        return Err(NewPasswordChallengeRefusal::AttributeNotWritableByClient(
+            client_id.to_string(),
+        ));
+    }
+    let pool = store
+        .pool_mut(user_pool_id)
+        .ok_or(NewPasswordChallengeRefusal::UserNotFound)?;
     // Every value written has to satisfy the constraints the pool's schema declares
     // for its attribute, the same rule every other writer of a user attribute
     // applies ([`schema_constraint_refusal`]) — this response writing the
@@ -273,14 +316,13 @@ pub fn answer_new_password_challenge(
     let username = stored.username.clone();
     let mut attributes = stored.attributes.clone();
     for (name, value) in requested {
-        // "In a NEW_PASSWORD_REQUIRED challenge response, you can't modify a
-        // required attribute that already has a value", and
-        // `SchemaAttributeType.Mutable` decides whether any other stored value may
-        // change at all — so an entry for either writes only the value the user
-        // does not have yet.
-        if attributes.contains_key(&name)
-            && (pool.attribute_required(&name) || !pool.attribute_mutable(&name))
-        {
+        // `SchemaAttributeType.Mutable` is what decides whether a value this user
+        // already holds may change at all — "specifies whether the value of the
+        // attribute can be changed" (this service's model) — so an IMMUTABLE
+        // attribute that already holds a value keeps it, and every other attribute
+        // the response names takes the value the response carries, whether or not the
+        // pool declares it required and whether or not the user already had one.
+        if attributes.contains_key(&name) && !pool.attribute_mutable(&name) {
             continue;
         }
         // An empty value is no value of the attribute, so it is stored for nobody

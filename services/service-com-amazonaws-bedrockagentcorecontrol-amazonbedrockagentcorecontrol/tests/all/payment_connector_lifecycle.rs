@@ -819,21 +819,21 @@ async fn a_create_that_cannot_name_a_credential_provider_is_refused() {
     );
 }
 
-/// RULE: the resource the request's PATH addresses is resolved before this operation judges
-/// any value the BODY carries — so a `paymentManagerId` this account holds no manager under is
-/// the manager's own modelled 404 whatever the body references — and once the path resolves, a
-/// `credentialProviderArn` that references no payment credential provider of this account's
-/// token vault is refused as the member it is: the modelled `ValidationException` (HTTP 400)
-/// carrying the sentence that names it.
+/// RULE: a reference the request BODY carries to a resource of another store — the
+/// `credentialProviderArn` naming a payment credential provider of this account's token
+/// vault — is resolved BEFORE the resource the request's PATH addresses, so an ARN that
+/// references no provider of this account is the modelled `ValidationException` (HTTP 400)
+/// carrying the sentence that names that member even when the `paymentManagerId` in the path
+/// names no payment manager.
 ///
 /// The rows differ along what the rule generalises over: which part of the ARN makes it
 /// resolve nothing (the provider's name, the token vault, the account, the Region and the
 /// partition), the connector `type` the configuration is carried for, and whether the
 /// manager the path names is one this account holds at all. The control row then shows the
 /// order exactly: the same absent manager, with a configuration naming a provider that DOES
-/// exist, is the same manager 404.
+/// exist, is the manager's own 404.
 #[tokio::test]
-async fn the_path_is_resolved_before_an_unresolvable_credential_provider_arn() {
+async fn an_unresolvable_credential_provider_arn_is_refused_before_the_path_is_resolved() {
     let emulator = Emulator::new();
     let manager_id = emulator.create_manager("arnOrder").await;
     let coinbase_arn = emulator
@@ -902,22 +902,15 @@ async fn the_path_is_resolved_before_an_unresolvable_credential_provider_arn() {
                         }),
                     )
                     .await;
-                // A manager the path names and this account does not hold is what fails
-                // first: the request addresses nothing to create a connector on, whatever
-                // its body references.
-                let expected = if manager == ABSENT_MANAGER {
-                    (
-                        404,
-                        "ResourceNotFoundException".to_string(),
-                        format!("Payment manager not found: managerId={ABSENT_MANAGER}"),
-                    )
-                } else {
-                    (
-                        400,
-                        "ValidationException".to_string(),
-                        ARN_UNRESOLVED.to_string(),
-                    )
-                };
+                // The body's unresolvable reference is what fails first: the credential
+                // provider the connector would authenticate through is part of this
+                // operation's input contract, so it is refused whether or not the manager
+                // the path names is one this account holds.
+                let expected = (
+                    400,
+                    "ValidationException".to_string(),
+                    ARN_UNRESOLVED.to_string(),
+                );
                 assert_eq!(
                     (
                         refused.status,
@@ -934,7 +927,8 @@ async fn the_path_is_resolved_before_an_unresolvable_credential_provider_arn() {
     }
 
     // The order, exactly: with a provider this account DOES hold, the same absent manager
-    // is reported as the missing manager it is — the same answer the rows above got for it.
+    // is reported as the missing manager it is — so the rows above cannot pass by refusing
+    // every create addressed to that manager.
     for (connector_type, member, arn) in [
         (TYPE_COINBASE_CDP, MEMBER_COINBASE_CDP, &coinbase_arn),
         (TYPE_STRIPE_PRIVY, MEMBER_STRIPE_PRIVY, &privy_arn),

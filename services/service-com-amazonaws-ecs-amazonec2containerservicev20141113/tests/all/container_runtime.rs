@@ -473,7 +473,8 @@ async fn a_containers_output_and_exit_status_are_its_programs_own() {
 }
 
 /// RULE 2: `StopTask` sends the container the stop signal, so a container that HANDLES it
-/// exits with the status its own handler chose and one that does not is ended by the signal.
+/// exits with the status its own handler chose, and one whose program never exits on the
+/// signal is killed by the runtime and reports the kill's own status.
 ///
 /// The rows span what the rule generalises over: whether the program installed a handler at
 /// all, which status the handler exits with, and whether it writes anything before it does.
@@ -516,11 +517,13 @@ async fn a_stop_sends_the_container_the_signal_its_program_answers() {
             exit_code: 9,
         },
         Case {
-            name: "no handler at all, so the signal ends the program",
+            name: "no handler at all, so the runtime kills the program",
             command: &["sh", "-c", "echo up; sleep infinity"],
             farewell: None,
-            // "the exit status shall be 128 plus the signal number": SIGTERM is 15.
-            exit_code: 143,
+            // The shell is waiting on a foreground command that never ends, so nothing of the
+            // program takes the signal and the runtime kills it past its stop timeout: "the
+            // exit status shall be 128 plus the signal number", over SIGKILL's own number.
+            exit_code: 137,
         },
     ];
 

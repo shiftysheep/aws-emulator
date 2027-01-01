@@ -9,14 +9,14 @@
 //!
 //! THE RULE: `SecretVersionsListEntry$KmsKeyIds` names the key THAT version's value is
 //! held under, as the request that put it there named the key — in whichever of the forms
-//! `KmsKeyId` accepts (key ARN, key id, alias) it was given — and a version moves to
-//! another key only where `UpdateSecret` moves it, which is the versions carrying the
-//! staging labels the service itself moves. So the entry for a version the secret's
-//! current key never covered goes on naming the key holding it, and only a version stored
-//! while no key was named at all reports the default key's own token, which is the one case
-//! the service has no identifier of the caller's to report. For a secret holding ONE
-//! version, that version is always the current one, so what it reports is the key the
-//! secret's configuration names — which is what `DescribeSecret` answers.
+//! `KmsKeyId` accepts (key ARN, key id, alias) it was given. A version never moves to
+//! another key: pointing the secret at one decides the key every version stored FROM THEN
+//! ON is encrypted under and leaves every version already stored where it is, so each
+//! entry goes on naming the key holding it, and only a version stored while no key was
+//! named at all reports the default key's own token, which is the one case the service has
+//! no identifier of the caller's to report. For a secret whose versions were all stored
+//! under the key its configuration still names, what they report is the key
+//! `DescribeSecret` answers.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -118,8 +118,8 @@ async fn configured_key(router: &MultiServiceRouter, case: &str, secret_id: &str
 }
 
 /// One row of the rekey table: the case, the `KmsKeyId` its `UpdateSecret` names (or none at
-/// all), and the keys the secret's versions must then report.
-type RekeyRow = (&'static str, Option<String>, Vec<String>);
+/// all), and the key the secret's configuration must then report.
+type RekeyRow = (&'static str, Option<String>, Option<String>);
 
 /// A key ARN of the form `KmsKeyId` documents, for a key of this account.
 fn key_arn(key_id: &str) -> String {
@@ -138,15 +138,18 @@ fn version_token(number: usize) -> String {
     format!("00000000-0000-0000-0000-{number:012}")
 }
 
-/// THE RULE over the re-keying an `UpdateSecret` performs.
+/// THE RULE over what a key change leaves a version reporting: nothing of the version
+/// changes, so the entry goes on naming the key the write that stored it named, however the
+/// update re-points the secret itself.
 ///
 /// The rows span what the rule generalises over: a secret re-keyed onto the Amazon Web
 /// Services managed key by its alias, onto that key by the empty string the model documents
 /// for it, onto another customer managed key by bare id and by ARN, and one whose update
-/// names no key at all (so it stays on the key it was created with). Every row starts from a
-/// secret created under a customer managed key, which is the state a key change is made from.
+/// names no key at all (so the secret stays on the key it was created with). Every row starts
+/// from a secret created under a customer managed key, which is the state a key change is
+/// made from.
 #[tokio::test]
-async fn a_version_reports_the_key_the_secret_is_configured_with_after_a_rekey() {
+async fn a_version_goes_on_reporting_the_key_it_was_stored_under_after_a_rekey() {
     let created_under = "1234abcd-12ab-34cd-56ef-1234567890ab";
     let another_key = "9876fedc-98fe-76dc-54ba-9876543210fe";
     let another_key_arn = key_arn(another_key);
@@ -154,32 +157,32 @@ async fn a_version_reports_the_key_the_secret_is_configured_with_after_a_rekey()
         (
             "re-keyed onto the managed key by its alias",
             Some(DEFAULT_KMS_KEY_ALIAS.to_string()),
-            vec![DEFAULT_KMS_KEY_ALIAS.to_string()],
+            Some(DEFAULT_KMS_KEY_ALIAS.to_string()),
         ),
         (
             "re-keyed onto the managed key by the empty string",
             Some(String::new()),
-            vec![DEFAULT_KMS_KEY_ALIAS.to_string()],
+            Some(DEFAULT_KMS_KEY_ALIAS.to_string()),
         ),
         (
             "re-keyed onto another key by its id",
             Some(another_key.to_string()),
-            vec![another_key.to_string()],
+            Some(another_key.to_string()),
         ),
         (
             "re-keyed onto another key by its ARN",
             Some(another_key_arn.clone()),
-            vec![another_key_arn.clone()],
+            Some(another_key_arn.clone()),
         ),
         (
             "an update that names no key",
             None,
-            vec![created_under.to_string()],
+            Some(created_under.to_string()),
         ),
     ];
 
     let router = emulator();
-    for (number, (case, rekey_to, expected)) in rows.iter().enumerate() {
+    for (number, (case, rekey_to, configured_after)) in rows.iter().enumerate() {
         let name = format!("rekey/{}", case.replace(' ', "-"));
         ok(
             &router,
@@ -193,9 +196,10 @@ async fn a_version_reports_the_key_the_secret_is_configured_with_after_a_rekey()
             }),
         )
         .await;
+        let stored_under = vec![vec![created_under.to_string()]];
         assert_eq!(
             reported_keys(&router, case, &name).await,
-            vec![vec![created_under.to_string()]],
+            stored_under,
             "case {case:?}: a fresh secret's version reports the key it was created under"
         );
 
@@ -210,23 +214,22 @@ async fn a_version_reports_the_key_the_secret_is_configured_with_after_a_rekey()
 
         let reported = reported_keys(&router, case, &name).await;
         assert_eq!(
-            reported,
-            vec![expected.clone()],
-            "case {case:?}: expected the version to report {expected:?}"
+            reported, stored_under,
+            "case {case:?}: expected the version to go on reporting {stored_under:?}"
         );
-        // The version's key and the secret's own configuration are ONE fact, so the two
-        // reads cannot disagree about it.
+        // The secret's own configuration is the key the NEXT version will be stored
+        // under, which a key change does move.
         assert_eq!(
             configured_key(&router, case, &name).await.as_deref(),
-            expected.first().map(String::as_str),
-            "case {case:?}: DescribeSecret must report the same key the version does"
+            configured_after.as_deref(),
+            "case {case:?}: expected DescribeSecret to report {configured_after:?}"
         );
     }
 }
 
 /// THE RULE's one exception: a secret whose configuration names NO key reports the default
-/// key's own token, and goes on reporting it over every version it holds — until an update
-/// gives it a key of its own, after which it reports that key.
+/// key's own token, and goes on reporting it over every version it holds — an update that
+/// gives the secret a key of its own moves none of them onto it.
 #[tokio::test]
 async fn only_a_secret_that_names_no_key_reports_the_default_key_token() {
     let router = emulator();
@@ -279,8 +282,39 @@ async fn only_a_secret_that_names_no_key_reports_the_default_key_token() {
     .await;
     assert_eq!(
         reported_keys(&router, case, name).await,
-        vec![vec![given.to_string()], vec![given.to_string()]],
-        "case {case:?}: the versions report the key the secret now names"
+        vec![
+            vec![DEFAULT_ENCRYPTION_KEY_ID.to_string()],
+            vec![DEFAULT_ENCRYPTION_KEY_ID.to_string()],
+        ],
+        "case {case:?}: the versions stored before the key change go on reporting the key they \
+         were stored under"
+    );
+    assert_eq!(
+        configured_key(&router, case, name).await.as_deref(),
+        Some(given),
+        "case {case:?}: the secret itself is on the key the update named"
+    );
+    // The next version stored IS under that key, which is what the secret's
+    // configuration decides.
+    ok(
+        &router,
+        case,
+        "PutSecretValue",
+        json!({
+            "SecretId": name,
+            "SecretString": "value-2",
+            "ClientRequestToken": version_token(2),
+        }),
+    )
+    .await;
+    assert_eq!(
+        reported_keys(&router, case, name).await,
+        vec![
+            vec![DEFAULT_ENCRYPTION_KEY_ID.to_string()],
+            vec![DEFAULT_ENCRYPTION_KEY_ID.to_string()],
+            vec![given.to_string()],
+        ],
+        "case {case:?}: only the version written after the key change reports that key"
     );
 }
 
@@ -288,15 +322,14 @@ async fn only_a_secret_that_names_no_key_reports_the_default_key_token() {
 //
 // The cases below mount KMS beside Secrets Manager on one engine (the harness
 // `crate::secret_kms_key_state` builds), so every key named is a real key minted through
-// KMS's own operations and a version that moves to another key is really re-encrypted
-// under it.
+// KMS's own operations and every version really is sealed under the key it reports.
 
-/// The staging label a rotation stakes, one of the three the service itself moves and so
-/// one a key change covers (`UpdateSecretRequest$KmsKeyId`, this service's Smithy model).
+/// The staging label a rotation stakes, one of the three the service itself moves — the
+/// labels AWS documents a key change as covering (`UpdateSecretRequest$KmsKeyId`, this
+/// service's Smithy model) and which the recorded behaviour leaves on the key holding them.
 const AWSPENDING: &str = "AWSPENDING";
 
-/// A staging label a CALLER attaches, which is none of those three: a version carrying
-/// only this one is outside what a key change covers.
+/// A staging label a CALLER attaches, which is none of those three.
 const CALLER_LABEL: &str = "ANALYTICS";
 
 /// Every version of `secret_id` with the keys it reports, deprecated versions included,
@@ -373,53 +406,42 @@ async fn each_version_reports_the_key_that_holds_it_not_the_secrets_current_key(
     // an empty string, Secrets Manager uses the Amazon Web Services managed key
     // aws/secretsmanager", `UpdateSecretRequest$KmsKeyId`), the DIRECTION the change goes
     // in (from a customer managed key, and from the managed key a secret naming no key is
-    // on), and an update that names no key at all, which moves nothing.
-    let rows: Vec<(&str, Option<String>, Option<String>, String)> = vec![
+    // on), and an update that names no key at all.
+    let rows: Vec<(&str, Option<String>, Option<String>)> = vec![
         (
             "onto another key by its ARN",
             Some(first_key.clone()),
             Some(second_key.clone()),
-            second_key.clone(),
         ),
         (
             "onto another key by its bare id",
             Some(first_key.clone()),
             Some(second_key_id.clone()),
-            second_key_id.clone(),
         ),
         (
             "onto the managed key by its alias",
             Some(first_key.clone()),
             Some(DEFAULT_KMS_KEY_ALIAS.to_string()),
-            DEFAULT_KMS_KEY_ALIAS.to_string(),
         ),
         (
             "onto the managed key by the empty string",
             Some(first_key.clone()),
             Some(String::new()),
-            DEFAULT_KMS_KEY_ALIAS.to_string(),
         ),
         (
             "from the managed key onto a customer managed key",
             None,
             Some(second_key.clone()),
-            second_key.clone(),
         ),
         (
             "an update that names no key at all",
             Some(first_key.clone()),
             None,
-            first_key.clone(),
         ),
-        (
-            "a secret that never named a key",
-            None,
-            None,
-            DEFAULT_ENCRYPTION_KEY_ID.to_string(),
-        ),
+        ("a secret that never named a key", None, None),
     ];
 
-    for (row_index, (case, created_under, rekey_to, expected_after)) in rows.iter().enumerate() {
+    for (row_index, (case, created_under, rekey_to)) in rows.iter().enumerate() {
         let name = format!("per-version-{row_index}");
         // What every version reports before the update: the key the create named, or the
         // default key's own token for a secret that named none.
@@ -468,23 +490,14 @@ async fn each_version_reports_the_key_that_holds_it_not_the_secrets_current_key(
         emulator.sm_ok("UpdateSecret", &update, case).await;
 
         let after = keys_by_version(&emulator, &name, case).await;
-        // The versions the labels the service moves reach are on the key the update
-        // named, in the form it named it...
-        for version in [&previous, &current, &pending] {
-            assert_eq!(
-                after.get(version),
-                Some(&vec![expected_after.clone()]),
-                "case {case:?}: expected the staged version {version} to report \
-                 {expected_after:?}, got {after:?}"
-            );
-        }
-        // ... and the two outside them keep the key that holds them, whatever the secret
-        // itself now names.
-        for version in [&deprecated, &caller_labelled] {
+        // Every version keeps the key it was stored under, whatever the secret itself
+        // now names: the change re-points the secret and moves no version onto the key
+        // it names.
+        for version in [&deprecated, &previous, &current, &caller_labelled, &pending] {
             assert_eq!(
                 after.get(version),
                 Some(&vec![expected_before.clone()]),
-                "case {case:?}: expected the version {version} outside those labels to keep \
+                "case {case:?}: expected the version {version} to keep \
                  {expected_before:?}, got {after:?}"
             );
         }
@@ -492,17 +505,17 @@ async fn each_version_reports_the_key_that_holds_it_not_the_secrets_current_key(
 }
 
 #[tokio::test]
-async fn a_versions_key_is_the_one_in_force_when_it_was_stored_or_last_moved() {
+async fn a_versions_key_is_the_one_in_force_when_it_was_stored() {
     // A version's key is its OWN HISTORY, not the secret's current configuration: two key
     // changes with writes between them leave the secret's versions on different keys, and
-    // each entry reports the one holding it.
+    // each entry reports the one it was written under.
     let emulator = Emulator::new();
     let case = "two key changes over a version history";
     let (first_key, _) = emulator.create_key(case).await;
     let (second_key, _) = emulator.create_key(case).await;
     let name = "per-version-history";
 
-    let left_on_second = version_id_of(
+    let stored_under_first = version_id_of(
         &emulator
             .sm_ok(
                 "CreateSecret",
@@ -516,7 +529,8 @@ async fn a_versions_key_is_the_one_in_force_when_it_was_stored_or_last_moved() {
             .await,
         case,
     );
-    // The first change moves that version to the second key while it is still current.
+    // The first change leaves that version where it is and points the secret at the
+    // second key.
     emulator
         .sm_ok(
             "UpdateSecret",
@@ -525,11 +539,11 @@ async fn a_versions_key_is_the_one_in_force_when_it_was_stored_or_last_moved() {
         )
         .await;
     // Two writes under the second key, the second of which deprecates the created
-    // version — leaving it on the second key for good.
-    let moved_back = write(&emulator, name, case, "value-two", &[]).await;
-    let also_moved_back = write(&emulator, name, case, "value-three", &[]).await;
+    // version.
+    let stored_under_second = write(&emulator, name, case, "value-two", &[]).await;
+    let also_stored_under_second = write(&emulator, name, case, "value-three", &[]).await;
     // An update that stores a value AND names the first key again: it mints a version
-    // under that key and moves the versions the labels reach back to it.
+    // under that key, and leaves the versions already stored on the keys that hold them.
     let minted = version_id_of(
         &emulator
             .sm_ok(
@@ -547,9 +561,9 @@ async fn a_versions_key_is_the_one_in_force_when_it_was_stored_or_last_moved() {
 
     let reported = keys_by_version(&emulator, name, case).await;
     for (version, expected) in [
-        (&left_on_second, &second_key),
-        (&moved_back, &first_key),
-        (&also_moved_back, &first_key),
+        (&stored_under_first, &first_key),
+        (&stored_under_second, &second_key),
+        (&also_stored_under_second, &second_key),
         (&minted, &first_key),
     ] {
         assert_eq!(
@@ -560,7 +574,7 @@ async fn a_versions_key_is_the_one_in_force_when_it_was_stored_or_last_moved() {
         );
     }
     // The secret's own configuration and the version `AWSCURRENT` names cannot disagree
-    // about the key in force now.
+    // about the key in force now: that version was minted by the call that set it.
     let described = emulator
         .sm_ok("DescribeSecret", &json!({"SecretId": name}), case)
         .await;

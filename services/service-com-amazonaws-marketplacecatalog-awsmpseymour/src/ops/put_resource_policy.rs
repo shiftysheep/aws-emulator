@@ -185,8 +185,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // with a resource policy" — so an ARN naming a resource of this catalog
         // of any other kind, or carrying a resource type the catalog does not
         // have, names no resource for this operation to act on and is refused as
-        // absent, exactly as an ARN naming an entity the catalog does not hold
-        // is.
+        // absent. That decision is `policy_key_for`'s alone, here as in the
+        // report and the clear: a policy is recorded per resource rather than on
+        // this catalog's own record of it, and those records are only the
+        // resources this emulator's own change sets created, so an id the
+        // catalog holds no record of contradicts nothing and is served like any
+        // other entity of this account's catalog.
         let Some(policy_key) = store.policy_key_for(&resource) else {
             return Err(PutResourcePolicyErrorModeled::ResourceNotFoundException(
                 crate::state::policy_resource_not_found(&resource),
@@ -194,16 +198,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        if !store.holds_resource(&resource) {
-            return Err(PutResourcePolicyErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found(&resource),
-            )
-            .into());
-        }
-
         // Attaching replaces whatever policy the resource carried: the operation
-        // sets THE policy of a resource, of which there is one.
-        store.resource_policies.insert(policy_key, input.policy);
+        // sets THE policy of a resource, of which there is one. The store of them
+        // is bounded, so a run that attaches to resource after resource does not
+        // grow it without end.
+        store.store_resource_policy(policy_key, input.policy, now);
 
         Ok(PutResourcePolicyOutput {})
     }

@@ -36,6 +36,23 @@ pub fn global_cluster_already_exists_message(identifier: &str) -> String {
     format!("Global cluster {identifier} already exists")
 }
 
+/// The message a `GlobalClusterNotFoundFault` carries for the global database a CREATE named.
+///
+/// Amazon RDS words this one as a sentence ABOUT the global cluster the request named, the way
+/// [`global_cluster_already_exists_message`] words the other create-time fault of that resource:
+/// the fixed text is `Global cluster ` and ` not found`, with the identifier unquoted between
+/// them and no terminal period. The identifier is the only variable part, and it is the one the
+/// request carried, in the spelling it wrote — a caller matching the message against what it
+/// sent finds it there.
+///
+/// The calls that address a global database that already exists word the same fault with the
+/// identifier QUOTED (`crate::state::global_cluster_promotion`,
+/// `crate::ops::modify_global_cluster`), which is what their own recordings show; a create that
+/// names one to JOIN is this sentence, so each path words what AWS answers it with.
+pub fn global_cluster_not_found_message(identifier: &str) -> String {
+    format!("Global cluster {identifier} not found")
+}
+
 /// The message an `InvalidGlobalClusterStateFault` carries for a global database that still
 /// holds member clusters.
 ///

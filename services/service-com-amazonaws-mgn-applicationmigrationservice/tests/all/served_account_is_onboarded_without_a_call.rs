@@ -3,21 +3,22 @@
 //! What this service answers the account the client's own onboarding call recorded, end to end
 //! over HTTP.
 //!
-//! THE RULE UNDER TEST: the account this emulator serves is one Application Migration Service is
-//! INITIALIZED in — that is a fact about the account, established before any call a client makes
-//! — so every operation whose model declares `UninitializedAccountException` answers a request
-//! acting on it by the operation's OWN contract (a create mints its record, a listing answers its
-//! items list, a call addressing an id the account holds nothing under answers the not-found
-//! refusal), whether or not an `InitializeService` call was made first. The account precondition
-//! is the answer for an account this store holds no initialization of: the linked-account path an
-//! `accountID` member addresses, and the served account once its record is taken back out.
+//! THE RULE UNDER TEST: the account an `InitializeService` call RECORDED an onboarding for is one
+//! Application Migration Service is INITIALIZED in, so every operation whose model declares
+//! `UninitializedAccountException` answers a request acting on it by the operation's OWN contract
+//! (a create mints its record, a listing answers its items list, a call addressing an id the
+//! account holds nothing under answers the not-found refusal), and the call is idempotent, so
+//! repeating it changes none of those answers. The account precondition is the answer for an
+//! account this store holds no initialization of: the account the request is signed for before
+//! its onboarding is recorded, the linked-account path an `accountID` member addresses, and an
+//! account whose record was taken back out.
 //!
 //! The rows differ along what the rule generalises over: WHICH operation reads the gate and in
 //! WHICH resource family (creates for applications, waves, connectors and remote source
 //! actions, two listings, an update and a delete naming a well-formed id nothing holds), the
 //! FORM of the request (members present or absent, tags, a timeout), WHICH account the
-//! request acts on (the signature's, the same one named explicitly, a linked one) and WHETHER the
-//! client made the onboarding call at all.
+//! request acts on (the signature's, the same one named explicitly, a linked one) and HOW MANY
+//! times the client made the onboarding call.
 //!
 //! Every assertion goes through the router's `dispatch`, so it exercises the same restJson1
 //! deserialize → handle → serialize path a client drives, and what a create wrote is read back
@@ -55,7 +56,7 @@ struct GatedCall {
 }
 
 /// How a store is put in the position a row is about: the client's own onboarding call made, or
-/// the served account's standing record taken back out.
+/// the account left with no record of one at all.
 #[derive(Clone, Copy)]
 enum Precondition {
     Onboarded,
@@ -152,34 +153,34 @@ fn gated_calls(account: Option<&str>) -> Vec<GatedCall> {
     ]
 }
 
-/// RULE: the account this emulator serves is one this service is initialized in, so every gated
-/// entry point answers it by the operation's own contract WITHOUT a client having called
-/// `InitializeService` first — whether the request leaves that account to the signature or names
-/// it in an `accountID` member — and never with the account precondition; the client's own
-/// onboarding call is idempotent, so the same answers follow it.
+/// RULE: once the client's own onboarding call has recorded the account this emulator serves,
+/// every gated entry point answers it by the operation's own contract — whether the request
+/// leaves that account to the signature or names it in an `accountID` member — and never with
+/// the account precondition; the onboarding call is idempotent, so a second one leaves every
+/// answer where the first one put it.
 #[tokio::test]
 async fn every_gated_operation_serves_the_served_account() {
     for account in [None, Some(EMULATOR_ACCOUNT)] {
         for call in gated_calls(account) {
-            // Whether the client made the onboarding call at all: the account the emulator
-            // serves is initialized either way.
-            for called_first in [false, true] {
+            // How many times the client made the onboarding call: the record is a set
+            // membership, so one call and two leave the account in the same position.
+            for onboarding_calls in [1, 2] {
                 let mgn = Mgn::new();
-                if called_first {
+                for _ in 0..onboarding_calls {
                     mgn.initialize().await;
                 }
                 let (status, answer) = mgn.call(call.operation, &call.body).await;
                 assert_eq!(
                     status, call.served_status,
-                    "case {:?} (accountID {account:?}, onboarding call made {called_first}): the \
-                     served account must be answered {}, got {status} with {answer:?}",
+                    "case {:?} (accountID {account:?}, {onboarding_calls} onboarding call(s)): \
+                     the onboarded account must be answered {}, got {status} with {answer:?}",
                     call.case, call.served_status
                 );
                 assert_ne!(
                     error_code(&answer),
                     UNINITIALIZED,
-                    "case {:?} (accountID {account:?}, onboarding call made {called_first}): the \
-                     served account must never be told it is uninitialized, got {answer:?}",
+                    "case {:?} (accountID {account:?}, {onboarding_calls} onboarding call(s)): \
+                     an onboarded account must never be told it is uninitialized, got {answer:?}",
                     call.case
                 );
             }
@@ -189,8 +190,8 @@ async fn every_gated_operation_serves_the_served_account() {
 
 /// RULE: the account precondition stays answerable — an account this store holds no onboarding
 /// of is refused with the modelled shape, the status and the fixed sentence, for the linked
-/// account an `accountID` member addresses and for the served account once its own record is
-/// taken back out.
+/// account an `accountID` member addresses and for the account the request is signed for while
+/// no record of its onboarding exists.
 #[tokio::test]
 async fn an_account_holding_no_onboarding_is_still_refused() {
     // (the case, the account the request names, how the store is put in that position)
@@ -201,12 +202,12 @@ async fn an_account_holding_no_onboarding_is_still_refused() {
             Precondition::Onboarded,
         ),
         (
-            "the served account with its record withdrawn",
+            "the served account holding no onboarding record",
             None,
             Precondition::Withdrawn,
         ),
         (
-            "the served account named explicitly, with its record withdrawn",
+            "the served account named explicitly, holding no onboarding record",
             Some(EMULATOR_ACCOUNT),
             Precondition::Withdrawn,
         ),

@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisassociateEnvironmentRole
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisassociateEnvironmentRole`'s real behaviour. Implement it here — this is
+//! Takes the environment role an environment runs with away from it — this is
 //! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisassociateEnvironmentRole::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! ## What this call settles
+//!
+//! An environment acts on the account it is placed in THROUGH its environment role, so taking
+//! that role away changes the environment as much as giving it one does
+//! ([`crate::state::Environment::disassociate_role`], the one place the role is unwritten) and
+//! the change is DEPLOYED the same asynchronous way: a settled environment leaves the status
+//! it settled in for `UPDATING` under an UPDATE deployment of its own, and the clock then
+//! settles it in the status the role it now holds earns — `DISABLED`, since it holds none.
+//! The call NAMES the role it removes, so one naming a role the environment does not hold
+//! asks for a record already as it would leave it and writes nothing, the reading
+//! `AssociateEnvironmentRole` gives a repeat of itself. The operation answers no members at
+//! all, so what it changed is read back through `GetEnvironment`.
 //!
 //! ## Shape of an operation
 //!
@@ -147,18 +153,95 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisassociateEnvironmentRole` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisassociateEnvironmentRoleErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisassociateEnvironmentRole"))
+        let _ = ctx;
+        use crate::state::{not_permitted_message, now_ms, ResourceKind};
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DisassociateEnvironmentRoleErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store is unavailable".to_string(),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        // The only steps this call materialises before it reads anything are the ones the
+        // clock already owed at this instant — the provisioning of an environment whose span
+        // has elapsed included — so the role is taken from the environment as it already
+        // stands.
+        store.settle_clock(now);
+
+        // Authorization comes FIRST, as it does for every domain-scoped call: a permission is
+        // held ON a domain, so a caller holds none on an identifier this store serves no
+        // domain for, and the request is denied before any resource is looked up rather than
+        // reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(
+                DisassociateEnvironmentRoleErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: not_permitted_message(Self::NAME),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The environment the role is taken from, resolved against what the domain really
+        // holds before anything is minted or written: a domain or an environment this store
+        // does not hold is the miss it is.
+        let holds_the_role = {
+            let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+                DisassociateEnvironmentRoleErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: ResourceKind::Domain.not_found_message(),
+                    },
+                )
+            })?;
+            let environment = domain
+                .environments
+                .get(&input.environment_identifier)
+                .ok_or_else(|| {
+                    DisassociateEnvironmentRoleErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: ResourceKind::Environment.not_found_message(),
+                        },
+                    )
+                })?;
+            environment.environment_role_arn.as_deref() == Some(input.environment_role_arn.as_str())
+        };
+        // Taking away a role the environment does NOT hold asks for a record that already
+        // stands as this call would leave it, so nothing is written and no deployment is
+        // started: the environment stays exactly where it was, and a caller that repeats the
+        // call sees the environment it saw before it.
+        if !holds_the_role {
+            return Ok(DisassociateEnvironmentRoleOutput {});
+        }
+
+        // The deployment the change this call makes is carried out by, minted before the
+        // domain is borrowed for the write and only for a call that really changes the
+        // environment.
+        let deployment_id = store.mint_id(now);
+        // The environment was proved present above, but the lookup is answered rather than
+        // assumed: the role is unwritten from the record that is actually stored, so a 200 can
+        // never report a removal this call did not persist.
+        let Some(stored) = store
+            .live_domain_mut(&input.domain_identifier)
+            .and_then(|domain| domain.environments.get_mut(&input.environment_identifier))
+        else {
+            return Err(
+                DisassociateEnvironmentRoleErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "the environment is no longer in the DataZone store".to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+        stored.disassociate_role(&input.environment_role_arn, now, &deployment_id);
+        // The operation's output has no members at all (smithy_query
+        // operation="DisassociateEnvironmentRole"): what the call changed is read back through
+        // `GetEnvironment` — the environment it put under its UPDATE deployment, which the
+        // clock then settles `DISABLED`.
+        Ok(DisassociateEnvironmentRoleOutput {})
     }
 }

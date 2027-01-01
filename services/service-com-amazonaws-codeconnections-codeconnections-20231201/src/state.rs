@@ -958,18 +958,22 @@ fn with_framework_tail(body: &str, facts: FrameworkTailFacts) -> String {
 /// holds — whether the ARN was never minted, names another account, region or partition,
 /// or named a connection that has since been deleted.
 ///
-/// A CONSTANT: the sentence states that no connection matches the ARN the caller already
-/// has, and the ARN itself is not echoed back into it. Used by every operation that
-/// addresses a CONNECTION by ARN, so "never created" and "deleted" are indistinguishable
-/// — which is what keeps a deleted connection from being probed through its refusal.
-pub const CONNECTION_NOT_FOUND_MESSAGE: &str = "No connection exists with the ARN";
+/// A TEMPLATE: the two fixed halves `Connection with ARN ` and ` was not found` around the
+/// `ConnectionArn` the request supplied, copied verbatim — the wording recorded for this one
+/// API under both the name it was published as and the one it was renamed to. Used by every
+/// operation that addresses a CONNECTION by ARN, so "never created" and "deleted" are
+/// indistinguishable — which is what keeps a deleted connection from being probed through its
+/// refusal.
+pub fn connection_not_found_message(connection_arn: &str) -> String {
+    format!("Connection with ARN {connection_arn} was not found")
+}
 
 /// What this service answers for an ARN that resolves to no HOST it holds: the sentence
 /// the host readers answer, naming the ARN that resolved to nothing.
 ///
 /// Stated here so `GetHost`, the host-ARN references (`CreateConnection$HostArn`,
 /// `ListConnections$HostArnFilter`) and the ARN-addressed tagging surface word one
-/// absence one way. Unlike the connection sentence it DOES name the ARN, which is what
+/// absence one way. It names the ARN that resolved to nothing in its own words, which is what
 /// this service is recorded to answer for a host.
 pub fn host_not_found_message(host_arn: &str) -> String {
     format!("No host exists with the ARN: {host_arn}")
@@ -1110,7 +1114,7 @@ pub fn arn_resource_kind(resource_arn: &str) -> Option<ArnResourceKind> {
 /// refused the way `GetConnection` refuses one and a host ARN the way `GetHost` does.
 pub fn tagging_resource_not_found_message(resource_arn: &str) -> String {
     match arn_resource_kind(resource_arn) {
-        Some(ArnResourceKind::Connection) => CONNECTION_NOT_FOUND_MESSAGE.to_string(),
+        Some(ArnResourceKind::Connection) => connection_not_found_message(resource_arn),
         Some(ArnResourceKind::Host) => host_not_found_message(resource_arn),
         Some(ArnResourceKind::RepositoryLink) | None => resource_not_found_message(resource_arn),
     }

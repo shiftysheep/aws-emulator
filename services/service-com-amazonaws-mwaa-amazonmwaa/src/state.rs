@@ -33,9 +33,13 @@ pub mod log_groups;
 pub mod webserver_address;
 
 /// The resources an environment's configuration POINTS AT in other services — its execution
-/// role, its DAG source bucket and its security groups — resolved against the services that
-/// own them before a create or an update stores that configuration.
+/// role, its DAG source bucket, its subnets and its security groups — resolved against the
+/// services that own them before a create or an update stores that configuration.
 pub mod configuration_dependencies;
+
+/// What the KEYS of this model's map members have to satisfy — the one constrained leaf of an
+/// input no walk ahead of a handler reports, because that walk reads a key as a path segment.
+pub mod map_key_constraints;
 
 /// The Apache Airflow CLI of an environment: the tokens `CreateCliToken` mints for it, and
 /// what a command run through the web server's `aws_mwaa/cli` endpoint answers.
@@ -983,20 +987,19 @@ impl EnvironmentSpec {
                 ));
             }
         }
-        // A floor above its own ceiling describes a fleet that cannot be provisioned. The
-        // wording states the violated rule, as the service's own refusal does: the minimum
-        // of the unit counted against the maximum of the same unit.
-        for (unit, floor, ceiling) in [
-            (WORKER_UNIT_PLURAL, self.min_workers, self.max_workers),
-            (
-                WEBSERVER_UNIT_PLURAL,
-                self.min_webservers,
-                self.max_webservers,
-            ),
-        ] {
-            if floor > ceiling {
-                return Err(fleet_floor_above_ceiling_message(unit));
-            }
+        // A floor above its own ceiling describes a fleet that cannot be provisioned, and
+        // each fleet is refused in the sentence the service words THAT fleet's rule in: the
+        // worker pair names the two members a caller has to correct, the web-server pair
+        // states the rule over the unit it counts. The two sentences are not
+        // interchangeable, so neither pair is worded from the other's.
+        if self.min_workers > self.max_workers {
+            return Err(member_floor_above_ceiling_message(
+                MIN_WORKERS_MEMBER,
+                MAX_WORKERS_MEMBER,
+            ));
+        }
+        if self.min_webservers > self.max_webservers {
+            return Err(fleet_floor_above_ceiling_message(WEBSERVER_UNIT_PLURAL));
         }
         // Apache Airflow multi-team support names its teams after Identity Center groups:
         // a team name "must match the display name of an Amazon Web Services IAM Identity
@@ -1213,9 +1216,10 @@ pub const WEBSERVER_UNIT: &str = "web server";
 /// See [`fleet_floor_above_ceiling_message`].
 pub const WEBSERVER_UNIT_PLURAL: &str = "web servers";
 
-/// The unit `MinWorkers` / `MaxWorkers` bound each other over — see
-/// [`WEBSERVER_UNIT_PLURAL`].
-pub const WORKER_UNIT_PLURAL: &str = "workers";
+/// The members `MinWorkers` and `MaxWorkers`, as the refusal of an inverted worker pair names
+/// them. See [`member_floor_above_ceiling_message`].
+pub const MIN_WORKERS_MEMBER: &str = "MinWorkers";
+pub const MAX_WORKERS_MEMBER: &str = "MaxWorkers";
 
 /// Why a count of a service-scaled unit that lies outside the range of the environment's
 /// class cannot be provisioned: the unit counted, the class whose range it missed, and the
@@ -1248,6 +1252,14 @@ pub fn fleet_floor_above_ceiling_message(unit: &str) -> String {
         "The minimum number of {unit} you specify must be less than, or equal to, the \
          maximum."
     )
+}
+
+/// Why a pair of counts whose floor is above its own ceiling cannot be provisioned, worded
+/// from the MEMBERS the pair is carried in: the rule the request broke, stating the two names
+/// a caller has to correct. See [`EnvironmentSpec::validate`].
+#[must_use]
+pub fn member_floor_above_ceiling_message(floor_member: &str, ceiling_member: &str) -> String {
+    format!("{floor_member} must be less than or equal to {ceiling_member}.")
 }
 
 /// Why a configuration holding `count` teams cannot be provisioned: the count the request

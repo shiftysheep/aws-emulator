@@ -221,9 +221,79 @@ fn declared_function_type(input: &UserDefinedFunctionInput) -> String {
         .unwrap_or_else(|| DEFAULT_FUNCTION_TYPE.to_string())
 }
 
+/// Whether a submitted definition declares an `OwnerType` that is no member of the enum that
+/// member targets — "the owner type" of the function, a `PrincipalType`
+/// (`crate::ops::types::PRINCIPAL_TYPE_VALUES`, which is generated from the model, so a value
+/// the model adds reaches this check with the model).
+///
+/// It is judged HERE rather than at the request boundary because this surface answers such a
+/// value in its own modelled `InvalidInputException`
+/// ([`super::messages::OWNER_TYPE_NOT_VALID`]) rather than in the cross-service constraint
+/// envelope, and both writes that take this definition — the create and the update — ask the
+/// same question of it.
+pub fn owner_type_outside_set(input: &UserDefinedFunctionInput) -> bool {
+    input.owner_type.as_deref().is_some_and(|owner_type| {
+        !crate::ops::types::PRINCIPAL_TYPE_VALUES.contains(&owner_type)
+    })
+}
+
+/// Whether a function governed by `governance_mode` is missing the artifact location that
+/// governance requires of it.
+///
+/// `UserDefinedFunctionInput.ArtifactLocation` states the requirement outright: the Amazon S3
+/// location that contains the function's artifacts is "Required when `GovernanceMode` is
+/// `LAKE_FORMATION`", because that is the location Lake Formation registers and grants data
+/// access on — so a Lake Formation-governed definition carrying none describes a function whose
+/// artifacts are nowhere, and no write may leave one stored in that state.
+///
+/// It takes the governance mode SEPARATELY from the definition because the mode is fixed at the
+/// create and cannot be changed afterwards: a create judges the definition's own declared mode,
+/// while a later write of the same definition is judged against the mode the function already
+/// has.
+pub fn artifact_location_missing(
+    governance_mode: &str,
+    input: &UserDefinedFunctionInput,
+) -> bool {
+    governance_mode == LAKE_FORMATION_GOVERNANCE_MODE
+        && input
+            .artifact_location
+            .as_deref()
+            .is_none_or(str::is_empty)
+}
+
+/// The matcher a listing of functions selects names with, or the statement the compile made
+/// about a value that is no regular expression at all.
+///
+/// `GetUserDefinedFunctionsRequest$Pattern` is "a function-name pattern string that filters the
+/// function definitions returned", and this surface reads such a value as a REGULAR EXPRESSION
+/// exactly as written — no wildcard of its own, so a value that is no expression is no filter
+/// and is refused with the statement the compile made about it
+/// ([`super::messages::invalid_function_name_pattern`]) rather than silently selecting nothing or
+/// everything. That makes this surface's pattern language its own, and deliberately not the
+/// catalog table listings' ([`super::compile_name_pattern`], where a `*` stands for any run of
+/// characters): the two surfaces are recorded relaying the diagnostics of two different
+/// compilers, so a value one takes is not a value the other takes.
+///
+/// A name is selected when the expression matches ANY part of it, which is what the compiled
+/// matcher answers unanchored — the filter is a search over each name rather than a template the
+/// whole name has to fill.
+///
+/// The program the matcher is compiled to is bounded by [`super::MAX_PATTERN_PROGRAM_BYTES`], as
+/// every caller-written pattern this service compiles is; an expression past it is an expression
+/// this listing builds no matcher for, which the compile states about it.
+pub fn compile_function_name_pattern(pattern: &str) -> Result<::regex::Regex, String> {
+    if let Some(statement) = ::service_common::pattern_syntax_fault::quoted_pattern_fault(pattern) {
+        return Err(statement);
+    }
+    ::regex::RegexBuilder::new(pattern)
+        .size_limit(super::MAX_PATTERN_PROGRAM_BYTES)
+        .build()
+        .map_err(|_| ::service_common::pattern_syntax_fault::quoted_pattern_too_large(pattern))
+}
+
 /// The `GovernanceMode` a submitted definition declares, or [`DEFAULT_GOVERNANCE_MODE`] for one
 /// that declares none. Read only at the CREATE: the mode is fixed from then on.
-fn declared_governance_mode(input: &UserDefinedFunctionInput) -> String {
+pub fn declared_governance_mode(input: &UserDefinedFunctionInput) -> String {
     input
         .governance_mode
         .clone()

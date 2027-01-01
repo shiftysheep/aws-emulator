@@ -9,10 +9,11 @@
 //! `attributes` — and the answer for an empty context is exactly the flag's entry in the
 //! document `GetConfiguration` serves, because both come from one evaluation.
 //!
-//! A triple the Extension holds no configuration for, a configuration whose content is
-//! not a flag document at all, and a flag the cached profile does not configure are each
-//! the modelled `ValidationException`, and each says which of the three it was; none is
-//! answered with an invented `enabled`.
+//! A triple the Extension holds no configuration for and a flag the cached profile does not
+//! configure are each the modelled `ValidationException`, and each says which of the two it
+//! was; none is answered with an invented `enabled`. A configuration whose content is not a
+//! flag document holds no flag under ANY key, so a flag read of it is the very same
+//! not-found refusal as a flag key a flag document does not configure.
 //!
 //! Nothing is written: this operation is `@readonly`.
 //!
@@ -191,32 +192,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
         };
-        // A configuration whose content is not a flag document holds no flag under ANY key,
-        // so there is no flag to read out of it at all — a different failure from a flag
-        // document that configures no flag under the key asked for, and one the client puts
-        // right by deploying a configuration type that supports flags.
-        if !configuration.holds_flags() {
-            tracing::debug!(
-                operation = "GetFlag",
-                outcome = "ValidationException",
-                configuration = key.configuration.as_str(),
-                flag = input.flag.as_str(),
-                "refused a flag read of a configuration that holds no flag document"
-            );
-            return Err(GetFlagErrorModeled::ValidationException(
-                super::types::flag_unreadable(&key.configuration, &input.flag),
-            )
-            .into());
-        }
         // A request that sent no context is evaluated against an EMPTY context rather
         // than skipping evaluation: a rule that reads a context key simply does not
         // match, which is what makes this answer the flag's own default and what the
         // rendered document is built from.
         let context = input.context.unwrap_or_default();
+        // A configuration whose content is not a flag document configures no flag under any
+        // key either ([`crate::state::CachedConfiguration::resolved_flag`]), so it reaches the
+        // same refusal: what the request asked for is a flag the configuration does not hold.
         let Some(resolved) = configuration.resolved_flag(&input.flag, &context) else {
             tracing::debug!(
                 operation = "GetFlag",
                 outcome = "ValidationException",
+                configuration = key.configuration.as_str(),
+                flag = input.flag.as_str(),
                 "refused a read of a flag the cached configuration profile does not configure"
             );
             return Err(GetFlagErrorModeled::ValidationException(super::types::no_such_flag(

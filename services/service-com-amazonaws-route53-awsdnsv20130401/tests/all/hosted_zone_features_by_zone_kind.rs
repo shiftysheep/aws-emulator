@@ -46,8 +46,8 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::change_history::{
     CHANGE_HISTORY_DISABLED, CHANGE_HISTORY_ENABLED,
 };
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
-    ACCELERATED_RECOVERY_DISABLED, CHANGE_GUARDRAIL_DISABLED, CHANGE_GUARDRAIL_ENABLED,
-    HOSTED_ZONE_TIER_ADVANCED, PUBLIC_DNS_FALLBACK_DISABLED, PUBLIC_DNS_FALLBACK_ENABLED,
+    CHANGE_GUARDRAIL_DISABLED, CHANGE_GUARDRAIL_ENABLED, HOSTED_ZONE_TIER_ADVANCED,
+    PUBLIC_DNS_FALLBACK_DISABLED, PUBLIC_DNS_FALLBACK_ENABLED,
 };
 
 // The published guardrail set, the set a new zone of each kind starts in, the request
@@ -120,11 +120,12 @@ impl Row {
         })
     }
 
-    /// The accelerated-recovery status every projection of this zone must report: the OFF
-    /// status on a public zone, no row of this table configuring the feature, and nothing at
-    /// all on a private zone, which the update refuses to configure it on.
+    /// The accelerated-recovery status every projection of this zone must report: NONE, no
+    /// row of this table configuring the feature — on a public zone, which a features request
+    /// would give a status of, as much as on a private zone, which the update refuses to
+    /// configure it on at all.
     fn expected_accelerated(&self) -> Option<&'static str> {
-        (!self.private).then_some(ACCELERATED_RECOVERY_DISABLED)
+        None
     }
 
     /// The Change History status every single-zone projection of this zone must report:
@@ -283,9 +284,8 @@ async fn every_projection_reports_the_features_of_the_kind_of_zone_it_projects()
     // The rule: the container carries the status the zone is in for each feature a zone of
     // its KIND has, so a private zone reports the fallback posture and the guardrails that
     // apply to it while a public zone reports every published guardrail — and each status is
-    // the one the zone's own state holds, the accelerated-recovery member reporting the off
-    // status on every public zone here because none of them holds a setting of it and nothing
-    // at all on the private ones. The rows span the
+    // the one the zone's own state holds, the accelerated-recovery member reporting nothing
+    // on any zone here because none of them holds a setting of it. The rows span the
     // zones and what their creates ask for; the readers span every single-zone projection.
     let router = router();
     for (index, row) in rows().iter().enumerate() {

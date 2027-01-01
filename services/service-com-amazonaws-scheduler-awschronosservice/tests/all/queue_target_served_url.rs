@@ -18,8 +18,9 @@
 //!
 //! The rows span the class rather than one recorded case: they differ along the ADDRESS
 //! this emulator is served at (a loopback literal with a port, a host name with a port,
-//! an IPv6 literal with a port — each a different authority, none of them AWS's own
-//! published host), and along the FORM of the target queue's name (a plain name, one
+//! an IPv6 literal with a port — each a different zone for the service host of the queue's
+//! Region to be written in, none of them AWS's own published host), and along the FORM of
+//! the target queue's name (a plain name, one
 //! carrying the underscore and hyphen a queue name admits, the longest name one may be,
 //! and a FIFO queue's `.fifo` name, whose target also states a message group).
 //!
@@ -36,7 +37,7 @@ use crate::schedule_invocation::{
     at_expression_body, bodies_once, emulator, given_execution_role_for, given_queue, scheduler,
     seconds_from_now, sqs,
 };
-use crate::wire_harness::account_id;
+use crate::wire_harness::{account_id, REGION};
 
 /// How far ahead of the clock every schedule below states its one occurrence. Every row
 /// is written before it passes; the wait for what it then produces is [`PATIENCE`], and
@@ -98,6 +99,41 @@ const ROWS: &[Row] = &[
     },
 ];
 
+/// The url Amazon SQS reports for the queue called `name` while this emulator is served at
+/// `served_at`: that service's host for the queue's own Region, written in the zone the served
+/// address resolves in and carrying its port.
+///
+/// Composed here from the parts the rule names rather than taken out of any answer, so a row
+/// fails if the service starts reporting urls on some other host.
+fn reported_url(served_at: &str, name: &str) -> String {
+    let authority = served_at
+        .split_once("://")
+        .map_or(served_at, |(_scheme, rest)| rest)
+        .trim_end_matches('/');
+    let (host, port) = match authority.strip_prefix('[') {
+        // A bracketed IPv6 literal carries colons of its own, so its port follows the bracket.
+        Some(literal) => match literal.split_once("]:") {
+            Some((host, port)) => (host.to_string(), Some(port.to_string())),
+            None => (literal.trim_end_matches(']').to_string(), None),
+        },
+        None => match authority.rsplit_once(':') {
+            Some((host, port)) => (host.to_string(), Some(port.to_string())),
+            None => (authority.to_string(), None),
+        },
+    };
+    // An address literal names no zone of its own, so what resolves it is the zone RFC 6761
+    // reserves for the loopback interface; a named host is a zone already.
+    let zone = match host.parse::<std::net::IpAddr>().is_ok() {
+        true => "localhost".to_string(),
+        false => host,
+    };
+    let service_host = match port {
+        Some(port) => format!("sqs.{REGION}.{zone}:{port}"),
+        None => format!("sqs.{REGION}.{zone}"),
+    };
+    format!("https://{service_host}/{}/{name}", account_id())
+}
+
 /// Every row: the dead-letter record of an invocation that never reached its queue
 /// target addresses that queue by the url Amazon SQS serves for it, which is an address
 /// of the endpoint this emulator is served at.
@@ -120,7 +156,7 @@ async fn a_queue_targets_request_addresses_it_by_the_url_amazon_sqs_serves() {
         // the string the record must carry. It is an address of this emulator's own
         // endpoint, which the row states independently of what the service answered.
         let served = served_queue_url(&emulator, case, row.queue).await;
-        let expected_url = format!("{}/{}/{}", row.served_at, account_id(), row.queue);
+        let expected_url = reported_url(row.served_at, row.queue);
         assert_eq!(
             served, expected_url,
             "case {case:?}: expected Amazon SQS to serve {expected_url:?}, got {served:?}"

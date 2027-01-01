@@ -104,10 +104,11 @@ struct Case {
     group_type: &'static str,
     /// The `propertyNames` the reader has to report, in order.
     property_names: Vec<&'static str>,
-    /// Whether the reported group is inherited: a group the component type the
-    /// component instantiates — or a type that type extends — declares reaches
-    /// the component through that type, whether or not the component also
-    /// restates it; a group only the component declares is its own.
+    /// Whether the reported group is inherited: a group a component type the
+    /// instantiated type EXTENDS declares reaches the component through that
+    /// type's `extendsFrom` chain, whether or not the instantiated type or the
+    /// component also restates it; a group the instantiated type declares itself,
+    /// and one only the component declares, is not inherited.
     is_inherited: bool,
 }
 
@@ -115,7 +116,7 @@ struct Case {
 fn cases() -> Vec<Case> {
     vec![
         Case {
-            what: "restatingOnlyTheGroupTypeKeepsTheInheritedNames",
+            what: "restatingOnlyTheGroupTypeKeepsTheNamesItsTypeDeclares",
             entity_id: "only-group-type",
             component: json!({
                 "componentTypeId": BASE,
@@ -124,10 +125,10 @@ fn cases() -> Vec<Case> {
             group_name: GROUP,
             group_type: "TABULAR",
             property_names: vec!["Serial", "Tag"],
-            is_inherited: true,
+            is_inherited: false,
         },
         Case {
-            what: "restatingOnlyTheNamesSetsThemAndKeepsTheInheritedGroupType",
+            what: "restatingOnlyTheNamesSetsThemAndKeepsTheDeclaredGroupType",
             entity_id: "only-names",
             component: json!({
                 "componentTypeId": BASE,
@@ -136,7 +137,7 @@ fn cases() -> Vec<Case> {
             group_name: GROUP,
             group_type: "TABULAR",
             property_names: vec!["Pressure"],
-            is_inherited: true,
+            is_inherited: false,
         },
         Case {
             what: "restatingBothMembersReplacesBoth",
@@ -148,7 +149,7 @@ fn cases() -> Vec<Case> {
             group_name: GROUP,
             group_type: "TABULAR",
             property_names: vec!["Pressure", "Serial"],
-            is_inherited: true,
+            is_inherited: false,
         },
         Case {
             what: "restatingNothingReportsTheTypesGroupWhole",
@@ -157,7 +158,7 @@ fn cases() -> Vec<Case> {
             group_name: GROUP,
             group_type: "TABULAR",
             property_names: vec!["Serial", "Tag"],
-            is_inherited: true,
+            is_inherited: false,
         },
         Case {
             what: "theNamesComeFromTheNearestDeclarationThatCarriesAnyAlongTheChain",

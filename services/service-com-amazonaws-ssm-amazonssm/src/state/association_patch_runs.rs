@@ -133,6 +133,12 @@ fn owed_reports(
         let Some(run) = record.last_run().filter(|run| run.has_finished(now)) else {
             continue;
         };
+        // A run a CLOSED Change Calendar gated applied the document on no node
+        // ([`super::associations::AssociationRunRecord::gated_by_calendar`]), so no node owes
+        // a report of it.
+        if run.gated_by_calendar {
+            continue;
+        }
         let finished_at = run.finished_at();
         // The version that run APPLIED, whose parameters are the ones it ran with; an
         // association keeps a bounded number of versions, so one a long-past run applied may

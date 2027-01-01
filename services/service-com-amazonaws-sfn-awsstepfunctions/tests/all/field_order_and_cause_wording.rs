@@ -732,6 +732,14 @@ fn instant_rows() -> Vec<InstantRow> {
              format string: {text}"
         )
     };
+    // And the diagnosis of a `*Path` member, which is a PARAMETER referencing a value: it
+    // names the reference path the definition wrote and the value that path selected.
+    let not_a_valid_instant = |member: &str, path: &str, text: &str| {
+        format!(
+            "The {member} parameter does not reference a valid ISO-8601 extended offset \
+             date-time format string: {path} == {text}"
+        )
+    };
     let wrong_type = |expression: &str, field: &str, expected: &str, was: &str, value: &str| {
         format!(
             "The JSONata expression '{expression}' specified for the field '{field}' returned an \
@@ -767,14 +775,31 @@ fn instant_rows() -> Vec<InstantRow> {
         },
         InstantRow {
             // The same reading in the other query language, where the text is selected by a
-            // reference path: the diagnosis is the service's own either way, and the error
-            // name is the one that language's failures carry.
+            // reference path: the diagnosis names the PATH the definition wrote and the
+            // value that path selected, and the error name is the one that language's
+            // failures carry.
             case: "a TimestampPath resolving to a date alone",
             state: json!({ "Type": "Wait", "TimestampPath": "$.t", "End": true }),
             input: r#"{"t":"2024-11-22"}"#,
             jsonpath: true,
             error: RUNTIME_ERROR,
-            diagnosis: not_an_instant("TimestampPath", "2024-11-22"),
+            diagnosis: not_a_valid_instant("TimestampPath", "$.t", "2024-11-22"),
+        },
+        InstantRow {
+            case: "a TimestampPath resolving to a date-time with no offset",
+            state: json!({ "Type": "Wait", "TimestampPath": "$.due.at", "End": true }),
+            input: r#"{"due":{"at":"2001-02-03T04:05:06"}}"#,
+            jsonpath: true,
+            error: RUNTIME_ERROR,
+            diagnosis: not_a_valid_instant("TimestampPath", "$.due.at", "2001-02-03T04:05:06"),
+        },
+        InstantRow {
+            case: "a TimestampPath resolving to text that is no date at all",
+            state: json!({ "Type": "Wait", "TimestampPath": "$.t", "End": true }),
+            input: r#"{"t":"yesterday"}"#,
+            jsonpath: true,
+            error: RUNTIME_ERROR,
+            diagnosis: not_a_valid_instant("TimestampPath", "$.t", "yesterday"),
         },
         InstantRow {
             // The complement: a value of another JSON type never denoted an instant, and is

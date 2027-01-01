@@ -330,8 +330,14 @@ pub(super) fn distribution_id(value: &str) -> Option<&str> {
 }
 
 /// Whether the ARN `value` names a WAF web ACL, of either namespace.
+///
+/// The resource field is read in the crate's one spelling of it
+/// ([`super::resource_identity::resource_field`]) rather than as the caller wrote it, so a
+/// web ACL is the same web ACL under either separator AWS writes between a resource type and
+/// its id — the reading the distribution half goes through as well, and the one every set
+/// rule of this service compares entries with.
 pub(super) fn names_a_web_acl(value: &str) -> bool {
-    ::service_common::arn::resource(value)
+    super::resource_identity::resource_field(value)
         .is_some_and(|resource| resource.contains(WEB_ACL_SEGMENT))
         && ::service_common::arn::is_resource_arn_of(value, WAFV2_VENDOR)
 }
@@ -362,13 +368,21 @@ async fn protected_by_a_named_web_acl(
         Ok(read) => {
             // The association IS the stored configuration's `WebACLId` — "the ID of the
             // WAF web ACL that is associated with this distribution" — and an empty value
-            // is CloudFront reporting no association at all.
+            // is CloudFront reporting no association at all. WHICH resource the reported
+            // value and a named entry are is the crate's one reading of that question
+            // ([`super::resource_identity`]), so the pair is the real pair whichever
+            // separator either side writes.
             let associated = read
                 .distribution()
                 .and_then(::aws_sdk_cloudfront::types::Distribution::distribution_config)
                 .and_then(::aws_sdk_cloudfront::types::DistributionConfig::web_acl_id)
                 .unwrap_or_default();
-            Some(!associated.is_empty() && named_web_acls.contains(&associated))
+            Some(
+                !associated.is_empty()
+                    && named_web_acls.iter().any(|named| {
+                        super::resource_identity::names_the_same_resource(named, associated)
+                    }),
+            )
         }
         Err(error) if reported_absent(&error) => Some(false),
         // Any other answer is this emulator failing to ask rather than CloudFront
@@ -437,11 +451,16 @@ mod tests {
     /// mints: `arn:aws:cloudfront::<account>:distribution/<id>`,
     /// `arn:aws:cloudfront::<account>:key-value-store/<id>` and
     /// `arn:aws:wafv2:<region>:<account>:<global|regional>/webacl/<name>/<id>`.
+    ///
+    /// Every kind is placed under BOTH separators AWS writes between a resource type and its
+    /// id, because the two spellings carry the same fields, type and id and so name one
+    /// resource: a classification that read one spelling and not the other would place a
+    /// resource of a kind the set rules read as the very same resource.
     #[test]
     fn resource_arns_are_placed_by_vendor_and_resource_type() {
         // (case, ARN, the distribution id it names, whether it names a web ACL,
         //  whether it names a KeyValueStore)
-        let rows: [(&str, &str, Option<&str>, bool, bool); 11] = [
+        let rows: [(&str, &str, Option<&str>, bool, bool); 16] = [
             (
                 "a distribution",
                 "arn:aws:cloudfront::000000000000:distribution/E1EXAMPLE1EXAMPLE",
@@ -505,6 +524,44 @@ mod tests {
                 None,
                 false,
                 false,
+            ),
+            // The same kinds written with the OTHER separator AWS puts between a resource
+            // type and its id: one resource is one resource, so each is placed exactly as its
+            // slash-spelled row above is.
+            (
+                "a global web ACL written with the colon type separator",
+                "arn:aws:wafv2:us-east-1:000000000000:global:webacl/acl/11111111-2222-3333-4444-555555555555",
+                None,
+                true,
+                false,
+            ),
+            (
+                "a regional web ACL written with the colon type separator",
+                "arn:aws:wafv2:eu-west-1:000000000000:regional:webacl/acl/11111111-2222-3333-4444-555555555555",
+                None,
+                true,
+                false,
+            ),
+            (
+                "another WAF resource written with the colon type separator",
+                "arn:aws:wafv2:us-east-1:000000000000:global:ipset/set/11111111-2222-3333-4444-555555555555",
+                None,
+                false,
+                false,
+            ),
+            (
+                "a distribution written with the colon type separator",
+                "arn:aws:cloudfront::000000000000:distribution:E1EXAMPLE1EXAMPLE",
+                Some("E1EXAMPLE1EXAMPLE"),
+                false,
+                false,
+            ),
+            (
+                "a KeyValueStore written with the colon type separator",
+                "arn:aws:cloudfront::000000000000:key-value-store:kvs-1",
+                None,
+                false,
+                true,
             ),
             (
                 "a Route 53 hosted zone",

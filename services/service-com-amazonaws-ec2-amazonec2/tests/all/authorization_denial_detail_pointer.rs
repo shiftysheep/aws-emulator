@@ -13,10 +13,10 @@
 //! reached into. The console named is the one of the Region this REGIONAL endpoint decided the
 //! call in.
 //!
-//! The one exception is a refusal that already hands the caller the encoded authorization
-//! failure message of that very decision ("only certain Amazon Web Services operations return
-//! an encoded message", `sts:DecodeAuthorizationMessage`): the detail of one decision travels
-//! the one way or the other, never both, which the last test of this suite pins.
+//! The one addition for some of them is the encoded authorization failure message of that very
+//! decision ("only certain Amazon Web Services operations return an encoded message",
+//! `sts:DecodeAuthorizationMessage`): the refusals of those operations CLOSE with the blob,
+//! after the pointer, which the last test of this suite pins.
 //!
 //! The rows span what the rule generalises over: which document reached the decision (an
 //! explicit `Deny` in an identity-based policy, the absence of any allow in one, an explicit
@@ -515,12 +515,13 @@ struct BlobRow {
     carries_the_blob: bool,
 }
 
-/// RULE: the detail of one decision travels the one way or the other — a refusal of an
-/// operation that hands the caller the encoded authorization failure message closes with that
-/// blob and hands out no authorization id, and the refusal of every other operation of the
-/// same call's own service closes with the pointer.
+/// RULE: every refusal closes the sentence stating the decision with the pointer at the record
+/// of it, and the refusal of an operation whose recorded contract hands the caller the encoded
+/// authorization failure message carries that blob after the pointer — so a caller of such an
+/// operation is handed both readings of the one decision, and a caller of every other operation
+/// the pointer alone.
 #[tokio::test]
-async fn a_refusal_carrying_the_encoded_message_hands_out_no_authorization_id() {
+async fn a_refusal_carrying_the_encoded_message_also_points_at_its_detail() {
     let router = emulator_with_authorization_details();
     let case = "a session whose role allows nothing of this service";
     let role = "detail-pointer-launcher";
@@ -568,12 +569,17 @@ async fn a_refusal_carrying_the_encoded_message_hands_out_no_authorization_id() 
             "case {operation:?}: expected the encoded authorization failure message: \
              {carries_the_blob}, got {message:?}"
         );
-        assert_eq!(
-            refusal_authorization_id(&message).is_some(),
-            !*carries_the_blob,
-            "case {operation:?}: expected a pointer at the authorization details: {}, got \
-             {message:?}",
-            !*carries_the_blob
+        // The pointer at the record of the decision closes the statement of EVERY refusal,
+        // whether or not the blob follows it.
+        let stated = match *carries_the_blob {
+            true => {
+                super::denied_launch_probe_encoded_message::sentence_and_blob(operation, &message).0
+            }
+            false => message.clone(),
+        };
+        assert!(
+            refusal_authorization_id(&stated).is_some(),
+            "case {operation:?}: expected a pointer at the authorization details, got {message:?}"
         );
         // Whichever closes it, the sentence it closes is the one refusal sentence.
         assert!(

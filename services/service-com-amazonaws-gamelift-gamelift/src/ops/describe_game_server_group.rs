@@ -155,7 +155,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // The Region the request was served in, which is the Region the group's own ARN names
+        // — read before the store is locked, since a refusal reports that ARN.
+        let region = crate::state::request_region(ctx);
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 DescribeGameServerGroupErrorModeled::InternalServiceException(
@@ -179,7 +181,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         else {
             return Err(DescribeGameServerGroupErrorModeled::NotFoundException(
                 NotFoundException {
-                    message: Some(crate::state::game_server_group_not_found_message(selector)),
+                    message: Some(crate::state::game_server_group_not_found_message(
+                        &region, selector,
+                    )),
                 },
             )
             .into());

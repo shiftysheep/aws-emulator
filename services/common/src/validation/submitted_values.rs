@@ -37,6 +37,19 @@ pub(super) struct SubmittedValues {
     /// Every member position reached, paired with its clause rendering — see
     /// [`submitted_renderings`]. Empty unless `renders`.
     pub(super) renderings: Vec<(String, Option<String>)>,
+    /// Whether this walk records the KEYS a map held. Off by default, so a caller that only
+    /// reads values pays neither the bookkeeping nor the owned text for them.
+    pub(super) keys: bool,
+    /// Each key a MAP this walk reached held, paired with that map's own member position,
+    /// in walk order. Empty unless `keys`.
+    ///
+    /// A map's key is the one constrained value no walk ahead of a handler reports — the
+    /// validating walk treats it as a path SEGMENT rather than as a leaf — so a caller that
+    /// holds a key to the set its shape declares ([`submitted_map_members`]) has to read the
+    /// keys themselves. Bounded by the same stated position count and value ceiling the
+    /// leaves are ([`Self::record_key`]), so neither the memory nor the text this holds is
+    /// sized by the request.
+    pub(super) map_keys: Vec<(String, String)>,
     /// Owned bytes `renderings` holds: positions plus renderings.
     pub(super) rendered: usize,
     /// Leaf positions VISITED, recorded or not: the walk's own stop condition
@@ -259,6 +272,31 @@ impl SubmittedValues {
         self.leaves.push((leaf_path, value.to_string()));
     }
 
+    /// Record one KEY of the map now being written, for a walk asked for them
+    /// ([`Self::keys`]).
+    ///
+    /// Called with the path still naming the MAP itself — a key is written inside the map's
+    /// own frame, before the entry it names contributes a segment — so the position recorded
+    /// here is the member a clause about that map's keys is stated at.
+    ///
+    /// Bounded exactly as [`Self::record`] bounds a leaf: at most the stated position count,
+    /// and no single key longer than the largest value one clause may quote, so a key no
+    /// clause could carry is not copied at all. Past either bound the collection has a hole
+    /// in it, which `skipped` records.
+    pub(super) fn record_key(&mut self, key: Option<&str>) {
+        if !self.keys {
+            return;
+        }
+        let Some(key) = key else {
+            return;
+        };
+        if self.map_keys.len() >= self.position_bound() || key.len() > self.value_bound() {
+            self.skipped = true;
+            return;
+        }
+        self.map_keys.push((path::join(&self.path), key.to_string()));
+    }
+
     /// [`Self::record`], noting against the leaf it records the `@pattern` the model declares
     /// at this position — for a walk that was asked for them ([`Self::patterns`]), and only
     /// where a leaf was recorded at all, since a note speaks for a leaf this walk holds.
@@ -401,17 +439,23 @@ impl SubmittedValues {
             return;
         }
         // A map ENTRY KEY is written as a string against the map member's schema before
-        // the entry's value. It is the value's path segment, not a leaf of its own.
-        if let Some(Frame::Map {
-            expecting_key,
-            pending_key,
-        }) = self.collections.last_mut()
-        {
-            if *expecting_key {
+        // the entry's value. It is the value's path segment, not a leaf of its own — and
+        // the one constrained value no walk ahead of a handler reports, so a walk asked for
+        // the keys records it before it is turned into a segment.
+        let captured = match self.collections.last_mut() {
+            Some(Frame::Map {
+                expecting_key,
+                pending_key,
+            }) if *expecting_key => {
                 *pending_key = value.map(str::to_string);
                 *expecting_key = false;
-                return;
+                true
             }
+            _ => false,
+        };
+        if captured {
+            self.record_key(value);
+            return;
         }
         let rendering = rendering.map(str::to_string);
         // Every leaf POSITION counts against the walk's budget, whether or not its value

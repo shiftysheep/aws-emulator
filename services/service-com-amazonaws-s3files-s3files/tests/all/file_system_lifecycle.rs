@@ -16,9 +16,8 @@
 //!    region the request was signed for and the canonical emulator account.
 //! 3. A `CreateFileSystem` creation token is single-use: one token creates one file
 //!    system and then refuses every later create carrying it, and a different token
-//!    creates another. `CreateAccessPoint`'s `clientToken` is an ordinary
-//!    `@idempotencyToken`, so a repeat there replays the access point the first call
-//!    created.
+//!    creates another. `CreateAccessPoint`'s `clientToken` is single-use the same way,
+//!    which `access_point_client_token_single_use` exercises.
 //! 4. An id-valued member accepts either form the model allows — the bare id or the
 //!    resource's ARN — and both name the same record.
 //! 5. A listing answers every persisted file system matching its filter, in one stable
@@ -191,11 +190,11 @@ pub(crate) async fn created_file_system_id(
 
 /// `CreateAccessPoint` under `file_system_id`.
 ///
-/// A create names the token it is idempotent under
+/// A create names the token it is created under
 /// (`service_com_amazonaws_s3files_s3files::ops::create_access_point::CLIENT_TOKEN_REQUIRED_MESSAGE`),
 /// so a caller that states none here is given a fresh one: every call is a distinct create,
 /// as it was before the requirement, while a caller that states its own token drives the
-/// idempotency the token exists for.
+/// single-use guard the token exists for.
 pub(crate) async fn create_access_point(
     router: &MultiServiceRouter,
     file_system_id: &str,
@@ -215,7 +214,7 @@ pub(crate) async fn create_access_point(
 
 /// A client token no other call in this process uses, for a caller that states none of its
 /// own: the counter makes each create its own, so two creates under one file system are two
-/// access points rather than one replayed twice.
+/// access points rather than a conflict over one token.
 pub(crate) fn next_client_token() -> String {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     format!(
@@ -1176,8 +1175,8 @@ async fn deleting_an_access_point_removes_only_that_access_point() {
             parent_read.status, parent_read.body
         );
 
-        // The idempotency record of a deleted access point can replay nothing: the same
-        // `clientToken` mints a new access point rather than naming the gone one.
+        // The token record of a deleted access point names no conflict: the same
+        // `clientToken` is free again and mints a new access point.
         let token = extra["clientToken"].as_str().expect("every row sends a clientToken");
         let recreated =
             create_access_point(&router, &parent, json!({ "clientToken": token })).await;

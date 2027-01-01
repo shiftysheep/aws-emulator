@@ -457,6 +457,15 @@ impl Projects {
     /// portfolio is one the catalogue holds and this caller cannot launch, which is the
     /// access half of what a create's product reference can fail on.
     async fn given_unreachable_product(&self, case: &str, name: &str) -> String {
+        // The product's VERSION still names a template this account holds: a create resolves
+        // the template its version names, so the product in no portfolio is one the catalogue
+        // really holds. What this product is unreachable BY is a launch path, not a template.
+        let url = self
+            .stage_template(
+                "unreachable/template.json",
+                &template_declaring(&format!("{name}-data")),
+            )
+            .await;
         self.servicecatalog
             .create_product()
             .name(name)
@@ -468,7 +477,7 @@ impl Projects {
                     .r#type(
                         ::aws_sdk_servicecatalog::types::ProvisioningArtifactType::CloudFormationTemplate,
                     )
-                    .info("LoadTemplateFromURL", staged_url("unreachable/template.json"))
+                    .info("LoadTemplateFromURL", url)
                     .build(),
             )
             .idempotency_token(format!("{name}-product"))

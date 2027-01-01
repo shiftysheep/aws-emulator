@@ -231,13 +231,30 @@ pub const JSON_ENVELOPE: PreDispatchProtocol<'static> = PreDispatchProtocol::Jso
 /// service REPORTS — it "returns a list of", "returns detailed information about", "returns a
 /// shard iterator" or "retrieves data records" — and none of them changes a stream, which is
 /// the event's `readOnly` and what a lookup can filter on.
+///
+/// Every row is served BEHIND the layer that states a constraint clause's value half as the
+/// request carried it ([`crate::service::validation::restoring_the_submitted_value`]), because
+/// that is a rule about the CLAUSE and not about one operation: a layer wrapped around some
+/// rows and not others would word one operation's refusal differently from the rest. The
+/// audited call stays inside it, so a record still reports the operation's own input and
+/// outcome.
 pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingTable {
+    use crate::service::validation::restoring_the_submitted_value;
+
     let recorder = Arc::new(KeyspacesStreamsAudit::new(Arc::clone(engine)));
     let mut table = AuditedTable::new(recorder, JSON_ENVELOPE);
-    table.reports(crate::ops::get_stream::GetStream::new(Arc::clone(engine)));
-    table.reports(crate::ops::list_streams::ListStreams::new(Arc::clone(
-        engine,
-    )));
+    table.serve_behind(
+        crate::ops::get_stream::GetStream::new(Arc::clone(engine)),
+        CallKind::Reporting,
+        |audited, _| restoring_the_submitted_value::<crate::ops::get_stream::GetStream<Eng>>(audited),
+    );
+    table.serve_behind(
+        crate::ops::list_streams::ListStreams::new(Arc::clone(engine)),
+        CallKind::Reporting,
+        |audited, _| {
+            restoring_the_submitted_value::<crate::ops::list_streams::ListStreams<Eng>>(audited)
+        },
+    );
     // This service's DATA plane: the calls that read a stream's contents, which CloudTrail
     // records as data events of the table that stream follows rather than as management
     // events of the account. The read/write kind is the call's own, exactly as above — what
@@ -245,15 +262,23 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
     let data_events = Arc::new(super::data_events::StreamDataEvents::new(Arc::clone(
         engine,
     )));
-    table.serves_data_event(
+    table.serves_data_event_behind(
         crate::ops::get_records::GetRecords::new(Arc::clone(engine)),
         CallKind::Reporting,
         &data_events,
+        |delivering, _| {
+            restoring_the_submitted_value::<crate::ops::get_records::GetRecords<Eng>>(delivering)
+        },
     );
-    table.serves_data_event(
+    table.serves_data_event_behind(
         crate::ops::get_shard_iterator::GetShardIterator::new(Arc::clone(engine)),
         CallKind::Reporting,
         &data_events,
+        |delivering, _| {
+            restoring_the_submitted_value::<
+                crate::ops::get_shard_iterator::GetShardIterator<Eng>,
+            >(delivering)
+        },
     );
     table.finish()
 }

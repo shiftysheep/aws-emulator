@@ -256,9 +256,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it, so the page costs O(page) lookups rather than one full scan of the
         // workspace per reported entity.
         let parent_ids = workspace.parent_ids();
-        // One instant for the whole page, so every row reports the state the
-        // clock had made due at the same moment.
-        let now = ::std::time::SystemTime::now();
         let mut matching = workspace
             .entities
             .values()
@@ -276,7 +273,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 entity_name: entity.entity_name.clone(),
                 arn: entity.arn.clone(),
                 parent_entity_id: Some(entity.parent_entity_id.clone()),
-                status: entity.status(now),
+                status: entity.status(),
                 // Present, not omitted: an entity always carries a description
                 // (the empty string when its create named none).
                 description: Some(entity.description.clone()),
@@ -303,12 +300,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 ///
 /// Both component filters — `componentTypeId` ("the ID of the component type in
 /// the entities in the list") and `externalId` ("the external-Id property of a
-/// component") — are answered over every component the entity HOLDS
-/// ([`crate::state::Entity::components_at_every_path`]): a composite component
-/// is a component of the entity too, instantiating a component type and
-/// carrying properties of its own, and `GetEntity` and `ListComponents` both
-/// report it as one, so a filter that skipped it would contradict every reader
-/// of the same entity.
+/// component") — are answered over every component the entity HAS
+/// ([`crate::state::held_components`]): a composite component is a component of
+/// the entity too, instantiating a component type and carrying properties of its
+/// own, and `GetEntity` and `ListComponents` both report it as one — the ones a
+/// `compositeComponentTypes` declaration puts there included — so a filter that
+/// skipped it would contradict every reader of the same entity.
 ///
 /// `workspace` is the entity's own workspace, which the `externalId` filter
 /// needs: which property of a component is its external id is declared on a
@@ -327,15 +324,25 @@ fn matches_filter(
         Some(ListEntitiesFilter::parentEntityId(parent_entity_id)) => {
             entity.parent_entity_id == *parent_entity_id
         }
-        Some(ListEntitiesFilter::componentTypeId(component_type_id)) => entity
-            .components_at_every_path()
-            .any(|component| component.component_type_id() == Some(component_type_id.as_str())),
+        Some(ListEntitiesFilter::componentTypeId(component_type_id)) => {
+            crate::state::held_components(workspace, entity)
+                .iter()
+                .any(|held| {
+                    held.at_path().component_type_id() == Some(component_type_id.as_str())
+                })
+        }
         Some(ListEntitiesFilter::externalId(external_id)) => {
-            entity.components_at_every_path().any(|component| {
-                workspace
-                    .component_external_ids(component.component_type_id(), component.properties())
-                    .contains(external_id)
-            })
+            crate::state::held_components(workspace, entity)
+                .iter()
+                .any(|held| {
+                    let component = held.at_path();
+                    workspace
+                        .component_external_ids(
+                            component.component_type_id(),
+                            component.properties(),
+                        )
+                        .contains(external_id)
+                })
         }
     }
 }

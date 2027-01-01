@@ -56,10 +56,14 @@ of constraint traits, no hand-written schema, serializer or validator.
 `tests/all/taggable_resource_alternation.rs` pins the two halves on the wire — every
 alternative the expression names reaching the handler, and every value outside it refused
 quoting that same expression — beside `tests/all/tag_resource_arn_constraint.rs`, which
-holds the whole message to AWS's envelope, and `tests/all/runtime_resource_tags.rs`, which
-pins the runtime class the predicate adds. If the snapshot is ever refreshed with the
-`layer:` alternative, the local declaration should give way to the modelled shape and the
-derives in those three types modules should go back to naming the snapshot alone.
+holds the whole message to AWS's envelope, `tests/all/runtime_resource_tags.rs`, which
+pins the runtime class the predicate adds, and
+`tests/all/runtime_tags_created_with_the_runtime.rs`, which pins that class over the whole
+path a client takes — a runtime MINTED by the owning service with `Tags`, then the three
+tagging operations addressing the ARN that create returned. If the snapshot is ever
+refreshed with the `layer:` alternative, the local declaration should give way to the
+modelled shape and the derives in those three types modules should go back to naming the
+snapshot alone.
 
 ## `InvokeWithResponseStreamRequest$InvocationType` admits `Event`
 

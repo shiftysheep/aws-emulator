@@ -1161,6 +1161,25 @@ pub fn validate_apply_method(
 pub const IMMEDIATE_APPLY_METHOD_FOR_A_STATIC_PARAMETER_MESSAGE: &str =
     "cannot use immediate apply method for static parameter";
 
+/// How this front door refuses an apply method that is NEITHER of the two methods a change may
+/// ask for: it states the two and then the value the request carried.
+///
+/// Everything but that value is fixed text, and the two methods are the modelled ones
+/// ([`APPLY_METHOD_IMMEDIATE`] and [`APPLY_METHOD_PENDING_REBOOT`]) rather than a list written
+/// out here, so the sentence cannot name a method the model does not declare. The value
+/// follows the colon with no space before it, and the sentence carries no terminating period.
+///
+/// The caller answers it with the Query API's `InvalidParameterValue`: the method is one
+/// member's own value, outside the domain that member accepts, rather than a combination of
+/// members that cannot hold together ([`IMMEDIATE_APPLY_METHOD_FOR_A_STATIC_PARAMETER_MESSAGE`]
+/// is that other class).
+pub fn apply_method_outside_the_set_message(value: &str) -> String {
+    format!(
+        "ApplyMethod can be either {APPLY_METHOD_IMMEDIATE} or \
+         {APPLY_METHOD_PENDING_REBOOT} but not:{value}"
+    )
+}
+
 /// Refuse the name of a parameter a reset names that its family does not publish; see
 /// [`validate_parameter_setting`], whose value half does not apply to a reset.
 pub fn validate_parameter_name(family: &str, name: &str) -> Result<(), String> {

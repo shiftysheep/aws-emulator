@@ -51,8 +51,14 @@ const CONTEXT_DATABASE: &str = "otext_context";
 const HIVE_STRING: (&str, i64, bool) = ("string", 0, false);
 
 /// The query engine's own name for an unbounded character column, with that type's own
-/// maximum length — the type a column the query engine COMPUTED reports instead.
+/// maximum length — the type a column the query engine COMPUTED reports instead, where
+/// nothing gives that column's character type a length of its own.
 const ENGINE_VARCHAR: (&str, i64, bool) = ("varchar", 2_147_483_647, true);
+
+/// The same type where the projected expression DOES name a length: a character literal is a
+/// `varchar` of its own length, so the column reports the five characters `'north'` holds
+/// (`tests/all/character_column_precision.rs` is the suite of that rule).
+const ENGINE_VARCHAR_OF_FIVE: (&str, i64, bool) = ("varchar", 5, true);
 
 /// The query engine's name for a 32-bit whole-number column, with that type's decimal digit
 /// width: a column that is not character data, so it does not compare case-sensitively.
@@ -351,7 +357,7 @@ fn type_cases() -> Vec<TypeCase> {
             case: "a character column the query engine computed",
             sql: "SELECT 'north' AS region",
             column: "region",
-            reported: ENGINE_VARCHAR,
+            reported: ENGINE_VARCHAR_OF_FIVE,
         },
         TypeCase {
             case: "a character column the query engine read from a stored table",

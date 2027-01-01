@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteContainerAssociation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteContainerAssociation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteContainerAssociation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -164,18 +155,75 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteContainerAssociation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteContainerAssociationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteContainerAssociation"))
+        // A delete mints no ARN and reads nothing off the request's credential
+        // scope: the association it removes is the one already stored.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DeleteContainerAssociationErrorModeled::InternalServerError(InternalServerError {
+                    message: Some("the container association store is unavailable".to_string()),
+                })
+                .into(),
+            );
+        };
+        let mut state = state.lock();
+
+        let key = state
+            .resolve_container_association(
+                input.container_association_name.as_deref(),
+                input.container_association_arn.as_deref(),
+            )
+            .map_err(delete_lookup_error)?;
+
+        let Some(record) = state.container_associations.get(&key).cloned() else {
+            return Err(
+                DeleteContainerAssociationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // "You can't delete a container association while a rule group references
+        // it", so an association a stored rule group still names is in use and is
+        // not removed — the in-use refusal `InvalidOperationException` documents
+        // ("you might have tried to delete a rule group or firewall policy that's
+        // in use"), with the resource-agnostic text every in-use refusal of this
+        // service carries.
+        if state.container_association_references(&record.association_arn) > 0 {
+            return Err(
+                DeleteContainerAssociationErrorModeled::InvalidOperationException(
+                    InvalidOperationException {
+                        message: Some(crate::state::DELETE_IN_USE_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        state.container_associations.remove(&key);
+        state
+            .container_association_arn_index
+            .remove(&record.association_arn);
+
+        // The response reports the identity and the terminal status of the
+        // resource this call just removed: "the resource transitions to a
+        // DELETING state".
+        Ok(DeleteContainerAssociationOutput {
+            container_association_name: Some(record.association_name),
+            container_association_arn: Some(record.association_arn),
+            status: Some(
+                crate::state::container_associations::CONTAINER_ASSOCIATION_DELETING.to_string(),
+            ),
+        })
     }
 }
+
+crate::state::impl_resolve_error!(
+    delete_lookup_error -> DeleteContainerAssociationError,
+    DeleteContainerAssociationErrorModeled,
+    name_member = "ContainerAssociationName",
+    arn_member = "ContainerAssociationArn"
+);

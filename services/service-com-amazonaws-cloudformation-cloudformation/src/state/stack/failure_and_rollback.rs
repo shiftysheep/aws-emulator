@@ -788,6 +788,9 @@ impl StoredStack {
             // ...and no resource is known to have had a REPLACEMENT refused, so this rollback
             // reports none back ([`OwedRollback::blocked_replacements`]).
             blocked_replacements: BTreeSet::new(),
+            // ...and nothing is known about a resource its owning service no longer holds
+            // either ([`OwedRollback::absent_from_owning_service`]).
+            absent_from_owning_service: BTreeSet::new(),
             // ...and nothing is known about a change the owning service cannot make either
             // ([`OwedRollback::unappliable_change`]).
             unappliable_change: ::std::collections::BTreeMap::new(),

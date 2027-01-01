@@ -55,6 +55,10 @@ aws-sdk-cloudwatch = { version = "1", default-features = false }
 # tagged with that key's digest so a value this service never issued is refused.
 sha2 = { workspace = true }
 base64 = "0.22"
+# Writes the PDF document a finished execution's report is delivered as
+# (`src/state/execution_report_pdf.rs`): Region switch delivers the report it generates for
+# an execution as a PDF object in the configured bucket.
+pdf-writer = "0.13"
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }

@@ -4,8 +4,13 @@
 //!
 //! Reports the persisted execution: the mode, action, Region, timestamps, step states, plan
 //! version and the plan AS THE EXECUTION PINNED IT when it started, so `version`, `plan` and
-//! `stepStates` all describe the one plan version the run used. `stepStates` pages on
-//! `maxResults`/`nextToken`, as the operation's `@paginated` trait declares.
+//! `stepStates` all describe the one plan version the run used.
+//!
+//! `stepStates` does NOT page: this operation reports EVERY step state of the execution, in
+//! workflow order, whatever `maxResults` asks for, hands out no `nextToken` and reads none —
+//! the `@paginated` trait the model carries for it is inert here, as
+//! [`crate::state::UNPAGED_OPERATIONS`] records. A read of an execution reports the whole
+//! workflow, so a caller sees every step it has rather than a prefix of them.
 //!
 //! The only writes this reporting operation makes are to materialise what the execution was
 //! already owed: the step progression the clock had reached (see
@@ -113,19 +118,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-arcregionswitch-arcregi
 // here — hence the `GetPlanExecutionError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-// The operation's MODELED errors. `InternalServerException` and `IllegalArgumentException`
-// — shapes the SERVICE models, which this operation does not list — are widened in through
-// `extra_errors`, so an unreachable shared store has a modelled server failure to answer
-// with, and a `nextToken` this service never issued is refused with the shape it models
-// for an invalid argument.
+// The operation's MODELED errors. `InternalServerException` — a shape the SERVICE models,
+// which this operation does not list — is widened in through `extra_errors`, so an
+// unreachable shared store has a modelled server failure to answer with. Nothing is widened
+// in for a `nextToken`: this operation does not page, so no value of that member is refused.
 #[smithy_macros::operation_error(
     "com.amazonaws.arcregionswitch#GetPlanExecution",
-    extra_errors = ["IllegalArgumentException", "InternalServerException"]
+    extra_errors = ["InternalServerException"]
 )]
 #[derive(Debug)]
 pub enum GetPlanExecutionErrorModeled {
     AccessDeniedException(AccessDeniedException),
-    IllegalArgumentException(IllegalArgumentException),
     InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
 }
@@ -194,19 +197,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // `stepStates` pages over the step list this execution PINNED at its start, which
-        // never gains or loses a step, so a step IS its place in that list and the token
-        // names that step. A value this service did not serialise names none of them — an
-        // invalid argument, refused with the shape this service models for one.
-        let resume_after = crate::state::next_token_key(input.next_token.as_deref()).map_err(
-            |message| {
-                GetPlanExecutionErrorModeled::IllegalArgumentException(IllegalArgumentException {
-                    message,
-                })
-            },
-        )?;
-        let page_size = crate::state::page_size(Some(input.max_results));
-
         let now = ::std::time::SystemTime::now();
         // Materialise only what the clock already made due.
         crate::state::settle_due(&state, ctx.callback(), now).await;
@@ -226,14 +216,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        let (page, next_token) = crate::state::page_after(
-            &execution.step_states,
-            &crate::state::ordinal_keys(execution.step_states.len()),
-            resume_after.as_deref(),
-            page_size,
-            crate::state::KeyOrder::Ascending,
-        );
-        let step_states = page.to_vec();
+        // Every step state the execution pinned, in workflow order: this read reports the
+        // whole run rather than a page of it, so neither `maxResults` nor `nextToken` is
+        // consulted and no `nextToken` is handed out.
+        let step_states = execution.step_states.clone();
 
         Ok(GetPlanExecutionOutput {
             plan_arn: execution.plan_arn.clone(),
@@ -259,7 +245,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // for it when it ended.
             actual_recovery_time: execution.actual_recovery_time(),
             generated_report_details: execution.generated_report_details(),
-            next_token,
+            // No page of step states is served, so there is no page after this one to name.
+            next_token: None,
         })
     }
 }

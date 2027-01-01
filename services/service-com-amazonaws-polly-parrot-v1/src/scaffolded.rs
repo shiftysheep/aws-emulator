@@ -177,6 +177,79 @@ impl SerializableStruct for ValidationException {
     }
 }
 
+/// The `message` member of the service-common `AccessDeniedException` error shape.
+static ACCESS_DENIED_MESSAGE: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#AccessDeniedException$message",
+        "smithy.framework",
+        "message",
+    ),
+    ShapeType::String,
+    "message",
+    0,
+)
+.with_xml_name("Message");
+
+/// Schema for the service-common `AccessDeniedException` error shape.
+///
+/// In the `smithy.framework` namespace for the same reason as the two above: the shape is
+/// NOT in this service's model for the operations that answer it through this channel — only
+/// `CreateVoice` declares an `AccessDeniedException`, and that operation answers its own
+/// modelled shape — so it must not collide with a modeled one. The wire error code and the
+/// HTTP status travel beside it, on [`Scaffolded`].
+pub static ACCESS_DENIED_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "smithy.framework#AccessDeniedException",
+        "smithy.framework",
+        "AccessDeniedException",
+    ),
+    ShapeType::Structure,
+    &[&ACCESS_DENIED_MESSAGE],
+);
+
+/// The wire error code of the service-common authorization refusal, which is the code a
+/// client branches on.
+pub const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
+
+/// The HTTP status that refusal is answered with: the status the AWS *Common Errors* table
+/// gives `AccessDeniedException` ("You do not have sufficient access to perform this
+/// action"), which is the error an operation whose own list declares none answers with. An
+/// operation whose model DOES declare `AccessDeniedException` answers that shape instead,
+/// with the status its `@httpError` gives it.
+pub const ACCESS_DENIED_STATUS: u16 = 400;
+
+/// The payload of an authorization refusal: IAM's own sentence about the request.
+#[derive(Debug, Clone)]
+pub struct AccessDenied {
+    pub message: String,
+}
+
+impl AccessDenied {
+    /// A refusal carrying `message` — the sentence the authorization gate built from the
+    /// caller, the action and the resource the request named
+    /// ([`crate::service::authorization`]).
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for AccessDenied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{ACCESS_DENIED_CODE}: {}", self.message)
+    }
+}
+
+impl std::error::Error for AccessDenied {}
+
+impl SerializableStruct for AccessDenied {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        s.write_string(&ACCESS_DENIED_MESSAGE, self.message.as_str())?;
+        Ok(())
+    }
+}
+
 /// An operation's error channel: either the synthetic scaffold signal, or one of the
 /// operation's own modeled errors.
 #[derive(Debug)]
@@ -196,6 +269,14 @@ pub enum Scaffolded<E> {
     /// `MalformedQueryString` rather than `ValidationException`, so a client
     /// matching on the error code there sees two codes for one logical failure.
     ValidationException(ValidationException),
+    /// The caller's identity-based policies do not allow the action the request asks for,
+    /// so nothing was read or written. Renders as HTTP [`ACCESS_DENIED_STATUS`] with the
+    /// error code [`ACCESS_DENIED_CODE`].
+    ///
+    /// The decision and the sentence are the authorization gate's
+    /// ([`crate::service::authorization`]); this variant is only the CHANNEL an operation
+    /// whose own modelled error list omits `AccessDeniedException` answers it through.
+    AccessDenied(AccessDenied),
 }
 
 impl<E> Scaffolded<E> {
@@ -221,6 +302,17 @@ impl<E> Scaffolded<E> {
     pub fn validation(message: impl Into<String>) -> Self {
         Self::ValidationException(ValidationException::new(message))
     }
+
+    /// Refuse the request as unauthorized, with the service-common `AccessDeniedException`.
+    ///
+    /// `message` is IAM's own sentence about the refusal, built by
+    /// [`crate::service::authorization`] from the caller, the action and the resource the
+    /// request named. Answer it BEFORE the request's input is judged and before any state is
+    /// read or written, as AWS decides a signed call at the IAM layer ahead of the service
+    /// looking at what the handler would do.
+    pub fn access_denied(message: impl Into<String>) -> Self {
+        Self::AccessDenied(AccessDenied::new(message))
+    }
 }
 
 impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
@@ -229,6 +321,7 @@ impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
             Self::NotImplemented(e) => write!(f, "{e}"),
             Self::Modeled(e) => write!(f, "{e}"),
             Self::ValidationException(e) => write!(f, "{e}"),
+            Self::AccessDenied(e) => write!(f, "{e}"),
         }
     }
 }
@@ -241,6 +334,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
             Self::NotImplemented(e) => e.source(),
             Self::Modeled(e) => e.source(),
             Self::ValidationException(e) => e.source(),
+            Self::AccessDenied(e) => e.source(),
         }
     }
 }
@@ -255,6 +349,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(e) => e,
             Self::Modeled(e) => e.as_serializable(),
             Self::ValidationException(e) => e,
+            Self::AccessDenied(e) => e,
         }
     }
 
@@ -263,6 +358,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(_) => &NOT_IMPLEMENTED_SCHEMA,
             Self::Modeled(e) => e.variant_schema(),
             Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
+            Self::AccessDenied(_) => &ACCESS_DENIED_SCHEMA,
         }
     }
 
@@ -275,6 +371,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(_) => "NotImplemented",
             Self::Modeled(e) => e.shape_name(),
             Self::ValidationException(_) => "ValidationException",
+            Self::AccessDenied(_) => ACCESS_DENIED_CODE,
         }
     }
 
@@ -287,6 +384,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(_) => 501,
             Self::Modeled(e) => e.http_status(),
             Self::ValidationException(_) => 400,
+            Self::AccessDenied(_) => ACCESS_DENIED_STATUS,
         }
     }
 
@@ -299,6 +397,8 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.query_error_code(),
             // Same reason: the synthetic shape carries no `awsQueryError` trait.
             Self::ValidationException(_) => None,
+            // Same reason again: the service-common refusal is not a modelled shape here.
+            Self::AccessDenied(_) => None,
         }
     }
 }

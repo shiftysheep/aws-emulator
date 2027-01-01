@@ -2634,6 +2634,18 @@ impl Assistant {
             .retain(|entry| entry.orchestrator_use_case != orchestrator_use_case);
     }
 
+    /// Every AI agent of this assistant, in `aiAgentId` order, so what a read reports does
+    /// not depend on map iteration order.
+    ///
+    /// Both origins are in the map — the agents the SERVICE provisioned with the assistant
+    /// (see [`default_ai_agents`]) and the ones a caller created — so selecting between them
+    /// is the reading operation's own filter rather than this accessor's.
+    pub fn ai_agents_ordered(&self) -> Vec<&AiAgent> {
+        let mut agents: Vec<&AiAgent> = self.ai_agents.values().collect();
+        agents.sort_by(|left, right| left.ai_agent_id.cmp(&right.ai_agent_id));
+        agents
+    }
+
     /// How many AI agents a CALLER has created under this assistant, which is what
     /// [`MAX_AI_AGENTS_PER_ASSISTANT`] bounds: the agents the SERVICE provisioned with the
     /// assistant (see [`default_ai_agents`]) are not ones a caller asked for, so they do

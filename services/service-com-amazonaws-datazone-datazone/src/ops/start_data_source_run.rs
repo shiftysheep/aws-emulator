@@ -175,50 +175,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            accepted_data_source_run, data_source_not_found_message, now_ms, IdempotencyKey,
-            ResourceKind, DATA_SOURCE_RUN_SETTLE_MS, MAX_DATA_SOURCE_RUNS_PER_DOMAIN,
+            accepted_data_source_run, acting_identity_arn, data_source_not_found_message, now_ms,
+            read_data_source_source, IdempotencyKey, ResourceKind, DATA_SOURCE_RUN_SETTLE_MS,
+            MAX_DATA_SOURCE_RUNS_PER_DOMAIN,
         };
-        let _ = ctx;
+
+        // WHO is calling, resolved before this service's own store is locked: that answer
+        // lives in the token service's and IAM's stores. The run imports on behalf of this
+        // caller, so every asset it creates is attributed to it.
+        let acting_identity = acting_identity_arn(&*self.engine, ctx);
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             StartDataSourceRunErrorModeled::InternalServerException(InternalServerException {
                 message: "the DataZone store is unavailable".to_string(),
             })
         })?;
-        let mut store = state.lock();
         let now = now_ms();
-        store.settle_clock(now);
-
-        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
-        // caller holds none on an identifier this store serves no domain for, and the
-        // request is denied before any resource lookup — the idempotency replay below
-        // included — rather than reported as a miss.
-        if !store.authorizes_domain(&input.domain_identifier) {
-            return Err(StartDataSourceRunErrorModeled::AccessDeniedException(
-                AccessDeniedException {
-                    message: crate::state::not_permitted_message(Self::NAME),
-                },
-            )
-            .into());
-        }
-
-        // The `@idempotencyToken`: a repeat of the SAME request answers with the run the
-        // first one started, so a retry never leaves two behind.
-        if let Some(existing) = input
-            .client_token
-            .as_deref()
-            .and_then(|token| store.idempotent_data_source_run(&input.domain_identifier, token))
-        {
-            return Ok(data_source_run_output(existing));
-        }
-
         // A run is started against a data source OF a domain: a domain on its way out no
         // longer holds its contents, and a data source the domain has no record of has no
         // run to start, so each miss is reported as the not-found the resource addressed
         // is worded with. Everything the run records about the data source is read off the
-        // stored data source HERE, under this same lock, so the run describes the data
-        // source as it stood when the run started.
+        // stored data source HERE, so the run describes the data source as it stood when
+        // the run started.
         let (data_source, stored_runs) = {
+            let mut store = state.lock();
+            store.settle_clock(now);
+
+            // Authorization comes FIRST: a DataZone permission is held on a domain, so a
+            // caller holds none on an identifier this store serves no domain for, and the
+            // request is denied before any resource lookup — the idempotency replay below
+            // included — rather than reported as a miss.
+            if !store.authorizes_domain(&input.domain_identifier) {
+                return Err(StartDataSourceRunErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: crate::state::not_permitted_message(Self::NAME),
+                    },
+                )
+                .into());
+            }
+
+            // The `@idempotencyToken`: a repeat of the SAME request answers with the run the
+            // first one started, so a retry never leaves two behind.
+            if let Some(existing) = input
+                .client_token
+                .as_deref()
+                .and_then(|token| store.idempotent_data_source_run(&input.domain_identifier, token))
+            {
+                return Ok(data_source_run_output(existing));
+            }
+
             let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
                 StartDataSourceRunErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
@@ -254,10 +259,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // What this run READS: the source the data source's configuration names, as it
+        // stands now (`crate::state::data_source_imports`). Read with NO store guard of
+        // this service held, because the source catalog is another store's.
+        let source_read = read_data_source_source(&*self.engine, &data_source);
+
+        let mut store = state.lock();
         let id = store.mint_id(now);
+        let started_by = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         let run = accepted_data_source_run(
             id.clone(),
             &data_source,
+            started_by,
+            source_read,
             input.client_token.clone(),
             now,
             now + DATA_SOURCE_RUN_SETTLE_MS,
@@ -321,9 +335,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// idempotency token) is the response the first call got, and it describes the same run
 /// `GetDataSourceRun` reports.
 ///
-/// `runStatisticsForAssets` is what the run IMPORTED, read off the run itself, and
-/// `errorMessage` how it went wrong; nothing in this emulator makes a run fail
-/// (`crate::state::data_source_runs`), so no error message is reported.
+/// `runStatisticsForAssets` is what the run IMPORTED and `errorMessage` how it went wrong,
+/// both read off the run itself (`crate::state::data_source_imports`): a run that has only
+/// just been accepted has imported nothing yet and nothing has gone wrong with it.
 fn data_source_run_output(run: &crate::state::DataSourceRun) -> StartDataSourceRunOutput {
     StartDataSourceRunOutput {
         domain_id: run.domain_id.clone(),
@@ -334,7 +348,7 @@ fn data_source_run_output(run: &crate::state::DataSourceRun) -> StartDataSourceR
         r#type: run.run_type.clone(),
         data_source_configuration_snapshot: run.configuration_snapshot.clone(),
         run_statistics_for_assets: run.run_statistics_for_assets(),
-        error_message: None,
+        error_message: run.error_message.clone(),
         created_at: run.created_at(),
         updated_at: run.updated_at(),
         started_at: run.started_at(),

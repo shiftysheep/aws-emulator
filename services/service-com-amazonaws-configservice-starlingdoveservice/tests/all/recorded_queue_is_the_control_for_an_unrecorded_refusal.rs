@@ -126,6 +126,12 @@ const SERVED_AT: &str = "https://127.0.0.1:9297";
 /// the emulator's own endpoint addresses it by.
 const SERVED_AUTHORITY: &str = "127.0.0.1:9297";
 
+/// The endpoint root Amazon SQS reports a queue url at while this emulator is served at
+/// [`SERVED_AT`]: that service's host for the queue's own Region, written in the zone the
+/// served address resolves in (RFC 6761 reserves it for the loopback interface) and carrying
+/// its port — so the url names the service and the Region and still leads back to this process.
+const SERVED_QUEUE_URL_ROOT: &str = "https://sqs.us-east-1.localhost:9297/";
+
 /// IAM, Amazon S3, Amazon SQS and Config over ONE shared engine.
 struct Emulator {
     router: MultiServiceRouter,
@@ -837,12 +843,12 @@ async fn a_recorded_queue_is_identified_by_the_url_the_client_was_handed() {
     let (url, arn) = emulator
         .queue(case, "sim2real-cfg-served", &[("VisibilityTimeout", "137")])
         .await;
-    // The row is only about this addressing while the url the client was handed really names
-    // the endpoint it reached.
+    // The row is only about this addressing while the url the client was handed really leads
+    // back to the endpoint it reached.
     assert!(
-        url.contains(SERVED_AUTHORITY),
-        "case {case:?}: expected Amazon SQS to hand back a url at the endpoint the call \
-         reached, got {url:?}"
+        url.starts_with(SERVED_QUEUE_URL_ROOT),
+        "case {case:?}: expected Amazon SQS to hand back a url under \
+         {SERVED_QUEUE_URL_ROOT:?}, got {url:?}"
     );
 
     // The recorder reads this account's queues through Amazon SQS itself, on a call of its

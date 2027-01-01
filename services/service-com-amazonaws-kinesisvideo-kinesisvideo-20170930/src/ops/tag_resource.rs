@@ -189,6 +189,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one helper beside it (`crate::state::merged_tags_over_ceiling`) that the stream
         // surface asks too. The whole request is refused before anything is written, so a
         // refused call leaves the tag map as it was.
+        //
+        // NO state gate ahead of it, and the model is what says so: this operation's
+        // error set declares no `ResourceInUseException`, so the status of the record the
+        // ARN names — of either index — is not a condition this call can report to its
+        // caller at all. The gate reaches exactly as far as that failure is modeled
+        // ([`crate::state::Stream::is_active`] and its channel twin, where the census is
+        // stated once).
         if crate::state::merged_tags_over_ceiling(
             stored.keys().map(String::as_str),
             input.tags.iter().map(|tag| tag.key.as_str()),

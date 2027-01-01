@@ -112,7 +112,7 @@ fn refused_writes() -> Vec<RefusedWrite> {
 async fn a_write_refused_for_an_absent_alias_states_its_sentence_and_changes_nothing() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
-    create_function(&router, "refused-writes", PUBLISHED_VERSIONS).await;
+    create_function(&router, &engine, "refused-writes", PUBLISHED_VERSIONS).await;
 
     let created = create_alias(
         &router,

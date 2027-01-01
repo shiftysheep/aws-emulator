@@ -285,11 +285,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // The spaces rule is the one refusal a read makes: the service trims the name
-        // and fails a name with spaces between characters with a `ValidationException`,
-        // which `GetParameter` models no error for.
+        // A read is held to two of the name rules before anything is resolved, both answered
+        // with the `ValidationException` this operation models no error for. One is the
+        // spaces rule: the service trims the name and fails a name with spaces between
+        // characters.
         let name = crate::state::trimmed_name(&input.name)
             .map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        // ...and the other is the reserved-prefix rule, read off the name BEFORE the store is
+        // consulted: nothing is published under the prefix a read is held to and no parameter
+        // of the account may carry it ([`crate::state::parameter_names`]), so such a name is
+        // refused as the unusable name it is rather than reported as a parameter that does
+        // not exist — which would send a caller on to create it, a put this service refuses
+        // too.
+        if let Some(why) = crate::state::read_reserved_name_refusal(name) {
+            return Err(crate::scaffolded::Scaffolded::validation(why));
+        }
 
         // `ParameterNotFound` carries NO message: the member is optional and the service
         // sends none for a name it holds no parameter for, so a client comparing the whole

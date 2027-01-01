@@ -10,11 +10,14 @@
 //!   `ValidationException` whose clause QUOTES the value the member held — a map as
 //!   `{<key>=<value>, …}` and a value however long the caller sent it — rather than a summary
 //!   of the collection's size or an elided prefix, since that clause is the only place a
-//!   refusal reports the request's own input back;
+//!   refusal reports the request's own input back, and a constraint one of a MAP's VALUES
+//!   broke is stated at the MAP MEMBER carrying the value shape's whole declared set;
 //! * `UpdateProvisionedProductProperties` "requests updates to the properties of the
 //!   specified provisioned product": a request within those bounds sets the properties it
-//!   names, opens the record of that update and answers that record's status, and the owner
-//!   the properties name is what a read of the provisioned product reports afterwards;
+//!   names, opens the record of that update under the type named after this operation and
+//!   answers that record's status, the owner the properties name is what a read of the
+//!   provisioned product reports afterwards, and the idempotency token it spent is refused for
+//!   that provisioned product from then on;
 //! * a refused request sets nothing: the provisioned product's properties and its record
 //!   history are what they were.
 //!
@@ -42,11 +45,21 @@ const PROPERTY_KEYS: &[&str] = &["OWNER", "LAUNCH_ROLE"];
 /// `PropertyValue`'s declared maximum
 /// (`smithy_query query="shape" shape="PropertyValue"`: `@length` 0..1024).
 const MAX_PROPERTY_VALUE: usize = 1024;
+const MIN_PROPERTY_VALUE: usize = 0;
 
 /// `ProvisionedProductProperties`' declared bounds
 /// (`smithy_query query="shape" shape="ProvisionedProductProperties"`: `@length` 1..100).
 const MAX_PROPERTIES: usize = 100;
 const MIN_PROPERTIES: usize = 1;
+
+/// The `RecordType` a record of a property update carries — the operation this record is the
+/// record of, which `RecordDetail$RecordType`'s own documentation does not list.
+const PROPERTY_RECORD_TYPE: &str = "UPDATE_PROVISIONED_PRODUCT_PROPERTIES";
+
+/// How this operation refuses an idempotency token already spent on a property update of the
+/// provisioned product the request names.
+const REUSED_TOKEN: &str = "Idempotency token has been used before for this provisioned product. \
+                            Please specify a new token";
 
 /// Provision one product and answer `(provisioned product id, provisioned product name)`.
 async fn seed_provisioned_product(router: &MultiServiceRouter, slug: &str) -> (String, String) {
@@ -198,6 +211,23 @@ async fn a_constraint_clause_quotes_the_collection_the_request_carried() {
                 rendered(&info_over)
             ),
         },
+        Row {
+            case: "a value one character past the length its shape declares",
+            operation: "UpdateProvisionedProductProperties",
+            request: json!({
+                "ProvisionedProductId": provisioned_product_id,
+                "ProvisionedProductProperties": {PROPERTY_KEYS[0]: over_value},
+                "IdempotencyToken": "clause-over-value",
+            }),
+            clause: format!(
+                "1 validation error detected: Value '{{{}={over_value}}}' at \
+                 'provisionedProductProperties' failed to satisfy constraint: Map value must \
+                 satisfy constraint: [Member must have length less than or equal to \
+                 {MAX_PROPERTY_VALUE}, Member must have length greater than or equal to \
+                 {MIN_PROPERTY_VALUE}]",
+                PROPERTY_KEYS[0]
+            ),
+        },
     ];
 
     for row in &rows {
@@ -245,24 +275,16 @@ async fn a_constraint_clause_quotes_the_collection_the_request_carried() {
         );
     }
 
-    // The two classes whose clause this suite does NOT pin: a properties map PAST its entry
-    // bound, and a value past the length its shape declares. Both must be refused, with the
-    // status and the error code every constraint refusal of this service carries and a clause
-    // naming the member and the limit the model declares — but the exact rendering AWS states
-    // for them is not established, so the rows below assert the refusal and the limit rather
-    // than freezing this emulator's own text.
-    for (case, properties, limit) in [
-        (
-            "a properties map one entry past its bound",
-            over_entries.clone(),
-            MAX_PROPERTIES,
-        ),
-        (
-            "a value one character past the length its shape declares",
-            json!({PROPERTY_KEYS[0]: over_value}),
-            MAX_PROPERTY_VALUE,
-        ),
-    ] {
+    // The one class whose clause this suite does NOT pin: a properties map PAST its entry
+    // bound. It must be refused, with the status and the error code every constraint refusal of
+    // this service carries and a clause naming the member and the limit the model declares —
+    // but the exact rendering AWS states for it is not established, so the row below asserts
+    // the refusal and the limit rather than freezing this emulator's own text.
+    for (case, properties, limit) in [(
+        "a properties map one entry past its bound",
+        over_entries.clone(),
+        MAX_PROPERTIES,
+    )] {
         let (status, refused) = call(
             &router,
             "UpdateProvisionedProductProperties",
@@ -301,15 +323,28 @@ async fn a_constraint_clause_quotes_the_collection_the_request_carried() {
 
     // ...and a map within every bound is served, so the refusals above are the bounds and
     // not the member. Each row carries only keys `PropertyKey` admits, which is what bounds
-    // how many entries such a map can hold at all.
+    // how many entries such a map can hold at all, and only values that name a resource, which
+    // is what both of those keys take.
     for (case, properties) in [
         (
             "every key the member admits",
-            json!({PROPERTY_KEYS[0]: "first", PROPERTY_KEYS[1]: "second"}),
+            json!({
+                PROPERTY_KEYS[0]: format!("arn:aws:iam::{}:user/first", crate::harness::ACCOUNT_ID),
+                PROPERTY_KEYS[1]: format!(
+                    "arn:aws:iam::{}:role/second",
+                    crate::harness::ACCOUNT_ID
+                ),
+            }),
         ),
         (
-            "a value of exactly the largest length",
-            json!({PROPERTY_KEYS[0]: "o".repeat(MAX_PROPERTY_VALUE)}),
+            "a role name of exactly the largest IAM admits, well within the value bound",
+            json!({
+                PROPERTY_KEYS[1]: format!(
+                    "arn:aws:iam::{}:role/{}",
+                    crate::harness::ACCOUNT_ID,
+                    "r".repeat(64)
+                ),
+            }),
         ),
     ] {
         let (status, answered) = call(
@@ -332,8 +367,9 @@ async fn a_constraint_clause_quotes_the_collection_the_request_carried() {
 
 /// A request within those bounds SETS the properties it names: the response reports the
 /// provisioned product, the properties it now carries and the record of the update, that
-/// record is in the provisioned product's history, and the owner the properties name is what
-/// a read of the provisioned product reports.
+/// record is in the provisioned product's history under the type named after this operation,
+/// the owner the properties name is what a read of the provisioned product reports, and the
+/// token the request spent is refused for that provisioned product afterwards.
 ///
 /// The rows differ along which property is set, how many are set at once and whether the
 /// update adds to or replaces what an earlier one set.
@@ -438,27 +474,34 @@ async fn setting_properties_records_the_update_and_changes_the_owner() {
             row.case
         );
 
-        // The record the update opened is the provisioned product's own, and a repeat of the
-        // request answers that very record rather than opening a second one.
+        // The record the update opened is the provisioned product's own, typed after the
+        // operation it is the record of, and a repeat of the request opens no second one: this
+        // operation's token has to be UNUSED for the provisioned product it names.
         let history = record_history(&router, row.case, &provisioned_product_id).await;
         assert!(
             history
                 .iter()
-                .any(|(id, kind)| id == &record_id && kind == "UPDATE_PROVISIONED_PRODUCT"),
+                .any(|(id, kind)| id == &record_id && kind == PROPERTY_RECORD_TYPE),
             "case {:?}: expected the history to carry {record_id} as the record of the update, \
              got {history:?}",
             row.case
         );
         let (status, again) = call(&router, "UpdateProvisionedProductProperties", &request).await;
         assert_eq!(
-            status, 200,
-            "case {:?}: expected the repeat to be answered, got {status} with {again}",
+            status, 400,
+            "case {:?}: expected the reused token to be refused, got {status} with {again}",
             row.case
         );
         assert_eq!(
-            again["RecordId"].as_str(),
-            Some(record_id.as_str()),
-            "case {:?}: expected the repeat to replay the update's own record, got {again}",
+            error_code(&again),
+            VALIDATION_EXCEPTION,
+            "case {:?}: expected {VALIDATION_EXCEPTION}, got {again}",
+            row.case
+        );
+        assert_eq!(
+            message(&again),
+            REUSED_TOKEN,
+            "case {:?}: expected the reused-token refusal, got {again}",
             row.case
         );
         opened.push(record_id);
@@ -482,12 +525,12 @@ async fn setting_properties_records_the_update_and_changes_the_owner() {
         "expected the owner the last update named, got {searched}"
     );
 
-    // Every update opened its own record, and the refused requests of the suite above opened
-    // none: the history holds exactly the three.
+    // Every update opened its own record, and the refused requests opened none: the history
+    // holds exactly the three.
     let history = record_history(&router, "the whole history", &provisioned_product_id).await;
     let updates: Vec<&String> = history
         .iter()
-        .filter(|(_, kind)| kind == "UPDATE_PROVISIONED_PRODUCT")
+        .filter(|(_, kind)| kind == PROPERTY_RECORD_TYPE)
         .map(|(id, _)| id)
         .collect();
     let mut expected: Vec<&String> = opened.iter().collect();

@@ -3,20 +3,30 @@
 //! @op GetBillingPreferences
 //! Reports the billing preferences stored for ONE feature, straight from this
 //! service's state: the keys `UpdateBillingPreferences` set under that feature, or,
-//! for a history feature, the recorded changes to the feature behind it. The
-//! `PREFERENCE_KEY` filter narrows the keys and `maxResults`/`nextToken`
-//! page through them; a feature nothing has set reports an empty list, and a
-//! feature the caller has no access to (`state::has_feature_access`, the
-//! organization-wide features' gate) is refused 403 `AccessDeniedException`
-//! rather than reported as empty.
+//! for a history feature, the recorded changes to the feature behind it.
+//! `maxResults`/`nextToken` page through them; a feature nothing has set reports
+//! an empty list, and a feature the caller has no access to
+//! (`state::has_feature_access`, the organization-wide features' gate) is
+//! refused 403 `AccessDeniedException` rather than reported as empty.
 //!
-//! The filter is required exactly where the model says it is: the preferences of
-//! a feature that belong to ONE Reserved Instance or Savings Plan rather than to
-//! the account are read by NAMING that benefit, so for such a feature the single
-//! filter value identifies the benefit (`benefit/{ri|sp}/{benefitId}`) and
-//! selects its keys, and a request that carries no such value — or one outside
-//! that form — is refused 400 `ValidationException` rather than answered with
-//! every benefit's keys.
+//! The `PREFERENCE_KEY` filter is read against the FEATURE, which is where the
+//! model states its rule ([`crate::state::feature_supports_filters`]):
+//!
+//! * the preferences of a feature that belong to ONE Reserved Instance or
+//!   Savings Plan rather than to the account are read by NAMING that benefit, so
+//!   for such a feature the single filter value identifies the benefit
+//!   (`benefit/{ri|sp}/{benefitId}`) and selects its keys, and a request that
+//!   carries no such value — or one outside that form — is refused 400
+//!   `ValidationException` rather than answered with every benefit's keys;
+//! * the preferences of the feature whose keys belong to ONE credit are read by
+//!   naming that credit, so each filter value identifies a credit — the
+//!   `credit/{creditId}` form its keys are scoped under — and a value outside
+//!   that form, or one carrying an id no credit ID can be, is refused 400
+//!   `ValidationException` rather than answered with a page;
+//! * every other feature's preferences are the account's own settings, reported
+//!   whole: there is nothing for a filter to select among, so a request that
+//!   sends filter input against one is refused 400 `ValidationException` rather
+//!   than answered with a page its filter never narrowed.
 //!
 //! A `nextToken` this walk cannot resume from is refused 400
 //! `ValidationException` with the one sentence every paginated read of this
@@ -99,7 +109,6 @@
 //! * `ValidationException` (HTTP 400) — The input fails to satisfy the constraints specified
 //!   by an Amazon Web Services service.
 
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 #[allow(unused_imports)]
@@ -214,6 +223,11 @@ const SCOPE_KEY_TERMINATOR: &[u8] = b"\0";
 /// benefit are never the scope of a request that named keys.
 const SCOPE_ONE_BENEFIT: &[u8] = b"\0benefit";
 
+/// What the scope digests before the credits a request of the credit feature
+/// selects, for the same reason: a `PreferenceKey` spells no NUL, so one
+/// request's credits are never the scope digested for another's keys.
+const SCOPE_CREDITS: &[u8] = b"\0credit";
+
 /// The members a `nextToken` of this walk is scoped by, each paired with the
 /// value this request carries for it: the feature whose preferences are paged
 /// and the digest of the filters that narrow them.
@@ -304,66 +318,59 @@ fn validate_filters(input: &GetBillingPreferencesInput) -> Result<(), GetBilling
     Ok(())
 }
 
-/// The preference keys the request's `filters` select, or `None` when they
-/// narrow nothing.
+/// Every value the request's one `PREFERENCE_KEY` filter carries, in the order
+/// it sent them.
 ///
-/// Absent `filters`, and a filter carrying no value, each select everything —
-/// a filter that names nothing to match narrows nothing, as `ListBillingViews`
-/// treats an omitted filter in this same service. A filter that DOES carry
-/// values narrows by them whether or not it spells its name out
-/// ([`is_preference_key_filter`]). Several filters all have to hold, so what
-/// they select is the INTERSECTION of their value sets; the model admits only
-/// one filter per request today, which is that intersection of one.
-///
-/// Each value names the SLOT a key is stored under
-/// ([`crate::state::preference_slot_key`]), so a filter naming a credit selects
-/// that credit's key however it spelled the credit's id — the same reading the
-/// write of such a key makes.
-fn filtered_keys(input: &GetBillingPreferencesInput) -> Option<BTreeSet<Cow<'_, str>>> {
-    let mut selected: Option<BTreeSet<Cow<'_, str>>> = None;
-    for filter in input.filters.iter().flatten() {
-        if !is_preference_key_filter(filter) {
-            continue;
-        }
-        let Some(values) = filter.value.as_deref().filter(|values| !values.is_empty()) else {
-            continue;
-        };
-        let named: BTreeSet<Cow<'_, str>> = values
-            .iter()
-            .map(|value| crate::state::preference_slot_key(value))
-            .collect();
-        selected = Some(match selected {
-            Some(narrowed) => narrowed.intersection(&named).cloned().collect(),
-            None => named,
-        });
-    }
-    selected
+/// Only the values of filters this service supports are read
+/// ([`is_preference_key_filter`], which a filter that omits the optional `name`
+/// still is), and a filter that carries no value names nothing to match.
+fn filter_values(input: &GetBillingPreferencesInput) -> impl Iterator<Item = &str> {
+    input
+        .filters
+        .iter()
+        .flatten()
+        .filter(|filter| is_preference_key_filter(filter))
+        .flat_map(|filter| filter.value.iter().flatten())
+        .map(String::as_str)
+}
+
+/// Whether the request sent filter INPUT at all — a `filters` member carrying a
+/// filter, whatever that filter names and whichever values travel with it.
+fn carries_a_filter(input: &GetBillingPreferencesInput) -> bool {
+    input.filters.iter().flatten().next().is_some()
 }
 
 /// What a request SELECTS from the entries stored under the feature it names.
 ///
 /// The one reading of the request's `filters`, so what a page REPORTS and what
 /// its token is scoped to cannot read them two ways.
-enum Selection<'a> {
-    /// Every entry of the feature: the request's filters narrow nothing.
+enum Selection {
+    /// Every entry of the feature: the request names nothing to match, or the
+    /// feature's preferences are the account's own settings, which are reported
+    /// whole.
     Every,
-    /// Exactly the keys the filter's values name.
-    Keys(BTreeSet<Cow<'a, str>>),
     /// The preference keys of the ONE resource the filter's single value
     /// identifies — how a feature whose preferences belong to a Reserved
     /// Instance or Savings Plan is read, since such a value identifies the
     /// benefit rather than spelling a key of it
     /// ([`crate::state::benefit_identifier`]).
-    Benefit(&'a str),
+    Benefit(String),
+    /// The keys the filter's values select for the feature whose preferences
+    /// belong to a single credit: each value identifies ONE credit, so the
+    /// selection is the keys of the credits named
+    /// ([`crate::state::selected_credit`]).
+    Credits(BTreeSet<String>),
 }
 
-impl Selection<'_> {
+impl Selection {
     /// Whether `entry` is one this selection reports.
     fn matches(&self, entry: &crate::state::PreferenceEntry) -> bool {
         match self {
             Self::Every => true,
-            Self::Keys(keys) => keys.contains(entry.key.as_str()),
             Self::Benefit(identifier) => crate::state::key_of_benefit(identifier, &entry.key),
+            Self::Credits(credits) => credits
+                .iter()
+                .any(|credit_id| crate::state::key_of_credit(credit_id, &entry.key)),
         }
     }
 
@@ -372,59 +379,106 @@ impl Selection<'_> {
     ///
     /// A cursor is a position among the entries the request selects, so a token
     /// is usable only by a request that selects the same ones: the scope covers
-    /// every member that narrows the sequence — the filtered keys, digested in
-    /// one canonical order so two requests naming the same keys in different
-    /// orders share a scope, or the identifier of the one resource whose keys
-    /// the request selects. `maxResults` is deliberately NOT part of it: a page
-    /// size is how much of one walk a caller takes, not which entries the walk
-    /// is over, so a caller may change it between pages.
+    /// every member that narrows the sequence — the identifier of the one
+    /// resource whose keys the request selects, or the credits and options its
+    /// filter names, digested in one canonical order so two requests naming the
+    /// same ones in different orders share a scope. `maxResults` is deliberately
+    /// NOT part of it: a page size is how much of one walk a caller takes, not
+    /// which entries the walk is over, so a caller may change it between pages.
     ///
-    /// A digest rather than the keys themselves, because `filters` carries up to
-    /// ten `PreferenceKey` values of up to 2148 characters — far more than the
-    /// modeled `PageToken` length holds — and the scope only ever has to be
+    /// A digest rather than the values themselves, because `filters` carries up
+    /// to ten `PreferenceKey` values of up to 2148 characters — far more than
+    /// the modeled `PageToken` length holds — and the scope only ever has to be
     /// COMPARED with the one the next request computes. It is the whole digest,
     /// at one width whatever the request's filters are.
     fn scope(&self) -> String {
         let mut digest = ::sha2::Sha256::new();
         match self {
             Self::Every => digest.update(SCOPE_EVERY_KEY),
-            Self::Keys(keys) => {
-                for key in keys {
-                    digest.update(key.as_bytes());
-                    digest.update(SCOPE_KEY_TERMINATOR);
-                }
-            }
             Self::Benefit(identifier) => {
                 digest.update(SCOPE_ONE_BENEFIT);
                 digest.update(identifier.as_bytes());
                 digest.update(SCOPE_KEY_TERMINATOR);
+            }
+            Self::Credits(credits) => {
+                digest.update(SCOPE_CREDITS);
+                for credit_id in credits {
+                    digest.update(credit_id.as_bytes());
+                    digest.update(SCOPE_KEY_TERMINATOR);
+                }
             }
         }
         hex::encode(digest.finalize())
     }
 }
 
-/// What the request selects, or the modeled `ValidationException` for filters
-/// that cannot select anything at all.
+/// What the request selects, or the modeled `ValidationException` for filter
+/// input this feature cannot apply.
 ///
 /// The filters are read against the FEATURE, because the model states the
-/// filter's rule per feature: a feature whose preferences belong to a resource
-/// rather than to the account is read by naming that resource
-/// ([`crate::state::feature_requires_resource_filter`]), so for one of those the
-/// filter is required and its single value has to identify the resource. Every
-/// other feature's preferences are the account's own, and a request that names
-/// no key reports them all.
-fn requested_selection<'a>(
-    input: &'a GetBillingPreferencesInput,
+/// filter's rule per feature:
+///
+/// * a feature whose preferences belong to a Reserved Instance or Savings Plan
+///   is read by naming that benefit
+///   ([`crate::state::feature_requires_resource_filter`]), so for one of those
+///   the filter is required and its single value has to identify the benefit;
+/// * the feature whose preferences belong to a single credit is read by naming
+///   the credit, and a value that names none is refused ([`credit_selection`]);
+/// * every other feature's preferences are the account's own settings, reported
+///   whole — there is nothing for a filter to select among, so filter input sent
+///   against one is refused ([`crate::state::feature_supports_filters`]) rather
+///   than dropped, which would answer a page the filter never narrowed.
+fn requested_selection(
+    input: &GetBillingPreferencesInput,
     feature: &str,
-) -> Result<Selection<'a>, GetBillingPreferencesError> {
+) -> Result<Selection, GetBillingPreferencesError> {
+    // Whether a filter may be sent AT ALL is the feature's answer, so it is given
+    // before anything the filter carries is read: a caller filtering such a
+    // feature has to drop the member, whatever it named.
+    if !crate::state::feature_supports_filters(feature) {
+        if carries_a_filter(input) {
+            return Err(GetBillingPreferencesErrorModeled::ValidationException(
+                crate::state::filtering_unsupported(),
+            )
+            .into());
+        }
+        return Ok(Selection::Every);
+    }
     validate_filters(input)?;
     if crate::state::feature_requires_resource_filter(feature) {
         return benefit_selection(input, feature);
     }
-    Ok(match filtered_keys(input) {
-        Some(keys) => Selection::Keys(keys),
-        None => Selection::Every,
+    credit_selection(input)
+}
+
+/// What a read of the credit feature selects, or the modeled
+/// `ValidationException` (400) for a filter value that selects no credit.
+///
+/// Every value of this feature's filter IDENTIFIES the credit whose keys it
+/// selects — the write of such a key says "For `CREDIT_PREFERENCE_OPTIONS`, all
+/// keys must reference the same `creditId`", so `credit/{creditId}` is the credit
+/// those keys belong to. Both halves of what makes a value one are asked of the
+/// VALUE alone, before any entry is considered
+/// ([`crate::state::selected_credit`]): the form it takes, and whether the id it
+/// carries is one a credit ID can be.
+///
+/// A filter carrying no value names nothing to match and so narrows nothing,
+/// exactly as it does for the features whose preferences are reported whole.
+fn credit_selection(
+    input: &GetBillingPreferencesInput,
+) -> Result<Selection, GetBillingPreferencesError> {
+    let mut credits: BTreeSet<String> = BTreeSet::new();
+    for value in filter_values(input) {
+        let credit_id = crate::state::selected_credit(value).map_err(|refusal| {
+            GetBillingPreferencesError::from(
+                GetBillingPreferencesErrorModeled::ValidationException(refusal),
+            )
+        })?;
+        credits.insert(credit_id.to_string());
+    }
+    Ok(match credits.is_empty() {
+        true => Selection::Every,
+        false => Selection::Credits(credits),
     })
 }
 
@@ -438,17 +492,13 @@ fn requested_selection<'a>(
 /// considered, so the answer does not depend on what the store happens to hold:
 /// a request carrying no value, or more than one, names no benefit, and a value
 /// outside the documented form identifies none.
-fn benefit_selection<'a>(
-    input: &'a GetBillingPreferencesInput,
+fn benefit_selection(
+    input: &GetBillingPreferencesInput,
     feature: &str,
-) -> Result<Selection<'a>, GetBillingPreferencesError> {
+) -> Result<Selection, GetBillingPreferencesError> {
     // Every filter that reached here is the `PREFERENCE_KEY` filter
     // (`validate_filters`), so these are the values the request named.
-    let mut values = input
-        .filters
-        .iter()
-        .flatten()
-        .flat_map(|filter| filter.value.iter().flatten());
+    let mut values = filter_values(input);
     let named = values.next();
     let Some(identifier) = named.filter(|_| values.next().is_none()) else {
         return Err(invalid_field(
@@ -470,7 +520,7 @@ fn benefit_selection<'a>(
             ),
         ));
     }
-    Ok(Selection::Benefit(identifier))
+    Ok(Selection::Benefit(identifier.to_string()))
 }
 
 impl<Eng> GetBillingPreferences<Eng> {
@@ -536,7 +586,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // What the request selects from the feature's entries, refused here if
         // its filters select nothing the model admits — BEHIND the gate above,
         // since a feature this caller cannot reach is refused 403 whatever else
-        // the request carries.
+        // the request carries, and ahead of the store, since every question it
+        // asks is about the request alone.
         let selection = requested_selection(&input, feature)?;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {

@@ -182,8 +182,9 @@ async fn retained_message(
 }
 
 /// Wait until the data plane reports `client_id` disconnected, which is the record the
-/// broker writes when a connection ends. Polled rather than waited on: the broker writes it
-/// when the connection's own task reaches the end of the socket.
+/// broker writes when a connection ends — a record it reports whatever session kind that
+/// connection asked for. Polled rather than waited on: the broker writes it when the
+/// connection's own task reaches the end of the socket.
 async fn await_disconnected(router: &MultiServiceRouter, case: &str, address: &str, client_id: &str) {
     let deadline = tokio::time::Instant::now() + EXCHANGE_DEADLINE;
     loop {

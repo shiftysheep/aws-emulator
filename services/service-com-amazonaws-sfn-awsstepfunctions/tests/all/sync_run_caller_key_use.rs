@@ -95,7 +95,7 @@ const INPUT: &str = r#"{"marker": "least-privilege-caller", "attempt": 1}"#;
 /// for the reason [`SUCCEEDED`] is.
 const NO_RESOURCE_POLICY: &str = "because no resource-based policy allows the kms:Decrypt action";
 const NO_IDENTITY_POLICY: &str = "because no identity-based policy allows the kms:Decrypt action";
-const EXPLICIT_DENY: &str = "with an explicit deny in a resource-based policy.";
+const EXPLICIT_DENY: &str = "with an explicit deny in a resource-based policy";
 
 /// Step Functions, KMS, IAM and STS over ONE engine — the shape `core/router/src/lib.rs`
 /// mounts them in.

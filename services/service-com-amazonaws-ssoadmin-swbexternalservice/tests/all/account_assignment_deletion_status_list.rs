@@ -435,8 +435,8 @@ async fn the_status_filter_selects_exactly_the_rows_in_that_status() {
     }
 }
 
-/// RULE 4 — an unknown instance is a missing resource, and a cursor this enumeration did
-/// not issue is refused.
+/// RULE 4 — an unknown instance is refused as an authorization outcome, and a cursor this
+/// enumeration did not issue is refused.
 #[tokio::test]
 async fn an_unknown_instance_and_a_foreign_cursor_are_refused() {
     let (engine, instance_arn) = organization_engine();
@@ -451,8 +451,8 @@ async fn an_unknown_instance_and_a_foreign_cursor_are_refused() {
     );
     assert_eq!(
         error_code(&body),
-        "ResourceNotFoundException",
-        "case \"an unknown InstanceArn\": expected ResourceNotFoundException, got {body}"
+        "AccessDeniedException",
+        "case \"an unknown InstanceArn\": expected AccessDeniedException, got {body}"
     );
 
     // The cursor this enumeration DID issue, which resumes it.

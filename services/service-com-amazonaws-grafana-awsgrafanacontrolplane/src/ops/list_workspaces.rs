@@ -192,7 +192,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::page_size(input.max_results, crate::state::WORKSPACE_PAGE_LIMIT);
 
         let now = ::std::time::SystemTime::now();
-        let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
         store.settle_all(now);
 
@@ -209,7 +208,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             page_size,
             |(id, _)| Some(id.as_str()),
             |(id, _)| (*id).clone(),
-            |(_, workspace)| workspace.to_summary(&region),
+            |(_, workspace)| workspace.to_summary(ctx),
         );
 
         Ok(ListWorkspacesOutput {

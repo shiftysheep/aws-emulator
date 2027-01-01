@@ -135,11 +135,21 @@ async fn launch_template(
 }
 
 /// The parameters naming one launch template configuration with no overrides.
+///
+/// The version is named because the configuration has to name one: "the launch template version
+/// number, `$Latest`, or `$Default`. You must specify a value, otherwise the request fails"
+/// (`FleetLaunchTemplateSpecificationRequest$Version`).
 fn one_template(template_id: &str) -> Params {
-    vec![p(
-        "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId",
-        template_id,
-    )]
+    vec![
+        p(
+            "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId",
+            template_id,
+        ),
+        p(
+            "LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version",
+            "$Default",
+        ),
+    ]
 }
 
 /// What the store holds about one fleet: the members a report of it carries, read through the
@@ -985,15 +995,17 @@ async fn an_unservable_request_is_refused_and_stores_nothing() {
         Refusal {
             case: "a launch template version the template does not have",
             params: |template_id| {
-                let mut params = one_template(template_id);
-                params.extend([
+                vec![
                     p("TargetCapacitySpecification.TotalTargetCapacity", "1"),
+                    p(
+                        "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId",
+                        template_id,
+                    ),
                     p(
                         "LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version",
                         "99",
                     ),
-                ]);
-                params
+                ]
             },
             status: 400,
             code: "InvalidLaunchTemplateId.VersionNotFound",

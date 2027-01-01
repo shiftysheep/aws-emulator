@@ -136,8 +136,12 @@ pub async fn delivery_role_is_unusable(
     ::service_common::iam_role::role_is_unassumable(ctx, region, role_arn, SERVICE_PRINCIPAL).await
 }
 
-/// The Lambda client a connector endpoint's function is resolved through: the in-process
+/// The Lambda client a connector endpoint's function is reached through: the in-process
 /// callback into this same emulator, at the endpoint of the function's OWN Region.
+///
+/// This crate's ONE Lambda client, so resolving a connector's function
+/// ([`lambda_endpoint_is_absent`]) and invoking it ([`super::connector_activation`]) address
+/// the same endpoint with the same configuration.
 ///
 /// The Region comes off the ARN when the value carries one, since that is the endpoint the
 /// function lives behind, and is read through `service_common`'s one ARN parse, which
@@ -145,7 +149,7 @@ pub async fn delivery_role_is_unusable(
 /// lands in the AUTHORITY of the endpoint URL, so a caller-supplied value outside that
 /// grammar must not reach it. A bare function name carries no Region, so it resolves in the
 /// Region the request was signed for — where this service's own records live.
-fn lambda_client(
+pub(super) fn lambda_client(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     lambda_arn: &str,

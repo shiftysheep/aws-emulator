@@ -26,3 +26,16 @@ pub fn encode_page_token(boundary: &str) -> String {
 pub fn decode_page_token(token: &str) -> Option<String> {
     String::from_utf8(hex::decode(token).ok()?).ok()
 }
+
+/// How this service states that a `NextToken` is not one it issued.
+///
+/// Every paginated read of this service answers such a token with this sentence,
+/// through the one client error the model declares (`BadRequestException`, HTTP
+/// 400). The model declares no error on those operations and documents no text
+/// for this refusal, so the sentence is MediaTailor's own recorded behaviour —
+/// the wording a real `ListChannels` answers a pagination token it did not issue
+/// with — rather than one this emulator chose. The text has NO variable part: it
+/// says the token is not a valid one, and the caller already knows which token
+/// it sent. It lives here, beside the codec that issues and reads the token, so
+/// the paginated reads cannot drift into several accounts of the same refusal.
+pub const INVALID_PAGE_TOKEN_MESSAGE: &str = "Invalid pagination token.";

@@ -62,8 +62,9 @@ async fn assert_refused(
     );
     let code = error_code(&body);
     assert_eq!(
-        code, "IllegalArgumentException",
-        "case {case:?}: expected IllegalArgumentException, got {code:?} in {body}"
+        code, "ValidationException",
+        "case {case:?}: expected the code a page marker nothing can be resumed from is refused \
+         under, got {code:?} in {body}"
     );
     let expected = format!("{REFUSAL_PREFIX}{token}");
     let message = error_message(&body);

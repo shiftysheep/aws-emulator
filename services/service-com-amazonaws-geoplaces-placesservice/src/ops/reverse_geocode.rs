@@ -9,7 +9,9 @@
 //! `AddressNamesMode` picks which of the names the catalog holds for an address
 //! component a result's `Address` carries ([`crate::state::AddressNaming`]): the
 //! normalized names by default, and under `Administrative` the official
-//! administrative name of a US county, its division word included.
+//! administrative name of each component, which for every component this catalog
+//! holds is that same name — a county's own name, without the division word a
+//! display title writes beside it.
 //!
 //! A result's `PostalCodeDetails` are the details of the postal code the result's
 //! own address holds ([`crate::state::postal_code_details`]).
@@ -273,6 +275,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // of nothing else.
         let mut candidates = state.at_position(query_position, input.query_radius);
 
+        let political_view = match crate::state::resolve_political_view(
+            input.political_view.as_deref(),
+        ) {
+            Ok(political_view) => political_view,
+            Err(invalid) => {
+                return Err(ReverseGeocodeErrorModeled::ValidationException(invalid).into())
+            }
+        };
+        let view = political_view.as_deref();
+
         if let Some(filter) = input.filter.as_ref() {
             if let Some(place_types) =
                 crate::state::non_empty(filter.include_place_types.as_deref())
@@ -294,15 +306,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Specifies how address names are returned": the naming the address
         // components of every result come back under.
         let naming = crate::state::AddressNaming::from(input.address_names_mode.as_deref());
-        let political_view = match crate::state::resolve_political_view(
-            input.political_view.as_deref(),
-        ) {
-            Ok(political_view) => political_view,
-            Err(invalid) => {
-                return Err(ReverseGeocodeErrorModeled::ValidationException(invalid).into())
-            }
-        };
-        let view = political_view.as_deref();
         // How this request renders a place it reports BESIDE a result — the
         // crossings near it: under the result's own attribution, language and
         // address naming, so one answer is read in one rendering.

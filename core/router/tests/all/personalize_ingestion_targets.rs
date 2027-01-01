@@ -5,11 +5,18 @@
 //!
 //! RULE: a target the control plane mints over the wire is a target the data plane
 //! resolves, because the create RECORDS it in the registry the ingesting service reads —
-//! the dataset ARN `CreateDataset` answers with, and the tracking id it provides with an
+//! the dataset ARN `CreateDataset` answers with, the tracking id it provides with an
 //! Action interactions dataset ("The ID of the event tracker for an Action interactions
-//! dataset. You specify the tracker's ID in the `PutActionInteractions` API operation").
-//! A delete un-records it, and a target no create ever minted is refused as the input
-//! fault it is: `InvalidInputException` (400), never a not-found.
+//! dataset. You specify the tracker's ID in the `PutActionInteractions` API operation"),
+//! and the tracking id `CreateEventTracker` answers with ("The ID of the event tracker.
+//! Include this ID in requests to the PutEvents API"). A delete un-records it, and a
+//! target no create ever minted is refused as the input fault it is:
+//! `InvalidInputException` (400), never a not-found.
+//!
+//! So NO kind of target needs in-process seeding of the ingestion registry: each one is
+//! obtainable over the wire from the control-plane create that mints it, and withdrawn by
+//! the delete that destroys it — `CreateDataset`/`DeleteDataset` for a dataset ARN,
+//! `CreateEventTracker`/`DeleteEventTracker` for a tracker's tracking id.
 //!
 //! The ingestion API carries no dataset definition — a `PutItems` names an ARN and
 //! nothing else — so the two services can only agree because the control plane recorded
@@ -258,18 +265,25 @@ async fn await_active(
     }
 }
 
-/// Create a dataset group, wait for it to be `ACTIVE`, and return its ARN.
-async fn create_active_group(router: &MultiServiceRouter, name: &str) -> String {
+/// Start a dataset group create and return its ARN, WITHOUT waiting for the clock that
+/// create starts: a table that needs one group per row starts them all before awaiting
+/// any, so the rows share one span instead of queueing one span each.
+async fn start_dataset_group(router: &MultiServiceRouter, name: &str) -> String {
     let created = control(router, "CreateDatasetGroup", json!({"name": name})).await;
     assert_eq!(
         created.status, 200,
         "case {name:?}: expected CreateDatasetGroup to answer 200, got {} with body {}",
         created.status, created.body
     );
-    let arn = created.body["datasetGroupArn"]
+    created.body["datasetGroupArn"]
         .as_str()
         .unwrap_or_else(|| panic!("case {name:?}: expected a datasetGroupArn, got {}", created.body))
-        .to_owned();
+        .to_owned()
+}
+
+/// Create a dataset group, wait for it to be `ACTIVE`, and return its ARN.
+async fn create_active_group(router: &MultiServiceRouter, name: &str) -> String {
+    let arn = start_dataset_group(router, name).await;
     await_active(
         router,
         "DescribeDatasetGroup",
@@ -282,15 +296,15 @@ async fn create_active_group(router: &MultiServiceRouter, name: &str) -> String 
     arn
 }
 
-/// Create a dataset of `dataset_type`, wait for it to be `ACTIVE`, and return its ARN
-/// together with the `trackingId` the describe reports for it (absent for every type but
-/// Action interactions).
-async fn create_active_dataset(
+/// Create a dataset of `dataset_type` and return its ARN, WITHOUT waiting for the clock
+/// that create starts — what a caller does when it only needs the dataset to EXIST, as
+/// `CreateEventTracker`'s Item interactions precondition does.
+async fn start_dataset(
     router: &MultiServiceRouter,
     group_arn: &str,
     schema_arn: &str,
     dataset_type: &str,
-) -> (String, Option<String>) {
+) -> String {
     let created = control(
         router,
         "CreateDataset",
@@ -307,7 +321,7 @@ async fn create_active_dataset(
         "case {dataset_type:?}: expected CreateDataset to answer 200, got {} with body {}",
         created.status, created.body
     );
-    let arn = created.body["datasetArn"]
+    created.body["datasetArn"]
         .as_str()
         .unwrap_or_else(|| {
             panic!(
@@ -315,7 +329,19 @@ async fn create_active_dataset(
                 created.body
             )
         })
-        .to_owned();
+        .to_owned()
+}
+
+/// Create a dataset of `dataset_type`, wait for it to be `ACTIVE`, and return its ARN
+/// together with the `trackingId` the describe reports for it (absent for every type but
+/// Action interactions).
+async fn create_active_dataset(
+    router: &MultiServiceRouter,
+    group_arn: &str,
+    schema_arn: &str,
+    dataset_type: &str,
+) -> (String, Option<String>) {
+    let arn = start_dataset(router, group_arn, schema_arn, dataset_type).await;
     let described = await_active(
         router,
         "DescribeDataset",
@@ -606,4 +632,235 @@ async fn the_data_plane_ingests_into_the_targets_the_control_plane_minted_and_re
         interactions.error_code(),
         interactions.body
     );
+}
+
+/// The rows of the TRACKER half: the tracker's name, the dataset group it is created in,
+/// and how many events one `PutEvents` call streams through it.
+///
+/// They differ along what the rule generalises over. The names span the forms the create's
+/// member allows (`CreateEventTracker$name`, `Name`, len 1..63, pattern
+/// `^[a-zA-Z0-9][a-zA-Z0-9\-_]*$`): a hyphenated name, an underscored one with capitals,
+/// and a single character. The batch sizes span the modelled batch
+/// (`PutEvents$eventList`, len 1..10): one event, several, and the maximum. One group per
+/// row, because "only one event tracker can be associated with a dataset group".
+const TRACKER_ROWS: [(&str, &str, usize); 3] = [
+    ("tracker-alpha", "wire-tracker-dsg-alpha", 1),
+    ("Tracker_Beta", "wire-tracker-dsg-beta", 4),
+    ("g", "wire-tracker-dsg-gamma", 10),
+];
+
+/// One event tracker created over the wire, and what this suite has streamed through it.
+struct WireTracker {
+    /// The row it was created from, for the assertion messages.
+    case: &'static str,
+    /// The ARN `DeleteEventTracker` withdraws it by.
+    arn: String,
+    /// The id `PutEvents` addresses it by.
+    tracking_id: String,
+    /// The dataset group the create associated it with.
+    group: String,
+    /// How many events have been streamed through it so far.
+    streamed: usize,
+}
+
+/// One `PutEvents` body: `count` item interactions for `tracking_id`, each carrying the two
+/// members the model requires of an event (`eventType` and `sentAt`).
+fn events_body(tracking_id: &str, count: usize) -> Value {
+    json!({
+        "trackingId": tracking_id,
+        "sessionId": "session-1",
+        "userId": "user-1",
+        "eventList": (0..count)
+            .map(|index| json!({
+                "eventType": "click",
+                "sentAt": 1_764_000_000.0 + index as f64,
+                "itemId": format!("item-{index}"),
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// What the ingestion store holds for `tracking_id`: how many events arrived through it and
+/// the dataset group whoever registered it recorded. `None` when the registry does not
+/// resolve the id at all.
+fn ingested_through(
+    engine: &Arc<engine::InMemoryEngine>,
+    tracking_id: &str,
+) -> Option<(usize, Option<String>)> {
+    ingestion_state(&**engine)
+        .expect("the ingestion store")
+        .lock()
+        .event_tracker_mut(tracking_id)
+        .map(|tracker| (tracker.events.len(), tracker.dataset_group_arn.clone()))
+}
+
+#[tokio::test]
+async fn put_events_ingests_through_a_tracking_id_create_event_tracker_minted_over_the_wire() {
+    // What a put answers for a `trackingId` the registry does not resolve. Written out here
+    // rather than taken from the ingesting crate, so this suite grades the wording itself:
+    // fixed text naming the member, with the account the call is authenticated to as its one
+    // variable part — never the submitted id.
+    let refusal = format!(
+        "Invalid trackingId in account {}",
+        engine::emulator_account_id()
+    );
+
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = build_router(&engine);
+
+    // One dataset group per row. All of them are started before any is awaited, so the rows
+    // share one create span instead of queueing one span each.
+    let mut groups: Vec<(&str, usize, String)> = Vec::new();
+    for (tracker_name, group_name, events) in TRACKER_ROWS {
+        groups.push((
+            tracker_name,
+            events,
+            start_dataset_group(&router, group_name).await,
+        ));
+    }
+    for (case, _, group) in &groups {
+        await_active(
+            &router,
+            "DescribeDatasetGroup",
+            "datasetGroupArn",
+            "datasetGroup",
+            group,
+            case,
+        )
+        .await;
+    }
+
+    // "Amazon Personalize then appends the event data to the Item interactions dataset of the
+    // dataset group you specify in your event tracker", so the tracker's create wants that
+    // dataset in the group. ONE schema serves all three groups: a schema belongs to the
+    // account and states the Interactions fields, not a group.
+    let schema = create_schema(&router, "Interactions").await;
+    for (_, _, group) in &groups {
+        start_dataset(&router, group, &schema, "Interactions").await;
+    }
+
+    // The create answers a tracking id, and that id RESOLVES on the data plane straight
+    // away: the whole batch is ingested through it with nothing seeded in process.
+    let mut trackers: Vec<WireTracker> = Vec::new();
+    for (case, events, group) in groups {
+        let created = control(
+            &router,
+            "CreateEventTracker",
+            json!({"name": case, "datasetGroupArn": group}),
+        )
+        .await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: expected CreateEventTracker to answer 200, got {} with body {}",
+            created.status, created.body
+        );
+        let tracking_id = created.body["trackingId"].as_str().unwrap_or_default().to_owned();
+        let arn = created.body["eventTrackerArn"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(
+            !tracking_id.is_empty() && !arn.is_empty(),
+            "case {case:?}: expected the create to answer both a trackingId and an \
+             eventTrackerArn, got {}",
+            created.body
+        );
+        assert!(
+            trackers
+                .iter()
+                .all(|earlier: &WireTracker| earlier.tracking_id != tracking_id),
+            "case {case:?}: expected a tracking id of its own, got {tracking_id:?} again"
+        );
+
+        let put = ingest(&router, "/events", events_body(&tracking_id, events)).await;
+        assert_eq!(
+            (put.status, put.error_code().as_str()),
+            (200, ""),
+            "case {case:?}: expected {events} event(s) through the tracking id the control \
+             plane just minted to answer HTTP 200, got {} {:?} with body {}",
+            put.status,
+            put.error_code(),
+            put.body
+        );
+        let stored = ingested_through(&engine, &tracking_id);
+        assert_eq!(
+            stored,
+            Some((events, Some(group.clone()))),
+            "case {case:?}: expected the registry to hold {events} event(s) against the \
+             tracker's own dataset group, got {stored:?}"
+        );
+
+        trackers.push(WireTracker {
+            case,
+            arn,
+            tracking_id,
+            group,
+            streamed: events,
+        });
+    }
+
+    // The delete withdraws exactly the tracker it names: its tracking id stops resolving and
+    // is refused as the input fault it is, while every tracker still created goes on
+    // ingesting.
+    for index in 0..trackers.len() {
+        let (case, arn, tracking_id) = {
+            let deleted = &trackers[index];
+            (
+                deleted.case,
+                deleted.arn.clone(),
+                deleted.tracking_id.clone(),
+            )
+        };
+        let deleted = control(
+            &router,
+            "DeleteEventTracker",
+            json!({"eventTrackerArn": arn}),
+        )
+        .await;
+        assert_eq!(
+            deleted.status, 200,
+            "case {case:?}: expected DeleteEventTracker to answer 200, got {} with body {}",
+            deleted.status, deleted.body
+        );
+
+        let put = ingest(&router, "/events", events_body(&tracking_id, 1)).await;
+        assert_eq!(
+            (put.status, put.error_code().as_str(), put.message()),
+            (400, "InvalidInputException", refusal.as_str()),
+            "case {case:?}: expected a put through the DELETED tracker to be refused as an \
+             unresolvable trackingId, got {} {:?} with body {}",
+            put.status,
+            put.error_code(),
+            put.body
+        );
+        let gone = ingested_through(&engine, &tracking_id);
+        assert!(
+            gone.is_none(),
+            "case {case:?}: expected the delete to withdraw the tracking id from the registry, \
+             got {gone:?}"
+        );
+
+        for surviving in trackers.iter_mut().skip(index + 1) {
+            let still_there = surviving.case;
+            let put = ingest(&router, "/events", events_body(&surviving.tracking_id, 1)).await;
+            assert_eq!(
+                (put.status, put.error_code().as_str()),
+                (200, ""),
+                "case {still_there:?}: expected a tracker that was NOT deleted to go on \
+                 ingesting, got {} {:?} with body {}",
+                put.status,
+                put.error_code(),
+                put.body
+            );
+            surviving.streamed += 1;
+            let expected = surviving.streamed;
+            let stored = ingested_through(&engine, &surviving.tracking_id);
+            assert_eq!(
+                stored,
+                Some((expected, Some(surviving.group.clone()))),
+                "case {still_there:?}: expected {expected} event(s) ingested through it, got \
+                 {stored:?}"
+            );
+        }
+    }
 }

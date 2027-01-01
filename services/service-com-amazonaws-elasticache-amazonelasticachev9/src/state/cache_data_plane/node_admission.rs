@@ -115,7 +115,7 @@ pub fn node_placement(
                 vpc_id: placement.vpc_id.clone(),
                 subnet_ids: Vec::new(),
                 group_ids: cluster.security_group_ids.clone(),
-                port: u16::try_from(cluster.engine_port).unwrap_or_default(),
+                port: u16::try_from(cluster.endpoint_port).unwrap_or_default(),
             })
         }
         CacheIdentity::ServerlessCache { name } | CacheIdentity::ServerlessCacheReader { name } => {

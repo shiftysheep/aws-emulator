@@ -422,12 +422,22 @@ async fn a_created_component_is_read_back_from_what_was_stored() {
             "case {case:?}: GetComponent must report exactly what CreateComponent persisted"
         );
 
-        for (member, expected) in data.as_object().expect("each case is a JSON object") {
+        for (member, submitted) in data.as_object().expect("each case is a JSON object") {
+            // A reported `ComponentProperty` carries its `bindings` map and its `concat` list,
+            // empty where the create supplied neither, so the member the create carried is
+            // read back in that reported form
+            // (`component_property_reported_members.rs` pins the rule and spells the form). The
+            // expectation keeps its own member name, which is where that walk reads the shape
+            // off.
+            let expected = crate::component_property_reported_members::reported_document(
+                &json!({ member: submitted }),
+            )[member]
+                .clone();
             let observed = at(&read.body, &format!("/{member}"));
             assert_eq!(
-                &observed, expected,
-                "case {case:?}: member {member:?} was created as {expected:?} but \
-                 GetComponent reports {observed:?}"
+                observed, expected,
+                "case {case:?}: member {member:?} was created as {submitted:?}, so GetComponent \
+                 must report {expected:?}, got {observed:?}"
             );
         }
     }
@@ -651,14 +661,25 @@ async fn list_components_pages_over_one_stable_order() {
         whole.body
     );
 
-    // One past each published bound of `maxResults` is refused at the boundary.
-    for page_size in [MAX_RESULTS_FLOOR - 1, MAX_RESULTS_CEILING + 1] {
-        let refused = list(&router, &format!("?maxResults={page_size}")).await;
+    // A value outside each published bound of `maxResults` is admitted and served a page:
+    // this endpoint does not hold a request to the modelled `@range`, so the asked-for size
+    // is held to this operation's own published ceiling instead.
+    for (page_size, expected) in [
+        (MAX_RESULTS_FLOOR - 1, MAX_RESULTS_FLOOR as usize),
+        (MAX_RESULTS_CEILING + 1, created.len()),
+    ] {
+        let served = list(&router, &format!("?maxResults={page_size}")).await;
         assert_eq!(
-            refused.status, 400,
-            "case maxResults={page_size}: a value outside @range(1, 100) must be refused, got \
+            served.status, 200,
+            "case maxResults={page_size}: a value outside @range(1, 100) must be served, got \
              {} with {:?}",
-            refused.status, refused.body
+            served.status, served.body
+        );
+        assert_eq!(
+            listed_ids(&served).len(),
+            expected,
+            "case maxResults={page_size}: the page must carry {expected} components, got {:?}",
+            listed_ids(&served)
         );
     }
 
@@ -877,6 +898,15 @@ async fn update_component_merges_only_the_members_the_request_carries() {
         );
 
         let after = get(&router, &id).await.body;
+        // The member the patch wrote is reported in the form a reported component carries —
+        // every `ComponentProperty` in it with its `bindings` map and its `concat` list
+        // (`component_property_reported_members.rs` pins that rule). The expectation is put
+        // back under its own member name so the walk that states the form sees where it sits.
+        let member = pointer.trim_start_matches('/');
+        let expected = crate::component_property_reported_members::reported_document(
+            &json!({ member: expected }),
+        )[member]
+            .clone();
         assert_eq!(
             at(&after, pointer),
             expected,

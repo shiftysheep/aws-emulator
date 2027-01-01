@@ -125,6 +125,11 @@ pub struct ParallelData {
     pub s3_uri: String,
     pub format: String,
     pub encryption_key: Option<EncryptionKey>,
+    /// The grant this service holds on [`ParallelData::encryption_key`]'s key,
+    /// for a resource whose create took one — the authorization that lets this
+    /// service seal the resource's files under that key, retired again when the
+    /// resource is deleted.
+    pub key_grant: Option<super::customer_key::KeyGrant>,
     pub imported_data_size: i64,
     pub imported_record_count: i64,
     pub failed_record_count: i64,
@@ -372,6 +377,7 @@ pub async fn store_auxiliary_report(
     region: &str,
     name: &str,
     warnings: &[String],
+    sealing_key: Option<&str>,
 ) {
     let bucket = auxiliary_bucket(region);
     let key = auxiliary_object_key(name);
@@ -381,7 +387,15 @@ pub async fn store_auxiliary_report(
         return;
     }
     ensure_bucket(&client, &bucket, region).await;
-    store_object(&client, &bucket, &key, auxiliary_report(warnings), "text/csv").await;
+    store_object(
+        &client,
+        &bucket,
+        &key,
+        auxiliary_report(warnings),
+        "text/csv",
+        sealing_key,
+    )
+    .await;
 }
 
 /// Take the auxiliary report of a deleted resource back: the resource is gone,
@@ -430,6 +444,7 @@ pub fn imported_record(
     description: Option<String>,
     config: &ParallelDataConfig,
     encryption_key: Option<EncryptionKey>,
+    key_grant: Option<super::customer_key::KeyGrant>,
     client_token: &str,
     tags: Vec<Tag>,
     now: SystemTime,
@@ -459,6 +474,7 @@ pub fn imported_record(
         s3_uri: config.s3_uri.clone().unwrap_or_default(),
         format: config.format.clone().unwrap_or_default(),
         encryption_key,
+        key_grant,
         imported_data_size: imported.map_or(0, |parsed| counted_long(parsed.imported_characters())),
         imported_record_count: imported.map_or(0, |parsed| counted_long(parsed.entries.len())),
         failed_record_count: 0,

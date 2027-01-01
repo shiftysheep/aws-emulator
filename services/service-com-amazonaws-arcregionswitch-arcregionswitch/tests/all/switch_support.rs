@@ -790,6 +790,82 @@ pub(crate) async fn update_step(
 /// applies what the clock WOULD owe at a later instant rather than sleeping to it.
 pub(crate) const PAST_THE_WINDOW: Duration = Duration::from_secs(120);
 
+/// The bytes every PDF document opens with.
+pub(crate) const PDF_HEADER: &[u8] = b"%PDF-";
+
+/// The scheme an execution report's reported location is written with.
+pub(crate) const S3_SCHEME: &str = "s3://";
+
+/// The bucket and the key an `s3://` location names, for a case that reads the object back
+/// out of the object store.
+pub(crate) fn object_address(location: &str) -> (String, String) {
+    let tail = location.strip_prefix(S3_SCHEME).unwrap_or(location);
+    let (bucket, key) = tail.split_once('/').unwrap_or((tail, ""));
+    (bucket.to_string(), key.to_string())
+}
+
+/// The text a PDF document SHOWS, one line per shown string, in the order the pages show
+/// them.
+///
+/// The document is written with the Base-14 Helvetica face and uncompressed content
+/// streams, so each line of it is a literal string followed by the show operator; this reads
+/// those back without a layout engine, which is what lets a case assert on what a reader of
+/// the document would see.
+pub(crate) fn pdf_shown_text(document: &[u8]) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut index = 0_usize;
+    while index < document.len() {
+        if document[index] != b'(' {
+            index += 1;
+            continue;
+        }
+        let mut shown: Vec<u8> = Vec::new();
+        let mut cursor = index + 1;
+        let mut closed = None;
+        while cursor < document.len() {
+            match document[cursor] {
+                // A literal string escapes its own delimiters and the escape itself.
+                b'\\' if cursor + 1 < document.len() => {
+                    shown.push(document[cursor + 1]);
+                    cursor += 2;
+                }
+                b')' => {
+                    closed = Some(cursor);
+                    break;
+                }
+                byte => {
+                    shown.push(byte);
+                    cursor += 1;
+                }
+            }
+        }
+        let Some(closed) = closed else { break };
+        let after = document[closed + 1..]
+            .iter()
+            .position(|byte| !byte.is_ascii_whitespace())
+            .unwrap_or_default();
+        if document[closed + 1 + after..].starts_with(b"Tj") {
+            lines.push(String::from_utf8_lossy(&shown).to_string());
+        }
+        index = closed + 1;
+    }
+    lines.join("\n")
+}
+
+/// The report one delivered document carries: the PDF's own lines, read back as the
+/// structured report they were assembled from.
+pub(crate) fn report_document(case: &str, document: &[u8]) -> Value {
+    assert!(
+        document.starts_with(PDF_HEADER),
+        "case {case:?}: expected a PDF document, got {:?}",
+        String::from_utf8_lossy(&document[..document.len().min(16)])
+    );
+    let shown = pdf_shown_text(document);
+    serde_json::from_str(&shown).unwrap_or_else(|error| {
+        panic!("case {case:?}: expected the document to carry the report, got {error} from {shown}")
+    })
+}
+
 /// Drive a fresh plan whose `activate` workflow runs `gates` — `(step name,
 /// timeoutMinutes)` manual-approval steps, in order — to the instant after the window of
 /// the gate at `undecided` has closed with nobody deciding it, every gate before it having

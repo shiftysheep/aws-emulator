@@ -20,7 +20,7 @@
 //! service actually publishes, including the ones with one release only and the ones whose
 //! newest release sits in a later major line.
 
-use serde_json::{json, Value};
+use serde_json::json;
 
 use crate::harness::{
     call, create_entry, create_profile, emulator, id_of, published_extension_ids,
@@ -64,8 +64,9 @@ async fn published_releases(
 }
 
 /// RULE: an entry reports the extension's newest published release as its `latestVersion`
-/// whatever its version policy selects, and an entry that states no policy holds none and
-/// runs that newest release.
+/// whatever its version policy selects, and an entry that states no policy is created under
+/// the service's own — automatic updates within the MAJOR of the release it resolved — and runs
+/// that newest release.
 ///
 /// Two rows per extension — one entry pinned by an exact selector to the OLDEST release the
 /// extension published, one stating no policy at all — so the cases differ along the number
@@ -128,7 +129,8 @@ async fn an_entry_is_told_the_extensions_latest_release_whatever_it_runs() {
              the policy selects it, got {pinned}"
         );
 
-        // An entry that constrains nothing: it holds no policy and runs the newest release.
+        // An entry that constrains nothing: it is created under the service's own policy and
+        // runs the newest release.
         let open_profile = format!("unconstrained-{row:02}");
         create_profile(&router, &open_profile).await;
         let (status, open) = create_entry(&router, &open_profile, extension, json!({})).await;
@@ -138,8 +140,15 @@ async fn an_entry_is_told_the_extensions_latest_release_whatever_it_runs() {
         );
         assert_eq!(
             open["versionPolicy"],
-            Value::Null,
-            "case {extension:?}: an entry that states no policy holds none, got {open}"
+            json!({
+                "updateStrategy": "AUTOMATIC",
+                "versionSelector": format!(
+                    "{}.x.x",
+                    newest.split('.').next().unwrap_or_default()
+                ),
+            }),
+            "case {extension:?}: an entry that states no policy is created under the \
+             service's own, got {open}"
         );
         assert_eq!(
             (&open["resolvedVersion"], &open["latestVersion"]),

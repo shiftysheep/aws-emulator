@@ -34,20 +34,35 @@ pub fn workflow_update_names_a_change(input: &UpdateWorkflowInput) -> bool {
 /// class is the WHOLE statement: the document with no member at all, `{}`, which states that
 /// the refusal states no sentence — RECORDED: the attachment delete of a name the asset holds
 /// nothing under reaches an SDK as that document rather than as no text at all. A refusal that
-/// DOES state a sentence states the sentence itself, with nothing wrapping it
-/// ([`form_type_not_found_message`] and every other wording below).
+/// DOES state a sentence writes that sentence as the one member of the same document
+/// ([`catalog_refusal_document`]).
 pub fn empty_catalog_refusal_document() -> String {
     ::serde_json::json!({}).to_string()
+}
+
+/// The refusal BODY that catalog writes for a refusal that DOES state a sentence: the document
+/// whose one member states it, `{"Message":"<sentence>"}`.
+///
+/// RECORDED: the text an SDK surfaces for a refusal of this surface is that whole DOCUMENT and
+/// not the bare sentence — the catalog behind the front end answers in a document of its own, and
+/// the front end carries that document out as the text of its own refusal
+/// ([`crate::service::metadata_front_door`]). The document stating no member at all
+/// ([`empty_catalog_refusal_document`]) is the same document for a refusal whose class is the
+/// whole statement, which is what pins the form: the two differ only in whether the sentence is
+/// there to state.
+///
+/// `sentence` is the text's one variable part and is the sentence the catalog stated
+/// ([`form_type_not_found_message`] and every other wording below).
+pub fn catalog_refusal_document(sentence: &str) -> String {
+    ::serde_json::json!({ "Message": sentence }).to_string()
 }
 
 /// The message the catalog's metadata form type surface refuses an identifier it holds no
 /// form type under with: the value of that refusal's `EntityNotFoundException$Message`.
 ///
-/// The member's value is the SENTENCE itself, as the model declares it — every error shape
-/// these operations raise declares one `Message` member targeting a plain string, and RECORDED:
-/// the 400 a refusal of one of these resources is answered with carries that sentence in
-/// `$.Message`, which is the text every SDK surfaces verbatim. Nothing re-serializes it into a
-/// document of its own.
+/// The SENTENCE the catalog states, which the front end serving this surface carries out as the
+/// one member of the refusal document it reports in `$.Message`
+/// ([`catalog_refusal_document`]).
 ///
 /// `identifier` is the text's one variable part and is taken from the request.
 ///
@@ -62,7 +77,7 @@ pub fn form_type_not_found_message(identifier: &str) -> String {
 /// glossary under with: the value of that refusal's `EntityNotFoundException$Message`.
 ///
 /// Worded the way this surface words a miss, exactly as the form type one above does
-/// ([`form_type_not_found_message`]): the member carries the sentence itself, and the resource
+/// ([`form_type_not_found_message`]): the wording is the sentence itself, and the resource
 /// is named as the service names it, a business glossary.
 ///
 /// `identifier` is the text's one variable part and is taken from the request.
@@ -79,7 +94,7 @@ pub fn glossary_not_found_message(identifier: &str) -> String {
 /// under carries: the value of that refusal's `AlreadyExistsException$Message`.
 ///
 /// Worded the way this surface words every refusal about an entity
-/// ([`glossary_not_found_message`], [`form_type_not_found_message`]): the member carries the
+/// ([`glossary_not_found_message`], [`form_type_not_found_message`]): the wording is the
 /// sentence itself. It names the glossary the write asked for, in single quotes, which is its
 /// one variable part.
 ///
@@ -1060,7 +1075,7 @@ pub struct AssetAttachment {
     /// of the asset reports the DOCUMENT that text carries ([`compact_json_content`]).
     pub content: String,
     /// The `ClientToken` of the write that last stored this attachment, when it carried one,
-    /// so a retry of that very write is answered with this record rather than rewriting it.
+    /// so a read of the record says which request's content the slot is holding.
     pub client_token: Option<String>,
 }
 

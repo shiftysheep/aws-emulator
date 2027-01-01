@@ -18,7 +18,9 @@
 //!   `UntagResource` alike, never a 501 and never a success;
 //! * that 404 carries the service's SINGLE not-found template, built from the input member
 //!   that named the missing resource — the same wording the id-keyed lookups answer with;
-//! * a read changes nothing a later caller sees.
+//! * a read changes nothing a later caller sees;
+//! * an `UntagResource` is not bounded by how MANY keys `TagKeyList` publishes — it removes
+//!   every key it names — while each key is still held to the length its own shape admits.
 //!
 //! What `UntagResource` REMOVES, and that removing is idempotent, is asserted in
 //! `tests/all/resource_tagging.rs`.
@@ -801,6 +803,155 @@ async fn reading_tags_changes_nothing_a_later_caller_sees() {
             rows_before,
             "case {case:?}: a read must not add or drop a tag row, got {} (was {rows_before})",
             emulator.stored_tag_rows()
+        );
+    }
+}
+
+/// RULE: how MANY keys an untag names is not bounded by the maximum `TagKeyList` publishes —
+/// removing keys cannot grow a resource past the per-resource tag quota, so the call is served
+/// whatever the number and removes every key it names — while each KEY is still held to the
+/// length its own shape admits, and a refusal leaves the stored tags alone.
+///
+/// The rows differ along what the rule generalises over: how many keys the call names (one, as
+/// many as the list publishes, one past that, and far past it) and how many of them the
+/// resource actually carries.
+#[tokio::test]
+async fn an_untag_is_not_bounded_by_the_number_of_keys_the_list_publishes() {
+    let emulator = Emulator::new();
+
+    // (case, how many keys the call names)
+    let rows: Vec<(String, usize)> = vec![
+        ("one key".to_string(), 1),
+        (format!("{MAX_TAGS} keys, the published maximum"), MAX_TAGS),
+        (
+            format!("{} keys, one past the published maximum", MAX_TAGS + 1),
+            MAX_TAGS + 1,
+        ),
+        (
+            format!("{} keys, far past the published maximum", MAX_TAGS * 4),
+            MAX_TAGS * 4,
+        ),
+    ];
+
+    for (index, (case, named)) in rows.into_iter().enumerate() {
+        // The resource carries as many tags as it may; the call names those keys and goes on
+        // naming keys it does not carry, so the row past the published maximum is a request
+        // only the number of keys makes unusual.
+        let held = tag_map(MAX_TAGS);
+        let (_, arn) = emulator
+            .create_definition(&format!("untag-count-{index}"), &held)
+            .await;
+        let keys: Vec<String> = (0..named).map(|key| format!("key-{key}")).collect();
+        let borrowed: Vec<&str> = keys.iter().map(String::as_str).collect();
+
+        let untagged = emulator.untag_resource(&arn, &borrowed).await;
+        assert_eq!(
+            (untagged.status, untagged.error_code.as_deref()),
+            (TAG_MUTATION_STATUS, None),
+            "case {case:?}: expected HTTP {TAG_MUTATION_STATUS} from UntagResource, got {} {:?} \
+             {}",
+            untagged.status,
+            untagged.error_code,
+            untagged.body
+        );
+
+        // Every key the call named is gone, and every key it did not name is still there.
+        let listed = emulator.list_tags(&arn).await;
+        let remaining = listed
+            .member("tags")
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let expected: serde_json::Map<String, Value> = held
+            .as_object()
+            .expect("a tag map is an object")
+            .iter()
+            .filter(|(key, _)| !keys.contains(key))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        assert_eq!(
+            remaining, expected,
+            "case {case:?}: the untag must remove exactly the keys it named, got {}",
+            listed.body
+        );
+    }
+}
+
+/// RULE, the other half: a key outside the length its own shape admits is refused with the
+/// modelled client-input error, and the resource keeps every tag it had — the bound the service
+/// does apply to a key list, where the one on its LENGTH it does not.
+#[tokio::test]
+async fn an_untag_naming_a_key_no_tag_key_may_be_is_refused_and_changes_nothing() {
+    let emulator = Emulator::new();
+    let held = json!({ "team": "iot" });
+
+    // (case, the keys the call names, whether it is refused)
+    let rows: Vec<(String, Vec<String>, bool)> = vec![
+        (
+            format!("a key at the maximum length of {MAX_TAG_KEY_LEN}"),
+            vec!["k".repeat(MAX_TAG_KEY_LEN)],
+            false,
+        ),
+        (
+            "a key one character past the maximum".to_string(),
+            vec!["k".repeat(MAX_TAG_KEY_LEN + 1)],
+            true,
+        ),
+        (
+            "an over-long key beside keys the resource carries".to_string(),
+            vec!["team".to_string(), "k".repeat(MAX_TAG_KEY_LEN + 1)],
+            true,
+        ),
+    ];
+
+    for (index, (case, keys, refused)) in rows.into_iter().enumerate() {
+        let (_, arn) = emulator
+            .create_definition(&format!("untag-key-{index}"), &held)
+            .await;
+        let borrowed: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let untagged = emulator.untag_resource(&arn, &borrowed).await;
+
+        if refused {
+            assert_eq!(
+                (untagged.status, untagged.error_code.as_deref()),
+                (400, Some("ValidationException")),
+                "case {case:?}: a key no tag key may be must be refused, got {} {:?} {}",
+                untagged.status,
+                untagged.error_code,
+                untagged.body
+            );
+            assert!(
+                untagged
+                    .member("message")
+                    .as_str()
+                    .is_some_and(|message| message.contains("at 'tagKeys' failed to satisfy")),
+                "case {case:?}: the refusal must state the member it is about, got {}",
+                untagged.body
+            );
+            let listed = emulator.list_tags(&arn).await;
+            assert_eq!(
+                listed.member("tags"),
+                &held,
+                "case {case:?}: a refused untag must leave the stored tags alone, got {}",
+                listed.body
+            );
+            continue;
+        }
+
+        assert_eq!(
+            (untagged.status, untagged.error_code.as_deref()),
+            (TAG_MUTATION_STATUS, None),
+            "case {case:?}: a key the shape admits must be served, got {} {:?} {}",
+            untagged.status,
+            untagged.error_code,
+            untagged.body
+        );
+        let listed = emulator.list_tags(&arn).await;
+        assert_eq!(
+            listed.member("tags"),
+            &held,
+            "case {case:?}: removing a key the resource does not carry changes nothing, got {}",
+            listed.body
         );
     }
 }

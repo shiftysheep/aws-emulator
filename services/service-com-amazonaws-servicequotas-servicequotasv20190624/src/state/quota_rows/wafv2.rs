@@ -98,6 +98,12 @@ use super::*;
 /// code any source available here states, so they are published under no row rather than
 /// under another quota's code.
 ///
+/// It states one further name and two further sentences: the plane published under
+/// `L-74EBD1DD` is named for the UNIQUE IP addresses that CAN BE BLOCKED per rate-based rule,
+/// and its sentence states that plane the same way, while the sentence published under
+/// `L-5E8DF1EF` words its plane as the bytes you CAN CREATE in a string match (byte match)
+/// string — each the distinct rule a client acts on rather than a paraphrase of it.
+///
 /// THE ADJUSTABILITY OF A CODE is reported by the recorded listing per CODE rather than per
 /// plane, so every row below carries the adjustability recorded for ITS code — and, for a
 /// row scoped to the web ACL, the level that follows from it: a plane the service raises
@@ -388,7 +394,7 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
         .adjustable_at(LEVEL_ACCOUNT, "AWS::WAFv2::WebACL")
         .counted_per_resource()
         .describe(
-            "The maximum number of bytes allowed in a string match (byte match) string in WAF \
+            "The maximum number of bytes you can create in a string match (byte match) string \
              for regional.",
         ),
         // The combined SIZE IN KILOBYTES of all RESPONSE BODY CONTENT of one rule group or one
@@ -428,21 +434,22 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
             "The maximum number of custom response bodies per web ACL or rule group for \
              regional.",
         ),
-        // The IP ADDRESSES one RATE-BASED RULE may block, which the recorded listing publishes
-        // under this code at 10,000. Its published name and sentence are not among the data
-        // available here beyond the plane itself, so the row carries them in the wording of the
-        // regional class (see the header), marked here rather than cited. The token domains of
-        // one web ACL this code had carried are left with no code of their own and are
-        // therefore published under no row.
+        // The UNIQUE IP ADDRESSES one RATE-BASED RULE may block, which the recorded listing
+        // publishes under this code at 10,000 under the name and the sentence it states for the
+        // plane: the plane counts the DISTINCT addresses the rule can block, which is why both
+        // name and sentence word it as the unique addresses that CAN BE blocked. The token
+        // domains of one web ACL this code had carried are left with no code of their own and
+        // are therefore published under no row.
         quota(
-            "Maximum number of blocked IP addresses per rate-based rule in WAF for regional",
+            "Maximum number of unique IP addresses that can be blocked per rate-based rule for \
+             regional",
             10_000.0,
         )
         .code("L-74EBD1DD")
         .fixed()
         .describe(
-            "The maximum number of blocked IP addresses per rate-based rule in WAF for \
-             regional.",
+            "The maximum number of unique IP addresses that can be blocked per rate-based rule \
+             for regional.",
         ),
         // The request body AWS WAF inspects for the two protections this row's own name lists,
         // which the recorded listing publishes under this code: the service states the unit in

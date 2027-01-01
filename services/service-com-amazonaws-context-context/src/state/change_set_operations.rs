@@ -233,7 +233,7 @@ fn node_properties_rejection(
 /// The text a property carries, or `None` when the property is absent or holds a
 /// value of another of `AnyValue`'s types ("the member that is set determines the
 /// value's type").
-fn property_text<'a>(properties: &'a HashMap<String, AnyValue>, key: &str) -> Option<&'a str> {
+pub fn property_text<'a>(properties: &'a HashMap<String, AnyValue>, key: &str) -> Option<&'a str> {
     match properties.get(key) {
         Some(AnyValue::stringValue(text)) => Some(text.as_str()),
         _ => None,

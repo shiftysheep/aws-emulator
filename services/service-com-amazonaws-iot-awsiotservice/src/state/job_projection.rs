@@ -248,7 +248,12 @@ pub fn job_progress_from_tally(
     // a job with executions is finished when its last execution finished, and a job with
     // none when its own rollout was ([`rolled_out_at`]).
     let rolled_out = tally.total > 0 || now >= rolled_out_at(job);
-    let completed = !job.is_terminal() && job.is_snapshot() && tally.pending == 0 && rolled_out;
+    // A job whose window has not opened has not rolled out AT ALL: it is `SCHEDULED` until
+    // its `startTime` ([`super::job_scheduling`]), so the executions it has none of say
+    // nothing about whether its targets are done with it.
+    let scheduled = job.status == super::job_scheduling::SCHEDULED_JOB_STATUS;
+    let completed =
+        !job.is_terminal() && !scheduled && job.is_snapshot() && tally.pending == 0 && rolled_out;
     let status = if completed {
         iot_jobs::JOB_STATUS_COMPLETED.to_string()
     } else {
@@ -302,7 +307,12 @@ pub fn job_progress_from_tally(
 /// set to true", and `reasonCode` / `comment` are what the call that moved the job's own
 /// lifecycle stated about it, so all three come from the stored record and are reported
 /// only once something cancelled the job — a job nobody cancelled carries none of them.
-pub fn to_job(job: &RegisteredJob, executions: &JobExecutionStore, now: i64) -> Job {
+pub fn to_job(
+    job: &RegisteredJob,
+    executions: &JobExecutionStore,
+    scheduled: Option<&super::job_scheduling::ScheduledJobRollout>,
+    now: i64,
+) -> Job {
     let progress = job_progress(job, executions, now);
     Job {
         job_arn: Some(job.job_arn.clone()),
@@ -319,9 +329,9 @@ pub fn to_job(job: &RegisteredJob, executions: &JobExecutionStore, now: i64) -> 
         // The configuration structures, reported for every job: the rollout rate and the
         // pre-signed URL settings carry what the create or update that stated them stored
         // (`super::job_rollout_configuration`), and a job whose creator stated neither
-        // reports the empty structure. Nothing persists a job's SCHEDULING configuration —
-        // `CreateJob` refuses the member rather than reporting a scheduled job as
-        // dispatched — so that one carries no member at all.
+        // reports the empty structure. The SCHEDULING configuration carries what the create
+        // that scheduled the job's rollout stated, for as long as that rollout is still
+        // owed (`super::job_scheduling`).
         presigned_url_config: reported_configuration(super::reported_presigned_url_config(
             job.presigned_url.as_ref(),
         )),
@@ -348,7 +358,14 @@ pub fn to_job(job: &RegisteredJob, executions: &JobExecutionStore, now: i64) -> 
                 .collect()
         }),
         is_concurrent: Some(progress.is_concurrent),
-        scheduling_config: reported_configuration(None),
+        // The SCHEDULING configuration is reported from the rollout the create parked
+        // ([`super::job_scheduling`]), so a job created with a `startTime` reports the
+        // schedule it was created with for as long as that rollout is still owed; a job
+        // with no schedule reports the empty structure, as every other configuration
+        // structure does.
+        scheduling_config: reported_configuration(
+            scheduled.map(|rollout| rollout.scheduling_config.clone()),
+        ),
         scheduled_job_rollouts: None,
         destination_package_versions: (!job.destination_package_versions.is_empty())
             .then(|| job.destination_package_versions.clone()),

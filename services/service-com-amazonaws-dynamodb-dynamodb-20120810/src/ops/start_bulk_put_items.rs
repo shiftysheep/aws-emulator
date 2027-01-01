@@ -69,7 +69,17 @@
 //!
 //! An unknown — or not yet `ACTIVE` — table is `ResourceNotFoundException` naming the table
 //! the request addressed, and a table whose resource-based policy denies the caller this
-//! call is `AccessDeniedException`, both decided before the source is read.
+//! call is `AccessDeniedException`, both decided before the source is read. So are the two
+//! facts about the TABLE that decide a bulk operation cannot be run on it at all — the
+//! replication it carries and the index work still in flight on it
+//! ([`crate::state::bulk_operation_unsupported`]).
+//!
+//! HOW THE RUN IS GRADED. What the task made of its input is graded by the LEVEL at which the
+//! input defeated it: a failure of the SOURCE — a bucket it could not read, or an object whose
+//! declared compression its bytes do not carry, out of which not one record was reached —
+//! fails the run and is reported as its own `FailureCode`, while records the service could not
+//! process inside readable objects leave it `COMPLETED_WITH_ERRORS` with the count of them
+//! beside it ([`crate::state::BULK_OPERATION_FAILURE_INPUT_VALIDATION`]).
 //!
 //! WHERE THIS OPERATION'S CONTRACT COMES FROM. The model this crate is built from declares
 //! the operation and the record it answers (`smithy_query(query="closure",
@@ -224,6 +234,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.apply_due_transitions(now);
             let table = store.active_table_named(&region, &name, now).map_err(lift)?;
             authorize(&caller, table, now)?;
+            // ...and whether the TABLE admits a load at all, decided before the source is
+            // read so a refused call reads nothing and records nothing ([`admit`]).
+            admit(table, now)?;
             // The items would be stored ENCRYPTED under the table's KMS key, so a key KMS
             // will not use leaves nothing this call could encrypt its writes with
             // ([`crate::state::check_table_key_accessible`]).
@@ -363,6 +376,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // call rather than whatever stood when it started.
         let table = store.active_table_named(&region, &name, now).map_err(lift)?;
         authorize(&caller, table, now)?;
+        // The table's own admission of the load is settled again here for the same reason:
+        // the guard was released while the source was read, so a table that has gained a
+        // replica — or started an index change — in the meantime decides this call.
+        admit(table, now)?;
         // The table's own id, which a reader reports beside its name as the one entry of the
         // operation's `TableDetails`: read from the table the writes land in, so the identity
         // reported cannot drift from the one that table reports for itself.
@@ -387,11 +404,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::bulk_operation_output_objects`]).
         let mut sources: Vec<crate::state::ImportedSource> = Vec::new();
         // Why the task could not read its source at all, where it could not: what a FAILED
-        // operation reports as its own failure.
+        // operation reports as its own failure — the bucket it could not reach, or an input
+        // OBJECT it could not decode a single record out of.
         let mut failure = None;
         match read {
             Ok(read) => {
                 counts.read_its_source = true;
+                // A failure at an input OBJECT's level is the RUN's and not one record's: no
+                // record of that object was ever reached, so what the task read was not the
+                // source it was given ([`crate::state::ImportedData::object_failure`]). The
+                // row reported for it is still one of the per-record output's, located by the
+                // object rather than by a record inside it.
+                if let Some(reason) = read.object_failure.clone() {
+                    failure = Some(crate::state::ImportFailure {
+                        code: crate::state::BULK_OPERATION_FAILURE_INPUT_VALIDATION.to_string(),
+                        message: reason,
+                    });
+                }
                 counts.processed = read.processed_item_count;
                 counts.failed = read.error_count;
                 counts.input_bytes = read.processed_size_bytes;
@@ -435,20 +464,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Nothing has asked for this operation to stop: a cancel is what sets it
             // ([`crate::state::BulkOperation::cancel`]).
             cancelled_at: None,
-            // What the task SETTLES INTO: a source it could not read at all is the one
-            // outcome that fails; otherwise the status is decided by the records it could not
-            // PARSE OR VALIDATE and by nothing else — "the bulk operation finished without
-            // parsing or validation errors. Condition-check failures do not cause the
-            // operation to complete with errors" (`BulkOperationStatus`, COMPLETED), against
-            // "the bulk operation finished, but DynamoDB couldn't process at least one input
-            // item because of a parsing or validation error" (the same enum,
+            // What the task SETTLES INTO, decided by the LEVEL at which its input defeated
+            // it: a failure of the SOURCE — a bucket it could not read, or an object it could
+            // not decode a record out of — is the run's own and fails it, with the reason
+            // recorded beside it as its `FailureCode`; otherwise the status is decided by the
+            // records it could not PARSE OR VALIDATE and by nothing else — "the bulk operation
+            // finished without parsing or validation errors. Condition-check failures do not
+            // cause the operation to complete with errors" (`BulkOperationStatus`, COMPLETED),
+            // against "the bulk operation finished, but DynamoDB couldn't process at least one
+            // input item because of a parsing or validation error" (the same enum,
             // COMPLETED_WITH_ERRORS). So a run every record of which was read and either
             // written or skipped for its own condition completes, and the count beside it is
             // the one that figure reports.
-            status: match (counts.read_its_source, counts.failed) {
-                (false, _) => crate::state::BULK_OPERATION_STATUS_FAILED.to_string(),
-                (true, 0) => crate::state::BULK_OPERATION_STATUS_COMPLETED.to_string(),
-                (true, _) => {
+            status: match (failure.is_some(), counts.failed) {
+                (true, _) => crate::state::BULK_OPERATION_STATUS_FAILED.to_string(),
+                (false, 0) => crate::state::BULK_OPERATION_STATUS_COMPLETED.to_string(),
+                (false, _) => {
                     crate::state::BULK_OPERATION_STATUS_COMPLETED_WITH_ERRORS.to_string()
                 }
             },
@@ -505,7 +536,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// What one bulk operation's task counted.
 #[derive(Debug, Default)]
 struct Counts {
-    /// Whether the source was read at all, which is what decides the terminal status.
+    /// Whether the source was read at all, which is what decides whether the task has output
+    /// to report. The terminal status is decided by the run's own failure beside it, which an
+    /// input object nothing could be read out of also sets.
     read_its_source: bool,
     /// Every record the task read, the ones it could not decode and the ones it skipped for
     /// their own condition included: "this count includes successful writes, parsing or
@@ -605,8 +638,37 @@ fn authorize(
     }
 }
 
+/// Whether the TABLE itself admits this load, decided before the source is read and before an
+/// operation is recorded ([`crate::state::bulk_operation_unsupported`] states both rules): a
+/// table bulk operations are not supported on is refused the validation that says so, and one
+/// whose index set is still being changed the in-use class for a resource a change is already
+/// running on. Either way nothing is read and nothing is recorded, so no operation is listed
+/// for the call.
+fn admit(
+    table: &crate::state::Table,
+    now: ::std::time::SystemTime,
+) -> Result<(), StartBulkPutItemsError> {
+    match crate::state::bulk_operation_unsupported(table, now) {
+        Some(crate::state::BulkOperationUnsupported::GlobalTableReplica(message)) => {
+            Err(crate::scaffolded::Scaffolded::validation(message))
+        }
+        Some(crate::state::BulkOperationUnsupported::IndexOperationInFlight(message)) => Err(
+            StartBulkPutItemsErrorModeled::ResourceInUseException(ResourceInUseException {
+                message: Some(message),
+            })
+            .into(),
+        ),
+        None => Ok(()),
+    }
+}
+
 /// The IAM action this operation performs, which a refusal names.
-const ACTION: &str = "dynamodb:StartBulkPutItems";
+///
+/// The action is the one AWS authorizes a bulk put under — `dynamodb:BulkPutItems`, the name
+/// of the WORK rather than of the API that starts it — so the policy an operator writes from
+/// the refusal is the policy that grants the call, and a statement the table's own
+/// resource-based policy carries about that action decides it.
+const ACTION: &str = "dynamodb:BulkPutItems";
 
 /// The modelled limit error for a bulk put past one of the quotas it is held to.
 fn limit_exceeded(message: String) -> StartBulkPutItemsError {

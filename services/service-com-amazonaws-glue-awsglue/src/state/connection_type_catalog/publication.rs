@@ -181,6 +181,11 @@ pub const CONNECTION_TYPE_DESCRIPTIONS: &[(&str, &str)] = &[
         "Asana is a work management platform used by individuals and teams to track tasks and \
          deliverables in one place.",
     ),
+    (
+        "AVALARA",
+        "Avalara AvaTax REST connector \u{2014} companies, nexus, transactions, items, tax codes \
+         and tax rules.",
+    ),
     // Recorded: the catalog describes this type in a sentence of its own rather than under its
     // entry line, even though the connector is one this service maintains.
     ("BIGQUERY", "Connect to Google BigQuery."),
@@ -194,6 +199,22 @@ pub const CONNECTION_TYPE_DESCRIPTIONS: &[(&str, &str)] = &[
         "CIRCLECI",
         "CircleCI is a continuous integration and continuous delivery platform. Your CircleCI \
          account contains data about your projects, pipelines, workflows, and more.",
+    ),
+    (
+        "CODA",
+        "Coda REST connector \u{2014} reads docs, folders, pages, tables, columns, rows, \
+         controls, document permissions and per-doc analytics.",
+    ),
+    (
+        "CRISP",
+        "A REST connector for the Crisp API, reading conversations and people profiles for a \
+         website.",
+    ),
+    (
+        "DBT",
+        "dbt Cloud REST connector providing read-only access to account projects, jobs, runs, \
+         environments, repositories, connections, groups, users, service tokens, webhook \
+         subscriptions, and notifications.",
     ),
 ];
 
@@ -435,7 +456,7 @@ pub const CONNECTION_TYPE_DISPLAY_NAMES: &[(&str, &str)] = &[
     // catalog publishes about such a connector that its protocol does not decide.
     ("AMPLITUDE-EXPERIMENT", "Amplitude Experiment"),
     ("ATTIO", "Attio"),
-    ("AVALARA", "Avalara"),
+    ("AVALARA", "Avalara AvaTax"),
     ("BAMBOOHR", "BambooHR"),
     ("BITBUCKET", "Bitbucket"),
     ("BREVO", "Brevo"),
@@ -452,7 +473,7 @@ pub const CONNECTION_TYPE_DISPLAY_NAMES: &[(&str, &str)] = &[
     ("CONTENTFUL", "Contentful"),
     ("COPPER", "Copper"),
     ("CRISP", "Crisp"),
-    ("DBT", "dbt"),
+    ("DBT", "dbt Cloud"),
     ("DEVREV", "DevRev"),
     ("FINCH", "Finch"),
     ("FIREHYDRANT", "FireHydrant"),

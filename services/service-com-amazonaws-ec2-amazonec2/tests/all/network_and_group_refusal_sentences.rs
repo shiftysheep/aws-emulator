@@ -14,7 +14,7 @@
 //! specification:
 //!
 //! 1. A page size beside an explicit id selection: the sentence names the SELECTION first
-//!    and the page size second, over seven paged describes and seven id kinds.
+//!    and the page size second, over six paged describes and six id kinds.
 //! 2. An attach at a device index the instance already uses: fixed text with the instance id
 //!    and the index from the request, over two instances and two indexes.
 //! 3. A detach of an instance's primary interface: fixed text with the attachment's two
@@ -191,7 +191,7 @@ struct Paged {
     id: &'static str,
 }
 
-/// The paged describes rule 1 is asserted over: seven operations and seven id kinds, so no
+/// The paged describes rule 1 is asserted over: six operations and six id kinds, so no
 /// one operation's members are the rule.
 ///
 /// Every row sends a page size of 5 — the smallest value the `@range(min: 5, max: 1000)` the
@@ -199,7 +199,11 @@ struct Paged {
 /// admits — so each row reaches the handler rather than the boundary validator in front of
 /// it, and a well-formed id, so each reaches the combination check rather than an id-syntax
 /// refusal in front of it.
-const PAGED: [Paged; 7] = [
+///
+/// The AMI STORE TASK read is not among them: it answers the OTHER sentence AWS words this
+/// pair with, naming the page size first and each parameter in its hyphenated wire form, which
+/// `store_image_tasks_page_size_with_image_ids` asserts.
+const PAGED: [Paged; 6] = [
     Paged {
         action: "DescribeNetworkInterfaces",
         id_field: "NetworkInterfaceId.1",
@@ -229,11 +233,6 @@ const PAGED: [Paged; 7] = [
         action: "DescribeHosts",
         id_field: "HostId.1",
         id: "h-0123456789abcdef0",
-    },
-    Paged {
-        action: "DescribeStoreImageTasks",
-        id_field: "ImageId.1",
-        id: "ami-0123456789abcdef0",
     },
 ];
 

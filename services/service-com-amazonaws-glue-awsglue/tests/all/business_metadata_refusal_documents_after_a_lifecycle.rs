@@ -11,8 +11,9 @@
 //! SENTENCE that catalog stated, with nothing wrapping it — because an SDK reads a JSON error's
 //! text out of the lowercase `message` member FIRST (botocore fills `Error.Message` from
 //! `body.get("message", body.get("Message", ""))`) and that is what the front end serving the
-//! catalog carries there, beside the modelled `Message` that states the same sentence. Both
-//! members state the one sentence, so the two cannot tell a client two different things.
+//! catalog carries there, beside the modelled `Message` that reports the catalog's own document
+//! stating the same sentence. Both members state the one sentence, so the two cannot tell a
+//! client two different things.
 //!
 //! The sibling suites `catalog_refusal_as_a_client_reads_it` and
 //! `metadata_front_door_refusal_documents` hold that rule over identifiers the catalog NEVER
@@ -26,7 +27,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    as_an_sdk_reports_it, call, emulator, error_code, error_message, ok,
+    as_an_sdk_reports_it, call, carried_catalog_document, emulator, error_code, ok,
+    stated_message,
 };
 
 /// The schema every form type below is registered with: a definition the surface stores as
@@ -204,13 +206,14 @@ async fn a_refusal_about_a_catalog_record_tells_a_client_the_stated_sentence() {
             "case {:?}: the text a client is told must be the sentence itself, got {told:?}",
             row.case
         );
-        // The modelled member states that same one sentence, so the two members cannot
-        // disagree.
-        let modelled = error_message(&body);
+        // The modelled member reports the catalog's own document stating that same one
+        // sentence, so the two members cannot disagree.
+        let modelled = stated_message(&body);
+        let stated = carried_catalog_document(Some(&row.sentence));
         assert_eq!(
-            modelled, row.sentence,
-            "case {:?}: the modelled Message must state {:?}, got {body}",
-            row.case, row.sentence
+            modelled, stated,
+            "case {:?}: the modelled Message must report {stated:?}, got {body}",
+            row.case
         );
     }
 

@@ -119,7 +119,6 @@ use ::smithy_server_runtime::{
 };
 use ::std::sync::Arc;
 
-use super::content_route::ContentRouteAuthorized;
 use super::unenforced_attribute_minimum::EmptyAttributeValuesAdmitted;
 use crate::ops::types::{QuickResponseFilterField, QuickResponseQueryField};
 
@@ -406,36 +405,6 @@ fn serve_modelled<O: Operation + ::smithy_server_runtime::ErasedOperation + 'sta
     operation: O,
 ) {
     table.add_operation(O::NAME, restoring_elided_values(operation));
-}
-
-/// Serve one content operation behind the authorization stage ahead of its door
-/// ([`ContentRouteAuthorized`]), under the same modelled name.
-fn serve_authorized<O: Operation + ::smithy_server_runtime::ErasedOperation + 'static>(
-    table: &mut OperationRoutingTable,
-    operation: O,
-) {
-    table.add_operation(
-        O::NAME,
-        Box::new(ContentRouteAuthorized::<O, _>::new(
-            FrontDoor::over_reporting::<O>(restoring_elided_values(operation), reported_body),
-        )),
-    );
-}
-
-/// Serve one content operation in FRONT of the door ([`serve_quoting`]) and behind the
-/// authorization stage ahead of THAT, under the same modelled name: the two layers an
-/// operation needs when its own recorded answers put it in front of the door and its route
-/// carries a `contentId`.
-fn serve_authorized_quoting<O: Operation + ::smithy_server_runtime::ErasedOperation + 'static>(
-    table: &mut OperationRoutingTable,
-    operation: O,
-) {
-    table.add_operation(
-        O::NAME,
-        Box::new(ContentRouteAuthorized::<O, _>::new(
-            QuotingSubmittedCollections::new(operation, stated_clause()),
-        )),
-    );
 }
 
 /// Serve one operation carrying a message-template attributes document behind its door, with
@@ -884,21 +853,26 @@ pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingT
     serve_grouping_search(&mut table, engine);
 
     // Every content operation whose route carries a `contentId`: the content read, its
-    // summary, the delete and the update, each served behind the authorization stage ahead
-    // of the layer it was already served through.
-    serve_authorized(
+    // summary, the delete and the update, each served behind the layer its own recorded
+    // answers put it behind. The authorization of the route they address is read off the
+    // model for every route of this endpoint ([`super::nested_route`]) and answered ahead of
+    // this table.
+    serve_reporting(
         &mut table,
         crate::ops::get_content::GetContent::new(Arc::clone(engine)),
+        reported_body,
     );
-    serve_authorized(
+    serve_reporting(
         &mut table,
         crate::ops::get_content_summary::GetContentSummary::new(Arc::clone(engine)),
+        reported_body,
     );
-    serve_authorized(
+    serve_reporting(
         &mut table,
         crate::ops::delete_content::DeleteContent::new(Arc::clone(engine)),
+        reported_body,
     );
-    serve_authorized_quoting(
+    serve_quoting(
         &mut table,
         crate::ops::update_content::UpdateContent::new(Arc::clone(engine)),
     );

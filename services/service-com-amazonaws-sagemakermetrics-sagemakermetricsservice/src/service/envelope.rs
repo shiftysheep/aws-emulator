@@ -35,10 +35,21 @@
 //!   earns one sentence rather than one decided by how its keys sort;
 //! * a `BatchPutMetrics` that names no trial component to associate the metrics with:
 //!   HTTP 400 with the constant [`INVALID_RESOURCE`] in the body member spelled `message`;
-//! * a `BatchPutMetrics` that carries no metric data to ingest: HTTP 500 with the constant
+//! * a `BatchPutMetrics` that states no metric data to ingest: HTTP 500 with the constant
 //!   [`UNHANDLED_INTERNAL_FAILURE`];
-//! * a `BatchGetMetrics` that carries no queries to answer: HTTP 500 with NO detail member
-//!   at all.
+//! * a `BatchGetMetrics` that states no queries to answer: HTTP 500 with NO detail member
+//!   at all;
+//! * a batch member the request STATES a collection for, carrying fewer items than the
+//!   member's modelled `@length` minimum ([`modelled_item_minimum`]): HTTP 400
+//!   [`VALIDATION_EXCEPTION`] with the constraint sentence in the body member spelled
+//!   `message` ([`below_item_minimum_message`]).
+//!
+//! The last two kinds are two different facts about a request, and WHICH of them a request
+//! states is what decides the answer: a collection the request states is a value, and an
+//! empty one breaks the smallest number of items its member models, while a member the
+//! request states nothing for at all ([`carries_no_value`] — absent, `null` or blank text)
+//! broke no bound, because no value of it was ever stated. So an empty batch is the
+//! boundary's constraint refusal and a `null` batch is the refusal its member earns above.
 //!
 //! Each is recorded behaviour: neither operation models any error, so the status, the
 //! member a sentence travels in and the sentence itself come from this service's recorded
@@ -156,9 +167,36 @@ pub const INTERNAL_FAILURE: &str = "InternalFailure";
 /// ([`crate::ops::batch_get_metrics::INVALID_RESOURCE_ARN_MESSAGE`]).
 pub const INVALID_RESOURCE: &str = "Invalid resource.";
 
-/// The WHOLE sentence refusing a call that carries no data for the operation to work on.
+/// The WHOLE sentence refusing a call that states no data for the operation to work on.
 /// A constant: nothing of the request is interpolated.
 pub const UNHANDLED_INTERNAL_FAILURE: &str = "Unhandled internal failure";
+
+/// The fewest items a batch member may carry once the request STATES a collection for it:
+/// that member's modelled `@length` minimum, as
+/// `smithy_query(query="shape",shape="BatchGetMetricsRequest,BatchPutMetricsRequest")`
+/// reports it (`RawMetricDataList` 1..10, `MetricQueryList` 1..100).
+///
+/// Keyed by the MEMBER, like [`unset_member_refusal_for`] and [`item_schema`] beside it, so
+/// the rule holds for whichever operation declares the member rather than being written per
+/// operation. A member not named here states no minimum, so a collection of any size it
+/// carries is served.
+fn modelled_item_minimum(member_name: &str) -> Option<usize> {
+    match member_name {
+        "MetricQueries" | "MetricData" => Some(1),
+        _ => None,
+    }
+}
+
+/// The sentence refusing a collection the request states with fewer items than its member's
+/// modelled minimum: the member and the smallest number of items it models.
+///
+/// Both variable parts come from the request's own member and from the model
+/// ([`modelled_item_minimum`]) — nothing the request carried is quoted back, so the sentence
+/// is the same whatever the caller sent.
+fn below_item_minimum_message(member_name: &str, minimum: usize) -> String {
+    let items = if minimum == 1 { "item" } else { "items" };
+    format!("{member_name} must contain at least {minimum} {items}.")
+}
 
 /// The fixed half of the sentence refusing a member whose JSON type its modelled shape
 /// cannot be read from. The variable half is the CLASS of JSON value that arrived
@@ -185,9 +223,12 @@ enum Refusal {
     Unreadable(String),
     /// The call names no trial component.
     InvalidResource,
-    /// The call carries no data for the operation to work on.
+    /// A collection the request STATES carries fewer items than its member's modelled
+    /// minimum, with the sentence naming the member and that minimum.
+    BelowItemMinimum(String),
+    /// The call states no data for the operation to work on.
     UnhandledInternalFailure,
-    /// The call carries nothing to answer, and the refusal states no detail at all.
+    /// The call states nothing to answer, and the refusal states no detail at all.
     NoDetail,
 }
 
@@ -236,7 +277,7 @@ impl Refusal {
     /// The status this refusal is answered at.
     fn status(&self) -> u16 {
         match self {
-            Self::Unreadable(_) | Self::InvalidResource => 400,
+            Self::Unreadable(_) | Self::InvalidResource | Self::BelowItemMinimum(_) => 400,
             Self::UnhandledInternalFailure | Self::NoDetail => 500,
         }
     }
@@ -245,7 +286,7 @@ impl Refusal {
     fn code(&self) -> &'static str {
         match self {
             Self::Unreadable(_) => SERIALIZATION_EXCEPTION,
-            Self::InvalidResource => VALIDATION_EXCEPTION,
+            Self::InvalidResource | Self::BelowItemMinimum(_) => VALIDATION_EXCEPTION,
             Self::UnhandledInternalFailure | Self::NoDetail => INTERNAL_FAILURE,
         }
     }
@@ -266,6 +307,14 @@ impl Refusal {
             Self::InvalidResource => protocol.serialize_error(
                 &Detail {
                     message: INVALID_RESOURCE.to_string(),
+                },
+                &DETAIL_SCHEMA,
+                self.code(),
+                self.status(),
+            ),
+            Self::BelowItemMinimum(message) => protocol.serialize_error(
+                &Detail {
+                    message: message.clone(),
                 },
                 &DETAIL_SCHEMA,
                 self.code(),
@@ -496,7 +545,7 @@ fn refusal_of(input: &Schema, members: &Document) -> Option<Refusal> {
     if !within_the_bound {
         return Some(Refusal::UnhandledInternalFailure);
     }
-    unset_member_refusal(input, members)
+    member_refusal(input, members)
 }
 
 /// Whether the request carries more items in a batch member than one call of this service
@@ -735,32 +784,60 @@ pub(super) fn submitted_value<'a>(
         .next_back()
 }
 
-/// The refusal earned by the first member of `input` that
-/// [`unset_member_refusal_for`] names and the request carries no value for, in the order
-/// the shape declares its members.
-fn unset_member_refusal(input: &Schema, members: &Document) -> Option<Refusal> {
+/// The refusal earned by the first member of `input` the request states a value this layer
+/// refuses for — a collection below its modelled minimum ([`below_item_minimum`]) or a
+/// member [`unset_member_refusal_for`] names and the request states no value for — in the
+/// order the shape declares its members.
+///
+/// One pass over the members, so a request that earns two of these refusals is answered for
+/// the member the shape declares FIRST, whichever kind that member's refusal is.
+fn member_refusal(input: &Schema, members: &Document) -> Option<Refusal> {
     input.members().iter().find_map(|member| {
         let name = member.member_name()?;
+        let held = submitted_value(input, members, name);
+        // What the request STATES a value for is judged against what that member models
+        // before anything is said about a member it states nothing for: a collection with
+        // too few items is a value that breaks a modelled bound, not a member carrying
+        // nothing.
+        if let Some(below) = below_item_minimum(name, held) {
+            return Some(below);
+        }
         let refusal = unset_member_refusal_for(name)?;
-        carries_no_value(submitted_value(input, members, name)).then_some(refusal)
+        carries_no_value(held).then_some(refusal)
     })
 }
 
-/// Whether the request carries NO value for a member: the body declares no key carrying one
-/// ([`submitted_value`]), its value is JSON `null`, or it is an empty collection or blank
-/// text — a list with no element and a name with no non-blank character state no more than an
-/// absent member does.
+/// The refusal a batch member earns when the request STATES a collection for it carrying
+/// fewer items than [`modelled_item_minimum`] says the member holds, or `None` for a member
+/// that states no minimum, a request that states no collection for it, and a collection at or
+/// past that minimum.
+///
+/// Only a LIST states items: a value of any other class never became a collection, which
+/// [`unreadable_value`] answers first, and a member the request states nothing for stated no
+/// collection to be too small.
+fn below_item_minimum(member_name: &str, held: Option<&Document>) -> Option<Refusal> {
+    let minimum = modelled_item_minimum(member_name)?;
+    let items = held?.entries()?;
+    (items.len() < minimum)
+        .then(|| Refusal::BelowItemMinimum(below_item_minimum_message(member_name, minimum)))
+}
+
+/// Whether the request states NO value for a member: the body declares no key carrying one
+/// ([`submitted_value`]), its value is JSON `null`, or it is blank text — a name with no
+/// non-blank character states no more than an absent member does.
 ///
 /// Blank text is read by [`super::member_text::states_no_value`], this service's one
 /// reading of that question, so every layer that judges a string reads one of these the
 /// same way.
 ///
-/// A value of another JSON class is a value (one the member may not be readable from, which
-/// [`unreadable_value`] answers first).
+/// A value of any other class IS a value, an empty collection included: a request that
+/// states an empty batch stated a batch, and how many items a batch member holds is what its
+/// modelled minimum is about ([`below_item_minimum`]) rather than whether it was stated at
+/// all. (One the member may not be readable from is a value too, which [`unreadable_value`]
+/// answers first.)
 fn carries_no_value(held: Option<&Document>) -> bool {
     match held {
         None | Some(Document::Null) => true,
-        Some(Document::List(entries)) => entries.is_empty(),
         Some(Document::Text(text)) => super::member_text::states_no_value(text),
         Some(_) => false,
     }
@@ -912,15 +989,17 @@ mod tests {
         unreadable_value(input, members, true)
     }
 
-    /// RULE: a member earns its refusal when the request carries no value for it, and a
-    /// value of any other class is a value.
+    /// RULE: a member earns its unset refusal when the request states no value for it, and a
+    /// value of any other class — an empty collection included — is a value.
     #[test]
-    fn a_member_carries_no_value_when_it_is_absent_empty_or_blank() {
-        // (case, the value held, carries no value)
+    fn a_member_states_no_value_when_it_is_absent_null_or_blank() {
+        // (case, the value held, states no value)
         let rows: [(&str, Option<Value>, bool); 9] = [
             ("absent", None, true),
             ("null", Some(json!(null)), true),
-            ("an empty list", Some(json!([])), true),
+            // A stated collection is a value however many items it holds; how many it must
+            // hold is its member's modelled minimum.
+            ("an empty list", Some(json!([])), false),
             ("a list with an element", Some(json!([{}])), false),
             ("the empty string", Some(json!("")), true),
             ("blank text", Some(json!("   ")), true),
@@ -985,7 +1064,7 @@ mod tests {
     #[test]
     fn every_envelope_refusal_has_its_own_status_and_code() {
         // (case, the refusal, its status, its code)
-        let rows: [(&str, Refusal, u16, &str); 4] = [
+        let rows: [(&str, Refusal, u16, &str); 5] = [
             (
                 "an unreadable member",
                 Refusal::Unreadable("x".to_string()),
@@ -1005,6 +1084,12 @@ mod tests {
                 INTERNAL_FAILURE,
             ),
             ("no queries", Refusal::NoDetail, 500, INTERNAL_FAILURE),
+            (
+                "a batch below its modelled minimum",
+                Refusal::BelowItemMinimum(below_item_minimum_message("MetricData", 1)),
+                400,
+                VALIDATION_EXCEPTION,
+            ),
         ];
         for (case, refusal, status, code) in rows {
             assert_eq!(
@@ -1020,6 +1105,163 @@ mod tests {
                 refusal.code()
             );
         }
+    }
+
+    /// RULE: a collection the request STATES carrying fewer items than its member's modelled
+    /// minimum is refused for breaking that minimum, with the sentence naming the member and
+    /// the minimum, while a member the request states no value for at all earns the refusal
+    /// that member's own absence earns.
+    ///
+    /// The rows span what the rule generalises over: which member carries the collection
+    /// (each operation's batch, so the rule is keyed to the member and not to one operation),
+    /// how many items it holds (none, one, at the model's own maximum), the spelling of
+    /// stating no collection at all (absent, `null`), which declaration of a repeated key
+    /// states the value, and a body that earns two refusals at once.
+    #[test]
+    fn a_stated_collection_below_its_modelled_minimum_is_refused_for_that_minimum() {
+        let get = crate::ops::types::BATCH_GET_METRICS_INPUT_SCHEMA;
+        let put = crate::ops::types::BATCH_PUT_METRICS_INPUT_SCHEMA;
+        let point = r#"{"MetricName": "loss", "Timestamp": 1700000000, "Value": 1.0}"#;
+        let too_few_points = Refusal::BelowItemMinimum(below_item_minimum_message("MetricData", 1));
+        let too_few_queries =
+            Refusal::BelowItemMinimum(below_item_minimum_message("MetricQueries", 1));
+        // (case, the addressed input, the body as its text, the refusal it earns)
+        let rows: Vec<(&str, &Schema, String, Option<Refusal>)> = vec![
+            (
+                "a put stating an empty batch of points",
+                put,
+                r#"{"TrialComponentName": "tc-1", "MetricData": []}"#.to_string(),
+                Some(too_few_points.clone()),
+            ),
+            (
+                "a put stating one point",
+                put,
+                format!(r#"{{"TrialComponentName": "tc-1", "MetricData": [{point}]}}"#),
+                None,
+            ),
+            (
+                "a put at the model's own maximum",
+                put,
+                format!(
+                    r#"{{"TrialComponentName": "tc-1", "MetricData": [{}]}}"#,
+                    [point; 10].join(", ")
+                ),
+                None,
+            ),
+            (
+                "a put whose batch is null states no value for it",
+                put,
+                r#"{"TrialComponentName": "tc-1", "MetricData": null}"#.to_string(),
+                Some(Refusal::UnhandledInternalFailure),
+            ),
+            (
+                "a put with no batch member at all",
+                put,
+                r#"{"TrialComponentName": "tc-1"}"#.to_string(),
+                Some(Refusal::UnhandledInternalFailure),
+            ),
+            (
+                "a get stating an empty batch of queries",
+                get,
+                r#"{"MetricQueries": []}"#.to_string(),
+                Some(too_few_queries),
+            ),
+            (
+                "a get stating one query",
+                get,
+                r#"{"MetricQueries": [{"MetricName": "loss"}]}"#.to_string(),
+                None,
+            ),
+            (
+                "a get whose batch is null states no value for it",
+                get,
+                r#"{"MetricQueries": null}"#.to_string(),
+                Some(Refusal::NoDetail),
+            ),
+            (
+                "the empty batch is the declaration the codec assigns",
+                put,
+                format!(
+                    r#"{{"TrialComponentName": "tc-1", "MetricData": [{point}], "MetricData": []}}"#
+                ),
+                Some(too_few_points.clone()),
+            ),
+            (
+                "the batch the codec assigns carries a point",
+                put,
+                format!(
+                    r#"{{"TrialComponentName": "tc-1", "MetricData": [], "MetricData": [{point}]}}"#
+                ),
+                None,
+            ),
+            // Two refusals at once are answered for the member the shape declares first,
+            // which is the trial component a batch is associated with.
+            (
+                "a put naming no trial component beside an empty batch",
+                put,
+                r#"{"TrialComponentName": "   ", "MetricData": []}"#.to_string(),
+                Some(Refusal::InvalidResource),
+            ),
+        ];
+        for (case, input, body, expected) in &rows {
+            let actual = member_refusal(input, &as_body(body));
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: the sentence names the member the request declared and the smallest number of
+    /// items the model says it holds, and quotes nothing the request carried.
+    #[test]
+    fn the_item_minimum_sentence_names_the_member_and_the_minimum() {
+        // (case, the member, the minimum, the sentence)
+        let rows: [(&str, &str, usize, &str); 3] = [
+            (
+                "the batch of points",
+                "MetricData",
+                1,
+                "MetricData must contain at least 1 item.",
+            ),
+            (
+                "the batch of queries",
+                "MetricQueries",
+                1,
+                "MetricQueries must contain at least 1 item.",
+            ),
+            // A minimum past one is worded for several items; no member of this model
+            // declares one, so the row pins the wording rather than a member.
+            (
+                "a minimum past one",
+                "MetricData",
+                2,
+                "MetricData must contain at least 2 items.",
+            ),
+        ];
+        for (case, member, minimum, expected) in rows {
+            let actual = below_item_minimum_message(member, minimum);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+        // The minimum each batch member of this service's inputs models, as the model
+        // reports it; a member that models none is served whatever it carries.
+        for member in ["MetricData", "MetricQueries"] {
+            assert_eq!(
+                modelled_item_minimum(member),
+                Some(1),
+                "case {member:?}: expected the modelled minimum 1, got {:?}",
+                modelled_item_minimum(member)
+            );
+        }
+        assert_eq!(
+            modelled_item_minimum("TrialComponentName"),
+            None,
+            "case \"a member that is no batch\": expected no minimum, got {:?}",
+            modelled_item_minimum("TrialComponentName")
+        );
     }
 
     /// RULE: the refusal is about a member the addressed input declares, and the body's own
@@ -1086,12 +1328,12 @@ mod tests {
             "a list bound to the list member reads, and an unmodelled key is ignored"
         );
         assert_eq!(
-            unset_member_refusal(get, &object(json!({}))),
+            member_refusal(get, &object(json!({}))),
             Some(Refusal::NoDetail),
-            "a get that carries no queries states no detail"
+            "a get that states no queries states no detail"
         );
         assert_eq!(
-            unset_member_refusal(
+            member_refusal(
                 get,
                 &object(json!({"MetricQueries": [{"MetricName": "loss"}]}))
             ),
@@ -1099,17 +1341,17 @@ mod tests {
             "a get carrying a query is served, however little the query says"
         );
         assert_eq!(
-            unset_member_refusal(put, &object(json!({"MetricData": [{"Value": 1.0}]}))),
+            member_refusal(put, &object(json!({"MetricData": [{"Value": 1.0}]}))),
             Some(Refusal::InvalidResource),
             "a put that names no trial component is refused as an invalid resource"
         );
         assert_eq!(
-            unset_member_refusal(put, &object(json!({"TrialComponentName": "tc-1"}))),
+            member_refusal(put, &object(json!({"TrialComponentName": "tc-1"}))),
             Some(Refusal::UnhandledInternalFailure),
-            "a put that carries no data is an unhandled internal failure"
+            "a put that states no data is an unhandled internal failure"
         );
         assert_eq!(
-            unset_member_refusal(
+            member_refusal(
                 put,
                 &object(json!({"TrialComponentName": "tc-1", "MetricData": [{"Value": 1.0}]}))
             ),

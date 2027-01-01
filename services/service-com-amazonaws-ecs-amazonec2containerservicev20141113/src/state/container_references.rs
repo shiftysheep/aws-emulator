@@ -1,22 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The members of ONE container definition that name another part of the SAME registration:
-//! the container it mounts volumes from, and the volume one of its mount points mounts.
+//! the container it is LINKED to, the container it mounts volumes from, and the volume one of its
+//! mount points mounts.
 //!
 //! # The rule this module implements
 //!
+//! `ContainerDefinition$links` is "the links parameter allows containers to communicate with each
+//! other without the need for port mappings", each entry naming a container of the same task
+//! definition and optionally the alias it is reached under ("`name:internalName`"),
 //! `VolumeFrom$sourceContainer` is "the name of another container within the same task
 //! definition to mount volumes from" and `MountPoint$sourceVolume` is "the name of the
 //! volume to mount", one of the `volumes` the same registration declares
 //! (`TaskDefinition$volumes`: "the list of data volume definitions for the task") — so each
 //! is a reference RESOLVED inside the registration itself, and a reference naming something
 //! the registration does not declare names nothing at all: the container could be given no
-//! such volume when its task ran. Amazon ECS therefore refuses the registration, naming what
-//! it could not resolve, BEFORE any revision is allocated — so a registration it refuses
-//! advances the family's revision counter by nothing. Each of the two members has its own
-//! sentence for it ([`unknown_volumes_from_container_message`],
-//! [`unknown_mount_point_volume_message`]), and the name the caller wrote is the one value
-//! either carries.
+//! such link or volume when its task ran. Amazon ECS therefore refuses the registration, naming
+//! what it could not resolve, BEFORE any revision is allocated — so a registration it refuses
+//! advances the family's revision counter by nothing. Each of the three members has its own
+//! sentence for it ([`unknown_link_container_message`],
+//! [`unknown_volumes_from_container_message`], [`unknown_mount_point_volume_message`]), and the
+//! reference the caller wrote is the one value any of them carries.
 //!
 //! A reference that carries NO name is left alone: there is nothing to resolve, which is a
 //! different condition from a name the registration does not declare.
@@ -25,6 +29,24 @@ use super::*;
 
 /// `ContainerDefinition$volumesFrom`, as a refusal of one names the member.
 pub const MEMBER_VOLUMES_FROM: &str = "volumesFrom";
+
+/// The character a `links` entry separates the container it names from the ALIAS that container
+/// is reached under with, as the member documents the entry ("`name:internalName`").
+const LINK_ALIAS_SEPARATOR: char = ':';
+
+/// `ClientException$message` for a `links` entry naming a container the registration's own
+/// `containerDefinitions` do not describe: Amazon ECS quotes the ENTRY as the caller wrote it —
+/// the alias included, since that is the value the caller has to correct — and states nothing
+/// else of the request.
+pub fn unknown_link_container_message(link: &str) -> String {
+    format!("Linked container '{link}' doesn't exist.")
+}
+
+/// The container a `links` entry names: the entry up to the alias separator, or the whole entry
+/// when it names no alias.
+fn linked_container(link: &str) -> &str {
+    link.split(LINK_ALIAS_SEPARATOR).next().unwrap_or(link)
+}
 
 /// `ClientException$message` for a `volumesFrom` entry naming a container the registration's
 /// own `containerDefinitions` do not describe: Amazon ECS states the MEMBER whose setting is
@@ -56,10 +78,10 @@ fn referenced(name: Option<&String>) -> Option<&str> {
 /// resolves.
 ///
 /// The containers are walked in the order the request lists them, and each container's
-/// members in the order the shape declares them (`volumesFrom` before `mountPoints`), so the
-/// refusal a list earns never depends on anything but its values. `volumes` is the
-/// registration's own volume list, which is what a mount point's `sourceVolume` is resolved
-/// against.
+/// members in the order the shape declares them (`links`, then `volumesFrom`, then
+/// `mountPoints`), so the refusal a list earns never depends on anything but its values.
+/// `volumes` is the registration's own volume list, which is what a mount point's
+/// `sourceVolume` is resolved against.
 pub fn container_reference_violation(
     containers: &[ContainerDefinition],
     volumes: &[Volume],
@@ -73,6 +95,16 @@ pub fn container_reference_violation(
         .filter_map(|volume| referenced(volume.name.as_ref()))
         .collect();
     for container in containers {
+        for link in container.links.iter().flatten() {
+            // An entry that spells nothing names no container to link to, the reading every
+            // other reference of this registration is given.
+            let Some(entry) = referenced(Some(link)) else {
+                continue;
+            };
+            if !declared_containers.contains(linked_container(entry)) {
+                return Some(unknown_link_container_message(entry));
+            }
+        }
         for mount in container.volumes_from.iter().flatten() {
             let named = referenced(mount.source_container.as_ref());
             if let Some(source) = named.filter(|name| !declared_containers.contains(name)) {
@@ -221,5 +253,77 @@ mod tests {
             answer.is_none(),
             "case \"no source volume at all\": expected no refusal, got {answer:?}"
         );
+    }
+
+    /// RULE: a `links` entry resolves against the registration's own container list by the name
+    /// it carries ahead of the alias, and an entry naming a container that list does not describe
+    /// is refused quoting the entry as the caller wrote it.
+    #[test]
+    fn a_link_resolves_against_the_container_list() {
+        /// A container linked to `links`, whatever each entry spells.
+        fn linked<'a>(name: &str, links: impl IntoIterator<Item = &'a str>) -> ContainerDefinition {
+            ContainerDefinition {
+                links: Some(links.into_iter().map(str::to_string).collect()),
+                ..plain(name)
+            }
+        }
+
+        // (case, the container list, the entry the refusal quotes)
+        let rows: &[(&str, Vec<ContainerDefinition>, Option<&str>)] = &[
+            (
+                "a link to a container declared after it",
+                vec![linked("app", ["data"]), plain("data")],
+                None,
+            ),
+            (
+                "a link to a container declared before it",
+                vec![plain("data"), linked("app", ["data"])],
+                None,
+            ),
+            (
+                "a link under an alias",
+                vec![plain("data"), linked("app", ["data:db"])],
+                None,
+            ),
+            (
+                "a link to a container the list does not describe",
+                vec![linked("app", ["ghost"])],
+                Some("ghost"),
+            ),
+            (
+                "an aliased link to a container the list does not describe",
+                vec![linked("app", ["ghost:peer"])],
+                Some("ghost:peer"),
+            ),
+            (
+                "a link naming a container the list spells in another case",
+                vec![plain("Data"), linked("app", ["data"])],
+                Some("data"),
+            ),
+            (
+                "the SECOND entry of the list naming nothing",
+                vec![plain("data"), linked("app", ["data", "ghost:peer"])],
+                Some("ghost:peer"),
+            ),
+            (
+                "a link to the container's own name",
+                vec![linked("app", ["app"])],
+                None,
+            ),
+            ("no links at all", vec![plain("app")], None),
+            (
+                "an entry that spells nothing",
+                vec![linked("app", ["  "])],
+                None,
+            ),
+        ];
+        for (case, containers, unknown) in rows {
+            let answer = container_reference_violation(containers, &[]);
+            assert_eq!(
+                answer,
+                unknown.map(unknown_link_container_message),
+                "case {case:?}: expected {unknown:?} to be quoted, got {answer:?}"
+            );
+        }
     }
 }

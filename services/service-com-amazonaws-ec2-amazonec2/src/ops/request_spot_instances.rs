@@ -186,7 +186,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             DEFAULT_SPOT_REQUEST_VALIDITY, INSTANCE_INTERRUPTION_BEHAVIOR_TERMINATE,
             MAX_CLIENT_TOKEN_CHARS, MAX_SECURITY_GROUPS_PER_INSTANCE,
             MAX_SPOT_INSTANCES_PER_REQUEST, MAX_STORED_BYTES, MAX_STORED_INSTANCES,
-            MAX_STORED_SPOT_INSTANCE_REQUESTS, MAX_TAGS_PER_RESOURCE, MAX_USER_DATA_BYTES,
+            MAX_STORED_SPOT_INSTANCE_REQUESTS, MAX_TAGS_PER_RESOURCE,
             tag_limit_exceeded_message,
             SPOT_INSTANCE_TYPES, SPOT_REQUEST_STATE_OPEN, SPOT_REQUEST_TAGGABLE_RESOURCE,
             SPOT_STATUS_MESSAGE_PENDING_EVALUATION, SPOT_STATUS_PENDING_EVALUATION,
@@ -308,16 +308,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The same byte bounds the on-demand launch path puts on the members a launch
         // retains, for the same reason: a count ceiling on `InstanceCount` does not bound
         // the BYTES one call can store, because the specification is copied into every
-        // request it mints.
-        if launch
-            .user_data
-            .as_ref()
-            .is_some_and(|user_data| user_data.len() > MAX_USER_DATA_BYTES)
-        {
-            return Err(Scaffolded::invalid_parameter_value(format!(
-                "User data accepts at most {MAX_USER_DATA_BYTES} bytes"
-            )));
-        }
+        // request it mints. The user data's ceiling is the one reading of it every launch
+        // path of this crate takes ([`crate::state::refuse_oversized_user_data`]).
+        crate::state::refuse_oversized_user_data(launch.user_data.as_deref())?;
         // The same bound the on-demand launch path puts on the kernel and RAM disk ids it
         // copies onto every instance it mints: the Spot specification is copied onto the
         // instance each fulfilled request launches.

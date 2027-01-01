@@ -4,15 +4,20 @@
 //! the operations of this service that resolve one, end to end over the `awsJson1_1` wire.
 //!
 //! The rule under test: an `InstanceArn` that satisfies the modelled pattern but resolves
-//! to no instance of this account is a MISSING RESOURCE, not a syntax error, so every
-//! operation that resolves one refuses it on the not-found channel it MODELS —
-//! `ResourceNotFoundException` where the operation declares one, otherwise the
-//! `AccessDeniedException` (HTTP 403) this service declares for every operation — and
-//! never on the client-input `ValidationException` channel, whose modelled meaning is "the
-//! request failed because it contains a syntax error". One condition therefore earns ONE
-//! status and ONE error code from every enumeration, read and write that resolves an
-//! instance, so a client branching on the error code (credential handling versus
-//! request-fixing) classifies it the same way whichever operation it called.
+//! to no instance of this account is never a syntax error, so no operation refuses it on
+//! the client-input `ValidationException` channel, whose modelled meaning is "the request
+//! failed because it contains a syntax error". WHICH channel carries it is the operation's
+//! own modelled business: the permission-set / account-assignment surface, and the instance
+//! UPDATE, authorize the call against the instance first, so there the condition is the
+//! modelled `AccessDeniedException`; every other operation reports a MISSING RESOURCE, on its
+//! own `ResourceNotFoundException` where it declares one and otherwise on the
+//! `AccessDeniedException` this service declares for every operation. Each condition
+//! therefore earns ONE status and ONE error code from every enumeration, read and write
+//! that resolves an instance, so a client branching on the error code (credential handling
+//! versus request-fixing) classifies it the same way whichever operation it called.
+//!
+//! Every refusal of a request is HTTP 400 on this awsJson1_1 surface, whatever `@httpError`
+//! the shape carries, so the error CODE is what tells one channel from another.
 //!
 //! The error set of each row is the operation's own, from `smithy_query(query="digest")`:
 //! the service's common errors are `AccessDeniedException` / `InternalServerException` /
@@ -43,9 +48,11 @@ use crate::unknown_instance_message::{PRINCIPAL_ID, PROVIDER_ARN, UNKNOWN_INSTAN
 /// The channel an operation's modelled error set leaves for an instance it cannot resolve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Channel {
-    /// The operation declares NO `ResourceNotFoundException`, so the one channel left for a
-    /// resource the caller may not act on is the modelled `AccessDeniedException`, HTTP
-    /// 403.
+    /// The condition goes on the modelled `AccessDeniedException`: either the operation
+    /// declares NO `ResourceNotFoundException`, so that is the one channel left for a
+    /// resource the caller may not act on, or it belongs to the permission-set /
+    /// account-assignment surface, which authorizes the call against the instance before it
+    /// looks anything up.
     AccessDenied,
     /// The operation declares `ResourceNotFoundException` — the not-found channel every
     /// missing resource of this service is reported on, with the status the crate's shared
@@ -67,10 +74,12 @@ struct Row {
 /// it is the instance it names. The expected channel of each row is read off that
 /// operation's modelled error set, never off what its handler happens to answer.
 fn rows(instance_arn: &str) -> Vec<Row> {
-    // Operations whose modelled errors are the service's common set ALONE — no
-    // `ResourceNotFoundException` — so the rule leaves them `AccessDeniedException`: two
-    // single-resource reads, three enumerations (one of them filtered and paged), a write
-    // that mints a child, a write that changes the instance's Regions and a delete.
+    // The rows refused on `AccessDeniedException`: the operations whose modelled errors are
+    // the service's common set ALONE — no `ResourceNotFoundException`, so that is the one
+    // channel left for a resource the caller may not act on — plus the instance UPDATE, which
+    // declares one and authorizes the call against the instance before it resolves one. Two
+    // single-resource reads, three enumerations (one of them filtered and paged), a write that
+    // mints a child, a write that changes the instance's Regions, a delete and that update.
     let without_not_found: Vec<(&'static str, Value)> = vec![
         ("DescribeInstance", json!({"InstanceArn": instance_arn})),
         ("ListRegions", json!({"InstanceArn": instance_arn})),
@@ -107,17 +116,40 @@ fn rows(instance_arn: &str) -> Vec<Row> {
             "AddRegion",
             json!({"InstanceArn": instance_arn, "RegionName": "us-west-2"}),
         ),
+        (
+            "ListAccountAssignmentsForPrincipal",
+            json!({
+                "InstanceArn": instance_arn,
+                "PrincipalId": PRINCIPAL_ID,
+                "PrincipalType": "GROUP",
+            }),
+        ),
+        (
+            "ProvisionPermissionSet",
+            json!({
+                "InstanceArn": instance_arn,
+                "PermissionSetArn": UNKNOWN_PERMISSION_SET_ARN,
+                "TargetType": "ALL_PROVISIONED_ACCOUNTS",
+            }),
+        ),
         ("DeleteInstance", json!({"InstanceArn": instance_arn})),
-    ];
-
-    // Operations that declare `ResourceNotFoundException` on top of the common set, so the
-    // same condition goes on their own not-found channel — the contrast that makes this a
-    // rule about the MODELLED error set rather than a blanket "always `AccessDenied`".
-    let with_not_found: Vec<(&'static str, Value)> = vec![
+        // The instance UPDATE declares `ResourceNotFoundException` and does NOT report a
+        // missing instance on it: the call is authorized against the instance it would write
+        // before one is resolved, so an ARN nothing answers for is the authorization outcome
+        // (`state::instance_access_denied_message`), as it is on the permission-set surface.
         (
             "UpdateInstance",
             json!({"InstanceArn": instance_arn, "Name": "Renamed"}),
         ),
+    ];
+
+    // Operations that declare `ResourceNotFoundException` on top of the common set AND
+    // report a missing instance as a missing resource, so the same condition goes on their
+    // own not-found channel — the contrast that makes this a rule about the MODELLED error
+    // set rather than a blanket "always `AccessDenied`". The two rows of the permission-set
+    // surface above declare it too, and keep it for the permission set they name; what they
+    // answer for the INSTANCE is the authorization decision taken before that lookup.
+    let with_not_found: Vec<(&'static str, Value)> = vec![
         (
             "DescribeRegion",
             json!({"InstanceArn": instance_arn, "RegionName": "us-east-1"}),
@@ -140,14 +172,6 @@ fn rows(instance_arn: &str) -> Vec<Row> {
                 "InstanceArn": instance_arn,
                 "PrincipalId": PRINCIPAL_ID,
                 "PrincipalType": "USER",
-            }),
-        ),
-        (
-            "ProvisionPermissionSet",
-            json!({
-                "InstanceArn": instance_arn,
-                "PermissionSetArn": UNKNOWN_PERMISSION_SET_ARN,
-                "TargetType": "ALL_PROVISIONED_ACCOUNTS",
             }),
         ),
     ];
@@ -175,9 +199,9 @@ async fn assert_channel(router: &MultiServiceRouter, instance_arn: &str, row: &R
     match row.channel {
         Channel::AccessDenied => {
             assert_eq!(
-                status, 403,
+                status, 400,
                 "case {case:?}: an InstanceArn this account holds no instance for expected \
-                 HTTP 403, got {status} {body}"
+                 HTTP 400, got {status} {body}"
             );
             assert_eq!(
                 error_code(&body),
@@ -195,9 +219,10 @@ async fn assert_channel(router: &MultiServiceRouter, instance_arn: &str, row: &R
     }
 }
 
-/// THE RULE, over the whole table: a missing instance is refused on the not-found channel
-/// the operation models — `ResourceNotFoundException` where the operation declares one, 403
-/// `AccessDeniedException` where it does not — and the channel is a property of the
+/// THE RULE, over the whole table: an unresolvable instance is refused on the channel the
+/// operation models — `AccessDeniedException` where it declares no not-found of its own or
+/// authorizes the call against the instance first, `ResourceNotFoundException` where it
+/// reports the instance as a missing resource — and the channel is a property of the
 /// request, so the same row answers the same way when it is repeated.
 #[tokio::test]
 async fn a_missing_instance_is_refused_on_the_channel_the_operation_models() {

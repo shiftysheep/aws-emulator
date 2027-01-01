@@ -458,15 +458,18 @@ async fn an_account_list_key_reports_the_account_it_names() {
             status, 200,
             "case {key:?}: expected the update to succeed, got {status} {body:?}"
         );
-        let (_, body) = call(
-            &router,
-            "GetBillingPreferences",
-            &json!({ "features": [feature], "filters": [{ "name": "PREFERENCE_KEY", "value": [key] }] }),
-        )
-        .await;
+        // The feature's preferences are the account's own settings, reported
+        // whole (`state::feature_supports_filters`), so the entry under test is
+        // picked out of the page by its key.
+        let (_, body) = get(&router, feature).await;
         let entry = body["billingPreferences"]
             .as_array()
-            .and_then(|entries| entries.first().cloned())
+            .and_then(|entries| {
+                entries
+                    .iter()
+                    .find(|entry| entry.get("key").and_then(Value::as_str) == Some(key))
+                    .cloned()
+            })
             .unwrap_or(Value::Null);
         assert_eq!(
             entry.get("accountId").and_then(Value::as_str),
@@ -660,33 +663,61 @@ async fn a_page_size_outside_the_modelled_range_is_refused() {
 }
 
 #[tokio::test]
-async fn the_preference_key_filter_selects_only_the_keys_it_names() {
+async fn the_preference_key_filter_selects_only_the_keys_of_the_credits_it_names() {
     let router = emulator();
-    let keys: Vec<String> = (0..5).map(|index| format!("key/{index}")).collect();
-    let pairs: Vec<(&str, &str)> = keys.iter().map(|key| (key.as_str(), "ENABLED")).collect();
-    let (status, body) = update(&router, "CREDIT_SHARING", &pairs).await;
+    // The filter narrows the keys of a feature whose preferences belong to an
+    // individual resource (`state::feature_supports_filters`), and each value
+    // names ONE credit (`state::selected_credit`), so the keys here are the
+    // options of two credits the store holds — each written in its own request,
+    // since "For CREDIT_PREFERENCE_OPTIONS, all keys must reference the same
+    // creditId".
+    let first: Vec<String> = (0..5).map(|index| format!("credit/1/option{index}")).collect();
+    let pairs: Vec<(&str, &str)> = first.iter().map(|key| (key.as_str(), "ENABLED")).collect();
+    let (status, body) = update(&router, "CREDIT_PREFERENCE_OPTIONS", &pairs).await;
+    assert_eq!(status, 200, "case setup: got {status} {body:?}");
+    let (status, body) = update(
+        &router,
+        "CREDIT_PREFERENCE_OPTIONS",
+        &[("credit/7/option0", "ENABLED")],
+    )
+    .await;
     assert_eq!(status, 200, "case setup: got {status} {body:?}");
 
-    // The rows differ in how many values the filter carries (one, several, the
-    // modelled maximum of ten) and whether a value names a stored key.
-    let mut ten_values: Vec<String> = keys.clone();
-    ten_values.extend((0..5).map(|index| format!("absent/{index}")));
+    // The rows differ in how many credits the filter names (one, two, the
+    // modelled maximum of ten values), how the id is spelled, and whether the
+    // credit named holds a key at all.
+    let mut ten_values = vec!["credit/1".to_string(), "credit/7".to_string()];
+    ten_values.extend((0..8).map(|index| format!("credit/90000{index}")));
+    let both: Vec<String> = first
+        .iter()
+        .cloned()
+        .chain(["credit/7/option0".to_string()])
+        .collect();
     let rows: Vec<(&str, Vec<String>, Vec<String>)> = vec![
-        ("one stored key", vec![keys[2].clone()], vec![keys[2].clone()]),
+        ("one credit", vec!["credit/1".to_string()], first.clone()),
         (
-            "two stored keys",
-            vec![keys[0].clone(), keys[4].clone()],
-            vec![keys[0].clone(), keys[4].clone()],
+            "the same credit with leading zeros",
+            vec!["credit/0001".to_string()],
+            first.clone(),
         ),
-        ("one key nothing stored", vec!["key/99".to_string()], vec![]),
-        ("ten values, five of them stored", ten_values, keys.clone()),
+        (
+            "both credits",
+            vec!["credit/1".to_string(), "credit/7".to_string()],
+            both.clone(),
+        ),
+        (
+            "a credit the store holds no key for",
+            vec!["credit/9001".to_string()],
+            vec![],
+        ),
+        ("ten values, two of them with keys", ten_values, both),
     ];
     for (case, values, expected) in rows {
         let (status, body) = call(
             &router,
             "GetBillingPreferences",
             &json!({
-                "features": ["CREDIT_SHARING"],
+                "features": ["CREDIT_PREFERENCE_OPTIONS"],
                 "filters": [{ "name": "PREFERENCE_KEY", "value": values }],
             }),
         )

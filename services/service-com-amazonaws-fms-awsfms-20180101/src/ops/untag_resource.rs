@@ -207,10 +207,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut tags = held;
         tags.retain(|tag| !input.tag_keys.iter().any(|key| key == &tag.key));
 
-        // The tags on the resource's own record are authoritative and
-        // `tags_by_arn` is the index maintained from them, so the write goes
-        // through the one helper that writes both from the same value: the two
-        // can never disagree, whatever kind of resource this is.
+        // The tags live on the resource's own record and nowhere else, so the
+        // write goes through the one helper that writes them there, whatever kind
+        // of resource this is — and the next read of this ARN answers from the
+        // same record this write just changed.
         //
         // `set_tags` answers whether the resource was still there to write to.
         // It cannot be false here: the resource was resolved under the SAME lock

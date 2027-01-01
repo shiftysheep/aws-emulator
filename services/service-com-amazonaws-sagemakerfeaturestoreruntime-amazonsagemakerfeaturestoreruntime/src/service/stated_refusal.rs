@@ -36,12 +36,13 @@
 //!
 //! # What is this service's own
 //!
-//! Only WHICH class the validator applies to WHICH declared expression ([`applied_class`]),
-//! WHICH requirement set a grouped clause nests ([`element_set`], read off this model's own
-//! shapes) and how the expression inside one is rendered ([`nested_expression`]). Everything
-//! else is the tree's: the collecting walk, the restoring rules and the grouping come from
-//! `service_common`, each clause is the framework's own `Violation::message`, and the status
-//! and the error body come from the framework's refusal channel.
+//! Only WHICH class the validator applies to WHICH declared expression ([`applied_class`])
+//! and WHICH requirement set a grouped clause nests ([`element_set`], read off this model's
+//! own shapes). Everything else is the tree's: the collecting walk, the restoring rules and
+//! the grouping come from `service_common`, each clause is the framework's own
+//! `Violation::message`, the expression a `@pattern` requirement quotes is the one rendering
+//! this service states ([`super::as_this_service_quotes_it`]), and the status and the error
+//! body come from the framework's refusal channel.
 
 use std::collections::HashMap;
 
@@ -254,34 +255,22 @@ fn element_set(collection: &str) -> Option<String> {
 }
 
 /// One requirement of an element shape as this service states it: the framework's own
-/// sentence for the constraint, with a `@pattern` rendered as [`nested_expression`] renders
-/// one.
+/// sentence for the constraint, with a `@pattern` quoted as this service publishes it
+/// ([`super::as_this_service_quotes_it`]) — the ONE rendering every clause of this service
+/// carries, whether the clause is stated at the member itself or nested here.
 fn stated_requirement(kind: ViolationKind) -> String {
     match kind {
-        ViolationKind::Pattern(pattern) => {
-            requirement(ViolationKind::Pattern(nested_expression(&pattern)))
-        }
+        ViolationKind::Pattern(pattern) => requirement(ViolationKind::Pattern(
+            super::as_this_service_quotes_it(&pattern),
+        )),
         other => requirement(other),
     }
 }
 
-/// A `@pattern` as a NESTED requirement quotes it: the expression the model declares, with a
-/// whole-expression end anchor dropped.
-///
-/// The other of the two renderings this service's refusals carry. A clause stated at a member
-/// the walk reported quotes the expression with the whole anchor PAIR dropped (see the module
-/// docs of [`super`]); the requirement set nested at a collection member quotes the
-/// expression as the model writes it, opening `^` included, with only the trailing `$`
-/// dropped — so a client re-applying the nested expression gets one anchored where the model
-/// anchors it. The MATCH is untouched either way: the framework still checks the fully
-/// anchored pattern the model declares.
-fn nested_expression(pattern: &str) -> String {
-    super::without_end_anchor(pattern).unwrap_or(pattern).to_owned()
-}
 
 #[cfg(test)]
 mod tests {
-    use super::{applied_class, carries_no_line_terminator, element_set, nested_expression};
+    use super::{applied_class, carries_no_line_terminator, element_set};
 
     /// RULE: the open expression admits a value of any length that carries no line
     /// terminator, and nothing else. The rows span the terminators the grammar names and the
@@ -329,31 +318,6 @@ mod tests {
             assert!(
                 applied_class(declared).is_none(),
                 "case {declared:?}: expected no applied class"
-            );
-        }
-    }
-
-    /// RULE: a `@pattern` nested in an element requirement set keeps the opening `^` the
-    /// model writes and loses a trailing `$`; an escaped dollar is a literal and stays.
-    #[test]
-    fn a_nested_expression_loses_only_its_end_anchor() {
-        // (case, as the model writes it, as a nested requirement quotes it)
-        let rows = [
-            (
-                "a feature name",
-                "^[a-zA-Z0-9]([-_]*[a-zA-Z0-9]){0,63}$",
-                "^[a-zA-Z0-9]([-_]*[a-zA-Z0-9]){0,63}",
-            ),
-            ("the open expression", ".*", ".*"),
-            ("anchored at the start only", "^arn:", "^arn:"),
-            ("an escaped trailing dollar", r"^cost\$", r"^cost\$"),
-            ("the empty expression", "", ""),
-        ];
-        for (case, modelled, expected) in rows {
-            let actual = nested_expression(modelled);
-            assert_eq!(
-                actual, expected,
-                "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }
     }

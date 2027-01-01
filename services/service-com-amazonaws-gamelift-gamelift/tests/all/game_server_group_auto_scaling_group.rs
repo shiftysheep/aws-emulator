@@ -270,7 +270,7 @@ const ROWS: &[Row] = &[
 /// The game server group a read reports, once its activation has settled out of `NEW`. Waits
 /// for the CONDITION under a generous deadline, and fails as a timeout rather than letting a
 /// group that never settled be read as a wrong status.
-async fn settled_group(router: &MultiServiceRouter, case: &str, name: &str) -> Value {
+pub(crate) async fn settled_group(router: &MultiServiceRouter, case: &str, name: &str) -> Value {
     let deadline = Instant::now() + DEADLINE;
     loop {
         let read = gamelift_ok(

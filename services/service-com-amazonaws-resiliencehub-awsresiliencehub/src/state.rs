@@ -136,9 +136,10 @@ pub const MAX_RESOLUTIONS_PER_APP_VERSION: usize = 50;
 ///
 /// Every server-generated identifier this service hands a caller is spelled this
 /// way, whether it is the id segment of an ARN (an application's, a policy's, an
-/// assessment's) or the handle a resource resolution is addressed by: the width
-/// follows from the spelling, and is within the `@length` 1..255 the members that
-/// carry a handle target (`String255`, which states no `@pattern`).
+/// assessment's) or the handle a resource resolution or a resource-grouping
+/// recommendation task is addressed by: the width follows from the spelling, and is
+/// within the `@length` 1..255 the members that carry a handle target (`String255`,
+/// which states no `@pattern`).
 pub const MINTED_IDENTIFIER_CHARACTERS: usize = 36;
 
 /// How long a resource resolution started by `ResolveAppVersionResources` takes
@@ -1150,6 +1151,22 @@ pub fn reported_tags(tags: Option<HashMap<String, String>>) -> Option<HashMap<St
     Some(tags.unwrap_or_default())
 }
 
+/// The `policyDescription` a resiliency policy is persisted with: the description
+/// the request stated, or the EMPTY string when it stated none.
+///
+/// `EntityDescription`, the shape the member targets, is modelled `@length` 0..500
+/// (`smithy_query query="shape" shape="EntityDescription"`), so the empty string is
+/// a VALUE of the member rather than a stand-in for absence — and a policy this
+/// service answers always carries it, exactly as it always carries
+/// [`reported_tags`]' map and its `dataLocationConstraint`. Normalising on the
+/// WRITE is what makes every later read agree: a read of a resiliency policy is a
+/// clone of the stored record, so `CreateResiliencyPolicy`,
+/// `UpdateResiliencyPolicy`, `DescribeResiliencyPolicy` and the policy listings all
+/// report the member a client can read unconditionally.
+pub fn reported_description(description: Option<String>) -> Option<String> {
+    Some(description.unwrap_or_default())
+}
+
 /// The most tags one resource carries: `TagMap`'s modelled `@length` maximum
 /// (`smithy_query query="shape" shape="TagMap"`: length 1..50), which bounds the
 /// tag set of a resource just as it bounds the map one request carries.
@@ -1571,8 +1588,9 @@ pub fn request_region(parts: &::http::request::Parts) -> String {
 /// The next server-generated identifier this service hands a caller, as the
 /// canonical 8-4-4-4-12 form AWS gives a Resilience Hub identifier — the id
 /// SEGMENT of an ARN this service mints (an application's, a resiliency policy's,
-/// an application assessment's) and the handle one resource resolution is addressed
-/// by alike, all of them [`MINTED_IDENTIFIER_CHARACTERS`] characters wide.
+/// an application assessment's) and the handle one resource resolution or one
+/// resource-grouping recommendation task is addressed by alike, all of them
+/// [`MINTED_IDENTIFIER_CHARACTERS`] characters wide.
 ///
 /// OPAQUE: a fresh version-4 UUID, drawn from the operating system's random source
 /// by the maintained `uuid` crate, so every nibble a client may inspect — the
@@ -2087,29 +2105,8 @@ pub fn duplicate_template_resource_message(resource_id: &str) -> String {
 /// `httpError` 400).
 pub const VALIDATION_EXCEPTION_CODE: &str = "ValidationException";
 
-/// This service's constraint report for a request whose values do not satisfy the
-/// `@pattern` of the members they were sent for: a BRACKETED LIST with one entry
-/// per violated member, `None` when the refusal is about something else.
-///
-/// The service reports a pattern violation as the regular-expression engine states
-/// it — the expression the value had to match, evaluated as an ECMA-262 one, and
-/// the value that did not match it — rather than in the common AWS framework form
-/// that counts the errors and names the member. Both come from this request: the
-/// expression from the model member the value was sent for, the value from the
-/// request itself (already elided by the framework before it reaches here).
-///
-/// The report itself is the shared one
-/// (`service_common::validation_message::pattern_constraint_report`), which the V2
-/// endpoint of this same service states too, so the two cannot drift; what stays here
-/// is WHICH class this service rewords.
-///
-/// Only the pattern class is reworded. A violation of any OTHER modelled
-/// constraint keeps the framework's own wording, which is also what this service's
-/// handler-side refusals of a modelled constraint state (see
-/// [`additional_info_violation`] and [`tag_key_violation`]), so a request that
-/// breaks a non-pattern rule reads the same whichever layer judged it.
-pub fn pattern_constraint_report(violations: &[::smithy_server_runtime::Violation]) -> Option<String> {
-    ::service_common::validation_message::pattern_constraint_report(violations)
-}
+// How a request value one of the rules this service's request schema declares refused is
+// stated lives beside the seam that answers it (`crate::service::schema_findings`): it is
+// about the wire, not about this service's state.
 
 

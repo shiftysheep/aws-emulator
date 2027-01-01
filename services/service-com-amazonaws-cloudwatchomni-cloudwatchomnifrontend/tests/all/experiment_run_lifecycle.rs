@@ -1791,6 +1791,127 @@ async fn a_run_counts_every_case_record_it_accepts() {
     );
 }
 
+/// What a READ of a run reports for the two counters a producer's accounting depends on:
+/// `caseRecordsWritten` is "the number of case records written, across every attempt and
+/// revision", so it is the number of results the run has accepted, and `summary.notRun` is
+/// "the number of cases with status NOT_RUN, including cases that were never reported", so it
+/// is the cases the run holds with that status plus every case its dataset declared that no
+/// report ever named.
+///
+/// The rows differ along how many cases the dataset declares against how many were reported —
+/// more, exactly as many, fewer, and a dataset declaring no count at all
+/// (`ExperimentRunDataset$caseCount` is optional for a reported run) — along whether a reported
+/// case carries the NOT_RUN outcome itself, and along how many calls the records arrive in.
+#[tokio::test]
+async fn a_read_of_a_run_reports_the_records_it_wrote_and_the_cases_that_never_ran() {
+    let omni = Omni::new();
+    let experiment_id = omni.experiment(&log_group("run-counters")).await;
+
+    /// The counters a row expects, in the order they are asserted: records written, not run,
+    /// cases total and cases reported.
+    type Counters = (i32, i32, i32, i32);
+
+    for (label, run_id, declared, batches, expected) in [
+        (
+            "a dataset declaring more cases than were reported",
+            "counters-partial",
+            Some(3),
+            vec![vec![case("met", "COMPLETED", Some(0.9), None)]],
+            (1, 2, 3, 1) as Counters,
+        ),
+        (
+            "a case reported as NOT_RUN beside cases that were never reported",
+            "counters-skipped",
+            Some(4),
+            vec![vec![
+                case("met", "COMPLETED", Some(0.9), None),
+                case("skipped", "NOT_RUN", None, None),
+            ]],
+            (2, 3, 4, 2),
+        ),
+        (
+            "every declared case reported, over two calls",
+            "counters-whole",
+            Some(2),
+            vec![
+                vec![case("met", "COMPLETED", Some(0.9), None)],
+                vec![case("below", "COMPLETED", Some(0.1), None)],
+            ],
+            (2, 0, 2, 2),
+        ),
+        (
+            "a revision of a case the run already holds",
+            "counters-revised",
+            Some(2),
+            vec![
+                vec![case("met", "COMPLETED", Some(0.9), None)],
+                vec![case("below", "COMPLETED", Some(0.1), None)],
+                vec![case("met", "COMPLETED", Some(0.4), None)],
+            ],
+            (3, 0, 2, 2),
+        ),
+        (
+            "a dataset declaring fewer cases than were reported",
+            "counters-overrun",
+            Some(1),
+            vec![vec![
+                case("met", "COMPLETED", Some(0.9), None),
+                case("below", "COMPLETED", Some(0.1), None),
+                case("third", "COMPLETED", Some(0.7), None),
+            ]],
+            (3, 0, 3, 3),
+        ),
+        (
+            "a dataset declaring no case count",
+            "counters-undeclared",
+            None,
+            vec![vec![
+                case("met", "COMPLETED", Some(0.9), None),
+                case("skipped", "NOT_RUN", None, None),
+            ]],
+            (2, 1, 2, 2),
+        ),
+    ] {
+        let mut creating = Some({
+            let mut info = run_info(declared.unwrap_or(1), true);
+            info.dataset.case_count = declared;
+            info
+        });
+        for results in batches {
+            omni.put(&put_input(&experiment_id, run_id, creating.take(), results))
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("case {label:?}: expected the report to be accepted, got {error:?}")
+                });
+        }
+
+        let run = omni
+            .get(&experiment_id, run_id)
+            .await
+            .unwrap_or_else(|error| panic!("case {label:?}: the run reads back, got {error:?}"));
+        let summary = run
+            .summary
+            .clone()
+            .unwrap_or_else(|| panic!("case {label:?}: a run reports its case summary"));
+        assert_eq!(
+            (
+                run.case_records_written,
+                summary.not_run,
+                summary.cases_total,
+                summary.cases_reported
+            ),
+            (
+                Some(expected.0),
+                Some(expected.1),
+                Some(expected.2),
+                Some(expected.3)
+            ),
+            "case {label:?}: expected {expected:?} records written, not run, total and \
+             reported, got {run:?}"
+        );
+    }
+}
+
 /// `EvaluatorMetric$average` is the mean of the scores the evaluator reported for the run, so
 /// it is the figure a client averaging the same scores arrives at rather than the error that
 /// adding them one after another leaves in the last place.

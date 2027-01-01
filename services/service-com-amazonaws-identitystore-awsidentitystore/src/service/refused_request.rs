@@ -30,6 +30,8 @@
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use ::serde_json::{Map, Value};
 
+use super::validation::COLLECTION_STEP;
+
 /// How a member of an element structure is rendered into a clause.
 #[derive(Debug, Clone, Copy)]
 struct ElementMember {
@@ -44,6 +46,13 @@ struct ElementMember {
     /// What the rendering states when the request carried no value for it: the value the
     /// member defaults to where the model declares a default, and `null` where it does not.
     absent: &'static str,
+    /// Whether this service's model SNAPSHOT declares the member.
+    ///
+    /// `false` for a member the recorded service renders that the snapshot does not carry:
+    /// the rendering is of the SERVICE's structure, so such a member is stated — as
+    /// `<name>=null` for a request that carried none — while the audit that holds this
+    /// table to the model ([`element_shapes`]) has no model member to compare it with.
+    modeled: bool,
 }
 
 /// The value a withheld member renders as, which is how AWS states one inside a rendered
@@ -76,6 +85,7 @@ const fn text(wire: &'static str, rendered: &'static str) -> ElementMember {
         rendered,
         sensitive: true,
         absent: ABSENT,
+        modeled: true,
     }
 }
 
@@ -85,6 +95,24 @@ const PRIMARY: ElementMember = ElementMember {
     rendered: "primary",
     sensitive: false,
     absent: ABSENT_PRIMARY,
+    modeled: true,
+};
+
+/// The verification state of an email address: a member the service's own `Email` carries
+/// after `Primary` that this model's snapshot does not declare at all
+/// (`smithy_query(query="shape",shape="Email")` lists `Value`, `Type` and `Primary`).
+///
+/// A rendered structure states EVERY member of the service's structure, an unset one as
+/// `null`, so leaving this out would word every refusal that quotes an email differently
+/// from the service. No modelled member of a request carries it, so whatever a request did
+/// send under that name is stated as it arrived, as it is for every member the model
+/// constrains nothing about.
+const VERIFICATION_STATUS: ElementMember = ElementMember {
+    wire: "VerificationStatus",
+    rendered: "verificationStatus",
+    sensitive: false,
+    absent: ABSENT,
+    modeled: false,
 };
 
 /// Every element structure a LIST member of this service's operation inputs holds, with
@@ -120,7 +148,12 @@ const ELEMENT_SHAPES: &[(&str, ElementShape)] = &[
         "emails",
         ElementShape {
             name: "Email",
-            members: &[text("Value", "value"), text("Type", "type"), PRIMARY],
+            members: &[
+                text("Value", "value"),
+                text("Type", "type"),
+                PRIMARY,
+                VERIFICATION_STATUS,
+            ],
         },
     ),
     (
@@ -163,6 +196,7 @@ const ELEMENT_SHAPES: &[(&str, ElementShape)] = &[
                     rendered: "attributePath",
                     sensitive: false,
                     absent: ABSENT,
+                    modeled: true,
                 },
                 text("AttributeValue", "attributeValue"),
             ],
@@ -178,6 +212,7 @@ const ELEMENT_SHAPES: &[(&str, ElementShape)] = &[
                     rendered: "attributePath",
                     sensitive: false,
                     absent: ABSENT,
+                    modeled: true,
                 },
                 // An `AttributeValue` is a `document`: the model constrains nothing about
                 // it and marks it no more sensitive than the attribute it writes, so the
@@ -187,6 +222,7 @@ const ELEMENT_SHAPES: &[(&str, ElementShape)] = &[
                     rendered: "attributeValue",
                     sensitive: false,
                     absent: ABSENT,
+                    modeled: true,
                 },
             ],
         },
@@ -205,6 +241,11 @@ pub type AuditedElementShape = (
 
 /// The element structures this renderer restates, for the test that audits them against
 /// the model.
+///
+/// The members the MODEL declares, which are the ones such an audit can compare: a member
+/// the recorded service renders that the snapshot does not carry
+/// ([`VERIFICATION_STATUS`]) has nothing in the model to be audited against, and is held
+/// to the recorded wording by the message test instead.
 pub fn element_shapes() -> Vec<AuditedElementShape> {
     ELEMENT_SHAPES
         .iter()
@@ -215,6 +256,7 @@ pub fn element_shapes() -> Vec<AuditedElementShape> {
                 shape
                     .members
                     .iter()
+                    .filter(|member| member.modeled)
                     .map(|member| (member.wire, member.sensitive))
                     .collect(),
             )
@@ -269,25 +311,24 @@ impl RequestValues {
         self.at(path)?.as_str()
     }
 
-    /// The text each entry of the list member `list` carries at its own `member`, with the
-    /// path a clause names that entry's member by: `<list>.<1-based position>.<member>`.
-    pub fn entry_texts(&self, list: &str, member: &str) -> Vec<(String, &str)> {
-        let Some(Value::Array(entries)) = self.at(list) else {
-            return Vec::new();
-        };
-        entries
-            .iter()
-            .enumerate()
-            .filter_map(|(index, entry)| {
-                let text = entry
-                    .as_object()?
-                    .iter()
-                    .find(|(wire, _)| lower_camel(wire) == member)?
-                    .1
-                    .as_str()?;
-                Some((format!("{list}.{}.{member}", index + 1), text))
-            })
-            .collect()
+    /// The text every member NAMED in `members` carries, wherever in the request it sits,
+    /// each with the member path the validating walk spells for it — so a check this service
+    /// applies itself names a member exactly as the framework's own clause would
+    /// (`name.formatted`, `emails.1.member.value`).
+    ///
+    /// By member NAME, because what a check of this kind is about is the SHAPE the member
+    /// targets, and in this model a name targets one shape wherever it appears
+    /// (`crate::service::validation::ATTRIBUTE_TEXT_MEMBERS`).
+    ///
+    /// Bounded like every other reading of a request body: a caller chooses how deep and how
+    /// large what it sends is, so the walk stops at [`MAX_RENDERED_DEPTH`] levels and at
+    /// `limit` members — the most clauses one refusal of this service states.
+    pub fn member_texts(&self, members: &[&str], limit: usize) -> Vec<(String, &str)> {
+        let mut found = Vec::new();
+        if let Some(body) = self.body.as_ref() {
+            collect_member_texts(body, String::new(), members, limit, 0, &mut found);
+        }
+        found
     }
 
     /// The value a clause about the COLLECTION member at `path` quotes, or `None` when the
@@ -320,6 +361,52 @@ pub fn served_request<R>(read: impl FnOnce(&RequestValues) -> R) -> Option<R> {
 /// of the request being served).
 pub fn quoted_collection(path: &str) -> Option<String> {
     served_request(|request| request.quoted(path)).flatten()
+}
+
+/// Every member of `value` named in `members`, appended to `found` with the path the
+/// validating walk spells for it: a member of a structure is its own lowerCamel name after
+/// its parent's path, and an element of a list is `<list>.<1-based position>.member`.
+///
+/// Stops at `limit` members and at [`MAX_RENDERED_DEPTH`] levels of nesting, because both
+/// the size and the shape of a request body are the caller's.
+fn collect_member_texts<'v>(
+    value: &'v Value,
+    path: String,
+    members: &[&str],
+    limit: usize,
+    depth: usize,
+    found: &mut Vec<(String, &'v str)>,
+) {
+    if found.len() >= limit || depth >= MAX_RENDERED_DEPTH {
+        return;
+    }
+    match value {
+        Value::Object(fields) => {
+            for (wire, field) in fields {
+                let member = lower_camel(wire);
+                let child = if path.is_empty() {
+                    member.clone()
+                } else {
+                    format!("{path}.{member}")
+                };
+                match field.as_str() {
+                    Some(text) if members.contains(&member.as_str()) => {
+                        if found.len() < limit {
+                            found.push((child, text));
+                        }
+                    }
+                    _ => collect_member_texts(field, child, members, limit, depth + 1, found),
+                }
+            }
+        }
+        Value::Array(entries) => {
+            for (index, entry) in entries.iter().enumerate() {
+                let child = format!("{path}.{}.{COLLECTION_STEP}", index + 1);
+                collect_member_texts(entry, child, members, limit, depth + 1, found);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The element shape the list member at `path` holds, when this service's model gives it

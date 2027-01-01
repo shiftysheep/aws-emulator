@@ -250,6 +250,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 category: crate::state::UPLOAD_CATEGORY_PRIVATE.to_string(),
             };
             record.url = crate::state::upload_content::upload_content_url(ctx, &record);
+            // The create publishes the WRITE address: nothing has been stored yet, so the
+            // only request there is to make of the object is the one that stores it.
+            let published = record.url.clone();
 
             // The response is built from the record the store now HOLDS, through the entry
             // the insert hands back, so it can never report a value the store does not have.
@@ -262,7 +265,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // The upload is registered before any content is stored against it, and
                     // its status is read off that content — so what a create reports is the
                     // INITIALIZED upload it just registered.
-                    .to_upload(&crate::state::upload_content::ReportedProcessing::initialized()),
+                    .to_upload(
+                        &crate::state::upload_content::ReportedProcessing::initialized(),
+                        published,
+                    ),
                 ::std::collections::btree_map::Entry::Occupied(_) => {
                     return Err(CreateUploadErrorModeled::ServiceAccountException(
                         ServiceAccountException {

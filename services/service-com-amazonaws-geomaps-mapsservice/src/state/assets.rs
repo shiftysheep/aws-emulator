@@ -29,9 +29,10 @@ use super::style_layers::{
 use crate::service::validation;
 use super::{
     boundaries, labels, ColorSchemeKind, ComAmazonawsGeomapsMapsserviceState, FontRecord, Hsla,
-    IconShape, MapStyleKind, PaintValue, Palette, Rgba, SpriteSheetRecord, StyleRecord, TileFormat,
-    TilesetRecord, VariantKind, ADMIN_LAYER, BUILDING_LAYER, GROUND_LAYER, POI_LAYER, ROAD_LAYER,
-    TRAFFIC_FLOW_LAYER, TRAFFIC_INCIDENT_LAYER, WATER_LAYER,
+    IconShape, MapStyleKind, PaintValue, Palette, Rgba, SpriteSheetRecord,
+    StyleRecord, TileFormat, TilesetRecord, VariantKind, ADMIN_LAYER, BUILDING_LAYER,
+    CONTOUR_LAYER, GROUND_LAYER, HILLSHADE_LAYER, LOGISTICS_LAYER, POI_LAYER, ROAD_LAYER,
+    TRAFFIC_FLOW_LAYER, TRAFFIC_INCIDENT_LAYER, TRANSIT_LAYER, WATER_LAYER,
 };
 
 /// Earth's equatorial circumference in metres, the constant that turns a
@@ -487,9 +488,12 @@ const TRAFFIC_SOURCE: &str = "traffic";
 
 /// The `TileAdditionalFeature` members whose layers a request knob changes the
 /// drawing of: the contour lines a `ContourDensity` sets the weight of, and
-/// the hillshade shading drawn over the ground.
+/// the hillshade shading drawn over the ground. The two a travel mode asks for
+/// follow.
 const CONTOUR_FEATURE: &str = "ContourLines";
 const HILLSHADE_FEATURE: &str = "Hillshade";
+const LOGISTICS_FEATURE: &str = "Logistics";
+const TRANSIT_FEATURE: &str = "Transit";
 
 /// Whether `name` is the tile layer that the additional feature `feature`
 /// adds. Asked through [`additional_feature_layer`] rather than against a
@@ -511,16 +515,35 @@ const TERRAIN_SOURCE: &str = "terrain";
 /// `TILE_ADDITIONAL_FEATURE_VALUES` is the generated list of
 /// `TileAdditionalFeature`'s members, so a value the model adds later is
 /// accepted here — and refused with the same list `GetTile`'s refusal message
-/// quotes — without this function being edited. The layer name is then DERIVED
-/// from the member name (PascalCase to snake_case), which is the convention the
-/// tileset records' own layer names follow, so there is no second hand-written
-/// table to drift from the first.
+/// quotes — without this function being edited. WHICH layer such a value adds
+/// is then the published tileset's own schema ([`ADDITIONAL_FEATURE_LAYERS`]),
+/// not a spelling derived from the member name: the two agree for most members
+/// and not for the contour lines, which the tileset publishes as
+/// [`CONTOUR_LAYER`].
 pub fn additional_feature_layer(feature: &str) -> Option<String> {
     if !TILE_ADDITIONAL_FEATURE_VALUES.contains(&feature) {
         return None;
     }
-    Some(snake_case(feature))
+    let published = ADDITIONAL_FEATURE_LAYERS
+        .iter()
+        .find(|(member, _)| *member == feature)
+        .map(|(_, layer)| (*layer).to_string());
+    // A member the published schema does not name — one the model adds later —
+    // still reaches a layer of its own, under the convention the tileset
+    // records' other layer names follow.
+    Some(published.unwrap_or_else(|| snake_case(feature)))
 }
+
+/// The tile layer the published tileset carries for each `TileAdditionalFeature`
+/// member, as that tileset publishes it. Each name is the one the state module
+/// declares for the layer, so the tiles, the style documents' `source-layer` and
+/// the style catalogue cannot name it differently.
+const ADDITIONAL_FEATURE_LAYERS: &[(&str, &str)] = &[
+    (CONTOUR_FEATURE, CONTOUR_LAYER),
+    (HILLSHADE_FEATURE, HILLSHADE_LAYER),
+    (LOGISTICS_FEATURE, LOGISTICS_LAYER),
+    (TRANSIT_FEATURE, TRANSIT_LAYER),
+];
 
 /// `ContourLines` -> `contour_lines`: a word boundary is an uppercase letter
 /// that follows a lowercase one or a digit.
@@ -548,10 +571,10 @@ fn requested_features(options: &StyleOptions) -> Vec<&'static str> {
         features.push(HILLSHADE_FEATURE);
     }
     if options.travel_modes.iter().any(|mode| mode == "Transit") {
-        features.push("Transit");
+        features.push(TRANSIT_FEATURE);
     }
     if options.travel_modes.iter().any(|mode| mode == "Truck") {
-        features.push("Logistics");
+        features.push(LOGISTICS_FEATURE);
     }
     features
 }
@@ -1923,12 +1946,20 @@ impl SpriteFileKind {
     /// or JSON offset file (image/png or application/json, depending on input)"
     /// (`smithy_query(query="doc", shape="GetSpritesResponse", member="Blob")`),
     /// so the `FileName` that chose this kind chose which of those two documents
-    /// the body is. It does NOT choose the media type the response announces:
-    /// both files are objects of the published static-asset store, and the store
-    /// delivers an object under its own generic object media type
-    /// ([`crate::state::ASSET_OBJECT_MEDIA_TYPE`]).
+    /// the body is — and with it the media type the response announces, which is
+    /// that document's own ([`Self::media_type`]).
     pub fn is_sheet(self) -> bool {
         matches!(self, Self::Sheet)
+    }
+
+    /// The media type of the document this file is: "image/png or
+    /// application/json, depending on input", as `GetSpritesResponse$Blob`
+    /// states.
+    pub fn media_type(self) -> &'static str {
+        match self {
+            Self::Sheet => crate::state::PNG_MEDIA_TYPE,
+            Self::Index => crate::state::JSON_MEDIA_TYPE,
+        }
     }
 }
 
@@ -1946,9 +1977,8 @@ pub struct SpriteFile {
 /// `GetSpritesRequest$FileName` pattern (`^sprites(@2x)?\.(png|json)$`) admits,
 /// rather than by looking at the extension alone, so a name the model refuses
 /// is refused here too. The kind it resolves to decides the BODY — the PNG
-/// sheet or the JSON index — while the media type the response announces is the
-/// store's, because both files are objects of it
-/// ([`crate::state::ASSET_OBJECT_MEDIA_TYPE`]).
+/// sheet or the JSON index — and with it the media type the response announces
+/// ([`SpriteFileKind::media_type`]).
 pub fn sprite_file(file_name: &str) -> Option<SpriteFile> {
     let (kind, pixel_ratio) = match file_name {
         "sprites.png" => (SpriteFileKind::Sheet, 1),
@@ -1966,11 +1996,9 @@ pub fn sprite_file(file_name: &str) -> Option<SpriteFile> {
 
 /// The `.pbf` bytes of one glyph range of one font stack.
 ///
-/// A range is handed back as an object of the asset bucket, so it is delivered
-/// under that store's own object media type
-/// ([`crate::state::ASSET_OBJECT_MEDIA_TYPE`]) rather than under a type read off
-/// these bytes: `GetGlyphsResponse$Blob` is documented as "The Glyph, as a
-/// binary blob".
+/// A range is handed back as the protocol-buffer document it is, so it is
+/// delivered under the glyph protobuf media type
+/// ([`crate::state::GLYPH_MEDIA_TYPE`]).
 pub fn glyph_range_bytes(font: &FontRecord, stack: &str, start: u32, end: u32) -> Vec<u8> {
     super::glyph_pbf::glyph_range(font, stack, start, end).encode_to_vec()
 }
@@ -2184,11 +2212,10 @@ pub fn render_static_map(palette: &Palette, view: &StaticMapView) -> Vec<u8> {
     );
     canvas.vline(right, i64::from(inset), bottom, palette.graticule.rgba());
 
-    // A static map is served as a JPEG: `GetStaticMapResponse$Blob` is "a map
-    // image as a jpeg for the GetStaticMap API", and
-    // `crate::state::static_maps` announces that same media type. The frame the
-    // JPEG carries is the pixel size the request asked for.
-    canvas.to_jpeg()
+    // A static map is served as a PNG raster, and announces that same media
+    // type ([`crate::state::StaticMapRecord::content_type`]). The frame the
+    // image carries is the pixel size the request asked for.
+    canvas.to_png()
 }
 
 /// How many place candidates there are per axis of the frame.

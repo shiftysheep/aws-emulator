@@ -91,8 +91,9 @@ fn reported_auto_mount(described: &Value) -> Option<&str> {
 
 /// One row of the create table: what the domain's create said about its home volume, what the
 /// profile's create carried as `UserSettings`, and the `AutoMountHomeEFS` the profile
-/// therefore reports — the value the create named, and NOTHING where it named none, since the
-/// service resolves no member into a profile's settings.
+/// therefore reports — the value the create named, the profile's own resolved default inside a
+/// stated collection that named none, and NOTHING where the create carried no collection at
+/// all.
 struct Row {
     case: &'static str,
     /// `HomeEfsFileSystemCreation` the domain was created with, or `None` for a create that
@@ -104,9 +105,10 @@ struct Row {
 
 /// RULE: every user profile is allocated its own POSIX identity when it is created — a value
 /// `EfsUid` admits, distinct per profile of a domain and stable across every read, whatever
-/// that domain's own home volume is — and reports the `UserSettings` it carries: exactly the
-/// collection its create carried and no member it did not state, so a create naming no settings
-/// at all is read back with no `UserSettings` member and no auto-mount value of any kind.
+/// that domain's own home volume is — and reports the `UserSettings` it carries: the collection
+/// its create carried, with `AutoMountHomeEFS` resolved to the profile's own default
+/// (`DefaultAsDomain`) where that collection named none, so a create naming no settings at all
+/// is read back with no `UserSettings` member and no auto-mount value of any kind.
 #[tokio::test]
 async fn a_created_user_profile_carries_an_identity_and_the_settings_it_was_given() {
     // The rows differ along what the rule generalises over: whether the domain asked for a
@@ -124,7 +126,7 @@ async fn a_created_user_profile_carries_an_identity_and_the_settings_it_was_give
             case: "a domain with a volume, settings naming no auto-mount value",
             home_efs: Some("Enabled"),
             user_settings: Some(json!({ "ExecutionRole": EXECUTION_ROLE })),
-            auto_mount: None,
+            auto_mount: Some(DEFAULT_AS_DOMAIN),
         },
         Row {
             case: "a domain whose volume was skipped, a profile with no settings",
@@ -215,9 +217,9 @@ async fn a_created_user_profile_carries_an_identity_and_the_settings_it_was_give
                 "case {case:?}: expected AutoMountHomeEFS {:?}, got {profile}",
                 row.auto_mount
             );
-            // A profile reports the settings it carries and only those: a create that named
-            // none is read back with no `UserSettings` member at all, which is how a client
-            // tells a profile that overrides its domain's defaults from one that inherits them.
+            // A profile reports the collection it carries: a create that named none is read
+            // back with no `UserSettings` member at all, which is how a client tells a profile
+            // that overrides its domain's defaults from one that inherits them.
             assert_eq!(
                 profile.get("UserSettings").is_some(),
                 row.user_settings.is_some(),
@@ -242,7 +244,8 @@ async fn a_created_user_profile_carries_an_identity_and_the_settings_it_was_give
 }
 
 /// RULE: `UpdateUserProfile` REPLACES the stored settings with the ones its request carried —
-/// stored exactly as they arrived, as the create's are — leaves them as they stand where it
+/// stored as the create's are, with the profile's own `AutoMountHomeEFS` resolved into a
+/// collection that names none — leaves them as they stand where it
 /// carries none, and leaves the profile's identity
 /// exactly as it was, because that identity is assigned once, when the profile is created.
 #[tokio::test]
@@ -254,7 +257,10 @@ async fn updating_a_user_profiles_settings_replaces_them_and_keeps_its_identity(
         (
             "settings naming only the execution role",
             json!({ "UserSettings": { "ExecutionRole": EXECUTION_ROLE } }),
-            Some(json!({ "ExecutionRole": EXECUTION_ROLE })),
+            Some(json!({
+                "ExecutionRole": EXECUTION_ROLE,
+                "AutoMountHomeEFS": DEFAULT_AS_DOMAIN,
+            })),
         ),
         (
             "settings naming an auto-mount value",

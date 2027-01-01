@@ -645,9 +645,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // And the LAST thing asked before the first write, because it is the one
+        // question about this request another service owns the answer to: the SSM
+        // document a schedule's script set names its hook is run through
+        // (`Script$ExecutionHandler`, "the SSM document that includes the pre
+        // and/or post scripts to run"). Systems Manager is asked for it, and a
+        // policy whose hook names no document of its account, names one of
+        // another document type than a snapshot hook is run as, or one declaring
+        // no allowed values for the parameter the stages are passed in, is
+        // refused rather than stored for a read to report as a working policy
+        // ([`crate::state::execution_handler_document_violation`]).
+        if let Some(refusal) = crate::state::execution_handler_document_violation(
+            ctx.callback(),
+            &region,
+            input.policy_details.as_ref(),
+        )
+        .await
+        {
+            return Err(
+                CreateLifecyclePolicyErrorModeled::InvalidRequestException(refusal).into(),
+            );
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
-
         // The store is bounded: past its bound a create is refused rather than
         // adding another record. `LimitExceededException` is the modelled refusal.
         if store.policy_count() >= crate::state::POLICY_QUOTA {

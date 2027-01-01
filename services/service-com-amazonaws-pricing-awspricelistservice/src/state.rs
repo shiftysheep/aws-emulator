@@ -14,16 +14,15 @@
 //! among them — and the `PriceListArn` `ListPriceLists` reports is the key
 //! `GetPriceListFileUrl` resolves.
 //!
-//! The price-list FILES are served by the emulator itself: the first
-//! `GetPriceListFileUrl` opens one loopback-bound HTTP listener through
-//! `engine.listeners().http(..)` ([`ensure_file_base_url`]) and the URL it returns
-//! addresses that listener, which renders the file from this same catalog
-//! ([`render_price_list_file`]). A client that follows the URL therefore stays on the
-//! emulator and reads emulator state; no response names a host outside it.
+//! The price-list FILES are served by the emulator itself, at the endpoint the Price
+//! List API is reached on: the offer-file tree ([`OFFER_FILE_TREE_SEGMENT`]) is claimed
+//! and answered at the service's own front door (`crate::service::price_list_file`), and
+//! the URL `GetPriceListFileUrl` returns is the endpoint the CALL arrived on
+//! ([`announced_file_base_url`]) followed by the stored path. The file is rendered from
+//! this same catalog ([`render_price_list_file`]), so a client that follows the URL
+//! stays on the emulator and reads emulator state; no response names a host outside it.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::Future;
-use std::pin::Pin;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
@@ -93,19 +92,64 @@ pub const SERVICE_NOT_FOUND_MESSAGE: &str = "The specified service does not exis
 /// spelling every member path of this API's refusals carries.
 pub const FORMAT_VERSION_PARAMETER: &str = "formatVersion";
 
+/// The `AttributeName` member as this API spells a parameter: lowerCamel, as above.
+pub const ATTRIBUTE_NAME_PARAMETER: &str = "attributeName";
+
+/// The `ServiceCode` member as this API spells a parameter: lowerCamel, as above.
+pub const SERVICE_CODE_PARAMETER: &str = "serviceCode";
+
+/// A `Filter`'s `Type` member as this API spells it in the one refusal that names it: the
+/// shape and the member, spelled as the member's own documentation names them ("The type of
+/// filter that you want to use", on `com.amazonaws.pricing#Filter$Type`).
+pub const FILTER_TYPE_PARAMETER: &str = "Filter Type";
+
+/// The fixed opening of every refusal in this API's OWN input-parameter class.
+///
+/// This is the OTHER refusal class of the Price List API, beside the boundary envelope the
+/// framework words a constraint violation in (`<N> validation error(s) detected: …`): the
+/// API states which parameter it would not take and what that parameter has to carry, in one
+/// sentence whose only variable part is the parameter and its requirement. Stated once here,
+/// so no operation words the class differently.
+const INVALID_INPUT_PARAMETERS: &str = "Input Parameters are invalid. ";
+
 /// The message this API refuses a parameter whose value it does not accept with: the
 /// parameter as the API spells it, and the value that parameter has to carry.
 ///
-/// This is the OTHER refusal class of the Price List API, beside the boundary envelope the
-/// framework words a constraint violation in (`<N> validation error(s) detected: …`): a
-/// value the model's own constraints ADMIT and the service still does not accept — the one
+/// A value the model's own constraints ADMIT and the service still does not accept — the one
 /// format version this catalog publishes — is refused with this sentence rather than with a
 /// constraint clause, because no declared constraint was broken. The sentence is the fixed
 /// half; the parameter it names and the value it requires are the request's and this
 /// catalog's, so one place words it for every operation that takes such a parameter.
 #[must_use]
 pub fn invalid_input_parameter_message(parameter: &str, required: &str) -> String {
-    format!("Input Parameters are invalid. {parameter} should be {required}")
+    format!("{INVALID_INPUT_PARAMETERS}{parameter} should be {required}")
+}
+
+/// The message this API refuses a REQUIRED parameter carried with no content with: the
+/// parameter as the API spells it, and the one thing it may not be.
+///
+/// A member the model requires but constrains no further admits the empty string at the
+/// boundary — `@required` screens out an ABSENT member, not an empty one — so the service
+/// itself screens it, with this sentence. The whole text is fixed but the parameter, which is
+/// the member the request left empty.
+#[must_use]
+pub fn empty_input_parameter_message(parameter: &str) -> String {
+    format!("{INVALID_INPUT_PARAMETERS}{parameter} cannot be null or empty")
+}
+
+/// The message this API refuses a value outside an ENUMERATED parameter's published set
+/// with: the parameter as the API spells it, and the set it publishes for that parameter, in
+/// the order it publishes them.
+///
+/// The set is the API's published one — the values the model declares for the enum the member
+/// targets, in the model's own declaration order — so a client reading the refusal is told
+/// exactly which values the member takes, and never the value it was refused for.
+#[must_use]
+pub fn enumerated_input_parameter_message(parameter: &str, published: &[&str]) -> String {
+    format!(
+        "{INVALID_INPUT_PARAMETERS}{parameter} should be: [{}]",
+        published.join(", ")
+    )
 }
 
 /// Page size used when a request names no `MaxResults`.
@@ -486,9 +530,10 @@ pub struct PriceListRecord {
     pub effective_date: SystemTime,
     /// The formats the files are published in.
     pub file_formats: Vec<String>,
-    /// The path, per format, this price list's file is served at on the emulator's own
-    /// file listener. The URL `GetPriceListFileUrl` returns is this path under that
-    /// listener's base URL, so it is the same for a given (ARN, format) on every call.
+    /// The path, per format, this price list's file is published at in the offer-file
+    /// tree this service serves at its own endpoint. The URL `GetPriceListFileUrl`
+    /// returns is this path under the endpoint the CALL reached, so a given (ARN, format)
+    /// always addresses the same file.
     pub file_paths: BTreeMap<String, String>,
 }
 
@@ -536,6 +581,7 @@ impl PriceListRecord {
 }
 
 /// Per-service state for com-amazonaws-pricing-awspricelistservice. A handler reaches it through [`service_state`].
+#[derive(Debug)]
 pub struct ComAmazonawsPricingAwspricelistserviceState {
     /// The catalog's format version, reported by `DescribeServices`/`GetProducts`.
     pub format_version: String,
@@ -543,37 +589,6 @@ pub struct ComAmazonawsPricingAwspricelistserviceState {
     pub services: BTreeMap<String, ServiceCatalog>,
     /// The price-list records, keyed by `PriceListArn` so pagination order is stable.
     pub price_lists: BTreeMap<String, PriceListRecord>,
-    /// The emulator's own price-list file listener, opened on first use. `None` until
-    /// a `GetPriceListFileUrl` needs a URL.
-    file_server: Option<FileServer>,
-}
-
-/// The loopback HTTP listener this service serves its price-list files from.
-///
-/// The state OWNS the listener: dropping it closes the port, so it must outlive every
-/// URL handed out, which is the whole life of the state.
-struct FileServer {
-    /// `https://<loopback host>:<port>`, the base of every file URL.
-    base_url: String,
-    /// Held only to keep the port open; the core owns the socket and its TLS.
-    _listener: ::emulator_server::ResourceListener,
-}
-
-/// Written by hand rather than derived: [`FileServer`] holds a core
-/// `ResourceListener`, which is not `Debug`. The listener is reported by the address
-/// it announced, which is what a reader needs.
-impl std::fmt::Debug for ComAmazonawsPricingAwspricelistserviceState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ComAmazonawsPricingAwspricelistserviceState")
-            .field("format_version", &self.format_version)
-            .field("services", &self.services)
-            .field("price_lists", &self.price_lists)
-            .field(
-                "file_server",
-                &self.file_server.as_ref().map(|server| &server.base_url),
-            )
-            .finish()
-    }
 }
 
 /// Short name for this service's state, as the handlers read it.
@@ -659,188 +674,138 @@ pub fn service_state<Eng: Send + Sync + 'static>(
         .map(::engine::InMemoryEngine::state::<ComAmazonawsPricingAwspricelistserviceState>)
 }
 
-/// The one shared engine behind a handler's `Eng`, which is also what vends the
-/// listener a price-list file is served from.
+/// The one shared engine behind a handler's `Eng`.
 fn shared_engine<Eng: Send + Sync + 'static>(engine: &Eng) -> Option<&::engine::InMemoryEngine> {
     (engine as &dyn ::std::any::Any).downcast_ref::<::engine::InMemoryEngine>()
 }
 
 // ---------------------------------------------------------------------------
-// The price-list file listener
+// Where a price-list file is addressed, and what is served there
 // ---------------------------------------------------------------------------
 
-/// The base URL of this service's price-list file listener, opening it on first use.
+/// The first path segment of the published offer-file tree, under which every
+/// price-list file of this API is addressed ([`offer_file_path`]).
 ///
-/// The listener is the emulator's own, loopback-bound and TLS-terminated by the core
-/// (`engine.listeners().http(..)`), and it renders each file from this catalog — so a
-/// client that follows a `GetPriceListFileUrl` answer reads emulator state and never
-/// leaves the machine. Opening it changes no catalog state and is idempotent: the
-/// first listener is kept, so a given (ARN, format) resolves to the same URL for the
-/// life of the emulator.
-///
-/// What it serves, and why that needs no credential of its own, is stated on the handler
-/// ([`PriceListFileServer`]): a price-list file is a public bulk download whose address the
-/// authenticated control-plane operation hands out, and the only paths this listener answers
-/// are the ones the catalog publishes a file at.
-pub async fn ensure_file_base_url<Eng: Send + Sync + 'static>(
-    engine: &Eng,
-    state: &::engine::ServiceState<ComAmazonawsPricingAwspricelistserviceState>,
-) -> Option<String> {
-    let existing = state
-        .lock()
-        .file_server
-        .as_ref()
-        .map(|server| server.base_url.clone());
-    if let Some(base_url) = existing {
-        return Some(base_url);
-    }
+/// The tree is the Price List API's own published surface, served at the endpoint the
+/// API is reached on, so this is also the segment the service CLAIMS a plain fetch on
+/// (`crate::service::price_list_file`): one constant, so the address a URL announces and
+/// the address the service answers at cannot drift.
+pub const OFFER_FILE_TREE_SEGMENT: &str = "offers";
 
-    // Opened through the tree's ONE handler type
-    // (`service_common::http_plane::open_http`), so the generic HTTP stack the core builds
-    // around a handler is compiled once for the whole workspace rather than once per service.
-    let listeners = shared_engine(engine)?.listeners();
-    let listener = ::service_common::http_plane::open_http(
-        &listeners,
-        ::std::sync::Arc::new(PriceListFileServer {
-            state: state.clone(),
-        }),
-        ::emulator_server::HttpPolicy::default(),
+/// The path one price-list file is published at, as the Price List API lays its offer
+/// files out: the tree's own segment and its format version, then the partition, the
+/// service's offer code, the published version stamp, the Region and the file named for
+/// the format it is published in.
+#[must_use]
+pub fn offer_file_path(
+    partition: &str,
+    service_code: &str,
+    version: &str,
+    region_code: &str,
+    file_format: &str,
+) -> String {
+    format!(
+        "/{OFFER_FILE_TREE_SEGMENT}/{FILE_FORMAT_VERSION}/{partition}/{service_code}/\
+         {version}/{region_code}/index.{file_format}"
     )
-    .await
-    .ok()?;
-    let base_url = format!("https://{}", authority(&listener));
-
-    let mut guard = state.lock();
-    // Another request may have opened one while this one was binding; keep the first,
-    // so the URL for an (ARN, format) never changes under a caller. Dropping the
-    // loser closes its port.
-    if let Some(server) = &guard.file_server {
-        return Some(server.base_url.clone());
-    }
-    guard.file_server = Some(FileServer {
-        base_url: base_url.clone(),
-        _listener: listener,
-    });
-    Some(base_url)
 }
 
-/// The `host:port` a URL addresses the listener by, with an IPv6 host bracketed as
-/// RFC 3986 requires (`[::1]:8443`), so the URL parses wherever the operator bound it.
-fn authority(listener: &::emulator_server::ResourceListener) -> String {
-    let host = listener.host();
-    let port = listener.port();
-    if host.parse::<std::net::Ipv6Addr>().is_ok() {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    }
-}
-
-/// Serves the price-list files on the emulator's own listener. The core runs the
-/// browser checks and owns CORS; this only renders the file a path names.
+/// The base URL — `scheme://host[:port]`, no path — a price-list file is announced at for
+/// the request `parts`, on a process served at `served_base`.
 ///
-/// WHY IT ASKS FOR NO CREDENTIAL, which is a property of the surface rather than of this
-/// catalog: a price-list FILE is a public bulk download, and the API hands its address out
-/// as one. `GetPriceListFileUrl$Url` is documented as "The URL to download your Price List
-/// file from", and the file set that URL addresses is the published offer document — the
-/// same bytes `GetProducts` reports, laid out as the published file tree
-/// (`/offers/v1.0/<partition>/<service>/<version>/<region>/index.<format>`), which a client
-/// fetches with a plain GET and no signature. Requiring one here would make the URL the
-/// operation just handed its caller unusable by that caller. The CONTROL-PLANE operation
-/// that hands the URL out is the authenticated surface, and it is authenticated by the
-/// framework like every other modelled operation.
+/// `GetPriceListFileUrl$Url` is "The URL to download your Price List file from", and the
+/// caller that asked for it is the caller that fetches it: it resolves nothing but the
+/// endpoint it is already talking to, so the URL has to lead back to the endpoint THIS
+/// request reached rather than to an address of the serving process's own choosing. The
+/// whole of that reading is the shared one
+/// ([`::service_common::data_plane_addressing::announced_emulator_base`]), so this service
+/// states none of it a second time: the address a forwarding FRONT END states the client
+/// dialled it at, else the endpoint the request states about itself, else the port such a
+/// front end or the request states on one of AWS's own hosts, else the address this process
+/// is served at — over the scheme that address is dialled over.
 ///
-/// What this surface does NOT do, so that serving it anonymously discloses nothing beyond
-/// those published files: it answers only a path the catalog itself PUBLISHES
-/// ([`file_source`] looks the path up among the stored records' own file paths and answers
-/// 404 for everything else), it interpolates no request value into a filesystem path — it
-/// reads no filesystem at all, rendering each file from this in-memory catalog — and it
-/// serves GET and HEAD alone, so nothing a caller sends can change what a later caller sees.
-struct PriceListFileServer {
-    state: ::engine::ServiceState<ComAmazonawsPricingAwspricelistserviceState>,
+/// The address is composed FOR the request being served and is never stored: the catalog
+/// keeps the file's PATH ([`PriceListRecord::file_paths`]) and the authority is re-read on
+/// every call, so each caller is answered at the address it is itself reaching this emulator
+/// on and no caller inherits an address another one stated.
+#[must_use]
+pub fn announced_file_base_url(parts: &::http::request::Parts, served_base: &str) -> String {
+    ::service_common::data_plane_addressing::announced_emulator_base(parts, served_base)
 }
 
-impl ::emulator_server::HttpHandler for PriceListFileServer {
-    fn handle(
-        &self,
-        req: ::http::Request<Vec<u8>>,
-    ) -> Pin<Box<dyn Future<Output = ::http::Response<Vec<u8>>> + Send>> {
-        let state = self.state.clone();
-        let method = req.method().clone();
-        let path = req.uri().path().to_string();
-        Box::pin(async move {
-            if method != ::http::Method::GET && method != ::http::Method::HEAD {
-                return file_response(405, "text/plain", b"only GET and HEAD are served".to_vec());
-            }
-            // The catalog is read under the lock and the file is rendered OFF it, on a
-            // blocking worker: rendering is synchronous CPU work over the whole price
-            // list, so holding the state lock — or the async worker — through it would
-            // make every other caller of this service wait behind one download.
-            let Some(source) = file_source(&state, &path) else {
-                return file_response(
-                    404,
-                    "text/plain",
-                    b"no price-list file at this path".to_vec(),
-                );
-            };
-            match ::tokio::task::spawn_blocking(move || render_file_source(&source)).await {
-                Ok(Some((content_type, body))) => {
-                    let body = if method == ::http::Method::HEAD {
-                        Vec::new()
-                    } else {
-                        body.into_bytes()
-                    };
-                    file_response(200, content_type, body)
-                }
-                // The path DOES name a published file, so neither a render that answered
-                // nothing (a format no renderer serves) nor one that failed outright is a
-                // missing file: both are this service's own fault.
-                Ok(None) | Err(_) => file_response(
-                    500,
-                    "text/plain",
-                    b"the price-list file could not be rendered".to_vec(),
-                ),
-            }
-        })
-    }
+/// Whether the catalog publishes a price-list file at `path`.
+///
+/// The stored paths ONLY: nothing is copied out of the catalog and nothing is rendered, so
+/// this is what a serving seam asks before it commits to a fetch — the published set is the
+/// whole of what the offer-file tree answers, and a path outside it is answered without
+/// reading any further state.
+pub fn publishes_price_list_file(
+    state: &::engine::ServiceState<ComAmazonawsPricingAwspricelistserviceState>,
+    path: &str,
+) -> bool {
+    state
+        .lock()
+        .price_lists
+        .values()
+        .any(|record| record.file_paths.values().any(|stored| stored == path))
 }
 
-/// Build one file response.
-fn file_response(status: u16, content_type: &str, body: Vec<u8>) -> ::http::Response<Vec<u8>> {
-    ::http::Response::builder()
-        .status(status)
-        .header("content-type", content_type)
-        .body(body)
-        // Every argument is this function's own constant or a built body, so the
-        // builder cannot fail; answer a bare 500 rather than panicking if it ever does.
-        .unwrap_or_else(|_| {
-            let mut response = ::http::Response::new(Vec::new());
-            *response.status_mut() = ::http::StatusCode::INTERNAL_SERVER_ERROR;
-            response
-        })
+/// What a fetch of one path of the offer-file tree is answered with.
+#[derive(Debug)]
+pub enum PriceListFile {
+    /// The file the catalog publishes there, as `(content type, body)`.
+    Served(&'static str, String),
+    /// The catalog publishes no price-list file at that path.
+    NotPublished,
+    /// A path the catalog DOES publish a file at, in a format this catalog renders no
+    /// file for — this service's own fault rather than a missing file.
+    NotRendered,
 }
 
-/// The price-list file served at `path`, as `(content type, body)`, or `None` when no
-/// price list in the catalog publishes a file there.
+/// The price-list file published at `path`, rendered from the catalog.
 ///
 /// The body is rendered from the catalog on each read — the products the price list
 /// covers and the offer documents `GetProducts` returns for them — so the file and the
-/// API can never disagree. The catalog is read under the lock ([`file_source`]) and the
-/// render runs with the lock released ([`render_file_source`]).
+/// API can never disagree. The catalog is read under the lock ([`price_list_file_source`])
+/// and the render runs with the lock released ([`render_price_list_file_source`]).
+///
+/// The two steps are public separately as well, so a serving seam can run the render OFF
+/// the async runtime: this one does both in the calling thread.
+pub fn price_list_file_at(
+    state: &::engine::ServiceState<ComAmazonawsPricingAwspricelistserviceState>,
+    path: &str,
+) -> PriceListFile {
+    let Some(source) = price_list_file_source(state, path) else {
+        return PriceListFile::NotPublished;
+    };
+    match render_price_list_file_source(&source) {
+        Some((content_type, body)) => PriceListFile::Served(content_type, body),
+        None => PriceListFile::NotRendered,
+    }
+}
+
+/// The price-list file served at `path`, as `(content type, body)`, or `None` when no
+/// price list in the catalog publishes a file there ([`price_list_file_at`] is the same
+/// read with the two reasons for `None` told apart).
 pub fn render_price_list_file(
     state: &::engine::ServiceState<ComAmazonawsPricingAwspricelistserviceState>,
     path: &str,
 ) -> Option<(&'static str, String)> {
-    render_file_source(&file_source(state, path)?)
+    match price_list_file_at(state, path) {
+        PriceListFile::Served(content_type, body) => Some((content_type, body)),
+        PriceListFile::NotPublished | PriceListFile::NotRendered => None,
+    }
 }
 
 /// Everything one price-list file is rendered FROM, copied out of the catalog: the
 /// record that describes the file, the format it is published in, and the products it
 /// covers.
 ///
-/// Copying is what lets the render run with no lock held. Its size is the price list's
-/// own — the catalog decides it, and no request field multiplies it.
-struct FileSource {
+/// Copying is what lets the render run with no lock held — and, because the copy is owned,
+/// what lets it run on a blocking worker rather than on the async runtime. Its size is the
+/// price list's own — the catalog decides it, and no request field multiplies it.
+#[derive(Debug)]
+pub struct PriceListFileSource {
     record: PriceListRecord,
     file_format: String,
     products: Vec<Product>,
@@ -848,10 +813,10 @@ struct FileSource {
 
 /// What the file at `path` is rendered from, or `None` when no price list publishes a
 /// file there. Holds the state lock only for the lookup and the copy.
-fn file_source(
+pub fn price_list_file_source(
     state: &::engine::ServiceState<ComAmazonawsPricingAwspricelistserviceState>,
     path: &str,
-) -> Option<FileSource> {
+) -> Option<PriceListFileSource> {
     let state = state.lock();
     let (record, file_format) = state.price_lists.values().find_map(|record| {
         record
@@ -867,16 +832,18 @@ fn file_source(
         .filter(|product| covers(record, product))
         .cloned()
         .collect();
-    Some(FileSource {
+    Some(PriceListFileSource {
         record: record.clone(),
         file_format,
         products,
     })
 }
 
-/// The file one [`FileSource`] renders to, as `(content type, body)`. Pure CPU work over
-/// data already copied out of the catalog, so it holds no lock.
-fn render_file_source(source: &FileSource) -> Option<(&'static str, String)> {
+/// The file one [`PriceListFileSource`] renders to, as `(content type, body)`. Pure CPU work
+/// over data already copied out of the catalog, so it holds no lock and can run anywhere.
+pub fn render_price_list_file_source(
+    source: &PriceListFileSource,
+) -> Option<(&'static str, String)> {
     let products: Vec<&Product> = source.products.iter().collect();
     match source.file_format.as_str() {
         "json" => Some((
@@ -1573,9 +1540,6 @@ fn seeded_catalog() -> ComAmazonawsPricingAwspricelistserviceState {
         format_version: DEFAULT_FORMAT_VERSION.to_string(),
         services: services.clone(),
         price_lists: price_lists.clone(),
-        // Opened on the first GetPriceListFileUrl, not at construction: opening a
-        // listener is asynchronous and needs the shared engine.
-        file_server: None,
     }
 }
 
@@ -2048,14 +2012,13 @@ fn price_list_record(
         .iter()
         .map(|format| (*format).to_string())
         .collect();
-    // The path the file is served at on the emulator's own listener, laid out the way
-    // the Price List offer files are: one per format, per service, version and Region.
+    // The path the file is published at, laid out the way the Price List offer files are:
+    // one per format, per service, version and Region ([`offer_file_path`], the one place
+    // that layout is written, so the URL announced and the path served agree).
     let file_paths = file_formats
         .iter()
         .map(|format| {
-            let path = format!(
-                "/offers/v1.0/{partition}/{service_code}/{version}/{region_code}/index.{format}"
-            );
+            let path = offer_file_path(partition, service_code, &version, region_code, format);
             (format.clone(), path)
         })
         .collect();
@@ -3045,6 +3008,51 @@ const S3_STORAGE_CLASSES: &[StorageClassSeed] = &[
 
 // --- Every other service code ----------------------------------------------
 
+/// One priced usage dimension of such a service: the product family its offer file bills the
+/// dimension under, the usage type it is metered by, the unit the rate is per, and the
+/// us-east-1 rate in 1e-10 USD.
+#[derive(Debug, Clone, Copy)]
+struct UsageSeed {
+    product_family: &'static str,
+    usagetype: &'static str,
+    unit: &'static str,
+    /// The us-east-1 rate per `unit`, in 1e-10 USD.
+    rate_e10: u64,
+}
+
+impl UsageSeed {
+    const fn new(
+        product_family: &'static str,
+        usagetype: &'static str,
+        unit: &'static str,
+        rate_e10: u64,
+    ) -> Self {
+        Self {
+            product_family,
+            usagetype,
+            unit,
+            rate_e10,
+        }
+    }
+}
+
+/// The further usage dimensions `AmazonSNS` publishes beside its API requests.
+///
+/// Amazon SNS bills the NOTIFICATIONS it delivers as well as the API requests that publish
+/// them, and its offer file bills a delivery under the `Message Delivery` family — one
+/// dimension per endpoint type a topic fans out to. A service billing several dimensions
+/// therefore publishes products in several families, which is what makes a `productFamily`
+/// filter over this service select the deliveries rather than nothing.
+const SNS_MESSAGE_DELIVERY: &[UsageSeed] = &[
+    UsageSeed::new("Message Delivery", "DeliveryAttempts-HTTP", "Attempts", 6_000),
+    UsageSeed::new(
+        "Message Delivery",
+        "DeliveryAttempts-SMTP",
+        "Attempts",
+        200_000,
+    ),
+];
+
 /// One service the catalog prices with a single usage type per Region.
 ///
 /// The Price List API publishes a service code for essentially every AWS service, so
@@ -3058,9 +3066,14 @@ struct GenericServiceSeed {
     unit: &'static str,
     /// The us-east-1 rate per `unit`, in 1e-10 USD.
     rate_e10: u64,
+    /// The FURTHER usage dimensions this service's offer file publishes beside the one
+    /// above, each under the product family it is billed in.
+    also: &'static [UsageSeed],
 }
 
 impl GenericServiceSeed {
+    /// A service the catalog prices along ONE usage dimension, so its offers all sit in one
+    /// product family.
     const fn new(
         service_code: &'static str,
         service_name: &'static str,
@@ -3069,6 +3082,28 @@ impl GenericServiceSeed {
         unit: &'static str,
         rate_e10: u64,
     ) -> Self {
+        Self::billing(
+            service_code,
+            service_name,
+            product_family,
+            usagetype,
+            unit,
+            rate_e10,
+            &[],
+        )
+    }
+
+    /// A service the catalog prices along SEVERAL usage dimensions, publishing a product in
+    /// the family each of them is billed under.
+    const fn billing(
+        service_code: &'static str,
+        service_name: &'static str,
+        product_family: &'static str,
+        usagetype: &'static str,
+        unit: &'static str,
+        rate_e10: u64,
+        also: &'static [UsageSeed],
+    ) -> Self {
         Self {
             service_code,
             service_name,
@@ -3076,7 +3111,21 @@ impl GenericServiceSeed {
             usagetype,
             unit,
             rate_e10,
+            also,
         }
+    }
+
+    /// Every usage dimension this service is priced along, in published order: the one its
+    /// row names first, then every further one.
+    fn usage(&self) -> Vec<UsageSeed> {
+        let mut usage = vec![UsageSeed::new(
+            self.product_family,
+            self.usagetype,
+            self.unit,
+            self.rate_e10,
+        )];
+        usage.extend_from_slice(self.also);
+        usage
     }
 }
 
@@ -3137,7 +3186,7 @@ const GENERIC_SERVICES: &[GenericServiceSeed] = &[
     GenericServiceSeed::new("AmazonRedshift", "Amazon Redshift", "Compute Instance", "Node:dc2.large", "Hrs", 2_500_000_000),
     GenericServiceSeed::new("AmazonRoute53", "Amazon Route 53", "DNS Zone", "HostedZone", "HostedZones", 5_000_000_000),
     GenericServiceSeed::new("AmazonSES", "Amazon Simple Email Service", "Sending Email", "Message", "Messages", 1_000),
-    GenericServiceSeed::new("AmazonSNS", "Amazon Simple Notification Service", "API Request", "Requests-Tier1", "Requests", 5_000),
+    GenericServiceSeed::billing("AmazonSNS", "Amazon Simple Notification Service", "API Request", "Requests-Tier1", "Requests", 5_000, SNS_MESSAGE_DELIVERY),
     GenericServiceSeed::new("AmazonSageMaker", "Amazon SageMaker", "ML Instance", "ml.m5.large-Hosting", "Hrs", 1_340_000_000),
     GenericServiceSeed::new("AmazonStates", "AWS Step Functions", "State Transition", "StateTransition", "Transitions", 250_000),
     GenericServiceSeed::new("AmazonTimestream", "Amazon Timestream", "Write Requests", "Timestream-WriteBytes", "Writes", 500_000),
@@ -3392,32 +3441,35 @@ fn s3_products() -> Vec<Product> {
     products
 }
 
-/// The products of a service the catalog prices with one usage type per Region.
+/// The products of a service the catalog prices with one usage type per Region, per usage
+/// dimension its offer file publishes.
 fn generic_products(seed: &GenericServiceSeed) -> Vec<Product> {
     let mut products = Vec::new();
     for region_code in CORE_REGIONS.iter().copied() {
         let Some(region) = region(region_code) else {
             continue;
         };
-        let draft = ProductDraft {
-            sku: sku(&[seed.service_code, region.code]),
-            product_family: seed.product_family,
-            unit: seed.unit,
-            rate_e10: scale(seed.rate_e10, region.rate_percent),
-            reserved: false,
-            attributes: attributes(vec![
-                ("location", region.location.to_string()),
-                ("locationType", AWS_REGION_LOCATION_TYPE.to_string()),
-                ("regionCode", region.code.to_string()),
-                ("servicecode", seed.service_code.to_string()),
-                ("servicename", seed.service_name.to_string()),
-                (
-                    "usagetype",
-                    format!("{}{}", region.usage_prefix, seed.usagetype),
-                ),
-            ]),
-        };
-        products.push(product_from_draft(seed.service_code, draft));
+        for usage in seed.usage() {
+            let draft = ProductDraft {
+                sku: sku(&[seed.service_code, usage.usagetype, region.code]),
+                product_family: usage.product_family,
+                unit: usage.unit,
+                rate_e10: scale(usage.rate_e10, region.rate_percent),
+                reserved: false,
+                attributes: attributes(vec![
+                    ("location", region.location.to_string()),
+                    ("locationType", AWS_REGION_LOCATION_TYPE.to_string()),
+                    ("regionCode", region.code.to_string()),
+                    ("servicecode", seed.service_code.to_string()),
+                    ("servicename", seed.service_name.to_string()),
+                    (
+                        "usagetype",
+                        format!("{}{}", region.usage_prefix, usage.usagetype),
+                    ),
+                ]),
+            };
+            products.push(product_from_draft(seed.service_code, draft));
+        }
     }
     products
 }

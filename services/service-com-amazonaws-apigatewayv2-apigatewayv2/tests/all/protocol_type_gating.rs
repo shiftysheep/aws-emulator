@@ -749,13 +749,17 @@ async fn an_http_api_takes_exactly_the_integration_types_that_are_not_websocket_
 /// `CreateApi` has no parent api to read, so the protocol it gates against is the
 /// `ProtocolType` of the request itself.
 ///
-/// `ApiKeySelectionExpression` and `DisableSchemaValidation` carry the same clause and
-/// are deliberately absent: the modelled `Api` shape reports both for an api of either
-/// protocol, so neither names something an api could not apply (see the note in
-/// `create_api.rs`). So are the quick-create members (`Target`, `RouteKey`,
+/// `ApiKeySelectionExpression` is deliberately absent from this table: the modelled `Api`
+/// shape reports the member for an api of either protocol — an HTTP api's create is
+/// answered the default — so a CREATE carrying it names nothing an api could not report
+/// (`api_capability_protocol_refusals` holds the PATCH that is refused, and
+/// `api_key_selection_expression_catalog` which values an api may be left selecting by).
+/// `DisableSchemaValidation` IS gated, in the sentence that names the capability those APIs
+/// do not have, and that table lives in `api_capability_protocol_refusals` beside the patch
+/// of the same member. So are the quick-create members (`Target`, `RouteKey`,
 /// `CredentialsArn`), which API Gateway accepts on an api of either protocol and applies
 /// only where quick create runs — the table in `quick_create_is_http_only.rs` holds that
-/// rule.
+/// rule, and `quick_create_credentials_role_arn.rs` the FORM the credentials take.
 #[tokio::test]
 async fn an_api_s_own_protocol_restricted_members_are_gated_by_its_protocol_type() {
     // (case, member, value, the ProtocolType that supports it)

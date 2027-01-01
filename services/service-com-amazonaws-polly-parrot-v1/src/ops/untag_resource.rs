@@ -81,6 +81,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::service::authorization as authz;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -158,6 +160,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let region = crate::state::request_region(ctx.parts());
+        // THE AUTHORIZATION GATE, taken on the ARN the request ADDRESSED before the ARN is
+        // read and before any state is. The keys it asks to remove carry no value, so they
+        // answer `aws:TagKeys` alone.
+        authz::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &input.resource_arn,
+            authz::RequestContext::with_tag_keys(&input.tag_keys),
+        )
+        .map_err(crate::scaffolded::Scaffolded::access_denied)?;
         // The ARN is read for its FORM before any state is, as for the other two tagging
         // operations: the three refuse one value identically.
         let resource = match crate::state::addressed_resource(&input.resource_arn, &region) {

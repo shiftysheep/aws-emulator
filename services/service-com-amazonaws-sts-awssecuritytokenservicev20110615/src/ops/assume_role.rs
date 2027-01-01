@@ -337,7 +337,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The role ARN decides the account the session belongs to and the role name
         // the assumed-role ARN carries. Its length and character set are modeled, but
-        // being an IAM role ARN of an account is not, so it is refused here.
+        // being an IAM role ARN of an account is not, so it is refused here — with the
+        // sentence AWS words for the class the value falls in
+        // (`crate::state::RoleArnDefect`).
         if let Some(defect) = crate::state::role_arn_defect(&input.role_arn) {
             return Err(crate::scaffolded::Scaffolded::validation_error(
                 defect.message(),
@@ -385,6 +387,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation_error(violated));
         }
 
+        // What this request asks to set on the session it mints, read once here because the
+        // two tag members are judged AGAINST EACH OTHER before anything else is: a key marked
+        // transitive names the tag whose "corresponding key and value passes to subsequent
+        // sessions in a role chain" (`AssumeRoleRequest$TransitiveTagKeys`), so one that names
+        // no tag of this request marks nothing at all and is refused
+        // (`crate::state::transitive_tag_key_naming_no_tag`).
+        let requested_tags = crate::state::tag_pairs(input.tags.as_deref());
+        if crate::state::transitive_tag_key_naming_no_tag(
+            input.transitive_tag_keys.as_deref(),
+            &requested_tags,
+        )
+        .is_some()
+        {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                crate::state::TRANSITIVE_TAG_KEY_NAMES_NO_TAG_MESSAGE,
+            ));
+        }
+
         // The managed session policies a mint may name are capped by the operation's
         // documentation, not by the model's list shape — so the refusal is STS's own
         // sentence about that cap (`policy_arns_over_limit_message`) rather than the
@@ -397,12 +417,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // WHAT a named managed session policy has to be: "the ARN of the IAM managed policy
-        // to use as a session policy" (`PolicyDescriptorType$arn`), so an ARN naming any
-        // other resource scopes nothing and the mint is refused rather than served under a
-        // boundary that was never applied (`crate::state::names_a_non_managed_policy`).
-        if crate::state::names_a_non_managed_policy(&named_policy_arns) {
+        // to use as a session policy" (`PolicyDescriptorType$arn`), the same reading every
+        // operation carrying `PolicyArns` makes of it, refused in the sentence AWS words for
+        // the class the value falls in (`crate::state::PolicyArnDefect`).
+        if let Some(defect) = crate::state::policy_arn_defect(&named_policy_arns) {
             return Err(crate::scaffolded::Scaffolded::validation_error(
-                crate::state::NOT_A_MANAGED_POLICY_ARN_MESSAGE,
+                defect.message(),
             ));
         }
 
@@ -562,8 +582,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // decision is made about: the tags the request names plus the transitive tags the
         // calling session carries forward, and the source identity the request names or
         // — "the source identity value persists across chained role sessions"
-        // (`AssumeRoleRequest$SourceIdentity`) — the one the calling session carries.
-        let requested_tags = crate::state::tag_pairs(input.tags.as_deref());
+        // (`AssumeRoleRequest$SourceIdentity`) — the one the calling session carries. The tags
+        // the request asks for were read with the rest of its members above.
 
         // A tag the calling session carries forward is already set on the session this
         // mint continues, so the request cannot set it again: "if you used temporary

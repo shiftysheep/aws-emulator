@@ -24,7 +24,10 @@
 //! * the result is PUBLISHED to AWS Glue through the SDK the runtime supplies the guest
 //!   (`PublishDataQualityResultV2`), signed as the role the step runs as, so the `ResultId` it
 //!   answers with is a result that service really holds and every Glue read of a data quality
-//!   result resolves it.
+//!   result resolves it. A role that may not reach the data quality runtime configuration
+//!   publishes nothing: Glue refuses the call, the evaluation keeps the per-rule outcomes it
+//!   computed and answers no `ResultId`, and the work goes on — so no Glue read lists a result
+//!   for it.
 //!
 //! # Bounds and containment
 //!
@@ -706,10 +709,17 @@ import time
 import uuid
 
 import boto3
+from botocore.exceptions import ClientError
 
 from awsdataquality import dqdl
 from awsdataquality.environment import DIMENSIONS
 from pyspark.sql import DataFrame, Row
+
+# The error code AWS Glue refuses a publish with when the role the work runs as does not hold
+# the data quality runtime configuration action. Such a run still evaluates its ruleset and
+# still answers its own per-rule outcomes; what it does not get is a result registered in Glue
+# Data Quality, so the evaluation reports no result id rather than failing the work.
+PUBLISH_DENIED_CODE = "AccessDeniedException"
 
 # `DataQualityRuleResult$Result` of a rule the rows satisfied, and of one they did not.
 RULE_PASSED = "PASS"
@@ -939,6 +949,10 @@ def _published(rule_results, score, context, ruleset_name, started_on, completed
     The call travels the SDK the runtime supplies the guest, signed as the role the work runs
     as, so the result is one that service really holds. The token is drawn per publish: one
     evaluation is one result, so no two of them are recorded as a retry of each other.
+
+    A role that may not reach the data quality runtime configuration publishes nothing: Glue
+    refuses the call, the evaluation keeps its own per-rule outcomes and answers no result id,
+    and the work goes on. Every other refusal is the caller's to see, so it is raised.
     """
     request = {
         "ClientToken": uuid.uuid4().hex,
@@ -957,8 +971,20 @@ def _published(rule_results, score, context, ruleset_name, started_on, completed
     tags = _named(stated, TAGS_OPTIONS)
     if tags:
         request["Tags"] = dict(tags)
-    published = boto3.client("glue").publish_data_quality_result_v2(**request)
+    try:
+        published = boto3.client("glue").publish_data_quality_result_v2(**request)
+    except ClientError as refused:
+        if _publish_denied(refused):
+            return None
+        raise
     return published.get("ResultId")
+
+
+def _publish_denied(error):
+    """Whether `error` is Glue refusing the publish to a role that may not reach the data
+    quality runtime configuration."""
+    answered = getattr(error, "response", None) or {}
+    return (answered.get("Error") or {}).get("Code") == PUBLISH_DENIED_CODE
 
 
 def _dimensions(stated):

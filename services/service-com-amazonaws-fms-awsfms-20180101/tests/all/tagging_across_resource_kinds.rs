@@ -173,9 +173,9 @@ pub(crate) async fn create_resource(
             create_through_the_api(router, "PutProtocolsList", body, "ProtocolsListArn", case).await
         }
         // The applications list is seeded the way `PutAppsList` writes it — the
-        // tags on the record, and the ARN-keyed index refreshed from the same
-        // value — so this suite's table stays about tags rather than about that
-        // writer, which the `apps_list_lifecycle` suite covers end to end.
+        // tags on the record, which is where this store keeps them — so this
+        // suite's table stays about tags rather than about that writer, which the
+        // `apps_list_lifecycle` suite covers end to end.
         Kind::AppsList => {
             let list_id = state::mint_identifier();
             let arn = state::apps_list_arn(REGION, &list_id);
@@ -198,7 +198,6 @@ pub(crate) async fn create_resource(
                         updated_at: now,
                     },
                 );
-                store.tags_by_arn.insert(arn.clone(), held.clone());
             });
             arn
         }
@@ -360,37 +359,22 @@ async fn every_taggable_resource_kind_reports_the_tags_it_carries() {
                  {again:?} after {after:?}"
             );
 
-            // The authoritative copy (the tags on the resource's own record) and
-            // the ARN-keyed index agree with what the wire reported.
-            let (recorded, indexed) = with_store(&engine, |store| {
-                (
-                    store.tags_for_arn(&arn).map(|held| {
-                        tag_pairs(&Value::Array(
-                            held.iter()
-                                .map(|tag| json!({ "Key": tag.key, "Value": tag.value }))
-                                .collect(),
-                        ))
-                    }),
-                    store.tags_by_arn.get(&arn).map(|held| {
-                        tag_pairs(&Value::Array(
-                            held.iter()
-                                .map(|tag| json!({ "Key": tag.key, "Value": tag.value }))
-                                .collect(),
-                        ))
-                    }),
-                )
+            // The one copy this store keeps (the tags on the resource's own
+            // record) agrees with what the wire reported.
+            let recorded = with_store(&engine, |store| {
+                store.tags_for_arn(&arn).map(|held| {
+                    tag_pairs(&Value::Array(
+                        held.iter()
+                            .map(|tag| json!({ "Key": tag.key, "Value": tag.value }))
+                            .collect(),
+                    ))
+                })
             });
             assert_eq!(
                 recorded.as_ref(),
                 Some(&after),
                 "case {case:?}: the resource's own record must hold what the wire reported, got \
                  {recorded:?}"
-            );
-            assert_eq!(
-                indexed.as_ref(),
-                Some(&after),
-                "case {case:?}: the ARN-keyed tag index must agree with the record, got \
-                 {indexed:?}"
             );
         }
     }

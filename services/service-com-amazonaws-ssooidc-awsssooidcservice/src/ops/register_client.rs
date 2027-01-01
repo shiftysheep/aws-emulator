@@ -224,8 +224,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // "The service supports only public as a client type. Anything other than
-        // public will be rejected by the service." Compared exactly, as written.
-        if input.client_type != st::CLIENT_TYPE_PUBLIC {
+        // public will be rejected by the service." The type NAMES a client class, and a
+        // name is resolved without regard to case, so any spelling of it registers and
+        // only a value naming another class — or no class at all, an empty one included —
+        // is the client metadata this service cannot register.
+        if !input
+            .client_type
+            .eq_ignore_ascii_case(st::CLIENT_TYPE_PUBLIC)
+        {
             return Err(modeled(
                 RegisterClientErrorModeled::InvalidClientMetadataException(
                     InvalidClientMetadataException {

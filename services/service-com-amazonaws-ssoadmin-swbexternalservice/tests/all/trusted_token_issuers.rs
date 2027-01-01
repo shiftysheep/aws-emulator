@@ -15,7 +15,7 @@
 //!    same token with any different parameter is refused `ConflictException`, and
 //!    a request carrying no token is never a retry of another;
 //! 3. an `InstanceArn` this account holds no instance for is refused
-//!    `AccessDeniedException` (403) — the only not-found channel the operation's model
+//!    `AccessDeniedException` — the only not-found channel the operation's model
 //!    declares — and a `TrustedTokenIssuerArn` no create minted is refused
 //!    `ResourceNotFoundException` by the describe, never answered with a 200;
 //! 4. a describe is a REPORT: repeating it answers identically and changes nothing a
@@ -459,7 +459,8 @@ async fn identical_parameters_under_no_token_or_a_fresh_token_mint_separate_issu
     }
 }
 
-/// Rule 3: an `InstanceArn` this account holds no instance for is refused 403, and
+/// Rule 3: an `InstanceArn` this account holds no instance for is refused with the modelled
+/// `AccessDeniedException`, and
 /// nothing is stored for it.
 #[tokio::test]
 async fn creating_under_an_instance_this_account_does_not_hold_is_refused() {
@@ -499,8 +500,8 @@ async fn creating_under_an_instance_this_account_does_not_hold_is_refused() {
         );
         let (status, body) = create(&router, &instance_arn, &issuer).await;
         assert_eq!(
-            status, 403,
-            "case {case:?}: an unheld InstanceArn must be refused 403, got {status} {body}"
+            status, 400,
+            "case {case:?}: an unheld InstanceArn must be refused 400, got {status} {body}"
         );
         assert_eq!(
             error_code(&body),

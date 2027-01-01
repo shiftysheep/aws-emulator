@@ -117,6 +117,25 @@ pub fn number_of(text: &str) -> Option<f64> {
     trimmed.parse::<f64>().ok().filter(|number: &f64| number.is_finite())
 }
 
+/// SEVERAL of a group's values as the ONE value a result field carries: the values in the order
+/// they are given, written out one after another.
+///
+/// A result field is a string (`ResultField$value`), so an aggregate that answers a COLLECTION of
+/// the group's values answers it as those values written out — each as the text the record carried
+/// it as, which is what every value of a result is, separated by the comma and blank that
+/// separate the members of a list. A collection holding nothing is no value at all, so a group
+/// that supplied none reports no cell for it, the rule every other aggregate over nothing follows.
+fn rendered_values<'a>(values: impl Iterator<Item = &'a str>) -> Value {
+    let collected: Vec<&str> = values.collect();
+    if collected.is_empty() {
+        return Value::Null;
+    }
+    Value::Text(collected.join(COLLECTED_VALUE_SEPARATOR))
+}
+
+/// What stands between two values of a collection a result field carries ([`rendered_values`]).
+const COLLECTED_VALUE_SEPARATOR: &str = ", ";
+
 /// How large a compiled expression a query string's regular expression may build. THE
 /// EMULATOR'S OWN BOUND, the same one the query compiler holds a `parse` pattern to.
 const MAX_COMPILED_REGEX_BYTES: usize = 1 << 20;
@@ -243,45 +262,44 @@ pub const REGEX_REPLACE_PATTERN_OPERAND: usize = 1;
 /// ([`super::pipeline`]).
 pub const GROUPING_FUNCTIONS: [&str; 2] = ["bin", "span"];
 
-/// What a SPAN call names: the timestamp field it is taken over, and its width in milliseconds.
+/// What a SPAN call names: the timestamp field it is taken over, and the period it buckets by.
 ///
-/// A span is written with its width alone (`bin(5m)`) or with the field it is taken over and
-/// then the width (`span(@timestamp, 1m)`), so the WIDTH is whichever argument is written as a
-/// span of time ([`duration_ms`]) and the field is whichever one names a field — the event's own
-/// instant for a call that names none. `None` for a call no argument of which is a span of time,
-/// which names no span to bucket by.
+/// A span is written with its period alone (`bin(5m)`) or with the field it is taken over and
+/// then the period (`span(@timestamp, 1m)`), so the PERIOD is whichever argument is written as
+/// one ([`period`]) and the field is whichever one names a field — the event's own instant for a
+/// call that names none. `None` for a call no argument of which is a period, which names no span
+/// to bucket by.
 ///
 /// ONE reading serves the `stats` command that groups by a span and an expression that computes
 /// one over a single record, so the two cannot read the same call differently.
-pub fn span_arguments(args: &[Expr]) -> Option<(String, i64)> {
-    let width = args
+pub fn span_arguments(args: &[Expr]) -> Option<(String, Period)> {
+    let span = args
         .iter()
         .filter_map(|argument| match argument {
-            Expr::Literal(value) => duration_ms(&value.rendered()),
-            Expr::Field(field) => duration_ms(field),
+            Expr::Literal(value) => period(&value.rendered()),
+            Expr::Field(field) => period(field),
             _ => None,
         })
         .next_back()?;
     let field = args
         .iter()
         .find_map(|argument| match argument {
-            Expr::Field(field) if duration_ms(field).is_none() => Some(field.clone()),
+            Expr::Field(field) if period(field).is_none() => Some(field.clone()),
             _ => None,
         })
         .unwrap_or_else(|| super::FIELD_TIMESTAMP.to_string());
-    Some((field, width))
+    Some((field, span))
 }
 
-/// The span of `width` milliseconds `record` falls in, read off its `field`: the whole multiple
-/// of the width at or below that instant, in epoch milliseconds.
+/// The bucket of `span` that `record` falls in, read off its `field`: the start of that bucket,
+/// in epoch milliseconds ([`Period::floor`]).
 ///
 /// `None` for a record whose field is absent or carries text that is no instant — such a record
 /// has no instant to bucket, so it falls in no span rather than in the one the epoch stands at —
-/// and for a width that divides nothing.
-pub fn span_bucket(record: &Record, field: &str, width: i64) -> Option<i64> {
+/// and for a period that buckets nothing.
+pub fn span_bucket(record: &Record, field: &str, span: Period) -> Option<i64> {
     let instant = record.get(field).and_then(super::parse_timestamp)?;
-    let past = instant.checked_rem_euclid(width)?;
-    instant.checked_sub(past)
+    span.floor(instant)
 }
 
 /// Whether `name` is a function this service can run: a scalar function, an aggregate or a
@@ -543,13 +561,22 @@ fn case_folded(value: &Value) -> Value {
 ///
 /// * two runs of digits are ordered by the NUMBER each writes, so `item2` stands before
 ///   `item10` — which is the whole point of a natural order;
-/// * two runs of anything else are ordered by their text;
-/// * a run of digits stands AFTER a run of anything else;
-/// * a value whose runs are a prefix of the other's stands before it.
+/// * every other pair of runs is ordered by the TEXT the two runs are written with, read
+///   WITHOUT CASE, so a run of digits and a run of anything else stand in the order their own
+///   characters do (`*%04` before `0#`, `2345_` before `@`) and `alpha` before `Beta`;
+/// * a value whose runs are a prefix of the other's stands before it;
+/// * two renderings that read alike under all of that are ordered by their own text, so the
+///   order stays total over values differing only in case or in leading zeros.
 ///
 /// The walk is over text each value already holds, so it is bounded by the values' own length
-/// ([`super::MAX_VALUE_BYTES`]).
+/// ([`super::MAX_VALUE_BYTES`]), and it allocates nothing: the caseless comparison is made
+/// character by character ([`caseless_text`]).
 fn natural_text(left: &str, right: &str) -> std::cmp::Ordering {
+    natural_runs(left, right).then_with(|| left.cmp(right))
+}
+
+/// The two renderings compared RUN BY RUN, which is the order [`natural_text`] reads first.
+fn natural_runs(left: &str, right: &str) -> std::cmp::Ordering {
     let (mut left, mut right) = (runs(left), runs(right));
     loop {
         match (left.next(), right.next()) {
@@ -559,12 +586,33 @@ fn natural_text(left: &str, right: &str) -> std::cmp::Ordering {
             (Some(left), Some(right)) => {
                 let ordering = match (left, right) {
                     (Run::Digits(left), Run::Digits(right)) => whole_numbers(left, right),
-                    (Run::Text(left), Run::Text(right)) => left.cmp(right),
-                    (Run::Text(_), Run::Digits(_)) => std::cmp::Ordering::Less,
-                    (Run::Digits(_), Run::Text(_)) => std::cmp::Ordering::Greater,
+                    (left, right) => caseless_text(left.text(), right.text()),
                 };
                 if ordering != std::cmp::Ordering::Equal {
                     return ordering;
+                }
+            }
+        }
+    }
+}
+
+/// Two pieces of text ordered by their characters read WITHOUT CASE, which is how the runs of
+/// a rendering are ordered against one another ([`natural_text`]).
+///
+/// The comparison walks both texts a character at a time with each character lowercased as it
+/// is read, so nothing is copied: the values compared here are whole field values, and a sort
+/// compares them on the order of `n·log2(n)` times.
+fn caseless_text(left: &str, right: &str) -> std::cmp::Ordering {
+    let mut left = left.chars().flat_map(char::to_lowercase);
+    let mut right = right.chars().flat_map(char::to_lowercase);
+    loop {
+        match (left.next(), right.next()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(left), Some(right)) => {
+                if left != right {
+                    return left.cmp(&right);
                 }
             }
         }
@@ -578,6 +626,15 @@ enum Run<'a> {
     Digits(&'a str),
     /// A run of anything else, which stands for its own text.
     Text(&'a str),
+}
+
+impl<'a> Run<'a> {
+    /// The text this run is written with, whichever kind it is.
+    fn text(self) -> &'a str {
+        match self {
+            Self::Digits(text) | Self::Text(text) => text,
+        }
+    }
 }
 
 /// The runs of `text`: its longest alternating pieces of digits and of everything else, in
@@ -607,17 +664,173 @@ fn whole_numbers(left: &str, right: &str) -> std::cmp::Ordering {
     left.len().cmp(&right.len()).then_with(|| left.cmp(right))
 }
 
-/// The span of time a duration is written as: a number and a unit, as a `bin` command writes
-/// one (`bin(30s)`, `bin(5m)`, `bin(1h)`) and as the period of a date truncation is written
-/// (`datefloor(@timestamp, 1m)`).
+/// The PERIOD a bucketing of time is written with: a number and a unit, as a `bin` command
+/// writes one (`bin(30s)`, `bin(5m)`, `bin(1w)`) and as the period of a date truncation is
+/// written (`datefloor(@timestamp, 1mo)`).
 ///
-/// The units are the ones a period is written in, each a FIXED span: milliseconds, seconds,
-/// minutes, hours, days and weeks. A unit whose span depends on the calendar (a month, a
-/// quarter, a year) is none of them, and neither is text that is no number and unit at all.
+/// A period is read ONCE for every bucketing of time this service runs, so a `bin` grouping, a
+/// `span` grouping and a `datefloor` written with the same period cannot bucket an instant
+/// differently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Period {
+    /// A span of a FIXED number of milliseconds, which every instant divides evenly: the units
+    /// below a week count a span that is the same length wherever in the calendar it falls.
+    Fixed(i64),
+    /// A whole number of CALENDAR periods, whose length depends on where in the calendar they
+    /// fall: a week, a month, a quarter and a year each START at a place the calendar fixes, so
+    /// an instant is bucketed by the period it falls IN rather than by a multiple of a span.
+    Calendar {
+        /// Which calendar period it counts.
+        unit: CalendarUnit,
+        /// How many of them one bucket spans.
+        count: i64,
+    },
+}
+
+/// One period of the calendar a bucketing may be written in, each beginning where the calendar
+/// begins it: a week on its Sunday, a month on its first day, a quarter on the first day of its
+/// first month and a year on the first of January, all in UTC — the zone every instant of a
+/// result is stated in ([`super::format_timestamp`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalendarUnit {
+    /// A week, which begins on Sunday.
+    Week,
+    /// A calendar month.
+    Month,
+    /// A quarter of the year: three calendar months, counted from January.
+    Quarter,
+    /// A calendar year.
+    Year,
+}
+
+impl CalendarUnit {
+    /// How many calendar MONTHS this unit spans — `None` for the week, which is no whole number
+    /// of months and is counted in days instead.
+    fn months(self) -> Option<i64> {
+        match self {
+            Self::Week => None,
+            Self::Month => Some(1),
+            Self::Quarter => Some(3),
+            Self::Year => Some(12),
+        }
+    }
+}
+
+impl Period {
+    /// The start of the bucket `instant` falls in, in epoch milliseconds: the whole multiple of
+    /// a fixed span at or below it, and for a calendar period the START of the calendar period
+    /// it falls in — so a week-wide bucketing answers the Sunday of that instant's week, a
+    /// month-wide one the first of its month, and so on.
+    ///
+    /// `None` for an instant no calendar date covers and for arithmetic that would leave the
+    /// range an instant is counted in.
+    pub fn floor(&self, instant: i64) -> Option<i64> {
+        match *self {
+            Self::Fixed(span) => instant.checked_sub(instant.checked_rem_euclid(span)?),
+            Self::Calendar { unit, count } => match unit.months() {
+                // A week is a whole number of DAYS from the Sunday it opens on, which the
+                // calendar names ([`week_number`]), so the buckets of a multi-week period are
+                // counted from the Sunday that opened the week the epoch itself fell in.
+                None => {
+                    let week = week_number(instant)?;
+                    start_of_week(week.div_euclid(count).checked_mul(count)?)
+                }
+                // A month, a quarter and a year are whole numbers of months, so all three floor
+                // by flooring the month the instant falls in to a multiple of the period.
+                Some(months) => {
+                    let step = count.checked_mul(months)?;
+                    let at = month_number(instant)?;
+                    start_of_month(at.div_euclid(step).checked_mul(step)?)
+                }
+            },
+        }
+    }
+
+    /// The start of the bucket AFTER the one `instant` falls in — what a rounding up answers,
+    /// an instant standing on a bucket's start included.
+    pub fn next(&self, instant: i64) -> Option<i64> {
+        match *self {
+            Self::Fixed(span) => self.floor(instant)?.checked_add(span),
+            Self::Calendar { unit, count } => match unit.months() {
+                None => start_of_week(
+                    week_number(self.floor(instant)?)?.checked_add(count)?,
+                ),
+                Some(months) => start_of_month(
+                    month_number(self.floor(instant)?)?.checked_add(count.checked_mul(months)?)?,
+                ),
+            },
+        }
+    }
+}
+
+/// How many whole weeks `instant` stands past the Sunday that opened the week the epoch fell in,
+/// counted from zero — the number a week-wide bucketing floors. `None` for an instant no calendar
+/// date covers.
+fn week_number(instant: i64) -> Option<i64> {
+    let date = ::chrono::DateTime::<::chrono::Utc>::from_timestamp_millis(instant)?.date_naive();
+    // The Sunday the week opens on, which is where the calendar begins it.
+    let sunday = date.checked_sub_days(::chrono::Days::new(u64::from(
+        ::chrono::Datelike::weekday(&date).num_days_from_sunday(),
+    )))?;
+    Some(sunday.signed_duration_since(epoch_week_start()).num_weeks())
+}
+
+/// The instant the week numbered `weeks` ([`week_number`]) begins at, in epoch milliseconds: its
+/// Sunday at midnight UTC.
+fn start_of_week(weeks: i64) -> Option<i64> {
+    let days = weeks.checked_mul(DAYS_PER_WEEK)?;
+    let date = if days < 0 {
+        epoch_week_start().checked_sub_days(::chrono::Days::new(days.unsigned_abs()))?
+    } else {
+        epoch_week_start().checked_add_days(::chrono::Days::new(days.unsigned_abs()))?
+    };
+    Some(
+        date.and_hms_opt(0, 0, 0)?
+            .and_utc()
+            .timestamp_millis(),
+    )
+}
+
+/// The Sunday that opened the week the epoch fell in: 1 January 1970 was a Thursday, so that week
+/// opened four days earlier. It is the date week numbers are counted from, and what makes a
+/// week-wide bucket begin on a Sunday.
+fn epoch_week_start() -> ::chrono::NaiveDate {
+    ::chrono::NaiveDate::from_ymd_opt(1969, 12, 28).unwrap_or_default()
+}
+
+/// The days one week holds.
+const DAYS_PER_WEEK: i64 = 7;
+
+/// How many whole months `instant` stands past the start of the year zero, counted from zero —
+/// the number a month-wide bucketing floors. `None` for an instant no calendar date covers.
+fn month_number(instant: i64) -> Option<i64> {
+    let date = ::chrono::DateTime::<::chrono::Utc>::from_timestamp_millis(instant)?.date_naive();
+    i64::from(::chrono::Datelike::year(&date))
+        .checked_mul(12)?
+        .checked_add(i64::from(::chrono::Datelike::month0(&date)))
+}
+
+/// The instant the month numbered `months` ([`month_number`]) begins at, in epoch
+/// milliseconds: its first day at midnight UTC.
+fn start_of_month(months: i64) -> Option<i64> {
+    let year = i32::try_from(months.div_euclid(12)).ok()?;
+    let month = u32::try_from(months.rem_euclid(12)).ok()?.checked_add(1)?;
+    Some(
+        ::chrono::NaiveDate::from_ymd_opt(year, month, 1)?
+            .and_hms_opt(0, 0, 0)?
+            .and_utc()
+            .timestamp_millis(),
+    )
+}
+
+/// The period `text` is written as — a number and the unit that number counts — or `None` for
+/// text that writes none.
 ///
-/// One reading of a period serves both, so a `bin` grouping and a `datefloor` of the same
-/// period cannot bucket an instant differently.
-pub fn duration_ms(text: &str) -> Option<i64> {
+/// The units are the ones the query language writes a period in: milliseconds, seconds,
+/// minutes, hours and days, each a FIXED span, and weeks, months, quarters and years, each a
+/// period of the CALENDAR. A number with no unit at all counts minutes, the unit a bucketing is
+/// written in by default.
+pub fn period(text: &str) -> Option<Period> {
     let trimmed = text.trim();
     let digits: String = trimmed
         .chars()
@@ -625,6 +838,25 @@ pub fn duration_ms(text: &str) -> Option<i64> {
         .collect();
     let unit = trimmed[digits.len()..].trim().to_lowercase();
     let count = digits.parse::<f64>().ok()?;
+    let calendar = match unit.as_str() {
+        "w" | "wk" | "wks" | "week" | "weeks" => Some(CalendarUnit::Week),
+        "mo" | "mon" | "mos" | "month" | "months" => Some(CalendarUnit::Month),
+        "q" | "qtr" | "qtrs" | "quarter" | "quarters" => Some(CalendarUnit::Quarter),
+        "y" | "yr" | "yrs" | "year" | "years" => Some(CalendarUnit::Year),
+        _ => None,
+    };
+    if let Some(unit) = calendar {
+        // A calendar period spans a WHOLE number of its own periods: half a month is no period
+        // of the calendar, and a count past what one may be is none either
+        // ([`MAX_CALENDAR_COUNT`]).
+        if count.fract() != 0.0 || count < 1.0 || count > MAX_CALENDAR_COUNT as f64 {
+            return None;
+        }
+        return Some(Period::Calendar {
+            unit,
+            count: count as i64,
+        });
+    }
     let millis = match unit.as_str() {
         "ms" => 1.0,
         "s" | "sec" | "secs" | "second" | "seconds" => 1_000.0,
@@ -632,14 +864,28 @@ pub fn duration_ms(text: &str) -> Option<i64> {
         "" | "m" | "min" | "mins" | "minute" | "minutes" => 60_000.0,
         "h" | "hr" | "hrs" | "hour" | "hours" => 3_600_000.0,
         "d" | "day" | "days" => 86_400_000.0,
-        "w" | "wk" | "wks" | "week" | "weeks" => 7.0 * 86_400_000.0,
         _ => return None,
     };
     let span = count * millis;
     // A span is a whole number of milliseconds: one below a millisecond is no span of time,
     // and one past what a span may be is no duration either — a converting cast would
     // SATURATE such a number into a width that looks legitimate ([`MAX_SPAN_MS`]).
-    (span >= 1.0 && span <= MAX_SPAN_MS as f64).then_some(span as i64)
+    (span >= 1.0 && span <= MAX_SPAN_MS as f64).then_some(Period::Fixed(span as i64))
+}
+
+/// THE EMULATOR'S OWN CEILING on how many calendar periods one bucket may span: a period past
+/// this counts more years than the range an instant is counted in covers, so what it rules out
+/// is a number that is no period rather than one a caller meant.
+const MAX_CALENDAR_COUNT: i64 = 1_200;
+
+/// The span of time a duration written in a FIXED unit is, in milliseconds — `None` for a
+/// period of the calendar, whose length depends on where in the calendar it falls
+/// ([`Period::Calendar`]), and for text that writes no period at all.
+pub fn duration_ms(text: &str) -> Option<i64> {
+    match period(text)? {
+        Period::Fixed(span) => Some(span),
+        Period::Calendar { .. } => None,
+    }
 }
 
 /// THE EMULATOR'S OWN CEILING on the span of time a grouping or a date truncation may be
@@ -845,12 +1091,25 @@ pub enum AggregateFunction {
     SortsFirst,
     /// The value that sorts LAST under that same order.
     SortsLast,
+    /// The DISTINCT values the group holds, all of them, as the one value a result field carries
+    /// ([`rendered_values`]).
+    Values,
+    /// The values the records carry MOST OFTEN under a field, each with how many carry it: a
+    /// ranking GROUPS the records by that field rather than computing a value over a group, so
+    /// the command that folds them reads the call as that grouping and keeps the `k` groups the
+    /// most records fall in ([`super::pipeline`]). `k` is the count the call names
+    /// ([`DEFAULT_TOP_RANKED_VALUES`] for a call that names none).
+    TopRanked(usize),
 }
 
 /// The rank a percentile aggregate carries when it is named without one: the MIDDLE of the
 /// group's values. A call that names its own rank — every `pct(fieldName, value)` does —
 /// replaces it with that one ([`AggregateFunction::at_rank`]).
 pub const DEFAULT_PERCENTILE_RANK: f64 = 50.0;
+
+/// How many of the values a RANKING answers when the call names no count
+/// ([`AggregateFunction::TopRanked`]).
+pub const DEFAULT_TOP_RANKED_VALUES: usize = 10;
 
 impl AggregateFunction {
     /// The aggregate `name` names, lowercased, or `None` when it names none.
@@ -877,6 +1136,10 @@ impl AggregateFunction {
             "latest" => Some(Self::Latest),
             "sortsfirst" => Some(Self::SortsFirst),
             "sortslast" => Some(Self::SortsLast),
+            // The two aggregates that answer a LIST of the group's values rather than one
+            // figure computed over them.
+            "values" => Some(Self::Values),
+            "topk" => Some(Self::TopRanked(DEFAULT_TOP_RANKED_VALUES)),
             _ => None,
         }
     }
@@ -894,6 +1157,13 @@ impl AggregateFunction {
     /// so a caller reading a call's arguments knows a rank is part of the call.
     pub fn is_percentile(self) -> bool {
         matches!(self, Self::Percentile(_))
+    }
+
+    /// Whether this aggregate RANKS the values the records carry under a field, which the
+    /// command that folds them reads as a grouping by that field rather than as an aggregate
+    /// over a group.
+    pub fn is_top_ranked(self) -> bool {
+        matches!(self, Self::TopRanked(_))
     }
 }
 
@@ -925,7 +1195,8 @@ pub struct Accumulator {
     least: Option<Value>,
     /// The greatest, on the same terms.
     greatest: Option<Value>,
-    /// The distinct values seen, for a `count_distinct`.
+    /// The distinct values seen, for a `count_distinct` and for the aggregate that answers the
+    /// group's distinct values themselves.
     distinct: std::collections::BTreeSet<String>,
     /// The value the EARLIEST log event seen carried, with that event's own instant — what a
     /// selection by event time answers, held as one pair because an earliest is the value of
@@ -1000,8 +1271,10 @@ impl Accumulator {
         {
             self.greatest = Some(value.clone());
         }
-        if matches!(function, AggregateFunction::CountDistinct)
-            && self.distinct.len() < MAX_DISTINCT_VALUES
+        if matches!(
+            function,
+            AggregateFunction::CountDistinct | AggregateFunction::Values
+        ) && self.distinct.len() < MAX_DISTINCT_VALUES
         {
             let rendered = value.rendered();
             if !budget.store(rendered.len()) {
@@ -1101,6 +1374,13 @@ impl Accumulator {
                 .map_or(Value::Null, |(_, value)| value.clone()),
             AggregateFunction::SortsFirst => self.sorts_first.clone().unwrap_or(Value::Null),
             AggregateFunction::SortsLast => self.sorts_last.clone().unwrap_or(Value::Null),
+            // The aggregate that COLLECTS the group's values answers all of them, written out
+            // one after another, which is how one result field — a string — carries several
+            // values.
+            AggregateFunction::Values => rendered_values(self.distinct.iter().map(String::as_str)),
+            // A ranking is read as a GROUPING before a group is ever folded for it
+            // ([`AggregateFunction::TopRanked`]), so nothing accumulates one.
+            AggregateFunction::TopRanked(_) => Value::Null,
         }
     }
 
@@ -1732,7 +2012,173 @@ pub fn compile_pattern(pattern: &str) -> Result<::regex::Regex, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::parsed_structure;
+    use super::{parsed_structure, period, total_ordering, CalendarUnit, Period, Value};
+
+    /// The order a sort places a mixed set of keys in, ascending.
+    ///
+    /// Source: the collation the CloudWatch Logs Insights `sort` command documents — symbols,
+    /// then the chunks that open with digits, ordered by the NUMBER each opens with, then the
+    /// remaining symbols and the letters read without case, then the values that are numbers
+    /// outright, ordered as numbers.
+    const DOCUMENTED_ORDER: [&str; 16] = [
+        "!:",
+        "#",
+        "*%04",
+        "0#",
+        "5A",
+        "111A",
+        "2345_",
+        "@",
+        "@_",
+        "A",
+        "A9876fghj",
+        "a12345hfh",
+        "0",
+        "1",
+        "2",
+        "3",
+    ];
+
+    /// RULE: the order a sort is driven by places each pair of values the way the documented
+    /// collation does, so sorting a shuffled set of them answers that order.
+    #[test]
+    fn a_sort_orders_values_by_the_documented_collation() {
+        // Every pair of the documented order, which is what being an ORDER means: a value
+        // standing earlier in it is less than every value standing later.
+        for (first, left) in DOCUMENTED_ORDER.iter().enumerate() {
+            for right in DOCUMENTED_ORDER.iter().skip(first + 1) {
+                let ordering = total_ordering(
+                    &Value::Text((*left).to_string()),
+                    &Value::Text((*right).to_string()),
+                );
+                assert_eq!(
+                    ordering,
+                    std::cmp::Ordering::Less,
+                    "case {left:?} before {right:?}: expected Less, got {ordering:?}"
+                );
+            }
+        }
+        // Sorting the set in any order answers the documented one, and the comparison is
+        // antisymmetric, so the reverse of a descending sort is the same sequence.
+        let mut shuffled: Vec<Value> = DOCUMENTED_ORDER
+            .iter()
+            .rev()
+            .map(|value| Value::Text((*value).to_string()))
+            .collect();
+        shuffled.sort_by(total_ordering);
+        let sorted: Vec<String> = shuffled.iter().map(Value::rendered).collect();
+        assert_eq!(
+            sorted,
+            DOCUMENTED_ORDER
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<String>>(),
+            "case \"the whole set\": expected the documented order, got {sorted:?}"
+        );
+    }
+
+    /// RULE: a period is a number and the unit it counts — the units below a week counting a
+    /// FIXED span and the four calendar units counting periods of the calendar — and text that
+    /// is no number and unit is no period.
+    #[test]
+    fn a_period_is_read_as_its_number_and_the_unit_it_counts() {
+        // (case, the text, the period it is written as)
+        let cases: [(&str, &str, Option<Period>); 14] = [
+            ("milliseconds", "500ms", Some(Period::Fixed(500))),
+            ("seconds", "30s", Some(Period::Fixed(30_000))),
+            ("no unit at all, which counts minutes", "5", Some(Period::Fixed(300_000))),
+            ("minutes", "5m", Some(Period::Fixed(300_000))),
+            ("hours", "2h", Some(Period::Fixed(7_200_000))),
+            ("days", "1d", Some(Period::Fixed(86_400_000))),
+            (
+                "weeks",
+                "1w",
+                Some(Period::Calendar {
+                    unit: CalendarUnit::Week,
+                    count: 1,
+                }),
+            ),
+            (
+                "months",
+                "1mo",
+                Some(Period::Calendar {
+                    unit: CalendarUnit::Month,
+                    count: 1,
+                }),
+            ),
+            (
+                "quarters",
+                "1q",
+                Some(Period::Calendar {
+                    unit: CalendarUnit::Quarter,
+                    count: 1,
+                }),
+            ),
+            (
+                "years",
+                "1y",
+                Some(Period::Calendar {
+                    unit: CalendarUnit::Year,
+                    count: 1,
+                }),
+            ),
+            (
+                "several of a calendar unit",
+                "2w",
+                Some(Period::Calendar {
+                    unit: CalendarUnit::Week,
+                    count: 2,
+                }),
+            ),
+            ("a fraction of a calendar unit, which is no period", "1.5mo", None),
+            ("a unit the language does not write", "1x", None),
+            ("text that is no period at all", "soon", None),
+        ];
+        for (case, text, expected) in cases {
+            let read = period(text);
+            assert_eq!(
+                read, expected,
+                "case {case:?}: expected {expected:?}, got {read:?}"
+            );
+        }
+    }
+
+    /// RULE: a calendar period buckets an instant by the period it falls IN, so its floor is that
+    /// period's own start and its ceiling the start of the next.
+    #[test]
+    fn a_calendar_period_floors_to_the_start_of_the_period_an_instant_falls_in() {
+        // 2026-02-10T04:05:06.007Z, a Tuesday in the first quarter.
+        let instant = 1_770_696_306_007;
+        // (case, the period, the start of the bucket it falls in, the start of the next)
+        let cases: [(&str, &str, &str, &str); 6] = [
+            ("a day, which is a fixed span", "1d", "2026-02-10 00:00:00.000", "2026-02-11 00:00:00.000"),
+            ("a week, which opens on a Sunday", "1w", "2026-02-08 00:00:00.000", "2026-02-15 00:00:00.000"),
+            ("a month", "1mo", "2026-02-01 00:00:00.000", "2026-03-01 00:00:00.000"),
+            ("a quarter", "1q", "2026-01-01 00:00:00.000", "2026-04-01 00:00:00.000"),
+            ("a year", "1y", "2026-01-01 00:00:00.000", "2027-01-01 00:00:00.000"),
+            (
+                "several months, counted from the start of the year",
+                "2mo",
+                "2026-01-01 00:00:00.000",
+                "2026-03-01 00:00:00.000",
+            ),
+        ];
+        for (case, text, floor, next) in cases {
+            let read = period(text).unwrap_or_else(|| panic!("case {case:?}: {text} is a period"));
+            let floored = read.floor(instant).map(super::super::format_timestamp);
+            let ceiled = read.next(instant).map(super::super::format_timestamp);
+            assert_eq!(
+                floored.as_deref(),
+                Some(floor),
+                "case {case:?}: expected the bucket {floor:?}, got {floored:?}"
+            );
+            assert_eq!(
+                ceiled.as_deref(),
+                Some(next),
+                "case {case:?}: expected the next bucket {next:?}, got {ceiled:?}"
+            );
+        }
+    }
 
     /// RULE: the text of a field holds a structure when it writes one as JSON — with the two
     /// relaxations this service admits — and holds none when it departs from JSON in any other

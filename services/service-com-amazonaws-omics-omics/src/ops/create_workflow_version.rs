@@ -349,9 +349,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A version IS the performance of a definition, so one of the three mutually optional
-        // definition sources has to be named: a request naming none describes nothing that
-        // could ever run, and is refused rather than stored.
+        // A version IS the performance of a definition, and it is the performance of ONE: the
+        // three definition sources are mutually exclusive, so a request naming none of them and
+        // one naming several are both refused rather than stored
+        // ([`crate::state::definition_source_rejection`]).
         if let Some(why) = crate::state::definition_source_rejection(
             input.definition_zip.as_deref(),
             input.definition_uri.as_deref(),

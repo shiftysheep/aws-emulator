@@ -379,6 +379,13 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             super::super::task_metadata_endpoint::TASK_METADATA_URI_VARIABLE.to_string(),
             super::super::task_metadata_endpoint::container_metadata_uri(container),
         );
+        // And the address of the AGENT's own API beside it, for the same reason and in the same
+        // place: a session inside the container sets its task's scale-in protection where the
+        // container's own program does
+        // ([`super::super::task_protection_endpoint`]).
+        let (agent_variable, agent_uri) =
+            super::super::task_protection_endpoint::task_protection_agent_variable(container);
+        environment.insert(agent_variable, agent_uri);
         // And the PATH of the task role's credentials, for the same reason and in the same
         // place: a session inside the container reads them where the container's own program
         // does ([`super::super::container_credentials_endpoint`]).
@@ -637,6 +644,15 @@ pub fn exec_session_shell<Eng: Send + Sync + 'static>(
                     super::super::container_credentials_endpoint::ContainerCredentialsEndpoint::new(
                         ::engine::ServiceState::clone(&state),
                         parts.task_arn.clone(),
+                    ),
+                )
+                // And the protection endpoint of the agent's own API, which answers the one
+                // path inside the task that is its task's scale-in protection
+                // ([`super::super::task_protection_endpoint`]).
+                .with_task_protection(
+                    super::super::task_protection_endpoint::TaskProtectionEndpoint::new(
+                        ::engine::ServiceState::clone(&state),
+                        parts.container_arn.clone(),
                     ),
                 )
         },

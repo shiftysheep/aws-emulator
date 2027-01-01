@@ -613,8 +613,11 @@ async fn given_estate(router: &MultiServiceRouter, case: &str) -> Estate {
     .await;
 
     // The documented way to launch a host into a cluster: the agent's `ECS_CLUSTER` variable,
-    // appended to its configuration file by the launch's user-data program.
-    let user_data = format!("#!/bin/bash\necho ECS_CLUSTER={CLUSTER} >> /etc/ecs/ecs.config\n");
+    // appended to its configuration file by the launch's user-data program — carried base64,
+    // as "user data must be base64-encoded" (`RunInstancesRequest$UserData`).
+    let user_data = ::aws_smithy_types::base64::encode(format!(
+        "#!/bin/bash\necho ECS_CLUSTER={CLUSTER} >> /etc/ecs/ecs.config\n"
+    ));
     let instance = element(
         &ec2(
             router,

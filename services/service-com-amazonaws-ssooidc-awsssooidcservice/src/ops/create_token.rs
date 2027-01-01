@@ -195,19 +195,6 @@ fn invalid_request(description: &'static str) -> CreateTokenError {
     .into()
 }
 
-/// `UnsupportedGrantTypeException` (400): the `grantType` names a grant flow this
-/// operation does not serve — "the grant type in the request is not supported by the
-/// service", whose `error` "will be `unsupported_grant_type`"
-/// (`smithy_query(query="shape",shape="com.amazonaws.ssooidc#UnsupportedGrantTypeException")`).
-/// The text is the FIXED one of the class, so the rejected value is not echoed back.
-fn unsupported_grant_type() -> CreateTokenError {
-    CreateTokenErrorModeled::UnsupportedGrantTypeException(UnsupportedGrantTypeException {
-        error: Some("unsupported_grant_type".to_string()),
-        error_description: Some(st::DESCRIPTION_UNSUPPORTED_GRANT_TYPE.to_string()),
-    })
-    .into()
-}
-
 /// `InvalidGrantException` (400): the grant presented resolves to nothing this
 /// service issued, or to something already spent. Fixed text, as above.
 fn invalid_grant(description: &'static str) -> CreateTokenError {
@@ -317,25 +304,28 @@ fn presented_grant(
             Ok(PresentedGrant::RefreshToken(refresh_token.to_string()))
         }
         st::GRANT_TYPE_AUTHORIZATION_CODE => {
-            if input.code.as_deref().is_none_or(str::is_empty) {
-                return Err(invalid_request(st::DESCRIPTION_AUTHORIZATION_CODE_REQUIRED));
-            }
-            // An authorization code is minted at the authorization endpoint, which
-            // this API does not serve, so no code presented here was ever issued by
-            // this service.
-            Err(invalid_grant(st::DESCRIPTION_INVALID_AUTHORIZATION_CODE))
+            // An authorization code is minted at the AUTHORIZATION endpoint, which this
+            // API does not serve at all: no code this grant could redeem is ever issued
+            // here, so the grant itself is unusable at this endpoint rather than the
+            // code being unknown. It is turned away as the malformed request it is,
+            // before the `code` it carries and before the credential beside it are read,
+            // so every presentation of it — with a code or without one, by a registered
+            // client or by an unknown `clientId` — reads the one fixed sentence of the
+            // class.
+            Err(invalid_request(st::DESCRIPTION_INVALID_REQUEST))
         }
         // `grantType` is "one of the following values, depending on the grant type
         // that you want" — the three grants above and no other
         // (`smithy_query(query="doc",shape="com.amazonaws.ssooidc#CreateTokenRequest",member="grantType")`).
-        // Any other value, an empty one included, names no grant flow of this
-        // endpoint at all, and the model declares the refusal for exactly that
-        // condition: `UnsupportedGrantTypeException` (HTTP 400) "indicates that the
-        // grant type in the request is not supported by the service". It is settled
-        // on the grant type alone, whatever grants the presenting client registered
-        // and whatever credential it presented. The text is the fixed sentence of
-        // the class, so the rejected value is not echoed back.
-        _ => Err(unsupported_grant_type()),
+        // A value matched EXACTLY against them, so an unserved grant name, a served
+        // name in another case, one padded or suffixed, and an empty value alike
+        // name no grant flow of this endpoint: the request asks for something this
+        // endpoint does not do, which is the malformed request it is answered as —
+        // `InvalidRequestException` (HTTP 400) with the fixed sentence of that
+        // class. It is settled on the grant type alone, whatever grants the
+        // presenting client registered and whatever credential it presented, and the
+        // rejected value is not echoed back.
+        _ => Err(invalid_request(st::DESCRIPTION_INVALID_REQUEST)),
     }
 }
 

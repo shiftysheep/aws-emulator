@@ -126,34 +126,52 @@ pub(in crate::state) fn license_manager_quotas() -> Vec<QuotaRow> {
         .describe(&tracking_description("account")),
         // The RULESETS of one asset group, published as a hard limit the way the account's own
         // ruleset plane is, and the license-configuration ASSOCIATIONS of one resource, which
-        // AWS publishes as adjustable. Each row's name, limit and adjustability are the ones
-        // the recorded listing states for its code; neither sentence is among the data
-        // available here, so each carries this service's counted-TOTAL wording around the plane
-        // its own name states (see the module header of [`super`]).
+        // AWS publishes as adjustable. Each row's name, limit, adjustability and sentence are
+        // the ones the recorded listing states for its code: the ruleset plane is worded by
+        // what may be ATTACHED to a license asset group and the association plane by what may
+        // be ASSOCIATED with a resource, neither in this service's counted-TOTAL voice.
         quota("License asset rulesets per asset group", 5.0)
             .code("L-60C1FE55")
             .fixed()
-            .describe(&total_number_description(
-                "license asset rulesets per asset group",
-            )),
+            .describe(
+                "Total number of license asset rulesets that can attached to a license asset \
+                 group.",
+            ),
         quota("License configuration associations per resource", 10.0)
             .code("L-0B08C8C5")
-            .describe(&total_number_description(
-                "license configuration associations per resource",
-            )),
+            .describe("Number of license configurations that can be associated with a resource."),
         // The ACCOUNTS one organization may have under License Manager — the largest limit this
-        // catalog publishes — and the UPDATES one report generator may take in a day, at the
-        // names and limits the recorded listing states for their codes and in the same
-        // counted-TOTAL wording.
+        // catalog publishes — and the UPDATES one report generator may take in a day. Both are
+        // published as NOT adjustable: these are the capacities of the service itself rather
+        // than of the account, so no increase can be requested for either. Each row's name,
+        // limit, adjustability and sentence are the ones the recorded listing states for its
+        // code, and both sentences are worded as a MAXIMUM rather than in this service's
+        // counted-TOTAL voice.
         quota("Number of accounts per organization for License Manager", 15_000.0)
             .code("L-FD8F1E79")
-            .describe(&total_number_description(
-                "accounts per organization for License Manager",
-            )),
+            .fixed()
+            .describe(
+                "The maximum number of accounts within your organization that License Manager \
+                 can support.",
+            ),
         quota("Number of updates for a report generator per day", 25.0)
             .code("L-908B54DF")
+            .fixed()
+            .describe("The maximum number of updates per day for a given report generator."),
+        // The license CONVERSION TASKS one resource may take in a day and the counted
+        // ENTITLEMENTS of one license, at the names and limits the recorded listing states for
+        // their codes. Neither sentence nor adjustability is among the data available here, so
+        // each row carries this service's counted-TOTAL wording around the plane its own name
+        // states and the adjustability this catalog's per-resource and per-license planes are
+        // published at, and is replaced the moment its own are sourced (see the module header
+        // of [`super`]).
+        quota("License conversion tasks per resource per day", 5.0)
+            .code("L-6FD36464")
             .describe(&total_number_description(
-                "updates for a report generator per day",
+                "license conversion tasks per resource per day",
             )),
+        quota("Total number counted entitlements per license", 25.0)
+            .code("L-D92A2CE4")
+            .describe(&total_number_description("counted entitlements per license")),
     ]
 }

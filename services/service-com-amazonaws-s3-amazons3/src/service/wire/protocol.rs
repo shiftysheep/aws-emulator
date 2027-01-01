@@ -457,6 +457,24 @@ impl ServerProtocol for UnwrappedXmlRestXml {
                     normalized = Some(document);
                 }
             }
+            // And a FOURTEENTH, for the tag-set CONTAINER a `Tagging` document may leave out:
+            // the tag set is the one required member of this service's write documents that
+            // restXml spells with a container of its OWN (`Tagging$TagSet` is a list the model
+            // marks neither `@xmlFlattened` nor renamed), and a document naming no such
+            // container states a tag set with no entries — the very thing a container spelled
+            // empty states, which the codec cannot tell from it. S3 serves such a write
+            // (recorded behaviour) rather than refusing it for a member nobody left out, so the
+            // empty container is written in and the codec binds the list the document states;
+            // what a tag set with no entries DOES to the resource is judged by the operation,
+            // which takes every tag away. Scoped to that document
+            // ([`carries_tagging_document`]), and the byte scan comes first, so only a document
+            // that really names no container is rewritten.
+            let current: &[u8] = normalized.as_deref().unwrap_or(body);
+            if carries_tagging_document(input_schema) && !holds(current, TAG_SET_CONTAINER_OPENING) {
+                if let Some(document) = with_stated_empty_tag_set(current) {
+                    normalized = Some(document);
+                }
+            }
             if let Some(document) = normalized {
                 let uri = request.uri();
                 let binding = HttpBindingDeserializer::new(

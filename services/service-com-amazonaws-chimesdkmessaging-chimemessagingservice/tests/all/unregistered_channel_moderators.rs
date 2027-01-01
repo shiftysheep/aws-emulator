@@ -132,10 +132,19 @@ async fn add_member(emulator: &Emulator, channel: &str, member: &str) -> Reply {
 
 /// The moderator ARNs `ListChannelModerators` reports, sorted so a case compares SETS rather
 /// than one listing order.
-async fn listed_moderators(emulator: &Emulator, channel: &str, case: &str) -> Vec<String> {
+///
+/// Asked as `bearer`, because the listing is one of the channel's moderator-only reads: a
+/// create that NAMES its moderators mints the set it names and no record for the caller, so a
+/// case whose channel seeded `ModeratorArns` reads the set as one of those moderators.
+async fn listed_moderators(
+    emulator: &Emulator,
+    bearer: &str,
+    channel: &str,
+    case: &str,
+) -> Vec<String> {
     let reply = emulator
         .call(
-            CREATOR,
+            bearer,
             "GET",
             &format!("/channels/{}/moderators", encode(channel)),
             None,
@@ -380,7 +389,7 @@ async fn the_moderator_add_refuses_a_moderator_no_identity_was_registered_for() 
 
         // The moderator SET is what every later read of the channel's moderation pages, and
         // what every moderator-only action is decided against.
-        let listed = listed_moderators(&emulator, &channel_arn, case).await;
+        let listed = listed_moderators(&emulator, CREATOR, &channel_arn, case).await;
         let holds = listed.contains(&row.moderator);
         assert_eq!(
             holds, row.held_after,
@@ -548,16 +557,15 @@ async fn a_create_refuses_a_seeded_moderator_no_identity_was_registered_for() {
                 "case {case:?}: CreateChannel must answer 201, got {} {:?}",
                 reply.status, reply.body
             );
-            let listed = listed_moderators(&emulator, &expected_arn, case).await;
+            // Read as a seeded moderator: the create named its moderators, so the set it
+            // minted is exactly those entries.
+            let reader = moderators.first().map_or(CREATOR, String::as_str);
+            let listed = listed_moderators(&emulator, reader, &expected_arn, case).await;
             let mut expected: Vec<String> = moderators.clone();
-            // The caller that creates a channel is its first moderator, beside the entries it
-            // seeded.
-            expected.push(CREATOR.to_string());
             expected.sort();
             assert_eq!(
                 listed, expected,
-                "case {case:?}: expected the seeded moderators beside the creator, got \
-                 {listed:?}"
+                "case {case:?}: expected exactly the seeded moderators, got {listed:?}"
             );
         }
     }

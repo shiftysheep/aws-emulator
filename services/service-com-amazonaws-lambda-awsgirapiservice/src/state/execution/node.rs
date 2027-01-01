@@ -2293,6 +2293,10 @@ fn runtime_input(request: &Run<'_>) -> Result<String, String> {
         // configured for — which is the architecture its execution environment has.
         "platform": platform(),
         "arch": node_architecture(request.architecture),
+        // The id of the one process the execution environment runs the function's own code as,
+        // which is what a program reads its own `pid` off
+        // ([`super::guest_child_process::ENVIRONMENT_PROCESS_ID`]).
+        "processId": super::guest_child_process::ENVIRONMENT_PROCESS_ID,
         // And the name a KERNEL gives that same instruction set, which is what `os.machine()`
         // reports — the one reading this emulator already derives for every program of the
         // execution environment that answers `uname -m`.
@@ -2746,6 +2750,12 @@ impl Bounds {
         if self.spending.swap(true, Ordering::SeqCst) {
             return self.deadline_epoch_ms.load(Ordering::Relaxed);
         }
+        // The PROCESSOR baseline of the handler's phase, taken HERE — on the run's own thread,
+        // at the instant the phase begins — rather than whenever the engine next interrupts the
+        // run: every later reading is a span measured against it, so a handler that asks what it
+        // has spent is answered with the work it really did, however few times the engine has
+        // interrupted it ([`Processor`]).
+        self.processor.sample();
         // How long the INITIALIZATION took, measured from the instant these bounds were
         // taken to the instant the handler's own phase begins.
         self.init_micros.store(
@@ -2808,11 +2818,11 @@ impl Bounds {
         // run's own thread ([`Processor`]) — every so many checks, because the figure is a span
         // and not a count, and every bound judged on it is read from what this publishes.
         // What the HANDLER's own work has spent of the processor, taken HERE because this is the
-        // run's own thread ([`Processor`]). Its BASELINE is taken at the first check of the
-        // handler's own phase, so the figure covers the whole of that phase; a reading after it
-        // is taken only once the phase could have spent the span its `Timeout` allows
+        // run's own thread ([`Processor`]). Its BASELINE is taken as the handler's own phase
+        // begins ([`Self::start`]), so the figure covers the whole of that phase; a reading after
+        // it is taken only once the phase could have spent the span its `Timeout` allows
         // ([`Self::work_could_be_spent`]) and then every so many checks, so a handler that
-        // answers inside its span costs this host one reading in all.
+        // answers inside its span costs this host no reading of its own here.
         if self.clock.charges_processor_time()
             && self.spending.load(Ordering::SeqCst)
             && (!self.processor.measured()

@@ -102,20 +102,18 @@ pub const TYPE_PLACEMENT_AFTER: &str = "AfterBaseName";
 /// they fall in a different pricing bucket than the default `SingleUse`.
 pub const INTENDED_USE_STORAGE: &str = "Storage";
 
-/// The pricing TIER the catalog-search queries are charged in.
+/// The pricing TIER a Places query is charged in when it asks for nothing beyond
+/// the core result.
 ///
 /// `PricingBucket` is "the pricing bucket for which the query is charged at"
 /// (`GeocodeResponse$PricingBucket`), bound to `x-amz-geo-pricing-bucket` and
 /// `@required` on every Places response. The model enumerates no values; recorded
-/// behavior is that the tier is a property of the OPERATION the request was
-/// charged as — the catalog-search operations share this one — so the bucket names
-/// a TIER and never the operation.
+/// behavior is that the tier names WHAT the request asked for rather than which
+/// operation answered it, so every query answered from the core fields alone —
+/// the catalog searches and the type-ahead completions alike — is charged in this
+/// one, and only a declared storage use ([`PRICING_BUCKET_STORAGE`]) or a request
+/// for additional features ([`PRICING_BUCKET_ADVANCED`]) moves it out of it.
 pub const PRICING_BUCKET_CORE: &str = "Core";
-
-/// The tier a type-ahead query is charged in: the operations that complete what a
-/// user is typing — the completion operation and the suggestion operation — are
-/// priced together, apart from the catalog-search tier ([`PRICING_BUCKET_CORE`]).
-pub const PRICING_BUCKET_LABEL: &str = "Label";
 
 /// The tier a query that declares `IntendedUse: Storage` is charged in: the
 /// per-operation docs say such requests "will be charged at a higher rate", so
@@ -128,8 +126,7 @@ pub const PRICING_BUCKET_STORAGE: &str = "Storage";
 /// that can be requested for each result" (`GetPlaceRequest$AdditionalFeatures`):
 /// a request that asks for them is answered with data beyond the core fields, and
 /// recorded behavior is that it is charged in this higher tier rather than in the
-/// tier the same operation's core query falls in ([`PRICING_BUCKET_CORE`],
-/// [`PRICING_BUCKET_LABEL`]).
+/// tier the same operation's core query falls in ([`PRICING_BUCKET_CORE`]).
 pub const PRICING_BUCKET_ADVANCED: &str = "Advanced";
 
 /// `ParsedQueryComponent$QueryComponent` for a span of a FREE-FORM query: the text
@@ -254,6 +251,26 @@ pub fn granularity_rank(place_type: &str) -> usize {
         .iter()
         .position(|level| level.contains(&place_type))
         .map_or(0, |rank| rank + 1)
+}
+
+/// The `PlaceType`s of a NUMBERED STREET ADDRESS: the place one address number on
+/// one street names — the address as the place data holds it, and the one
+/// estimated along a street's range of numbers. They are the types that answer
+/// "what is the address of this point", as distinct from the business standing at
+/// it, the unit inside it, the crossing bounding its block, and the areas around
+/// it; they are therefore also the types a MAIN address is held at, the ones a
+/// secondary address adds its designators to
+/// ([`main_address_of`](ComAmazonawsGeoplacesPlacesserviceState::main_address_of)).
+///
+/// SOURCE: `com.amazonaws.geoplaces#PlaceType`
+/// (`smithy_query(query="shape",shape="PlaceType")`).
+pub const NUMBERED_ADDRESS_PLACE_TYPES: [&str; 2] =
+    [PLACE_TYPE_POINT_ADDRESS, "InterpolatedAddress"];
+
+/// Is this `PlaceType` a numbered street address
+/// ([`NUMBERED_ADDRESS_PLACE_TYPES`])?
+pub fn is_numbered_address(place_type: &str) -> bool {
+    NUMBERED_ADDRESS_PLACE_TYPES.contains(&place_type)
 }
 
 /// `AdditionalFeatures` values this emulator can answer, from the per-operation
@@ -1008,12 +1025,13 @@ pub fn display_words(text: &str) -> Vec<String> {
 /// on. The English rows are USPS Publication 28 Appendix C1 standard suffix
 /// abbreviations; the French rows are the equivalent La Poste abbreviations, for
 /// this catalog's French addresses.
-const STREET_TYPES: [(&str, &str); 23] = [
+const STREET_TYPES: [(&str, &str); 25] = [
     ("aly", "alley"),
     ("av", "avenue"),
     ("ave", "avenue"),
     ("bd", "boulevard"),
     ("blvd", "boulevard"),
+    ("brg", "bridge"),
     ("cir", "circle"),
     ("ct", "court"),
     ("cv", "cove"),
@@ -1032,6 +1050,7 @@ const STREET_TYPES: [(&str, &str); 23] = [
     ("st", "street"),
     ("ter", "terrace"),
     ("trl", "trail"),
+    ("wy", "way"),
 ];
 
 /// Directional identifiers with their written-out forms (USPS Publication 28
@@ -1904,16 +1923,7 @@ impl AddressRecord {
     /// How well a supplied structured component answers this address's own
     /// component, or `None` when it does not answer it at all.
     pub fn component_affinity(&self, component: &str, value: &str) -> Option<f64> {
-        let wanted = normalize_tokens(value);
-        if wanted.is_empty() {
-            return None;
-        }
-        self.component_texts(component)
-            .iter()
-            .filter_map(|text| text_affinity(&normalize_tokens(text), &wanted))
-            .fold(None, |best: Option<f64>, score| {
-                Some(best.map_or(score, |best| best.max(score)))
-            })
+        component_affinity(&self.component_texts(component), value)
     }
 
     /// `[address number] [street][ secondary designators]`, the street line of a
@@ -1942,6 +1952,26 @@ impl AddressRecord {
         }
         Some(line)
     }
+}
+
+/// How well a supplied structured component answers the texts an address holds for
+/// that component, or `None` when it answers none of them: the best score any one
+/// of them gives, under [`text_affinity`].
+///
+/// The texts are passed in rather than read here, so a caller comparing several
+/// components of one address reads each component's texts once
+/// ([`AddressRecord::component_texts`] renders every language variant the entry
+/// holds).
+fn component_affinity(held: &[String], value: &str) -> Option<f64> {
+    let wanted = normalize_tokens(value);
+    if wanted.is_empty() {
+        return None;
+    }
+    held.iter()
+        .filter_map(|text| text_affinity(&normalize_tokens(text), &wanted))
+        .fold(None, |best: Option<f64>, score| {
+            Some(best.map_or(score, |best| best.max(score)))
+        })
 }
 
 /// The assembled `Address$Label`: "Assembled address value built out of the address
@@ -2522,10 +2552,20 @@ impl PlaceRecord {
             .to_modeled(self.assembled_label_in(political_view, language))
     }
 
-    /// Does this place COVER `position` — does the point fall inside the place's
-    /// own extent, the `MapView` "bounding box of the place" a result reports?
+    /// Does this place COVER `position` — is the point AT this place?
+    ///
+    /// Two boxes answer that, because a place's own extent is "the bounding box
+    /// enclosing the geometric shape (area or line) that an individual result
+    /// covers": the place's `MapView`, and the viewport that frames the place's
+    /// own position ([`point_view`]). An AREA is reached from anywhere inside it,
+    /// and the viewport adds nothing to it. A place whose geometry is a LINE or a
+    /// POINT — a street, a crossing, an address — carries a box that encloses that
+    /// shape and nothing around it, so what puts a position AT it is the
+    /// neighbourhood every point feature is framed with; without it a crossing
+    /// could be reached only from the crossing itself.
     pub fn covers(&self, position: [f64; 2]) -> bool {
         box_contains(self.map_view, position)
+            || box_contains(coordinate_box(point_view(self.position)), position)
     }
 
     /// `Position`, as a modeled `Position` list, at the precision the service
@@ -2754,10 +2794,20 @@ impl PlaceRecord {
             .fold(0.0_f64, f64::max)
     }
 
-    /// How well a structured query matches this record, or `None` when any supplied
-    /// component does not match the corresponding address component. Scored like
-    /// [`PlaceRecord::text_score`]: a component matched in full counts 1, an
-    /// abbreviated one counts half.
+    /// How well a structured query matches this record, or `None` when it answers
+    /// none of the supplied components, or when one it DOES hold names another
+    /// place. Scored like [`PlaceRecord::text_score`]: a component matched in full
+    /// counts 1, an abbreviated one counts half.
+    ///
+    /// A component the address does not hold at all is a level FINER than the one
+    /// this record is held at — a house number against a record that is the street
+    /// itself, a street against a record that is the settlement. The place data
+    /// holds that place at the coarser level and at no finer one, so the component
+    /// narrows the match to what the record can answer instead of voiding it: the
+    /// score is the share of the components this record RESOLVED, and the ones it
+    /// did not resolve are reported by neither `MatchScores` nor `ParsedQuery`
+    /// ([`PlaceRecord::explain_match`]). A component the address does hold under
+    /// another name is a different place, so it still rules the record out.
     ///
     /// The components are matched against the address the request's political view
     /// attributes to this place ([`PlaceRecord::address_in`]) — the very address
@@ -2773,10 +2823,23 @@ impl PlaceRecord {
         }
         let address = self.address_in(political_view);
         let mut matched = 0.0;
+        let mut resolved = 0_usize;
         for (component, value) in components {
-            matched += address.component_affinity(component, value)?;
+            // The texts this address holds for the component are read ONCE: they
+            // answer both whether the component is held at all and how well the
+            // supplied value answers it.
+            let held = address.component_texts(component);
+            if held.is_empty() {
+                // Nothing to match against: this address carries no text for that
+                // component.
+                continue;
+            }
+            // The address names this component, and names it something else.
+            let score = component_affinity(&held, value)?;
+            matched += score;
+            resolved += 1;
         }
-        Some(matched / components.len() as f64)
+        (resolved > 0).then(|| matched / resolved as f64)
     }
 
     /// How one geocode query matched this place, component by component: the
@@ -2793,6 +2856,14 @@ impl PlaceRecord {
     /// QueryText"): a component recognized in full scores 1, one recognized from a
     /// leading part of a word scores half, and a component the query never named is
     /// absent, which `MatchScore`'s modeled default reports as 0.
+    ///
+    /// A structured component naming a level FINER than the record is held at is
+    /// not an unrecognized token: the query's text for it was read as that
+    /// component and resolved to the coarser place the data holds, which is why
+    /// such a result's `Overall` is 1 while that component is absent from
+    /// `MatchScores.Components` and `ParsedQuery` — the behavior the recorded
+    /// Geocode response carries for a house number on a street the place data
+    /// holds no numbered address on ([`PlaceRecord::component_score`]).
     ///
     /// The address components are the ones of the address this request's political
     /// view attributes to the place ([`PlaceRecord::address_in`]), so the match a
@@ -4074,8 +4145,8 @@ pub struct ComAmazonawsGeoplacesPlacesserviceState {
     pub place_index: BTreeMap<String, PlaceHandle>,
     /// The `PricingBucket` each operation reports, keyed by operation name and —
     /// for the storage-priced variant — `"<operation>/Storage"`. The values are
-    /// pricing TIERS ([`PRICING_BUCKET_CORE`], [`PRICING_BUCKET_LABEL`],
-    /// [`PRICING_BUCKET_STORAGE`]), seeded from [`PRICED_OPERATIONS`].
+    /// pricing TIERS ([`PRICING_BUCKET_CORE`], [`PRICING_BUCKET_STORAGE`]),
+    /// seeded from [`PRICED_OPERATIONS`].
     pub pricing_buckets: BTreeMap<String, String>,
 }
 
@@ -4251,6 +4322,45 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
             .collect()
     }
 
+    /// Keep the candidates a STRUCTURED query answers with: the ones at the finest
+    /// granularity the place data holds for the levels that query named
+    /// ([`COMPONENT_GRANULARITY`]).
+    ///
+    /// A `QueryComponents` member names an address LEVEL, so a query made only of
+    /// components resolves at the granularity of the finest member it supplied —
+    /// "country X, region Y, locality Z" asks for that locality and not for the
+    /// streets inside it. Where the place data holds no place at that level for
+    /// the query, the match DEGRADES to the finest coarser level the query named
+    /// that it does hold: a house number the data has no numbered address for
+    /// narrows the answer to the street the query named, rather than voiding it.
+    /// A query no level it named is held for resolves to nothing, there being no
+    /// place in the data at any level it asked about.
+    pub fn retain_query_granularity(
+        &self,
+        candidates: &mut Vec<Scored>,
+        components: &[(&'static str, String)],
+    ) {
+        if granularity_place_types(components).is_none() {
+            return;
+        }
+        let at_level = |place_types: &'static [&'static str]| {
+            move |candidate: &Scored| {
+                place_types.contains(&self.places[candidate.index].place_type.as_str())
+            }
+        };
+        for (component, place_types) in COMPONENT_GRANULARITY.iter().rev() {
+            if !components.iter().any(|(supplied, _)| supplied == component) {
+                continue;
+            }
+            if candidates.iter().any(at_level(place_types)) {
+                candidates.retain(at_level(place_types));
+                return;
+            }
+        }
+        // No level this query named holds a place for it.
+        candidates.clear();
+    }
+
     /// Every record within `radius` metres of `position`, nearest first; with no
     /// radius, every record, nearest first.
     pub fn nearby(&self, position: [f64; 2], radius: Option<i64>) -> Vec<Scored> {
@@ -4290,6 +4400,11 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
     /// arbitrary one of the levels covering the point: "reverse geocode converts
     /// geographic coordinates into a human-readable address or place", and the
     /// address of a point is the finest one that contains it.
+    ///
+    /// One answer per POINT ADDRESS: a coordinate has a single street address, so
+    /// of the numbered addresses around it only the nearest answers
+    /// ([`is_numbered_address`]) — the others address their own points, not this
+    /// one.
     ///
     /// An explicit radius is the caller's own bound — "the maximum distance in
     /// meters from the QueryPosition from which a result will be returned"
@@ -4352,10 +4467,26 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
                     .then_with(|| self.tie_break(left, right))
             },
         );
-        reported
+        let mut candidates: Vec<Scored> = reported
             .into_iter()
             .map(|(candidate, _, _)| candidate)
-            .collect()
+            .collect();
+        // "Reverse geocode converts geographic coordinates into a human-readable
+        // address or place": a coordinate HAS one street address — the nearest
+        // numbered address at it ([`NUMBERED_ADDRESS_PLACE_TYPES`]). Every other
+        // numbered address around it is the address of a DIFFERENT point, however
+        // near it stands, so it is not a second answer for this one. A place that
+        // is no point's address — the crossings bounding the block, the business
+        // standing at it, the areas containing it — describes this position in its
+        // own right, so every one of them answers.
+        let mut addressed = false;
+        candidates.retain(|candidate| {
+            if !is_numbered_address(&self.places[candidate.index].place_type) {
+                return true;
+            }
+            !std::mem::replace(&mut addressed, true)
+        });
+        candidates
     }
 
     /// Order candidates nearest first, breaking ties by title and then by `PlaceId`
@@ -4532,18 +4663,19 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 
 /// The tier each operation's `PricingBucket` reports, keyed by operation name:
 /// every one of the service's modeled operations declares the member as
-/// `@required`, and the tier a request is charged in is a property of the
-/// operation that served it. The catalog-search operations share
-/// [`PRICING_BUCKET_CORE`]; the type-ahead operations, which complete what a user
-/// is typing rather than search the catalog, share [`PRICING_BUCKET_LABEL`].
+/// `@required`, and a query that asks for nothing beyond the core result is
+/// charged in [`PRICING_BUCKET_CORE`] whichever operation served it — the
+/// type-ahead completions included. The table stays keyed by operation because
+/// the storage-priced variants are seeded beside these rows, so an operation
+/// later recorded in a tier of its own is a row here.
 const PRICED_OPERATIONS: [(&str, &str); 7] = [
-    ("Autocomplete", PRICING_BUCKET_LABEL),
+    ("Autocomplete", PRICING_BUCKET_CORE),
     ("Geocode", PRICING_BUCKET_CORE),
     ("GetPlace", PRICING_BUCKET_CORE),
     ("ReverseGeocode", PRICING_BUCKET_CORE),
     ("SearchNearby", PRICING_BUCKET_CORE),
     ("SearchText", PRICING_BUCKET_CORE),
-    ("Suggest", PRICING_BUCKET_LABEL),
+    ("Suggest", PRICING_BUCKET_CORE),
 ];
 
 /// A time zone as `(name, seconds from UTC)`: the zone's name and how far it sits

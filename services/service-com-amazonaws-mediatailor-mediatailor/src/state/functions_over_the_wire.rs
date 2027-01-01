@@ -817,7 +817,7 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
             (
                 BAD_REQUEST_STATUS,
                 BAD_REQUEST_CODE,
-                "NextToken is not a pagination token this service issued.".to_string()
+                crate::state::INVALID_PAGE_TOKEN_MESSAGE.to_string()
             ),
             "case {case:?}: expected a token this service did not issue to be refused, got {} {:?}",
             refused.status,

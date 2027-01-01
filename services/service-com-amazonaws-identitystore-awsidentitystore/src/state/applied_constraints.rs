@@ -15,9 +15,8 @@
 //!   `MemberId$UserId`, which targets `ResourceId`;
 //! * a member whose APPLIED expression is narrower than the trait the model snapshot
 //!   carries — the ids this API resolves a resource by, whose ARN partition is the
-//!   partition grammar and not the model's wildcard; `NetworkConfiguration$ApiRestrictSourceVpcs`,
-//!   whose entries are the ARNs of VPCs; and `Filter$AttributeValue`, whose class admits no
-//!   format character.
+//!   partition grammar and not the model's wildcard, and
+//!   `NetworkConfiguration$ApiRestrictSourceVpcs`, whose entries are the ARNs of VPCs.
 //!
 //! Each is still constrained by this API, so each is checked here, before the request's
 //! resolution: with the FRAMEWORK's own constraint walk, driven over a shadow member
@@ -28,14 +27,12 @@
 //!
 //! NOTE on where this belongs: `services/common/src/unapplied_patterns.rs` is the shared
 //! home for an expression the boundary DECLARES and does not apply as the service applies
-//! it, which is what two of these are. They are not reached through that module here for
-//! two reasons of this service's own: a value past its member's `@length` is refused by the
+//! it, which is what two of these are. They are not reached through that module here for a
+//! reason of this service's own: a value past its member's `@length` is refused by the
 //! walk before any per-operation seam reached from there runs, so the partition clause this
-//! API states BESIDE that bound has to be found before the walk; and the clause a filter's
-//! value earns names a member path the walk does not spell (`filters.1.attributeValue`,
-//! with no collection step), where that module reports at the walk's own position.
-//! Migrating them is a change of its own, with those two positions added there — nothing
-//! here is to be inlined a second time.
+//! API states BESIDE that bound has to be found before the walk. Migrating them is a change
+//! of its own, with that position added there — nothing here is to be inlined a second
+//! time.
 
 use ::std::collections::{BTreeMap, HashMap};
 use ::std::sync::LazyLock;
@@ -198,95 +195,10 @@ pub fn member_id_message(member_id: &MemberId, path: &str) -> Option<String> {
     ))
 }
 
-/// The character class a FILTER's value is held to: the model's own — letters, marks,
-/// symbols, numbers, punctuation, tab, newline, carriage return and the three space
-/// characters it writes literally (U+0020, U+00A0, U+3000) — and NO Unicode format
-/// character.
-///
-/// This API checks the text of a filter's value twice, and the two differ by that one
-/// category. A value outside the class an ATTRIBUTE admits — the model's class and the
-/// format category — is refused as a modelled member, quoting that class at the member
-/// path the walk spells (`filters.1.member.attributeValue`). A value admitted there only
-/// because of the format category is refused HERE, where a filter is read: quoting this
-/// narrower class at the filter's own member path, with no collection step in it
-/// (`filters.1.attributeValue`), which is how this API answers one.
-const FILTER_VALUE_PATTERN: &str =
-    "^[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}\\t\\n\\r \u{a0}\u{3000}]+$";
-
-/// The class an ATTRIBUTE of a user or a group admits: [`FILTER_VALUE_PATTERN`]'s class
-/// and the Unicode FORMAT category, which this API admits in an attribute value
-/// (`crate::state::attribute_text`). A filter's value outside THIS class is the request
-/// boundary's to refuse, so the narrower check above passes it by.
-const ATTRIBUTE_TEXT_PATTERN: &str =
-    "^[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}\\p{Cf}\\t\\n\\r \u{a0}\u{3000}]+$";
-
-/// The filter-value class's constraints: the pattern alone, because the `@length` of the
-/// shape a filter's value targets is applied at the request boundary, one layer out.
-static FILTER_VALUE_TRAITS: LazyLock<TraitMap> =
-    LazyLock::new(|| constraint_traits((None, None), FILTER_VALUE_PATTERN));
-
-/// The attribute class's, likewise.
-static ATTRIBUTE_TEXT_TRAITS: LazyLock<TraitMap> =
-    LazyLock::new(|| constraint_traits((None, None), ATTRIBUTE_TEXT_PATTERN));
-
-/// A filter's value, as the constraint walk reads it.
-static M_FILTER_VALUE: Schema = Schema::new_member(
-    ShapeId::from_static(
-        "com.amazonaws.identitystore#AppliedConstraints$FilterValue",
-        NAMESPACE,
-        "FilterValue",
-    ),
-    ShapeType::String,
-    "FilterValue",
-    3,
-)
-.with_traits(&FILTER_VALUE_TRAITS);
-
-/// The same value read as an ATTRIBUTE, for the one question this check asks of the layer
-/// outside it: would that layer refuse this value?
-static M_ATTRIBUTE_TEXT: Schema = Schema::new_member(
-    ShapeId::from_static(
-        "com.amazonaws.identitystore#AppliedConstraints$AttributeText",
-        NAMESPACE,
-        "AttributeText",
-    ),
-    ShapeType::String,
-    "AttributeText",
-    4,
-)
-.with_traits(&ATTRIBUTE_TEXT_TRAITS);
-
-/// The member a listing's filters are carried in, whose value this check is of
-/// (`smithy_query(query="shape",shape="ListUsersRequest,ListGroupsRequest")`).
-const FILTERS_MEMBER: &str = "filters";
-
-/// The member of a `Filter` that carries the value searched for.
-const FILTER_VALUE_MEMBER: &str = "attributeValue";
-
-/// Every filter value of the request being served that this API does not search by: the
-/// ones the attribute class admits and the filter class does not.
-///
-/// A value OUTSIDE the attribute class is left to the request boundary, which refuses it
-/// against that class — so each value is refused once, by the check whose class it is
-/// outside, and the clause quotes that check's class and member path.
-fn filter_value_violations(request: &RequestValues) -> Vec<Violation> {
-    request
-        .entry_texts(FILTERS_MEMBER, FILTER_VALUE_MEMBER)
-        .into_iter()
-        // How many filters a request carries is the CALLER's, and this check runs before
-        // the walk that would hold the list to its `@length`, so the values evaluated — and
-        // with them the clauses a message can carry — are held to the ceiling one refusal
-        // states clauses under.
-        .take(MAX_VIOLATIONS)
-        .filter(|(path, value)| string_violations(&M_ATTRIBUTE_TEXT, value, path, true).is_empty())
-        .flat_map(|(path, value)| string_violations(&M_FILTER_VALUE, value, &path, true))
-        .collect()
-}
-
 /// Every constraint this service applies ITSELF to the request being served, before the
 /// framework's walk runs: the id members whose applied expression is narrower than the
-/// model's trait ([`APPLIED_ID_MEMBERS`]) and the values a listing's filters carry
-/// ([`filter_value_violations`]).
+/// model's trait ([`APPLIED_ID_MEMBERS`]) and the text members whose own modelled class is
+/// narrower than the one the framework holds them to ([`text_class_violations`]).
 ///
 /// Held to [`MAX_VIOLATIONS`], the ceiling the framework's own walk collects under and the
 /// most clauses one refusal of this service states, so neither the work this check does
@@ -294,12 +206,134 @@ fn filter_value_violations(request: &RequestValues) -> Vec<Violation> {
 ///
 /// Empty when the request satisfies them, which is when the framework's own walk decides
 /// the request — this check never admits anything the walk would refuse, it only refuses
-/// what the walk cannot see.
+/// what the walk would refuse in other words or cannot see at all.
 pub fn applied_violations(request: &RequestValues) -> Vec<Violation> {
     let mut violations = applied_id_violations(request);
-    violations.extend(filter_value_violations(request));
+    violations.extend(text_class_violations(request));
     violations.truncate(MAX_VIOLATIONS);
     violations
+}
+
+/// The character class the two interchangeable sensitive TEXT shapes of this model declare —
+/// `SensitiveStringType` and `GroupDisplayName`
+/// (`smithy_query(query="shape",shape="SensitiveStringType,GroupDisplayName")`): letters,
+/// marks, symbols, numbers, punctuation, tab, newline, carriage return and the three space
+/// characters the model spells out literally (U+0020, U+00A0, U+3000) — the model's text
+/// character for character, with the two spaces outside ASCII written as `\u{..}` escapes
+/// the compiler turns back into those characters.
+const MODEL_TEXT_PATTERN: &str = "^[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}\\t\\n\\r \u{a0}\u{3000}]+$";
+
+/// The class the request FRAMEWORK holds the same text to: that class and the Unicode
+/// FORMAT category.
+///
+/// The two layers differ by that one category, and WHICH layer refuses a value is what
+/// decides the words a caller is shown. A value outside this wider class is refused by the
+/// framework, whose clause states this class (`crate::service::validation`); a value this
+/// class admits that the member's own modelled class does not — one whose out-of-class
+/// characters are all format characters — is refused HERE, stating
+/// [`MODEL_TEXT_PATTERN`], the class the member's own shape declares.
+const WIDENED_TEXT_PATTERN: &str =
+    "^[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}\\p{Cf}\\t\\n\\r \u{a0}\u{3000}]+$";
+
+/// The `@length` MAXIMUM the two sensitive text shapes declare: 1024 characters
+/// (`smithy_query(query="shape",shape="SensitiveStringType,GroupDisplayName")`).
+///
+/// The maximum alone, because a value past it is the one refusal this API states as the
+/// ATTRIBUTE's size rather than as a constraint clause (`crate::service::validation`), and
+/// that sentence is this service's own. The MINIMUM is the framework's: the empty string is
+/// outside both classes, so the framework refuses it and states its own words for it.
+const MODEL_TEXT_LENGTH: (Option<i64>, Option<i64>) = (None, Some(1024));
+
+/// The modelled text class's constraints: its `@pattern` and the maximum above.
+static MODEL_TEXT_TRAITS: LazyLock<TraitMap> =
+    LazyLock::new(|| constraint_traits(MODEL_TEXT_LENGTH, MODEL_TEXT_PATTERN));
+
+/// The widened class's: the `@pattern` alone, because this schema answers one question —
+/// would the framework refuse this value's CHARACTERS? — and a value past the maximum with
+/// characters the framework admits is this service's to refuse.
+static WIDENED_TEXT_TRAITS: LazyLock<TraitMap> =
+    LazyLock::new(|| constraint_traits((None, None), WIDENED_TEXT_PATTERN));
+
+/// A member of the modelled text class, as the constraint walk reads it.
+static M_MODEL_TEXT: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "com.amazonaws.identitystore#AppliedConstraints$ModelText",
+        NAMESPACE,
+        "ModelText",
+    ),
+    ShapeType::String,
+    "ModelText",
+    3,
+)
+.with_traits(&MODEL_TEXT_TRAITS);
+
+/// The same value read against the WIDENED class, for the one question this check asks of
+/// the layer outside it: would the framework refuse this value?
+static M_WIDENED_TEXT: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "com.amazonaws.identitystore#AppliedConstraints$WidenedText",
+        NAMESPACE,
+        "WidenedText",
+    ),
+    ShapeType::String,
+    "WidenedText",
+    4,
+)
+.with_traits(&WIDENED_TEXT_TRAITS);
+
+/// Every text member of the request being served that THIS service refuses: the values
+/// whose out-of-class characters are all Unicode format characters, which the FRAMEWORK's
+/// own class admits, and the values past the maximum the member's shape declares, which
+/// this API states as the attribute's size.
+///
+/// A value whose characters the framework refuses is left to the framework, which states
+/// its own class for them — so a value is refused once, by the layer whose class it is
+/// outside, and the clause quotes that layer's class. The members are the ones whose target
+/// is one of this model's two sensitive text shapes
+/// (`crate::service::validation::ATTRIBUTE_TEXT_MEMBERS`), wherever in the request they
+/// sit, each named by the path the validating walk spells for it.
+///
+/// Every one of them targets a `@sensitive` shape, so each violation is recorded as one
+/// whose value is WITHHELD: the clause names the member and the constraint it failed, and
+/// never echoes what was sent.
+fn text_class_violations(request: &RequestValues) -> Vec<Violation> {
+    request
+        // How many such members a request carries is the CALLER's, so the values evaluated —
+        // and with them the clauses a message can carry — are held to the ceiling one
+        // refusal states clauses under.
+        .member_texts(
+            crate::service::validation::ATTRIBUTE_TEXT_MEMBERS,
+            MAX_VIOLATIONS,
+        )
+        .into_iter()
+        .filter(|(path, _)| !is_document_valued(path))
+        .filter(|(path, value)| string_violations(&M_WIDENED_TEXT, value, path, true).is_empty())
+        .flat_map(|(path, value)| string_violations(&M_MODEL_TEXT, value, &path, true))
+        .collect()
+}
+
+/// The member name this model gives BOTH a text-valued member and two `document` ones:
+/// `Filter$AttributeValue` is the sensitive text shape, while
+/// `AttributeOperation$AttributeValue` and `UniqueAttribute$AttributeValue` are `document`
+/// (`smithy_query(query="shape",shape="Filter,AttributeOperation,UniqueAttribute")`).
+const ATTRIBUTE_VALUE_MEMBER: &str = "attributeValue";
+
+/// The list member whose elements carry a FILTER, the one `attributeValue` of this model
+/// that is text.
+const FILTERS_MEMBER: &str = "filters";
+
+/// Whether the member at `path` carries a `document` rather than the text shape its name
+/// carries elsewhere.
+///
+/// A `document` declares no class and no length of its own: WHICH member's value it is is
+/// named by the request itself — an `AttributeOperation`'s `attributePath`, a
+/// `UniqueAttribute`'s — so the constraints of the member being written are applied where
+/// that value is read ([`super::attribute_text`], which holds an attribute to the same two
+/// classes under the attribute's own name) and not here, where a clause could only name a
+/// position in a list.
+fn is_document_valued(path: &str) -> bool {
+    path.rsplit('.').next() == Some(ATTRIBUTE_VALUE_MEMBER)
+        && !path.starts_with(&format!("{FILTERS_MEMBER}."))
 }
 
 /// The `@length` of `VpcArn`: 12..128 characters

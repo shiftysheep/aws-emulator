@@ -157,6 +157,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ///   batch answers per-item outcomes, so one missing resource is not a refusal of the
     ///   request.
     ///
+    /// EITHER WAY the entry states the `ResourceArn` of the configuration it removed — "ARN of
+    /// the deleted configuration" — which is the only member that names WHICH resource a
+    /// reconciling client no longer has to delete. The member's doc adds "populated only when
+    /// deleting by ARN list", but the recorded 200-OK response of a SCOPE deletion carries an
+    /// `instrumentationConfig` ARN in it beside that form's `SignalType` and `LocationHash`,
+    /// so a scope removal reports the ARN of the record it took away, read off that record.
+    ///
     /// `DeletedCount` is the number of configurations this call removed, which by ARN list
     /// "equals the length of SuccessfulDeletions" and by scope is that same length — the
     /// total it deleted.
@@ -198,7 +205,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         store.remove_instrumentation_configuration(&scope, &key, now)
                     {
                         successful_deletions.push(BatchDeleteSuccessfulDeletion {
-                            resource_arn: None,
+                            resource_arn: Some(removed.arn),
                             signal_type: Some(removed.signal_type),
                             location_hash: Some(removed.location_hash),
                         });
@@ -212,6 +219,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         resource_arn,
                     );
                     match located {
+                        // The ARN reported for an ARN-list removal is the one the request
+                        // named the record by, which is also what this service's suite for the
+                        // spellings an ARN resolves under pins: a caller that addressed the
+                        // configuration under its own partition or Region label reads back the
+                        // item it sent (`tagged_arn_identity`).
                         Some((scope, key)) => {
                             store.remove_instrumentation_configuration(&scope, &key, now);
                             successful_deletions.push(BatchDeleteSuccessfulDeletion {

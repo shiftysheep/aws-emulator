@@ -1523,8 +1523,9 @@ async fn a_response_finishes_the_attempt_whose_session_it_answers() {
 /// nothing from it.
 ///
 /// The row is the surface that still has such a flow: the ADMINISTRATIVE sign-in,
-/// asked for the choice-based entry point. The client-side sign-in serves that
-/// entry point, so no flow of it is unwritten.
+/// asked for the client-side username-password flow, which it does not serve — its own
+/// `ADMIN_USER_PASSWORD_AUTH` is the administrative one. Its choice-based entry point
+/// IS served, as the client-side sign-in's is.
 #[tokio::test]
 async fn a_flow_this_emulator_does_not_serve_logs_no_event() {
     for (case, operation, signed) in [("the administrative surface", "AdminInitiateAuth", true)] {
@@ -1532,10 +1533,10 @@ async fn a_flow_this_emulator_does_not_serve_logs_no_event() {
         let fixture = given_pool(&router, Some(ENFORCED)).await;
         let mut body = json!({
             "ClientId": fixture.client_id,
-            // A modelled `AuthFlowType` member this surface has not implemented:
-            // the choice-based entry point, which the administrative sign-in does
-            // not serve.
-            "AuthFlow": "USER_AUTH",
+            // A modelled `AuthFlowType` member this surface has not implemented: the
+            // client-side username-password flow, which the administrative sign-in
+            // does not serve.
+            "AuthFlow": "USER_PASSWORD_AUTH",
             "AuthParameters": { "USERNAME": USERNAME },
         });
         if signed {

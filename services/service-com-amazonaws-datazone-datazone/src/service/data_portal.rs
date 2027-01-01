@@ -2,17 +2,18 @@
 
 //! The ROUTE that answers at a domain's data portal address.
 //!
-//! A domain reports `portalUrl` for a caller to FOLLOW, and this emulator publishes that
-//! address at a HOST naming the domain, over an address it answers on
-//! ([`crate::state::data_portal_url`]). This module is the other half of that address: the
+//! A domain reports `portalUrl` for a caller to FOLLOW, and this emulator publishes the address
+//! it ANSWERS that portal on ([`crate::state::data_portal_url`]). This module is the
+//! other half of that address: the
 //! claim that says a fetch of it is this service's to answer, and the answer itself — the
 //! portal page of the stored domain the address names ([`crate::state::data_portal_page`]),
 //! and a not-found page for an address naming a domain this emulator does not hold.
 //!
-//! TWO addresses reach one page, as the portal module lays them out: the published portal HOST
-//! ([`crate::state::data_portal_host_route`]), which is what a response reports, and the plane
-//! PATH on this emulator's own endpoint ([`crate::state::data_portal_route`]), which is how a
-//! client configured with nothing but that endpoint reaches the same portal.
+//! TWO addresses reach one page, as the portal module lays them out: the plane PATH on this
+//! emulator's own endpoint ([`crate::state::data_portal_route`]), which is what a response
+//! publishes and how a client configured with nothing but that endpoint reaches a portal, and
+//! the HOST a portal is known by ([`crate::state::data_portal_host_route`]), for a client whose
+//! own resolver, hosts file or proxy sends that name here.
 //!
 //! The fetch names no modelled operation — a portal URL is opened by whatever client holds
 //! it, by its address alone — so the claim is on the ADDRESSES this service itself minted and

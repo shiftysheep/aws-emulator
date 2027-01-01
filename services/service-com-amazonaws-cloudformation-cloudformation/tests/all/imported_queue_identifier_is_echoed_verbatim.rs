@@ -43,6 +43,12 @@ use service_com_amazonaws_cloudformation_cloudformation::state::{
 /// endpoint.
 const SERVED_AT: &str = "https://127.0.0.1:9297";
 
+/// The endpoint root Amazon SQS reports a queue url at for an emulator served at
+/// [`SERVED_AT`]: that service's host for the queue's own region, written in the zone the
+/// served address resolves in and carrying its port — so the url names the service and the
+/// region and still leads back to this process.
+const REPORTED_ROOT: &str = "https://sqs.us-east-1.localhost:9297/";
+
 /// The CloudFormation type every row adopts a resource of.
 const QUEUE_TYPE: &str = "AWS::SQS::Queue";
 
@@ -235,8 +241,8 @@ async fn an_import_reports_the_queue_identifier_it_was_given() {
         // removed again.
         let identifier = created_queue(&router, case, row.queue, row.fifo).await;
         assert!(
-            identifier.starts_with(&format!("{SERVED_AT}/")),
-            "case {case:?}: expected Amazon SQS to report the queue at the served endpoint, got \
+            identifier.starts_with(REPORTED_ROOT),
+            "case {case:?}: expected Amazon SQS to report the queue under {REPORTED_ROOT}, got \
              {identifier:?}"
         );
         if row.held == Held::ByNobody {

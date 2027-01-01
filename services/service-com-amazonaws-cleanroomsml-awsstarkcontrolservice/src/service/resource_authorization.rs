@@ -13,19 +13,18 @@
 //! refused the modelled `AccessDeniedException` (HTTP 403) — stating the reference that did not
 //! resolve and the IAM action the call asks for.
 //!
-//! What that refusal does NOT precede is the model's own rules about the OTHER members of the
-//! request. A value outside a member's declared bound, or a `@required` member the request
-//! does not carry, is a fault in the REQUEST — a caller fixes it by sending a different
-//! request, not by being given access to anything — so such a request is answered for what is
-//! wrong with it (the `ValidationException`, HTTP 400, naming the member and the rule it
-//! broke) and its references are never resolved: only a request whose other members pass the
-//! modelled walk reaches the resolution below ([`breaks_a_modelled_rule`], which asks the
-//! framework's OWN walk).
+//! What that refusal PRECEDES is the model's own rules about the other members of the
+//! request. Clean Rooms ML resolves the reference before it judges the request's shape, so a
+//! request whose reference resolves to nothing is answered the 403 even when another member is
+//! outside its declared bound or absent (corpus `simparity-wire-aws-v1`, fixture
+//! `cleanroomsml-trained-model-inference-job-authorization-precedes-validation`). Only a
+//! request whose reference DOES resolve is left to the modelled walk, which then refuses it
+//! with the `ValidationException` (HTTP 400) naming the member and the rule it broke.
 //!
-//! The members the REFERENCE itself sits at are the exception, and the resolution is why:
-//! what such a value fails to be is a resource of that kind, which is what the resolution
-//! reports — so a reference outside its own `@pattern` is stated as the reference that did not
-//! resolve rather than as a member outside its pattern.
+//! The members the REFERENCE itself sits at are judged by the resolution too: what such a value
+//! fails to be is a resource of that kind, which is what the resolution reports — so a
+//! reference outside its own `@pattern` is stated as the reference that did not resolve rather
+//! than as a member outside its pattern.
 //!
 //! What RESOLVING one comes to is the reference's own, and each refusal states what failed:
 //!
@@ -59,18 +58,15 @@
 //! whole request first, so the denial is an [`ErasedOperation`] that answers that one
 //! request — the same shape the role-ARN gate beside it takes
 //! ([`super::role_arn_authorization`]), and both render their 403 through the one renderer
-//! here. Standing aside for a request that breaks a modelled rule is this gate declining to
-//! claim it, which hands that request straight back to the centralized sequence.
+//! answers it on its own terms. Standing aside for a request this gate resolves nothing for —
+//! one of an operation that references nothing, or whose reference resolves — hands that
+//! request straight back to the centralized sequence.
 
 use std::sync::Arc;
 
-use aws_smithy_runtime_api::http::Request as RtRequest;
-use aws_smithy_schema::serde::SerdeError;
 use aws_smithy_schema::{Schema, ShapeId, ShapeType};
-use aws_smithy_schema_server::constraints;
 use smithy_server_runtime::{
-    BoxFuture, DeserializableStruct, ErasedOperation, Operation, OperationContext,
-    ServerHttpProtocol, Service,
+    BoxFuture, ErasedOperation, OperationContext, ServerHttpProtocol, Service,
 };
 
 use crate::state::resource_authorization::{
@@ -399,18 +395,13 @@ fn unauthorized_reference<Eng: Send + Sync + 'static>(
     let (operation, kind, request_schema, modeled_schema) = REFERENCES
         .iter()
         .find(|(candidate, _, _, _)| *candidate == routing_key)?;
-    // Every OTHER member's modelled rule is judged FIRST: a value outside the bounds its
-    // model declares, or a `@required` member the request does not carry, is a fault in the
-    // request, which a caller fixes by sending a different request rather than by being given
-    // access to something. Such a request is left to the modelled walk — the
-    // `ValidationException` (400) naming the member and the rule it broke — and no reference
-    // of it is resolved here. The members the REFERENCE itself sits at are the exception,
-    // because the resolution below is what judges those values: a value that names no
-    // resource of the kind is reported as the reference that did not resolve rather than as a
-    // member outside its own pattern.
-    if breaks_a_modelled_rule::<Eng>(routing_key, protocol, req, request_schema) {
-        return None;
-    }
+    // The reference is resolved FIRST, whatever else the request states: Clean Rooms ML asks
+    // whether a policy on the resource the job would run allows the call before it judges the
+    // request's own shape, so a request that also breaks a rule the model declares about
+    // another member is still answered on the resource it referenced. The read the resolution
+    // feeds on declares the reference members alone ([`REFERENCES`]), so nothing else of the
+    // body is read here and the modelled walk keeps every other member to judge once the
+    // reference resolves.
     let reference = referenced(protocol, req, *kind, request_schema)?;
     let region = signed_region(req);
     // The collaboration a reference the request supplied is resolved in: the one the membership
@@ -423,75 +414,6 @@ fn unauthorized_reference<Eng: Send + Sync + 'static>(
     reference
         .unresolved(engine, &region, collaboration.as_deref())
         .map(|stated| (*operation, stated))
-}
-
-/// Does `req` break a rule the model declares about a member of the operation `routing_key`
-/// names, OTHER than the members the reference itself sits at?
-///
-/// The walk is the FRAMEWORK's, in the framework's order and with the framework's own code
-/// — read the request into the operation's input shape
-/// ([`DeserializableStruct::deserialize`]), then run the model's constraint traits over what
-/// was read ([`constraints::validate`], the same call the centralized request sequence
-/// makes) — so a request this gate stands aside for is refused by that sequence for exactly
-/// the reason it would have been refused anyway, and no rule is written here: the rules are
-/// the model's.
-///
-/// `reference_schema` is the gate's own read of this operation ([`REFERENCES`]), whose
-/// members are the reference the resolution judges: a violation at one of them is NOT a
-/// reason to stand aside, because what such a value fails to be is a resource of that kind,
-/// which the resolution reports as the reference that did not resolve.
-///
-/// `false` for a routing key that is not one of [`REFERENCES`], and for a body the codec
-/// cannot read at all, which is not a constraint refusal and keeps the answer it had.
-/// Generic over the engine only so each operation type can be named; nothing here reads the
-/// engine or any store, because a modelled rule is a property of the REQUEST alone.
-fn breaks_a_modelled_rule<Eng: Send + Sync + 'static>(
-    routing_key: &str,
-    protocol: &dyn ServerHttpProtocol,
-    req: &RtRequest,
-    reference_schema: &Schema,
-) -> bool {
-    let resolved_here = |path: &str| {
-        reference_schema
-            .members()
-            .iter()
-            .any(|member| member.member_name() == Some(path))
-    };
-    match routing_key {
-        "StartAudienceGenerationJob" => broken_rules::<
-            crate::ops::start_audience_generation_job::StartAudienceGenerationJob<Eng>,
-        >(protocol, req, &resolved_here),
-        "StartTrainedModelInferenceJob" => broken_rules::<
-            crate::ops::start_trained_model_inference_job::StartTrainedModelInferenceJob<Eng>,
-        >(protocol, req, &resolved_here),
-        _ => false,
-    }
-}
-
-/// The framework's boundary walk for ONE operation: whether it found anything at a member
-/// `resolved_here` does not answer `true` for.
-fn broken_rules<O: Operation>(
-    protocol: &dyn ServerHttpProtocol,
-    req: &RtRequest,
-    resolved_here: &dyn Fn(&str) -> bool,
-) -> bool {
-    let Ok(mut deserializer) = protocol.deserialize_input(req, O::INPUT_SCHEMA) else {
-        return false;
-    };
-    let read = <O::Input as DeserializableStruct>::deserialize(&mut *deserializer);
-    drop(deserializer);
-    match read {
-        Ok(input) => constraints::validate(&input, O::INPUT_SCHEMA)
-            .iter()
-            .any(|violation| !resolved_here(&violation.path)),
-        // A member the shape requires is absent. It is found while READING the request
-        // rather than by walking what was read, but to a caller it is the same refusal, so
-        // it counts as one here — a reference member included, because a reference the
-        // request does not carry is nothing this gate can resolve either.
-        Err(SerdeError::MissingMember { .. }) => true,
-        // Any other codec failure is not a constraint refusal.
-        Err(_) => false,
-    }
 }
 
 /// The membership `uri` addresses, read off `modeled_schema`'s own `@http` URI pattern: the

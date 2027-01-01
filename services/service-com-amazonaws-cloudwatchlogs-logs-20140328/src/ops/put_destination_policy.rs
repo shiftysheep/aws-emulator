@@ -223,6 +223,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // WHO the document grants to: "an IAM policy document that governs which Amazon Web
+        // Services ACCOUNTS can create subscription filters against this destination"
+        // (`Destination$accessPolicy`), so a principal naming one IDENTITY of an account by its
+        // ARN — a role, a user — names something this grant is not about, and the put is
+        // refused with the ARN it wrote
+        // ([`crate::state::principal_arn_instead_of_account_message`]). Judged with the rest of
+        // the DOCUMENT, before the destination is resolved and before anything is stored.
+        if let Some(arn) = crate::state::access_policy_identity_arn(&input.access_policy) {
+            return Err(invalid(
+                crate::state::principal_arn_instead_of_account_message(&arn),
+            ));
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             PutDestinationPolicyError::from(
                 PutDestinationPolicyErrorModeled::ServiceUnavailableException(

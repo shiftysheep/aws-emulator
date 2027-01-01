@@ -262,13 +262,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
         let page = &remaining[..remaining.len().min(page_size)];
 
-        // WAF answers every non-empty page with a `NextMarker`: the name of the LAST
-        // version on the page even when nothing follows it, so a client resumes from it
-        // and learns it reached the end from the empty page that follows — which is what
-        // every other listing of this service answers too. `NextMarker` is
-        // `length 1..256`, so a page with no last version — an empty one — carries no
-        // marker, which is also what ends the paginator's loop.
-        let next_marker = page.last().map(|release| release.name.to_string());
+        // `NextMarker` is CONDITIONAL on the listing being able to continue past
+        // this page: "if the number of objects that are still available for
+        // retrieval exceeds the limit, WAF returns a NextMarker value in the
+        // response" (`NextMarker`'s own doc), so a page the request's `Limit` did
+        // NOT truncate has exhausted the versions the vendor offers and carries no
+        // marker — which is where a paging client stops, rather than one contentless
+        // call later. A request naming no `Limit` is outside that condition and is
+        // answered with the position its page ended at, so a client that pages on
+        // regardless still reaches the end from the empty page that follows. That
+        // reading of the member's condition is `crate::state::reports_next_marker`,
+        // kept beside the page-size reading every paginated operation of this
+        // service shares. `NextMarker` is `length 1..256`, so a page with no last
+        // version — an empty one — carries no marker either way.
+        let next_marker =
+            crate::state::reports_next_marker(input.limit, remaining.len(), page.len())
+                .then(|| page.last().map(|release| release.name.to_string()))
+                .flatten();
         let versions = page
             .iter()
             .map(|release| ManagedRuleGroupVersion {

@@ -846,6 +846,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                 let username = crate::state::answer_new_password_challenge(
                     guard,
                     &user_pool_id,
+                    &input.client_id,
                     &session.username,
                     &responses,
                     now,
@@ -1552,6 +1553,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                 output,
                 delivered,
             } => {
+                // The sign-in moved on: where this response handed the next challenge a
+                // session of its OWN, the value it arrived on is superseded rather than
+                // spent by a completed sign-in, and a caller presenting it again is told
+                // which of the two it is
+                // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::supersede_session`]).
+                // A response that hands out NO session, or the SAME one, supersedes
+                // nothing: the sign-in is still waiting on the value it already minted —
+                // the challenge continues in its own `ChallengeParameters` or on that
+                // very session.
+                if let (Some(presented), Some(next)) =
+                    (input.session.as_deref(), output.session.as_deref())
+                {
+                    if next != presented {
+                        state.lock().supersede_session(presented);
+                    }
+                }
                 // Whatever this pool's `LambdaConfig` puts over the message the one-time
                 // password of the challenge this answer STARTED travels in is fired here,
                 // as the sign-in does for the challenge it starts itself: a custom sender
@@ -1926,7 +1943,6 @@ fn choice_refused(refusal: crate::state::ChoiceRefusal) -> RespondToAuthChalleng
 /// The challenge a user that must change its password answers
 /// (`ChallengeNameType` in this service's model).
 const NEW_PASSWORD_REQUIRED: &str = "NEW_PASSWORD_REQUIRED";
-
 /// The `ChallengeResponses` entry naming the user a response is for, read from
 /// the one place both response operations name it
 /// ([`crate::state::CHALLENGE_USERNAME`]).
@@ -1953,6 +1969,7 @@ fn challenge_refused(
         | crate::state::NewPasswordChallengeRefusal::UsernameMissing
         | crate::state::NewPasswordChallengeRefusal::PasswordTooLong
         | crate::state::NewPasswordChallengeRefusal::UnknownAttribute(_)
+        | crate::state::NewPasswordChallengeRefusal::AttributeNotWritableByClient(_)
         | crate::state::NewPasswordChallengeRefusal::AttributeOutsideDeclaredBound(_)
         | crate::state::NewPasswordChallengeRefusal::RequiredAttributeUnset(_) => {
             invalid_parameter(message)
@@ -2218,10 +2235,20 @@ fn challenge_session_refused(
     match refusal {
         Refusal::NeverIssued => invalid_session(),
         Refusal::BoundElsewhere | Refusal::UserCannotSignIn => session_not_for_this_request(),
+        Refusal::UserOfAnotherPool => user_not_found(),
+        Refusal::AnotherClientsAuthState => invalid_challenge_state(),
         Refusal::AuthStateUnresolvable => invalid_challenge_state(),
         Refusal::AlreadyAnswered => session_already_used(),
+        Refusal::Superseded => session_superseded(),
         Refusal::Expired => expired_session(),
     }
+}
+
+/// The refusal for a `Session` whose sign-in continued on a session of its own, so
+/// the value presented is a stale leg of a chain that has moved on
+/// ([`crate::state::SESSION_SUPERSEDED_MESSAGE`]).
+fn session_superseded() -> RespondToAuthChallengeError {
+    not_authorized(crate::state::SESSION_SUPERSEDED_MESSAGE)
 }
 
 /// The refusal for a `Session` whose validity window has closed, whichever challenge

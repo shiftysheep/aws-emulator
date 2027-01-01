@@ -349,35 +349,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "Forces the creation of the routing policy registration even if it conflicts with
-        // an announced route. Default: false" (`Force`): the announcements this emulator
-        // knows of are the account's own BYOIP address ranges in the `advertised` state,
-        // announced under the ASNs those ranges hold an association for, so a ROA that does
-        // not authorize one of those ASNs would invalidate a live announcement — the
-        // conflict that sentence names.
-        let announced_asns: Vec<String> = store
-            .byoip_cidrs
-            .get(&cidr)
-            .filter(|range| range.state() == state::BYOIP_CIDR_STATE_ADVERTISED)
-            .map(|range| {
-                range
-                    .byoip_cidr
-                    .asn_associations
-                    .iter()
-                    .flatten()
-                    .filter(|association| {
-                        association
-                            .state
-                            .as_deref()
-                            .is_some_and(state::asn_association_is_held)
-                    })
-                    .filter_map(|association| association.asn.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let unauthorized: Vec<String> = announced_asns
-            .into_iter()
-            .filter(|asn| !input.asns.contains(asn))
-            .collect();
+        // an announced route. Default: false" (`Force`): the one reading of that conflict
+        // ([`crate::state::ComAmazonawsEc2Amazonec2State::unauthorized_announced_asns`]), which
+        // the batch write asks of the same state — a ROA that does not authorize an ASN the
+        // account is announcing this prefix under would invalidate a live announcement.
+        let unauthorized = store.unauthorized_announced_asns(&cidr, &input.asns);
         if !unauthorized.is_empty() && !input.force.unwrap_or(false) {
             return Err(crate::scaffolded::Scaffolded::operation_not_permitted(format!(
                 "The address range ({cidr}) is advertised from Amazon Web Services under the \
@@ -410,7 +386,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .insert_ipam_routing_policy_registration_delta(
                 state::IpamRoutingPolicyRegistrationDeltaSpec {
                     ipam_internet_registry_association_id: association_id.to_string(),
-                    cidr: cidr.clone(),
+                    cidrs: vec![cidr.clone()],
                     delta_json: create_delta_json(&view, input.force.unwrap_or(false)),
                 },
             )

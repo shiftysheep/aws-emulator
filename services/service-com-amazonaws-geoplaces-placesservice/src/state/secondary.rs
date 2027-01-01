@@ -42,13 +42,10 @@
 use super::*;
 use crate::ops::types::{RelatedPlace, SecondaryAddressComponent};
 
-/// The `PlaceType`s a MAIN address is held at: the address types a secondary
-/// address adds its designators to.
-///
-/// SOURCE: `com.amazonaws.geoplaces#PlaceType` (`PLACE_TYPE_VALUES` in
-/// `ops::types::shared_types`), whose address types are the point address, the
-/// interpolated address and the secondary address itself.
-const MAIN_ADDRESS_PLACE_TYPES: [&str; 2] = [PLACE_TYPE_POINT_ADDRESS, "InterpolatedAddress"];
+// A MAIN address is held at one of [`NUMBERED_ADDRESS_PLACE_TYPES`] — the address
+// types a secondary address adds its designators to — so the one list in the
+// module root is what [`ComAmazonawsGeoplacesPlacesserviceState::main_address_of`]
+// reads, rather than a second copy of it here.
 
 /// One secondary designator of an address: the modeled
 /// `SecondaryAddressComponent`, "components that correspond to secondary
@@ -159,7 +156,7 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
         }
         let address = place.address_in(political_view);
         self.places.iter().find(|candidate| {
-            MAIN_ADDRESS_PLACE_TYPES.contains(&candidate.place_type.as_str())
+            is_numbered_address(&candidate.place_type)
                 && candidate
                     .address_in(political_view)
                     .names_same_street_address(address)

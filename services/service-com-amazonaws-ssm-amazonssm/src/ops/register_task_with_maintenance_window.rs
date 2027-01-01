@@ -312,6 +312,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one token identifies
         // ([`crate::state::maintenance_window_tasks::registration_fingerprint`]).
         let fingerprint = tasks::registration_fingerprint(&input);
+        // Whether the task this register admits runs as the account's service-linked role,
+        // read before the request is consumed: that role is an IAM resource, so a register
+        // that falls back to it establishes it there once this store's lock is released
+        // (`crate::state::maintenance_window_tasks::ensure_service_linked_role`).
+        let runs_as_the_service_linked_role = input.service_role_arn.is_none();
         let client_token =
             crate::state::non_empty(input.client_token.as_deref()).map(str::to_string);
         // The token is ADMITTED before anything about the request is read: a retry of one
@@ -515,6 +520,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The ID of the task in the maintenance window": the id this call minted, which is
         // the key the task is now held under.
+        //
+        // The guard is released first: the service-linked role a task that stated no role runs
+        // as is an IAM resource, and Systems Manager "uses a service-linked role in your
+        // account" for it, so it is established where IAM holds the account's roles
+        // (`state::maintenance_window_tasks`) and the ARN this task reports is a role IAM
+        // answers a read of.
+        drop(store);
+        if runs_as_the_service_linked_role {
+            tasks::ensure_service_linked_role(&*self.engine);
+        }
         Ok(RegisterTaskWithMaintenanceWindowOutput {
             window_task_id: Some(window_task_id),
         })

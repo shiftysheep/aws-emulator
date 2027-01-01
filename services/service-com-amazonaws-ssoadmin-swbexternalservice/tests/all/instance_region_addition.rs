@@ -473,8 +473,8 @@ async fn adding_a_region_to_an_unknown_instance_is_denied() {
         );
         let (status, body) = add_region(&router, "us-east-1", &instance_arn, "eu-west-3").await;
         assert_eq!(
-            status, 403,
-            "case {case:?}: expected HTTP 403 for {instance_arn}, got {status} {body}"
+            status, 400,
+            "case {case:?}: expected HTTP 400 for {instance_arn}, got {status} {body}"
         );
         assert_eq!(
             error_code(&body),

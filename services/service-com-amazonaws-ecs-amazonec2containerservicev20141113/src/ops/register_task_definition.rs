@@ -342,6 +342,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .iter()
             .any(|compatibility| compatibility == "FARGATE");
 
+        // Fargate capacity is Amazon ECS's own, so a revision that REQUIRES it names the machine
+        // Amazon ECS has to provision: each member of the platform it declares has to name one
+        // Fargate offers ([`crate::state::fargate_runtime_platform_violation`]). Weighed before
+        // everything else such a revision is held to, as the platform decides which capacity the
+        // rest is looked up against.
+        if wants_fargate {
+            if let Some(message) =
+                crate::state::fargate_runtime_platform_violation(input.runtime_platform.as_ref())
+            {
+                return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                    ClientException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+        }
         // "For Amazon ECS tasks on Fargate, the `awsvpc` network mode is required", and
         // task-level `cpu` and `memory` are each "required for Fargate" (the members'
         // own docs). A Fargate refusal states the requirement the registration has to
@@ -431,6 +448,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+            // And the ISOLATION it asks its tasks to run under, which is a property of the
+            // machine under them and so one Fargate capacity presents nothing of
+            // ([`crate::state::fargate_trusted_execution_violation`], the same rule the derived
+            // compatibilities of a stored revision are filtered by).
+            if let Some(message) = crate::state::fargate_trusted_execution_violation(
+                input.trusted_execution_configuration.as_ref(),
+            ) {
+                return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                    ClientException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
         }
 
         // "Enables fault injection and allows for fault injection requests to be accepted from
@@ -501,6 +532,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(RegisterTaskDefinitionErrorModeled::ClientException(
                 ClientException {
                     message: Some(TOO_MANY_CONTAINERS_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+        // The image resolution each container asks for: `versionConsistency` names it in any
+        // case, so the member is read here rather than at the dispatch boundary, and a value
+        // naming neither resolution names nothing Amazon ECS would resolve the image tag by
+        // ([`crate::state::container_version_consistency_violation`]).
+        if let Some(message) =
+            crate::state::container_version_consistency_violation(&input.container_definitions)
+        {
+            return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                ClientException {
+                    message: Some(message),
                 },
             )
             .into());
@@ -1171,6 +1216,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ipc_mode: input.ipc_mode.clone(),
             proxy_configuration: input.proxy_configuration.clone(),
             ephemeral_storage: input.ephemeral_storage.clone(),
+            // The platform the revision names its tasks run on, as the registration DECLARED it:
+            // a revision that requires no Amazon ECS-provisioned capacity is stored with the
+            // platform its request named, whatever that value spells, and one that does require
+            // it was held to a platform that capacity presents above
+            // ([`crate::state::fargate_runtime_platform_violation`]).
             runtime_platform: input.runtime_platform.clone(),
             enable_fault_injection: input.enable_fault_injection,
             // "You set this configuration when you register a task definition": the

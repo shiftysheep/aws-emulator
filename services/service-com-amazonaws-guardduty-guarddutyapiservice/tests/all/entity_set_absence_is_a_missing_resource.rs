@@ -16,11 +16,14 @@
 //!    into is resolved from, carrying the
 //!    family's one fixed sentence
 //!    ([`crate::set_delete_terminality::assert_entity_set_absent`]).
-//! 2. That answer does not depend on HOW the id came to name no record: a
+//! 2. That answer does not depend on HOW the id came to name no set the detector
+//!    holds: a
 //!    well-formed value no create minted, a stored id in another spelling, the
 //!    sibling family's stored id, an id another endpoint's detector minted, and one
-//!    whose set a delete took away are all the same absence —
-//!    and the same one on the read, the update and the delete.
+//!    whose delete has been accepted are all the same absence —
+//!    and the same one on the read, the update and the delete, except that a set whose
+//!    delete has been accepted keeps a record its own read REPORTS until the clock
+//!    retires it.
 //! 3. It is a DIFFERENT claim from a request the service cannot accept, which carries
 //!    its own sentence: an id outside the alphabet the member is constrained to is a
 //!    constraint violation, and an unresolvable `DetectorId` is the detector family's
@@ -36,7 +39,7 @@ use crate::detector_lifecycle::{
     call, enabled_detector, error_code, new_router, Router, ABSENT_DETECTOR_ID,
 };
 use crate::entity_set_id_refusal_classes::assert_entity_set_id_constraint_violation;
-use crate::set_delete_terminality::assert_entity_set_absent;
+use crate::set_delete_terminality::{assert_entity_set_absent, assert_entity_set_reports_deletion};
 use service_com_amazonaws_guardduty_guarddutyapiservice::scaffolded::INVALID_INPUT_EXCEPTION;
 
 /// A well-formed identifier (32 lowercase hex characters, the form every id this
@@ -199,10 +202,9 @@ async fn an_entity_set_id_that_resolves_to_no_record_is_refused_as_a_missing_res
         let router = new_router();
         let detector_id = enabled_detector(&router).await;
 
-        // A set of this family the detector holds no record for at all: its id was
-        // minted by a create that was served and then deleted, and the delete took the
-        // set away. It is created and
-        // removed FIRST,
+        // A set of this family the detector holds no more: its id was
+        // minted by a create that was served and then deleted. It is created and
+        // deleted FIRST,
         // because a delete frees the slot the set held at once — the trusted family
         // holds one set per detector at a time — so the set rule 4 reads back below is
         // created afterwards.
@@ -215,26 +217,39 @@ async fn an_entity_set_id_that_resolves_to_no_record_is_refused_as_a_missing_res
         let other_detector = enabled_detector(&elsewhere).await;
         let other_endpoint = family.create(&elsewhere, &other_detector, family.case).await;
 
-        // Rule 2: each row is a well-formed id this detector holds no record for, and
-        // why it holds none.
-        let rows: [(String, &str); 5] = [
-            (UNMINTED_ID.to_string(), "an id no create minted"),
-            (mine.to_uppercase(), "the stored id in another spelling"),
-            (theirs.clone(), "the sibling family's stored id"),
+        // Rule 2: each row is a well-formed id this detector holds no set for, and
+        // why it holds none. The last row's `true` marks the id of a set whose delete
+        // has been ACCEPTED: it is a set the detector holds no more, so its update and
+        // its delete take the absence refusal, while the record kept to REPORT the
+        // deletion is what its own read answers with until the clock retires it.
+        let rows: [(String, &str, bool); 5] = [
+            (UNMINTED_ID.to_string(), "an id no create minted", false),
+            (
+                mine.to_uppercase(),
+                "the stored id in another spelling",
+                false,
+            ),
+            (theirs.clone(), "the sibling family's stored id", false),
             (
                 other_endpoint.clone(),
                 "an id another endpoint's detector minted",
+                false,
             ),
             (
                 condemned.clone(),
-                "an id whose set a delete took away",
+                "an id whose delete has been accepted",
+                true,
             ),
         ];
 
-        for (id, why) in &rows {
+        for (id, why, kept) in &rows {
             for (op, method, path, body) in family.requests(&detector_id, id) {
                 let case = format!("{} {op}: {why}", family.case);
                 let (status, got) = call(&router, method, &path, body).await;
+                if *kept && op == "read" {
+                    assert_entity_set_reports_deletion(&case, status, &got);
+                    continue;
+                }
                 // Rule 1: the absence refusal — status, class, envelope shape
                 // and the family's one fixed sentence, naming neither the member nor
                 // the value.

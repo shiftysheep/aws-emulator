@@ -87,6 +87,26 @@ pub const PENDING_DELETION_WINDOW_MILLIS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// that takes it back.
 pub const ARCHIVE_ID_PREFIX: &str = "a-";
 
+/// The prefix every `RuleSetId` this service mints carries.
+///
+/// RECORDED behaviour, not modelled: `RuleSetId` is constrained only by `@length 1..100`
+/// (`smithy_query(query="shape",shape="RuleSetId")` declares no `@pattern`), so the form is the
+/// service's rather than the model's — and every recording of the real service returns a rule-set
+/// id as this resource kind's own type prefix followed by freshly generated lower-case
+/// alphanumerics (behavioral corpus `simparity-behavioral-aws-v1`, e.g. check
+/// `mailmanager.closed-ingress-point-refuses-smtp-until-reopened`, which takes the id back as
+/// `rs-[a-z0-9]+`). The prefix is fixed text decided by the resource KIND; the body after it is
+/// minted per resource ([`mint_id`]).
+pub const RULE_SET_ID_PREFIX: &str = "rs-";
+
+/// The prefix every `TrafficPolicyId` this service mints carries; see [`RULE_SET_ID_PREFIX`] for
+/// where the form comes from (`TrafficPolicyId` is likewise `@length 1..100` with no `@pattern`).
+pub const TRAFFIC_POLICY_ID_PREFIX: &str = "tp-";
+
+/// The prefix every `IngressPointId` this service mints carries; see [`RULE_SET_ID_PREFIX`] for
+/// where the form comes from (`IngressPointId` is likewise `@length 1..100` with no `@pattern`).
+pub const INGRESS_POINT_ID_PREFIX: &str = "inp-";
+
 /// The `RetentionPeriod` recorded for an archive created without a `Retention`.
 ///
 /// The model declares no `@default` for `CreateArchiveRequest$Retention` yet makes
@@ -1102,7 +1122,9 @@ pub const INGRESS_POINT_STATUS_FAILED: &str = "FAILED";
 /// the clock against it ([`IngressPointRecord::status`]).
 pub const INGRESS_POINT_PROVISIONING_MILLIS: i64 = 3_000;
 
-/// The `TlsPolicy` an ingress endpoint created without one carries.
+/// The `TlsPolicy` an ingress endpoint created without one carries, where the endpoint is not one
+/// that answers authenticated senders on a public network ([`default_tls_policy`], which decides
+/// between this and [`TLS_POLICY_REQUIRED`]).
 ///
 /// The model declares no `@default` for `CreateIngressPointRequest$TlsPolicy` yet an endpoint
 /// always answers connections under some policy, so a record must carry one. `OPTIONAL` is
@@ -1110,6 +1132,33 @@ pub const INGRESS_POINT_PROVISIONING_MILLIS: i64 = 3_000;
 /// sender is refused for the TLS it offers, so it is the only default that cannot reject
 /// traffic the caller never asked to have rejected.
 pub const DEFAULT_TLS_POLICY: &str = TLS_POLICY_OPTIONAL;
+
+/// The `TlsPolicy` value under which a sender that offers no TLS is refused; one of
+/// `crate::ops::types::TLS_POLICY_VALUES`.
+pub const TLS_POLICY_REQUIRED: &str = "REQUIRED";
+
+/// The `TlsPolicy` an ingress endpoint of `ingress_point_type` on `network_configuration` is
+/// created under when the request states none.
+///
+/// RECORDED behaviour decides this, because the model declares no `@default`: a create that STATES
+/// [`TLS_POLICY_OPTIONAL`] for an endpoint which authenticates its senders on a public network is
+/// REFUSED ([`PUBLIC_AUTH_INGRESS_POINT_TLS_POLICY`]), while a create of exactly such an endpoint
+/// that states no policy at all is SERVED — so the policy such an endpoint is created under is not
+/// the optional one. It is [`TLS_POLICY_REQUIRED`], the policy under which the credential a sender
+/// presents is never carried in the clear, which is the reason the stated-optional combination is
+/// refused at all. Every other endpoint carries [`DEFAULT_TLS_POLICY`], the policy that refuses no
+/// sender for the TLS it offers.
+#[must_use]
+pub fn default_tls_policy(
+    ingress_point_type: &str,
+    network_configuration: &NetworkConfiguration,
+) -> &'static str {
+    if refuses_public_auth_tls_policy(ingress_point_type, network_configuration, TLS_POLICY_OPTIONAL)
+    {
+        return TLS_POLICY_REQUIRED;
+    }
+    DEFAULT_TLS_POLICY
+}
 
 /// The `TlsPolicy` value under which a sender is not refused for the TLS it offers, so a
 /// session may be carried in the clear; one of `crate::ops::types::TLS_POLICY_VALUES`.
@@ -1238,7 +1287,7 @@ pub struct IngressPointRecord {
     pub rule_set_id: String,
     /// See [`Self::rule_set_id`].
     pub traffic_policy_id: String,
-    /// The endpoint's `TlsPolicy`, which is [`DEFAULT_TLS_POLICY`] when the create named
+    /// The endpoint's `TlsPolicy`, which is [`default_tls_policy`] when the create named
     /// none.
     pub tls_policy: String,
     /// The endpoint's `NetworkConfiguration`, which is [`default_network_configuration`] when
@@ -1716,10 +1765,7 @@ impl ComAmazonawsMailmanagerMailmanagersvcState {
     /// archive-scoped job operation takes it back through.
     pub fn mint_archive_id(&mut self, now_millis: i64) -> String {
         self.archive_sequence = self.archive_sequence.wrapping_add(1);
-        format!(
-            "{ARCHIVE_ID_PREFIX}{}",
-            mint_id(IdKind::Archive, self.archive_sequence, now_millis)
-        )
+        mint_prefixed_id(IdKind::Archive, self.archive_sequence, now_millis)
     }
 
     /// Mint a fresh `AddressListId`, the same way [`Self::mint_archive_id`] mints an
@@ -1819,20 +1865,26 @@ impl ComAmazonawsMailmanagerMailmanagersvcState {
         )
     }
 
-    /// Mint a fresh `RuleSetId`, the same way [`Self::mint_archive_id`] mints an archive id:
-    /// 32 lowercase hex characters, well inside `RuleSetId`'s modelled 1..100 length (the
-    /// shape declares no pattern).
+    /// Mint a fresh `RuleSetId`: the [`RULE_SET_ID_PREFIX`] this resource kind is identified by
+    /// and 32 lowercase hex characters (see [`mint_id`]).
+    ///
+    /// 35 characters, well inside `RuleSetId`'s modelled 1..100 length (the shape declares no
+    /// pattern), and in the form every read takes a rule-set id back by.
     pub fn mint_rule_set_id(&mut self, now_millis: i64) -> String {
         self.rule_set_sequence = self.rule_set_sequence.wrapping_add(1);
-        mint_id(IdKind::RuleSet, self.rule_set_sequence, now_millis)
+        mint_prefixed_id(IdKind::RuleSet, self.rule_set_sequence, now_millis)
     }
 
-    /// Mint a fresh `TrafficPolicyId`, the same way [`Self::mint_archive_id`] mints an
-    /// archive id: 32 lowercase hex characters, well inside `TrafficPolicyId`'s modelled
-    /// 1..100 length (the shape declares no pattern).
+    /// Mint a fresh `TrafficPolicyId`, the same way [`Self::mint_rule_set_id`] mints a rule-set
+    /// id: the [`TRAFFIC_POLICY_ID_PREFIX`] this resource kind is identified by and 32 lowercase
+    /// hex characters, well inside `TrafficPolicyId`'s modelled 1..100 length.
     pub fn mint_traffic_policy_id(&mut self, now_millis: i64) -> String {
         self.traffic_policy_sequence = self.traffic_policy_sequence.wrapping_add(1);
-        mint_id(IdKind::TrafficPolicy, self.traffic_policy_sequence, now_millis)
+        mint_prefixed_id(
+            IdKind::TrafficPolicy,
+            self.traffic_policy_sequence,
+            now_millis,
+        )
     }
 
     /// Mint a fresh `RelayId`, the same way [`Self::mint_archive_id`] mints an archive id: 32
@@ -1843,12 +1895,16 @@ impl ComAmazonawsMailmanagerMailmanagersvcState {
         mint_id(IdKind::Relay, self.relay_sequence, now_millis)
     }
 
-    /// Mint a fresh `IngressPointId`, the same way [`Self::mint_archive_id`] mints an archive
-    /// id: 32 lowercase hex characters, well inside `IngressPointId`'s modelled 1..100 length
-    /// (the shape declares no pattern).
+    /// Mint a fresh `IngressPointId`, the same way [`Self::mint_rule_set_id`] mints a rule-set
+    /// id: the [`INGRESS_POINT_ID_PREFIX`] this resource kind is identified by and 32 lowercase
+    /// hex characters, well inside `IngressPointId`'s modelled 1..100 length.
     pub fn mint_ingress_point_id(&mut self, now_millis: i64) -> String {
         self.ingress_point_sequence = self.ingress_point_sequence.wrapping_add(1);
-        mint_id(IdKind::IngressPoint, self.ingress_point_sequence, now_millis)
+        mint_prefixed_id(
+            IdKind::IngressPoint,
+            self.ingress_point_sequence,
+            now_millis,
+        )
     }
 
     /// The tags of the Mail Manager resource `resource_arn` addresses, or `None` where this
@@ -2032,6 +2088,36 @@ enum IdKind {
     TrafficPolicy = 7,
     Relay = 8,
     IngressPoint = 9,
+}
+
+impl IdKind {
+    /// The TYPE PREFIX an identifier of this kind carries, and the empty string for a kind whose
+    /// identifiers carry none.
+    ///
+    /// Owned by the kind, so an identifier's prefix is decided in ONE place: a kind added to this
+    /// enum cannot be minted with the prefix forgotten. Which kinds carry one is stated beside
+    /// each prefix ([`ARCHIVE_ID_PREFIX`], [`RULE_SET_ID_PREFIX`], [`TRAFFIC_POLICY_ID_PREFIX`],
+    /// [`INGRESS_POINT_ID_PREFIX`]); a kind no recording and no modelled pattern shows a prefixed
+    /// form for carries none rather than an invented one.
+    const fn prefix(self) -> &'static str {
+        match self {
+            Self::Archive => ARCHIVE_ID_PREFIX,
+            Self::RuleSet => RULE_SET_ID_PREFIX,
+            Self::TrafficPolicy => TRAFFIC_POLICY_ID_PREFIX,
+            Self::IngressPoint => INGRESS_POINT_ID_PREFIX,
+            Self::AddressList
+            | Self::ImportJob
+            | Self::ArchiveSearch
+            | Self::ArchivedMessage
+            | Self::Relay => "",
+        }
+    }
+}
+
+/// The identifier handed out for the `sequence`-th resource of the kind `kind`: that kind's own
+/// type prefix ([`IdKind::prefix`]) and the 32 lowercase hex characters [`mint_id`] mints.
+fn mint_prefixed_id(kind: IdKind, sequence: u64, now_millis: i64) -> String {
+    format!("{}{}", kind.prefix(), mint_id(kind, sequence, now_millis))
 }
 
 /// The identifier minted for the `sequence`-th resource of the kind `kind`: 32 lowercase hex
@@ -2610,6 +2696,47 @@ mod tests {
                         panic!("case {case}: {already} already minted {id:?}");
                     }
                 }
+            }
+        }
+    }
+
+    /// RULE: the identifier HANDED OUT for a resource opens with its KIND's own type prefix, and
+    /// the rest of it is the body [`mint_id`] mints.
+    ///
+    /// The prefixes are the recorded forms (see [`ARCHIVE_ID_PREFIX`], [`RULE_SET_ID_PREFIX`],
+    /// [`TRAFFIC_POLICY_ID_PREFIX`], [`INGRESS_POINT_ID_PREFIX`]); the kinds no recording and no
+    /// modelled pattern shows a prefixed form for carry none. Every kind is a row, so a kind
+    /// minted with the wrong prefix — or with none — is caught here.
+    #[test]
+    fn a_minted_identifier_opens_with_its_kinds_prefix() {
+        let rows = [
+            ("Archive", IdKind::Archive, "a-"),
+            ("AddressList", IdKind::AddressList, ""),
+            ("ImportJob", IdKind::ImportJob, ""),
+            ("ArchiveSearch", IdKind::ArchiveSearch, ""),
+            ("ArchivedMessage", IdKind::ArchivedMessage, ""),
+            ("RuleSet", IdKind::RuleSet, "rs-"),
+            ("TrafficPolicy", IdKind::TrafficPolicy, "tp-"),
+            ("Relay", IdKind::Relay, ""),
+            ("IngressPoint", IdKind::IngressPoint, "inp-"),
+        ];
+        for (name, kind, prefix) in rows {
+            for sequence in 1..=3_u64 {
+                let case = format!("{name}/{sequence}");
+                let id = mint_prefixed_id(kind, sequence, 1_700_000_000_000);
+                let Some(body) = id.strip_prefix(prefix) else {
+                    panic!("case {case}: expected {id:?} to open with {prefix:?}");
+                };
+                assert_eq!(
+                    body.chars().count(),
+                    32,
+                    "case {case}: expected 32 characters after {prefix:?}, got {id:?}"
+                );
+                assert!(
+                    body.chars().all(|character| character.is_ascii_hexdigit()
+                        && !character.is_ascii_uppercase()),
+                    "case {case}: expected a lowercase hexadecimal body, got {id:?}"
+                );
             }
         }
     }

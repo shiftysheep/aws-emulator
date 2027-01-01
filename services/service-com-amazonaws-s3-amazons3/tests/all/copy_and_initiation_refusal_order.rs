@@ -410,18 +410,18 @@ async fn a_copy_resolves_its_source_before_judging_the_copy_source_sse_c_members
 }
 
 /// One row of the precondition table: the case, the headers that state a condition which does
-/// not hold, whether the DESTINATION key has to hold an object for it to be judged against,
-/// and whether the condition is about the copy SOURCE — which is what decides whether it is
-/// evaluated before the destination's key is resolved.
+/// not hold, and whether the DESTINATION key has to hold an object for it to be judged against.
+/// Every condition — the copy source's and the destination's alike — is judged AFTER the
+/// destination's key is resolved, so a request naming a key the key store holds none for is
+/// answered about that key whichever condition it also states.
 struct ConditionRow {
     case: &'static str,
     headers: Vec<(&'static str, String)>,
     needs_destination_object: bool,
-    about_the_source: bool,
 }
 
 #[tokio::test]
-async fn a_copy_evaluates_its_copy_source_conditions_before_resolving_its_destination_key() {
+async fn a_copy_resolves_its_destination_key_before_evaluating_its_conditions() {
     let router = router_with_kms();
     bucket(&router, "kms-order-origin").await;
     bucket(&router, "kms-order-target").await;
@@ -451,13 +451,11 @@ async fn a_copy_evaluates_its_copy_source_conditions_before_resolving_its_destin
                 "\"d41d8cd98f00b204e9800998ecf8427e\"".to_string(),
             )],
             needs_destination_object: false,
-            about_the_source: true,
         },
         ConditionRow {
             case: "a copy-source If-None-Match naming the tag the source does have",
             headers: vec![("x-amz-copy-source-if-none-match", etag.clone())],
             needs_destination_object: false,
-            about_the_source: true,
         },
         ConditionRow {
             case: "a copy-source If-Unmodified-Since before the source was written",
@@ -466,7 +464,6 @@ async fn a_copy_evaluates_its_copy_source_conditions_before_resolving_its_destin
                 "Sat, 01 Jan 2000 00:00:00 GMT".to_string(),
             )],
             needs_destination_object: false,
-            about_the_source: true,
         },
         ConditionRow {
             case: "a destination If-Match naming a tag the destination does not have",
@@ -475,7 +472,6 @@ async fn a_copy_evaluates_its_copy_source_conditions_before_resolving_its_destin
                 "\"d41d8cd98f00b204e9800998ecf8427e\"".to_string(),
             )],
             needs_destination_object: true,
-            about_the_source: false,
         },
     ];
 
@@ -522,20 +518,15 @@ async fn a_copy_evaluates_its_copy_source_conditions_before_resolving_its_destin
                 &absent,
             )
             .await;
-            // A COPY-SOURCE condition is settled by the version the copy already read, so it is
-            // answered BEFORE the destination's key is resolved — the 412 and the `<Condition>`
-            // naming the header that did not hold. The DESTINATION's own condition is judged at
-            // the write, after that key, so the unresolvable reference answers it.
-            let (status, code, message) = match row.about_the_source {
-                true => (412, PRECONDITION_FAILED, PRECONDITION_FAILED_MESSAGE),
-                false => (400, KMS_NOT_FOUND, absent_key_message.as_str()),
-            };
+            // EVERY condition a copy states — the copy source's and the destination's alike —
+            // is judged after the destination's key is resolved, so a key the key store holds
+            // none for is what this request is answered about.
             assert_refused(
                 &refused,
                 &format!("{} with a key KMS holds none for ({algorithm})", row.case),
-                status,
-                code,
-                message,
+                400,
+                KMS_NOT_FOUND,
+                absent_key_message.as_str(),
                 None,
             );
 

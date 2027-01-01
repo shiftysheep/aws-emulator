@@ -54,8 +54,75 @@ pub const PROVIDED_ARN_INVALID: &str = "The provided ARN is invalid.";
 /// what this bound decides ([`unreadable_guardrail_identifier`]).
 pub const GUARDRAIL_ID_MAX_LENGTH: usize = 64;
 
-/// The sentence a `guardrailIdentifier` naming no guardrail id is refused with, or `None`
-/// when this service read the value as one.
+/// The member a refusal names the guardrail id this service READ out of a
+/// `guardrailIdentifier` at: `guardrailId`, the member every guardrail operation reports that
+/// id back under (`smithy_query(query="operation",operation="GetGuardrail")`).
+///
+/// The id is read out of the identifier the request LINE carries, so the member the clause
+/// names is the one the id was read INTO rather than the one the request spelled.
+pub const GUARDRAIL_ID_MEMBER: &str = "guardrailId";
+
+/// How a value this service read an identifier off is refused, for a value it could not use.
+///
+/// The two say different things to a caller, and which one a value draws follows from how far
+/// the read got:
+///
+/// * a value this service could not read as an identifier AT ALL draws that family's own fixed
+///   sentence, which names no member, no expression and no part of the request;
+/// * a value it DID read, whose identifier is outside a bound the MODEL declares for the
+///   identifier itself, keeps the constraint envelope that bound is worded in — stated at the
+///   member this service read the identifier into, which is not the member the request spelled.
+///
+/// Both are recorded (`simparity-wire-aws-v1`): a `guardrailIdentifier` too long to read is
+/// refused with the first and one carrying a guardrail id past `GuardrailId`'s own `@length`
+/// with the second.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IdentifierRefusal {
+    /// This service's own fixed sentence for an identifier it could not read.
+    Sentence(&'static str),
+    /// The modelled `@length` MAXIMUM the identifier this service read is past, as the member
+    /// path it read the identifier into, the identifier it read there and that bound.
+    ReadIdentifierPastItsBound {
+        /// The member path the clause names — the member the identifier was read INTO.
+        member: &'static str,
+        /// The identifier this service read, which the clause quotes.
+        identifier: String,
+        /// The `@length` maximum the model declares for it.
+        max: usize,
+    },
+}
+
+impl IdentifierRefusal {
+    /// The `$.message` this refusal states, for a refusal reached on `operation` (`None`
+    /// where the layer wording it is not handed one).
+    ///
+    /// The envelope half is worded by the ONE formatter every input-constraint refusal of this
+    /// service goes through (`crate::service::validation`), so a clause this service states
+    /// about a member it READ an identifier into reads exactly as a clause the modelled walk
+    /// produces — the same requirement wording, and the same decision about quoting the value.
+    #[must_use]
+    pub fn message(&self, operation: Option<&str>) -> String {
+        match self {
+            Self::Sentence(sentence) => (*sentence).to_string(),
+            Self::ReadIdentifierPastItsBound {
+                member,
+                identifier,
+                max,
+            } => crate::service::validation::read_member_envelope(
+                operation,
+                member,
+                identifier,
+                ::smithy_server_runtime::ViolationKind::MaxLength(
+                    i64::try_from(*max).unwrap_or(i64::MAX),
+                ),
+            )
+            .unwrap_or_else(|| PROVIDED_ARN_INVALID.to_string()),
+        }
+    }
+}
+
+/// How a `guardrailIdentifier` this service could not use is refused, or `None` when it read
+/// the value as a guardrail id.
 ///
 /// The id is the bare identifier, or the resource half of the guardrail's ARN
 /// ([`guardrail_id_of`]) — the two spellings `GuardrailIdentifier` admits — and a guardrail id
@@ -63,10 +130,28 @@ pub const GUARDRAIL_ID_MAX_LENGTH: usize = 64;
 /// could hold whatever the store contains. The CHARACTERS an id may hold are the member's own
 /// expression, which the modelled walk ahead of every handler already refuses, so they are not
 /// read again here.
+///
+/// WHICH of the two refusals a value draws follows from how far the read got
+/// ([`IdentifierRefusal`]): a value longer than the longest identifier this control plane reads
+/// ([`ARN_READ_MAX_LENGTH`]) is one it could not read at all, as is one carrying no id behind
+/// the resource type at all, and both state the family's own sentence; a value it READ whose
+/// guardrail id is past the bound the model declares for a guardrail id keeps that bound's own
+/// constraint envelope, stated at the `guardrailId` the id was read into
+/// ([`GUARDRAIL_ID_MEMBER`]).
 #[must_use]
-pub fn unreadable_guardrail_identifier(guardrail_identifier: &str) -> Option<&'static str> {
+pub fn unreadable_guardrail_identifier(guardrail_identifier: &str) -> Option<IdentifierRefusal> {
+    if guardrail_identifier.len() > ARN_READ_MAX_LENGTH {
+        return Some(IdentifierRefusal::Sentence(PROVIDED_ARN_INVALID));
+    }
     let id = guardrail_id_of(guardrail_identifier);
-    (id.is_empty() || id.len() > GUARDRAIL_ID_MAX_LENGTH).then_some(PROVIDED_ARN_INVALID)
+    if id.is_empty() {
+        return Some(IdentifierRefusal::Sentence(PROVIDED_ARN_INVALID));
+    }
+    (id.len() > GUARDRAIL_ID_MAX_LENGTH).then(|| IdentifierRefusal::ReadIdentifierPastItsBound {
+        member: GUARDRAIL_ID_MEMBER,
+        identifier: id.to_string(),
+        max: GUARDRAIL_ID_MAX_LENGTH,
+    })
 }
 
 /// `GuardrailIdentifier`'s `@pattern`, as the model declares it
@@ -76,9 +161,9 @@ pub fn unreadable_guardrail_identifier(guardrail_identifier: &str) -> Option<&'s
 pub const GUARDRAIL_IDENTIFIER_PATTERN: &str =
     "^(([a-z0-9]+)|(arn:aws(-[^:]+)?:bedrock:[a-z0-9-]{1,20}:[0-9]{12}:guardrail/[a-z0-9]+))$";
 
-/// The sentence a value submitted to the member form `declared_pattern` is refused with when
-/// this service reads that form's identifier AHEAD of the member's own modelled constraints
-/// and could not read this value.
+/// How a value submitted to the member form `declared_pattern` is refused when this service
+/// reads that form's identifier AHEAD of the member's own modelled constraints and could not
+/// use this value.
 ///
 /// Keyed by the `@pattern` the model declares for the SHAPE reached at the member, the way
 /// [`SELF_READ_IDENTIFIER_SHAPES`] is, so one entry reaches every operation, member path and
@@ -94,7 +179,7 @@ pub const GUARDRAIL_IDENTIFIER_PATTERN: &str =
 pub fn unreadable_addressed_identifier(
     declared_pattern: &str,
     value: &str,
-) -> Option<&'static str> {
+) -> Option<IdentifierRefusal> {
     if declared_pattern != GUARDRAIL_IDENTIFIER_PATTERN {
         return None;
     }
@@ -287,6 +372,37 @@ pub fn policy_arn_names_another_region(policy_arn: &str, region: &str) -> bool {
 /// declares on an ARN-valued member of its own.
 pub const ARN_READ_MAX_LENGTH: usize = 1600;
 
+/// Whether `value` is one this control plane reads AS AN ARN at all: a value spelled as an ARN
+/// ([`service_common::arn::parse`], this crate's one parse) and no longer than the longest ARN
+/// this service reads ([`ARN_READ_MAX_LENGTH`]).
+///
+/// What the ARN then NAMES is not read here: the namespace, the resource type and the resource
+/// id behind the addressing fields are each a narrower reading
+/// ([`SelfReadIdentifier::reads_as_the_arn`] is one of them). This is the widest of them —
+/// whether there is an ARN this service could read in the value at all — which is what a member
+/// whose whole declared form is a `@length` and the ARN it documents reads
+/// ([`unreadable_arn_member`]).
+#[must_use]
+pub fn read_as_an_arn(value: &str) -> bool {
+    value.len() <= ARN_READ_MAX_LENGTH && ::service_common::arn::parse(value).is_some()
+}
+
+/// The prefix every ARN is spelled with, as `service_common::arn` reads one.
+pub const ARN_PREFIX: &str = "arn:";
+
+/// Whether `value` is SPELLED as an ARN: it opens with the prefix every ARN carries
+/// ([`ARN_PREFIX`]), however the fields behind it then read.
+///
+/// Wider than [`read_as_an_arn`] on purpose: a caller whose value opens that way submitted an
+/// ARN, and a value this service could not parse as one — too few fields, a field no ARN
+/// carries, more characters than it reads — is still an ARN it could not use rather than an
+/// identifier of another spelling. It is the reading a family that words those two refusals
+/// apart takes ([`SelfReadIdentifier::arn_sentence`]).
+#[must_use]
+pub fn spelled_as_an_arn(value: &str) -> bool {
+    value.starts_with(ARN_PREFIX)
+}
+
 /// Whether the REGION FIELD `value` carries — the fourth field of the ARN form, read where
 /// the form puts it ([`service_common::arn::parse`]) rather than off a value this service
 /// read as one of its OWN resources' ARNs — names a region other than the one the request
@@ -413,55 +529,80 @@ mod tests {
 
     /// The guardrail read: every spelling `GuardrailIdentifier` admits, over ids inside the
     /// bound `GuardrailId` declares and past it.
+    ///
+    /// The two refusals apart: a value this service could not read AS an identifier draws the
+    /// family's own sentence, and one it READ whose guardrail id is past the bound the model
+    /// declares keeps that bound's constraint envelope, stated at the `guardrailId` the id was
+    /// read into.
     #[test]
     fn a_guardrail_identifier_is_read_as_a_guardrail_id_within_its_own_bound() {
         let arn_of = |id: &str| format!("arn:aws:bedrock:us-west-2:000000000000:guardrail/{id}");
-        // (case, value, whether this service reads it as a guardrail id)
-        let rows: Vec<(&str, String, bool)> = vec![
-            ("a minted bare id", "abcdef123456".to_string(), true),
-            ("a minted id's ARN", arn_of("abcdef123456"), true),
-            ("one character", "a".to_string(), true),
+        /// What a row expects: `None` for a value this service reads as a guardrail id.
+        type Expected = Option<IdentifierRefusal>;
+        let past_the_bound = |id: &str| {
+            Some(IdentifierRefusal::ReadIdentifierPastItsBound {
+                member: GUARDRAIL_ID_MEMBER,
+                identifier: id.to_string(),
+                max: GUARDRAIL_ID_MAX_LENGTH,
+            })
+        };
+        // (case, value, the refusal it draws)
+        let rows: Vec<(&str, String, Expected)> = vec![
+            ("a minted bare id", "abcdef123456".to_string(), None),
+            ("a minted id's ARN", arn_of("abcdef123456"), None),
+            ("one character", "a".to_string(), None),
             (
                 "a bare id at the bound GuardrailId declares",
                 "a".repeat(GUARDRAIL_ID_MAX_LENGTH),
-                true,
+                None,
             ),
             (
                 "an ARN whose id is at that bound",
                 arn_of(&"a".repeat(GUARDRAIL_ID_MAX_LENGTH)),
-                true,
+                None,
             ),
             (
                 "a bare id one character past that bound",
                 "a".repeat(GUARDRAIL_ID_MAX_LENGTH + 1),
-                false,
+                past_the_bound(&"a".repeat(GUARDRAIL_ID_MAX_LENGTH + 1)),
             ),
             (
                 "an ARN whose id is one character past it",
                 arn_of(&"a".repeat(GUARDRAIL_ID_MAX_LENGTH + 1)),
-                false,
+                past_the_bound(&"a".repeat(GUARDRAIL_ID_MAX_LENGTH + 1)),
+            ),
+            (
+                "a bare id at the extent this service reads an identifier to",
+                "h".repeat(ARN_READ_MAX_LENGTH),
+                past_the_bound(&"h".repeat(ARN_READ_MAX_LENGTH)),
+            ),
+            (
+                "a bare id one character past that extent",
+                "h".repeat(ARN_READ_MAX_LENGTH + 1),
+                Some(IdentifierRefusal::Sentence(PROVIDED_ARN_INVALID)),
             ),
             (
                 "a bare id at the member's own length bound",
                 "h3".repeat(1024),
-                false,
+                Some(IdentifierRefusal::Sentence(PROVIDED_ARN_INVALID)),
             ),
-            ("no identifier at all", String::new(), false),
+            (
+                "no identifier at all",
+                String::new(),
+                Some(IdentifierRefusal::Sentence(PROVIDED_ARN_INVALID)),
+            ),
+            (
+                "an ARN naming the type with no id behind it",
+                arn_of(""),
+                Some(IdentifierRefusal::Sentence(PROVIDED_ARN_INVALID)),
+            ),
         ];
-        for (case, value, read) in rows {
+        for (case, value, expected) in rows {
             let refusal = unreadable_guardrail_identifier(&value);
             assert_eq!(
-                refusal.is_none(),
-                read,
-                "case {case:?}: expected read {read}, got {refusal:?}"
+                refusal, expected,
+                "case {case:?}: expected {expected:?}, got {refusal:?}"
             );
-            if !read {
-                assert_eq!(
-                    refusal,
-                    Some(PROVIDED_ARN_INVALID),
-                    "case {case:?}: expected this service's own sentence, got {refusal:?}"
-                );
-            }
         }
     }
 

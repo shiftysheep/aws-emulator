@@ -785,15 +785,23 @@ async fn names_outside_the_naming_constraints_are_refused() {
         ),
         (
             // Nothing is published under an `ssm`-prefixed name and no hierarchy of the
-            // account's may carry one, so this is the reserved-prefix naming constraint.
+            // account's may carry one, so a name that ADDRESSES that hierarchy is denied
+            // exactly as a write into `/aws` is.
             "reserved ssm prefix",
             "/ssm/reserved",
-            "ParameterPatternMismatchException",
+            "AccessDeniedException",
         ),
         (
             "reserved prefix, mixed case",
             "/AWS/reserved",
-            "ParameterPatternMismatchException",
+            "AccessDeniedException",
+        ),
+        (
+            // A SINGLE-level name carrying a reserved prefix addresses no hierarchy at all:
+            // it simply breaks the naming policy, which is a request-validation refusal.
+            "reserved prefix on a single-level name",
+            "awsconfig",
+            "ValidationException",
         ),
         (
             // A hierarchical name that does not name the hierarchy it lives in is not the
@@ -875,9 +883,10 @@ async fn names_outside_the_naming_constraints_are_refused() {
         );
     }
 
-    // A read refuses the one name rule it can: the spaces rule the doc ties to
-    // `ValidationException`. Every other malformed name is a parameter that does not
-    // exist.
+    // A read refuses the name rules it can: the spaces rule the doc ties to
+    // `ValidationException`, and the reserved prefix nothing is published under (see
+    // `all/parameter_reserved_name_refusals.rs`). Every other malformed name is a parameter
+    // that does not exist.
     let (status, response) = get(&router, "/Dev/DB Server").await;
     assert_eq!(
         status, 400,

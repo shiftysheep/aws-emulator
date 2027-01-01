@@ -28,11 +28,12 @@
 //!   name has nothing to disable, so the call is refused rather than answered with what is
 //!   already in effect.
 //! * A `principalArn` names a principal the request may use: "in order to use this parameter,
-//!   you must be the root user, or the principal" — so a request made with the ACCOUNT's own
-//!   published credential, which speaks for the account rather than for one principal of it,
-//!   reaches every principal of the account, whichever of these operations names it. The other
-//!   half of that rule, a caller speaking for ONE principal, is in
-//!   [`crate::account_setting_principal_scope`].
+//!   you must be the root user, or the principal" — so a request reaches the principal its own
+//!   credential speaks for, and naming ANY other principal of the account is refused, whichever
+//!   of these operations names it. The caller every suite of this file signs as is the one IAM
+//!   user this emulator publishes a credential for, which is a principal of the account and not
+//!   its root user; the other half of that rule, a caller holding the key of an IAM user it
+//!   created, is in [`crate::account_setting_principal_scope`].
 //! * `ClusterSetting$value`: "If a cluster value is specified, it will override the
 //!   `containerInsights` value set with PutAccountSetting or PutAccountSettingDefault" —
 //!   so a cluster that set nothing takes the account setting in effect, and takes it when
@@ -92,22 +93,33 @@ fn root_principal() -> String {
     format!("arn:aws:iam::{ACCOUNT}:root")
 }
 
-/// Assert that `operation` SERVES `body`, which names a principal of the account other than
+/// The one sentence an account-setting call that names a principal its caller may not use is
+/// refused with — entirely fixed text, carrying nothing of the request.
+const ROOT_ONLY_MESSAGE: &str =
+    "Only the root user can view or modify the account settings for another user. You do \
+     not need to specify a principalArn value to change your own account settings.";
+
+/// Assert that `operation` REFUSES `body`, which names a principal of the account other than
 /// the one the request's own credential speaks for.
 ///
-/// Every suite of this file signs with the account's own published credential — the one key
-/// this emulator publishes — which speaks for the ACCOUNT rather than for one principal of it,
-/// and "in order to use this parameter, you must be the root user, or the principal"
-/// (`ListAccountSettings$principalArn`). The other half of that rule, a caller that speaks for
-/// ONE principal being refused another's settings, needs a credential of such a principal and
-/// is asserted in `account_setting_principal_scope`.
-async fn served_for_another_principal(
+/// Every suite of this file signs with the credential this emulator publishes, which speaks for
+/// ONE principal of the account — the IAM user `sts:GetCallerIdentity` reports for it — and
+/// "in order to use this parameter, you must be the root user, or the principal"
+/// (`ListAccountSettings$principalArn`), so every principal but its own is refused with Amazon
+/// ECS's own sentence for that condition.
+async fn refused_for_another_principal(
     router: &MultiServiceRouter,
     operation: &str,
     body: Value,
     case: &str,
-) -> Value {
-    ok(router, operation, body, case).await
+) {
+    let (code, message) = refusal(router, operation, body, case).await;
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        ("InvalidParameterException", ROOT_ONLY_MESSAGE),
+        "case {case:?}: expected {operation} to refuse a principal this caller may not use, got \
+         {code:?} with {message:?}"
+    );
 }
 
 /// One `ListAccountSettings` page.
@@ -421,22 +433,16 @@ async fn an_account_default_is_the_root_users_setting_and_a_principals_own_shado
             "case {case:?}: the account default is in effect for the authenticated user, \
              got {in_effect}"
         );
-        // ... and it is the ROOT user's own setting, which the account's own credential
-        // reaches: a listing that names the root user's principal reports the default it just
-        // wrote.
-        let root_own = served_for_another_principal(
+        // ... and it is the ROOT user's own setting, which this caller may not read: it speaks
+        // for one principal of the account and that principal is not the root user, so the
+        // listing that names the root user is refused rather than answered.
+        refused_for_another_principal(
             &router,
             "ListAccountSettings",
             json!({ "name": name, "principalArn": root_principal(), "effectiveSettings": false }),
             case,
         )
         .await;
-        assert_eq!(
-            values(&list(&root_own, "settings", case)),
-            vec![(name.to_string(), default_value.to_string())],
-            "case {case:?}: the account default is the root user's own setting, got \
-             {root_own}"
-        );
         // The authenticated user wrote nothing, so a non-effective listing for it
         // reports nothing of this name.
         let own_explicit = all_settings(
@@ -901,9 +907,10 @@ async fn a_principal_an_account_setting_may_belong_to_is_an_iam_arn() {
     // role, or the root user" — an IAM ARN, `arn:<partition>:iam::<account>:<resource>`.
     // The rows differ along the FORM of the value: the caller's OWN principal; the other
     // principal kinds AWS mints, a partition other than `aws`, a resource with a path and a
-    // principal of another account, each a well-formed ARN of a principal this caller reaches
-    // because its credential is the ACCOUNT's own; and the fields that make a value no
-    // principal ARN at all, plus a key longer than the emulator stores.
+    // principal of another account, each a WELL-FORMED ARN of a principal this caller may not
+    // reach, so it is refused for the principal it names rather than for its form; and the
+    // fields that make a value no principal ARN at all, plus a key longer than the emulator
+    // stores, which are refused for the form.
     let own = authenticated_principal();
     let another_principal: [(&str, String); 4] = [
         ("the root user", root_principal()),
@@ -975,49 +982,29 @@ async fn a_principal_an_account_setting_may_belong_to_is_an_iam_arn() {
 
     let router = service();
     for (case, principal_arn) in another_principal {
-        // The account's own credential reaches the settings of any principal of the account:
-        // the write stores them FOR that principal, and the listing reads back what was
-        // stored for it.
-        let written = served_for_another_principal(
-            &router,
-            "PutAccountSetting",
-            json!({
-                "name": "awsvpcTrunking",
-                "value": "enabled",
-                "principalArn": principal_arn,
-            }),
-            case,
-        )
-        .await;
-        assert_eq!(
-            written["setting"]["principalArn"],
-            json!(principal_arn),
-            "case {case:?}: the write must report the principal it stored the setting for, \
-             got {written}"
-        );
-        let listed = served_for_another_principal(
-            &router,
-            "ListAccountSettings",
-            json!({ "principalArn": principal_arn, "effectiveSettings": true }),
-            case,
-        )
-        .await;
-        let reported = list(&listed, "settings", case);
-        assert!(
-            reported
-                .iter()
-                .all(|setting| setting["principalArn"] == json!(principal_arn)
-                    || setting["principalArn"] == json!(root_principal())),
-            "case {case:?}: a listing for one principal reports that principal's settings \
-             and the account default behind them, got {reported:?}"
-        );
-        served_for_another_principal(
-            &router,
-            "DeleteAccountSetting",
-            json!({ "name": "awsvpcTrunking", "principalArn": principal_arn }),
-            case,
-        )
-        .await;
+        // A WELL-FORMED ARN of another principal of the account is refused for the principal
+        // it names: the value's form was accepted, so the sentence is the cross-principal one
+        // and not the one a malformed value earns.
+        for (operation, body) in [
+            (
+                "PutAccountSetting",
+                json!({
+                    "name": "awsvpcTrunking",
+                    "value": "enabled",
+                    "principalArn": principal_arn,
+                }),
+            ),
+            (
+                "ListAccountSettings",
+                json!({ "principalArn": principal_arn, "effectiveSettings": true }),
+            ),
+            (
+                "DeleteAccountSetting",
+                json!({ "name": "awsvpcTrunking", "principalArn": principal_arn }),
+            ),
+        ] {
+            refused_for_another_principal(&router, operation, body, case).await;
+        }
     }
 
     for (case, principal_arn) in refused_arns {
@@ -1050,11 +1037,9 @@ async fn the_store_holds_the_callers_own_settings_and_the_account_default() {
     // Whose settings a caller may write is stated by the member itself ("in order to use this
     // parameter, you must be the root user, or the principal"): a request that names no
     // principal writes the caller's OWN, and `PutAccountSettingDefault` writes the
-    // account-wide default the root user holds. A request made with the ACCOUNT's own
-    // credential may name another principal of the account as well, and what it writes belongs
-    // to that principal rather than to the caller — the store is kept from growing without
-    // limit by the ceiling on the principals it holds
-    // (`state::MAX_ACCOUNT_SETTING_PRINCIPALS`).
+    // account-wide default the root user holds — which is the ONE way a caller that is not the
+    // root user writes what every other principal falls back to. A request that NAMES another
+    // principal is refused, so the store never grows a principal this caller may not write.
     let case = "the caller's own principal and the account default";
     for (operation, body) in [
         (
@@ -1083,14 +1068,14 @@ async fn the_store_holds_the_callers_own_settings_and_the_account_default() {
         "case {case:?}: the caller holds the settings it wrote for itself, got {own:?}"
     );
 
-    // Any other principal of the account is reached by the account's own credential, so the
-    // write lands under THAT principal — one row per principal kind a request can name.
+    // Any other principal of the account is one this caller may not write — one row per
+    // principal kind a request can name.
     for (row, principal_arn) in [
         ("the root user", root_principal()),
         ("a role", format!("arn:aws:iam::{ACCOUNT}:role/deployer")),
         ("another user", format!("arn:aws:iam::{ACCOUNT}:user/other")),
     ] {
-        let written = served_for_another_principal(
+        refused_for_another_principal(
             &router,
             "PutAccountSetting",
             json!({
@@ -1101,16 +1086,10 @@ async fn the_store_holds_the_callers_own_settings_and_the_account_default() {
             row,
         )
         .await;
-        assert_eq!(
-            written["setting"]["principalArn"],
-            json!(principal_arn),
-            "case {row:?}: the write must store the setting for the principal it names, got \
-             {written}"
-        );
     }
 
-    // Those writes belong to the principals they named, so what the CALLER holds of its own
-    // is what it wrote for itself.
+    // Those writes were refused, so what the CALLER holds of its own is what it wrote for
+    // itself.
     let after = all_settings(&router, json!({ "effectiveSettings": false }), case).await;
     assert_eq!(
         values(&after),
@@ -1217,39 +1196,25 @@ async fn a_disabled_setting_stops_applying_and_the_account_default_takes_over() 
              {in_effect}"
         );
 
-        // Disabling the ROOT user's setting is disabling the account-wide default, which the
-        // account's own credential reaches: the disable reports the default it cleared, and
-        // with it gone the name falls back to the value the model documents for it.
-        let cleared = served_for_another_principal(
+        // Disabling the ROOT user's setting would be disabling the account-wide default, and
+        // this caller may not name that principal: the disable is refused, so the default it
+        // names stays in effect for every principal that holds none of its own.
+        refused_for_another_principal(
             &router,
             "DeleteAccountSetting",
             json!({ "name": name, "principalArn": root_principal() }),
             case,
         )
         .await;
-        assert_eq!(
-            (
-                cleared["setting"]["value"].clone(),
-                cleared["setting"]["principalArn"].clone()
-            ),
-            (json!(account_value), json!(root_principal())),
-            "case {case:?}: the disable must report the account default it cleared, got \
-             {cleared}"
-        );
-        let documented_default = ACCOUNT_SETTINGS
-            .iter()
-            .find(|(setting_name, _, _)| *setting_name == name)
-            .map(|(_, value, _)| *value)
-            .unwrap_or_else(|| panic!("case {case:?}: {name} must be a modelled setting"));
         let after_root = effective(&router, name, case).await;
         assert_eq!(
             (
                 after_root["value"].clone(),
                 after_root["principalArn"].clone()
             ),
-            (json!(documented_default), json!(root_principal())),
-            "case {case:?}: with the account default cleared the documented default is in \
-             effect, got {after_root}"
+            (json!(account_value), json!(root_principal())),
+            "case {case:?}: a refused disable must leave the account default in effect, got \
+             {after_root}"
         );
     }
 }

@@ -390,15 +390,13 @@ async fn control(router: &MultiServiceRouter, path: &str, body: &Value) -> Answe
     }
 }
 
-/// A STOCK HTTP client: nothing is relaxed about how it reaches an origin, which is the
-/// position of every client that was handed a discovered endpoint. Only the ambient proxy
-/// environment is ignored, so a loopback origin is dialled directly whatever the host's own
-/// configuration says.
-fn stock_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("a default-configured HTTP client")
+/// The client every row dials with: the one a caller handed a discovered endpoint by THIS
+/// emulator holds — it trusts the certificate this process's listeners present, the very
+/// certificate the control call that announced the endpoint was served under, and nothing
+/// else. Read from the one place this test target keeps that reading
+/// ([`crate::announced_endpoint_transport::client_trusting_this_emulator`]).
+fn announced_origin_client() -> reqwest::Client {
+    crate::announced_endpoint_transport::client_trusting_this_emulator()
 }
 
 /// Dial the announced origin AS ANNOUNCED and ask it for `path`.
@@ -559,7 +557,7 @@ async fn every_discovered_api_is_served_at_the_authority_announced_for_it() {
     let stream = create_stream(&router, CATALOG_STREAM, 1).await;
     await_active(&router, CATALOG_STREAM).await;
 
-    let client = stock_client();
+    let client = announced_origin_client();
     for row in DISCOVERED {
         let case = format!("{} dialled at {}", row.api_name, row.path);
         let endpoint = data_endpoint(&router, &stream.name, row.api_name).await;
@@ -600,7 +598,7 @@ async fn the_two_identifier_forms_agree_at_the_announced_authority() {
     let stream = create_stream(&router, EQUIVALENCE_STREAM, 1).await;
     await_active(&router, EQUIVALENCE_STREAM).await;
 
-    let client = stock_client();
+    let client = announced_origin_client();
     for row in DISCOVERED.iter().filter(|row| row.either_form) {
         let case = format!("{} dialled at {}", row.api_name, row.path);
         let endpoint = data_endpoint(&router, &stream.name, row.api_name).await;

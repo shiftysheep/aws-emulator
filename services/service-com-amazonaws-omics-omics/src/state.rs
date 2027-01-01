@@ -125,6 +125,11 @@ pub use run_batches::*;
 mod id_minting;
 pub use id_minting::*;
 
+/// Whether the Amazon S3 location a sequence store falls back to is one this service may write
+/// into, resolved where Amazon S3 holds the answer.
+mod sequence_store_fallback;
+pub use sequence_store_fallback::*;
+
 /// The ARN service namespace for this service (`arnNamespace`/sigv4 name `omics`).
 pub const ARN_SERVICE: &str = "omics";
 
@@ -3199,6 +3204,66 @@ fn defines_parameter(
         Some((workflow, input)) => !workflow.is_empty() && parameter_template.contains_key(input),
         None => false,
     }
+}
+
+/// The parameters the workflow's `parameterTemplate` REQUIRES that `parameters` does not carry,
+/// rendered for a refusal message; `None` when the run supplies every one of them.
+///
+/// `WorkflowParameter$optional` is "whether the parameter is optional", so a template entry the
+/// workflow did not declare optional is one a run of that workflow has to supply a value for —
+/// the service has no value to carry the run out with otherwise. A workflow that declared NO
+/// template requires nothing, and a run that supplies NO `parameters` document at all is missing
+/// every required parameter exactly as one that supplies only the optional ones is.
+///
+/// A parameter may be spelled either way a run's performance binds it ([`defines_parameter`]):
+/// the input's own name, or that name qualified by the workflow it belongs to
+/// (`<workflow>.<input>`). Both spellings SUPPLY the parameter, so neither leaves it missing.
+pub fn missing_parameters(
+    parameter_template: &BTreeMap<String, WorkflowParameter>,
+    parameters: Option<&::aws_smithy_types::Document>,
+) -> Option<String> {
+    if parameter_template.is_empty() {
+        return None;
+    }
+    let supplied = match parameters {
+        Some(::aws_smithy_types::Document::Object(supplied)) => Some(supplied),
+        // A document that is not an object carries no parameter the template could match, and
+        // so does a request that carried no document at all.
+        _ => None,
+    };
+    let missing: Vec<&str> = parameter_template
+        .iter()
+        .filter(|(_, parameter)| parameter.optional != Some(true))
+        .map(|(name, _)| name.as_str())
+        .filter(|name| {
+            supplied.is_none_or(|supplied| {
+                !supplied
+                    .keys()
+                    .any(|spelled| spelled == name || spelled.ends_with(&format!(".{name}")))
+            })
+        })
+        .collect();
+    (!missing.is_empty()).then(|| missing.join(", "))
+}
+
+/// What a run naming parameters the workflow's template does not define is refused with.
+///
+/// The fixed text of the class, followed by the comma-separated names the request carried that
+/// the template does not define ([`undefined_parameters`]) — the only variable part, and taken
+/// from the request.
+#[must_use]
+pub fn unexpected_parameters_message(names: &str) -> String {
+    format!("Unexpected workflow parameters: {names}")
+}
+
+/// What a run that leaves out a parameter the workflow's template requires is refused with.
+///
+/// The fixed text of the class, followed by the comma-separated names of the required
+/// parameters the request did not supply ([`missing_parameters`]) — the only variable part, and
+/// taken from the workflow's own template against the request.
+#[must_use]
+pub fn missing_parameters_message(names: &str) -> String {
+    format!("Missing workflow parameters: {names}")
 }
 
 /// Why the caller-sized collections on a create or start request are unacceptable,

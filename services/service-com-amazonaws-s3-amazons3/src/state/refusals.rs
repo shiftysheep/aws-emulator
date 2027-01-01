@@ -4116,6 +4116,7 @@ pub(super) const REQUEST_CONDITION_KEYS: &[&str] = &[
     crate::state::source_address::VIA_AWS_SERVICE_KEY,
     crate::state::source_address::CALLED_VIA_KEY,
     crate::state::stated_referer::CONDITION_KEY,
+    crate::state::request_auth_type::CONDITION_KEY,
 ];
 
 /// The condition context EVERY request this store judges a policy for carries: the secure
@@ -4134,6 +4135,7 @@ pub(super) fn request_conditions() -> Vec<(String, String)> {
     )];
     context.extend(crate::state::connection_conditions());
     context.extend(crate::state::stated_referer::conditions());
+    context.extend(crate::state::request_auth_type::conditions());
     context
 }
 
@@ -4147,6 +4149,21 @@ pub(super) fn request_conditions() -> Vec<(String, String)> {
 /// ABAC is enabled on your bucket, you can use tags on the bucket for access control"
 /// (`GetBucketAbac`'s own documentation).
 pub const RESOURCE_TAG_CONDITION_KEY_FAMILY: &str = "aws:ResourceTag/";
+
+/// The same family in Amazon S3's own namespace (`s3:BucketTag/<key>`), the spelling a policy
+/// written for S3's attribute-based access control names a bucket's tags by beside the global
+/// one — the pair a service that decides access by a resource's tags answers together
+/// (`ec2:ResourceTag/` beside `aws:ResourceTag/` is the same pairing).
+///
+/// RECORDED BEHAVIOUR, and the authority for the spelling: a grant whose only statement is
+/// scoped by `s3:BucketTag/<key>` admits exactly the calls addressed to the bucket carrying
+/// that tag and refuses the ones addressed to a differently tagged bucket — so the key the
+/// request has to answer for such a grant to be decided at all is this one, under this name.
+///
+/// A bucket answers BOTH families with the same value, under the same condition
+/// ([`Bucket::resource_tag_conditions`] is the one reading of them), so a statement written
+/// either way is decided alike.
+pub const BUCKET_TAG_CONDITION_KEY_FAMILY: &str = "s3:BucketTag/";
 
 /// The condition-key FAMILY the TAGS of the OBJECT a request addressed are named in, each
 /// member after the tag key it carries: `s3:ExistingObjectTag/department` holds the value of

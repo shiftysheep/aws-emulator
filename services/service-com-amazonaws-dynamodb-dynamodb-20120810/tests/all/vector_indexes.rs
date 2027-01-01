@@ -208,10 +208,10 @@ async fn a_request_past_a_vector_index_bound_is_refused_before_it_is_walked() {
 
     // Rows are the two caller-sized lists a vector-index create carries, each asserted at
     // its published bound and one element past it: the bounds are
-    // `MAX_VECTOR_INDEXES` and `MAX_VECTOR_SEARCH_SCHEMA_ELEMENTS`, which this crate
+    // `MAX_VECTOR_INDEXES` and `MAX_VECTOR_SEARCH_SCHEMA_INLINE_FILTERS`, which this crate
     // exports, so the rows move with them.
     use service_com_amazonaws_dynamodb_dynamodb_20120810::state::{
-        MAX_VECTOR_INDEXES, MAX_VECTOR_SEARCH_SCHEMA_ELEMENTS,
+        MAX_VECTOR_INDEXES, MAX_VECTOR_SEARCH_SCHEMA_INLINE_FILTERS,
     };
     let indexes = |count: usize| -> Value {
         Value::Array(
@@ -249,17 +249,18 @@ async fn a_request_past_a_vector_index_bound_is_refused_before_it_is_walked() {
             )),
         ),
         (
-            "as many search-schema elements as one index may carry",
-            wide_schema(MAX_VECTOR_SEARCH_SCHEMA_ELEMENTS),
+            "as many inline-filter search-schema elements as one index may carry",
+            wide_schema(MAX_VECTOR_SEARCH_SCHEMA_INLINE_FILTERS),
             None,
         ),
         (
-            "one search-schema element too many",
-            wide_schema(MAX_VECTOR_SEARCH_SCHEMA_ELEMENTS + 1),
+            "one inline-filter search-schema element too many",
+            wide_schema(MAX_VECTOR_SEARCH_SCHEMA_INLINE_FILTERS + 1),
             Some(format!(
-                "Invalid SearchSchema for index idx.search: a vector index's search schema may \
-                 carry at most {MAX_VECTOR_SEARCH_SCHEMA_ELEMENTS} elements, got {}",
-                MAX_VECTOR_SEARCH_SCHEMA_ELEMENTS + 1
+                "One or more parameter values were invalid: Value '{}' at 'SearchSchema' failed \
+                 to satisfy constraint: Member must have INLINE_FILTER count less than or equal \
+                 to {MAX_VECTOR_SEARCH_SCHEMA_INLINE_FILTERS}",
+                MAX_VECTOR_SEARCH_SCHEMA_INLINE_FILTERS + 1
             )),
         ),
     ];

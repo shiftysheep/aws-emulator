@@ -20,6 +20,7 @@
 
 use std::sync::Arc;
 
+use service_com_amazonaws_s3outposts_s3outposts::state::INVALID_NEXT_TOKEN_MESSAGE;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::endpoint_lifecycle::{listing_fixture, reported_arns, Listing};
@@ -126,7 +127,7 @@ async fn both_endpoint_listings_page_over_one_stable_order() {
 }
 
 /// A `NextToken` this service never issued is refused by BOTH listings with the same 400
-/// `ValidationException`, naming the operation that never issued it — never served as an
+/// `ValidationException`, stating the one fixed sentence — never served as an
 /// arbitrary page.
 ///
 /// The rows are the one table of tokens an endpoint listing never issues
@@ -166,10 +167,10 @@ async fn both_endpoint_listings_refuse_a_token_they_never_issued() {
                 answer.status,
                 answer.body
             );
-            assert!(
-                answer.message().contains(listing.operation()),
-                "case {case:?} on {}: the refusal must name the listing that never issued \
-                 the token, got {:?}",
+            assert_eq!(
+                answer.message(),
+                INVALID_NEXT_TOKEN_MESSAGE,
+                "case {case:?} on {}: the refusal must state the one fixed sentence, got {:?}",
                 listing.operation(),
                 answer.message()
             );

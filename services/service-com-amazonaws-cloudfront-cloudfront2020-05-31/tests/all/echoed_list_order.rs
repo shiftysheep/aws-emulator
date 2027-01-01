@@ -35,7 +35,10 @@
 //! position of an origin carries no meaning, a behaviour naming its target by `TargetOriginId`.
 //! So the order asserted here is the one the model and the stored record give, not one a
 //! recording confirmed; see the resolution section of that report under
-//! `issues/things-that-now-work/`.
+//! `issues/things-that-now-work/`. The finding was re-measured when the same key was filed again:
+//! with that create's two origins reversed the whole fixture replays clean, so the ORDER is the
+//! only part of that echo the recording disagrees with — every member the service supplies for an
+//! omitted optional already matches it — and the key stays declined.
 
 use crate::cache_behavior_target_origin::echoed_origins;
 use crate::connection_mode_immutable::get_distribution_config;

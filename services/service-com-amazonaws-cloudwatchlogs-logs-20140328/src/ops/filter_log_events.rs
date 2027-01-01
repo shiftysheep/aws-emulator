@@ -641,7 +641,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 if before_cursor {
                     continue;
                 }
-                if pattern.match_message(&event.message).is_none() {
+                // The pattern runs over the message AS THIS READ SERVES IT: a data protection
+                // policy replaces what it matched before a reader sees the event — "when a
+                // user views a log event that includes masked data, the sensitive data is
+                // replaced by asterisks" — so a term drawn from a masked value selects the
+                // event only for a read that asked to unmask it, which is the read that is
+                // served those bytes ([`crate::state::StoredEvent::message_as_read`]).
+                if pattern
+                    .match_message(event.message_as_read(input.unmask))
+                    .is_none()
+                {
                     continue;
                 }
                 matched.push((event.key(), log_stream_name.as_str(), event));

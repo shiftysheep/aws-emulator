@@ -32,10 +32,14 @@
 //!   reports the resource server as `DELETED` and no drift entry at all for the user or for
 //!   the pool that held them.
 //!
-//! Two services have to agree for any of that to hold (CloudFormation makes the calls, Amazon
-//! Cognito user pools serves them), and this target's harness mounts both on ONE engine,
-//! exactly as `core/router/src/lib.rs` mounts them: this crate makes the calls and already
-//! depends on Amazon Cognito user pools to make them, so its own test target sees both sides.
+//! Two crates have to agree for any of that to hold (CloudFormation makes the calls, Amazon
+//! Cognito user pools serves them), and this crate's own harness mounts exactly those two on
+//! ONE engine beside the rest of the owning services, the same assembly
+//! `core/router/src/lib.rs` makes — so the suite reads here what it read in
+//! `core/router/tests/all/cloudformation_cognito_user_pool_children.rs`, where it used to
+//! live. It moved because that target links every service crate and every suite beside it and
+//! had reached the size the x86-64 release links under; a suite needing only services this
+//! crate's harness already carries costs that binary the most and buys it nothing.
 //!
 //! The rows differ along what each rule generalises over: for the user, whether the pool is
 //! one a client already had or one the SAME stack creates, which of the type's properties the
@@ -45,17 +49,12 @@
 
 use std::time::Duration;
 
-use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 use tokio::time::Instant;
 
-use crate::custom_resource_providers::outputs_of;
-use crate::harness::{
-    call_in, member, router, xml_text as opt_element, xml_texts as elements,
-    AMBIENT_ACCESS_KEY_ID,
-};
-use crate::stack_lifecycle::list_members;
+use crate::harness::{call_in, member, router, xml_blocks, xml_text, xml_texts};
+use crate::stack_lifecycle::output_value;
 
 /// How long a stack operation is given to leave `*_IN_PROGRESS`.
 ///
@@ -75,7 +74,7 @@ const ROLLBACK_COMPLETE: &str = "ROLLBACK_COMPLETE";
 
 /// The validation CloudFormation names for the check that a resource an operation would
 /// create does not already exist, and the `EventType` its result is reported under. Source:
-/// this crate's `state::early_validation`.
+/// `service-com-amazonaws-cloudformation-cloudformation`'s `state::early_validation`.
 const NAME_CONFLICT_VALIDATION: &str = "NAME_CONFLICT_VALIDATION";
 const VALIDATION_ERROR: &str = "VALIDATION_ERROR";
 
@@ -123,9 +122,8 @@ fn resource_path(logical_id: &str) -> String {
     format!("/Resources/{logical_id}")
 }
 
-/// Call one CloudFormation operation over its awsQuery wire, signed for `region`.
-///
-/// The target's own request path ([`call_in`]), with the members a row states as `&str` pairs.
+/// Call one CloudFormation operation over its awsQuery wire, signed for `region`, through the
+/// one calling convention this crate's suites share (`harness::call_in`).
 async fn cloudformation(
     router: &MultiServiceRouter,
     region: &str,
@@ -139,11 +137,18 @@ async fn cloudformation(
     call_in(router, region, action, &members).await
 }
 
+/// A SigV4 `Authorization` header whose credential scope names `service` in `region`, which
+/// is what routes the request and what each handler reads its Region from. The signature is
+/// never checked: this router runs with request authentication off.
+fn authorization(service: &str, region: &str) -> String {
+    format!(
+        "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/{region}/{service}/aws4_request, \
+         SignedHeaders=host, Signature=0000000000000000000000000000000000000000000000000000000000000000"
+    )
+}
+
 /// Call one Amazon Cognito user-pools operation over its awsJson1_1 wire, signed for
 /// `region`.
-///
-/// The other service this suite drives: the same credential form the harness presents, with
-/// that service's own endpoint host, target header and JSON body.
 async fn cognito(
     router: &MultiServiceRouter,
     region: &str,
@@ -152,27 +157,21 @@ async fn cognito(
 ) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
-        .uri(format!("https://cognito-idp.{region}.amazonaws.com/"))
+        .uri("/")
         .header("host", format!("cognito-idp.{region}.amazonaws.com"))
         .header("content-type", "application/x-amz-json-1.1")
         .header(
             "x-amz-target",
             format!("AWSCognitoIdentityProviderService.{operation}"),
         )
-        .header(
-            "authorization",
-            format!(
-                "AWS4-HMAC-SHA256 Credential={AMBIENT_ACCESS_KEY_ID}/20260101/{region}/\
-                 cognito-idp/aws4_request, SignedHeaders=host, Signature=0123456789abcdef"
-            ),
-        )
-        .body(Bytes::from(
+        .header("authorization", authorization("cognito-idp", region))
+        .body(bytes::Bytes::from(
             serde_json::to_vec(body).expect("the request body serializes"),
         ))
         .expect("a well-formed request");
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
-    let payload: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+    let payload: Value = serde_json::from_slice(&response.into_body()).unwrap_or(Value::Null);
     (status, payload)
 }
 
@@ -230,7 +229,7 @@ async fn settled_stack(
             "case {case:?}: expected HTTP 200 from DescribeStacks({stack}), got {status} with \
              body {described}"
         );
-        let reached = opt_element(&described, "StackStatus").unwrap_or_default();
+        let reached = xml_text(&described, "StackStatus").unwrap_or_default();
         if !reached.ends_with("_IN_PROGRESS") {
             return described;
         }
@@ -267,11 +266,7 @@ async fn create_stack(
             (*value).to_string(),
         ));
     }
-    let borrowed: Vec<(&str, &str)> = members
-        .iter()
-        .map(|(key, value)| (key.as_str(), value.as_str()))
-        .collect();
-    cloudformation(router, region, "CreateStack", &borrowed).await
+    call_in(router, region, "CreateStack", &members).await
 }
 
 /// One stack event, as a client reads it off `DescribeStackEvents`.
@@ -297,7 +292,7 @@ async fn stack_events(
         "case {case:?}: expected HTTP 200 from DescribeStackEvents({stack}), got {status} with \
          body {body}"
     );
-    list_members(&body, "StackEvents")
+    xml_blocks(&body, "member")
         .iter()
         .map(|event| StackEvent {
             logical_id: text(event, "LogicalResourceId"),
@@ -311,7 +306,7 @@ async fn stack_events(
 /// The text of one element of an answer, with the entities the XML serializer escaped decoded
 /// back — so a reason quoting an identifier compares as the service wrote it.
 fn text(xml: &str, tag: &str) -> String {
-    elements(xml, tag).into_iter().next().unwrap_or_default()
+    xml_texts(xml, tag).into_iter().next().unwrap_or_default()
 }
 
 /// One validation RESULT, as a client reads it off `DescribeEvents`.
@@ -343,9 +338,9 @@ async fn validation_results(
         "case {case:?}: expected HTTP 200 from DescribeEvents({stack}), got {status} with body \
          {body}"
     );
-    list_members(&body, "OperationEvents")
+    xml_blocks(&body, "member")
         .iter()
-        .filter(|event| opt_element(event, "ValidationName").is_some())
+        .filter(|event| xml_text(event, "ValidationName").is_some())
         .map(|event| ValidationResult {
             logical_id: text(event, "LogicalResourceId"),
             resource_type: text(event, "ResourceType"),
@@ -374,7 +369,7 @@ async fn listed_resources(
         "case {case:?}: expected HTTP 200 from ListStackResources({stack}), got {status} with \
          body {body}"
     );
-    let mut listed = elements(&body, "LogicalResourceId");
+    let mut listed = xml_texts(&body, "LogicalResourceId");
     listed.sort();
     listed
 }
@@ -537,7 +532,7 @@ async fn a_declared_user_is_created_in_the_pool_and_read_back() {
             "case {case:?}: CreateStack must answer 200, got {status} with body {created}"
         );
         let settled = settled_stack(&router, region, case, row.stack).await;
-        let reached = opt_element(&settled, "StackStatus").unwrap_or_default();
+        let reached = xml_text(&settled, "StackStatus").unwrap_or_default();
         assert_eq!(
             reached, CREATE_COMPLETE,
             "case {case:?}: expected the stack to settle {CREATE_COMPLETE}, got {reached:?} in \
@@ -546,17 +541,14 @@ async fn a_declared_user_is_created_in_the_pool_and_read_back() {
 
         // The pool the user was created in, and the identifier the stack publishes for the
         // user: both read off the stack's own outputs rather than assumed.
-        let outputs = outputs_of(&settled);
-        let pool = outputs
-            .get("PoolId")
-            .unwrap_or_else(|| panic!("case {case:?}: no PoolId output in {settled}"))
-            .clone();
+        let pool = output_value(&settled, "PoolId")
+            .unwrap_or_else(|| panic!("case {case:?}: no PoolId output in {settled}"));
         assert_eq!(
-            outputs.get("UserRef").map(String::as_str),
+            output_value(&settled, "UserRef").as_deref(),
             Some(row.username),
             "case {case:?}: expected Ref of the user to be the declared name {:?}, got {:?}",
             row.username,
-            outputs.get("UserRef")
+            output_value(&settled, "UserRef")
         );
 
         // ...and Amazon Cognito itself resolves the pair to the account the template
@@ -786,7 +778,7 @@ async fn a_child_name_the_pool_already_holds_fails_the_pre_provision_validation(
              exists — got {status} with body {created}"
         );
         let settled = settled_stack(&router, region, case, row.stack).await;
-        let reached = opt_element(&settled, "StackStatus").unwrap_or_default();
+        let reached = xml_text(&settled, "StackStatus").unwrap_or_default();
         assert_eq!(
             reached, ROLLBACK_COMPLETE,
             "case {case:?}: expected the refused create to settle {ROLLBACK_COMPLETE}, got \
@@ -907,7 +899,7 @@ async fn a_resource_server_identifier_another_stack_manages_is_refused_at_valida
         "case {case:?}: CreateStack(rs-holder) must answer 200, got {status} with body {created}"
     );
     let settled = settled_stack(&router, region, case, "rs-holder").await;
-    let reached = opt_element(&settled, "StackStatus").unwrap_or_default();
+    let reached = xml_text(&settled, "StackStatus").unwrap_or_default();
     assert_eq!(
         reached, CREATE_COMPLETE,
         "case {case:?}: expected the holding stack to settle {CREATE_COMPLETE}, got {reached:?} \
@@ -922,7 +914,7 @@ async fn a_resource_server_identifier_another_stack_manages_is_refused_at_valida
         "case {case:?}: CreateStack(rs-second) must answer 200, got {status} with body {created}"
     );
     let settled = settled_stack(&router, region, case, "rs-second").await;
-    let reached = opt_element(&settled, "StackStatus").unwrap_or_default();
+    let reached = xml_text(&settled, "StackStatus").unwrap_or_default();
     assert_eq!(
         reached, ROLLBACK_COMPLETE,
         "case {case:?}: expected the second stack to settle {ROLLBACK_COMPLETE}, got {reached:?} \
@@ -1021,16 +1013,14 @@ async fn drift_detection_reports_the_resource_server_and_neither_the_pool_nor_th
         "case {case:?}: CreateStack must answer 200, got {status} with body {created}"
     );
     let settled = settled_stack(&router, region, case, stack).await;
-    let reached = opt_element(&settled, "StackStatus").unwrap_or_default();
+    let reached = xml_text(&settled, "StackStatus").unwrap_or_default();
     assert_eq!(
         reached, CREATE_COMPLETE,
         "case {case:?}: expected the stack to settle {CREATE_COMPLETE}, got {reached:?} in \
          {settled}"
     );
-    let pool = outputs_of(&settled)
-        .get("PoolId")
-        .unwrap_or_else(|| panic!("case {case:?}: no PoolId output in {settled}"))
-        .clone();
+    let pool = output_value(&settled, "PoolId")
+        .unwrap_or_else(|| panic!("case {case:?}: no PoolId output in {settled}"));
 
     // The out-of-band deletes: both children go, the pool stays.
     cognito_ok(
@@ -1057,7 +1047,7 @@ async fn drift_detection_reports_the_resource_server_and_neither_the_pool_nor_th
         "case {case:?}: expected HTTP 200 from DetectStackDrift, got {status} with body \
          {detected}"
     );
-    let detection = opt_element(&detected, "StackDriftDetectionId")
+    let detection = xml_text(&detected, "StackDriftDetectionId")
         .unwrap_or_else(|| panic!("case {case:?}: no StackDriftDetectionId in {detected}"));
     let deadline = Instant::now() + SETTLE_DEADLINE;
     loop {
@@ -1073,7 +1063,7 @@ async fn drift_detection_reports_the_resource_server_and_neither_the_pool_nor_th
             "case {case:?}: expected HTTP 200 from DescribeStackDriftDetectionStatus, got \
              {status} with body {body}"
         );
-        let reported = opt_element(&body, "DetectionStatus").unwrap_or_default();
+        let reported = xml_text(&body, "DetectionStatus").unwrap_or_default();
         if reported != "DETECTION_IN_PROGRESS" {
             assert_eq!(
                 reported, "DETECTION_COMPLETE",
@@ -1100,11 +1090,11 @@ async fn drift_detection_reports_the_resource_server_and_neither_the_pool_nor_th
         "case {case:?}: expected HTTP 200 from DescribeStackResourceDrifts, got {status} with \
          body {drifts}"
     );
-    let reported: Vec<(String, String)> = list_members(&drifts, "StackResourceDrifts")
+    let reported: Vec<(String, String)> = xml_blocks(&drifts, "member")
         .iter()
         .filter_map(|record| {
-            let logical_id = elements(record, "LogicalResourceId").into_iter().next()?;
-            let status = elements(record, "StackResourceDriftStatus")
+            let logical_id = xml_texts(record, "LogicalResourceId").into_iter().next()?;
+            let status = xml_texts(record, "StackResourceDriftStatus")
                 .into_iter()
                 .next()?;
             Some((logical_id, status))
@@ -1131,11 +1121,11 @@ async fn drift_detection_reports_the_resource_server_and_neither_the_pool_nor_th
         "case {case:?}: expected HTTP 200 from DescribeStackResources, got {status} with body \
          {resources}"
     );
-    let statuses: Vec<(String, String)> = list_members(&resources, "StackResources")
+    let statuses: Vec<(String, String)> = xml_blocks(&resources, "member")
         .iter()
         .filter_map(|record| {
-            let logical_id = elements(record, "LogicalResourceId").into_iter().next()?;
-            let status = elements(record, "ResourceStatus").into_iter().next()?;
+            let logical_id = xml_texts(record, "LogicalResourceId").into_iter().next()?;
+            let status = xml_texts(record, "ResourceStatus").into_iter().next()?;
             Some((logical_id, status))
         })
         .collect();
@@ -1180,7 +1170,7 @@ async fn a_refused_cognito_call_reports_its_sdk_diagnostic_on_the_failed_resourc
         "case {case:?}: CreateStack must answer 200, got {status} with body {created}"
     );
     let settled = settled_stack(&router, region, case, "cognito-bad-message").await;
-    let reached = opt_element(&settled, "StackStatus").unwrap_or_default();
+    let reached = xml_text(&settled, "StackStatus").unwrap_or_default();
     assert_eq!(
         reached, ROLLBACK_COMPLETE,
         "case {case:?}: expected the failed create to be rolled back, got {reached:?} in \

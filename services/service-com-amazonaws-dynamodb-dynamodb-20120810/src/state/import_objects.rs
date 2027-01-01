@@ -15,34 +15,56 @@
 //! form the table cannot hold is counted as an error rather than stored as something
 //! else.
 //!
-//! What ONE import reads is bounded by this emulator's own ceilings
-//! ([`MAX_IMPORTED_ITEMS`], [`MAX_IMPORT_SOURCE_BYTES`]) — measured over the whole source
+//! What ONE import reads is bounded by what THIS PROCESS can hold and by nothing else
+//! ([`MAX_IMPORT_SOURCE_BYTES`], [`MAX_IMPORTED_ITEMS`]) — measured over the whole source
 //! and over the DECODED bytes, so neither many objects nor one highly compressible object
-//! can expand past it — and a source past them is refused BEFORE the table is created.
+//! can expand past it — and that bound is the object store's own, so every source Amazon S3
+//! really holds is one an import reads: DynamoDB imposes no ceiling of its own on a staged
+//! source, so a request it would serve is never refused here for its size.
 
 use std::io::Read;
 
 use super::*;
 
-/// How many items ONE import writes, at most.
+/// How many records ONE import reads, at most.
 ///
-/// This emulator's own ceiling on the work a single call can ask for, not an AWS quota:
-/// DynamoDB states no bound on what one import may carry. An import reads every item its
-/// source holds and writes it into the new table, so without a bound of its own one call's
-/// work would be whatever a bucket has been filled with. It is the ceiling one export
-/// renders ([`MAX_EXPORTED_ITEMS`]) read the other way round, since the two surfaces move
-/// the same data. A source past it is refused BEFORE anything is created, with the
-/// modelled `LimitExceededException` and [`import_too_large_message`].
-pub const MAX_IMPORTED_ITEMS: i64 = MAX_EXPORTED_ITEMS;
+/// NOT an AWS quota and not a bound on the request either: DynamoDB states no ceiling on
+/// what one import or one bulk put may carry, so this is only what keeps the READ itself
+/// bounded by a constant — a record the reader could not decode is never retained, so the
+/// byte budget below does not bound how many of them one object can carry, and the walk over
+/// them would otherwise be whatever a bucket has been filled with. It is therefore derived
+/// FROM that budget: as many records as it could hold if every one of them cost the least a
+/// kept record can ([`RETAINED_RECORD_BYTES`]), which puts it far above any source a client
+/// stages and leaves the budget as the one figure that binds.
+pub const MAX_IMPORTED_ITEMS: i64 = MAX_IMPORT_SOURCE_BYTES / RETAINED_RECORD_BYTES;
 
-/// How many bytes of SOURCE DATA one import reads, at most — the same ceiling measured
-/// over the data rather than the item count, since one large item costs what many small
-/// ones do. Measured over the DECODED bytes of the whole source ([`ImportBudget`]), so
+/// How many bytes of SOURCE DATA one import reads, at most: what THIS PROCESS can hold of
+/// one source, measured over the DECODED bytes of the whole of it ([`ImportBudget`]) so
 /// neither the number of objects nor the compression ratio of any one of them can take an
 /// import past it.
-pub const MAX_IMPORT_SOURCE_BYTES: i64 = MAX_EXPORTED_BYTES;
+///
+/// It is the OBJECT STORE's own retained-bytes ceiling
+/// ([`::service_com_amazonaws_s3_amazons3::state::MAX_RETAINED_BYTES_TOTAL`], read from that
+/// crate rather than restated here), because that is the real bound on what a source can be: a
+/// staged source exists only as objects that store holds, so a source it holds is one an import
+/// reads, and the only size refused here is one no bucket of this emulator could have been
+/// filled with. Sized that way rather than at a figure of this module's own, which would refuse
+/// imports the service itself serves — "the maximum item size in DynamoDB is 400 KB" is the one
+/// size limit DynamoDB states about imported data, and it is held per item where each item is
+/// decoded ([`MAX_ITEM_SIZE_BYTES`]).
+pub const MAX_IMPORT_SOURCE_BYTES: i64 =
+    ::service_com_amazonaws_s3_amazons3::state::MAX_RETAINED_BYTES_TOTAL as i64;
 
-/// How an import of more data than one call will read is refused.
+/// What ONE record KEPT by the reader costs this process beside the item's own bytes: the
+/// record it is held in, the location it is located by and the slot the vector holds it in.
+///
+/// Spent from the budget per retained record ([`retained`]), so what the reader holds is
+/// bounded by [`MAX_IMPORT_SOURCE_BYTES`] whatever the source is shaped like: decoded bytes
+/// and retained bytes are not proportional, and a source of millions of tiny records costs
+/// this much each however few bytes of item data each one carries.
+const RETAINED_RECORD_BYTES: i64 = 128;
+
+/// How an import of more data than THIS PROCESS will hold is refused.
 ///
 /// The message names THE EMULATOR as what ran out and says the service itself imposes no
 /// such limit, the way this store words its other own-exhaustion refusals, rather than
@@ -380,6 +402,28 @@ pub(super) fn failed_record(
     }
 }
 
+/// The longest one STAGED RECORD may be before it is failed UNREAD.
+///
+/// A record carries ONE item, and "the maximum item size in DynamoDB is 400 KB"
+/// ([`MAX_ITEM_SIZE_BYTES`]): a record's text carries that item under its format's own framing,
+/// which costs a bounded number of bytes per attribute, so a record this many times the largest
+/// item any write could store carries no item this reader could keep. It is stated as a
+/// MULTIPLE of that documented maximum rather than as a figure of its own, and generously, so
+/// that no record a client could legitimately stage reaches it.
+///
+/// WHY IT IS APPLIED BEFORE THE PARSE. One decoded object may be as large as the whole of what
+/// an import reads ([`MAX_IMPORT_SOURCE_BYTES`]), and what a parsed record HOLDS is a multiple
+/// of the bytes it was read from — so a reader that parsed a record and sized it afterwards
+/// would hold a multiple of that whole volume for one record, whatever the budget then said.
+/// Bounding the bytes handed to the parser is what keeps the parse of one record bounded by a
+/// constant.
+const MAX_STAGED_RECORD_BYTES: i64 = 16 * MAX_ITEM_SIZE_BYTES;
+
+/// Whether `record` is past that bound, so it is failed without being read.
+fn oversized_record(record: &[u8]) -> bool {
+    i64::try_from(record.len()).unwrap_or(i64::MAX) > MAX_STAGED_RECORD_BYTES
+}
+
 /// Why a record the source carries in a form this import cannot read was not written, as
 /// the import's log reports it: the format the request named is the form every record of
 /// the source has to be in.
@@ -388,12 +432,13 @@ pub(super) fn unreadable_record_reason(input_format: &str) -> String {
 }
 
 /// Why an OBJECT whose bytes do not carry the compression the request named was not read.
-fn uncompressed_object_reason(input_compression_type: &str) -> String {
-    format!(
-        "The object is not compressed with the {input_compression_type} compression the \
-         import names."
-    )
-}
+///
+/// AWS's own sentence for that outcome, which is about the OBJECT and not about any record
+/// of it: the bytes could not be inflated, so nothing inside them was ever reached. Fixed
+/// text — it names neither the object nor the compression the request declared, both of
+/// which the row it is reported on already carries
+/// ([`super::bulk_operation_objects`] locates the row by the object's own ARN).
+pub const UNDECOMPRESSABLE_OBJECT_MESSAGE: &str = "The S3 object could not be decompressed";
 
 /// What one import's task made of the objects it read.
 #[derive(Debug, Clone, Default)]
@@ -419,6 +464,16 @@ pub struct ImportedData {
     /// The source objects the task read, in the order it read them, with how many records it
     /// read out of each ([`ImportedSource`]).
     pub sources: Vec<ImportedSource>,
+    /// Why an input OBJECT could not be decoded AT ALL, where one could not: the reason the
+    /// first such object earned ([`UNDECOMPRESSABLE_OBJECT_MESSAGE`]).
+    ///
+    /// A failure at the OBJECT's level is not one of its records': no record of it was ever
+    /// reached, so the task did not read the source it was given — which is what a reader of
+    /// the RUN reports as the run's own failure
+    /// ([`super::BULK_OPERATION_FAILURE_INPUT_VALIDATION`]) rather than as a record it could
+    /// not apply. Kept beside the per-record errors because the row reported for it is still
+    /// one of those ([`ImportRecordLocation::object`] locates it).
+    pub object_failure: Option<String>,
 }
 
 /// Why an import could not be read even though its source exists: it asks for more than
@@ -495,17 +550,22 @@ pub fn imported_items(
         // The key every record of THIS object is located by, held once for all of them
         // ([`ImportRecordLocation`]).
         let s3_key: ::std::sync::Arc<str> = ::std::sync::Arc::from(object.key.as_str());
-        // An object whose compression the request named and whose bytes do not carry it
-        // is one record's worth of error rather than a refusal: the task read it and
-        // could not make items of it.
+        // An object whose compression the request named and whose bytes do not carry it is
+        // an object the task could not read AT ALL: it is reported as one row against the
+        // OBJECT — no record of it was reached, so nothing names a record — and it is
+        // remembered as the source-level failure it is, which is what the RUN it belongs to
+        // reports as its own outcome rather than folding into the records it could not
+        // apply.
         let Some(decoded) = decoded else {
             read.processed_item_count = read.processed_item_count.saturating_add(1);
             failed_record(
                 &mut read.error_count,
                 &mut read.errors,
                 ImportRecordLocation::object(&s3_key),
-                uncompressed_object_reason(input_compression_type),
+                UNDECOMPRESSABLE_OBJECT_MESSAGE.to_string(),
             );
+            read.object_failure
+                .get_or_insert_with(|| UNDECOMPRESSABLE_OBJECT_MESSAGE.to_string());
             read.sources.push(ImportedSource {
                 s3_key,
                 record_count: 0,
@@ -582,7 +642,11 @@ pub(super) fn retained(
     budget.spend(
         usize::try_from(size)
             .unwrap_or(usize::MAX)
-            .saturating_add(condition.as_ref().map_or(0, RecordCondition::held_bytes)),
+            .saturating_add(condition.as_ref().map_or(0, RecordCondition::held_bytes))
+            // What KEEPING this record costs beside the bytes it carries
+            // ([`RETAINED_RECORD_BYTES`]), so the count of records held is bounded by the
+            // budget too and not only the data in them.
+            .saturating_add(usize::try_from(RETAINED_RECORD_BYTES).unwrap_or(0)),
     )?;
     read.items.push(ImportedItem {
         location,
@@ -752,6 +816,18 @@ fn read_dynamodb_json_object(
             return Err(ImportTooLarge);
         }
         let location = ImportRecordLocation::record(s3_key, record_index);
+        // A record longer than any record carrying a storable item can be is failed UNREAD
+        // ([`MAX_STAGED_RECORD_BYTES`]): what the parse below holds is a multiple of the bytes
+        // it is handed, so the bytes handed to it are bounded here rather than after the fact.
+        if oversized_record(line) {
+            failed_record(
+                &mut read.error_count,
+                &mut read.errors,
+                location,
+                ITEM_SIZE_EXCEEDED_MESSAGE.to_string(),
+            );
+            continue;
+        }
         let value = ::serde_json::from_slice::<::serde_json::Value>(line).ok();
         // A staged WRITE RECORD carrying a top-level field outside the set such a record may
         // carry ends the read of this object ([`RecordReading::BulkPut`]): the error is

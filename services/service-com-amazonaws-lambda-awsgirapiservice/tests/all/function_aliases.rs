@@ -195,11 +195,17 @@ async fn get_configuration(
 
 /// Create a function and publish `versions` versions of it, numbered from 1.
 ///
-/// The first comes from `CreateFunction`'s own `Publish` parameter; each further one
-/// from a `PublishVersion` that overrides the description, because "Lambda doesn't
-/// publish a version if the function's configuration and code haven't changed since the
-/// last version".
-async fn create_function_with_versions(router: &MultiServiceRouter, name: &str, versions: u32) {
+/// The first comes from `CreateFunction`'s own `Publish` parameter; each further one from a
+/// CHANGE to the function followed by a publish, because "Lambda doesn't publish a version if
+/// the function's configuration and code haven't changed since the last version" — and what
+/// that rule compares is the function's own code and configuration, not a description the
+/// publish request states. The window each change opens is brought forward, not waited out.
+async fn create_function_with_versions(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    name: &str,
+    versions: u32,
+) {
     let package: Vec<u8> = (0..64u16)
         .map(|byte| u8::try_from(byte % 251).unwrap_or(0))
         .collect();
@@ -225,11 +231,27 @@ async fn create_function_with_versions(router: &MultiServiceRouter, name: &str, 
         created.text()
     );
     for version in 2..=versions {
+        crate::function_lifecycle::make_update_due(engine);
+        let described = call(
+            router,
+            "PUT",
+            &format!("{FUNCTIONS_URI}/{name}/configuration"),
+            &json!({ "Description": format!("snapshot {version}") }),
+        )
+        .await;
+        assert_eq!(
+            described.status,
+            200,
+            "describing {name:?} for version {version} must succeed, got {} {}",
+            described.status,
+            described.text()
+        );
+        crate::function_lifecycle::make_update_due(engine);
         let published = call(
             router,
             "POST",
             &format!("{FUNCTIONS_URI}/{name}/versions"),
-            &json!({ "Description": format!("snapshot {version}") }),
+            &Value::Null,
         )
         .await;
         assert_eq!(
@@ -414,7 +436,7 @@ async fn an_alias_is_created_from_the_request_and_read_back() {
              {ALIAS_MIN_LEN}..{ALIAS_MAX_LEN} length, got {}",
             case.alias.len()
         );
-        create_function_with_versions(&router, case.function, case.versions).await;
+        create_function_with_versions(&router, &engine, case.function, case.versions).await;
         let reference = case
             .reference
             .clone()
@@ -570,7 +592,7 @@ async fn a_request_no_alias_can_satisfy_is_refused() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
 
-    create_function_with_versions(&router, "refusals", 2).await;
+    create_function_with_versions(&router, &engine, "refusals", 2).await;
     let first = create_alias(
         &router,
         "refusals",
@@ -700,7 +722,7 @@ async fn an_all_digit_alias_name_is_refused() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
 
-    create_function_with_versions(&router, "digit-names", 1).await;
+    create_function_with_versions(&router, &engine, "digit-names", 1).await;
 
     // The model's `Alias` pattern is `^(?!^[0-9]+$)([a-zA-Z0-9-_]+)$`: a name that is
     // all digits names a version, never an alias, so it is refused as a bad request
@@ -749,7 +771,7 @@ async fn a_second_version_that_is_not_a_version_number_is_refused() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
 
-    create_function_with_versions(&router, "unnumbered-shift", 2).await;
+    create_function_with_versions(&router, &engine, "unnumbered-shift", 2).await;
     let alias = create_alias(
         &router,
         "unnumbered-shift",
@@ -815,8 +837,8 @@ async fn an_alias_of_a_function_is_not_an_alias_of_another() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
 
-    create_function_with_versions(&router, "owner", 1).await;
-    create_function_with_versions(&router, "neighbour", 1).await;
+    create_function_with_versions(&router, &engine, "owner", 1).await;
+    create_function_with_versions(&router, &engine, "neighbour", 1).await;
 
     let created = create_alias(
         &router,

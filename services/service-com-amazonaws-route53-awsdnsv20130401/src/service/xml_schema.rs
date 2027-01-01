@@ -42,9 +42,11 @@
 //! facets wherever it appears, and a request that breaks none is handed on
 //! untouched. The body is read with the same maintained XML reader the rest of
 //! this emulator reads restXml with, never by looking at the text; an element
-//! spelled with no value at all (`<RequestInterval/>`) carries no value to judge
-//! against a facet, and is refused by the codec that reads the request for its
-//! type instead.
+//! whose tags OPEN AND CLOSE with nothing between them carries the value of no
+//! characters, which a type admitting none is broken by, while an element spelled
+//! with no content at all (`<RequestInterval/>`) carries no value to judge against
+//! a facet and is refused by the codec that reads the request for its type
+//! instead.
 //!
 //! The catalogs below say WHICH elements those are. [`ENUMERATED_ELEMENTS`]
 //! holds a value set that is not in the model at all — a model records the type,
@@ -498,6 +500,40 @@ const FACETED_ELEMENTS: &[FacetedElement] = &[
         max_length: Some(7),
         pattern: Some(LONGITUDE_PATTERN),
     },
+    // The three members a change batch names a zone or a location by, each declared with a
+    // type whose LENGTH its own model states: the hosted zone of an alias target
+    // (`AliasTarget$HostedZoneId` -> `ResourceId`, `@length 0..32`), the location an
+    // AZ-affinity record set answers from (`AZAffinity$LocationId` ->
+    // `AZAffinityLocationId`, `@length 1..64`) and the Local Zone group a geoproximity one
+    // routes from (`GeoProximityLocation$LocalZoneGroup` -> `LocalZoneGroup`,
+    // `@length 1..64`), per
+    // `smithy_query(query="shape",shape="AliasTarget,AZAffinity,GeoProximityLocation")`. A
+    // value too long for one of them is refused by the PARSE, in the schema violation's own
+    // frame, rather than by the parameter validation in front of the handler.
+    FacetedElement {
+        request: "ChangeResourceRecordSetsRequest",
+        element: "HostedZoneId",
+        schema_type: "ResourceId",
+        min_length: None,
+        max_length: Some(32),
+        pattern: None,
+    },
+    FacetedElement {
+        request: "ChangeResourceRecordSetsRequest",
+        element: "LocationId",
+        schema_type: "AZAffinityLocationId",
+        min_length: Some(1),
+        max_length: Some(64),
+        pattern: None,
+    },
+    FacetedElement {
+        request: "ChangeResourceRecordSetsRequest",
+        element: "LocalZoneGroup",
+        schema_type: "LocalZoneGroup",
+        min_length: Some(1),
+        max_length: Some(64),
+        pattern: None,
+    },
     // The published value SETS of this service's health-check bodies, which its schema
     // states as the PATTERN of each element's own type
     // ([`INSUFFICIENT_DATA_HEALTH_STATUS_PATTERN`]). The LENGTH bounds are left out
@@ -788,6 +824,10 @@ pub fn violation_in(body: &str) -> Option<String> {
     // CHILD of that container from anything deeper inside it. One container at a time,
     // which is every document of the catalog.
     let mut counted: Option<CountedChildren> = None;
+    // Whether the element the reader is inside has carried a VALUE yet: an element whose
+    // tags open and close with nothing between them carries the EMPTY value, which the
+    // reader hands over as no text event at all (see the end tag below).
+    let mut value_read = false;
     let mut depth: usize = 0;
     loop {
         // Where the event about to be read BEGINS: the reader stops at the `<` that opens
@@ -860,6 +900,7 @@ pub fn violation_in(body: &str) -> Option<String> {
                         .iter()
                         .find(|row| row.request == request && row.element.as_bytes() == name)
                 });
+                value_read = false;
                 continue;
             }
             Ok(Event::Text(text)) => text
@@ -890,6 +931,20 @@ pub fn violation_in(body: &str) -> Option<String> {
                         &position_of(body, opened_at)?,
                         &incomplete_element_violated(row),
                     ));
+                }
+                // An element whose tags OPEN AND CLOSE with nothing between them carries
+                // the empty value: the schema reads what is between the tags as a value of
+                // the element's own type, and nothing there is the value of no characters,
+                // which a type admitting none is broken by exactly as it is by one
+                // character too few. The reader reports no text event for it, so it is read
+                // off the end tag — at the position every other value of this element is
+                // reported at, the `<` that tag opens with.
+                if !value_read {
+                    if let Some(violated) =
+                        facet_violated_by(faceted, enumerated, union_typed, "")
+                    {
+                        return Some(frame(&position_of(body, starts_at)?, &violated));
+                    }
                 }
                 depth = depth.saturating_sub(1);
                 // The container the children were counted in has closed, so its count is
@@ -941,6 +996,7 @@ pub fn violation_in(body: &str) -> Option<String> {
             _ => continue,
         };
         let Some(violated) = facet_violated_by(faceted, enumerated, union_typed, &value) else {
+            value_read = true;
             continue;
         };
         let ends_at = usize::try_from(reader.buffer_position()).ok()?;

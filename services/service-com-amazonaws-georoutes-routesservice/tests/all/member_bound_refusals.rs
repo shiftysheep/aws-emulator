@@ -15,11 +15,13 @@
 //!
 //! The table spans what the rule generalises over rather than one recorded request: the
 //! operation called (all five), the member (every vehicle dimension, both auto-circle
-//! distances, a stop's service time, each phase of both driver rest cycles), the nesting
-//! (a member of a nested structure, an element of a list, a structure two levels down), the
-//! source of the bound (one the model declares on the member, one the service documents for
-//! a member the model leaves wide), and the value's place relative to it (inside, ON the
-//! bound, one past it).
+//! distances, a stop's service time), the nesting (a member of a nested structure, an
+//! element of a list, a structure two levels down), the source of the bound (one the model
+//! declares on the member, one the service documents for a member the model leaves wide),
+//! and the value's place relative to it (inside, ON the bound, one past it).
+//!
+//! A phase of a driver work-rest schedule is bounded by that schedule's own rules rather
+//! than by this cap; those rules are under test in `rest_cycle_rules`.
 
 use serde_json::{json, Value};
 
@@ -42,9 +44,8 @@ const MAX_LENGTH_CM: i64 = 30_000;
 /// (`smithy_query(query="shape", shape="RouteMatrixAutoCircle")`).
 const MAX_AUTO_CIRCLE_M: i64 = 200_000;
 
-/// The maximum this service documents for a duration a waypoint optimization states — a
-/// stop's service time or a phase of the driver's rest cycle — which the range the model
-/// declares on `DurationSeconds` does not carry.
+/// The maximum this service documents for the service time a waypoint optimization states
+/// at one stop, which the range the model declares on `DurationSeconds` does not carry.
 const MAX_STATED_DURATION_S: i64 = 604_800;
 
 /// One row: the operation's path, the body to post, and the refusal it must answer with as
@@ -134,19 +135,6 @@ fn optimize_with(extra: Value) -> Value {
         body[member] = value.clone();
     }
     body
-}
-
-/// A driver whose long and short cycles state the given durations, in the order
-/// `WaypointOptimizationRestCycleDurations` declares them.
-fn rest_cycles(long: (i64, i64), short: (i64, i64)) -> Value {
-    json!({
-        "Driver": {
-            "RestCycles": {
-                "LongCycle": { "RestDuration": long.0, "WorkDuration": long.1 },
-                "ShortCycle": { "RestDuration": short.0, "WorkDuration": short.1 },
-            }
-        }
-    })
 }
 
 /// A value outside the bound its own member carries is refused by that member and that
@@ -269,9 +257,9 @@ async fn a_member_bound_the_service_boundary_does_not_apply_is_applied_by_the_op
                     .to_string(),
             )),
         ),
-        // The durations a waypoint optimization states, under the maximum the service
-        // documents for them: the destination's, a waypoint's (named by its position in the
-        // submitted list), and each phase of both rest cycles.
+        // The service times a waypoint optimization states, under the maximum the service
+        // documents for them: the destination's, and a waypoint's (named by its position in
+        // the submitted list).
         (
             "a destination service time past the documented maximum",
             OPTIMIZE,
@@ -300,48 +288,11 @@ async fn a_member_bound_the_service_boundary_does_not_apply_is_applied_by_the_op
             past_documented_maximum("Waypoints[1].ServiceDuration", MAX_STATED_DURATION_S),
         ),
         (
-            "a long-cycle rest past the documented maximum",
+            "a waypoint service time on the documented maximum",
             OPTIMIZE,
-            optimize_with(rest_cycles((MAX_STATED_DURATION_S + 1, 3_600), (900, 1_800))),
-            past_documented_maximum(
-                "Driver.RestCycles.LongCycle.RestDuration",
-                MAX_STATED_DURATION_S,
-            ),
-        ),
-        (
-            "a long-cycle work phase past the documented maximum",
-            OPTIMIZE,
-            optimize_with(rest_cycles((3_600, MAX_STATED_DURATION_S + 1), (900, 1_800))),
-            past_documented_maximum(
-                "Driver.RestCycles.LongCycle.WorkDuration",
-                MAX_STATED_DURATION_S,
-            ),
-        ),
-        (
-            "a short-cycle rest past the documented maximum",
-            OPTIMIZE,
-            optimize_with(rest_cycles((3_600, 36_000), (MAX_STATED_DURATION_S + 1, 1_800))),
-            past_documented_maximum(
-                "Driver.RestCycles.ShortCycle.RestDuration",
-                MAX_STATED_DURATION_S,
-            ),
-        ),
-        (
-            "a short-cycle work phase past the documented maximum",
-            OPTIMIZE,
-            optimize_with(rest_cycles((3_600, 36_000), (900, MAX_STATED_DURATION_S + 1))),
-            past_documented_maximum(
-                "Driver.RestCycles.ShortCycle.WorkDuration",
-                MAX_STATED_DURATION_S,
-            ),
-        ),
-        (
-            "rest cycles on the documented maximum",
-            OPTIMIZE,
-            optimize_with(rest_cycles(
-                (MAX_STATED_DURATION_S, MAX_STATED_DURATION_S),
-                (MAX_STATED_DURATION_S, MAX_STATED_DURATION_S),
-            )),
+            optimize_with(json!({
+                "Waypoints": [{ "Position": TO, "ServiceDuration": MAX_STATED_DURATION_S }]
+            })),
             None,
         ),
     ];
@@ -406,22 +357,14 @@ async fn several_members_past_their_bound_are_all_named() {
     let over = MAX_STATED_DURATION_S + 1;
     let cases: [(&str, Value, Vec<String>); 3] = [
         (
-            "both stops and both cycles past the documented maximum",
+            "both stops past the documented maximum",
             optimize_with(json!({
                 "Waypoints": [{ "Position": TO, "ServiceDuration": over }],
                 "DestinationOptions": { "ServiceDuration": over },
-                "Driver": {
-                    "RestCycles": {
-                        "LongCycle": { "RestDuration": over, "WorkDuration": 3_600 },
-                        "ShortCycle": { "RestDuration": 900, "WorkDuration": over },
-                    }
-                },
             })),
             vec![
                 "Waypoints[0].ServiceDuration".to_string(),
                 "DestinationOptions.ServiceDuration".to_string(),
-                "Driver.RestCycles.LongCycle.RestDuration".to_string(),
-                "Driver.RestCycles.ShortCycle.WorkDuration".to_string(),
             ],
         ),
         (
@@ -438,9 +381,11 @@ async fn several_members_past_their_bound_are_all_named() {
             ],
         ),
         (
-            "one cycle phase past the documented maximum",
-            optimize_with(rest_cycles((over, 3_600), (900, 1_800))),
-            vec!["Driver.RestCycles.LongCycle.RestDuration".to_string()],
+            "one stop past the documented maximum",
+            optimize_with(json!({
+                "DestinationOptions": { "ServiceDuration": over }
+            })),
+            vec!["DestinationOptions.ServiceDuration".to_string()],
         ),
     ];
 

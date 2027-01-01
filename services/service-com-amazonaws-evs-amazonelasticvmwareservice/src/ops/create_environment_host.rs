@@ -34,8 +34,9 @@
 //!    in the same `CreateEnvironmentHost` action" — the `HostInfoForCreate` shape's own
 //!    rule, refused through the one helper `CreateEnvironment` uses for it.
 //! 4. "DNS hostnames for hosts must be unique across Amazon EVS environments and
-//!    within VCF" (`hostName` doc). A DNS name is case-insensitive, so a name a host
-//!    already carries is taken in every spelling of it
+//!    within VCF" (`hostName` doc), so the scope is every environment this service
+//!    holds — the one this request names included. A DNS name is case-insensitive, so
+//!    a name a host already carries is taken in every spelling of it
 //!    ([`crate::state::same_dns_name`]).
 //! 5. The environment's `vmkManagement` VLAN subnet has an address left for the host:
 //!    an ESX host's management interface lives on that VLAN, so that subnet's usable
@@ -277,9 +278,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // re-stamp of the environment below is not dropped by the guard that keeps a stamp
         // from going backwards.
         let created_at_ms = crate::state::now_ms();
-        // Whether some OTHER environment already has a host of this name: the
-        // uniqueness the doc states is across environments, so it is read before this
-        // environment is borrowed.
+        // Whether some host of SOME environment this service holds already carries this
+        // name: the uniqueness the doc states is across environments, so the scope is
+        // every environment, THIS one included — which is why the fact is read off the
+        // whole store HERE, before the addressed environment is borrowed mutably below.
         let host_name_is_taken = state.host_name_is_taken(&input.host.host_name);
 
         // The environment this create addresses, resolved through the rule every handler

@@ -29,7 +29,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::envelope_refusal_authorization::{
     assumed_role, call_as, component_arn, denial, emulator_with_identity_services, statement,
     Answer, Served, ACCESS_DENIED, ACCESS_DENIED_STATUS, ACCOUNT_KEY, ACTION_PREFIX,
-    INVALID_RESOURCE, NO_DETAIL, UNHANDLED,
+    INVALID_RESOURCE, NO_DETAIL, NO_POINTS_IN_THE_BATCH, NO_QUERIES_IN_THE_BATCH,
 };
 
 /// The `Period`/`XAxisType` pair that keys a query to the iteration axis.
@@ -119,7 +119,8 @@ fn assert_answered(case: &str, expected: Served, answer: &Answer) {
 /// which declaration states a value and which states none (each order of the pair, so a layer
 /// reading the FIRST declaration answers the other way round on at least one row of every
 /// member), how many declarations there are, every spelling of a value stating nothing (the
-/// empty string, blanks, an empty batch, `null`), and both operations.
+/// empty string, blanks, `null`) beside the empty batch that states a value its member's
+/// modelled minimum refuses, and both operations.
 #[tokio::test]
 async fn a_repeated_body_key_is_judged_by_the_value_the_codec_assigns() {
     let (router, _engine) = emulator_with_store();
@@ -216,7 +217,7 @@ async fn a_repeated_body_key_is_judged_by_the_value_the_codec_assigns() {
             format!(
                 r#"{{"TrialComponentName":"tc-repeat-11","MetricData":[{point}],"MetricData":[]}}"#
             ),
-            UNHANDLED,
+            NO_POINTS_IN_THE_BATCH,
         ),
         (
             "put: a batch declared after an empty one",
@@ -241,7 +242,7 @@ async fn a_repeated_body_key_is_judged_by_the_value_the_codec_assigns() {
             "POST",
             "/BatchGetMetrics",
             format!(r#"{{"MetricQueries":[{query}],"MetricQueries":[]}}"#),
-            NO_DETAIL,
+            NO_QUERIES_IN_THE_BATCH,
         ),
         (
             "get: a batch of queries declared after an empty one",
@@ -416,7 +417,7 @@ async fn the_resource_judged_is_the_one_the_assigned_name_addresses() {
     .await;
     assert_answered(
         "a caller granted the component the last declaration names",
-        UNHANDLED,
+        NO_POINTS_IN_THE_BATCH,
         &answer,
     );
 

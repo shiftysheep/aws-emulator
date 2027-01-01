@@ -8,10 +8,10 @@
 //! initiation (`CreateMultipartUploadRequest$Metadata`) carry the very same pairs, each bound
 //! `httpPrefixHeaders "x-amz-meta-"`.
 //!
-//! RULE: whichever write stored the pairs, a read reports the value that write stored, byte for
-//! byte — an encoded word included, since the value is the OPAQUE bytes the write carried and not
-//! the text they encode. So the pairs a COPY replaces come back as the COPY's request spelled
-//! them, and the pairs a copy KEEPS come back as the source holds them.
+//! RULE: whichever write stored the pairs, a read states the TEXT that write's value carried —
+//! an encoded word's text whichever spelling it arrived in, since the encoding is how the text
+//! travelled and not part of it. So the pairs a COPY replaces come back as the text the COPY's
+//! request stated, and the pairs a copy KEEPS come back as the text the source holds.
 //!
 //! The same rule through the plain write and its readers is pinned beside this suite
 //! ([`super::object_user_metadata_opaque_values`]), whose table this one leaves the value forms
@@ -24,7 +24,7 @@ use super::bucket_lifecycle::{router, send_bytes};
 use super::multipart_upload_completion::{complete, completion_payload, upload_part};
 use super::object_and_tagging_roundtrip::{bucket, get_object, put_object, text};
 use super::object_user_metadata_opaque_values::{
-    b_word, carried, head_object, q_word, NOTE_HEADER, TEXT,
+    b_word, carried, head_object, q_word, reported_word, NOTE_HEADER, TEXT,
 };
 
 /// The text the REPLACING copy below states, which is not the source's: what a copy that replaces
@@ -33,11 +33,11 @@ const REPLACEMENT_TEXT: &str = "naïve café";
 
 /// RULE: whichever write stored the metadata — the write itself, a copy that replaces the
 /// source's pairs, a copy that keeps them, or the completion of a multipart upload whose
-/// initiation carried them — the value a read reports is the one that write stored.
+/// initiation carried them — the value a read reports is the text that write's value stated.
 ///
-/// The spellings are chosen so a path that re-spelled the value cannot hide: the source is
+/// The spellings are chosen so a path that stored something else cannot hide: the source is
 /// written as a `B` word and the replacing copy sends a `Q` word, whose every byte is a hex
-/// escape.
+/// escape, and both read back as the one word a read states their text in.
 #[tokio::test]
 async fn every_write_that_carries_metadata_reports_the_stored_value() {
     let router = router();
@@ -150,8 +150,8 @@ async fn every_write_that_carries_metadata_reports_the_stored_value() {
         text(&completed)
     );
 
-    let stored = b_word(TEXT);
-    let replaced_stored = q_word("UTF-8", REPLACEMENT_TEXT);
+    let stored = reported_word(TEXT);
+    let replaced_stored = reported_word(REPLACEMENT_TEXT);
     for (case, key, expected) in [
         ("the write itself", "source.txt", stored.as_str()),
         (

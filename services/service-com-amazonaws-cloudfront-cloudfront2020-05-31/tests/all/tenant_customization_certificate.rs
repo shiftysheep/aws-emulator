@@ -39,7 +39,11 @@
 //! wildcard that covers it, and one over another name), an ARN that service holds nothing
 //! under, and no certificate at all — each run with and without a `ManagedCertificateRequest`,
 //! and then through `UpdateDistributionTenant`, including an update that states no domains at
-//! all.
+//! all. One further walk takes ONE request — the same distribution, the same tenant name and the
+//! same domain — through the certificate dimension alone, so the two stages are shown to answer
+//! with sentences a client can tell apart, to leave no tenant in the account's own listing, and
+//! to leave the name and the domain free for a create that asks CloudFront to validate the
+//! domain instead.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -52,6 +56,7 @@ use crate::distribution_tenant_lifecycle::{
     multi_tenant_distribution,
 };
 use crate::distribution_tenant_update::{update_tenant, update_xml};
+use crate::distribution_tenants_list::{list_body, list_tenants, summaries};
 use crate::viewer_certificate_resolution::{authority, mint, Authority, Minted};
 
 /// The code every refusal here travels under, and the status the model gives it
@@ -541,6 +546,30 @@ fn reported_certificate(answer: &Answer) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The domains a read of the tenant reports, in the order the record holds them.
+/// `DomainList`'s member carries no `xmlName`, so each association travels in the restXml
+/// default `<member>` element ([`domains`] writes the same shape).
+fn reported_domains(answer: &Answer) -> Vec<String> {
+    match answer.root().at("Domains") {
+        Some(wrapper) => wrapper
+            .children_named("member")
+            .iter()
+            .filter_map(|association| association.text_at("Domain"))
+            .map(str::to_string)
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
+/// The tenant NAMES one listing reported — the member a create names a tenant by.
+fn listed_names(answer: &Answer) -> Vec<String> {
+    summaries(answer)
+        .iter()
+        .filter_map(|summary| summary.text_at("Name"))
+        .map(str::to_string)
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // The rule
 // ---------------------------------------------------------------------------
@@ -750,4 +779,129 @@ async fn an_update_admits_only_a_certificate_cloudfront_can_present() {
             read.raw
         );
     }
+}
+
+/// The zone the walk below claims its one domain under: a name ACM can be asked to validate,
+/// so a request over it is left waiting for its domain rather than refused — the registries
+/// reserve `example.com` and its siblings for documentation, and no account can publish
+/// evidence of control under them
+/// (`service_com_amazonaws_acm_certificatemanager::state::RESERVED_SECOND_LEVEL_NAMES`).
+const FLOW_ZONE: &str = "cf-alias-fixture.com";
+
+/// The one tenant name and domain label the walk below submits, in every leg.
+const FLOW_SLUG: &str = "tcc-flow";
+
+/// ONE request, varied along the CERTIFICATE alone: the same distribution, the same tenant
+/// name and the same domain, so what differs between the answers is only the certificate the
+/// call named. The Region the certificate is held in and the status its holder reports are
+/// faults of the certificate itself, answered with the certificate sentence; a certificate
+/// CloudFront CAN present leaves the certificate usable and the DOMAIN unproven, answered with
+/// the sentence about a domain that was previously validated.
+const FLOW: &[Row] = &[
+    Row {
+        case: "the same request naming a certificate held outside the supported Region",
+        slug: FLOW_SLUG,
+        zone: FLOW_ZONE,
+        staged: Staged::Imported("us-west-2"),
+        presentable: false,
+        coverage_only: false,
+        serves: false,
+    },
+    Row {
+        case: "the same request naming a certificate still waiting for its domain",
+        slug: FLOW_SLUG,
+        zone: FLOW_ZONE,
+        staged: Staged::Requested(STATUS_PENDING_VALIDATION),
+        presentable: false,
+        coverage_only: false,
+        serves: false,
+    },
+    Row {
+        case: "the same request naming an issued certificate of the supported Region",
+        slug: FLOW_SLUG,
+        zone: FLOW_ZONE,
+        staged: Staged::Imported(SUPPORTED_REGION),
+        presentable: true,
+        coverage_only: false,
+        serves: true,
+    },
+];
+
+/// The two stages stay DISTINGUISHABLE across one request's certificate: a tenant create whose
+/// certificate CloudFront cannot present is refused about the CERTIFICATE, the same create
+/// naming one it can present is refused about the DOMAIN, and neither refusal leaves a tenant
+/// in the account's own listing of the distribution's tenants. The name and the domain both
+/// legs were refused for are then taken by a create that asks CloudFront to validate the domain
+/// instead of naming a certificate, which reads back carrying exactly that domain — so the
+/// refusals withheld the name and the domain from nothing.
+#[tokio::test]
+async fn one_requests_certificate_and_domain_refusals_stay_distinguishable() {
+    let emulator = Emulator::new();
+    let signer = authority();
+    let distribution_id = multi_tenant_distribution(&emulator.router, "ref-tcc-flow").await;
+    let domain = format!("{FLOW_SLUG}.{FLOW_ZONE}");
+
+    for row in FLOW {
+        let case = row.case;
+        let arn = row.certificate(&emulator, &signer).await;
+        let answer = create_distribution_tenant(
+            &emulator.router,
+            &create_xml(&distribution_id, FLOW_SLUG, &domain, arn.as_deref(), false),
+        )
+        .await;
+        assert_refused(
+            &answer,
+            case,
+            "CreateDistributionTenant",
+            row.refusal_sentence(),
+        );
+
+        // The account's own listing of the tenants associated with this distribution holds
+        // nothing the refused create named.
+        let listed = list_tenants(
+            &emulator.router,
+            &list_body(Some((Some(&distribution_id), None)), None, None),
+        )
+        .await;
+        assert_eq!(
+            listed.status, 200,
+            "case {case}: expected HTTP 200 from ListDistributionTenants, got {} with {}",
+            listed.status, listed.raw
+        );
+        let names = listed_names(&listed);
+        assert!(
+            !names.iter().any(|listed| listed == FLOW_SLUG),
+            "case {case}: expected the refused create to leave no tenant named {FLOW_SLUG:?}, \
+             got {names:?}"
+        );
+    }
+
+    // The same name and the same domain, with CloudFront asked to validate the domain and no
+    // certificate named at all: admitted, and the record reports the domain it bound.
+    let created = create_distribution_tenant(
+        &emulator.router,
+        &create_xml(&distribution_id, FLOW_SLUG, &domain, None, true),
+    )
+    .await;
+    assert_eq!(
+        created.status, 201,
+        "case the same request asking CloudFront to validate the domain: expected HTTP 201, got \
+         {} with {}",
+        created.status, created.raw
+    );
+    let read = get_tenant(&emulator.router, FLOW_SLUG).await;
+    assert_eq!(
+        read.status, 200,
+        "case the same request asking CloudFront to validate the domain: expected the tenant to \
+         be readable, got {} with {}",
+        read.status, read.raw
+    );
+    assert_eq!(
+        reported_domains(&read),
+        vec![domain.clone()],
+        "case the same request asking CloudFront to validate the domain: expected the tenant to \
+         report the domain {domain:?}, got {:?} in {}",
+        reported_domains(&read),
+        read.raw
+    );
 }

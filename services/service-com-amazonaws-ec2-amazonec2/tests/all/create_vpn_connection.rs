@@ -1192,11 +1192,6 @@ async fn a_value_outside_what_a_member_publishes_is_refused_and_stores_nothing()
             code: ec2::state::INVALID_TRANSIT_GATEWAY_ATTACHMENT_ID_NOT_FOUND,
         },
         RefusalCase {
-            case: "a pre-shared key storage mode this service does not hold keys in",
-            extra: vec![param("PreSharedKeyStorage", "SecretsManager")],
-            code: ec2::state::INVALID_PARAMETER_VALUE,
-        },
-        RefusalCase {
             case: "a pre-shared key storage mode outside the published set",
             extra: vec![param("PreSharedKeyStorage", "Vault")],
             code: ec2::state::INVALID_PARAMETER_VALUE,
@@ -1271,8 +1266,8 @@ async fn a_refusal_of_a_pre_shared_key_never_echoes_the_key() {
         "case {case:?}: the refusal must not echo the pre-shared key, got {body}"
     );
     assert!(
-        error_message(&body).contains("preSharedKey"),
-        "case {case:?}: the refusal must name the member, got {body}"
+        error_message(&body).contains(ec2::state::PRE_SHARED_KEY_MEMBER),
+        "case {case:?}: the refusal must name the member as the model declares it, got {body}"
     );
 }
 

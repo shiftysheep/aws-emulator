@@ -46,6 +46,14 @@ base64 = "0.22"
 # Media-type (and media-RANGE) parsing, so `GetProfile`'s `Accept` is read by the
 # grammar rather than by string comparison.
 mime = "0.3"
+# Who an agent call's credential speaks for: the session the token service minted that
+# access key id for, which is the principal a profiling group's resource-based policy is
+# evaluated against (`crate::service::authorization`).
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# What that principal may do beside the group's own policy: the identity-based policy
+# documents and the permissions boundary IAM holds for it, read through IAM's own
+# accessors.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

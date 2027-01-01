@@ -160,6 +160,35 @@ pub fn invalid_mapping_destination_message(leg: MappedLeg, key: &str) -> String 
     ))
 }
 
+/// How API Gateway words the refusal of a RESPONSE mapping whose source is a value of the
+/// REQUEST.
+///
+/// The offending source is echoed as the request wrote it — it is the only part of the
+/// sentence that is not fixed, and the only place the caller is told WHICH of its mappings was
+/// rejected.
+pub fn prohibited_request_mapping_message(source: &str) -> String {
+    mapping_validation_message(&format!(
+        "Request mappings in Response Parameters are prohibited: {source}"
+    ))
+}
+
+/// The namespace a mapping expression names a value of the REQUEST under — `$request.header.x`,
+/// `$request.path`, `$request.body.item` — the one the response leg may not select from.
+///
+/// The sigil and the separator the language writes a namespace with ([`EXPRESSION_SIGIL`]), so
+/// a value that merely contains the word is no reference at all.
+const REQUEST_NAMESPACE_PREFIX: &str = "$request.";
+
+/// The `$request.…` source a mapping VALUE selects from, or `None` for a value that selects
+/// none.
+///
+/// A value is text with expressions in it (`/rewritten/$request.path.id`), so the reference is
+/// looked for wherever it appears rather than at the start alone; what is answered is the
+/// value AS THE REQUEST WROTE IT, because that is the mapping the caller has to fix.
+fn names_a_request_value(value: &str) -> Option<&str> {
+    value.contains(REQUEST_NAMESPACE_PREFIX).then_some(value)
+}
+
 /// The entries of a parameter map a write STORES, out of the ones the request carried.
 ///
 /// In every one of the parameter-mapping languages this service accepts, an entry's VALUE
@@ -371,6 +400,9 @@ const STATIC_VALUE_QUOTE: char = '\'';
 ///   string and the path, and the answer the client reads carries the headers and the status;
 /// * a mapping that replaces the answer's STATUS names a status to replace it with
 ///   ([`validate_mapped_status`]);
+/// * no mapping of `ResponseParameters` selects from the REQUEST: the answer a response
+///   mapping shapes is what its sources are read from, so such a mapping is prohibited
+///   ([`prohibited_request_mapping_message`]);
 /// * no mapping of either map operates on a header the GATEWAY owns. Both maps are read,
 ///   because both are the same mapping language: `RequestParameters` transforms what the
 ///   backend is sent and `ResponseParameters` what the caller is answered, and a header the
@@ -400,6 +432,15 @@ pub fn validate_integration_parameter_mappings(
     for (key, value) in response_parameters.values().flatten() {
         validate_mapping_key(MappedLeg::Response, key)?;
         refuse_a_reserved_header(key)?;
+        // A response mapping transforms what the CALLER IS ANSWERED, and the answer is what
+        // its sources are read from: the response itself, the stage's variables and the
+        // request context. A source naming a value of the REQUEST asks the gateway to carry a
+        // value from the call that was already forwarded into the answer it shapes, which API
+        // Gateway prohibits in this map rather than storing a mapping of it
+        // ([`prohibited_request_mapping_message`]).
+        if let Some(source) = names_a_request_value(value) {
+            return Err(prohibited_request_mapping_message(source));
+        }
         if mapping_key(key)
             .is_some_and(|(_, operand)| operand.eq_ignore_ascii_case(STATUS_CODE_OPERAND))
         {

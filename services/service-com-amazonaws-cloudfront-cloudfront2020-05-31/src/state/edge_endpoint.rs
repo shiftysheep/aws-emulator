@@ -19,17 +19,16 @@
 //! ([`EdgeEndpoint::authority`]), which a client on this machine dials as given
 //! ([`super::ComAmazonawsCloudfrontCloudfront20200531State::create_distribution`]).
 //!
-//! `ConnectionGroup$RoutingEndpoint` is the same kind of address: "the routing endpoint
-//! (also known as the DNS name) that is assigned to the connection group" is what a client
-//! installs as the TARGET of the DNS record pointing a tenant's domain at the group, so a
-//! client RESOLVES it and then reaches that tenant there. A name in CloudFront's own zone
-//! resolves to nothing on this machine, so what a group publishes is the `host:port` of the
-//! listener opened here
-//! ([`super::ComAmazonawsCloudfrontCloudfront20200531State::published_routing_endpoint`]),
-//! where its tenants' viewers are SERVED
-//! ([`super::ComAmazonawsCloudfrontCloudfront20200531State::connection_group_listener_authority`]);
-//! the name CloudFront's own zone would assign it stands only where this emulator could open
-//! no listener for it at all.
+//! `ConnectionGroup$RoutingEndpoint` is NOT such an address: "the routing endpoint (also known
+//! as the DNS name) that is assigned to the connection group" is the name a client installs as
+//! the TARGET of the DNS record pointing a tenant's domain at the group, so what the member
+//! carries is a DNS NAME in the zone this service assigns its own resources names in
+//! ([`super::ComAmazonawsCloudfrontCloudfront20200531State::published_routing_endpoint`]) and
+//! never a socket authority. WHERE this emulator answers that group's viewers is the listener
+//! opened here
+//! ([`super::ComAmazonawsCloudfrontCloudfront20200531State::connection_group_listener_authority`]),
+//! which serves the TENANT domains the group routes rather than the routing endpoint itself —
+//! a viewer that addresses the routing endpoint reaches no tenant on AWS either.
 //!
 //! The listener is opened through the core (`engine.listeners().tcp_plaintext(..)`, which owns
 //! the socket and the bind interface); an engine that vends none leaves a DISTRIBUTION create
@@ -701,9 +700,9 @@ async fn open_edge_endpoint<Eng: Send + Sync + 'static>(
 /// own domain as the host it addressed, and the request is served from the distribution
 /// that tenant belongs to ([`ServedConnectionGroup`]).
 ///
-/// This address is what the group PUBLISHES as its `RoutingEndpoint`
-/// (`published_routing_endpoint`): a tenant's DNS record is pointed at it and its viewers
-/// reach the tenant here, resolved by the DOMAIN they addressed.
+/// This address is WHERE this emulator answers that group's tenants; the group publishes it in
+/// no member of its own, because `RoutingEndpoint` carries the DNS name assigned to the group
+/// (`published_routing_endpoint`) and a viewer reaches a tenant by the DOMAIN it addressed.
 pub async fn open_connection_group_endpoint<Eng: Send + Sync + 'static>(
     engine: &Eng,
     callback: EmbeddedEmulator,

@@ -503,8 +503,9 @@ pub async fn reconcile(
                         existing,
                         &mut outcome,
                         // The owning service was asked for this change, so the revert is asked
-                        // of it too.
-                        None,
+                        // of it too — and it HOLDS the resource, since the refusal came from
+                        // somewhere else entirely.
+                        FailedRevert::Reapplied,
                     ))
                     .await;
                     outcome.resources.push(resource);
@@ -535,8 +536,9 @@ pub async fn reconcile(
                         existing,
                         &mut outcome,
                         // The owning service was asked for this change, so the revert is asked
-                        // of it too.
-                        None,
+                        // of it too — and it HOLDS the resource, since the refusal came from
+                        // somewhere else entirely.
+                        FailedRevert::Reapplied,
                     ))
                     .await;
                     outcome.resources.push(resource);
@@ -576,8 +578,9 @@ pub async fn reconcile(
                         existing,
                         &mut outcome,
                         // Nothing was asked of the owning service, so there is nothing of this
-                        // change for a revert to put back.
-                        None,
+                        // change for a revert to put back — and nothing it answered says it
+                        // does not hold the resource.
+                        FailedRevert::Reapplied,
                     ))
                     .await;
                     outcome.resources.push(resource);
@@ -852,8 +855,9 @@ pub async fn reconcile(
                                     existing,
                                     &mut outcome,
                                     // The owning service was asked for this change, so the
-                                    // revert is asked of it too.
-                                    None,
+                                    // revert is asked of it too: it accepted the change and
+                                    // reported the resource, so it holds it.
+                                    FailedRevert::Reapplied,
                                 ))
                                 .await;
                                 outcome.resources.push(resource);
@@ -921,7 +925,9 @@ pub async fn reconcile(
                             &mut resource,
                             existing,
                             &mut outcome,
-                            None,
+                            // Nothing was asked of the owning service at all here, so nothing
+                            // it answered says the resource is not there.
+                            FailedRevert::Reapplied,
                         ))
                         .await;
                         outcome.resources.push(resource);
@@ -941,7 +947,30 @@ pub async fn reconcile(
                         // previous configuration again there rather than reading the record and
                         // concluding there is nothing to put back
                         // ([`Materialised::part_changed`]).
+                        //
+                        // ...with ONE exception, which is the resource that is not THERE. A
+                        // refusal in the not-found class ([`HANDLER_ERROR_NOT_FOUND`]) may be
+                        // about the resource itself or about something its declaration merely
+                        // NAMES, and which it is decides what the rollback has to do — so it is
+                        // settled by asking the owning service itself, through the read that
+                        // service serves for the type ([`Owner::actual_configuration`], whose
+                        // `Gone` is that service answering that it no longer holds the
+                        // resource). A resource it does not hold is one no call of this change
+                        // altered and one no revert can alter either
+                        // ([`Materialised::absent_from_owning_service`]).
                         let unappliable = refusal.code == CREATE_ONLY_PROPERTY;
+                        let absent = !unappliable
+                            && handler_error_code(&refusal.code) == HANDLER_ERROR_NOT_FOUND
+                            && match owner_for(&resource.resource_type) {
+                                // Boxed, like every other call this walk makes from inside a
+                                // future this big.
+                                Some(owner) => matches!(
+                                    Box::pin(owner.actual_configuration(ctx, region, &resource))
+                                        .await,
+                                    Ok(ActualConfiguration::Gone)
+                                ),
+                                None => false,
+                            };
                         if unappliable {
                             // Composed here, where the refusal is: the rollback's own event
                             // carries the same provider report as this one, under the token of
@@ -955,6 +984,10 @@ pub async fn reconcile(
                                     &resource.physical_resource_id,
                                 ),
                             );
+                        } else if absent {
+                            outcome
+                                .absent_from_owning_service
+                                .insert(resource.logical_id.clone());
                         } else {
                             outcome.part_changed.insert(resource.logical_id.clone());
                         }
@@ -974,16 +1007,23 @@ pub async fn reconcile(
                             )
                             .applying(&declared_properties),
                         );
-                        // ...and where no call can make the change back, this resource's own
-                        // revert is reported failed rather than attempted, carrying the same
-                        // provider report under a token of its own.
-                        let unrevertable = unappliable.then(|| {
-                            handler_failure_reason(
+                        // ...and what the revert of THIS resource then takes: where no call can
+                        // make the change back it is reported failed rather than attempted,
+                        // carrying the same provider report under a token of its own; where that
+                        // service does not hold the resource there is nothing to put back and
+                        // nothing to ask it for; and everything else is declared again through
+                        // its own update API ([`FailedRevert`]).
+                        let revert = if unappliable {
+                            FailedRevert::Unappliable(handler_failure_reason(
                                 owner_for(&resource.resource_type),
                                 &refusal,
                                 &resource.physical_resource_id,
-                            )
-                        });
+                            ))
+                        } else if absent {
+                            FailedRevert::NothingToPutBack
+                        } else {
+                            FailedRevert::Reapplied
+                        };
                         Box::pin(roll_back_failed_resource(
                             ctx,
                             region,
@@ -991,7 +1031,7 @@ pub async fn reconcile(
                             &mut resource,
                             existing,
                             &mut outcome,
-                            unrevertable,
+                            revert,
                         ))
                         .await;
                         outcome.resources.push(resource);
@@ -1111,8 +1151,9 @@ pub async fn reconcile(
                         existing,
                         &mut outcome,
                         // The owning service was asked for this change, so the revert is asked
-                        // of it too.
-                        None,
+                        // of it too — and it HOLDS the resource, since what it refused was the
+                        // TAGGING of a resource it answered about.
+                        FailedRevert::Reapplied,
                     ))
                     .await;
                     outcome.resources.push(resource);

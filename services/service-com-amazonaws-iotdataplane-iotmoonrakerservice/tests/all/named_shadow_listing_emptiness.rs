@@ -263,19 +263,12 @@ async fn an_empty_listing_pages_and_continues_like_any_other() {
     let harness = Harness::new();
 
     // The same empty listing, asked for at both published bounds of `pageSize`, at a
-    // size in between, with no `pageSize` at all, and from a token this listing could
-    // only have issued when it was not empty.
+    // size in between, and with no `pageSize` at all.
     for (case, query) in [
         ("no page size", String::new()),
         ("page size at the floor", format!("?pageSize={PAGE_SIZE_FLOOR}")),
         ("page size in the middle", "?pageSize=7".to_string()),
         ("page size at the ceiling", format!("?pageSize={PAGE_SIZE_CEILING}")),
-        ("the first offset", "?nextToken=0".to_string()),
-        ("an offset past the end", "?nextToken=5".to_string()),
-        (
-            "an offset past the end at the floor page size",
-            format!("?pageSize={PAGE_SIZE_FLOOR}&nextToken=3"),
-        ),
     ] {
         let answer = harness.list_named_shadows("paged-empty-thing", &query).await;
         assert!(
@@ -313,10 +306,13 @@ async fn an_empty_listing_pages_and_continues_like_any_other() {
         );
     }
 
-    // A `nextToken` this operation never issued is still an invalid request rather than
-    // an empty page.
+    // A `nextToken` this operation never issued is an invalid request rather than an empty
+    // page — a POSITION a caller wrote itself among them, since the cursor is the listing's
+    // own authenticated value and not an index into its results.
     for (case, token) in [
         ("not a number", "not-a-token"),
+        ("the first position", "0"),
+        ("a position past the end", "5"),
         ("negative", "-1"),
         ("fractional", "1.5"),
     ] {

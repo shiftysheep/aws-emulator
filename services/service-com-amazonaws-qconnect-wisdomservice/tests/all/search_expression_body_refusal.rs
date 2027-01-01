@@ -456,9 +456,12 @@ async fn an_out_of_set_token_in_a_search_expression_is_refused_by_the_layer_ahea
 /// it leaves out, are refused by the SERVICE itself — the modelled `ValidationException` with
 /// AWS's constraint-violation sentence, which names the member the value sat at.
 ///
-/// The rows differ along which bound is broken (a `@pattern`, both ends of a `@range`, a
-/// `@length` maximum), where the value travelled (a path label and the query string) and the
-/// class (a broken bound and an absent `@required` member).
+/// The rows differ along which bound is broken (both ends of a `@range`, a `@length`
+/// maximum), where the value travelled (the query string) and the class (a broken bound and an
+/// absent `@required` member). A value travelling in this route's PATH is not among them: the
+/// route addresses a resource inside a knowledge base, so a label that is no identifier of
+/// this service is answered by the front-door authorization ahead of the service
+/// (`src/service/nested_route.rs`, and the `nested_route_authorization` suite).
 #[tokio::test]
 async fn a_value_outside_the_body_keeps_the_modelled_validation_error() {
     let emulator = Emulator::new();
@@ -466,12 +469,6 @@ async fn a_value_outside_the_body_keeps_the_modelled_validation_error() {
 
     // (case, uri, body, the member the clause names)
     let rows: Vec<(&str, String, Value, &str)> = vec![
-        (
-            "a knowledgeBaseId path label outside the UuidOrArn pattern",
-            search_content_uri("not-a-uuid-at-all", ""),
-            search_content(vec![admitted_filter()]),
-            "knowledgeBaseId",
-        ),
         (
             "a maxResults one past the modelled maximum",
             search_content_uri(ID, &format!("?maxResults={}", MAX_RESULTS_MAX + 1)),

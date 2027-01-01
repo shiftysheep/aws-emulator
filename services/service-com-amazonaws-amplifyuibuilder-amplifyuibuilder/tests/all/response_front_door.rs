@@ -51,10 +51,6 @@ pub(crate) const ENVIRONMENT: &str = "staging";
 /// A well-formed `Uuid` nothing created, for the not-found row.
 const NEVER_CREATED_ID: &str = "11111111-2222-4333-8444-555555555555";
 
-/// The longest `ThemeName` the model admits (`@length(min: 1, max: 255)` on `ThemeName`),
-/// so one more character is a request the framework refuses before any handler runs.
-const THEME_NAME_MAX_LENGTH: usize = 255;
-
 /// One emulator: a router carrying only this service, over one shared engine.
 pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -349,10 +345,10 @@ async fn every_response_carries_the_front_doors_media_type_and_validator() {
             about: "CreateTheme: a refusal the framework makes before any handler runs",
             method: "POST",
             uri: themes_uri(),
-            body: Some(json!({
-                "name": "n".repeat(THEME_NAME_MAX_LENGTH + 1),
-                "values": [],
-            })),
+            // The `@required` name left out of the payload: a class the framework's own walk
+            // finds, unlike a value merely outside a declared `@length`, which this endpoint
+            // admits (`unapplied_value_bounds.rs`).
+            body: Some(json!({"values": []})),
             status: 400,
             carries_a_representation: true,
         },

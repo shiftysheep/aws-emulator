@@ -127,6 +127,7 @@ use ::service_common::served_http_addresses::{ServedAddresses, ServesHttp};
 use super::container_credentials_endpoint::ContainerCredentialsEndpoint;
 use super::service_connect::ServiceConnectNames;
 use super::task_metadata_endpoint::{is_task_metadata_host, TaskMetadataEndpoint};
+use super::task_protection_endpoint::TaskProtectionEndpoint;
 use super::task_reachability::{Reach, TaskNetwork};
 
 /// The HTTP client a container's session provides under its own name, the one every documented
@@ -283,6 +284,10 @@ struct Request {
     /// Whether the DOWNLOADER was asked to report the server's own response (`-S`) and is not
     /// keeping quiet about itself: that client writes those headers to its DIAGNOSTICS.
     server_response: bool,
+    /// The BODY the request carries, as the option that carries one stated it (`-d`/`--data`)
+    /// — what a server that takes one is given to act on, and `None` for a request carrying
+    /// none.
+    body: Option<String>,
 }
 
 impl Request {
@@ -366,6 +371,7 @@ fn read_request(program: &str, arguments: &[String]) -> Option<Request> {
         // "-S, --server-response": the headers the server sent, which that client's own quiet
         // flag turns off with everything else it would say.
         server_response: invocation.server_response && !invocation.silent,
+        body: invocation.data.clone(),
     })
 }
 
@@ -401,6 +407,12 @@ pub struct ContainerHttpClient {
     /// requests to that path are then answered by the endpoint beside it as a path it holds no
     /// document for.
     credentials: Option<ContainerCredentialsEndpoint>,
+    /// The TASK SCALE-IN PROTECTION ENDPOINT of the container this client belongs to, which
+    /// answers the one path under that same address that is its task's protection
+    /// ([`super::task_protection_endpoint`]) — `None` for a client given none, whose requests
+    /// to that path are then answered by the endpoints beside it as a path they hold no
+    /// document for.
+    protection: Option<TaskProtectionEndpoint>,
     /// The records the servers of this task's containers are published in.
     addresses: ServedAddresses,
     /// The account's own network, which decides whether a request to ANOTHER workload's
@@ -430,6 +442,7 @@ impl ContainerHttpClient {
             published_ports: ::std::collections::BTreeMap::new(),
             metadata: None,
             credentials: None,
+            protection: None,
             addresses,
             network: None,
             service_connect: None,
@@ -450,6 +463,7 @@ impl ContainerHttpClient {
             published_ports: ::std::collections::BTreeMap::new(),
             metadata: None,
             credentials: None,
+            protection: None,
             addresses,
             network: None,
             service_connect: None,
@@ -486,6 +500,15 @@ impl ContainerHttpClient {
         credentials: ContainerCredentialsEndpoint,
     ) -> Self {
         self.credentials = Some(credentials);
+        self
+    }
+
+    /// This client with the TASK SCALE-IN PROTECTION ENDPOINT of its own container on it, which
+    /// is what answers its requests to the path that task's protection is served at
+    /// ([`super::task_protection_endpoint`]).
+    #[must_use]
+    pub fn with_task_protection(mut self, protection: TaskProtectionEndpoint) -> Self {
+        self.protection = Some(protection);
         self
     }
 
@@ -534,7 +557,8 @@ impl ContainerHttpClient {
     pub fn fetch(&self, program: &str, arguments: &[String]) -> Option<FetchedDocument> {
         let client = HttpClient::invoked(program)?;
         let request = read_request(program, arguments)?;
-        let (path, outcome) = self.requested(&request.method, &request.url)?;
+        let (path, outcome) =
+            self.requested_carrying(&request.method, &request.url, request.body.as_deref())?;
         match outcome {
             // The request line went out and nothing came back: no security group on the
             // destination's interface names this packet, so the client is left waiting for an
@@ -574,6 +598,23 @@ impl ContainerHttpClient {
     /// ([`super::container_consumption`]).
     #[must_use]
     pub fn requested(&self, method: &str, url: &str) -> Option<(String, RequestOutcome)> {
+        self.requested_carrying(method, url, None)
+    }
+
+    /// The same answer for a request CARRYING a body: `body` is what the request sends, which a
+    /// server that acts on one is given — the protection a program inside the task asks for of
+    /// the agent's own API ([`super::task_protection_endpoint`]) is stated in such a body.
+    ///
+    /// A server that takes no body answers the same for a request carrying one as for a request
+    /// carrying none, which is every server of a workload this emulator holds a document store
+    /// for.
+    #[must_use]
+    pub fn requested_carrying(
+        &self,
+        method: &str,
+        url: &str,
+        body: Option<&str>,
+    ) -> Option<(String, RequestOutcome)> {
         let (destination, port, path) = self.addressed(url)?;
         // WHERE the request is answered from: the task's own endpoints for the link-local
         // address they are served at inside the task, this task's own servers for
@@ -584,21 +625,35 @@ impl ContainerHttpClient {
             // the request itself rather than through the records the account's workloads
             // publish servers in.
             Destination::TaskLinkLocal => {
-                // TWO endpoints are served at that one address inside the task, each answering
-                // its own paths: the task's credentials, and the metadata of the container and
-                // its task. The credentials endpoint answers nothing for a path that is not its
-                // task's own, so the metadata endpoint beside it answers that request — as the
-                // agent does, which holds no credential document at any other path.
-                if self.credentials.is_none() && self.metadata.is_none() {
+                // THREE endpoints are served at that one address inside the task, each
+                // answering its own paths: the task's protection, the task's credentials, and
+                // the metadata of the container and its task. Each answers nothing for a path
+                // that is not its own, so the metadata endpoint — which holds a document at
+                // every other path of the address — answers what the two before it do not, as
+                // the agent does.
+                if self.protection.is_none()
+                    && self.credentials.is_none()
+                    && self.metadata.is_none()
+                {
                     return None;
                 }
-                // The request line this client puts on the connection, which is what it sends.
-                self.accounting
-                    .record_network_sent(method.len().saturating_add(path.len()));
+                // The request line this client puts on the connection, which is what it sends,
+                // and the body it carries with it.
+                self.accounting.record_network_sent(
+                    method
+                        .len()
+                        .saturating_add(path.len())
+                        .saturating_add(body.map_or(0, str::len)),
+                );
                 let answered = self
-                    .credentials
+                    .protection
                     .as_ref()
-                    .and_then(|credentials| credentials.serve(method, &path))
+                    .and_then(|protection| protection.answer(method, &path, body))
+                    .or_else(|| {
+                        self.credentials
+                            .as_ref()
+                            .and_then(|credentials| credentials.serve(method, &path))
+                    })
                     .or_else(|| {
                         self.metadata
                             .as_ref()

@@ -260,14 +260,16 @@ impl StatedPerOperation {
 /// walk answers in its own envelope.
 ///
 /// The collecting half is the tree's shared one,
-/// `service_common::validation::refusing_violations_with_mapped_echoes_and_leaves`: ONE read
+/// `service_common::validation`'s
+/// `refusing_violations_with_mapped_echoes_and_leaves_rendering_up_to`: ONE read
 /// of the request yields the framework's own violations (the protocol's deserializer for an
 /// absent `@required` member, `constraints::validate` over the built input), each paired with
 /// how a clause can state the value it is about, plus the request's own lists — the value a
 /// clause stated at a list member needs and no violation carries — and its own leaves, the
 /// value a member this service judges itself carried. Nothing is re-checked here, and
 /// no second copy of that walk lives in this crate: both halves are bounded where those
-/// bounds are stated.
+/// bounds are stated, under the two ceilings this service states from its own model
+/// ([`MAX_RENDERED_POSITIONS`], [`MAX_RENDERED_COLLECTION`]).
 ///
 /// Only the READ is about the operation: everything done with what it yields is
 /// [`stated_from_the_request`], one body for all of this service's operations rather than one
@@ -278,11 +280,46 @@ fn stated_refusal<O: Operation>(
     req: &RtRequest,
 ) -> Option<(Vec<Violation>, Refused)> {
     let (echoed, lists, leaves) =
-        ::service_common::validation::refusing_violations_with_mapped_echoes_and_leaves::<O>(
-            protocol, req,
+        ::service_common::validation::refusing_violations_with_mapped_echoes_and_leaves_rendering_up_to::<O>(
+            protocol,
+            req,
+            MAX_RENDERED_POSITIONS,
+            MAX_RENDERED_COLLECTION,
         );
     stated_from_the_request(echoed, &lists, &leaves, O::INPUT_SCHEMA, O::NAME)
 }
+
+/// The elements the largest collection of this model admits
+/// (`smithy_query(query="shape", shape="ProductAttributeValueList")`: a list of `Value` with
+/// `@length(1, 6000)`, the largest maximum any collection of this model declares).
+const MAX_COLLECTION_ELEMENTS: usize = 6_000;
+
+/// The characters the element of that collection admits (`Value`, `@length(0, 1024)` — the
+/// shape every filter value of this model targets).
+const MAX_COLLECTION_ELEMENT: usize = 1_024;
+
+/// The member POSITIONS the collecting walk may reach while rendering the value a clause of
+/// this service quotes, stated here rather than taken from the shared walk's own default.
+///
+/// A COLLECTION renders only from the children the walk reached, so the ceiling covers the
+/// largest collection this MODEL admits plus the one element a refused request carries past
+/// that maximum ([`MAX_COLLECTION_ELEMENTS`] + 1), and the members such a request carries
+/// beside that list occupy the rest — rounded up to leave that room. A MODEL constant, not a
+/// request-sized one: past it the shared walk keeps the framework's own count summary, which
+/// is the fail-safe direction.
+const MAX_RENDERED_POSITIONS: usize = 8_192;
+
+/// The bytes ONE collection's rendering — and with it one value a clause of this service
+/// quotes — is kept up to, stated here rather than taken from the shared walk's own default.
+///
+/// A clause of this service about a collection member quotes the collection the request
+/// carried, rendered `[<element>, <element>, …]`, so the ceiling is that rendering of the
+/// largest collection this model admits past its own maximum: one element more than
+/// [`MAX_COLLECTION_ELEMENTS`], each of [`MAX_COLLECTION_ELEMENT`] characters, each separated
+/// by two more, inside the two brackets. A MODEL constant for the same reason the position
+/// count is, and past it the framework's own count summary stands.
+const MAX_RENDERED_COLLECTION: usize =
+    (MAX_COLLECTION_ELEMENTS + 1) * (MAX_COLLECTION_ELEMENT + 2) + 2;
 
 /// [`stated_refusal`] over what one read of the request yielded: the violations with their
 /// echoes, the collections a clause may quote, and the request's own leaves — none of which

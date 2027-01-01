@@ -55,10 +55,10 @@ fn kind_sentence(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
 }
 
-/// The sentence the DISTRIBUTION configuration's own read carries: the ARN alone, as its
-/// sibling family's read reports one.
+/// The sentence the DISTRIBUTION configuration's own read carries: the kind its ARN
+/// identifies, as every other route that resolves one of them reports it.
 fn distribution_sentence(arn: &str) -> String {
-    arn_sentence(arn)
+    kind_sentence("DistributionConfiguration", arn)
 }
 
 /// One emulator with an empty store, mounted exactly as the router mounts it.

@@ -1,15 +1,50 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchModifyIpamRoutingPolicyRegistrations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchModifyIpamRoutingPolicyRegistrations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: applies a BATCH of routing policy registration changes to one IPAM internet
+//! registry association — "you can create, update, or delete Route Origin Authorizations (ROAs)
+//! in batch" — by reading the changes out of `DeltaJson`, applying each to the registrations the
+//! association holds, and answering the one delta that records the whole batch. This is the ONLY
+//! file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchModifyIpamRoutingPolicyRegistrations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "The batch modifications to apply, in JSON format" (`DeltaJson`) carries no documented schema,
+//! so the one this crate reads is the one it WRITES: each change is the object
+//! `CreateIpamRoutingPolicyRegistration` and `DeleteIpamRoutingPolicyRegistration` record a
+//! single change as in their own delta — an `action` naming what is being done to the prefix, the
+//! `cidr` it is done to, and for a change that publishes an authorization the `asns` authorized
+//! to originate it, its `maxLength` and whether more specific announcements are permitted. A
+//! request may carry one such object or an array of them, so a caller echoing a delta it was
+//! handed back is reading the same shape it was given.
+//!
+//! A change to a prefix the association holds no registration for CREATES one
+//! (`create-in-progress`, the clock owing `create-complete`); one to a prefix it does hold
+//! re-publishes that authorization (`update-in-progress`, owing `update-complete`); and a
+//! `delete` WITHDRAWS it (`delete-in-progress`, owing `delete-complete`) — the same states and
+//! the same spans the single-registration writes leave behind, since a batch is those writes made
+//! together.
+//!
+//! The refusals, in the order the service answers them: a `DryRun` request a caller holds the
+//! permissions for is `DryRunOperation` and writes nothing, answered before any parameter is
+//! resolved — the recorded behaviour of this operation, which answers it even for a request whose
+//! association id is malformed: the flag asks whether the CALLER holds the permissions, which
+//! nothing else in the request bears on. Then something that is not an
+//! `IpamInternetRegistryAssociationId` at all is
+//! `InvalidIpamInternetRegistryAssociationId.Malformed`, a `DeltaJson` the request left empty is
+//! `MissingParameter`, and one that is not a batch of changes this service can read — not JSON,
+//! too many changes, an action outside the three, a `cidr` that is no address prefix, an `asns`
+//! entry that is no ASN, a `maxLength` shorter than the prefix — is `InvalidParameterValue`, all
+//! before anything is resolved; then a well-formed association id this account holds no
+//! association for is `InvalidIpamInternetRegistryAssociationId.NotFound`, an association whose
+//! delegated RPKI setup is not enabled is `IncorrectState`, a change acting on a prefix the
+//! association holds no registration for is `InvalidCidr.NotFound`, and a change that would
+//! invalidate a live announcement is `OperationNotPermitted` unless `Force` is set — "forces the
+//! batch modification even if individual changes conflict with announced routes" (`Force`), the
+//! conflict [`crate::state::ComAmazonawsEc2Amazonec2State::unauthorized_announced_asns`] defines
+//! for every write that publishes an authorization.
+//!
+//! The batch is ALL OR NOTHING: every change is read and every refusal above is asked before the
+//! first one is written, so a batch that cannot be applied whole leaves the association exactly
+//! as it was.
 //!
 //! ## Shape of an operation
 //!
@@ -74,6 +109,64 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state;
+
+/// The `action` of a change that PUBLISHES an authorization for a prefix the association holds
+/// none for — the word `CreateIpamRoutingPolicyRegistration` records its own change under.
+const BATCH_ACTION_CREATE: &str = "create";
+
+/// The `action` of a change that re-publishes an authorization the association already holds.
+const BATCH_ACTION_UPDATE: &str = "update";
+
+/// The `action` of a change that WITHDRAWS an authorization — the word
+/// `DeleteIpamRoutingPolicyRegistration` records its own change under.
+const BATCH_ACTION_DELETE: &str = "delete";
+
+/// The actions a batch change may name. A batch "can create, update, or delete Route Origin
+/// Authorizations (ROAs)" (`BatchModifyIpamRoutingPolicyRegistrations`), so these three are the
+/// whole set, and anything else is a value this service cannot apply.
+const BATCH_ACTIONS: [&str; 3] = [BATCH_ACTION_CREATE, BATCH_ACTION_UPDATE, BATCH_ACTION_DELETE];
+
+/// The most changes one batch may carry.
+///
+/// A capacity bound of this emulator rather than an AWS quota: every change is read and applied
+/// under one hold of the state lock, and the count comes from a REQUEST, so it has to be finite.
+/// Bounded by the number of registrations one association can hold in the first place
+/// ([`crate::state::MAX_STORED_RECORDS_PER_STORE`] is that ceiling), well above anything a batch
+/// plausibly needs.
+const MAX_BATCH_CHANGES: usize = 100;
+
+/// One change a batch asks for, as this service reads it out of `DeltaJson`.
+///
+/// Read ONCE, before anything is written, so every refusal the batch earns is answered before the
+/// association is touched — which is what makes the batch all or nothing.
+#[derive(Debug, Clone)]
+struct BatchChange {
+    /// Which of [`BATCH_ACTIONS`] this change asks for.
+    action: String,
+    /// The prefix it acts on, in the canonical form the store keys registrations by.
+    cidr: String,
+    /// "The Autonomous System Numbers (ASNs) authorized to originate the prefix"
+    /// (`IpamRoutingPolicyRegistration$Asns`) — empty for a `delete`, which authorizes nothing.
+    asns: Vec<String>,
+    /// "The maximum prefix length that the ASNs are authorized to announce" (`$MaxLength`), or
+    /// `None` when the change named none, which defaults to the prefix's own length.
+    max_length: Option<i32>,
+    /// "Specifies whether to permit more specific route announcements than the CIDR prefix"
+    /// (`$PermitMoreSpecificAnnouncements`), or `None` for a change that named none, which is the
+    /// documented default of `false`.
+    permit_more_specific_announcements: Option<bool>,
+    /// "The description of the routing policy registration" (`$Description`), when the change
+    /// carries one.
+    description: Option<String>,
+}
+
+impl BatchChange {
+    /// Whether this change PUBLISHES an authorization rather than withdrawing one.
+    fn publishes(&self) -> bool {
+        self.action != BATCH_ACTION_DELETE
+    }
+}
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -142,18 +235,476 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchModifyIpamRoutingPolicyRegistrations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchModifyIpamRoutingPolicyRegistrationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchModifyIpamRoutingPolicyRegistrations"))
+        // `ctx` carries request metadata only; this operation reads none of it — the association
+        // and every prefix are named in the request, and a registration carries no Region member
+        // of its own. The store is reached through the engine held on `self`.
+        let _ = ctx;
+
+        // "Checks whether you have the required permissions for the operation, without actually
+        // making the request" (`DryRun`): a question about the CALLER, which nothing else in the
+        // request bears on, so it is answered FIRST — the recorded behaviour of this operation,
+        // which answers `DryRunOperation` even for a request whose association id is malformed.
+        // Every caller of this emulator is permitted, and nothing is written.
+        if input.dry_run == Some(true) {
+            return Err(state::dry_run_operation());
+        }
+
+        // The request's own FORM first, before anything is resolved and before the DryRun arm
+        // below: "not an id of this kind at all" is a malformed request rather than an
+        // association that does not exist, and a batch this service cannot read is a malformed
+        // request rather than a registration that does not exist.
+        let association_id = input.ipam_internet_registry_association_id.as_str();
+        if !state::ipam_internet_registry_association_id_is_well_formed(association_id) {
+            return Err(state::invalid_ipam_internet_registry_association_id_malformed(
+                association_id,
+            ));
+        }
+        // `DeltaJson` is modelled `@required` and `clientOptional`, so a request that left it out
+        // reaches this handler as an empty string, which is a missing parameter rather than an
+        // empty batch.
+        if input.delta_json.is_empty() {
+            return Err(state::missing_parameter(
+                "The request must contain the parameter DeltaJson",
+            ));
+        }
+        let changes = read_batch_changes(&input.delta_json)?;
+
+        // "A unique, case-sensitive identifier to ensure that the operation completes no more
+        // than one time" (`ClientToken`): the token is retained for the process's lifetime, so
+        // its length is held to the bound every client token in this crate is.
+        if input
+            .client_token
+            .as_ref()
+            .is_some_and(|token| token.chars().count() > state::MAX_CLIENT_TOKEN_CHARS)
+        {
+            return Err(state::invalid_parameter_value(format!(
+                "clientToken accepts at most {} characters",
+                state::MAX_CLIENT_TOKEN_CHARS
+            )));
+        }
+
+        // The batch, the token and the permission question have all been answered above.
+        let handle = state::require_service_state(&*self.engine)?;
+        let mut store = handle.lock();
+        // The clock first: an association whose enable, a registration whose terminal state or a
+        // delta whose `published` has fallen due is already there, so every question below is
+        // asked of the state the store is ACTUALLY in.
+        store.materialize_due_transitions();
+
+        // Idempotency: "if this token matches a previous request, the operation ignores the
+        // request, but does not return an error" (`ClientToken`) — one token names the one delta
+        // its call minted, so a replay answers that delta and changes nothing.
+        if let Some(delta_id) = input.client_token.as_deref().and_then(|token| {
+            store
+                .ipam_routing_policy_registration_delta_client_tokens
+                .get(token)
+                .cloned()
+        }) {
+            return store
+                .ipam_routing_policy_registration_delta(&delta_id)
+                .map(
+                    |record| BatchModifyIpamRoutingPolicyRegistrationsOutput {
+                        ipam_routing_policy_registration_delta: Some(record.view.clone()),
+                    },
+                )
+                .ok_or_else(|| {
+                    state::internal_error(format!(
+                        "a client token names the routing policy registration delta \
+                         '{delta_id}', which is not stored"
+                    ))
+                });
+        }
+
+        // The association the batch belongs to: an id this account holds no association for is
+        // refused with the association's own `NotFound` code, and an association whose delegated
+        // RPKI setup has not been enabled cannot publish or withdraw a ROA at all — the
+        // precondition `CreateIpamRoutingPolicyRegistration` holds one write to, held here to a
+        // batch of them, with the state read from the STORE.
+        state::require_known_ipam_internet_registry_association(&store, association_id)?;
+        let held_state = store
+            .ipam_internet_registry_association(association_id)
+            .map(|record| record.state().to_string())
+            .unwrap_or_default();
+        if held_state != state::IPAM_INTERNET_REGISTRY_ASSOCIATION_STATE_ENABLE_COMPLETE {
+            return Err(state::ipam_internet_registry_association_incorrect_state(
+                association_id,
+                &held_state,
+            ));
+        }
+
+        // Every change is resolved against the association BEFORE the first one is written, so a
+        // batch that cannot be applied whole leaves the association exactly as it was: a change
+        // that acts on an authorization the association does not hold is refused with the
+        // prefix's own `NotFound`, and one that would invalidate a live announcement needs
+        // `Force`.
+        let force = input.force.unwrap_or(false);
+        for change in &changes {
+            let held_live = store
+                .ipam_routing_policy_registration(association_id, &change.cidr)
+                .filter(|registration| {
+                    registration.state()
+                        != state::IPAM_ROUTING_POLICY_REGISTRATION_STATE_DELETE_COMPLETE
+                });
+            if change.acts_on_a_held_registration() && held_live.is_none() {
+                return Err(state::ipam_routing_policy_registration_not_found(
+                    association_id,
+                    &change.cidr,
+                ));
+            }
+            if change.publishes() {
+                let unauthorized = store.unauthorized_announced_asns(&change.cidr, &change.asns);
+                if !unauthorized.is_empty() && !force {
+                    return Err(crate::scaffolded::Scaffolded::operation_not_permitted(
+                        format!(
+                            "The address range ({cidr}) is advertised from Amazon Web Services \
+                             under the ASN(s) {asns}, so a routing policy registration that does \
+                             not authorize them conflicts with an announced route. Set Force to \
+                             apply the batch anyway.",
+                            cidr = change.cidr,
+                            asns = unauthorized.join(", "),
+                        ),
+                    ));
+                }
+            }
+        }
+
+        // The delta that RECORDS the batch comes first, so every registration it changes can name
+        // it: "the ID of the most recent delta that modified this registration"
+        // (`IpamRoutingPolicyRegistration$LatestDeltaId`). One delta per CALL, which is what "the
+        // routing policy registration delta created by this batch operation" names.
+        let delta = store
+            .insert_ipam_routing_policy_registration_delta(
+                state::IpamRoutingPolicyRegistrationDeltaSpec {
+                    ipam_internet_registry_association_id: association_id.to_string(),
+                    cidrs: changes.iter().map(|change| change.cidr.clone()).collect(),
+                    delta_json: batch_delta_json(&changes, force),
+                },
+            )
+            .ok_or_else(|| {
+                state::resource_limit_exceeded(format!(
+                    "This emulator holds {held} routing policy registration deltas, which is as \
+                     many as it stores",
+                    held = store.ipam_routing_policy_registration_deltas.len(),
+                ))
+            })?;
+        let delta_id = delta.delta_id.clone().ok_or_else(|| {
+            state::internal_error(
+                "the routing policy registration delta just minted carries no DeltaId",
+            )
+        })?;
+
+        // Then the changes themselves, each left in the TRANSIENT state its kind starts in with
+        // the clock owing the terminal one — the states and the spans the single-registration
+        // writes leave behind, since a batch is those writes made together.
+        for change in &changes {
+            let held = store
+                .ipam_routing_policy_registration(association_id, &change.cidr)
+                .map(|registration| registration.view.clone());
+            let stored = change.applied_to(held, &delta_id)?;
+            if store
+                .insert_ipam_routing_policy_registration(association_id, stored)
+                .is_none()
+            {
+                return Err(state::resource_limit_exceeded(format!(
+                    "This emulator holds {held} of at most {max} bytes of caller-supplied data, \
+                     so it cannot store the routing policy registration for ({cidr})",
+                    held = store.stored_bytes(),
+                    max = state::MAX_STORED_BYTES,
+                    cidr = change.cidr,
+                )));
+            }
+        }
+
+        if let Some(token) = input.client_token.clone() {
+            // The token's own bytes, charged for the reason every byte a caller chose the length
+            // of is charged: nothing this store retains is stored uncharged.
+            store.add_stored_bytes(token.len());
+            store
+                .ipam_routing_policy_registration_delta_client_tokens
+                .insert(token, delta_id);
+        }
+
+        // "Information about the routing policy registration delta created by this batch
+        // operation": the delta as it was STORED, so the caller sees what a later report of the
+        // deltas will see rather than a value built here.
+        Ok(BatchModifyIpamRoutingPolicyRegistrationsOutput {
+            ipam_routing_policy_registration_delta: Some(delta),
+        })
     }
+}
+
+impl BatchChange {
+    /// Whether this change acts on an authorization the association must ALREADY hold: an
+    /// `update` re-publishes one and a `delete` withdraws one, so neither names anything when the
+    /// prefix holds no live registration. A `create` holds no such requirement — it publishes the
+    /// authorization, replacing whatever that prefix held, exactly as
+    /// `CreateIpamRoutingPolicyRegistration` does for one registration.
+    fn acts_on_a_held_registration(&self) -> bool {
+        self.action != BATCH_ACTION_CREATE
+    }
+
+    /// The registration record this change leaves behind, from the one the prefix held (`None`
+    /// for a prefix that held none).
+    ///
+    /// The ONE definition of what a batch change DOES to a registration: a change that publishes
+    /// stores the authorization it names with the two defaults the model documents — "default:
+    /// `false`" (`IpamRoutingPolicyRegistration$PermitMoreSpecificAnnouncements`) and the
+    /// prefix's own length for a change naming no maximum ("if not specified, defaults to the
+    /// prefix length of the CIDR (exact match only)") — while a `delete` keeps the authorization
+    /// as it stands and only moves its state, since a withdrawal changes nothing about what was
+    /// authorized. Every one of them names the delta that recorded it and is left in the
+    /// transient state with the clock owing the terminal one.
+    fn applied_to(
+        &self,
+        held: Option<IpamRoutingPolicyRegistration>,
+        delta_id: &str,
+    ) -> Result<
+        state::IpamRoutingPolicyRegistrationRecord,
+        BatchModifyIpamRoutingPolicyRegistrationsError,
+    > {
+        let (state_now, state_next) = match self.action.as_str() {
+            BATCH_ACTION_DELETE => (
+                state::IPAM_ROUTING_POLICY_REGISTRATION_STATE_DELETE_IN_PROGRESS,
+                state::IPAM_ROUTING_POLICY_REGISTRATION_STATE_DELETE_COMPLETE,
+            ),
+            BATCH_ACTION_UPDATE => (
+                state::IPAM_ROUTING_POLICY_REGISTRATION_STATE_UPDATE_IN_PROGRESS,
+                state::IPAM_ROUTING_POLICY_REGISTRATION_STATE_UPDATE_COMPLETE,
+            ),
+            _ => (
+                state::IPAM_ROUTING_POLICY_REGISTRATION_STATE_CREATE_IN_PROGRESS,
+                state::IPAM_ROUTING_POLICY_REGISTRATION_STATE_CREATE_COMPLETE,
+            ),
+        };
+        let authorized = if self.publishes() {
+            let prefix_length = state::cidr_block_prefix_length(&self.cidr)
+                .and_then(|length| i32::try_from(length).ok())
+                .ok_or_else(|| {
+                    state::internal_error(format!(
+                        "the canonical prefix '{cidr}' carries no prefix length",
+                        cidr = self.cidr,
+                    ))
+                })?;
+            IpamRoutingPolicyRegistration {
+                cidr: Some(self.cidr.clone()),
+                asns: Some(self.asns.clone()),
+                permit_more_specific_announcements: Some(
+                    self.permit_more_specific_announcements.unwrap_or(false),
+                ),
+                max_length: Some(self.max_length.unwrap_or(prefix_length)),
+                description: self.description.clone(),
+                latest_delta_id: None,
+                state: None,
+            }
+        } else {
+            held.unwrap_or_else(|| IpamRoutingPolicyRegistration {
+                cidr: Some(self.cidr.clone()),
+                ..IpamRoutingPolicyRegistration::default()
+            })
+        };
+        Ok(state::IpamRoutingPolicyRegistrationRecord {
+            view: IpamRoutingPolicyRegistration {
+                cidr: Some(self.cidr.clone()),
+                latest_delta_id: Some(delta_id.to_string()),
+                state: Some(state_now.to_string()),
+                ..authorized
+            },
+            pending: Some(state::PendingStateMove::starting_now(state_next)),
+        })
+    }
+}
+
+/// The changes `delta_json` asks for, or the refusal the request earns.
+///
+/// "The batch modifications to apply, in JSON format" (`DeltaJson`) carries no documented schema,
+/// so what is read is the shape this crate WRITES a delta's own specification in: one change
+/// object, or an array of them. Everything is read and refused HERE, before the store is
+/// touched, which is what lets the batch be all or nothing.
+fn read_batch_changes(
+    delta_json: &str,
+) -> Result<Vec<BatchChange>, BatchModifyIpamRoutingPolicyRegistrationsError> {
+    let document: ::serde_json::Value = ::serde_json::from_str(delta_json).map_err(|_| {
+        state::invalid_parameter_value(
+            "Invalid value for DeltaJson. It must be a JSON object describing one batch \
+             modification, or an array of them",
+        )
+    })?;
+    let entries: Vec<&::serde_json::Value> = match &document {
+        ::serde_json::Value::Array(entries) => entries.iter().collect(),
+        ::serde_json::Value::Object(_) => vec![&document],
+        _ => {
+            return Err(state::invalid_parameter_value(
+                "Invalid value for DeltaJson. It must be a JSON object describing one batch \
+                 modification, or an array of them",
+            ));
+        }
+    };
+    // The COUNT is bounded before any work proportional to it: every change is read, resolved and
+    // applied under one hold of the state lock.
+    if entries.len() > MAX_BATCH_CHANGES {
+        return Err(state::invalid_parameter_value(format!(
+            "The request carries {count} batch modifications, above the maximum of \
+             {MAX_BATCH_CHANGES}",
+            count = entries.len(),
+        )));
+    }
+    if entries.is_empty() {
+        return Err(state::invalid_parameter_value(
+            "Invalid value for DeltaJson. It must name at least one batch modification",
+        ));
+    }
+    entries.into_iter().map(read_batch_change).collect()
+}
+
+/// One change of a batch, with every value the request may not name checked first. See
+/// [`read_batch_changes`], its one caller.
+fn read_batch_change(
+    entry: &::serde_json::Value,
+) -> Result<BatchChange, BatchModifyIpamRoutingPolicyRegistrationsError> {
+    let Some(object) = entry.as_object() else {
+        return Err(state::invalid_parameter_value(
+            "Invalid value for DeltaJson. Each batch modification must be a JSON object",
+        ));
+    };
+    let text = |name: &str| {
+        object
+            .get(name)
+            .and_then(::serde_json::Value::as_str)
+            .map(str::to_string)
+    };
+
+    // What is being done to the prefix. A batch "can create, update, or delete Route Origin
+    // Authorizations (ROAs)", so a change naming anything else — or naming nothing — asks for
+    // work this operation does not do.
+    let action = text("action").unwrap_or_default();
+    if !BATCH_ACTIONS.contains(&action.as_str()) {
+        return Err(state::invalid_parameter_value(format!(
+            "Invalid value '{action}' for action. It must be one of {actions}",
+            actions = BATCH_ACTIONS.join(", "),
+        )));
+    }
+
+    // The prefix it is done to, canonicalised by the one reader of a publicly routable prefix of
+    // either family — the form the store keys registrations by, so a change naming one prefix
+    // with its host bits set still reaches the one registration.
+    let requested_cidr = text("cidr").unwrap_or_default();
+    let cidr = state::canonical_byoip_cidr(&requested_cidr).map_err(|_| {
+        state::invalid_parameter_value(format!(
+            "Invalid value '{requested_cidr}' for cidr. It must be an address range in CIDR \
+             notation"
+        ))
+    })?;
+
+    // "The Autonomous System Numbers (ASNs) authorized to originate the prefix": a change that
+    // publishes an authorization authorizes at least one ASN, and each entry is held to the form
+    // every ASN-taking member of this crate is held to. A `delete` authorizes nothing, so it
+    // names no ASN.
+    let mut asns: Vec<String> = Vec::new();
+    for asn in object
+        .get("asns")
+        .and_then(::serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(asn) = asn.as_str() else {
+            return Err(state::invalid_parameter_value(
+                "Invalid value for asns. Each entry must be a public 2-byte or 4-byte ASN",
+            ));
+        };
+        state::require_well_formed_byoasn("Asn", asn)?;
+        asns.push(asn.to_string());
+    }
+    if action != BATCH_ACTION_DELETE && asns.is_empty() {
+        return Err(state::invalid_parameter_value(
+            "Invalid value '' for asns. It must name at least one public 2-byte or 4-byte ASN",
+        ));
+    }
+
+    // "The maximum prefix length that the ASNs are authorized to announce. Must be greater than
+    // or equal to the prefix length of the CIDR" (`MaxLength`), bounded by the model's own
+    // `range 0..48` for the member this value ends up in.
+    let max_length = match object.get("maxLength") {
+        None => None,
+        Some(value) => {
+            let Some(max_length) = value.as_i64().and_then(|max| i32::try_from(max).ok()) else {
+                return Err(state::invalid_parameter_value(
+                    "Invalid value for maxLength. It must be a prefix length",
+                ));
+            };
+            let prefix_length = state::cidr_block_prefix_length(&cidr)
+                .and_then(|length| i32::try_from(length).ok())
+                .unwrap_or_default();
+            if max_length < prefix_length || max_length > MAX_IPAM_ROUTING_POLICY_MAX_LENGTH {
+                return Err(state::invalid_parameter_value(format!(
+                    "Invalid value '{max_length}' for maxLength. It must be between the prefix \
+                     length of the CIDR ({cidr}) and {MAX_IPAM_ROUTING_POLICY_MAX_LENGTH}"
+                )));
+            }
+            Some(max_length)
+        }
+    };
+
+    Ok(BatchChange {
+        action,
+        cidr,
+        asns,
+        max_length,
+        permit_more_specific_announcements: object
+            .get("permitMoreSpecificAnnouncements")
+            .and_then(::serde_json::Value::as_bool),
+        description: text("description"),
+    })
+}
+
+/// The largest `MaxLength` a routing policy registration may carry: the upper bound of the
+/// model's own `range 0..48` on `IpamRoutingPolicyRegistrationMaxLength`
+/// (`smithy_query(query="shape",shape="IpamRoutingPolicyRegistration",member="MaxLength")`). The
+/// values inside `DeltaJson` reach this handler without that boundary check, since they are text
+/// rather than modelled members, so the bound is held here.
+const MAX_IPAM_ROUTING_POLICY_MAX_LENGTH: i32 = 48;
+
+/// "The JSON specification describing the changes applied in this delta"
+/// (`IpamRoutingPolicyRegistrationDelta$DeltaJson`) for a whole batch: the changes as this
+/// service READ them, in the order they were applied, each carrying the values the registration
+/// was stored with and whether the caller forced the batch.
+///
+/// Built from the changes rather than echoed from the request, for the reason
+/// `crate::ops::create_ipam_routing_policy_registration` builds its own: a delta describes what
+/// was APPLIED, so a caller reading it back sees the canonical prefix and the values the store
+/// holds, not the text it sent.
+fn batch_delta_json(changes: &[BatchChange], force: bool) -> String {
+    let applied: Vec<::serde_json::Value> = changes
+        .iter()
+        .map(|change| {
+            let mut entry = ::serde_json::Map::new();
+            entry.insert(
+                "action".to_string(),
+                ::serde_json::Value::from(change.action.as_str()),
+            );
+            entry.insert(
+                "cidr".to_string(),
+                ::serde_json::Value::from(change.cidr.as_str()),
+            );
+            if change.publishes() {
+                entry.insert(
+                    "asns".to_string(),
+                    ::serde_json::Value::from(change.asns.clone()),
+                );
+                if let Some(max_length) = change.max_length {
+                    entry.insert("maxLength".to_string(), ::serde_json::Value::from(max_length));
+                }
+                if let Some(permit) = change.permit_more_specific_announcements {
+                    entry.insert(
+                        "permitMoreSpecificAnnouncements".to_string(),
+                        ::serde_json::Value::from(permit),
+                    );
+                }
+            }
+            ::serde_json::Value::Object(entry)
+        })
+        .collect();
+    let mut batch = ::serde_json::Map::new();
+    batch.insert("changes".to_string(), ::serde_json::Value::Array(applied));
+    batch.insert("force".to_string(), ::serde_json::Value::from(force));
+    ::serde_json::Value::Object(batch).to_string()
 }

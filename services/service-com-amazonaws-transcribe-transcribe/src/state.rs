@@ -97,7 +97,10 @@
 //! a header at the front, so the leading bytes of the object a start was pointed at are
 //! read and the rate is taken from that declaration, which is what a finished job of
 //! every family that carries the member reports where the request declared no rate of
-//! its own (see [`media_sample_rate_of`] and [`determined_media_sample_rate`]).
+//! its own — and a rate the request DID declare that the file's own header contradicts
+//! ends the job `FAILED` exactly as a contradicted format does (see
+//! [`audio_sample_rate_of`], [`determined_media_sample_rate`] and
+//! [`media_failure_reason`]).
 //! The SETTINGS a finished job ran with are of the first kind as well: a job that has
 //! run reports the options the service switched on or off for it, at the value they ran
 //! at, so a request that asked for neither reads them back off rather than absent
@@ -185,12 +188,13 @@
 //! its own, so the location a start names is RESOLVED against it before any record is
 //! stored ([`resolve_media_objects`]) — a start pointed at an object that store says is
 //! not there is refused, and a job whose media the store does answer for is accepted
-//! and then judged by what that media is ([`media_failure_reason`]): the one per-media
-//! failure this emulator can establish without decoding audio is a `MediaFormat` the
-//! stored object's own name contradicts, and a job of it ends in the service's own
+//! and then judged by what that media is ([`media_failure_reason`]): the per-media
+//! failures this emulator can establish without decoding audio are a `MediaFormat` the
+//! stored object's own name contradicts and a `MediaSampleRateHertz` the audio's own
+//! container header contradicts, and a job of either ends in the service's own
 //! modelled `FAILED` state with that `FailureReason`. What the stored audio DECLARES
 //! about itself is read from the same object at the same moment — the sample rate its
-//! container header states ([`media_sample_rate_of`]) — so a finished job reports the
+//! container header states ([`audio_sample_rate_of`]) — so a finished job reports the
 //! rate of the media it processed. With no Amazon S3 mounted to ask,
 //! nothing is known about the media and nothing is refused or failed on an assumption.
 

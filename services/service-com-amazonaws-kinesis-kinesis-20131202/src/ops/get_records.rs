@@ -379,11 +379,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
         // The iterator already names the stream, so a `StreamARN` beside it has to name the
-        // same one rather than silently reading another stream's shard.
+        // same one rather than silently reading another stream's shard — the refusal this
+        // service states for a request that names two different streams
+        // ([`crate::state::stream_identifier_mismatch_message`]), naming the stream the
+        // iterator was issued for and the name the request's own ARN carries.
         if let Some(stream_arn) = input.stream_arn.as_deref() {
             if stream_arn != stream.arn {
                 return Err(invalid_argument(
-                    crate::state::ITERATOR_STREAM_MISMATCH_MESSAGE.to_string(),
+                    crate::state::stream_identifier_mismatch_message(&stream.name, stream_arn),
                 ));
             }
         }

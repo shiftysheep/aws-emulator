@@ -189,7 +189,7 @@ fn a_handle_addresses_its_record_through_the_path_that_record_is_on() {
         // included: the other-path sentence belongs to the entry and not to the operation, and
         // neither the value's form nor the path the operation addresses reaches it.
         assert_eq!(
-            acknowledgement_entry_failure_message(refused),
+            record_entry_failure_message(refused, "another-handle"),
             format!(
                 "The receipt handle was returned by {}.",
                 expected.receive_operation()
@@ -434,19 +434,16 @@ fn delivery_begins_at_the_configured_position_raised_to_the_trim_horizon() {
 
 /// RULE: a receipt handle a queue holds no record under resolves on NEITHER record path, however
 /// the value is written — so the entry carrying it fails — and the sentence it is reported in is
-/// the one its batch FAMILY words that whole class with: an acknowledgement states ONE fixed
-/// sentence for it, whatever the value looks like and whichever record path it addresses, while a
-/// visibility update and the restore select between two sentences of their own on the FORM of the
-/// value — a value written as one of the tokens a receive hands a handle out as quoted back, and
-/// the fixed invalid-input one for any other value — whichever path they address.
+/// selected on the FORM of the value alone, on every operation of the surface and whichever record
+/// path it addresses: a value written as one of the tokens a receive hands a handle out as is
+/// quoted back, and any other value earns the fixed invalid-input sentence.
 #[test]
 fn a_handle_the_queue_holds_no_record_under_resolves_on_no_path_and_earns_its_sentence() {
-    // The three sentences, spelled out rather than borrowed: the text is what a client matches on.
+    // The two sentences, spelled out rather than borrowed: the text is what a client matches on.
     // The quoted one is fixed text around the one value the entry carried.
     let quoted =
         |value: &str| format!("The input receipt handle \"{value}\" is not a valid receipt handle.");
     let not_a_token = "The input receipt handle is invalid.".to_string();
-    let acknowledged = "The receipt handle is not valid.".to_string();
 
     let now = anchor() + Duration::from_secs(10);
     let lapsed = now - Duration::from_secs(1);
@@ -535,8 +532,9 @@ fn a_handle_the_queue_holds_no_record_under_resolves_on_no_path_and_earns_its_se
                 );
             }
             // ...and the sentences that miss is reported in, spelled out here rather than borrowed
-            // from the producer. A visibility update and the restore read the value's form alone,
-            // whichever path the operation addresses.
+            // from the producer. Every operation of the surface — the acknowledgements, the
+            // visibility updates and the restore — reads the value's form alone, whichever path
+            // the operation addresses.
             let expected = if written_as_a_token {
                 quoted(&value)
             } else {
@@ -546,14 +544,6 @@ fn a_handle_the_queue_holds_no_record_under_resolves_on_no_path_and_earns_its_se
             assert_eq!(
                 stated, expected,
                 "case {case:?}: expected the entry to state {expected:?}, got {stated:?}"
-            );
-            // An acknowledgement states one fixed sentence for the whole class, so neither the
-            // form of the value nor the path it addresses changes what this entry reads.
-            let expected = acknowledged.clone();
-            let stated = acknowledgement_entry_failure_message(RecordEntry::HandleNotValid);
-            assert_eq!(
-                stated, expected,
-                "case {case:?}: expected an acknowledgement to state {expected:?}, got {stated:?}"
             );
             // The contrast on the same queue: the handle it DID issue names its record on that
             // path, so the misses above are misses of the VALUE and not of the path.

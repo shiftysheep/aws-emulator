@@ -534,10 +534,8 @@ async fn a_route_table_set_that_cannot_be_served_is_refused_with_the_code_for_it
             case: "a route table that routes for another VPC",
             params: gateway_request(&[other_table.as_str()]),
             status: 400,
-            code: ec2::state::INVALID_PARAMETER_VALUE.to_string(),
-            message: Some(format!(
-                "route table {other_table} and VPC {vpc_id} belong to different networks"
-            )),
+            code: ec2::state::INVALID_PARAMETER.to_string(),
+            message: Some(format!("{other_table} is not in {vpc_id}")),
             names: "",
         },
         RefusalCase {
@@ -554,7 +552,7 @@ async fn a_route_table_set_that_cannot_be_served_is_refused_with_the_code_for_it
             status: 400,
             code: ec2::state::INVALID_PARAMETER.to_string(),
             message: None,
-            names: "Route Table IDs",
+            names: "Route table IDs",
         },
         RefusalCase {
             case: "route tables on a Gateway Load Balancer endpoint, which has none",
@@ -568,7 +566,7 @@ async fn a_route_table_set_that_cannot_be_served_is_refused_with_the_code_for_it
             status: 400,
             code: ec2::state::INVALID_PARAMETER.to_string(),
             message: None,
-            names: "Route Table IDs",
+            names: "Route table IDs",
         },
         RefusalCase {
             case: "a route table that already reaches the service",

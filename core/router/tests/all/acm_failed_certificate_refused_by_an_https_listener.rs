@@ -19,7 +19,11 @@
 //!    (`CreateListener`, `AddListenerCertificates`, `ModifyListener`) against real Certificate
 //!    Manager certificates on one shared engine — a wider table than this suite carried.
 //! 3. The admitted counterpart, up to the load balancer appearing in that certificate's
-//!    `InUseBy`: `all/elbv2_certificate_in_use_by_acm.rs`, which stays.
+//!    `InUseBy` and the reference being given up once the listener's teardown falls due:
+//!    `services/service-com-amazonaws-acm-certificatemanager/tests/all/certificate_served_by_a_load_balancer.rs`,
+//!    the crate that OWNS the certificate, whose own test target links both services that rule
+//!    spans (the sibling module `all/elbv2_certificate_in_use_by_acm.rs` keeps only the shared
+//!    wire helpers the suites of this crate still call).
 //!
 //! It is moved rather than kept because this crate's one integration-test target links every
 //! service crate of the workspace, and its compiled code has to stay inside the link budget

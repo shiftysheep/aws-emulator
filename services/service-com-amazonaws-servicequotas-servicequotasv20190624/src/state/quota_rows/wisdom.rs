@@ -53,7 +53,7 @@ fn api_request_rate(code: &str, api_name: &str, requests_per_second: f64) -> Quo
 ///
 /// SOURCE: the recorded default-quota listing of the `wisdom` service code, which states the
 /// `QuotaCode` each quota is published under, the name AWS words it with, its limit, its
-/// adjustability and the sentence of its per-API rate class.
+/// adjustability, the sentence of its per-API rate class and the sentence of its version plane.
 ///
 /// Every row is published under the `L-` code AWS mints for it, in the order that listing
 /// publishes them. The rest of that listing's codes name no quota whose published name and
@@ -68,18 +68,23 @@ pub(in crate::state) fn wisdom_quotas() -> Vec<QuotaRow> {
         // The CONTENT READ rate, the row the recorded listing states member by member.
         api_request_rate("L-B5D9B610", "GetContent", 10.0),
         // The versions ONE message template may hold, at the limit the recorded listing states
-        // for this code.
-        // UNSOURCED MEMBER: that listing states this row's name and limit but no sentence for
-        // it, and this service's only sourced sentence belongs to the rate class rather than to
-        // a counted plane, so there is no class wording for this row to carry and it publishes
-        // none rather than one worded here.
-        quota("Maximum number of versions per message template", 20.0).code("L-F84C0EB2"),
-        // Two further rows of the rate class: the assistant-association DELETE and the session
-        // SEARCH.
-        // UNSOURCED MEMBER: the recorded listing states the rate of the delete but not that of
-        // the search, so the search row carries the rate this service publishes the rest of the
-        // class at rather than a figure chosen here.
+        // for this code and published as NOT adjustable — a version count is a property of the
+        // template rather than a ceiling an account can have raised — with the sentence that
+        // listing states under this code.
+        quota("Maximum number of versions per message template", 20.0)
+            .code("L-F84C0EB2")
+            .fixed()
+            .describe("The maximum number of versions per message template."),
+        // Five further rows of the rate class: the assistant-association DELETE, the session
+        // SEARCH, the import-job START, the message-template VERSION listing and the
+        // quick-response READ, each at the rate the recorded listing publishes the class at.
+        // UNSOURCED MEMBER: that listing does not state the rate of the session search on its
+        // own, so that row carries the rate the rest of the class is published at rather than a
+        // figure chosen here.
         api_request_rate("L-869A5CB8", "DeleteAssistantAssociation", 10.0),
         api_request_rate("L-CBEEAAE4", "SearchSessions", 10.0),
+        api_request_rate("L-64F4F8A4", "StartImportJob", 10.0),
+        api_request_rate("L-FBCC7857", "ListMessageTemplateVersions", 10.0),
+        api_request_rate("L-C9B885FB", "GetQuickResponse", 10.0),
     ]
 }

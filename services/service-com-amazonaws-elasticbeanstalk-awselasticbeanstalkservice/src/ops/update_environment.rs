@@ -281,7 +281,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // awaits anything: what the configuration it deploys owes CloudWatch Logs
         // is delivered afterwards, and that delivery calls another service and
         // RUNS the deployed application, so the guard cannot be held across it.
-        let updated = self.update(&input, &region)?;
+        self.update_the_environment(&input, &region, ctx).await
+    }
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateEnvironment<Eng> {
+    /// UPDATE the environment `input` names, from the resolution of what it
+    /// names through to the application the deployment it starts puts on the
+    /// instances — everything `UpdateEnvironment` does once IAM has let the
+    /// caller make the call at all and the environment's operations role has
+    /// been found usable.
+    ///
+    /// Split out of [`smithy_server_runtime::Operation::handle`] so the one
+    /// update path has ONE implementation: `ComposeEnvironments` — "CREATE OR
+    /// UPDATE a group of environments that each run a separate component of a
+    /// single application" — deploys the version a manifest names to the
+    /// environment that manifest already describes, and deploys it HERE, with
+    /// the request it builds from that manifest.
+    pub(crate) async fn update_the_environment(
+        &self,
+        input: &UpdateEnvironmentInput,
+        region: &str,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+    ) -> Result<UpdateEnvironmentOutput, UpdateEnvironmentError> {
+        let region = region.to_string();
+        let updated = self.update(input, &region)?;
         // The process this update starts is given the credential of the role the
         // environment's instances run as, exactly as the one a launch starts is
         // (`crate::state::application_identity`). Resolved with no store guard

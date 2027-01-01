@@ -45,7 +45,7 @@ pub(super) async fn delete_pass(
         transitions: Vec::new(),
         removing: Vec::new(),
         refused: Vec::new(),
-        held_by_another: Vec::new(),
+        re_askable: Vec::new(),
     };
     // The resources an owning service REFUSED to delete, and everything those resources need
     // ([`needed_by`]): the refusals are what the teardown reports as its failure, and what
@@ -326,10 +326,12 @@ pub(super) async fn delete_pass(
                 // sibling the refused resource has nothing to do with is deleted rather than
                 // left behind by the refusal of another.
                 //
-                // A refusal that says something ELSE still holds the resource is noted as
-                // such: that holder can itself be on its way out, so it is the one refusal a
-                // deletion re-asks ([`reattempted`]).
-                if HELD_BY_ANOTHER_RESOURCE.contains(&refusal.code.as_str()) {
+                // A refusal that says something ELSE still holds the resource, or that the
+                // owning service is still finishing an operation on it, is noted as such: that
+                // holder can itself be on its way out and that operation finishes on the
+                // service's own clock, so those are the refusals a deletion re-asks
+                // ([`reattempted`]).
+                if re_asked_delete(&refusal.code) {
                     if !outcome.removing.is_empty() {
                         // ...and this pass has ACCEPTED the removal of a resource of its own,
                         // which can be exactly the holder the refusal names: the tasks of a
@@ -349,7 +351,7 @@ pub(super) async fn delete_pass(
                         continue;
                     }
                     outcome
-                        .held_by_another
+                        .re_askable
                         .push(outcome.resources[index].logical_id.clone());
                 }
                 let resource = &outcome.resources[index];
@@ -471,8 +473,9 @@ pub(super) const UNWIND_RETRY_DELAY: ::std::time::Duration = ::std::time::Durati
 ///
 /// Bounded for the reason the unwind's bound exists: together with [`UNWIND_RETRY_DELAY`] it
 /// has to outlast the longest span a called service takes to let a resource go, and only the
-/// one refusal class above is re-asked at all ([`super::HELD_BY_ANOTHER_RESOURCE`]), so a
-/// refusal about the resource's own state is reported rather than waited on.
+/// two refusal classes above are re-asked at all ([`super::re_asked_delete`]), so a refusal
+/// about a state of the resource that nothing in flight will change is reported rather than
+/// waited on.
 ///
 /// The count is larger than the unwind's because what releases one of these holders is a CHAIN
 /// of clock-owed spans across SERVICES rather than one resource coming up: the Auto Scaling
@@ -557,18 +560,19 @@ pub(super) enum Reask {
     /// a ROLLBACK waits out is a resource that is still COMING UP, which the owning service
     /// reports by refusing that resource's own delete.
     EveryRefusal,
-    /// Only a refusal that says something ELSE still holds the resource
-    /// ([`super::HELD_BY_ANOTHER_RESOURCE`]), and only where the pass left NO removal in
-    /// flight.
+    /// Only a refusal that says the owning service has not let the resource go yet — something
+    /// ELSE still holds it ([`super::HELD_BY_ANOTHER_RESOURCE`]), or the service is still
+    /// finishing an operation on it ([`super::BUSY_FINISHING_ITS_OWN_OPERATION`]) — and only
+    /// where the pass left NO removal in flight.
     ///
-    /// Such a holder can itself be on its way out, so the teardown waits for it; a refusal
-    /// about the resource's OWN state — a stream that is still creating, a bucket that still
-    /// holds objects — says nothing about another resource going away and is reported as it
-    /// is. And a teardown that ACCEPTED a removal already owes a pass of its own once that
-    /// removal answers ([`super::outstanding_teardown`]), which can land while this one is
-    /// still re-asking — so such a teardown is left to the pass that is owed it rather than
-    /// being re-asked across it.
-    WhileAnotherResourceHoldsIt,
+    /// Such a holder can itself be on its way out, and such an operation ends on that service's
+    /// own clock, so the teardown waits for either; a refusal about a state of the resource that
+    /// nothing in flight will change — a bucket that still holds objects — says nothing about a
+    /// resource going away and is reported as it is. And a teardown that ACCEPTED a removal
+    /// already owes a pass of its own once that removal answers
+    /// ([`super::outstanding_teardown`]), which can land while this one is still re-asking — so
+    /// such a teardown is left to the pass that is owed it rather than being re-asked across it.
+    WhileTheServiceHasNotLetGo,
 }
 
 /// [`delete_pass`], re-asked up to `attempts` times while an owning service has not let a
@@ -596,8 +600,8 @@ pub(super) async fn reattempted(
     for _ in 1..attempts.max(1) {
         let owed = match reask {
             Reask::EveryRefusal => outcome.failure.is_some(),
-            Reask::WhileAnotherResourceHoldsIt => {
-                !outcome.held_by_another.is_empty() && outcome.removing.is_empty()
+            Reask::WhileTheServiceHasNotLetGo => {
+                !outcome.re_askable.is_empty() && outcome.removing.is_empty()
             }
         };
         if !owed {

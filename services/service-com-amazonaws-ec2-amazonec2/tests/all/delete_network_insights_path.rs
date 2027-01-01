@@ -80,6 +80,19 @@ async fn analysis_start(
     .await
 }
 
+/// One `DeleteNetworkInsightsAnalysis` call naming `analysis_id`: an analysis is an analysis
+/// OF a path, so the path cannot be deleted while one of its analyses stands — the probe below
+/// takes its own analysis away again before it deletes the path.
+async fn delete_analysis(router: &MultiServiceRouter, analysis_id: &str) -> (u16, String) {
+    call(
+        router,
+        REGION,
+        "DeleteNetworkInsightsAnalysis",
+        &[param("NetworkInsightsAnalysisId", analysis_id)],
+    )
+    .await
+}
+
 /// The `<Message>` of a refusal, read out of the PARSED XML envelope: the body has to be
 /// well-formed XML and the element's own text is what is answered, so a caller-controlled
 /// value the service wrote into the markup unescaped cannot read back as the message it
@@ -235,12 +248,29 @@ async fn deleting_a_path_removes_exactly_it_and_answers_its_id() {
         let path_id = seeded[position].clone();
 
         // The path resolves BEFORE the delete: the reader below is answering about this
-        // call rather than about a path that was never stored.
+        // call rather than about a path that was never stored. The analysis it starts is an
+        // analysis OF the path, so it is deleted again before the path is — "delete the
+        // analyses before deleting the path", which is the refusal a delete earns while one
+        // of them stands.
         let (status, body) = analysis_start(&router, &path_id, "before-the-delete").await;
         assert_eq!(
             status, 200,
             "case {case:?}: the seeded path must resolve before the delete, got {status} with \
              body {body}"
+        );
+        let analysis_id = element(&body, "networkInsightsAnalysisId").unwrap_or_else(|| {
+            panic!("case {case:?}: the start must report the analysis it began: {body}")
+        });
+        let (status, body) = delete_path(&router, &path_id).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a path whose analysis still stands must not be deleted, got \
+             {status} with body {body}"
+        );
+        let (status, body) = delete_analysis(&router, &analysis_id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the analysis must be deletable, got {status} with body {body}"
         );
 
         let (status, body) = delete_path(&router, &path_id).await;

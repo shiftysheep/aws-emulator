@@ -885,16 +885,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(lift)?
             .admit_read_from(billed_index.as_deref(), units + fetched_units, now)
         {
-            return Err(ScanErrorModeled::ProvisionedThroughputExceededException(
-                crate::state::read_throughput_exceeded(
-                    &crate::state::read_throttled_resource(
-                        &region,
-                        &name,
-                        billed_index.as_deref(),
-                        throttle,
-                    ),
+            return Err(crate::state::read_throughput_exceeded(
+                &crate::state::read_throttled_resource(
+                    &region,
+                    &name,
+                    billed_index.as_deref(),
                     throttle,
                 ),
+                throttle,
+            )
+            .into_error(
+                ScanErrorModeled::ProvisionedThroughputExceededException,
+                ScanErrorModeled::ThrottlingException,
             )
             .into());
         }

@@ -412,7 +412,7 @@ fn rows() -> Vec<Row> {
             declaration: "artifacts:\n  files:\n    - never-written.txt\n",
             status: "FAILED",
             keys: vec![],
-            upload_message: "No matching artifact paths found",
+            upload_message: "no matching artifact paths found",
         },
         Row {
             case: "no artifacts section at all",

@@ -57,7 +57,8 @@ const RESULTS: &str = "GetQueryResults";
 const INVALID_PARAMETER: &str = "InvalidParameterException";
 const NOT_FOUND: &str = "ResourceNotFoundException";
 
-/// The refusal a pointer this service cannot read is answered with.
+/// The refusal a pointer this service cannot read is answered with. Written out here, not read
+/// from the crate, so a change of its wording fails this suite.
 const INVALID_POINTER: &str = "InvalidParameter Unable to deserialize token";
 
 /// The log group every case ingests into, and the two streams of it.
@@ -472,6 +473,10 @@ async fn a_pointer_that_addresses_no_record_is_refused() {
         .unwrap_or_else(|| panic!("a minted pointer reads back, got {minted}"));
 
     // (case, the pointer presented, the error code, the message)
+    let other_kind = encode_token(&json!({"kind": "GetQueryResults", "queryId": "q", "after": 0}));
+    // A pointer of this service's own encoding CUT SHORT: its payload no longer reads back, so
+    // it is a token this service cannot read like any other.
+    let cut_short = minted[..minted.len() - 12].to_string();
     let cases: Vec<(&str, String, &str, String)> = vec![
         (
             "a pointer nothing minted",
@@ -492,8 +497,14 @@ async fn a_pointer_that_addresses_no_record_is_refused() {
             INVALID_POINTER.to_string(),
         ),
         (
+            "a pointer this service minted, cut short",
+            cut_short.clone(),
+            INVALID_PARAMETER,
+            INVALID_POINTER.to_string(),
+        ),
+        (
             "a token of another kind of this service's own",
-            encode_token(&json!({"kind": "GetQueryResults", "queryId": "q", "after": 0})),
+            other_kind.clone(),
             INVALID_PARAMETER,
             INVALID_POINTER.to_string(),
         ),

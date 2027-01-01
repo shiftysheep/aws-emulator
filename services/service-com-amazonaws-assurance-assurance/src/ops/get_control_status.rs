@@ -4,8 +4,10 @@
 //!
 //! Reports the effective compliance status of a control in a project: the decisions the
 //! project holds on the control and on its requirements ([`crate::state::control_decisions`])
-//! combined with the most recent assessment of the control — of which this emulator has run
-//! none, so every requirement that still applies cannot be assessed.
+//! combined with the most recent assessment of the control ([`crate::state::assessments`]) —
+//! whose outcome, when the clock has made it due, this read is what materialises. A control no
+//! finished run has produced an outcome for is not assessed, and every requirement that still
+//! applies cannot be assessed.
 //!
 //! ## Shape of an operation
 //!
@@ -191,6 +193,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        use crate::state::assessments;
         use crate::state::control_decisions as decisions;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -199,12 +202,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        let store = state.lock();
-        let environment = store.environment(&input.environment_arn).ok_or_else(|| {
-            GetControlStatusErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: crate::state::environment_not_found_message(&input.environment_arn),
-            })
-        })?;
+        // The instant this emulator's owed transitions are measured against, read before the store
+        // is locked.
+        let now = ::service_common::clock::now(&*self.engine);
+        let at = crate::state::now();
+        let mut store = state.lock();
+        let environment = store
+            .environment_mut(&input.environment_arn)
+            .ok_or_else(|| {
+                GetControlStatusErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::environment_not_found_message(&input.environment_arn),
+                })
+            })?;
+        // The status reports "the most recent assessment of the control", so every run whose
+        // outcome the clock has already made due is materialised before it is read: that
+        // transition was owed at its own instant whether or not this call ever came.
+        environment.settle_due_assessments(now, at);
+        let environment = &*environment;
         // The control is what the status is about, and it belongs to one version of one
         // framework name, so the version is resolved before the control is.
         let framework = environment
@@ -247,7 +261,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let requirements = control.requirements.clone().unwrap_or_default();
-        let reported = decisions::control_status(
+        let mut reported = decisions::control_status(
             &requirements,
             project.control_decisions.get(&decisions::control_key(
                 &input.framework,
@@ -255,6 +269,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.control_id,
             )),
         );
+        // "Combines the most recent assessment of the control with the not-applicable decisions
+        // that you declare": the decisions gave the status above, and the last run of this control
+        // in this project is what the outcome, the explanation of each requirement and the
+        // remediation task of each gap come from.
+        let assessed = project.latest_assessment(
+            &input.framework,
+            &input.framework_version,
+            &input.control_id,
+        );
+        if let Some(assessment) = assessed {
+            assessments::apply_assessment(&mut reported, assessment);
+        }
 
         Ok(GetControlStatusOutput {
             control_id: input.control_id,
@@ -264,16 +290,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             control_group_id: Some(control.group_id.clone()),
             status: reported.status,
             // The percentage, the assessment and its time all come from "the most recent
-            // assessment of the control", and no assessment of this control has run: a control
-            // that is not assessed, or not applicable, reports no percentage at all
-            // (`GetControlStatusOutput$outcomePercentage`).
-            outcome_percentage: None,
+            // assessment of the control" — absent while no run has covered it, and absent for a
+            // run that produced no outcome at all, which is what
+            // `GetControlStatusOutput$outcomePercentage` states for a control that is not assessed
+            // or not applicable. `Double` here and `Float` on the assessment itself, so the one
+            // score is widened rather than recomputed.
+            outcome_percentage: assessed
+                .and_then(|assessment| assessment.outcome_percentage)
+                .map(f64::from),
             applicable_requirement_count: reported.applicable_requirement_count,
             excluded_requirement_count: reported.excluded_requirement_count,
             status_override: reported.status_override,
-            last_assessment_id: None,
-            last_assessed_at: None,
-            last_assessment_status: None,
+            last_assessment_id: assessed.map(|assessment| assessment.assessment_id.clone()),
+            last_assessed_at: assessed.map(|assessment| assessment.updated_at),
+            last_assessment_status: assessed.map(|assessment| assessment.status.clone()),
             requirement_statuses: reported.requirement_statuses,
         })
     }

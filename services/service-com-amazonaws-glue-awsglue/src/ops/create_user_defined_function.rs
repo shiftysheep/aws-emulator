@@ -13,7 +13,8 @@
 //! A function is a resource OF a database, so a database this catalog does not hold holds no
 //! function to create and the create is refused with `EntityNotFoundException`; a
 //! `FunctionInput` carrying no `FunctionName` names no function at all, which is
-//! `InvalidInputException`.
+//! `InvalidInputException`, as is one declaring `LAKE_FORMATION` governance without the
+//! `ArtifactLocation` that governance requires of it.
 //!
 //! ## Shape of an operation
 //!
@@ -216,6 +217,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let function_name = function_name.to_string();
+        // "The owner type" is a `PrincipalType`, so a definition declaring a value outside that
+        // enum states no owner this catalog can record and nothing is stored for it
+        // (`crate::state::owner_type_outside_set`).
+        if crate::state::owner_type_outside_set(&input.function_input) {
+            return Err(CreateUserDefinedFunctionErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(crate::state::messages::OWNER_TYPE_NOT_VALID.to_string()),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+        // "Required when `GovernanceMode` is `LAKE_FORMATION`" (`ArtifactLocation`): the
+        // location whose artifacts that governance registers and grants data access on, so a
+        // definition declaring Lake Formation governance without one describes a function whose
+        // artifacts are nowhere and nothing is stored for it
+        // (`crate::state::artifact_location_missing`).
+        let governance_mode = crate::state::declared_governance_mode(&input.function_input);
+        if crate::state::artifact_location_missing(&governance_mode, &input.function_input) {
+            return Err(CreateUserDefinedFunctionErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(
+                        crate::state::messages::LAKE_FORMATION_ARTIFACT_LOCATION_REQUIRED
+                            .to_string(),
+                    ),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
@@ -237,9 +268,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 CreateUserDefinedFunctionErrorModeled::AlreadyExistsException(
                     AlreadyExistsException {
-                        message: Some(crate::state::messages::function_already_exists(
-                            &function_name,
-                        )),
+                        message: Some(
+                            crate::state::messages::FUNCTION_ALREADY_EXISTS.to_string(),
+                        ),
                     },
                 )
                 .into(),

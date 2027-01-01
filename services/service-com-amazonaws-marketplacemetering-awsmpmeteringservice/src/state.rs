@@ -187,6 +187,30 @@ pub struct Registration {
     pub registered_at: SystemTime,
 }
 
+impl Registration {
+    /// Whether this stored registration is the one `customer` made under `key`.
+    ///
+    /// Every component of a registration's key is a value the REQUEST carries, so a stored
+    /// entry under that key does not on its own say WHOSE registration it is — while what a
+    /// later call for it gets is the registration's own token and the startup checks the
+    /// initial call already took. The token says whose it is: it is minted over the buyer
+    /// the registration was made for and is pure in its arguments
+    /// ([`registration_signature`]), so re-minting it for the buyer now calling answers
+    /// whether this registration is that buyer's, and a registration made for another buyer
+    /// is not one this caller may read back.
+    #[must_use]
+    pub fn minted_for(&self, customer: &str, key: &RegistrationKey) -> bool {
+        self.signature
+            == registration_signature(
+                &key.0,
+                key.1,
+                &key.2,
+                customer,
+                epoch_secs(self.registered_at),
+            )
+    }
+}
+
 /// One metering record in the ledger.
 #[derive(Debug, Clone)]
 pub struct MeteringRecord {

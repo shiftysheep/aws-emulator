@@ -55,6 +55,12 @@ use service_com_amazonaws_paymentcryptographydata_paymentcryptographydataplane::
 #[path = "refusal_fidelity/key_modes_of_use.rs"]
 mod key_modes_of_use;
 
+/// How a request whose members are each admissible and TOGETHER inadmissible is refused,
+/// which is this suite's other sub-module: the service-level preconditions that are
+/// judged after shape validation, over the same emulator and request helpers.
+#[path = "refusal_fidelity/cryptographic_preconditions.rs"]
+mod cryptographic_preconditions;
+
 /// The region every request below signs for.
 const REGION: &str = "us-west-2";
 
@@ -832,7 +838,7 @@ async fn a_failed_verification_states_the_class_that_failed() {
         ("AES_128", USAGE_CMAC, "CMAC"),
         ("TDES_2KEY", USAGE_CMAC, "CMAC"),
         ("HMAC_SHA256", USAGE_HMAC, "HMAC"),
-        ("HMAC_SHA512", USAGE_HMAC, "HMAC_SHA512"),
+        ("TDES_3KEY", USAGE_ISO_9797_3_MAC, "HMAC_SHA512"),
     ];
     for (key_algorithm, key_usage, algorithm) in rows {
         let case = format!("{key_algorithm}/{algorithm}");
@@ -991,7 +997,7 @@ async fn a_mac_key_of_the_wrong_algorithm_is_refused_before_its_modes_of_use() {
             "AES_128",
             USAGE_DATA_ENCRYPTION,
             json!({"Encrypt": true}),
-            "HMAC_SHA256",
+            "HMAC",
         ),
         (
             "HMAC_SHA256",
@@ -1003,13 +1009,13 @@ async fn a_mac_key_of_the_wrong_algorithm_is_refused_before_its_modes_of_use() {
             "TDES_3KEY",
             USAGE_ISO_9797_3_MAC,
             json!({"Decrypt": true}),
-            "HMAC_SHA512",
+            "HMAC",
         ),
         (
             "HMAC_SHA256",
             USAGE_HMAC,
             json!({"Generate": true, "Verify": true}),
-            "HMAC_SHA384",
+            "ISO9797_ALGORITHM1",
         ),
         (
             "AES_192",

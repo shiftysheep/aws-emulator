@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#GetUserDefinedFunctionsRequest")]
+// `MaxResults` carries `skip_validation`: the service does NOT hold this member to the
+// `@range(min: 1, max: 100)` its modelled type (`CatalogGetterPageSize`) declares — RECORDED,
+// this listing serves a request asking for a page size of zero rather than refusing it — so
+// what a page size may be is the handler's decision
+// (`crate::ops::get_user_defined_functions`), as it is for the catalog's other getters
+// (`get_tables`). Every other member keeps its modelled constraints at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#GetUserDefinedFunctionsRequest",
+    skip_validation = ["MaxResults"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetUserDefinedFunctionsInput {
     pub catalog_id: Option<String>,

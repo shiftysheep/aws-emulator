@@ -16,8 +16,10 @@
 //! So what a cache publishes, where no resolver of this emulator answers a name for it, is an
 //! ADDRESS of the EMULATOR'S OWN:
 //!
-//! * the socket the core opened for the cache, where this emulator serves one
-//!   ([`CacheClusterRecord::served_endpoint`]);
+//! * the address this emulator answers that endpoint at, where it serves the cache: each endpoint's
+//!   own address in the loopback block the core bound its sockets on
+//!   ([`CacheClusterRecord::served_endpoint`], `cache_data_plane::own_node_address`), carrying the
+//!   port the cache's engine accepts connections on;
 //! * otherwise an address of its OWN in the loopback block
 //!   ([`announced_endpoint_address`]), derived from the NAME ElastiCache gives that endpoint —
 //!   so a cluster's `.cfg` configuration endpoint, each of its nodes, and a group's `master.`

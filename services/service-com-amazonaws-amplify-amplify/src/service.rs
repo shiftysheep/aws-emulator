@@ -87,7 +87,7 @@
 //! `Branch$displayName` "is used as the default domain prefix" and `App$defaultDomain`
 //! is "the default domain for the Amplify app", so the site of a branch answers at
 //! `<displayName>.<defaultDomain>`. Every app's default domain is a DNS NAME this service
-//! announces in the zone of the endpoint it answered the create at
+//! announces, led by the app's own id, in the zone of the endpoint it is served at
 //! (`crate::state::announced_default_domain`), published for resolution by the register the
 //! resolvers of this emulator read (`crate::state::published_names`), so such a site is
 //! addressed by a HOST whose

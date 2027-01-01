@@ -18,8 +18,9 @@
 //!   group its key names is created, patched or removed, and at the property
 //!   level `CREATE` and `UPDATE` both write the entry whether or not the
 //!   property was there;
-//! * the call answers the non-terminal `UPDATING` and the CLOCK settles the
-//!   entity back in `ACTIVE`, whether or not anybody polled for it;
+//! * the call answers the non-terminal `UPDATING` while the change lands inside
+//!   it, so every read of the entity afterwards — the first one included —
+//!   reports `ACTIVE`;
 //! * `parentEntityUpdate` re-parents the entity or detaches it to the root
 //!   sentinel, and refuses any parent that would make the stored parent graph
 //!   cyclic;
@@ -30,13 +31,10 @@
 //! Two further suites cover the ceilings on one entity's contents and the
 //! removal of the composite components declared below a removed one.
 
-use std::thread::sleep;
-use std::time::Duration;
-
 use serde_json::{json, Value};
 use service_com_amazonaws_iottwinmaker_awsiottwinmaker::state::{
-    ENTITY_SETTLE_SPAN, MAX_COMPONENTS_PER_ENTITY, MAX_PROPERTIES_PER_COMPONENT,
-    MAX_PROPERTY_GROUPS_PER_COMPONENT, ROOT_PARENT_ENTITY_ID, STATE_ACTIVE, STATE_UPDATING,
+    MAX_COMPONENTS_PER_ENTITY, MAX_PROPERTIES_PER_COMPONENT, MAX_PROPERTY_GROUPS_PER_COMPONENT,
+    ROOT_PARENT_ENTITY_ID, STATE_ACTIVE, STATE_UPDATING,
 };
 
 use crate::harness::{Emulator, Resp};
@@ -58,15 +56,6 @@ const LEAF_TYPE: &str = "com.example.leaf";
 /// connector, which is what makes a component type ABSTRACT — a base type to
 /// extend rather than one to instantiate.
 const ABSTRACT_TYPE: &str = "com.example.abstract";
-
-/// Block until the transition an update owes has fallen due.
-///
-/// The emulator stores the instant and never sleeps for it, so a test that wants
-/// to observe the settled state is the one that has to wait; the margin keeps
-/// the wait from racing the span's own boundary.
-fn wait_until_settled() {
-    sleep(ENTITY_SETTLE_SPAN + Duration::from_millis(100));
-}
 
 /// The message an error body carries.
 fn message(resp: &Resp) -> String {
@@ -439,8 +428,8 @@ async fn an_update_applies_each_member_and_entry_as_the_request_names_it() {
             // `DELETE` takes away the property declaration the ENTITY made. The
             // component type's own definition of the same name is not the
             // entity's to delete, so the property is still one the component
-            // has — now reported as the type's, inherited and carrying no
-            // value.
+            // has — now reported as its component type's own definition,
+            // carrying no value.
             "property.deleted",
             json!({"componentUpdates": {"Sensor": {"propertyUpdates": {"Serial": {
                 "updateType": "DELETE",
@@ -448,8 +437,12 @@ async fn an_update_applies_each_member_and_entry_as_the_request_names_it() {
             vec![
                 ("/components/Sensor/properties/Serial/value", None),
                 (
+                    "/components/Sensor/properties/Serial/definition/dataType/type",
+                    Some(json!("STRING")),
+                ),
+                (
                     "/components/Sensor/properties/Serial/definition/isInherited",
-                    Some(json!(true)),
+                    Some(json!(false)),
                 ),
                 (
                     "/components/Sensor/description",
@@ -570,7 +563,14 @@ async fn an_update_applies_each_member_and_entry_as_the_request_names_it() {
             "composite.deleted",
             json!({"compositeComponentUpdates": {"Sensor/inner": {"updateType": "DELETE"}}}),
             vec![
-                ("/components/Sensor/compositeComponents/inner", None),
+                // The record is gone, so what it carried is reported no more —
+                // the `compositeComponentTypes` declaration that puts a
+                // composite component at that path still stands, so the path is
+                // still one the component has.
+                (
+                    "/components/Sensor/compositeComponents/inner/description",
+                    None,
+                ),
                 // The component that held it is still there.
                 ("/components/Sensor/componentTypeId", Some(json!(SENSOR_TYPE))),
             ],
@@ -636,7 +636,10 @@ async fn an_update_applies_each_member_and_entry_as_the_request_names_it() {
                 ),
                 ("/components/Sensor/propertyGroups/readings", None),
                 ("/components/Extra/componentTypeId", Some(json!(INNER_TYPE))),
-                ("/components/Sensor/compositeComponents/inner", None),
+                (
+                    "/components/Sensor/compositeComponents/inner/description",
+                    None,
+                ),
                 (
                     "/components/Sensor/compositeComponents/spare/componentPath",
                     Some(json!("Sensor/spare")),
@@ -676,25 +679,24 @@ async fn an_update_applies_each_member_and_entry_as_the_request_names_it() {
     }
 }
 
-/// RULE: an update answers the non-terminal `UPDATING` and the CLOCK settles the
-/// entity back in `ACTIVE` once the settle span has elapsed — no caller has to
-/// poll for the transition — while the update moves `updateDateTime` forward and
+/// RULE: an update answers the non-terminal `UPDATING` — the state of the update
+/// it just accepted — while the change lands inside the call, so the entity every
+/// later read reports is `ACTIVE`, from the very first read on and through every
+/// reader of an entity's state; the update moves `updateDateTime` forward and
 /// leaves `creationDateTime` where the create put it.
 #[tokio::test]
-async fn an_update_answers_updating_and_the_clock_settles_the_entity_back_in_active() {
+async fn an_update_answers_updating_and_leaves_the_entity_active() {
     let emulator = seeded().await;
 
-    // The rows differ in whether a reader observed the entity during the settle
-    // span, because the transition is the clock's and not a read's, and in which
-    // member the patch named, because the lifecycle is the call's and not the
-    // patch's.
-    let rows: Vec<(&str, bool, Value)> = vec![
-        ("polled", true, json!({"description": "polled"})),
-        ("unpolled", false, json!({"entityName": "unpolled"})),
-        ("emptyPatch", true, json!({})),
+    // The rows differ in which member the patch named — including one that names
+    // none at all — because the lifecycle is the call's and not the patch's.
+    let rows: Vec<(&str, Value)> = vec![
+        ("described", json!({"description": "described"})),
+        ("renamed", json!({"entityName": "renamed"})),
+        ("emptyPatch", json!({})),
     ];
 
-    for (case, polled, patch) in rows {
+    for (case, patch) in rows {
         create_baseline(&emulator, case).await;
         let created = emulator.get_entity(WORKSPACE, case).await;
         assert_eq!(
@@ -712,7 +714,7 @@ async fn an_update_answers_updating_and_the_clock_settles_the_entity_back_in_act
         assert_eq!(
             updated.member("state").as_str(),
             Some(STATE_UPDATING),
-            "case {case:?}: an update in flight answers UPDATING, got {updated:?}"
+            "case {case:?}: the update the call accepted answers UPDATING, got {updated:?}"
         );
         let update_date_time = updated.member("updateDateTime").as_f64();
         assert!(
@@ -720,60 +722,59 @@ async fn an_update_answers_updating_and_the_clock_settles_the_entity_back_in_act
             "case {case:?}: expected a numeric updateDateTime, got {updated:?}"
         );
 
-        if polled {
-            let during = emulator.get_entity(WORKSPACE, case).await;
-            assert_eq!(
-                reported_state(&during),
-                Some(STATE_UPDATING),
-                "case {case:?}: a read inside the settle span still reports UPDATING, \
-                 got {during:?}"
-            );
-            assert_eq!(
-                during.member("updateDateTime").as_f64(),
-                update_date_time,
-                "case {case:?}: a read reports the update's own instant, got {during:?}"
-            );
-            assert_eq!(
-                during.member("creationDateTime").as_f64(),
-                creation_date_time,
-                "case {case:?}: an update leaves creationDateTime alone, got {during:?}"
-            );
-            // Every reader of an entity's state agrees with `GetEntity`.
-            let listed = emulator
-                .list_entities(WORKSPACE, json!({"maxResults": 200}))
-                .await;
-            let summary = listed
-                .member("entitySummaries")
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-                .into_iter()
-                .find(|summary| summary["entityId"].as_str() == Some(case));
-            assert_eq!(
-                summary
-                    .as_ref()
-                    .and_then(|summary| summary["status"]["state"].as_str()),
-                Some(STATE_UPDATING),
-                "case {case:?}: ListEntities reports the same state, got {listed:?}"
-            );
-            let components = emulator.list_components(WORKSPACE, case, json!({})).await;
-            assert_eq!(
-                components.member("componentSummaries")[0]["status"]["state"].as_str(),
-                Some(STATE_UPDATING),
-                "case {case:?}: ListComponents reports the holding entity's state, \
-                 got {components:?}"
-            );
-        }
-
-        wait_until_settled();
-        let settled = emulator.get_entity(WORKSPACE, case).await;
+        // The FIRST read after the update: no caller has to poll for a
+        // transition, because the update has already landed.
+        let read = emulator.get_entity(WORKSPACE, case).await;
         assert_eq!(
-            reported_state(&settled),
+            reported_state(&read),
             Some(STATE_ACTIVE),
-            "case {case:?}: the clock settles the entity back in ACTIVE, got {settled:?}"
+            "case {case:?}: the entity is ACTIVE as soon as the update has returned, got {read:?}"
         );
-        // A read reports the transition; it does not cause it, so a second read
-        // says the same thing.
+        assert_eq!(
+            read.member("updateDateTime").as_f64(),
+            update_date_time,
+            "case {case:?}: a read reports the update's own instant, got {read:?}"
+        );
+        assert_eq!(
+            read.member("creationDateTime").as_f64(),
+            creation_date_time,
+            "case {case:?}: an update leaves creationDateTime alone, got {read:?}"
+        );
+        // A component has no lifecycle of its own, so the component the entity
+        // holds reports the entity's settled state too.
+        assert_eq!(
+            read.member("components")["Sensor"]["status"]["state"].as_str(),
+            Some(STATE_ACTIVE),
+            "case {case:?}: a component reports the holding entity's state, got {read:?}"
+        );
+        // Every reader of an entity's state agrees with `GetEntity`.
+        let listed = emulator
+            .list_entities(WORKSPACE, json!({"maxResults": 200}))
+            .await;
+        let summary = listed
+            .member("entitySummaries")
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|summary| summary["entityId"].as_str() == Some(case));
+        assert_eq!(
+            summary
+                .as_ref()
+                .and_then(|summary| summary["status"]["state"].as_str()),
+            Some(STATE_ACTIVE),
+            "case {case:?}: ListEntities reports the same state, got {listed:?}"
+        );
+        let components = emulator.list_components(WORKSPACE, case, json!({})).await;
+        assert_eq!(
+            components.member("componentSummaries")[0]["status"]["state"].as_str(),
+            Some(STATE_ACTIVE),
+            "case {case:?}: ListComponents reports the holding entity's state, \
+             got {components:?}"
+        );
+
+        // A read reports the stored state; it does not change it, so a second
+        // read says the same thing.
         let again = emulator.get_entity(WORKSPACE, case).await;
         assert_eq!(
             reported_state(&again),
@@ -783,7 +784,7 @@ async fn an_update_answers_updating_and_the_clock_settles_the_entity_back_in_act
         assert_eq!(
             again.member("updateDateTime").as_f64(),
             update_date_time,
-            "case {case:?}: settling does not move updateDateTime, got {again:?}"
+            "case {case:?}: a later read does not move updateDateTime, got {again:?}"
         );
     }
 }
@@ -1178,12 +1179,39 @@ async fn deleting_a_composite_component_removes_the_ones_below_it() {
         "expected 200 deleting the holding composite component, got {deleted:?}"
     );
     let read = emulator.get_entity(WORKSPACE, ENTITY).await;
-    for name in ["inner", "leaf"] {
+    // What those records carried went with them: the description the create gave
+    // the nested composite component is reported by nothing.
+    let carried: Vec<String> = read.member("components")["Sensor"]["compositeComponents"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
+        .values()
+        .filter_map(|composite| composite["description"].as_str().map(str::to_string))
+        .collect();
+    assert!(
+        !carried.contains(&"two levels down".to_string()),
+        "expected the removed composite components to carry nothing a caller set, got {read:?}"
+    );
+    // And the records themselves are gone: a writer addressing either path finds
+    // nothing there to patch. (The `compositeComponentTypes` declarations that
+    // resolve those paths still stand, so a CREATE at them is accepted again.)
+    for path in ["Sensor/inner", "Sensor/inner/leaf"] {
+        let again = emulator
+            .update_entity(
+                WORKSPACE,
+                ENTITY,
+                json!({"compositeComponentUpdates": {path: {"updateType": "DELETE"}}}),
+            )
+            .await;
         assert_eq!(
-            read.body
-                .pointer(&format!("/components/Sensor/compositeComponents/{name}")),
-            None,
-            "expected compositeComponents.{name} to be gone, got {read:?}"
+            (again.status, again.error_type.as_deref()),
+            (400, Some("ValidationException")),
+            "case {path:?}: expected the removed record to be gone, got {again:?}"
+        );
+        assert!(
+            message(&again).contains("which is not there"),
+            "case {path:?}: expected a refusal naming what is not there, got {:?}",
+            message(&again)
         );
     }
     // The component that held them is untouched.

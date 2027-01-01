@@ -42,8 +42,10 @@
 //! ([`crate::state::settle_attached_volume_key_grants`], which states that rule for every path
 //! that changes which attachments exist).
 //!
-//! The refusals in order: a malformed volume or instance id
-//! (`InvalidVolumeID.Malformed` / `InvalidInstanceID.Malformed`), then the device name and
+//! The refusals in order: a value that is no volume id at all, in the class this operation's
+//! own recorded refusal carries (`InvalidParameterValue` with the volume id kind's malformed
+//! sentence, [`crate::state::attach_volume_unreadable_volume_id`]), then a malformed instance id
+//! (`InvalidInstanceID.Malformed`), then the device name and
 //! the EBS card index the request carries, then `DryRun` (`DryRunOperation`), then an id the
 //! account holds no instance or volume for (`InvalidInstanceID.NotFound` /
 //! `InvalidVolume.NotFound`), then the instance's state, then the zone, then the volume's
@@ -211,10 +213,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ATTACHMENT_DELETE_ON_TERMINATION, DEFAULT_EBS_CARD_INDEX, InstanceStateName,
             MULTI_ATTACH_INSTANCE_LIMIT, TRANSITION_DELAY,
             VOLUME_ATTACHMENT_STATE_ATTACHING, VOLUME_STATE_AVAILABLE, VolumeRecord,
-            attachment_limit_exceeded, dry_run_operation,
+            attach_volume_unreadable_volume_id, attachment_limit_exceeded, dry_run_operation,
             ebs_attachment_limit, ebs_device_name_is_valid, incorrect_state_of,
             instance_id_is_well_formed, invalid_ebs_device_name,
-            invalid_volume_id_malformed, invalid_volume_zone_mismatch, require_held_volume,
+            invalid_volume_zone_mismatch, require_held_volume,
             require_instance_record, require_service_state, require_volume_mut,
             settle_attached_volume_key_grants, system_time_to_date_time,
             volume_already_attached, volume_id_is_well_formed, volume_serves_zone,
@@ -228,12 +230,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The PRINTED form of the volume id, before anything is resolved — the volume id
         // kind's ONE reading of what this service can read ([`crate::state::volume_id_is_well_formed`]):
-        // a value that is no volume id at all is refused with the id KIND's own code and
-        // sentence ([`crate::state::invalid_volume_id_malformed`]), the way every operation
-        // that resolves a `VolumeId` refuses one, while every value inside that form is looked
-        // up — which is what keeps the not-found half of the pair reachable.
+        // a value that is no volume id at all is refused before any lookup, in the class THIS
+        // operation's own recorded refusal carries
+        // ([`crate::state::attach_volume_unreadable_volume_id`] — the parameter layer's code with
+        // the id kind's sentence), while every value inside that form is looked up — which is
+        // what keeps the not-found half of the pair reachable. The printed form is ALL this
+        // attach reads: the fixture that records its refusals answers one 17-digit value of that
+        // form as a volume that does not exist, so no clause beyond the form can be added here
+        // without reporting a volume EC2 could have issued as unreadable
+        // ([`crate::state::ComAmazonawsEc2Amazonec2State::volume_id_is_readable`] states the
+        // wider reading, for the two operations whose own refusals carry it).
         if !volume_id_is_well_formed(&input.volume_id) {
-            return Err(invalid_volume_id_malformed(&input.volume_id));
+            return Err(attach_volume_unreadable_volume_id(&input.volume_id));
         }
         if !instance_id_is_well_formed(&input.instance_id) {
             return Err(Scaffolded::invalid_instance_id_malformed(&input.instance_id));

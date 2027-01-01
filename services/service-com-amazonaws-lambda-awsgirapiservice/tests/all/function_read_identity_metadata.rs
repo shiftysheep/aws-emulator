@@ -133,9 +133,26 @@ async fn update_function_configuration(
     json_call(router, "PUT", &uri, body).await
 }
 
-/// `PublishVersion`, carrying a description so each call publishes a configuration the
-/// function has not published yet.
-async fn publish_version(router: &MultiServiceRouter, reference: &str, description: &str) -> Answer {
+/// A CHANGE to the function followed by `PublishVersion` carrying `description`, so each call
+/// publishes a version of its own and that version freezes the description the request states.
+///
+/// "Lambda doesn't publish a version if the function's configuration and code haven't changed
+/// since the last version", and what the rule compares is the FUNCTION's own code and
+/// configuration — so the memory the function runs with is raised before each publish, and the
+/// function's own description is left where it is.
+async fn publish_version(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    reference: &str,
+    memory_size: i64,
+    description: &str,
+) -> Answer {
+    make_update_due(engine);
+    let changed =
+        update_function_configuration(router, reference, &json!({ "MemorySize": memory_size }))
+            .await;
+    assert_status(reference, &changed, 200);
+    make_update_due(engine);
     let uri = format!("{FUNCTIONS_URI}/{reference}/versions");
     json_call(router, "POST", &uri, &json!({ "Description": description })).await
 }
@@ -251,7 +268,7 @@ async fn every_surface_reports_the_runtime_version_by_its_whole_digest() {
         .await;
         assert_status(&case, &updated, 200);
         make_update_due(&engine);
-        let published = publish_version(&router, &name, "a snapshot").await;
+        let published = publish_version(&router, &engine, &name, 256, "a snapshot").await;
         assert_status(&case, &published, 201);
         // And the same read, once more, reports the same runtime version: the digest is
         // derived from the runtime rather than drawn per call.
@@ -331,7 +348,7 @@ async fn a_read_reports_the_arn_of_the_identity_it_addressed() {
     let created = create_function(&router, &zip_create(name, "python3.13", 48)).await;
     assert_status("setup", &created, 201);
     make_activation_due(&engine);
-    let published = publish_version(&router, name, "the pinned cut").await;
+    let published = publish_version(&router, &engine, name, 256, "the pinned cut").await;
     assert_status("setup", &published, 201);
     make_update_due(&engine);
     let alias = create_alias(&router, name, "live", "1").await;
@@ -463,8 +480,10 @@ async fn a_function_listing_reports_the_configuration_subset() {
         assert_status(name, &created, 201);
         make_activation_due(&engine);
         if *name == "listed-versions" {
-            for description in descriptions {
-                let published = publish_version(&router, name, description).await;
+            for (ordinal, description) in descriptions.iter().enumerate() {
+                let memory_size = 256 + i64::try_from(ordinal).unwrap_or_default() * 64;
+                let published =
+                    publish_version(&router, &engine, name, memory_size, description).await;
                 assert_status(name, &published, 201);
                 make_update_due(&engine);
             }

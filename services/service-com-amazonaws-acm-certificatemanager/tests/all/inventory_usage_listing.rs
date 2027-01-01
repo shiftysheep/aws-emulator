@@ -55,8 +55,23 @@ const OUTSIDE_THE_SCOPE_MESSAGE: &str = "Only the organization's management acco
 const NO_CONFIGURATION_MESSAGE: &str =
     "Could not find a Certificate inventory configuration for this organization.";
 
-/// The sentence a paginated read of this service refuses a token it cannot resume from with.
-const INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid next token.";
+/// The input member `ListInventoryUsages` carries a continuation token in, as the model
+/// names it (`smithy_query(query="operation", operation="ListInventoryUsages")`).
+const NEXT_TOKEN_MEMBER: &str = "NextToken";
+
+/// The byte this service joins a parent-scoped cursor's two keys with, before the pair is
+/// hex-encoded into the opaque token a page issues.
+const CURSOR_SEPARATOR: char = '\u{1f}';
+
+/// What a read of the inventory refuses a continuation token it cannot resume from with: the
+/// JSON-pointer path of the input member the token arrived in, then the one fixed sentence
+/// for the class.
+///
+/// Spelled out here rather than imported, so the test pins the message a client reads instead
+/// of mirroring whatever the implementation builds.
+fn malformed_continuation_token(member: &str) -> String {
+    format!("/{member}: A continuation token is malformed")
+}
 
 /// A router serving ACM beside AWS Organizations — where the account's standing is recorded
 /// — and API Gateway V2, whose custom domain names are the resources that come to present
@@ -444,8 +459,9 @@ async fn a_usage_page_is_cut_at_max_results_and_resumed_by_its_token() {
     );
     assert_eq!(
         error_message(&refused),
-        INVALID_NEXT_TOKEN_MESSAGE,
-        "case {case:?}: expected {INVALID_NEXT_TOKEN_MESSAGE:?}, got {:?}",
+        malformed_continuation_token(NEXT_TOKEN_MEMBER),
+        "case {case:?}: expected {:?}, got {:?}",
+        malformed_continuation_token(NEXT_TOKEN_MEMBER),
         error_message(&refused)
     );
 
@@ -455,6 +471,115 @@ async fn a_usage_page_is_cut_at_max_results_and_resumed_by_its_token() {
         (status, error_code(&refused).as_str()),
         (400, "ValidationException"),
         "case {case:?}: a forged token must be refused, got {status} {refused}"
+    );
+}
+
+/// RULE: a read of the organization's Certificate inventory refuses a continuation token it
+/// cannot resume from with `ValidationException` (HTTP 400) whose message is the JSON-pointer
+/// path of the input member the token arrived in followed by the one fixed sentence for the
+/// class — whatever was wrong with the token, and with nothing of the token, of the
+/// certificate or of any limit in it.
+#[tokio::test]
+async fn a_token_the_inventory_cannot_resume_is_refused_by_its_member_path() {
+    let case = "a token the inventory cannot resume";
+    let router = emulator();
+    place_in_standing(&router, Standing::ManagementAccount).await;
+    let (generated, certificate_arn) = imported(&router, case, "token.usage.example.com").await;
+    let identifier = inventory_identifier(&generated);
+    // A second certificate with a walk of its own, so a token can be presented for a
+    // certificate other than the one it was cut for.
+    let (other_generated, other_arn) = imported(&router, case, "other.token.example.com").await;
+    let other_identifier = inventory_identifier(&other_generated);
+    configure_the_inventory(&router, case).await;
+    for host in ["a.token.example.net", "b.token.example.net"] {
+        present_at(&router, case, host, &certificate_arn).await;
+    }
+    present_at(&router, case, "only.other.token.example.net", &other_arn).await;
+
+    // The token the service itself issued for the first page, which the rows below mutate.
+    let (status, first) = list_usages(&router, &identifier, Some(1), None).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: a MaxResults=1 page must be served, got {status} {first}"
+    );
+    let issued = first["NextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: a page that stopped short issues a token: {first}"))
+        .to_string();
+
+    // (case, the certificate the read names, the token it carries). The rows differ along the
+    // ways a token can fail to name a position in the walk being read: bytes that are no
+    // token at all, a token carrying no position, one cut for another certificate, one of
+    // this service's OTHER cursor form (the per-certificate reads key theirs by ARN), and the
+    // issued token damaged. Every token satisfies the member's modelled length (1..2048), so
+    // each one reaches the decoder.
+    let rows: &[(&str, &str, String)] = &[
+        ("bytes that are no token at all", &identifier, "not-a-token".to_string()),
+        ("a token of whitespace only", &identifier, "\t".to_string()),
+        (
+            "a token carrying no separator",
+            &identifier,
+            hex::encode("a.token.example.net"),
+        ),
+        (
+            "a token carrying no position after the separator",
+            &identifier,
+            hex::encode(format!("{identifier}{CURSOR_SEPARATOR}")),
+        ),
+        (
+            "a token cut for another certificate",
+            &identifier,
+            hex::encode(format!(
+                "{other_identifier}{CURSOR_SEPARATOR}{}",
+                domain_name_arn("only.other.token.example.net", REGION)
+            )),
+        ),
+        (
+            "a token keyed by certificate ARN rather than by inventory identifier",
+            &identifier,
+            hex::encode(format!(
+                "{certificate_arn}{CURSOR_SEPARATOR}{}",
+                domain_name_arn("a.token.example.net", REGION)
+            )),
+        ),
+        (
+            "the issued token with its last character dropped",
+            &identifier,
+            issued[..issued.len() - 1].to_string(),
+        ),
+        (
+            "this certificate's own token presented for another certificate",
+            &other_identifier,
+            issued.clone(),
+        ),
+    ];
+
+    for (row, read_identifier, token) in rows {
+        let (status, refused) = list_usages(&router, read_identifier, Some(1), Some(token)).await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (400, "ValidationException"),
+            "case {row:?}: expected 400 ValidationException for {token:?}, got {status} {refused}"
+        );
+        let message = error_message(&refused);
+        assert_eq!(
+            message,
+            malformed_continuation_token(NEXT_TOKEN_MEMBER),
+            "case {row:?}: expected {:?}, got {message:?}",
+            malformed_continuation_token(NEXT_TOKEN_MEMBER)
+        );
+        assert!(
+            !message.contains(token.as_str()) && !message.contains(read_identifier),
+            "case {row:?}: the refusal must carry nothing of the request, got {message:?}"
+        );
+    }
+
+    // The refusals changed nothing: the token the service issued still resumes the walk.
+    let (status, resumed) = list_usages(&router, &identifier, Some(1), Some(&issued)).await;
+    assert_eq!(
+        (status, page_targets(case, &resumed).len()),
+        (200, 1),
+        "case {case:?}: the issued token must still resume the walk, got {status} {resumed}"
     );
 }
 

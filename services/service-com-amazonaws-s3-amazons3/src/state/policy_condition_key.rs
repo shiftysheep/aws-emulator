@@ -178,6 +178,7 @@ pub const PUBLISHED_CONDITION_KEY_NAMES: &[&str] = &[
     "s3:signatureage",
     "s3:signatureversion",
     "s3:x-amz-acl",
+    "s3:x-amz-bucket-namespace",
     "s3:x-amz-bucket-object-lock-enabled",
     "s3:x-amz-content-sha256",
     "s3:x-amz-copy-source",
@@ -197,12 +198,17 @@ pub const PUBLISHED_CONDITION_KEY_NAMES: &[&str] = &[
 ];
 
 /// The condition keys of the same publication whose name carries the TAG KEY the caller chose:
-/// `s3:ExistingObjectTag/<key>` compares the tag a stored object carries and
-/// `s3:RequestObjectTag/<key>` the tag a write asks for. Each is published as a family, so a
-/// clause over one is judged by the family it stands in and the part behind the separator is
-/// the caller's own tag key.
-pub const PUBLISHED_CONDITION_KEY_FAMILIES: &[&str] =
-    &["s3:ExistingObjectTag/", "s3:RequestObjectTag/"];
+/// `s3:ExistingObjectTag/<key>` compares the tag a stored object carries,
+/// `s3:RequestObjectTag/<key>` the tag a write asks for, and `s3:BucketTag/<key>` the tag the
+/// addressed BUCKET carries — S3's own spelling of the global `aws:ResourceTag/<key>`, which is
+/// what a policy written for this service's attribute-based access control names a bucket's
+/// tags by. Each is published as a family, so a clause over one is judged by the family it
+/// stands in and the part behind the separator is the caller's own tag key.
+pub const PUBLISHED_CONDITION_KEY_FAMILIES: &[&str] = &[
+    "s3:BucketTag/",
+    "s3:ExistingObjectTag/",
+    "s3:RequestObjectTag/",
+];
 
 #[cfg(test)]
 mod tests {
@@ -264,6 +270,10 @@ mod tests {
             ("s3:ExistingObjectTag/department", true),
             ("s3:existingobjecttag/Department", true),
             ("s3:RequestObjectTag/project", true),
+            // The bucket-tag family this service answers beside the global spelling, and the
+            // create header a namespace-scoped policy is written over.
+            ("s3:BucketTag/team", true),
+            ("s3:x-amz-bucket-namespace", true),
             // Another namespace: not this catalogue's question.
             ("aws:SecureTransport", true),
             ("aws:SourceVpc", true),

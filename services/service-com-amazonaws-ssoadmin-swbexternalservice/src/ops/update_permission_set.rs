@@ -23,6 +23,12 @@
 //!   instance holds no permission set under (never minted, already deleted, or belonging
 //!   to another instance), are both missing resources: `ResourceNotFoundException`.
 //!
+//! A `SessionDuration` the request carries is judged on the REQUEST alone, before anything is
+//! resolved: its FORM first — the ISO-8601 duration expression its member declares and the
+//! framework's validating walk cannot apply (`crate::service::declared_patterns`) — and then
+//! the WINDOW the span it names has to fall in
+//! (`crate::state::session_duration_refusal`).
+//!
 //! `UpdatePermissionSetResponse` models no members: the updated record is read back
 //! through `DescribePermissionSet`.
 //!
@@ -186,6 +192,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
         let region = crate::state::request_region(ctx.parts());
+        // The FORM of `SessionDuration`, held to the expression its member declares and the
+        // framework's validating walk cannot apply
+        // (`crate::service::declared_patterns::session_duration_form_refusal`): a
+        // REQUEST-validation refusal, stated ahead of every rule this operation's own
+        // semantics state — the window below, and the surface resolution that follows it.
+        if let Some(message) = crate::service::declared_patterns::session_duration_form_refusal(
+            input.session_duration.as_deref(),
+        ) {
+            return Err(UpdatePermissionSetErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                    reason: None,
+                },
+            )
+            .into());
+        }
         // The SESSION LENGTH this update would write: bounded to the window IAM Identity
         // Center serves (`crate::state::session_duration_refusal`), which the model's
         // form-only `Duration` pattern cannot express. Judged on the REQUEST alone, before
@@ -225,6 +247,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         message: Some(message),
                         reason: None,
                     })
+                }
+                crate::state::PermissionSetSurfaceRefusal::Unauthorized(instance_arn) => {
+                    UpdatePermissionSetErrorModeled::AccessDeniedException(
+                        AccessDeniedException {
+                            message: Some(crate::state::instance_access_denied_message(
+                                Self::NAME,
+                                &instance_arn,
+                            )),
+                            reason: None,
+                        },
+                    )
                 }
                 crate::state::PermissionSetSurfaceRefusal::NotFound(message) => {
                     UpdatePermissionSetErrorModeled::ResourceNotFoundException(

@@ -3,7 +3,7 @@
 //! Which values of a request this service reads for itself, and how it refuses one outside
 //! a bound of its own — before the framework's boundary walk reaches the request.
 //!
-//! One value of this API is not read the way the generated schema binds it, so the
+//! The values of this API that are not judged the way the generated schema binds them, so the
 //! framework either never sees the value, would refuse a value this service
 //! serves, or would word the refusal as the generic input-validation failure
 //! ([`crate::state::INVALID_REQUEST_BODY_MESSAGE`]) rather than as the operation's own
@@ -20,6 +20,14 @@
 //!   request carrying it is answered exactly as one carrying any other unknown query
 //!   parameter, so it is dropped here before the framework binds and bounds it
 //!   ([`PageSizeRule::unread`]).
+//! * **The MONITOR-SIDE listings' page size.** `ListMonitors` and `ListHealthEvents` bind
+//!   theirs under the member name itself, so the framework reads it — but it would refuse a
+//!   size outside the published range as the generic input-validation failure, where Internet
+//!   Monitor states the bound that size broke under each listing's own modelled
+//!   `ValidationException` ([`crate::state::page_size_above_maximum_message`],
+//!   [`crate::state::page_size_below_minimum_message`]). So those sizes are measured here
+//!   too, against the range their own page-size member publishes; the handlers still page by
+//!   the value the framework bound, since a size this layer serves is one inside that range.
 //!
 //! A monitor's health-event percentages are NOT refused here, although this service stores
 //! one below the whole 100% — a bound inside the published range, which the framework's walk
@@ -36,16 +44,28 @@
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use ::aws_smithy_schema_server::ProtocolError;
-use ::aws_smithy_types::body::SdkBody;
 use ::smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Refused, Service};
 
 /// The error code every refusal this module states carries: the modelled 400 of the
-/// operation it covers (`ListInternetEvents` declares `ValidationException`).
+/// operations it covers (`ListInternetEvents`, `ListMonitors` and `ListHealthEvents` each
+/// declare `ValidationException`).
 const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// How a listing states the page size it will not serve.
+enum PageSizeWording {
+    /// ONE fixed sentence for every size the listing will not serve, whichever bound it
+    /// broke and whether or not it reads as a whole number at all.
+    Fixed(&'static str),
+    /// The sentence names the bound the size broke and the value of that bound, as the
+    /// listing's own page-size member publishes it. A value that is no whole number breaks
+    /// neither bound, so it is left to the framework, which answers it as the malformed
+    /// value it is.
+    StatedBound,
+}
 
 /// One listing's page size: the operation it belongs to, the query parameter this service
 /// reads it from, the query parameters it reads for nothing, the range its own page-size
-/// member publishes, and the sentence that listing refuses a size outside that range with.
+/// member publishes, and how that listing words a size outside that range.
 struct PageSizeRule {
     /// The operation's own shape name, which is the routing key a request for it resolves
     /// to (see `smithy_server_runtime::OperationRoutingTable`).
@@ -61,38 +81,57 @@ struct PageSizeRule {
     min: i64,
     /// The greatest page size it admits.
     max: i64,
-    /// The sentence the listing refuses a size outside `min..=max` with.
-    message: &'static str,
+    /// How the listing words a size outside `min..=max`.
+    wording: PageSizeWording,
 }
 
-/// The listings whose page size this service reads for itself.
+/// The listings whose page size this service measures for itself.
 ///
-/// `ListInternetEvents` alone: its page-size member is the only one of this model whose
-/// `@httpQuery` name is not the member's own name, and Internet Monitor reads the member's
-/// name. `ListMonitors` and `ListHealthEvents` bind theirs under the member name itself, so
-/// the framework reads and range-checks those against the ranges their own members publish
-/// (1..25 for both).
+/// `ListInternetEvents`' page-size member is the only one of this model whose `@httpQuery`
+/// name is not the member's own name, and Internet Monitor reads the member's name, so that
+/// listing's size is READ here as well as measured. `ListMonitors` and `ListHealthEvents`
+/// bind theirs under the member name itself, so the framework reads those and the handlers
+/// page by what it bound; what this layer adds for them is the WORDING of a size outside the
+/// range, which the framework cannot state.
 ///
-/// The range is `InternetEventMaxResults`' published 1..100
-/// (`smithy_query(query="shape",shape="InternetEventMaxResults")`) — this listing's own
-/// range, not the 1..25 of the `MaxResults` shape the monitor-side listings target.
-const PAGE_SIZE_RULES: &[PageSizeRule] = &[PageSizeRule {
-    operation: "ListInternetEvents",
-    name: "MaxResults",
-    unread: &["InternetEventMaxResults"],
-    min: 1,
-    max: 100,
-    message: crate::state::INVALID_MAX_RESULTS_MESSAGE,
-}];
+/// Each range is the one that listing's own page-size member publishes:
+/// `InternetEventMaxResults`' 1..100 and the `MaxResults` shape's 1..25
+/// (`smithy_query(query="shape",shape="InternetEventMaxResults,MaxResults")`), which the two
+/// monitor-side listings share.
+///
+/// `GetQueryResults` is NOT here: its page size targets `QueryMaxResults` (1..1000), a member
+/// no recording of this service covers, so a size outside it keeps the input-validation
+/// refusal this service words the whole class with rather than a sentence invented for it.
+const PAGE_SIZE_RULES: &[PageSizeRule] = &[
+    PageSizeRule {
+        operation: "ListInternetEvents",
+        name: "MaxResults",
+        unread: &["InternetEventMaxResults"],
+        min: 1,
+        max: 100,
+        wording: PageSizeWording::Fixed(crate::state::INVALID_MAX_RESULTS_MESSAGE),
+    },
+    PageSizeRule {
+        operation: "ListMonitors",
+        name: "MaxResults",
+        unread: &[],
+        min: 1,
+        max: 25,
+        wording: PageSizeWording::StatedBound,
+    },
+    PageSizeRule {
+        operation: "ListHealthEvents",
+        name: "MaxResults",
+        unread: &[],
+        min: 1,
+        max: 25,
+        wording: PageSizeWording::StatedBound,
+    },
+];
 
 /// The query string of `uri`, empty for a request carrying none.
 fn query_of(uri: &str) -> &str {
     uri.split('?').nth(1).unwrap_or("")
-}
-
-/// The name one `name=value` query pair carries.
-fn pair_name(pair: &str) -> &str {
-    pair.split('=').next().unwrap_or(pair)
 }
 
 /// The rule for `operation`, or `None` for an operation whose page size this service does
@@ -120,6 +159,10 @@ fn named_page_size<'q>(query: &'q str, rule: &PageSizeRule) -> Option<&'q str> {
 /// `None` when the request names none, so the listing takes its own full page. A size
 /// outside the listing's range never reaches a handler: [`refusal`] answers that request
 /// ahead of the walk, so what this reports is always a size the listing admits.
+///
+/// Only `ListInternetEvents`' handler asks: every other listing's page size is bound by the
+/// framework from the member's own query name, so its handler pages by the member it was
+/// handed.
 pub fn page_size_in_request(parts: &::http::request::Parts, operation: &str) -> Option<i32> {
     let rule = page_size_rule(operation)?;
     let size: i64 = named_page_size(parts.uri.query().unwrap_or(""), rule)?
@@ -131,18 +174,32 @@ pub fn page_size_in_request(parts: &::http::request::Parts, operation: &str) -> 
 }
 
 /// The sentence refusing the page size `query` names for `operation`, or `None` when it
-/// names a size that listing admits — or names none at all.
+/// names a size that listing admits, names none at all, or names one that listing leaves to
+/// the framework.
 ///
-/// A size this service cannot read as a whole number inside the range is refused with the
-/// same sentence as one it reads and finds outside it: to a caller both are a page size the
-/// listing will not serve.
-fn page_size_refusal(query: &str, operation: &str) -> Option<&'static str> {
+/// Which sizes a listing states for itself is its [`PageSizeRule::wording`]: a listing with
+/// one FIXED sentence states every size it will not serve, a size it cannot read as a whole
+/// number inside the range included — to a caller both are a page size the listing will not
+/// serve — while a listing that states the BOUND a size broke has no bound to state for a
+/// value that is no number at all, so that request keeps the refusal the framework words a
+/// malformed value with.
+fn page_size_refusal(query: &str, operation: &str) -> Option<String> {
     let rule = page_size_rule(operation)?;
     let named = named_page_size(query, rule)?;
-    let admitted = named
-        .parse::<i64>()
-        .is_ok_and(|size| size >= rule.min && size <= rule.max);
-    (!admitted).then_some(rule.message)
+    let size = named.parse::<i64>().ok();
+    if size.is_some_and(|size| size >= rule.min && size <= rule.max) {
+        return None;
+    }
+    match (&rule.wording, size) {
+        (PageSizeWording::Fixed(sentence), _) => Some((*sentence).to_string()),
+        (PageSizeWording::StatedBound, Some(size)) if size < rule.min => {
+            Some(crate::state::page_size_below_minimum_message(rule.min))
+        }
+        (PageSizeWording::StatedBound, Some(_)) => {
+            Some(crate::state::page_size_above_maximum_message(rule.max))
+        }
+        (PageSizeWording::StatedBound, None) => None,
+    }
 }
 
 /// This service's refusal of `req`, when it carries a value outside a bound this service
@@ -155,7 +212,7 @@ fn page_size_refusal(query: &str, operation: &str) -> Option<&'static str> {
 pub fn refusal(svc: &dyn Service, req: &RtRequest) -> Option<RtResponse> {
     let definition = svc.definition();
     let operation = definition.protocol().routing_key(req).ok()?;
-    let message = page_size_refusal(query_of(req.uri()), operation)?.to_string();
+    let message = page_size_refusal(query_of(req.uri()), operation)?;
     Some(definition.refusal_response(
         ProtocolError::Invalid(Vec::new()),
         Some(Refused {
@@ -169,33 +226,16 @@ pub fn refusal(svc: &dyn Service, req: &RtRequest) -> Option<RtResponse> {
 /// `req` with every query parameter this service reads for nothing dropped, or `None` when
 /// it carries none of them — in which case the request is served exactly as it arrived.
 ///
-/// The method, the path, the body, the headers and every other query parameter are the
-/// request's own, so each binding of the route reads what the request carried for it.
+/// The rebuild is the shared one (`::service_common::request_with_kept_query_pairs`), so the
+/// method, the path, the body, the headers and every other query parameter are the request's
+/// own and this layer cannot disagree with another about what survives a narrowed query.
 fn without_unread_parameters(req: &RtRequest, operation: &str) -> Option<RtRequest> {
     let unread = page_size_rule(operation)?.unread;
-    let query = query_of(req.uri());
-    let kept: Vec<&str> = query
-        .split('&')
-        .filter(|pair| !pair.is_empty() && !unread.contains(&pair_name(pair)))
-        .collect();
-    if kept.len() == query.split('&').filter(|pair| !pair.is_empty()).count() {
-        return None;
-    }
-    let path = req.uri().split('?').next().unwrap_or("");
-    let uri = if kept.is_empty() {
-        path.to_string()
-    } else {
-        format!("{path}?{}", kept.join("&"))
-    };
-    let mut read = RtRequest::new(SdkBody::from(
-        req.body().bytes().unwrap_or_default().to_vec(),
-    ));
-    read.set_method(req.method()).ok()?;
-    read.set_uri(uri).ok()?;
-    for (name, value) in req.headers().iter() {
-        read.headers_mut().insert(name.to_string(), value.to_string());
-    }
-    Some(read)
+    ::service_common::request_with_kept_query_pairs(req, |pair| {
+        !unread
+            .iter()
+            .any(|parameter| ::service_common::query_pair_value(pair, parameter).is_some())
+    })
 }
 
 /// Serves a request through the service's envelope — so the framework still owns the whole
@@ -256,6 +296,8 @@ impl ErasedOperation for EnforcedBoundsOperation {
 
 #[cfg(test)]
 mod tests {
+    use ::aws_smithy_types::body::SdkBody;
+
     use super::*;
 
     /// RULE: the page size a request names is read from the parameter this service reads it
@@ -329,6 +371,65 @@ mod tests {
         }
     }
 
+    /// RULE: a monitor-side listing states the BOUND a page size broke and the value that
+    /// bound has in its own page-size member — one sentence for the ceiling, one for the
+    /// floor — and leaves a size that is no whole number to the framework. The rows span
+    /// both published bounds, one past each, and the forms a size can arrive in; both
+    /// listings are driven, because one rule words them.
+    #[test]
+    fn a_monitor_side_page_size_states_the_bound_it_broke() {
+        let above = crate::state::page_size_above_maximum_message(25);
+        let below = crate::state::page_size_below_minimum_message(1);
+        for operation in ["ListMonitors", "ListHealthEvents"] {
+            // (case, query, the sentence the listing states)
+            for (case, query, expected) in [
+                ("no page size at all", "", None),
+                ("the published minimum", "MaxResults=1", None),
+                ("the published maximum", "MaxResults=25", None),
+                ("inside the range", "MaxResults=7", None),
+                (
+                    "beside another parameter",
+                    "EventStatus=ACTIVE&MaxResults=7",
+                    None,
+                ),
+                ("one below the minimum", "MaxResults=0", Some(below.clone())),
+                ("a negative size", "MaxResults=-5", Some(below.clone())),
+                ("one past the maximum", "MaxResults=26", Some(above.clone())),
+                (
+                    "far past the maximum",
+                    "MaxResults=1000",
+                    Some(above.clone()),
+                ),
+                (
+                    "past the maximum, beside another parameter",
+                    "NextToken=t&MaxResults=26",
+                    Some(above.clone()),
+                ),
+                // No bound is broken by a value that is no whole number, so the framework
+                // answers that request as the malformed value it is.
+                ("a size that is not a whole number", "MaxResults=12.5", None),
+                ("a size that is not a number", "MaxResults=all", None),
+                ("an empty size", "MaxResults=", None),
+            ] {
+                let actual = page_size_refusal(query, operation);
+                assert_eq!(
+                    actual, expected,
+                    "case {operation} / {case:?}: expected {expected:?}, got {actual:?}"
+                );
+            }
+        }
+        assert_eq!(
+            above, "PageSize must be less than or equal to 25",
+            "the ceiling sentence must name the page size and the modelled maximum, got \
+             {above:?}"
+        );
+        assert_eq!(
+            below, "PageSize must be greater than 0",
+            "the floor sentence must name the page size and state its floor strictly, got \
+             {below:?}"
+        );
+    }
+
     /// RULE: a parameter this service reads for nothing is dropped from the request it
     /// serves, and every other parameter is carried through exactly as it arrived.
     #[test]
@@ -384,11 +485,11 @@ mod tests {
         }
     }
 
-    /// RULE: an operation whose page size this service does not read for itself has none
+    /// RULE: an operation whose page size this service does not measure for itself has none
     /// read here — the framework binds and range-checks those against their own members.
     #[test]
     fn only_the_listing_this_service_reads_a_page_size_for_has_one_read_here() {
-        for operation in ["ListMonitors", "ListHealthEvents", "GetMonitor"] {
+        for operation in ["GetQueryResults", "GetMonitor", "GetHealthEvent"] {
             let refused = page_size_refusal("MaxResults=1000", operation);
             assert!(
                 refused.is_none(),

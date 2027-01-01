@@ -94,9 +94,10 @@ struct BuiltinEvaluator {
 ///
 /// The leading entries are the catalog order the behavioural recordings this catalog is
 /// implemented against report (`Correctness`, `Faithfulness`, `Helpfulness`,
-/// `ResponseRelevance`, `Conciseness`, …): each of those entries carries the published
-/// `Builtin.<Name>` token at the position the service publishes it at, and the published
-/// description sentence for it, and is marked below with that fact. The entries after them
+/// `ResponseRelevance`, `Conciseness`, `Coherence`, `InstructionFollowing`, …): each of those
+/// entries carries the published `Builtin.<Name>` token at the position the service publishes
+/// it at, and the published description sentence for it, and is marked below with that fact.
+/// The entries after them
 /// continue the grouping that order shows — the response-quality metrics together, then the
 /// metrics about what the agent DID — which is this emulator's statement of the rest of the
 /// sequence, as the model declares no order and no membership at all
@@ -109,7 +110,7 @@ struct BuiltinEvaluator {
 /// evaluator about a tool call publishes at `TOOL_CALL`, and one about what the agent did
 /// over a whole conversation — whether it reached the goal, which tools it walked through —
 /// publishes at `SESSION`.
-const BUILTIN_EVALUATORS: [BuiltinEvaluator; 13] = [
+const BUILTIN_EVALUATORS: [BuiltinEvaluator; 14] = [
     BuiltinEvaluator {
         name: "Correctness",
         level: EVALUATOR_LEVEL_TRACE,
@@ -146,16 +147,24 @@ const BUILTIN_EVALUATORS: [BuiltinEvaluator; 13] = [
                       brief without missing key information",
     },
     BuiltinEvaluator {
+        name: "Coherence",
+        level: EVALUATOR_LEVEL_TRACE,
+        // The published entry at this position, id and text, as the recorded catalog words it.
+        description: "Response Quality Metric. Evaluates whether the response is logically \
+                      structured and coherent",
+    },
+    BuiltinEvaluator {
+        name: "InstructionFollowing",
+        level: EVALUATOR_LEVEL_TRACE,
+        // The published entry at this position, id and text, as the recorded catalog words it.
+        description: "Response Quality Metric. Measures how well the agent follows the provided \
+                      system instructions",
+    },
+    BuiltinEvaluator {
         name: "Relevance",
         level: EVALUATOR_LEVEL_TRACE,
         description: "Response Quality Metric. Evaluates whether the agent's response stays on \
                       the subject of the conversation",
-    },
-    BuiltinEvaluator {
-        name: "Coherence",
-        level: EVALUATOR_LEVEL_TRACE,
-        description: "Response Quality Metric. Evaluates whether the agent's response is \
-                      internally consistent and follows a logical order",
     },
     BuiltinEvaluator {
         name: "Completeness",

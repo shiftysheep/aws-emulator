@@ -49,7 +49,9 @@ pub(in crate::state) fn medical_imaging_quotas() -> Vec<QuotaRow> {
             ),
         // The metadata SIZE of one image set on either side of a copy, the one row this
         // service publishes measured in megabytes rather than counted, and published as NOT
-        // adjustable.
+        // adjustable. Its sentence is the one the recorded listing states under this code: it
+        // names both image sets of the request, the older non-instance-store storage format the
+        // limit applies to, and that the request fails when EITHER is larger.
         quota(
             "Maximum uncompressed size of ImageSetMetadata for a CopyImageSet source or \
              destination image set",
@@ -57,25 +59,56 @@ pub(in crate::state) fn medical_imaging_quotas() -> Vec<QuotaRow> {
         )
         .code("L-50CE6E80")
         .unit("Megabytes")
-        .fixed(),
+        .fixed()
+        .describe(
+            "The maximum uncompressed size (in MB) of the ImageSetMetadata of the source and \
+             destination image sets in a CopyImageSet request, for image sets stored in the \
+             older (non-instance-store) format. The request fails if either is larger.",
+        ),
         // The CONCURRENCY plane of one data store: the deletions that may run against it at
-        // once. The sentence published under this code, and the one published under the
-        // metadata-size code above, are not among the data available here and this service's
-        // sourced import-job wording does not word them, so both rows publish none rather
-        // than a sentence worded in this file.
+        // once, with the sentence the recorded listing states under its code — worded on the
+        // data store and the account's current Region, in this service's per-Region voice.
         quota(
             "Maximum concurrent DeleteImageSet requests per data store",
             100.0,
         )
-        .code("L-2020885D"),
+        .code("L-2020885D")
+        .describe(
+            "The maximum concurrent DeleteImageSet requests per data store in the current AWS \
+             Region",
+        ),
+        // The PAYLOAD one `UpdateImageSetMetadata` request may carry, which the recorded
+        // listing publishes under this code in KILOBYTES at 30, and the DICOM import job's
+        // total file size, which it publishes under its own code in GIGABYTES at ten — both as
+        // ceilings that cannot be lifted, like this service's other measured planes. Each
+        // carries the sentence of its own CLASS as this service words it — the quota's own name
+        // stated as a sentence and closed on the account's current Region, the form both
+        // sourced import-job rows and the sourced concurrency row carry.
+        quota(
+            "Maximum payload size limit (in KB) accepted by UpdateImageSetMetadata",
+            30.0,
+        )
+        .code("L-A880A4C2")
+        .unit("Kilobytes")
+        .fixed()
+        .describe(
+            "The maximum payload size limit (in KB) accepted by UpdateImageSetMetadata in the \
+             current AWS Region",
+        ),
+        quota("Maximum size (in GB) of all files in a DICOM import job", 10.0)
+            .code("L-09BF036A")
+            .unit("Gigabytes")
+            .fixed()
+            .describe(
+                "The maximum size (in GB) of all files in a DICOM import job in the current AWS \
+                 Region",
+            ),
         // The file plane of ONE import job, the sibling of the folder plane above: how many
-        // DICOM files a single job's input may hold. The name and the limit AWS publishes for
-        // it are not among the data available here, so the row carries the name form and the
-        // limit this service publishes its import-job class at — the pair its sourced
-        // per-import-job sibling states — rather than a wording or a number chosen here, and
-        // it is replaced the moment its own name and figure can be sourced; the sentence
-        // published under the code is stated.
-        quota("Maximum number of files in a DICOM import job", 10_000.0)
+        // DICOM files a single job's input may hold, which the recorded listing publishes under
+        // this code at 5000 with the sentence it states for the plane. The name AWS publishes
+        // for it is not among the data available here, so the row carries the name form this
+        // service publishes its import-job class under, marked here rather than cited.
+        quota("Maximum number of files in a DICOM import job", 5000.0)
             .code("L-685AAB3A")
             .describe(
                 "The maximum number of files in a DICOM import job in the current AWS Region",

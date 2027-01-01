@@ -169,6 +169,42 @@ impl Wire {
     /// input struct expresses: a member ABSENT from the map, which the generated
     /// struct holds as a non-optional field and therefore always writes.
     pub async fn call_body(&self, operation: &str, body: bytes::Bytes) -> (u16, bytes::Bytes) {
+        let response = self.dispatch(operation, body).await;
+        (response.status().as_u16(), response.body().clone())
+    }
+
+    /// The same dispatch, with the response's `content-type` beside its status and body:
+    /// for the operation whose answer is an event-stream BODY rather than an output shape,
+    /// where what a client reads is the media type the frames travel under.
+    pub async fn streamed<I: SerializableStruct>(
+        &self,
+        operation: &str,
+        input_schema: &Schema,
+        input: &I,
+    ) -> (u16, String, bytes::Bytes) {
+        let response = self
+            .dispatch(operation, request_body(input_schema, input))
+            .await;
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        (
+            response.status().as_u16(),
+            content_type,
+            response.body().clone(),
+        )
+    }
+
+    /// The ONE request every call above reaches the service through, so no two of them can
+    /// disagree about how a request is addressed, signed or framed.
+    async fn dispatch(
+        &self,
+        operation: &str,
+        body: bytes::Bytes,
+    ) -> http::Response<bytes::Bytes> {
         let request = http::Request::builder()
             .method("POST")
             .uri(format!("/service/{RPC_SERVICE}/operation/{operation}"))
@@ -183,8 +219,7 @@ impl Wire {
             )
             .body(body)
             .expect("a well-formed rpcv2Cbor request");
-        let response = self.router.dispatch(request).await;
-        (response.status().as_u16(), response.body().clone())
+        self.router.dispatch(request).await
     }
 
     /// Require that `operation` SERVES `input` with `expected_status`, and decode its

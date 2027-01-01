@@ -194,6 +194,25 @@ service-com-amazonaws-mq-mq = { workspace = true }
 # tags back through that service's own wire — deliberately NOT by the shared harness, which no
 # other suite needs it in.
 service-com-amazonaws-internetmonitor-internetmonitor20210603 = { workspace = true }
+# AWS License Manager, which OWNS the `AWS::LicenseManager::LicenseConfiguration`,
+# `AWS::LicenseManager::License` and `AWS::LicenseManager::Grant` a stack really creates there
+# (`state::provisioner::license_manager`). It is mounted by ONE suite's own router
+# (`license_manager_resource_provisioning`), which reads the configuration, the license and the
+# grant back through that service's own wire — deliberately NOT by the shared harness, which no
+# other suite needs it in.
+service-com-amazonaws-licensemanager-awslicensemanager = { workspace = true }
+# AWS Signer, which OWNS the `AWS::Signer::SigningProfile` a stack really creates there
+# (`state::provisioning::code_signing`). It is mounted by ONE suite's own router
+# (`code_signing_stack_outputs`), which reads the signing profile back through that service's own
+# wire beside the AWS Lambda code signing configuration that trusts its versions — deliberately
+# NOT by the shared harness, which no other suite needs it in.
+service-com-amazonaws-signer-wallabyservice = { workspace = true }
+# Amazon Comprehend, which OWNS the `AWS::Comprehend::DocumentClassifier` a stack really trains
+# there (`state::provisioner::comprehend_document_classifier`). It is mounted by ONE suite's own
+# router (`comprehend_document_classifier_provisioning`), which reads the trained classifier back
+# through that service's own wire — deliberately NOT by the shared harness, which no other suite
+# needs it in.
+service-com-amazonaws-comprehend-comprehend-20171127 = { workspace = true }
 # Declares one module per `tests/all/<name>.rs` from the single `all` test target's root
 # (`tests/all/main.rs`), so a new suite is a new file and nothing lists it.
 automod = { workspace = true }
@@ -209,6 +228,13 @@ form_urlencoded = "1.2.3"
 # (`state::provisioner::s3_table_buckets`): a suite that deploys one must have its owning
 # service mounted beside CloudFormation, or the create is refused and the stack fails.
 service-com-amazonaws-s3tables-s3tablebuckets = { workspace = true }
+# Amazon S3 Vectors, which OWNS the `AWS::S3Vectors::VectorBucket` a stack really creates there
+# (`state::provisioner::network_and_delivery`). It is mounted by ONE suite's own router
+# (`plain_bucket_variant_in_a_stack`), which deploys the three bucket variants in one template and
+# reads the vector bucket back through that service's own wire — deliberately NOT by the shared
+# harness, since `rolled_back_resource_records` pins what a stack does when that owning service is
+# not there.
+service-com-amazonaws-s3vectors-s3vectors = { workspace = true }
 # AWS Backup, which OWNS the `AWS::Backup::BackupVault`, `AWS::Backup::ReportPlan`,
 # `AWS::Backup::RestoreTestingPlan` and `AWS::Backup::RestoreTestingSelection` a stack really
 # creates there (`state::provisioner::backup_resources`). It is mounted by ONE suite's own router

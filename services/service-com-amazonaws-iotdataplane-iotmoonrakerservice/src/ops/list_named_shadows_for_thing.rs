@@ -164,13 +164,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // `nextToken` is this service's own offset into the thing's ordered shadow
-        // names, so a token that is not one is an invalid request rather than an
-        // empty page, stated in this listing's own sentence for a token it did not
-        // issue — which carries nothing of the caller's opaque cursor.
+        // `nextToken` is this listing's own opaque cursor into the thing's ordered shadow
+        // names (`crate::state::page_cursors`), so a value it did not issue for THIS thing
+        // names no position and is an invalid request rather than some other page, stated in
+        // this listing's own sentence for a token it did not issue — which carries nothing of
+        // the caller's opaque cursor.
+        let token_key = state.lock().page_token_key;
         let offset = match input.next_token.as_deref() {
             None => 0usize,
-            Some(token) => token.parse::<usize>().map_err(|_| {
+            Some(token) => crate::state::issued_page_position(
+                &token_key,
+                crate::state::NAMED_SHADOW_LISTING,
+                &input.thing_name,
+                token,
+            )
+            .ok_or_else(|| {
                 ListNamedShadowsForThingErrorModeled::InvalidRequestException(
                     InvalidRequestException::new(crate::state::INVALID_NEXT_TOKEN),
                 )
@@ -191,11 +199,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let page: Vec<String> = names.iter().skip(offset).take(page_size).cloned().collect();
         let consumed = offset.saturating_add(page.len());
-        let next_token = if consumed < names.len() {
-            Some(consumed.to_string())
-        } else {
-            None
-        };
+        let next_token = (consumed < names.len()).then(|| {
+            crate::state::issued_page_token(
+                &token_key,
+                crate::state::NAMED_SHADOW_LISTING,
+                &input.thing_name,
+                consumed,
+            )
+        });
 
         Ok(ListNamedShadowsForThingOutput {
             results: Some(page),

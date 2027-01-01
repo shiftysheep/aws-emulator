@@ -22,6 +22,7 @@ use super::pricing_support::{
     offer_documents, ok, product_skus, router, service_codes, service_entry, JAN_1_2024,
     JUL_1_2024,
 };
+use super::refusal_message_member::FILTER_TYPE_REFUSAL;
 
 /// The documented EC2 on-demand filter set: the members a cost-estimation client pins
 /// to select exactly one priced compute SKU.
@@ -715,7 +716,9 @@ async fn an_input_constraint_violation_is_an_invalid_parameter_exception() {
             "maxResults",
         ),
         (
-            "a Filter type outside the modelled enum",
+            // A value the service's own request validator does not state: refused by the
+            // boundary, in the framework's clause naming the member.
+            "a Filter type outside the stated set",
             "GetProducts",
             json!({
                 "ServiceCode": "AmazonEC2",
@@ -733,6 +736,27 @@ async fn an_input_constraint_violation_is_an_invalid_parameter_exception() {
             "case {case}: the message must name the member {member}, got {message:?}"
         );
     }
+
+    // The one requirement this API states in its OWN sentence rather than in that envelope: a
+    // filter type the service's request validator states and the API publishes no filter for.
+    // Same code, and the sentence names the values the member takes instead of a member path.
+    let refused = err(
+        &router,
+        "GetProducts",
+        &json!({
+            "ServiceCode": "AmazonEC2",
+            "Filters": [{ "Type": "TERM_CONTAIN", "Field": "instanceType", "Value": "t3" }],
+        }),
+        400,
+        "InvalidParameterException",
+    )
+    .await;
+    assert_eq!(
+        error_message(&refused),
+        FILTER_TYPE_REFUSAL,
+        "case a Filter type the stated set admits: expected this API's own sentence, got \
+         {refused}"
+    );
 
     // And the bounds themselves hold: a value AT each published bound is accepted.
     for max_results in [1, 100] {
@@ -1271,4 +1295,372 @@ async fn an_unissued_next_token_is_refused_with_the_api_message() {
             );
         }
     }
+}
+
+/// The access key id of the assumed-role session the authorization rows sign with.
+const SESSION_KEY_ID: &str = "ASIAEXAMPLEPRICING01";
+
+/// The role that session is assumed from, and the session's own name.
+const AUTHORIZED_ROLE: &str = "pricing-reader";
+const AUTHORIZED_SESSION: &str = "pricing-session";
+
+/// The name of the inline policy the role carries, as `iam:PutRolePolicy` files one under.
+const POLICY_NAME: &str = "inline";
+
+/// How long the seeded session lasts: an hour, STS's own default.
+const SESSION_SECONDS: i32 = 3_600;
+
+/// A router serving this service beside the IAM and STS services over ONE shared engine, so
+/// the policies and the session the rows seed are the ones those services hold.
+fn router_with_identity() -> (
+    ::smithy_server_runtime::MultiServiceRouter,
+    std::sync::Arc<engine::InMemoryEngine>,
+) {
+    let engine: std::sync::Arc<engine::InMemoryEngine> =
+        std::sync::Arc::new(engine::InMemoryEngine::new());
+    let mut router = ::smithy_server_runtime::MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(
+        service_com_amazonaws_pricing_awspricelistservice::EmulatedService::new(
+            std::sync::Arc::clone(&engine),
+        ),
+    );
+    router.register_service(
+        service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(
+            std::sync::Arc::clone(&engine),
+        ),
+    );
+    router.register_service(
+        service_com_amazonaws_sts_awssecuritytokenservicev20110615::EmulatedService::new(
+            std::sync::Arc::clone(&engine),
+        ),
+    );
+    (router, engine)
+}
+
+/// Call one operation of this service signed with `access_key_id` — what names the principal
+/// the request speaks for.
+async fn call_as(
+    router: &::smithy_server_runtime::MultiServiceRouter,
+    access_key_id: &str,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
+    let request = ::http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("content-type", "application/x-amz-json-1.1")
+        .header("x-amz-target", format!("AWSPriceListService.{operation}"))
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 \
+                 Credential={access_key_id}/20240101/us-east-1/pricing/aws4_request, \
+                 SignedHeaders=host;x-amz-target, Signature=0000"
+            ),
+        )
+        .body(::bytes::Bytes::from(body.to_string()))
+        .expect("build the request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let parsed: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+    (status, parsed)
+}
+
+/// The principal ARN the seeded session speaks for — what a refusal must name.
+fn session_arn() -> String {
+    format!(
+        "arn:aws:sts::{}:assumed-role/{AUTHORIZED_ROLE}/{AUTHORIZED_SESSION}",
+        ::engine::emulator_account_id()
+    )
+}
+
+/// The ARN the account holds the role under, which is the identity whose policies an
+/// assumed-role session's request is judged on.
+fn role_arn() -> String {
+    format!(
+        "arn:aws:iam::{}:role/{AUTHORIZED_ROLE}",
+        ::engine::emulator_account_id()
+    )
+}
+
+/// Record the role and the assumed-role session [`SESSION_KEY_ID`] speaks for, as
+/// `iam:CreateRole` and `sts:AssumeRole` record them.
+fn given_session(engine: &std::sync::Arc<engine::InMemoryEngine>) {
+    use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam;
+    use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts;
+
+    let role_arn = role_arn();
+    let iam_store = iam::service_state(&**engine).expect("the IAM store");
+    iam_store.lock().roles.insert(
+        iam::name_key(AUTHORIZED_ROLE),
+        ::service_com_amazonaws_iam_awsidentitymanagementv20100508::ops::types::Role {
+            path: "/".to_string(),
+            role_name: AUTHORIZED_ROLE.to_string(),
+            role_id: "AROAEXAMPLEPRICINGROLE".to_string(),
+            arn: role_arn.clone(),
+            create_date: ::aws_smithy_types::DateTime::from_secs(0),
+            assume_role_policy_document: None,
+            description: None,
+            max_session_duration: None,
+            max_signin_session_duration: None,
+            permissions_boundary: None,
+            tags: None,
+            role_last_used: None,
+            source_role_template: None,
+        },
+    );
+    let vend = sts::NewSession {
+        role_arn: Some(role_arn.clone()),
+        ..sts::NewSession::new(
+            sts::Identity {
+                user_id: sts::role_id(&role_arn),
+                account: ::engine::emulator_account_id().to_string(),
+                arn: session_arn(),
+            },
+            sts::SessionKind::AssumedRole,
+            SESSION_SECONDS,
+        )
+    };
+    let store = sts::service_state(&**engine).expect("the STS store");
+    store
+        .lock()
+        .insert(vend.into_session(SESSION_KEY_ID, std::time::SystemTime::now()))
+        .expect("the session is recorded");
+}
+
+/// Put `document` in force on the role as its inline policy, replacing whatever it carried;
+/// `None` takes every policy off it, as `iam:DeleteRolePolicy` does.
+fn given_role_policy(engine: &std::sync::Arc<engine::InMemoryEngine>, document: Option<&Value>) {
+    use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam;
+
+    let store = iam::service_state(&**engine).expect("the IAM store");
+    let mut store = store.lock();
+    store
+        .role_inline_policies
+        .remove(&iam::name_key(AUTHORIZED_ROLE));
+    if let Some(document) = document {
+        store.role_inline_policies.insert(
+            iam::name_key(AUTHORIZED_ROLE),
+            std::collections::BTreeMap::from([(
+                iam::name_key(POLICY_NAME),
+                iam::InlinePolicy {
+                    policy_name: POLICY_NAME.to_string(),
+                    policy_document: document.to_string(),
+                },
+            )]),
+        );
+    }
+}
+
+/// A policy allowing `actions` on every resource.
+fn allowing(actions: Value) -> Value {
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [{ "Effect": "Allow", "Action": actions, "Resource": "*" }]
+    })
+}
+
+/// The sentence IAM refuses an unauthorized request with.
+fn denial_of(action: &str, reason: &str) -> String {
+    format!(
+        "User: {} is not authorized to perform: {action} {reason}",
+        session_arn()
+    )
+}
+
+#[tokio::test]
+async fn an_operation_is_served_only_while_the_policy_allows_its_action() {
+    let (router, engine) = router_with_identity();
+    given_session(&engine);
+
+    // RULE: every operation of this service evaluates the identity-based IAM policies in
+    // force on the principal its credentials name against `pricing:<OperationName>` BEFORE it
+    // reads the catalog — a request no statement allows (IAM's default deny), or one an
+    // explicit `Deny` covers, is refused with the modelled `AccessDeniedException` and
+    // reports nothing, while a request a matching `Allow` covers reaches the operation's own
+    // answer. The actions are not resource-scoped, so the refusal names no resource. The
+    // status is the one this awsJson service puts on a client fault (`wire_http_status`),
+    // whatever `@httpError` the shape declares.
+    //
+    // The rows span every operation the model declares, each with a request its own handler
+    // ANSWERS (the price-list file row names a price list the catalog really holds, read back
+    // through the account's own credential, so a permitted call is served rather than merely
+    // not refused), and the documents in force span: none at all, an allow of another action
+    // of this service, an allow of another service's actions, an explicit deny beside an
+    // allow of exactly this action, an allow of exactly this action, and an allow of the
+    // whole service.
+    let listing = json!({
+        "ServiceCode": "AmazonEC2",
+        "CurrencyCode": "USD",
+        "RegionCode": "us-east-1",
+        "EffectiveDate": JUL_1_2024,
+    });
+    let (_, published) = call_as(&router, "AKIDEXAMPLE", "ListPriceLists", &listing).await;
+    let price_list = list_member(&published, "PriceLists")
+        .first()
+        .and_then(|entry| entry.get("PriceListArn").and_then(Value::as_str))
+        .map(str::to_string)
+        .unwrap_or_else(|| panic!("the catalog must publish a price list to resolve: {published}"));
+    let operations: &[(&str, Value)] = &[
+        ("DescribeServices", json!({})),
+        (
+            "GetAttributeValues",
+            json!({ "ServiceCode": "AmazonEC2", "AttributeName": "instanceType" }),
+        ),
+        ("GetProducts", json!({ "ServiceCode": "AmazonEC2", "MaxResults": 1 })),
+        ("ListPriceLists", listing.clone()),
+        (
+            "GetPriceListFileUrl",
+            json!({ "PriceListArn": price_list, "FileFormat": "json" }),
+        ),
+    ];
+
+    for (operation, body) in operations.iter().cloned() {
+        let action = format!("pricing:{operation}");
+        // Another action of this service, so a grant of it is a grant of the wrong action.
+        let other = if operation == "DescribeServices" {
+            "pricing:GetProducts"
+        } else {
+            "pricing:DescribeServices"
+        };
+        // (case, the document in force, the clause the refusal must carry — `None` when the
+        // request is permitted)
+        let rows: Vec<(&str, Option<Value>, Option<String>)> = vec![
+            (
+                "no policy at all",
+                None,
+                Some(format!(
+                    "because no identity-based policy allows the {action} action"
+                )),
+            ),
+            (
+                "an allow of another action of this service",
+                Some(allowing(json!(other))),
+                Some(format!(
+                    "because no identity-based policy allows the {action} action"
+                )),
+            ),
+            (
+                "an allow of every action of another service",
+                Some(allowing(json!("s3:*"))),
+                Some(format!(
+                    "because no identity-based policy allows the {action} action"
+                )),
+            ),
+            (
+                "an explicit deny of this service beside an allow of exactly this action",
+                Some(json!({
+                    "Statement": [
+                        { "Effect": "Allow", "Action": action, "Resource": "*" },
+                        { "Effect": "Deny", "Action": "pricing:*", "Resource": "*" },
+                    ],
+                })),
+                Some("with an explicit deny in an identity-based policy".to_string()),
+            ),
+            ("an allow of exactly this action", Some(allowing(json!(action))), None),
+            (
+                "an allow of every action of this service",
+                Some(allowing(json!("pricing:*"))),
+                None,
+            ),
+        ];
+
+        for (case, document, refused_with) in rows {
+            given_role_policy(&engine, document.as_ref());
+            let (status, parsed) = call_as(&router, SESSION_KEY_ID, operation, &body).await;
+            let code = parsed.get("__type").and_then(Value::as_str);
+            match refused_with {
+                Some(reason) => {
+                    assert_eq!(
+                        (status, code),
+                        (wire_http_status(401), Some("AccessDeniedException")),
+                        "case {operation}/{case}: expected the modelled access-denied refusal, \
+                         got {status} with {parsed}"
+                    );
+                    assert_eq!(
+                        error_message(&parsed),
+                        denial_of(&action, &reason),
+                        "case {operation}/{case}: expected IAM's wording, got {parsed}"
+                    );
+                }
+                None => assert_eq!(
+                    status, 200,
+                    "case {operation}/{case}: an allowed action must reach the operation's own \
+                     answer, got {status} with {parsed}"
+                ),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_granted_action_answers_while_an_ungranted_sibling_is_refused() {
+    let (router, engine) = router_with_identity();
+    given_session(&engine);
+
+    // The least-privilege case end to end: a role granted ONE action of this service is
+    // served that action and refused every other, and extending the policy lifts the refusal
+    // — so the decision is a function of the policy rather than of the operation.
+    given_role_policy(&engine, Some(&allowing(json!("pricing:DescribeServices"))));
+    let listing = json!({
+        "ServiceCode": "AmazonEC2",
+        "CurrencyCode": "USD",
+        "RegionCode": "us-east-1",
+        "EffectiveDate": JUL_1_2024,
+    });
+
+    let (status, described) = call_as(&router, SESSION_KEY_ID, "DescribeServices", &json!({})).await;
+    assert_eq!(
+        status, 200,
+        "case the granted action: expected the service listing, got {status} with {described}"
+    );
+    assert!(
+        !service_codes(&described).is_empty(),
+        "case the granted action: expected the catalog's services, got {described}"
+    );
+
+    let (status, refused) = call_as(&router, SESSION_KEY_ID, "ListPriceLists", &listing).await;
+    assert_eq!(
+        (status, refused.get("__type").and_then(Value::as_str)),
+        (wire_http_status(401), Some("AccessDeniedException")),
+        "case the ungranted sibling: expected the access-denied refusal, got {status} with \
+         {refused}"
+    );
+    assert_eq!(
+        error_message(&refused),
+        denial_of(
+            "pricing:ListPriceLists",
+            "because no identity-based policy allows the pricing:ListPriceLists action"
+        ),
+        "case the ungranted sibling: expected IAM's wording, got {refused}"
+    );
+
+    // The same call, once the policy names that action too.
+    given_role_policy(
+        &engine,
+        Some(&allowing(
+            json!(["pricing:DescribeServices", "pricing:ListPriceLists"]),
+        )),
+    );
+    let (status, served) = call_as(&router, SESSION_KEY_ID, "ListPriceLists", &listing).await;
+    assert_eq!(
+        status, 200,
+        "case the granted sibling: expected the price-list page, got {status} with {served}"
+    );
+    assert!(
+        !list_member(&served, "PriceLists").is_empty(),
+        "case the granted sibling: expected the Region's price list, got {served}"
+    );
+
+    // And the account's own published credential — a key neither STS nor IAM holds a record
+    // for, the position account root credentials are in — is not bounded by any identity
+    // policy, whatever the role carries.
+    given_role_policy(&engine, None);
+    let (status, served) = call_as(&router, "AKIDEXAMPLE", "ListPriceLists", &listing).await;
+    assert_eq!(
+        status, 200,
+        "case the account's own credential: expected the price-list page, got {status} with \
+         {served}"
+    );
 }

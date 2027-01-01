@@ -51,7 +51,7 @@ const NO_ARTIFACT_FILES: &str = "No artifact files specified";
 
 /// The `PhaseContext$message` CodeBuild states for a build whose declared artifact paths
 /// matched nothing it produced.
-const NO_MATCHING_PATHS: &str = "No matching artifact paths found";
+const NO_MATCHING_PATHS: &str = "no matching artifact paths found";
 
 /// The phase that PUTS a build's output where its artifacts say.
 const UPLOAD_PHASE: &str = "UPLOAD_ARTIFACTS";

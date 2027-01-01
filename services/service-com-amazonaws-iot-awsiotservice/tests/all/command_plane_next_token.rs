@@ -134,11 +134,22 @@ impl Emulator {
         }
     }
 
-    /// `CreateCommand`, so the plane has commands to page over. Every member of the
-    /// create is optional, so the id alone records one.
+    /// `CreateCommand`, so the plane has commands to page over. A command of the `AWS-IoT`
+    /// namespace carries the bytes its devices run, so each create carries a payload and
+    /// nothing else.
     async fn create_command(&self, command_id: &str) -> Reply {
-        self.call("PUT", &format!("/commands/{command_id}"), Some(&json!({})))
-            .await
+        self.call(
+            "PUT",
+            &format!("/commands/{command_id}"),
+            // A blob is base64 on the wire: this is `{"cmd":"reboot"}`.
+            Some(&json!({
+                "payload": {
+                    "content": "eyJjbWQiOiJyZWJvb3QifQ==",
+                    "contentType": "application/json",
+                },
+            })),
+        )
+        .await
     }
 
     /// `ListCommands`, every input member of which is bound to the query string.

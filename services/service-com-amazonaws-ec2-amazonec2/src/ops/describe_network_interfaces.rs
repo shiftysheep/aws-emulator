@@ -217,18 +217,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        // The FORM of every id the request names, before anything is resolved: a value that is
-        // no interface id at all can never name an interface, so it is refused
-        // `InvalidNetworkInterfaceId.Malformed` rather than reported as an interface that does
-        // not exist — the two-step order (syntax, then existence) every id this crate resolves
-        // is held to, in the sentence THIS operation's own recorded refusal carries
-        // ([`crate::state::invalid_network_interface_id_malformed_invalid_id`]). Asked before
-        // the store is read, so whether a value is reported unreadable never depends on what
-        // the account holds, and in the same place the other describes of this crate ask it —
-        // right after the id list itself has been read.
+        // The FORM of every id the request names, before anything is resolved: a value this
+        // service cannot read as an interface id at all can never name an interface, so it is
+        // refused `InvalidNetworkInterfaceId.Malformed` rather than reported as an interface
+        // that does not exist — the two-step order (syntax, then existence) every id this crate
+        // resolves is held to, in the sentence THIS operation's own recorded refusal carries
+        // ([`crate::state::invalid_network_interface_id_malformed_invalid_id`]). What this
+        // describe can read is the id ALPHABET at every width
+        // ([`crate::state::network_interface_id_is_readable`]): a value in the alphabet at a
+        // width EC2 never printed carries no obfuscated identifier to decode, so it is LOOKED UP
+        // and answered about the interface it names. Asked before the store is read, so whether
+        // a value is reported unreadable never depends on what the account holds, and in the
+        // same place the other describes of this crate ask it — right after the id list itself
+        // has been read.
         if let Some(malformed) = requested
             .iter()
-            .find(|id| !crate::state::network_interface_id_is_well_formed(id))
+            .find(|id| !crate::state::network_interface_id_is_readable(id))
         {
             return Err(crate::state::invalid_network_interface_id_malformed_invalid_id(
                 malformed,

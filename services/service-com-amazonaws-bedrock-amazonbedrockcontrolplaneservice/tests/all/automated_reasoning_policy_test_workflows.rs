@@ -33,6 +33,12 @@
 //!    while the same start is accepted — and re-runs those tests — once they are terminal.
 //! 6. **A replayed `clientRequestToken` schedules nothing new**, while a fresh token
 //!    re-runs the tests.
+//! 7. **An identifier the request names that this account holds none of is answered as that
+//!    miss**, before any state precondition on another resource the same request names: a
+//!    `testCaseIds` entry the policy does not hold is refused with
+//!    `ResourceNotFoundException` in every status the build workflow it names can hold,
+//!    while the same start naming a test the policy DOES hold is still held to that
+//!    workflow's status.
 //!
 //! Every expectation is derived from the model, cited per row
 //! (`smithy_query(query="operation",operation="StartAutomatedReasoningPolicyTestWorkflow,GetAutomatedReasoningPolicyTestResult")`
@@ -1163,4 +1169,247 @@ async fn a_replayed_client_request_token_schedules_nothing_new() {
         "case {case:?}: expected ResourceInUseException, got {:?}",
         superseded.error
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// 7. An identifier the request names that this account holds none of is answered as that
+//    miss, before any state precondition on another resource the same request names.
+// ---------------------------------------------------------------------------------------
+
+/// `GetAutomatedReasoningPolicyBuildWorkflow`: the policy ARN and the workflow id are path
+/// labels. Read so a row that drives its build workflow into a status asserts the workflow
+/// REACHED that status before the start it then issues is judged against it.
+async fn build_workflow_status(
+    emu: &Emulator,
+    policy_arn: &str,
+    build_workflow_id: &str,
+) -> String {
+    let read = emu
+        .call(
+            "GET",
+            &format!(
+                "/automated-reasoning-policies/{}/build-workflows/{build_workflow_id}",
+                label(policy_arn)
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(
+        read.status, 200,
+        "GetAutomatedReasoningPolicyBuildWorkflow must answer 200, got {} {:?}",
+        read.status, read.body
+    );
+    read.text("status")
+}
+
+/// One span of a build workflow's progression, which is what a row ages its workflow by
+/// ([`bedrock::state::BUILD_WORKFLOW_STAGE_AFTER`]).
+const STAGE: Duration = bedrock::state::BUILD_WORKFLOW_STAGE_AFTER;
+
+/// Enough past a due instant that the move it owes has fallen due, without sleeping for it.
+const SETTLE_SLACK: Duration = Duration::from_millis(150);
+
+#[tokio::test]
+async fn a_test_case_id_the_policy_does_not_hold_is_refused_not_found_in_every_build_status() {
+    let emu = emulator();
+
+    /// How a row drives its build workflow before the start, and the
+    /// `AutomatedReasoningPolicyBuildWorkflowStatus` that leaves it reading in
+    /// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyBuildWorkflowStatus")`).
+    struct Driven {
+        case: &'static str,
+        /// Whether a cancel takes the workflow over before it is aged.
+        cancelled: bool,
+        /// How much of the workflow's own timeline has elapsed when the start is issued.
+        aged_by: Duration,
+        status: &'static str,
+    }
+
+    // Every status this emulator's clock can leave a build workflow in, so the rule is
+    // asserted over the whole progression rather than over the one status a recording
+    // happened to catch.
+    let driven = [
+        Driven {
+            case: "a build the start has just accepted",
+            cancelled: false,
+            aged_by: Duration::ZERO,
+            status: "SCHEDULED",
+        },
+        Driven {
+            case: "a build one span past its start",
+            cancelled: false,
+            aged_by: STAGE + SETTLE_SLACK,
+            status: "PREPROCESSING",
+        },
+        Driven {
+            case: "a build two spans past its start",
+            cancelled: false,
+            aged_by: 2 * STAGE + SETTLE_SLACK,
+            status: "BUILDING",
+        },
+        Driven {
+            case: "a build three spans past its start",
+            cancelled: false,
+            aged_by: 3 * STAGE + SETTLE_SLACK,
+            status: "TESTING",
+        },
+        Driven {
+            case: "a build past its whole progression",
+            cancelled: false,
+            aged_by: PAST_THE_BUILD,
+            status: "COMPLETED",
+        },
+        Driven {
+            case: "a build winding down",
+            cancelled: true,
+            aged_by: Duration::ZERO,
+            status: "CANCEL_REQUESTED",
+        },
+        Driven {
+            case: "a build that was cancelled",
+            cancelled: true,
+            aged_by: PAST_THE_CANCELLATION,
+            status: "CANCELLED",
+        },
+    ];
+
+    // A test of ANOTHER policy: a minted id, which this policy still holds none of.
+    let other_arn = policy(&emu, "another tested policy").await;
+    let other_test_case_id = create_test_case(
+        &emu,
+        &other_arn,
+        &TestSpec {
+            guard_content: "returns close after 60 days",
+            query_content: None,
+            expected_result: CHECK_RESULTS[1],
+            confidence_threshold: None,
+        },
+    )
+    .await;
+
+    for (index, row) in driven.iter().enumerate() {
+        let case = row.case;
+        // `AutomatedReasoningPolicyName` is `[0-9a-zA-Z-_ ]+`, so the row's index names its
+        // policy.
+        let policy_arn = policy(&emu, &format!("ordered refusal policy {index}")).await;
+        let held_test_case_id = create_test_case(
+            &emu,
+            &policy_arn,
+            &TestSpec {
+                guard_content: "returns close after 30 days",
+                query_content: None,
+                expected_result: CHECK_RESULTS[index % CHECK_RESULTS.len()],
+                confidence_threshold: None,
+            },
+        )
+        .await;
+        let build_workflow_id = start_build_workflow(&emu, &policy_arn).await;
+        if row.cancelled {
+            cancel_build_workflow(&emu, &policy_arn, &build_workflow_id).await;
+        }
+        if row.aged_by > Duration::ZERO {
+            age_build_workflow(&emu, &policy_arn, &build_workflow_id, row.aged_by);
+        }
+        assert_eq!(
+            build_workflow_status(&emu, &policy_arn, &build_workflow_id).await,
+            row.status,
+            "case {case:?}: the row must drive its build workflow into {:?}",
+            row.status
+        );
+
+        // The ids this policy holds none of, spanning the forms
+        // `AutomatedReasoningPolicyTestCaseId` admits (`^[0-9A-Z]{12}$`) and another
+        // policy's minted id.
+        let unresolvable = [
+            ("an id nothing minted", UNMINTED_TEST_CASE_ID.to_string()),
+            ("an id of digits and letters", "4KD9QP1XRB7M".to_string()),
+            ("another policy's test", other_test_case_id.clone()),
+        ];
+        for (named_case, test_case_id) in &unresolvable {
+            let refused = start_test_workflow(
+                &emu,
+                &policy_arn,
+                &build_workflow_id,
+                Some(&[test_case_id.as_str()]),
+                None,
+            )
+            .await;
+            assert_eq!(
+                refused.status, 404,
+                "case {case:?}/{named_case:?}: a test id this policy holds none of must be \
+                 refused 404 whatever the build workflow's status, got {} {:?}",
+                refused.status, refused.body
+            );
+            assert_eq!(
+                refused.error.as_deref(),
+                Some("ResourceNotFoundException"),
+                "case {case:?}/{named_case:?}: expected ResourceNotFoundException, got {:?}",
+                refused.error
+            );
+            let expected = format!("Provided test case id {test_case_id} does not exist");
+            assert_eq!(
+                refused.text("message"),
+                expected,
+                "case {case:?}/{named_case:?}: expected the message {expected:?}, got {:?}",
+                refused.get("message")
+            );
+        }
+
+        // None of those refusals scheduled anything, so the test this policy DOES hold has
+        // no result to read.
+        let unread =
+            get_test_result(&emu, &policy_arn, &build_workflow_id, &held_test_case_id).await;
+        assert_eq!(
+            unread.status, 404,
+            "case {case:?}: a refused start must schedule nothing, got {} {:?}",
+            unread.status, unread.body
+        );
+
+        // The SAME request naming a test this policy holds is judged against the build
+        // workflow's status, so the status gate is still applied — it is only applied
+        // AFTER the ids the request names have been resolved.
+        let resolvable = start_test_workflow(
+            &emu,
+            &policy_arn,
+            &build_workflow_id,
+            Some(&[held_test_case_id.as_str()]),
+            None,
+        )
+        .await;
+        if row.status == COMPLETED {
+            assert_eq!(
+                resolvable.status, 200,
+                "case {case:?}: a resolvable selection on a COMPLETED build must run, got {} \
+                 {:?}",
+                resolvable.status, resolvable.body
+            );
+            let read =
+                get_test_result(&emu, &policy_arn, &build_workflow_id, &held_test_case_id).await;
+            assert_eq!(
+                read.status, 200,
+                "case {case:?}: the accepted start must leave a result to read, got {} {:?}",
+                read.status, read.body
+            );
+            continue;
+        }
+        assert_eq!(
+            resolvable.status, 400,
+            "case {case:?}: a resolvable selection on a build that is not COMPLETED must be \
+             refused 400, got {} {:?}",
+            resolvable.status, resolvable.body
+        );
+        assert_eq!(
+            resolvable.error.as_deref(),
+            Some("ValidationException"),
+            "case {case:?}: expected ValidationException, got {:?}",
+            resolvable.error
+        );
+        let expected = format!("Build workflow: {build_workflow_id} is not in COMPLETED status");
+        assert_eq!(
+            resolvable.text("message"),
+            expected,
+            "case {case:?}: expected the message {expected:?}, got {:?}",
+            resolvable.get("message")
+        );
+    }
 }

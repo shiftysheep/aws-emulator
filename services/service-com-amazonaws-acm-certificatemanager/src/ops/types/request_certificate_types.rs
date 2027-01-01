@@ -11,17 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-acm-certificatemanager.json");
 
-/// `KeyAlgorithm` is left out of the framework's validating walk because the value set
-/// this service accepts for the member is WIDER than the one this model declares
-/// (`crate::state::KEY_ALGORITHM_VALUE_SET` — the model's `KeyAlgorithm` enum is behind
-/// the wire). The operation holds the member to the set the service accepts and states
-/// that set when it refuses a value outside it
-/// (`crate::ops::request_certificate::key_algorithm`), in the same envelope, against the
-/// same position and through the same message builder as a refusal the walk raises — so
+/// `KeyAlgorithm` and `CertificateUsage` are left out of the framework's validating walk
+/// because the value set this service accepts for each is WIDER than the one this model
+/// declares (`crate::state::KEY_ALGORITHM_VALUE_SET` and
+/// `crate::state::CERTIFICATE_USAGE_VALUE_SET` — the model's `KeyAlgorithm` and
+/// `CertificateUsage` enums are behind the wire). The operation holds each member to the set
+/// the service accepts and states that set when it refuses a value outside it
+/// (`crate::ops::request_certificate::in_service_value_set`), in the same envelope, against
+/// the same position and through the same message builder as a refusal the walk raises — so
 /// the member is validated, by the one seam that knows what the values are.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.acm#RequestCertificateRequest",
-    skip_validation = ["KeyAlgorithm"]
+    skip_validation = ["KeyAlgorithm", "CertificateUsage"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct RequestCertificateInput {

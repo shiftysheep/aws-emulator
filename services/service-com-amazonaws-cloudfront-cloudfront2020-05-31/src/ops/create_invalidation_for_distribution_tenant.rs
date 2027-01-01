@@ -282,15 +282,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .cloned();
         if let Some(existing) = repeated {
             if crate::state::same_batch(&existing.batch, &batch) {
+                // The invalidation this reference already names, reported and announced from
+                // the one record, so the URI ends at the id this answer carries.
+                let reported = existing.to_invalidation();
                 return Ok(CreateInvalidationForDistributionTenantOutput {
-                    location: Some(crate::state::location_uri(
+                    location: Some(crate::state::announced_tenant_invalidation_uri(
                         ctx,
-                        &crate::state::distribution_tenant_invalidation_path(
-                            &tenant_id,
-                            &existing.id,
-                        ),
+                        &tenant_id,
+                        &reported,
                     )),
-                    invalidation: Some(existing.to_invalidation()),
+                    invalidation: Some(reported),
                 });
             }
             // The same reference naming a DIFFERENT set of paths is not the same request
@@ -340,14 +341,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
-        owner.invalidations.insert(id.clone(), invalidation);
+        // The record is keyed by the id it carries, so the one value identifies this
+        // invalidation in the store, in the answer and in the URI the answer announces.
+        owner.invalidations.insert(id, invalidation);
 
         Ok(CreateInvalidationForDistributionTenantOutput {
-            // "The location for the invalidation": the URI the tenant's invalidation is
-            // addressed by, including its id.
-            location: Some(crate::state::location_uri(
+            // "The location for the invalidation" — read from the invalidation this answer
+            // reports, so the id the URI ends at is the id the body publishes.
+            location: Some(crate::state::announced_tenant_invalidation_uri(
                 ctx,
-                &crate::state::distribution_tenant_invalidation_path(&tenant_id, &id),
+                &tenant_id,
+                &reported,
             )),
             invalidation: Some(reported),
         })

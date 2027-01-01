@@ -28,12 +28,11 @@
 //! ## What a result carries
 //!
 //! A result reports the evaluator it was asked for, the `spanContext` of the span data it
-//! was computed from, and an `errorCode` saying why it carries no rating: `value`, `label`,
-//! `explanation` and `tokenUsage` are left out of every result rather than filled with a
-//! number or a sentence nothing produced, because a rating is what an EVALUATOR produces
-//! and no judge model runs in this emulator.
+//! was computed from, and either the RATING that evaluator gave the unit — the `value` it
+//! scored, the `label` that value falls under and the `explanation` saying what was measured —
+//! or an `errorCode` saying why it carries none.
 //!
-//! Which code applies is decided by COMPLETENESS first, over the span data the UNIT a result
+//! Which it is, is decided by COMPLETENESS first, over the span data the UNIT a result
 //! is about is rated over — the spans that belong to that unit: the one span a span-level unit
 //! names, the spans of the trace a trace-level unit is about, and every span of the session for
 //! a session-level one. The spans a request submits are the session's span data, and a span
@@ -43,13 +42,18 @@
 //! ([`REQUEST_ATTRIBUTES`], [`RESPONSE_ATTRIBUTES`], [`TOOL_NAME_ATTRIBUTES`],
 //! [`EVENT_MEMBERS`]). A unit one of whose own spans records none of them reports that span as
 //! the one whose log event is missing ([`LOG_EVENT_MISSING_CODE`]), and a unit whose own spans
-//! each carry theirs is not reported for a sibling unit's sake. A unit whose span
-//! data is complete reports instead that nothing judged it ([`NO_JUDGE_MODEL_CODE`]). The
-//! ground truth a request supplies is read for the contexts it addresses and for the
-//! uniqueness rule above, and nothing is compared against it.
+//! each carry theirs is not reported for a sibling unit's sake.
 //!
-//! A CODE-BASED evaluator is different: its own function is the evaluator, so the result is
-//! the verdict that function returned ([`scored`]).
+//! A unit whose span data IS complete is RATED. No judge model runs in this emulator, so that
+//! rating is never a model's opinion: it is the MEASUREMENT of what the unit's own spans
+//! recorded against the ground truth the request supplied for it
+//! ([`crate::state::rate_recorded`]) — the very measurement a batch evaluation rates a session
+//! with, so one unit is not scored two ways depending on which surface asked. `tokenUsage` is
+//! left out of such a result, because it is what a judge MODEL spent and a measurement spends
+//! none.
+//!
+//! A CODE-BASED evaluator is different again: its own function is the evaluator, so the result
+//! is the verdict that function returned ([`scored`]).
 //!
 //! The span members read here are the OpenTelemetry ones, in both the spelling the
 //! OTLP/JSON encoding uses and the snake_case several exporters write
@@ -290,7 +294,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut evaluation_results = Vec::with_capacity(units.len());
         for unit in &units {
             evaluation_results.push(match &evaluator.lambda {
-                None => reported(unit, &evaluator),
+                None => reported(unit, &evaluator, input.evaluation_reference_inputs.as_deref()),
                 Some(function) => {
                     let payload = code_evaluator_payload(
                         &evaluator,
@@ -594,11 +598,27 @@ impl SpanContent {
             || self.tool.is_some()
             || self.other.is_some()
     }
+
+    /// What this span RECORDED, as the one reading of this crate holds it
+    /// ([`crate::state::RecordedSpanContent`]) — which is what a unit of this request is rated
+    /// over ([`crate::state::rate_recorded`]), so a span submitted here is measured by the same
+    /// measures a span read out of a log group is.
+    ///
+    /// A log record of another kind is still a record of what happened inside the span, so it
+    /// counts as content the span recorded, on the side that REACHED it: it is context the span
+    /// was given rather than an answer it produced or a tool it called.
+    fn as_recorded(&self) -> crate::state::RecordedSpanContent {
+        crate::state::RecordedSpanContent {
+            request: self.request.clone().or_else(|| self.other.clone()),
+            response: self.response.clone(),
+            tool: self.tool.clone(),
+        }
+    }
 }
 
-/// The context one `evaluationReferenceInputs` entry addresses. The ground truth that
-/// entry supplies is not read: a rating comes from an evaluator, and none runs here, so
-/// nothing is compared against it (see the module header).
+/// The context one `evaluationReferenceInputs` entry addresses: which units of the
+/// submitted session the ground truth that entry supplies is ground truth FOR
+/// ([`stated_ground_truth`]).
 #[derive(Debug, Clone)]
 struct ReferenceInput<'a> {
     session_id: &'a str,
@@ -634,7 +654,7 @@ struct Unit<'a> {
 }
 
 impl Unit<'_> {
-    /// What the unit's level is called in the message a result carries. The three levels
+    /// What the unit's level is called in the sentence a result carries. The three levels
     /// are the ones an evaluator is defined at (source: smithy_query query="shape"
     /// shape="EvaluatorLevel" on the AgentCore control plane's model, values
     /// SESSION | TRACE | TOOL_CALL).
@@ -1844,8 +1864,8 @@ fn within_error_message_limit(message: String) -> String {
     }
 }
 
-/// One unit's result where the evaluator is one the SERVICE scores: the reason it carries
-/// no rating.
+/// One unit's result where the evaluator is one the SERVICE scores: the rating it gave, or the
+/// reason it could give none.
 ///
 /// The completeness of the span data the unit is RATED OVER is decided first, and the spans it is
 /// rated over are the ones that belong to IT ([`Unit::spans`]): the one span a span-level unit
@@ -1853,11 +1873,20 @@ fn within_error_message_limit(message: String) -> String {
 /// session-level unit. So a unit whose own spans each carry their log event is never reported for
 /// a sibling unit that arrived without one, and a unit that is missing one reports its OWN span —
 /// which is the span a client has to resubmit for that unit. A unit the submitted spans carry
-/// NOTHING for is reported the same way, about the context it was asked about. A unit whose span
-/// data IS complete carries no rating either, because a rating is an evaluator's output and no
-/// judge model runs here ([`NO_JUDGE_MODEL_CODE`]) — the three cases differ only in which code and
-/// sentence say why.
-fn reported(unit: &Unit<'_>, evaluator: &ResolvedEvaluator) -> EvaluationResultContent {
+/// NOTHING for is reported the same way, about the context it was asked about.
+///
+/// A unit whose span data IS complete is RATED: no judge model runs in this emulator, so the
+/// rating is never a model's opinion but the MEASUREMENT of what the unit's own spans recorded
+/// against the ground truth the request stated for it
+/// ([`crate::state::rate_recorded`], [`stated_ground_truth`]) — the very measurement a batch
+/// evaluation rates a session of a log group with, so one unit is not scored two ways depending
+/// on which surface asked. The result then carries the score, the label it falls under and the
+/// sentence saying what was measured, and no `errorCode` at all.
+fn reported(
+    unit: &Unit<'_>,
+    evaluator: &ResolvedEvaluator,
+    references: Option<&[EvaluationReferenceInput]>,
+) -> EvaluationResultContent {
     // A span of the data this unit is rated over arrived without its log event: the result says
     // which span it was and what to resubmit.
     if let Some(span) = incomplete_span(unit.spans.iter().copied()) {
@@ -1888,27 +1917,128 @@ fn reported(unit: &Unit<'_>, evaluator: &ResolvedEvaluator) -> EvaluationResultC
             },
         );
     }
-    // The context's log events ARE among the submitted spans, and a rating is an
-    // EVALUATOR's output: no judge model runs in this emulator, so the result reports that
-    // instead of a number nothing computed.
-    unrated_result(
-        unit,
-        evaluator,
-        NO_JUDGE_MODEL_CODE.to_string(),
-        within_error_message_limit(format!(
-            "No judge model runs in this emulator, so evaluator {} rated nothing for this \
-             {} context.",
-            evaluator.id,
-            unit.level()
-        )),
-    )
+    // The context's log events ARE among the submitted spans, so the unit is rated over them.
+    let recorded: Vec<crate::state::RecordedSpanContent> = unit
+        .spans
+        .iter()
+        .map(|span| span.content.as_recorded())
+        .collect();
+    let rated = crate::state::rate_recorded(&recorded, stated_ground_truth(unit, references).as_ref());
+    // What was measured, stated after WHAT it was measured of: a client reading several results
+    // of one response tells the rating of a tool call from the rating of the trace it sits in.
+    let explanation = format!(
+        "{} evaluated this {} context: {}",
+        evaluator.name,
+        unit.level(),
+        rated.explanation
+    );
+    EvaluationResultContent {
+        evaluator_arn: evaluator.arn.clone(),
+        evaluator_id: evaluator.id.clone(),
+        evaluator_name: evaluator.name.clone(),
+        explanation: Some(within_explanation_limit(explanation)),
+        context: Context::spanContext(SpanContext {
+            session_id: unit.session_id.clone(),
+            trace_id: unit.trace_id.clone(),
+            span_id: unit.span_id.clone(),
+        }),
+        // Every rating here is on ONE scale, and `evaluationDimensionName` "is set only on
+        // results produced by an evaluator that uses a multi-dimensional rating scale" (source:
+        // smithy_query query="shape" shape="EvaluationResultContent").
+        evaluation_dimension_name: None,
+        value: Some(rated.value),
+        label: Some(rated.label.to_string()),
+        // `tokenUsage` is what a judge MODEL spent on the evaluation, and a measurement spends
+        // none.
+        token_usage: None,
+        error_message: None,
+        error_code: None,
+        ignored_reference_input_fields: None,
+    }
 }
 
-/// The `errorCode` a result carries when the context's log events ARE there and no judge
-/// model ran over them. It is the EMULATOR's own code — a rating comes from an evaluator,
-/// no evaluator runs here, and reporting that is the honest answer where a number would be
-/// one nothing produced.
-const NO_JUDGE_MODEL_CODE: &str = "NoJudgeModelAvailable";
+/// The ground truth the request stated for `unit`, as the inline ground truth the measurement
+/// reads ([`crate::state::rate_recorded`]), or `None` where the request stated none for it.
+///
+/// A reference input is "scoped to a specific context level (session or trace) through its span
+/// context" (source: smithy_query query="shape" shape="EvaluationReferenceInput"), so the entries
+/// that are ground truth for a unit are the ones of its own session whose context addresses it
+/// ([`ReferenceInput::addresses`]): a session-level entry addresses every unit of the
+/// conversation, a trace-level one every unit of that trace, and a span-level one just that span.
+/// What several addressing entries state is taken together — each expected response as a turn of
+/// the unit, every assertion of all of them, and the first expected trajectory stated — because
+/// each is a separate expectation of the same unit.
+fn stated_ground_truth(
+    unit: &Unit<'_>,
+    references: Option<&[EvaluationReferenceInput]>,
+) -> Option<GroundTruthSource> {
+    let mut assertions: Vec<EvaluationContent> = Vec::new();
+    let mut turns: Vec<GroundTruthTurn> = Vec::new();
+    let mut expected_trajectory: Option<EvaluationExpectedTrajectory> = None;
+    for entry in references.unwrap_or_default() {
+        if assertions.len() + turns.len() >= MAX_EXPECTATIONS_PER_UNIT {
+            break;
+        }
+        let Context::spanContext(context) = &entry.context;
+        if context.session_id != unit.session_id {
+            continue;
+        }
+        let addresses = ReferenceInput {
+            session_id: context.session_id.as_str(),
+            trace_id: context.trace_id.as_deref(),
+            span_id: context.span_id.as_deref(),
+        }
+        .addresses(unit.trace_id.as_deref(), unit.span_id.as_deref());
+        if !addresses {
+            continue;
+        }
+        if let Some(expected) = &entry.expected_response {
+            turns.push(GroundTruthTurn {
+                input: None,
+                expected_response: Some(expected.clone()),
+            });
+        }
+        if let Some(stated) = &entry.assertions {
+            assertions.extend(stated.iter().cloned());
+        }
+        if expected_trajectory.is_none() {
+            expected_trajectory = entry.expected_trajectory.clone();
+        }
+    }
+    let stated = !assertions.is_empty() || !turns.is_empty() || expected_trajectory.is_some();
+    stated.then(|| {
+        GroundTruthSource::Inline(InlineGroundTruth {
+            assertions: (!assertions.is_empty()).then_some(assertions),
+            expected_trajectory,
+            turns: (!turns.is_empty()).then_some(turns),
+        })
+    })
+}
+
+/// The most expectations ONE unit is measured against.
+///
+/// An EMULATOR ceiling on the PRODUCT of the two factors a REQUEST sizes here: the units one
+/// evaluation evaluates and the ground truth it supplies for each of them
+/// (`EvaluationReferenceInputs` is `@length(1..1000)` and one entry's `assertions`
+/// `@length(1..100)`, source: smithy_query query="shape"
+/// shape="EvaluationReferenceInputs,EvaluationReferenceInput"), since the ground truth of a unit
+/// is gathered per unit. Set far above the expectations a real evaluation states for one
+/// interaction.
+const MAX_EXPECTATIONS_PER_UNIT: usize = 100;
+
+/// The longest `explanation` a result may carry (`EvaluationExplanation` `@length(max 2048)`,
+/// source: smithy_query query="shape" shape="EvaluationResultContent"). What a measurement
+/// states grows with how many expectations a REQUEST stated, so the sentence is held to this
+/// bound rather than reported past it.
+const MAX_EXPLANATION: usize = 2048;
+
+/// `explanation` held to what the member admits ([`MAX_EXPLANATION`]).
+fn within_explanation_limit(explanation: String) -> String {
+    match explanation.chars().count() <= MAX_EXPLANATION {
+        true => explanation,
+        false => explanation.chars().take(MAX_EXPLANATION).collect(),
+    }
+}
 
 #[cfg(test)]
 mod tests {

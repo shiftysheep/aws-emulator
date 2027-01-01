@@ -449,6 +449,18 @@ pub struct ComAmazonawsFsxAwssimbaapiserviceV20180301State {
     /// as the first one did instead of `SnapshotNotFound`. Bounded by the same rule as every
     /// other token map here.
     pub snapshot_deletion_tokens: IdempotentCreates<String>,
+    /// Stored Amazon File Cache resources, keyed by `FileCacheId`. A `BTreeMap` for the same
+    /// reason as `file_systems`: `DescribeFileCaches` pages over it, and minted ids sort in
+    /// creation order. See [`file_caches`] for the record. BOUNDED by [`MAX_FILE_CACHES`];
+    /// write it through
+    /// [`ComAmazonawsFsxAwssimbaapiserviceV20180301State::insert_file_cache`], which enforces
+    /// that.
+    pub file_caches: BTreeMap<String, FileCacheRecord>,
+    /// Source of minted `FileCacheId`s.
+    pub next_file_cache_id_counter: u64,
+    /// See [`ComAmazonawsFsxAwssimbaapiserviceV20180301State::cluster_peer_tokens`], for
+    /// `CreateFileCache`.
+    pub file_cache_tokens: IdempotentCreates<CreatedByToken>,
 }
 
 /// What an FSx `ResourceARN` names, once resolved against the store.
@@ -470,6 +482,8 @@ pub enum ResourceLookup {
     SnapshotPolicy(String),
     /// A snapshot this service stores, by `SnapshotId`.
     Snapshot(String),
+    /// An Amazon File Cache resource this service stores, by `FileCacheId`.
+    FileCache(String),
     /// A data repository task this service stores, by `TaskId`.
     DataRepositoryTask(String),
     /// An ARN naming a resource type FSx owns that holds no record here:
@@ -509,6 +523,7 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
         self.settle_due_cluster_peer_transitions(now);
         self.settle_due_ontap_policy_transitions(now);
         self.settle_due_snapshot_transitions(now);
+        self.settle_due_file_cache_transitions(now);
         let mut removed: Vec<String> = Vec::new();
         for (id, record) in &mut self.file_systems {
             // The asynchronous work the file system owes the clock, which is settled whatever
@@ -531,6 +546,9 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
         }
         for id in removed {
             self.file_systems.remove(&id);
+            // The files the file system held are the FILE SYSTEM's, so the tree goes with it
+            // rather than outliving the record that owned it.
+            self.remove_file_system_data(&id);
             // A volume belongs to its file system, so the records go with it rather than
             // outliving the file system that had them.
             self.remove_volumes_of_file_system(&id);
@@ -644,6 +662,11 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
         {
             return ResourceLookup::DataRepositoryTask(arn.resource_id);
         }
+        if arn.resource_type == FILE_CACHE_RESOURCE_TYPE
+            && self.file_caches.contains_key(&arn.resource_id)
+        {
+            return ResourceLookup::FileCache(arn.resource_id);
+        }
         if arn.resource_type == SNAPSHOT_RESOURCE_TYPE {
             // A snapshot is named within the volume it is of
             // (`snapshot/<volume id>/<snapshot id>`, [`snapshot_arn`]), so the id is the
@@ -657,9 +680,9 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
                 return ResourceLookup::Snapshot(snapshot_id.to_string());
             }
         }
-        // An FSx resource type this slice does not store yet (an SVM, a file cache) holds no
-        // record either, because the operations that would create one are still 501 — so
-        // there is genuinely no such resource. The id the ARN named travels with the
+        // An FSx resource type this slice does not store yet (an SVM, say) holds no record
+        // either, because the operations that would create one are still 501 — so there is
+        // genuinely no such resource. The id the ARN named travels with the
         // answer, so the error can name it.
         ResourceLookup::NotFound(arn.resource_id)
     }
@@ -689,6 +712,7 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
                 self.snapshot_policies.get(id).map(|record| &record.tags)
             }
             ResourceLookup::Snapshot(id) => self.snapshots.get(id).map(|record| &record.tags),
+            ResourceLookup::FileCache(id) => self.file_caches.get(id).map(|record| &record.tags),
             ResourceLookup::DataRepositoryTask(id) => self
                 .data_repository_tasks
                 .get(id)
@@ -728,6 +752,10 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
             ResourceLookup::Snapshot(id) => {
                 self.snapshots.get_mut(id).map(|record| &mut record.tags)
             }
+            ResourceLookup::FileCache(id) => self
+                .file_caches
+                .get_mut(id)
+                .map(|record| &mut record.tags),
             ResourceLookup::DataRepositoryTask(id) => self
                 .data_repository_tasks
                 .get_mut(id)
@@ -916,6 +944,11 @@ pub use ontap_policies::*;
 mod snapshots;
 pub use snapshots::*;
 
+/// The file-cache slice: the Amazon File Cache resources `CreateFileCache` writes and
+/// `DescribeFileCaches` reads. Re-exported, as above.
+mod file_caches;
+pub use file_caches::*;
+
 /// What a file system HOLDS — the files a client that has mounted it reads and writes, which
 /// is the file system's own state and not an API response. Re-exported, as above.
 mod file_system_data;
@@ -986,7 +1019,7 @@ pub const FSX_RESOURCE_TYPES: &[&str] = &[
     "storage-virtual-machine",
     "task",
     "association",
-    "file-cache",
+    FILE_CACHE_RESOURCE_TYPE,
     CLUSTER_PEER_RESOURCE_TYPE,
     SNAPMIRROR_POLICY_RESOURCE_TYPE,
     SNAPSHOT_POLICY_RESOURCE_TYPE,

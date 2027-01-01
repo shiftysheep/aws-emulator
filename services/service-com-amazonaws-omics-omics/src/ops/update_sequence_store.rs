@@ -204,6 +204,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The same rule a create applies to the location this service writes into: an update
+        // that points the store at a location the service may not write into is refused before
+        // the record carries it. Awaited with no store guard held.
+        let region = crate::state::request_region(ctx.parts());
+        if let Some(why) = crate::state::fallback_location_rejection(
+            ctx,
+            &region,
+            input.fallback_location.as_deref(),
+        )
+        .await
+        {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&input.id),
+            );
+            return Err(UpdateSequenceStoreErrorModeled::ValidationException(
+                ValidationException { message: why },
+            )
+            .into());
+        }
+
         let now_ms = crate::state::now_epoch_millis();
         let mut registry = state.lock();
         registry.settle(now_ms);

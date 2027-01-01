@@ -111,7 +111,7 @@ const ROWS: &[PublishedRow] = &[
     // license-manager — the rulesets of one asset group (a hard limit) and the license
     // configuration associations of one resource, beside the two account planes: the accounts
     // of an organization, the largest limit this catalog publishes, and the daily updates of a
-    // report generator.
+    // report generator, both of which AWS publishes as hard limits.
     published_row(
         "license-manager",
         "L-60C1FE55",
@@ -130,13 +130,15 @@ const ROWS: &[PublishedRow] = &[
         "L-FD8F1E79",
         "Number of accounts per organization for License Manager",
         15_000.0,
-    ),
+    )
+    .fixed(),
     published_row(
         "license-manager",
         "L-908B54DF",
         "Number of updates for a report generator per day",
         25.0,
-    ),
+    )
+    .fixed(),
     // logs — two SUSTAINED throttle rates, each over the one-second window and metered by its
     // own operation's call count, beside two BURST planes, which publish no window and no series
     // at all and which this service publishes at two different allowances.

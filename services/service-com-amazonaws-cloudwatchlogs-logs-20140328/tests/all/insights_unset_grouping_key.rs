@@ -275,11 +275,24 @@ async fn a_record_with_no_value_for_a_grouping_key_forms_the_keyless_group() {
             CWLI,
             "pattern svc".to_string(),
             vec![
-                vec![("@pattern", ""), ("@sampleCount", "1"), ("@ratio", "0.125")],
+                vec![
+                    ("@pattern", ""),
+                    ("@sampleCount", "1"),
+                    ("@ratio", "0.125"),
+                    // The shape of an EMPTY value is made up of no tokens at all, which the
+                    // row reports as the empty list of them.
+                    ("@tokens", "[]"),
+                ],
                 vec![
                     ("@pattern", "api"),
                     ("@sampleCount", "1"),
                     ("@ratio", "0.125"),
+                    // One token, which every record of the cluster shares.
+                    (
+                        "@tokens",
+                        "[{\"dynamicTokenPosition\":0,\"isDynamic\":false,\
+                         \"tokenString\":\"api\",\"enumerations\":{}}]",
+                    ),
                 ],
             ],
         ),

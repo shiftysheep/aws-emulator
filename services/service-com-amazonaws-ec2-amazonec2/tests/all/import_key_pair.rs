@@ -124,13 +124,20 @@ pub fn rfc4716_file(blob: &[u8]) -> String {
     file
 }
 
-/// The public exponent every RSA row uses: 65537, the exponent `ssh-keygen` writes.
-const RSA_PUBLIC_EXPONENT: [u8; 3] = [0x01, 0x00, 0x01];
+/// The public exponent every RSA key of this suite carries: 65537, the exponent `ssh-keygen`
+/// and `openssl` write.
+///
+/// `pub` so the suite that builds the same key's DER form names one exponent.
+pub const RSA_PUBLIC_EXPONENT: [u8; 3] = [0x01, 0x00, 0x01];
 
-/// An RSA modulus of `bits` bits whose bytes depend on `seed`, so two rows that ask for
-/// different seeds are different keys. The top bit is set, so the value really is `bits`
-/// bits wide, and the low bit is set, as the product of two odd primes is.
-fn rsa_modulus(bits: usize, seed: u8) -> Vec<u8> {
+/// The modulus of the RSA key of `bits` bits that `seed` names: a big-endian integer of
+/// exactly that width, whose bytes depend on the seed so two rows asking for different seeds
+/// are different keys. The top bit is set, so the value really is `bits` bits wide, and the low
+/// bit is set, as the product of two odd primes is.
+///
+/// `pub` so the suites that build the SAME key in another FORM
+/// ([`super::import_key_pair_der_and_length`]) read one key rather than a second copy of it.
+pub fn rsa_modulus(bits: usize, seed: u8) -> Vec<u8> {
     let mut modulus: Vec<u8> = (0..bits / 8)
         .map(|index| seed.wrapping_mul(31).wrapping_add(index as u8) | 0x01)
         .collect();
@@ -222,7 +229,10 @@ const RSA_ENCRYPTION_OID: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0
 /// The DER `SubjectPublicKeyInfo` (RFC 5280 §4.1) of the RSA key `modulus`/`exponent` — the
 /// bytes `openssl rsa -pubout -outform DER` writes, which the Amazon EC2 User Guide pipes
 /// into `openssl md5 -c` to verify an imported RSA key pair's fingerprint.
-fn rsa_subject_public_key_info(modulus: &[u8], exponent: &[u8]) -> Vec<u8> {
+///
+/// `pub` so the suite that imports a key IN that form
+/// ([`super::import_key_pair_der_and_length`]) builds it the one way this suite does.
+pub fn rsa_subject_public_key_info(modulus: &[u8], exponent: &[u8]) -> Vec<u8> {
     let mut pkcs1 = der_integer(modulus);
     pkcs1.extend(der_integer(exponent));
     let pkcs1 = der_tlv(0x30, &pkcs1);
@@ -624,7 +634,10 @@ fn refusal_table() -> Vec<RefusalCase> {
             400,
         ),
         (
-            "material above the size the import reads at all",
+            // Past the LENGTH the parameter publishes, which is read before the material is
+            // read as a key at all: the sibling suite
+            // [`super::import_key_pair_der_and_length`] pins that cap and its sentence.
+            "material above the length the parameter admits",
             import_params(
                 "oversize",
                 &format!(
@@ -633,7 +646,7 @@ fn refusal_table() -> Vec<RefusalCase> {
                 ),
                 &[],
             ),
-            ec2::state::INVALID_KEY_FORMAT,
+            ec2::state::INVALID_PARAMETER_VALUE,
             400,
         ),
         (

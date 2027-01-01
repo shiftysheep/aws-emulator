@@ -233,9 +233,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::turn_composition::counted_body_tokens(&request.body).await
             }
             CountTokensInput2::Converse(request) => {
+                // The same input the Converse surfaces charge for is the input this
+                // operation counts, so an attachment passed by REFERENCE is read out
+                // of the object store here too
+                // (`crate::state::s3_content_source`) — otherwise the count
+                // published for a located attachment would not be the count the
+                // inference call bills. A location this account cannot read is
+                // refused here as it is there.
+                let resolved = crate::state::s3_content_source::resolve_messages(
+                    &*self.engine,
+                    request.messages.as_ref(),
+                )
+                .map_err(|message| {
+                    CountTokensErrorModeled::ValidationException(ValidationException {
+                        message: Some(message),
+                    })
+                })?;
                 crate::state::turn_composition::counted_converse_tokens(
                     request.system.as_ref(),
-                    request.messages.as_ref(),
+                    resolved.as_ref().or(request.messages.as_ref()),
                     request.tool_config.as_ref(),
                 )
                 .await

@@ -1,15 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetIpamPrefixListResolverVersions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetIpamPrefixListResolverVersions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: reports the versions one IPAM prefix list resolver has created — the versions
+//! whose snapshot the store holds
+//! ([`crate::state::ComAmazonawsEc2Amazonec2State::ipam_prefix_list_resolver_held_versions`]) —
+//! narrowed to the version numbers the request names and paged in version order. This is the
+//! ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetIpamPrefixListResolverVersions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "Specific version numbers to retrieve. If not specified, all versions are returned"
+//! (`IpamPrefixListResolverVersions`): a number the resolver has no version of selects nothing
+//! rather than refusing the call, which is what a FILTER over a set of values does — the same
+//! reading a describe's `Filters` gets.
+//!
+//! The refusals, in the order the service answers them: a `DryRun` request a caller holds the
+//! permissions for is `DryRunOperation`, answered before any parameter is resolved — the recorded
+//! behaviour of these IPAM reads, which answer it even for a request whose id is malformed: the
+//! flag asks whether the CALLER holds the permissions, which nothing else in the request bears
+//! on. Then a `NextToken` that is not a position in THIS resolver's walk is refused rather than
+//! resumed, an unsupported filter name and an oversized filter are `InvalidParameterValue`, and
+//! the resolver id is resolved by the one resolver of that id
+//! ([`crate::state::require_known_ipam_prefix_list_resolver`]): a value that is no id of this
+//! kind at all is `InvalidIpamPrefixListResolverId.Malformed`, and an id this account holds no
+//! resolver for — a tombstone of a deleted one included — is
+//! `InvalidIpamPrefixListResolverId.NotFound` naming it.
 //!
 //! ## Shape of an operation
 //!
@@ -84,6 +97,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -152,18 +166,199 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetIpamPrefixListResolverVersions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetIpamPrefixListResolverVersionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetIpamPrefixListResolverVersions"))
+        // `ctx` carries request metadata only; this operation reads none of it — the resolver is
+        // named in the request. The store is reached through the engine held on `self`.
+        let _ = ctx;
+        use state::{
+            CompiledFilter, MAX_FILTER_MATCH_STEPS, MAX_FILTER_VALUE_BYTES, MAX_FILTER_VALUES,
+            MAX_FILTERS, MAX_PAGE_SIZE, MatchBudget, PageTokenRule,
+        };
+
+        let resolver_id = input.ipam_prefix_list_resolver_id.as_str();
+
+        // "A check for whether you have the required permissions for the action without actually
+        // making the request" (`DryRun`): a question about the CALLER, which nothing else in the
+        // request bears on, so it is answered FIRST — the recorded behaviour of these IPAM reads,
+        // which answer `DryRunOperation` even for a request whose id is malformed. Every caller
+        // of this emulator is permitted, and nothing is read.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        // "The token for the next page of results" (`NextToken`), SCOPED to the resolver it was
+        // minted for: these are the versions of ONE resolver, so a token from another's walk is
+        // refused rather than resumed inside this one.
+        let cursor = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(
+                state::decode_scoped_page_token(token, resolver_id)
+                    .ok_or_else(|| state::invalid_pagination_token_for(token))?,
+            ),
+        };
+
+        // "Specific version numbers to retrieve" (`IpamPrefixListResolverVersions`) is a plain
+        // list with no modelled `@length` and every number named is compared, so its count is
+        // capped the way every other id list in this crate is — before any work proportional to
+        // it.
+        let wanted: &[i64] = input
+            .ipam_prefix_list_resolver_versions
+            .as_deref()
+            .unwrap_or_default();
+        if wanted.len() > state::MAX_RESOURCE_IDS {
+            return Err(state::invalid_parameter_value(format!(
+                "The request names {} version numbers, above the maximum of {}",
+                wanted.len(),
+                state::MAX_RESOURCE_IDS,
+            )));
+        }
+
+        // Matching cost is filters x values x held values x reported versions and the model
+        // bounds none of them (`Filters` is a plain `FilterList`), so the request-controlled
+        // factors are capped here, before any work proportional to them is done — and their
+        // PRODUCT is charged to one [`MatchBudget`] below.
+        let supplied_filters = input.filters.as_ref().map_or(0, Vec::len);
+        if supplied_filters > MAX_FILTERS {
+            return Err(state::invalid_parameter_value(format!(
+                "The request carries {supplied_filters} filters, above the maximum \
+                 of {MAX_FILTERS}"
+            )));
+        }
+
+        // A filter name this operation does not resolve is refused whether or not any version
+        // would have matched it, so an unsupported filter can never read as "no versions".
+        let filters: &[Filter] = input.filters.as_deref().unwrap_or_default();
+        let mut selectors: Vec<CompiledFilter> = Vec::with_capacity(filters.len());
+        for filter in filters {
+            let name = filter.name.as_deref().unwrap_or_default();
+            if !is_documented_filter(name) {
+                return Err(state::invalid_parameter_value(format!(
+                    "The filter '{name}' is invalid"
+                )));
+            }
+            let values = filter.values.as_deref().unwrap_or_default();
+            if values.len() > MAX_FILTER_VALUES {
+                return Err(state::filter_limit_exceeded());
+            }
+            // A capped NUMBER of comparisons is not capped WORK: the matcher's cost is the
+            // product of the pattern's length and the value's, so each value's size is bounded
+            // too, before any matching runs under the lock.
+            if let Some(oversize) = values
+                .iter()
+                .find(|value| value.len() > MAX_FILTER_VALUE_BYTES)
+            {
+                return Err(state::invalid_parameter_value(format!(
+                    "A value of the filter '{name}' carries {} bytes, above the maximum of \
+                     {MAX_FILTER_VALUE_BYTES}",
+                    oversize.len()
+                )));
+            }
+            selectors.push(CompiledFilter::new(name.to_string(), values.to_vec()));
+        }
+
+        // "A check for whether you have the required permissions for the action without actually
+        // making the request" (`DryRun`) is answered above, before any parameter is resolved.
+        let handle = state::require_service_state(&*self.engine)?;
+        let mut store = handle.lock();
+        // The clock-owed moves this read is allowed to apply: a resolver whose creation has
+        // fallen due has CREATED its first version by now, whether or not anybody called — which
+        // is exactly what this report is of.
+        store.materialize_due_transitions();
+
+        // The resolver itself, through the one resolver of this id: a value that is no id of this
+        // kind at all is refused before any lookup, and an id the account holds no resolver for —
+        // a tombstone of a deleted one included — is refused with the resolver's own `NotFound`.
+        state::require_known_ipam_prefix_list_resolver(&store, resolver_id)?;
+
+        // Every version the resolver holds, narrowed to the numbers the request named, with every
+        // filter then holding. Each is paired with the position one walk orders it by: the
+        // version number, rendered zero-padded so that numeric order is the same read as a
+        // string.
+        let mut budget = MatchBudget::new(MAX_FILTER_MATCH_STEPS);
+        let mut selected: Vec<(String, IpamPrefixListResolverVersion)> = Vec::new();
+        for version in store.ipam_prefix_list_resolver_held_versions(resolver_id) {
+            if budget.exhausted() {
+                break;
+            }
+            if !wanted.is_empty() && !wanted.contains(&version) {
+                continue;
+            }
+            let reported = IpamPrefixListResolverVersion {
+                version: Some(version),
+            };
+            if state::matches_every_filter(&selectors, &mut budget, &|name| {
+                filter_values(&reported, name)
+            }) {
+                selected.push((format!("{version:020}"), reported));
+            }
+        }
+        // A spent budget means the answer is INCOMPLETE, which is not something to report as a
+        // result.
+        if budget.exhausted() {
+            return Err(crate::scaffolded::Scaffolded::request_limit_exceeded(
+                format!(
+                    "The request's filters would take more than {MAX_FILTER_MATCH_STEPS} \
+                     comparisons to evaluate; narrow them or page with MaxResults"
+                ),
+            ));
+        }
+
+        // "The maximum number of items to return for this request" (`MaxResults`): a request
+        // naming none is not paged at all and its answer carries no token.
+        let limit = input
+            .max_results
+            .and_then(|max_results| usize::try_from(max_results).ok())
+            .map(|max_results| max_results.min(MAX_PAGE_SIZE));
+
+        let (page, next_token) = state::scoped_page_from_cursor(
+            resolver_id,
+            &selected,
+            cursor.as_deref(),
+            limit,
+            PageTokenRule::WhenAnotherItemFollows,
+            |(position, _)| position.as_str(),
+        );
+
+        Ok(GetIpamPrefixListResolverVersionsOutput {
+            ipam_prefix_list_resolver_versions: Some(
+                page.iter().map(|(_, version)| version.clone()).collect(),
+            ),
+            next_token,
+        })
+    }
+}
+
+/// The filter names this operation resolves.
+///
+/// `GetIpamPrefixListResolverVersionsRequest$Filters` documents no list of its own — "one or more
+/// filters to limit the results" is all of it — so the names are the ones EC2's filtering
+/// convention gives: each member of the resource the operation reports, spelled in kebab-case.
+/// Derived mechanically from the `IpamPrefixListResolverVersion` shape
+/// (`smithy_query(query="shape",shape="IpamPrefixListResolverVersion")`), which carries the one
+/// member. Every entry must be answered by [`filter_values`].
+const VERSION_FILTERS: [&str; 1] = ["version"];
+
+/// Is `name` a filter this operation resolves? "Filter names are case-sensitive" (`Filter$Name`),
+/// so the comparison is exact.
+fn is_documented_filter(name: &str) -> bool {
+    VERSION_FILTERS.contains(&name)
+}
+
+/// The values the EC2 filter `name` compares against this reported version.
+fn filter_values<'a>(
+    reported: &'a IpamPrefixListResolverVersion,
+    name: &str,
+) -> Vec<::std::borrow::Cow<'a, str>> {
+    use ::std::borrow::Cow;
+
+    match name {
+        // A number is compared as the decimal the wire carries it as, which is how every other
+        // numeric filter of this crate compares one.
+        "version" => reported
+            .version
+            .map(|version| Cow::Owned(version.to_string()))
+            .into_iter()
+            .collect(),
+        // Unreachable: `is_documented_filter` has already refused every other name.
+        _ => Vec::new(),
     }
 }

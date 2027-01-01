@@ -10,12 +10,11 @@
 //! atlas computed per request, and the PNG is drawn from those same
 //! rectangles, so the index always describes the sheet it is paired with. Both
 //! are served as STORED objects of the asset bucket, so both carry that
-//! bucket's object headers — see `crate::service::wire` — and both are
-//! delivered under the one media type that store states for an object of it
-//! ([`crate::state::ASSET_OBJECT_MEDIA_TYPE`]): the requested `FileName`
+//! bucket's object headers — see `crate::service::wire` — and each is announced
+//! under the media type of the document it carries: the requested `FileName`
 //! selects which of the two documents the body is — the PNG sheet or the JSON
-//! index, as `GetSpritesResponse$Blob` documents — not how the store hands it
-//! back.
+//! index, as `GetSpritesResponse$Blob` documents — and with it the media type
+//! ([`crate::state::assets::SpriteFileKind::media_type`]).
 //!
 //! The same store decides a MISS: the four path labels address one object of it,
 //! so a key it holds no object at is answered with the store's own 404
@@ -193,20 +192,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(missing());
         };
 
-        let (sheet, delivered_as) = {
+        let sheet = {
             let catalog = state.lock();
             let Some(sheet) = catalog.sprites.get(&(style, scheme, variant)) else {
                 return Err(missing());
             };
             // Read the record and release the catalog: scaling the stored
             // sheet, drawing it and encoding it read nothing further from
-            // state. The media type comes from the same read: a sprite file is
-            // an object of the published static-asset store, and the store
-            // states the one media type it delivers its objects under.
-            (
-                sheet.clone(),
-                catalog.asset_delivery.object_content_type.clone(),
-            )
+            // state.
+            sheet.clone()
         };
 
         let layout = assets::layout_sprites(&sheet, file.pixel_ratio);
@@ -219,12 +213,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(GetSpritesOutput {
             e_tag: Some(assets::etag(&body)),
             // `ContentType` is the "header that represents the format of the
-            // response", and the model pins no value for it. Both of a sheet's
-            // paired files are STORED objects of the published static-asset
-            // store, which hands an object back as the byte stream it holds
-            // under its own generic object media type, so the `FileName` chose
-            // which document the body is and not how it is delivered.
-            content_type: Some(delivered_as),
+            // response", and the model pins no value for it: the format of
+            // this response is the document the `FileName` selected, "image/png
+            // or application/json, depending on input"
+            // (`GetSpritesResponse$Blob`).
+            content_type: Some(file.kind.media_type().to_string()),
             cache_control: Some(sheet.cache_control.clone()),
             blob: Some(body),
         })

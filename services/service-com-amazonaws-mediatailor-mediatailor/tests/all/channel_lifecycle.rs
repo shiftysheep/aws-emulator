@@ -124,6 +124,16 @@ impl Reply {
     pub(crate) fn request_id(&self) -> String {
         self.string("/requestId")
     }
+
+    /// The items a paginated read reported, in the order reported.
+    pub(crate) fn items(&self) -> Vec<Value> {
+        self.get("/Items").as_array().cloned().unwrap_or_default()
+    }
+
+    /// The continuation token the page carries, or `None` on the last page.
+    pub(crate) fn next_token(&self) -> Option<String> {
+        self.get("/NextToken").as_str().map(str::to_string)
+    }
 }
 
 /// The emulator under test: this one service mounted on the real router.
@@ -199,6 +209,21 @@ impl Emulator {
     pub(crate) async fn describe(&self, name: &str) -> Reply {
         self.request("GET", &format!("/channel/{}", encode(name)), None)
             .await
+    }
+
+    /// `ListChannels`: both members travel in the query string
+    /// (`GET /channels`).
+    pub(crate) async fn list(&self, query: &[(&str, String)]) -> Reply {
+        let pairs: Vec<String> = query
+            .iter()
+            .map(|(name, value)| format!("{name}={}", encode(value)))
+            .collect();
+        let uri = if pairs.is_empty() {
+            "/channels".to_string()
+        } else {
+            format!("/channels?{}", pairs.join("&"))
+        };
+        self.request("GET", &uri, None).await
     }
 
     /// `UpdateChannel`: `ChannelName` is the `@httpLabel`, every other member
@@ -1091,5 +1116,134 @@ async fn a_channel_update_the_service_cannot_store_is_refused_and_changes_nothin
         "expected an update of an absent channel to be refused as not found, got {} {:?}",
         missing.status,
         missing.body
+    );
+}
+
+#[tokio::test]
+async fn the_listing_reports_every_created_channel_once_and_as_its_own_read_does() {
+    let emulator = Emulator::new();
+
+    // Every channel the table spans, created side by side under names the rows
+    // deliberately do not hold in order.
+    let mut stored: Vec<String> = Vec::new();
+    for (case, name, request) in table() {
+        assert_eq!(
+            emulator.create(name, &request).await.status,
+            200,
+            "case {case:?}: the channel under test must be created"
+        );
+        stored.push(name.to_string());
+    }
+    // The store is ordered by the name each channel is held under, so that is
+    // the order every page walks.
+    let in_name_order: Vec<String> = stored.iter().cloned().collect::<BTreeSet<_>>().into_iter().collect();
+    let held = in_name_order.len();
+
+    // Every page size from one item to past the number of channels held, each
+    // walked to the end: the pages together report every created channel once,
+    // in name order, and the last page carries no continuation token.
+    for page_size in [1_usize, 2, 3, held, held + 1] {
+        let case = format!("MaxResults={page_size}");
+        let mut seen: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        let mut pages = 0;
+        loop {
+            let mut query: Vec<(&str, String)> = vec![("maxResults", page_size.to_string())];
+            if let Some(resume) = token.clone() {
+                query.push(("nextToken", resume));
+            }
+            let page = emulator.list(&query).await;
+            assert_eq!(
+                page.status, 200,
+                "case {case:?}: expected page {pages} to answer 200, got {} {:?}",
+                page.status, page.body
+            );
+            let names: Vec<String> = page
+                .items()
+                .iter()
+                .map(|item| {
+                    item.get("ChannelName")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect();
+            assert!(
+                names.len() <= page_size,
+                "case {case:?}: expected at most {page_size} items on page {pages}, got {}",
+                names.len()
+            );
+            seen.extend(names);
+            pages += 1;
+            assert!(
+                pages <= held + 1,
+                "case {case:?}: expected the listing to terminate, got {pages} pages"
+            );
+            match page.next_token() {
+                Some(next) => token = Some(next),
+                None => break,
+            }
+        }
+        assert_eq!(
+            seen, in_name_order,
+            "case {case:?}: expected every created channel once, in name order, got {seen:?}"
+        );
+    }
+
+    // What the listing reports about a channel is what that channel's own read
+    // reports, apart from `TimeShiftConfiguration`, which the `Channel` list
+    // item does not declare.
+    let whole = emulator.list(&[]).await;
+    for item in whole.items() {
+        let name = item
+            .get("ChannelName")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let mut expected = emulator.describe(&name).await.body;
+        expected
+            .as_object_mut()
+            .expect("a channel read object")
+            .remove("TimeShiftConfiguration");
+        assert_eq!(
+            item, expected,
+            "case {name:?}: expected the list item to report what the read reports, got {item:?}"
+        );
+        assert_eq!(
+            item.get("Arn").and_then(Value::as_str),
+            Some(expected_arn(&name).as_str()),
+            "case {name:?}: expected the stored channel's own ARN, got {:?}",
+            item.get("Arn")
+        );
+    }
+
+    // And a channel the account no longer holds is no longer reported, while
+    // every other one still is.
+    let dropped = in_name_order.first().expect("the table stores a channel").clone();
+    assert_eq!(
+        emulator.delete(&dropped).await.status,
+        200,
+        "the channel under test must be deleted"
+    );
+    let after: Vec<String> = emulator
+        .list(&[])
+        .await
+        .items()
+        .iter()
+        .map(|item| {
+            item.get("ChannelName")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    let expected: Vec<String> = in_name_order
+        .iter()
+        .filter(|name| **name != dropped)
+        .cloned()
+        .collect();
+    assert_eq!(
+        after, expected,
+        "expected the listing to report the channels the account still holds, got {after:?}"
     );
 }

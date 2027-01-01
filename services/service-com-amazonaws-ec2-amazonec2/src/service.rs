@@ -106,6 +106,11 @@ pub mod addressed_resources;
 /// request really carried.
 pub mod request_conditions;
 
+/// The IAM roles an EC2 request HANDS to this service, which [`authorization_refusal`] reads
+/// out of the request so the gate decides `iam:PassRole` on each of them beside the action the
+/// request named.
+pub mod passed_roles;
+
 /// The DIAGNOSTIC an authorization failure hands the caller: the encoded authorization
 /// failure message that names the decision [`authorization`] took and the statement it
 /// rested on.
@@ -132,10 +137,12 @@ pub mod dry_run;
 /// what [`Ec2QueryEnvelope`] routes and reads a request by.
 pub mod request_parameters;
 
-/// The answer this front door gives a request that presents NO credential at all: the
-/// missing-parameter refusal EC2 states for one, at the status and in the envelope EC2 answers
-/// it with, which is the one framework response [`Service::override_refusal`] cannot state
-/// because the status is part of it.
+/// The answers this front door gives a request the authentication layer refused, and the one
+/// refusal it makes for itself — a request dated too far from the service clock: the
+/// missing-parameter refusal EC2 states for a call that presented no access key id, and the
+/// credential refusal it states for every other one, each at the status and in the envelope EC2
+/// answers it with, which is the one framework response [`Service::override_refusal`] cannot
+/// state because the status is part of it.
 pub mod unsigned_request;
 
 /// The AWS Query wire form every query API shares, which [`Service::can_handle`] claims so a
@@ -200,6 +207,13 @@ pub mod integer_parameters;
 /// only place a nested shape's own members are known — and answered by
 /// [`FinishedEnvelope::served`] with EC2's own `UnknownParameter`.
 pub mod unrecognized_parameters;
+
+/// The SPECIFICATION an ec2Query request states by naming none of its members: a structure has
+/// no key of its own on that wire, so a `@required` structure member the request states nothing
+/// under is one it stated empty, which the reader
+/// [`Ec2QueryEnvelope::deserialize_input`] hands the framework's walk answers as the empty
+/// specification it is rather than as a parameter the request left out.
+pub mod empty_specifications;
 
 /// How this front door reads the value of every BLOB request parameter — as the base64 text an
 /// ec2Query request carries a blob member's bytes as — and the refusal it answers for a value no
@@ -881,6 +895,16 @@ impl ServerProtocol for Ec2QueryEnvelope {
         // than the value's refusal — which the framework's walk, running while it builds the
         // input, would otherwise have answered before any handler could.
         dry_run::reading_an_input_that_declares_the_flag(input_schema);
+        // A value that IS an integer and merely falls outside the WIDTH the model declares for
+        // the member is screened here, BEHIND that record: the width a member is declared in is a
+        // bound that member publishes, so such a value is one of the request's values held to a
+        // rule — which a probe is answered in front of — rather than a statement about the
+        // request's own form ([`integer_parameters`]). The refusal is the one the screen above
+        // answers, so a value reads the same way whichever of the two faults it has.
+        if let Some(violation) = integer_parameters::integer_outside_the_width(request, input_schema)
+        {
+            return Err(ProtocolError::Invalid(vec![violation]));
+        }
         // The parameter list this request states its input in — its body, or its query string
         // for a request that sends its parameters in the URI
         // ([`request_parameters::parameter_list`]) — read by the same ec2Query reader the
@@ -889,23 +913,41 @@ impl ServerProtocol for Ec2QueryEnvelope {
         // that failure.
         let Some(parameters) = request_parameters::parameter_list(request) else {
             let read = self.inner.deserialize_input(request, input_schema)?;
-            return Ok(Box::new(boolean_parameters::Flags::over(read)));
+            let within_the_declared_widths: Box<dyn ShapeDeserializer> =
+                Box::new(integer_parameters::Widths::over(read));
+            let flagged: Box<dyn ShapeDeserializer> =
+                Box::new(boolean_parameters::Flags::over(within_the_declared_widths));
+            return Ok(Box::new(empty_specifications::Specified::over(flagged)));
         };
         let read: Box<dyn ShapeDeserializer> = match recased_body(parameters, input_schema) {
             Some(rewritten) => Box::new(QueryShapeDeserializer::new(&rewritten, true)),
             None => Box::new(QueryShapeDeserializer::new(parameters, true)),
         };
+        // Every INTEGER position of the request held to the width the model declares there, asked
+        // along the walk for the same reason the two readings below are: the type of a position
+        // inside a member is not reachable from the input schema and becomes known only where the
+        // walk reads it ([`integer_parameters::Widths`]).
+        let within_the_declared_widths: Box<dyn ShapeDeserializer> =
+            Box::new(integer_parameters::Widths::over(read));
         // WHETHER EVERY PARAMETER THE REQUEST STATED NAMES A MEMBER of the shape it placed it on,
         // asked along the walk rather than in front of it: the shape nested under a member is not
         // reachable from the input schema at all, and becomes known only where the walk reads it
         // ([`unrecognized_parameters`]). A parameter no shape declares stops the walk, so no
         // handler reads a request EC2 refuses, and the front door answers EC2's own
         // `UnknownParameter` for it ([`FinishedEnvelope::served`]).
-        let flagged: Box<dyn ShapeDeserializer> = Box::new(boolean_parameters::Flags::over(read));
-        Ok(Box::new(unrecognized_parameters::Declared::over(
+        let flagged: Box<dyn ShapeDeserializer> =
+            Box::new(boolean_parameters::Flags::over(within_the_declared_widths));
+        // AND the specification a request states by stating NONE of its members: a structure
+        // carries no key of its own in an ec2Query parameter list, so a `@required` structure
+        // member nothing is stated under is one the request stated EMPTY and the walk is handed
+        // that empty reading of it ([`empty_specifications`]). Asked along the walk for the same
+        // reason the question below is: the shape nested under a member becomes known only where
+        // the walk reads it.
+        let declared: Box<dyn ShapeDeserializer> = Box::new(unrecognized_parameters::Declared::over(
             flagged,
             unrecognized_parameters::StatedKeys::of(parameters),
-        )))
+        ));
+        Ok(Box::new(empty_specifications::Specified::over(declared)))
     }
 
     fn serialize_output(
@@ -1269,6 +1311,10 @@ impl<Eng: Send + Sync + 'static> FinishedEnvelope<Eng> {
         // ([`unrecognized_parameters`]): cleared before the walk that fills it, so one
         // call can never be refused for another call's parameter.
         unrecognized_parameters::forget_unrecognized_parameter();
+        // Same for the value a request wrote under an integer member of a nested position that the
+        // width declared there cannot hold ([`integer_parameters`]): cleared before the walk that
+        // fills it, so one call can never be refused for another call's value.
+        integer_parameters::forget_the_value_outside_a_width();
         // Same for the resource a request names its operation's id member
         // ([`resolution_order`]): cleared before the read that fills it, so one call's
         // refusal can never resolve another call's resource.
@@ -1361,6 +1407,20 @@ impl<Eng: Send + Sync + 'static> FinishedEnvelope<Eng> {
         let served_window = modeled_operation_key(svc, req)
             .and_then(|operation| page_size_window::held_to_the_served_window(operation, req));
         let req = served_window.as_ref().unwrap_or(req);
+        // The CLOCK gate, ahead of every other: a request states the instant it was signed at,
+        // and one dated further from this service's clock than a SigV4 request may be is refused
+        // for its credentials rather than served ([`unsigned_request::stale_request_refusal`]).
+        // It belongs here rather than in any handler because it is a fact of the REQUEST's own
+        // presentation and not of the operation it named — and here rather than with the
+        // authentication layer's own verdicts because the signature over such a request VERIFIES:
+        // it was signed for the instant it states, so only the service that reads the request can
+        // tell that the instant is stale. The response is already finished with this service's
+        // envelope.
+        if let Some(response) =
+            unsigned_request::stale_request_refusal(req, ::std::time::SystemTime::now())
+        {
+            return response;
+        }
         // The Region gate, ahead of every operation: EC2 is reached through a REGIONAL
         // endpoint, and a Region the account has not enabled serves it nothing at all —
         // every request to that endpoint is refused `AuthFailure` rather than answered
@@ -1415,6 +1475,15 @@ impl<Eng: Send + Sync + 'static> FinishedEnvelope<Eng> {
             // names none is, rather than with an invented envelope.
             None => svc.definition().routing_error_response(req),
         };
+        // The value outside the integer WIDTH the model declares for a NESTED position, answered
+        // in front of the two gates below so the probe's verdict can still stand over it: the
+        // framework's reader stopped the walk there and renders its own transport code, where EC2
+        // answers the parameter-value code its clients branch on and the one sentence it words for
+        // that class — the same answer the screen in front of the walk gives for a value of the
+        // request's own members ([`integer_parameters`]).
+        if let Some(refusal) = value_outside_a_width_response() {
+            response = refusal;
+        }
         // The `DryRun` gate's own answer, for an operation nobody has written yet: the
         // scaffold's 501 says no implementation read the request and nothing was performed,
         // and the flag's verdict is about the CALLER rather than about that work, so the
@@ -1454,6 +1523,41 @@ impl<Eng: Send + Sync + 'static> FinishedEnvelope<Eng> {
         stamp_envelope(&mut response);
         response
     }
+}
+
+/// EC2's `InvalidParameterValue` response for a request that wrote a value under an integer
+/// member of a NESTED position that the width the model declares there cannot hold, or `None`
+/// when every integer the request wrote is one its member can hold — which is every request the
+/// reader this front door hands the framework's walk read to the end
+/// ([`integer_parameters::Widths`]).
+///
+/// The code and the sentence are the ones this service answers for that class wherever it is
+/// found ([`crate::state::invalid_integer_value_message`], the screen in front of the walk
+/// answering the same two for a value of the request's own members), so one value reads one way
+/// whatever depth the request wrote it at. The status and the envelope are the protocol's, taken
+/// from the framework's own ec2Query error renderer the way the gates beside this one take theirs.
+fn value_outside_a_width_response() -> Option<RtResponse> {
+    let value = integer_parameters::value_outside_a_width()?;
+    let message = crate::state::invalid_integer_value_message(&value);
+    let response = smithy_server_runtime::protocol_error_response_with(
+        smithy_server_runtime::PreDispatchProtocol::Query { ec2: true },
+        ProtocolError::Invalid(Vec::new()),
+        Some(Refused {
+            code: crate::state::INVALID_PARAMETER_VALUE.to_string(),
+            message: message.clone(),
+        }),
+    );
+    // The AUDIT leg of this refusal ([`management_events`]): a call refused here was still a call
+    // this account's API served, so the code and the sentence the caller is answered with are what
+    // the management event records for it. The status is read off the response rather than
+    // restated.
+    management_events::hold_refusal(
+        crate::state::INVALID_PARAMETER_VALUE,
+        &message,
+        response.status().as_u16(),
+        false,
+    );
+    Some(response)
 }
 
 /// EC2's `UnknownParameter` response for a request that stated a parameter the shape it placed
@@ -1578,14 +1682,17 @@ fn authorization_refusal<Eng: Send + Sync + 'static>(
         operation,
         &resources,
         &request_conditions::request_conditions(req, operation, &region),
+        // The roles this request hands to the service, which the caller has to be allowed to
+        // pass ([`passed_roles`]).
+        &passed_roles::passed_role_arns(engine, req),
     )
     .err()?;
     // The refusal's own sentence, closed by the DETAIL of the decision the gate took: the
-    // encoded authorization failure message where the operation's refusals carry one — minted
-    // into the registry `sts:DecodeAuthorizationMessage` decodes one from, so a caller that
-    // captures the blob off this sentence decodes the very decision this gate took — and
-    // otherwise the pointer at the record of that decision, filed under the authorization id
-    // the pointer names ([`authorization::refusal_message`]).
+    // pointer at the record of that decision, filed under the authorization id the pointer
+    // names, and then — where the operation's refusals carry one — the encoded authorization
+    // failure message, minted into the registry `sts:DecodeAuthorizationMessage` decodes one
+    // from, so a caller that captures the blob off this message decodes the very decision this
+    // gate took ([`authorization::refusal_message`]).
     let message = authorization::refusal_message(engine, operation, &region, &refusal);
     let response = smithy_server_runtime::protocol_error_response_with(
         smithy_server_runtime::PreDispatchProtocol::Query { ec2: true },

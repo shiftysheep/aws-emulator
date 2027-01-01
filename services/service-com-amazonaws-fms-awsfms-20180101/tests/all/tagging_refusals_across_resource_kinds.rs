@@ -299,22 +299,13 @@ async fn an_arn_is_taggable_while_its_resource_is_stored_and_not_found_after_it_
              ResourceNotFoundException after the delete, got {status} / {code:?}"
         );
 
-        // No tag state outlived the resource, in the records or in the ARN-keyed
-        // index, so a later resource reusing the ARN could not inherit tags.
-        let (recorded, indexed) = with_store(&engine, |store| {
-            (
-                store.tags_for_arn(&arn),
-                store.tags_by_arn.get(&arn).cloned(),
-            )
-        });
+        // No tag state outlived the resource — the record that carried the tags
+        // is gone and this store keeps them nowhere else — so a later resource
+        // reusing the ARN could not inherit tags.
+        let recorded = with_store(&engine, |store| store.tags_for_arn(&arn));
         assert!(
             recorded.is_none(),
             "case {case:?}: no record must hold tags for a deleted resource, got {recorded:?}"
-        );
-        assert!(
-            indexed.is_none(),
-            "case {case:?}: the ARN-keyed tag index must not outlive the resource, got \
-             {indexed:?}"
         );
     }
 }

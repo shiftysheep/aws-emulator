@@ -16,6 +16,12 @@
 //!   grammar admits no command but that row bound and an AGGREGATION after it, so every other
 //!   command written there is a symbol the parse cannot read rather than a rule the compiler
 //!   states a sentence for;
+//! * the command that selects the log groups a query reads (`SOURCE`) selects what the pipeline
+//!   reads FROM, so it opens the pipeline: after any command the grammar reads no such command at
+//!   all;
+//! * a command the pipeline states ONCE cannot be stated twice over: clustering the records
+//!   (`pattern`) produces the clusters the commands over them read, so a second clustering has no
+//!   records of its own to cluster;
 //! * ordering the records (`sort`) and bounding how many are kept (`limit`) also decide
 //!   something about the RECORDS, and an aggregation after either folds those records into rows
 //!   of its own — so each stands after the LAST aggregation of the pipeline and not before it;
@@ -66,6 +72,23 @@ pub(super) fn out_of_place(
     if command == super::DIFF && !earlier.iter().any(|read| read == super::PATTERN) {
         return Some(failure(DIFF_AFTER_PATTERN_MESSAGE, clause));
     }
+    // The command that selects the log groups a query reads selects what the WHOLE pipeline reads
+    // from — "the queryString must include a SOURCE command to select log groups for the query"
+    // (`StartQuery`) — so it opens the pipeline. After a command the grammar reads no such
+    // command, so the word is a symbol the parse cannot read where the stage writes it and the
+    // fault is stated as that symbol ([`unreadable_command`]). A stage the compiler could not read
+    // contributes no command to the pipeline, so a selection standing after one still opens the
+    // pipeline the readable stages built.
+    if command == super::SOURCE && !earlier.is_empty() {
+        return Some(out_of_sequence(SOURCE_OPENS_THE_PIPELINE_MESSAGE, word));
+    }
+    // The clustering command is written ONCE in a pipeline: it clusters the records by the shape
+    // of a field's text and the commands over those clusters read what it produced, so a second
+    // clustering has no records of its own to cluster and the pipeline states one clustering twice
+    // over.
+    if command == super::PATTERN && earlier.iter().any(|read| read == super::PATTERN) {
+        return Some(failure(PATTERN_REPEATED_MESSAGE, clause));
+    }
     if command == super::STATS {
         let folded = earlier.iter().filter(|read| *read == super::STATS).count();
         if folded >= MAX_AGGREGATIONS {
@@ -86,7 +109,36 @@ pub(super) fn out_of_place(
 
 /// The command that keeps the FIRST record carrying each distinct combination of the fields it
 /// names, lowercased the way a command is matched.
-const DEDUP: &str = "dedup";
+const DEDUP: &str = super::DEDUP;
+
+/// The text a pipeline that writes the clustering command a second time is refused with, after
+/// the prefix every compile failure of this service opens with ([`super::COMPILE_ERROR_PREFIX`]):
+/// WHAT failed to compile, then the rule it broke. Fixed text — it names neither the stage's place
+/// in the pipeline nor anything else of the query.
+const PATTERN_REPEATED_MESSAGE: &str =
+    "Pattern compilation Failed : pattern Operation cannot be repeated";
+
+/// The compiler's own account of a selection of log groups standing after a command of the
+/// pipeline, which the modelled detail carries. Fixed text — the symbol the parse stopped on is
+/// stated beside it.
+const SOURCE_OPENS_THE_PIPELINE_MESSAGE: &str =
+    "The source command selects the log groups the pipeline reads, so it opens the pipeline.";
+
+/// A command word the grammar does not read where the stage writes it, as the failure the query is
+/// refused with: the fault is the WORD, so the failure carries the span of that word and no
+/// sentence of its own — the caller states it as the symbol the parse stopped on and the place that
+/// symbol sits at in the query it compiled, the way every syntax fault of this module is stated.
+///
+/// The modelled detail beside it carries the compiler's own account, which is `rule`.
+fn out_of_sequence(rule: &str, word: (usize, usize)) -> QueryCompileFailure {
+    let (start_char_offset, end_char_offset) = word;
+    QueryCompileFailure {
+        message: rule.to_string(),
+        refusal: None,
+        start_char_offset,
+        end_char_offset,
+    }
+}
 
 /// The command that orders the records by the fields it names.
 const SORT: &str = "sort";

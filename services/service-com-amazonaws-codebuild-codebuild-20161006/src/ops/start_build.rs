@@ -743,7 +743,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .or(project.auto_retry_limit)
                 .map(|limit| AutoRetryConfig {
                     auto_retry_limit: Some(limit),
-                    auto_retry_number: None,
+                    // "The number of times that the build has been retried. The initial
+                    // build will have an auto-retry number of 0" — this call starts that
+                    // initial build, and a retry of it carries one more
+                    // (`crate::state::mint_retry_build`).
+                    auto_retry_number: Some(0),
+                    // The links are the attempt chain's, and nothing has been retried yet:
+                    // "previousAutoRetry … is null for the initial build", and
+                    // `nextAutoRetry` is named by the retry this build triggers, once a
+                    // failure of it has triggered one.
                     next_auto_retry: None,
                     previous_auto_retry: None,
                 }),

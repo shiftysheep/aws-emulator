@@ -12,21 +12,38 @@
 //! the published bounds of `MaxResults` and one step outside each, and every resource
 //! level of the hierarchy for the not-found and conflict rules.
 //!
-//! Two suites here cover the members the endpoint puts on the wire BESIDE the
-//! ones the public model declares: the generic `Arn` member a control panel and a safety
-//! rule carry beside their typed ARN member, and the Route 53 health-check sequence
-//! number a routing control carries — each asserted over every operation that projects
-//! the resource rather than the one read that exposed it.
+//! The members the endpoint puts on the wire BESIDE the ones the public model declares are
+//! covered by `control_panel_and_safety_rule_projections_carry_the_generic_arn_member` (the
+//! generic `Arn` member a control panel and a safety rule carry beside their typed ARN
+//! member) and `a_routing_control_reports_its_health_check_sequence_number` (the Route 53
+//! health-check sequence number a routing control carries) — each asserted over every
+//! operation that projects the resource rather than the one read that exposed it.
 //!
-//! The last four suites are about what FOLLOWS a routing control: the Amazon Route 53
-//! health checks `ListAssociatedRoute53HealthChecks` reports. Those are resources of
-//! Route 53, so they are built through that service's own API over the same shared engine,
-//! and read back here.
+//! What FOLLOWS a routing control — the Amazon Route 53 health checks
+//! `ListAssociatedRoute53HealthChecks` reports — is covered by
+//! `associated_health_checks_are_the_route53_checks_that_follow_the_control`,
+//! `a_page_is_max_results_long_and_the_next_token_resumes_after_it`,
+//! `the_reported_ids_follow_route53s_own_store` and
+//! `the_refusals_state_the_class_of_the_request`. Those checks are resources of Route 53,
+//! so they are built through that service's own API over the same shared engine, and read
+//! back here.
 //!
-//! The suite at the end is about the one projection all four list operations of this
-//! service page through — the records a parent scopes, in the order they were created —
-//! so its rows are the operations themselves, over a store whose own key order is the
-//! reverse of the creation order.
+//! Which request a `ClientToken` stands for, once a create has resolved the members it
+//! defaults for the caller, is covered by
+//! `a_client_token_stands_for_the_request_the_create_resolves` and
+//! `a_client_token_covers_the_sibling_creates_defaulted_members`.
+//!
+//! The one projection all four list operations of this service page through — the records a
+//! parent scopes, in the order they were created — is covered by
+//! `every_list_operation_publishes_its_parents_records_in_creation_order`, whose rows are
+//! the operations themselves over a store whose own key order is the reverse of the creation
+//! order, and by `a_paged_walk_resumes_after_the_item_its_cursor_named_was_removed` for what
+//! a cursor into that projection names once the item it was issued at is gone.
+//!
+//! No paragraph above locates a suite by where it sits in this file: a suite added to the
+//! file falsifies such a claim, while a name stays true wherever the suite moves. That rule
+//! is held over every module header of the crate in
+//! `tests/all/rejection_error_classes/module_header_census.rs`.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};

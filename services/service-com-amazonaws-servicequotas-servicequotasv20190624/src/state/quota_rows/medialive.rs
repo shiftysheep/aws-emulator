@@ -6,11 +6,13 @@ use super::*;
 
 /// The sentence AWS Elemental MediaLive words a published REGION plane with.
 ///
-/// SOURCE: the three sentences the recorded default-quota listing of this service code states
-/// — the channels, the CloudWatch alarm templates and the EventBridge rule template groups of
-/// the current Region — which are one wording with the plane swapped: the maximum number of
-/// the plane that can be CREATED in the current region, with the plane spelled in the lower
-/// case the sentence states it in rather than the case the quota's own name carries.
+/// SOURCE: the six sentences the recorded default-quota listing of this service code states —
+/// the channels, the CloudWatch alarm templates, the EventBridge rule template groups, the
+/// device inputs, the MediaConnect inputs and the MediaLive Anywhere clusters of the current
+/// Region — which are one wording with the plane swapped: the maximum number of the plane that
+/// can be CREATED in the current region, with the plane spelled in the lower case the sentence
+/// states it in rather than the case the quota's own name carries, except where the plane
+/// carries a product name, which the sentence spells as AWS publishes it.
 ///
 /// One constructor fills the class, so two rows of it cannot drift apart, and a row whose own
 /// sentence no source available here states carries this class wording rather than one chosen
@@ -54,22 +56,38 @@ pub(in crate::state) fn medialive_quotas() -> Vec<QuotaRow> {
         quota("EventBridge Rule Templates", 200.0)
             .code("L-A825B11C")
             .describe(&region_plane_sentence("eventbridge rule templates")),
-        // The INPUT planes of the account: the inputs backed by a link device, which the
-        // recorded listing publishes as adjustable at the limit stated here, and the inputs
-        // backed by an AWS Elemental MediaConnect flow.
+        // The INPUT planes of the account: the inputs backed by a link device, the inputs
+        // backed by an AWS Elemental MediaConnect flow and the inputs the service PULLS, each
+        // with the sentence the recorded listing states under its own code — the device-input
+        // one naming what a device input is, and the MediaConnect one spelling the product name
+        // in the case AWS publishes it in.
         // UNSOURCED MEMBER: the MediaConnect input row's limit is stated by no source
         // available here, so it carries the limit this service publishes its other input plane
-        // at rather than a figure chosen here.
+        // at rather than a figure chosen here; and the pull-input row's own sentence is stated
+        // by none, so it carries the sentence of its own class.
         quota("Device Inputs", 100.0)
             .code("L-BDF24E14")
-            .describe(&region_plane_sentence("device inputs")),
+            .describe(&region_plane_sentence(
+                "device inputs (an input from a device)",
+            )),
         quota("MediaConnect Inputs", 100.0)
             .code("L-FBCE2FC3")
-            .describe(&region_plane_sentence("mediaconnect inputs")),
+            .describe(&region_plane_sentence("MediaConnect inputs")),
+        quota("Pull Inputs", 100.0)
+            .code("L-4D7207DE")
+            .describe(&region_plane_sentence("pull inputs")),
         // The clusters of the account's on-premises plane, at the limit the recorded listing
-        // states for this code.
+        // states for this code and with the sentence it states under it, which names that plane
+        // by the product the clusters belong to.
         quota("Clusters", 100.0)
             .code("L-7BC53EAF")
-            .describe(&region_plane_sentence("clusters")),
+            .describe(&region_plane_sentence("AWS MediaLive Anywhere clusters")),
+        // The UHD channels of the account, a plane counted beside the channels above and
+        // published at the limit the recorded listing states for this code.
+        // UNSOURCED MEMBER: this row's own sentence is stated by no source available here, so
+        // it carries the sentence of its own class.
+        quota("UHD Channels", 1.0)
+            .code("L-DDE858F0")
+            .describe(&region_plane_sentence("UHD channels")),
     ]
 }

@@ -7,14 +7,20 @@
 //! still lists its subscriptions.
 //!
 //! A client id the broker holds no session for has no subscriptions to list, so it is a
-//! 404 `ResourceNotFoundException` — the same condition every operation of this family
-//! answers for a client that has never connected.
+//! 404 `ResourceNotFoundException` — the condition this family answers for a client that has
+//! never connected, and for one whose CLEAN session went with its connection: such a session
+//! is destroyed when the client disconnects, so the client id is no longer one with a session
+//! to list and a caller can tell a cleaned-up session from a connected client subscribed to
+//! nothing (which is the empty page).
 //!
-//! `nextToken` is this service's own offset into that ordered list, the same token form
-//! `ListRetainedMessages` and `ListNamedShadowsForThing` continue a page with. A token this
-//! listing did not issue is refused in a sentence of entirely fixed text
-//! ([`crate::state::INVALID_NEXT_TOKEN`]): the cursor is the caller's opaque value, so the
-//! refusal names neither it nor anything else of the request.
+//! `nextToken` is this listing's own opaque cursor into that ordered list, minted and
+//! verified under the secret this store holds ([`crate::state::page_cursors`]) exactly as
+//! `ListRetainedMessages` and `ListNamedShadowsForThing` mint theirs. A value this listing
+//! did not issue — a position a caller wrote itself, an issued cursor with a character
+//! changed, or a cursor of another client's subscriptions — names no position at all and is
+//! refused in a sentence of entirely fixed text
+//! ([`crate::state::INVALID_SUBSCRIPTION_NEXT_TOKEN`]): the cursor is the caller's opaque
+//! value, so the refusal names neither it nor anything else of the request.
 //!
 //! ## Shape of an operation
 //!
@@ -161,22 +167,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // What this plane holds of its own about the client's sessions, taken off its own store
+        // before the broker's is locked: the secret its page cursors are authenticated under
+        // (`PageTokenKey` is `Copy`) and whether the session this client id holds was DELETED,
+        // so nothing of that guard is held while the sessions are read.
+        let (token_key, deleted_session) = {
+            let store = crate::state::service_state(&*self.engine).ok_or_else(|| {
+                ListSubscriptionsErrorModeled::InternalFailureException(
+                    InternalFailureException::new("An unexpected error has occurred."),
+                )
+            })?;
+            let held = store.lock();
+            (
+                held.page_token_key,
+                held.deleted_sessions.of(&input.client_id).map(str::to_string),
+            )
+        };
         let state = crate::state::broker(&*self.engine).ok_or_else(|| {
             ListSubscriptionsErrorModeled::InternalFailureException(InternalFailureException::new(
                 "An unexpected error has occurred.",
             ))
         })?;
 
-        // `nextToken` is this service's own offset into the session's ordered topic
-        // filters, so a token that is not one is an invalid request rather than an empty
-        // page, stated in this listing's own sentence for a token it did not issue
-        // (`crate::state::INVALID_NEXT_TOKEN`), which carries nothing of the caller's
-        // opaque cursor.
+        // `nextToken` is this listing's own opaque cursor into the session's ordered topic
+        // filters, so a value it did not issue for THIS client's subscriptions names no
+        // position and is an invalid request rather than some other page, stated in this
+        // listing's own sentence for a token it did not issue
+        // (`crate::state::INVALID_SUBSCRIPTION_NEXT_TOKEN`), which carries nothing of the
+        // caller's opaque cursor.
         let offset = match input.next_token.as_deref() {
             None => 0usize,
-            Some(token) => token.parse::<usize>().map_err(|_| {
+            Some(token) => crate::state::issued_page_position(
+                &token_key,
+                crate::state::SUBSCRIPTION_LISTING,
+                &input.client_id,
+                token,
+            )
+            .ok_or_else(|| {
                 ListSubscriptionsErrorModeled::InvalidRequestException(
-                    InvalidRequestException::new(crate::state::INVALID_NEXT_TOKEN),
+                    InvalidRequestException::new(crate::state::INVALID_SUBSCRIPTION_NEXT_TOKEN),
                 )
             })?,
         };
@@ -192,8 +221,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut guard = state.lock();
         // Reporting only: listing a session's subscriptions neither takes nor adds one.
         // The single write is the release of the sessions the clock has already retired.
+        //
+        // What is listed is the SESSION the broker holds for the client id — the topic filters
+        // an active session subscribes to, an offline client with a persistent session
+        // included. A client id whose session went with its connection (a clean session) holds
+        // none, so it is this family's shared not-found condition rather than an empty page: a
+        // caller must be able to tell a session that was cleaned up from a connected client
+        // subscribed to nothing.
         let session = guard
             .session(&input.client_id, crate::state::now_millis())
+            .filter(|session| {
+                crate::state::session_is_held(session, deleted_session.as_deref())
+            })
             .ok_or_else(|| {
                 ListSubscriptionsErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException::new(crate::state::CLIENT_NOT_FOUND),
@@ -212,10 +251,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
         drop(guard);
 
-        // The token is the offset the NEXT page starts at, and is absent once this page
+        // The token names the position the NEXT page starts at, and is absent once this page
         // reached the end of the list — which is what tells a paginating caller to stop.
         let consumed = offset.saturating_add(page.len());
-        let next_token = (consumed < total).then(|| consumed.to_string());
+        let next_token = (consumed < total).then(|| {
+            crate::state::issued_page_token(
+                &token_key,
+                crate::state::SUBSCRIPTION_LISTING,
+                &input.client_id,
+                consumed,
+            )
+        });
 
         Ok(ListSubscriptionsOutput {
             subscriptions: Some(page),

@@ -16,9 +16,11 @@
 //! RULE 2: **the role a send hands over is a role SYSTEMS MANAGER takes on to publish with, so
 //! a role whose trust policy admits some other principal is a role the publishing could never
 //! be done as: such a send is refused `InvalidRole` (HTTP 400), and the identical send is
-//! served once that policy trusts this service. A value naming a role this account's IAM holds
-//! nothing under is not refused — a service role is routinely provisioned out of band, so "IAM
-//! holds no such role" is evidence about this store and not about the role the caller named.**
+//! served once that policy trusts this service. A send that ASKS FOR NOTIFICATIONS is held to
+//! more: the role has to exist, so a value naming a role this account's IAM holds nothing under
+//! is refused the same way — while a send carrying no notification configuration names a role
+//! nothing of it publishes by, and that one is not resolved at all (a service role is routinely
+//! provisioned out of band).**
 //!
 //! Why it matters beyond the refusals: a command accepted with notifications that can never be
 //! delivered tells the caller its notifications are configured and then delivers none, which is
@@ -33,7 +35,8 @@
 //! The rows differ along what the rules generalise over: WHICH member of the configuration is
 //! missing, whether the block names the topic, the events, the type or all three, and WHAT the
 //! role's trust policy says — another service's principal, this service's own, a role IAM holds
-//! nothing under, and the same role once its policy is rewritten to trust this service.
+//! nothing under (with a configuration and without one), and the same role once its policy is
+//! rewritten to trust this service.
 
 use std::sync::Arc;
 
@@ -222,7 +225,9 @@ async fn a_send_is_refused_for_a_notification_it_could_never_publish() {
             Expected::Served,
         ),
         (
-            "a role this account's IAM holds nothing under",
+            // The role names no role of this account, and the send asks for notifications
+            // nothing could ever publish as it.
+            "a role this account's IAM holds nothing under, with a configuration",
             json!({
                 "ServiceRoleArn": unheld,
                 "NotificationConfig": {
@@ -231,6 +236,27 @@ async fn a_send_is_refused_for_a_notification_it_could_never_publish() {
                     "NotificationType": "Command",
                 },
             }),
+            Expected::Refused("InvalidRole", ROLE_IS_NOT_VALID.to_string()),
+        ),
+        (
+            // The same block without the type still asks for notifications, so the role is
+            // resolved for it too.
+            "a role IAM holds nothing under, with a configuration naming no type",
+            json!({
+                "ServiceRoleArn": unheld,
+                "NotificationConfig": { "NotificationArn": topic() },
+            }),
+            Expected::Refused("InvalidRole", ROLE_IS_NOT_VALID.to_string()),
+        ),
+        (
+            // Nothing of this send publishes anything, so the role it names is not resolved.
+            "a role IAM holds nothing under, with no configuration at all",
+            json!({ "ServiceRoleArn": unheld }),
+            Expected::Served,
+        ),
+        (
+            "a role IAM holds nothing under, with a configuration that asks for nothing",
+            json!({ "ServiceRoleArn": unheld, "NotificationConfig": {} }),
             Expected::Served,
         ),
         (

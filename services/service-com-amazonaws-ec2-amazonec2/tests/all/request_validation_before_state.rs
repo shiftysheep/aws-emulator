@@ -9,7 +9,7 @@
 //!
 //! 1. A page size and an explicit resource-id selection cannot be given together: a request
 //!    that NAMES the resources it wants is not walking a collection, so a paged describe
-//!    carrying both is refused `InvalidParameterCombination` — over six operations and six
+//!    carrying both is refused `InvalidParameterCombination` — over five operations and five
 //!    id members, and with each selector given ALONE to show it is the COMBINATION that is
 //!    refused.
 //! 2. A Capacity Block search names EITHER the UltraServer dimension or the instance
@@ -74,14 +74,18 @@ struct Combination {
     second: &'static str,
 }
 
-/// The paged describes this rule is asserted over: six operations and six id kinds, so no
+/// The paged describes this rule is asserted over: five operations and five id kinds, so no
 /// one operation's members are the rule.
 ///
 /// The page size every row sends is 5, the smallest value the `@range(min: 5, max: 1000)`
 /// the model publishes for `DescribeSecurityGroupsMaxResults` / `DescribeSubnetsMaxResults`
 /// admits, so each row reaches the handler rather than the boundary validator in front of
 /// it.
-const COMBINATIONS: [Combination; 6] = [
+///
+/// The AMI STORE TASK read answers the OTHER sentence AWS words this pair with — the one that
+/// states what the caller is to do about it, under EC2's generic invalid-request code — so it
+/// is asserted by `store_image_tasks_page_size_with_image_ids` instead of here.
+const COMBINATIONS: [Combination; 5] = [
     Combination {
         action: "DescribeSecurityGroups",
         id_field: "GroupId.1",
@@ -116,13 +120,6 @@ const COMBINATIONS: [Combination; 6] = [
         id: "h-0123456789abcdef0",
         first: "hostId",
         second: "maxResults",
-    },
-    Combination {
-        action: "DescribeStoreImageTasks",
-        id_field: "ImageId.1",
-        id: "ami-0123456789abcdef0",
-        first: "ImageIds",
-        second: "MaxResults",
     },
 ];
 

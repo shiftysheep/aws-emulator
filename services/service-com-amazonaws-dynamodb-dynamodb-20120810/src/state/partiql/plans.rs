@@ -262,17 +262,17 @@ pub(super) fn equality(
     }
 }
 
-/// The `NextToken` a truncated page reports: the statement the page belongs to and the
+/// The `NextToken` a truncated page reports: the REQUEST the page belongs to and the
 /// primary key it stopped on, encoded so the next request resumes strictly after it.
 ///
 /// Each key component is its type tag and its bytes in hex — the key's own stored form
 /// (a number's canonical text, a string's UTF-8, a blob's bytes) — so the token carries
 /// nothing but the key and decodes back to exactly it. It is prefixed by a digest of
-/// the STATEMENT, because a `NextToken` continues one statement's result set and means
-/// nothing to another: a token presented to a different statement would otherwise
-/// resume a result set that was never computed for it.
-pub fn encode_cursor(statement: &str, key: &ItemKey) -> String {
-    let mut token = statement_fingerprint(statement);
+/// the REQUEST, because a `NextToken` continues one request's result set and means
+/// nothing to another: a token presented to a different request would otherwise
+/// resume a result set that was never computed for it ([`request_fingerprint`]).
+pub fn encode_cursor(statement: &str, parameters: &[AttributeValue], key: &ItemKey) -> String {
+    let mut token = request_fingerprint(statement, parameters);
     token.push(':');
     token.push_str(&encode_key_component(&key.partition));
     if let Some(sort) = key.sort.as_ref() {
@@ -282,17 +282,42 @@ pub fn encode_cursor(statement: &str, key: &ItemKey) -> String {
     token
 }
 
-/// How much of the statement's digest the token carries. A prefix of a SHA-256 digest:
-/// long enough that two different statements do not share one, short enough that the
+/// How much of the request's digest the token carries. A prefix of a SHA-256 digest:
+/// long enough that two different requests do not share one, short enough that the
 /// token stays a token.
 pub(super) const FINGERPRINT_HEX_CHARS: usize = 16;
 
-/// The digest that binds a token to its statement.
-pub(super) fn statement_fingerprint(statement: &str) -> String {
+/// The digest that binds a token to the REQUEST it was issued for: the statement text and
+/// the values bound into it, in the order the request listed them.
+///
+/// "Set this value to get remaining results, if `NextToken` was returned in the statement
+/// response" (`ExecuteStatement$NextToken`) — the remaining results OF THAT STATEMENT, as it
+/// was parameterised: a parameterised statement is one text standing for as many result sets
+/// as there are parameter lists, so the text alone does not identify the result set a token
+/// stands for. Both halves are digested, so a token resent with other values names a position
+/// in a result set this request did not ask for and is refused rather than applied to it.
+///
+/// Each parameter is encoded by the canonical form this service compares request values with
+/// ([`canonical_item_text`]), so two requests that bound the same values encode identically
+/// whatever order a map or a set arrived in.
+pub(super) fn request_fingerprint(statement: &str, parameters: &[AttributeValue]) -> String {
     use sha2::Digest;
-    let digest = sha2::Sha256::digest(statement.as_bytes());
-    hex::encode(digest)[..FINGERPRINT_HEX_CHARS].to_string()
+    let mut digest = sha2::Sha256::new();
+    digest.update(statement.len().to_string().as_bytes());
+    digest.update(b":");
+    digest.update(statement.as_bytes());
+    for parameter in parameters {
+        let mut bound = Item::new();
+        bound.insert(BOUND_PARAMETER.to_string(), parameter.clone());
+        digest.update(canonical_item_text(&bound).as_bytes());
+    }
+    hex::encode(digest.finalize())[..FINGERPRINT_HEX_CHARS].to_string()
 }
+
+/// The name one bound parameter is canonicalised under: every parameter uses the same one,
+/// so what distinguishes them is their position in the digest rather than a name no request
+/// carries.
+const BOUND_PARAMETER: &str = "p";
 
 pub(super) fn encode_key_component(component: &AttributeValueKey) -> String {
     match component {
@@ -305,11 +330,16 @@ pub(super) fn encode_key_component(component: &AttributeValueKey) -> String {
 }
 
 /// The key a `NextToken` stands for, or the refusal for a token this service did not
-/// mint FOR THIS STATEMENT — a token of another statement names a position in a result
-/// set this statement never computed, so it is as invalid here as one nothing minted.
-pub fn decode_cursor(statement: &str, token: &str) -> Result<ItemKey, RequestError> {
+/// mint FOR THIS REQUEST — a token of another statement, or of the same statement bound to
+/// other values, names a position in a result set this request never computed, so it is as
+/// invalid here as one nothing minted ([`request_fingerprint`]).
+pub fn decode_cursor(
+    statement: &str,
+    parameters: &[AttributeValue],
+    token: &str,
+) -> Result<ItemKey, RequestError> {
     let (fingerprint, key) = token.split_once(':').ok_or_else(invalid_next_token)?;
-    if fingerprint != statement_fingerprint(statement) {
+    if fingerprint != request_fingerprint(statement, parameters) {
         return Err(invalid_next_token());
     }
     let mut components = key.split('.');
@@ -346,8 +376,9 @@ pub(super) fn decode_key_component(component: &str) -> Result<AttributeValueKey,
 }
 
 /// How a `NextToken` that does not continue THIS request is refused — one this service
-/// never minted, and one it minted for another statement, are the same mistake: the
-/// token names a position in a result set this request did not ask for.
+/// never minted, one it minted for another statement, and one it minted for the same
+/// statement bound to other values, are the same mistake: the token names a position in a
+/// result set this request did not ask for.
 ///
 /// The sentence is the one the service states for that refusal, which says what is
 /// wrong with the token rather than that it is unreadable: a client resuming a page

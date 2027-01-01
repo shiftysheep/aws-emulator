@@ -394,6 +394,28 @@ impl ParsedUpdate {
         named
     }
 
+    /// Whether this update STATES the whole value of `attribute`: one of its clauses
+    /// assigns that top-level attribute a value the expression itself spelled, rather than
+    /// one the update has to resolve against the stored item first.
+    ///
+    /// What it tells apart is WHERE a value the update leaves came from, which is what
+    /// decides how a value an index or an operator cannot take is refused (the same
+    /// distinction [`mismatched_update_operand`] draws for an operand): a value the request
+    /// SUPPLIED is a fact of the request and is refused as the parameter it was sent as,
+    /// while one the update computed — a function's result, a path into the stored item, an
+    /// assignment to one element of it, an arithmetic form, an `ADD` onto what the attribute
+    /// already holds — was supplied by nobody and is refused for the schema it leaves the
+    /// item outside of.
+    pub fn spells_whole_attribute(&self, attribute: &str) -> bool {
+        self.actions.iter().any(|action| {
+            matches!(
+                action,
+                UpdateAction::Set(path, SetValue::Single(SetOperand::Value(_)))
+                    if path.single_attribute() == Some(attribute)
+            )
+        })
+    }
+
     /// Parse one `UpdateExpression`: the `SET`, `REMOVE`, `ADD` and `DELETE` sections,
     /// each at most once, each a comma-separated list of actions.
     pub fn parse(

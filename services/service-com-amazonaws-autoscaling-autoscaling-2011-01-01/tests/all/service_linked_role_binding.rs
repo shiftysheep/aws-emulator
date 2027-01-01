@@ -36,8 +36,14 @@ use crate::support::{
 };
 
 /// Another service's own service-linked role, used by a row that names a role which is NOT
-/// this service's default: Amazon EC2 Fleet's, as IAM publishes it.
+/// this service's default: Amazon EC2 Fleet's, as IAM publishes it, created through
+/// `iam:CreateServiceLinkedRole` for the principal it is linked to
+/// ([`OTHER_SERVICE_PRINCIPAL`]) — a service-linked role exists in an account only once its
+/// service has created it there.
 const OTHER_SERVICE_ROLE_NAME: &str = "AWSServiceRoleForEC2Fleet";
+
+/// The service principal that role is linked to, which the fixture create names.
+const OTHER_SERVICE_PRINCIPAL: &str = "ec2fleet.amazonaws.com";
 
 /// The trust policy the roles this suite creates in IAM carry, which is all `CreateRole`
 /// asks of one.
@@ -219,6 +225,19 @@ async fn a_group_reports_the_service_linked_role_it_is_bound_to() {
                 create_role(&router, "asg-role-under-path", "/service-role/").await
             }
             Named::OtherServicesRole => {
+                // That service creates its own role, which is what makes the name resolve at
+                // all: the row is about a group BOUND to a role of another service.
+                let (status, created) = iam_query(
+                    &router,
+                    "CreateServiceLinkedRole",
+                    &[p("AWSServiceName", OTHER_SERVICE_PRINCIPAL)],
+                )
+                .await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: the fixture CreateServiceLinkedRole must succeed, got \
+                     {status}: {created}"
+                );
                 role_arn_from_iam(&router, OTHER_SERVICE_ROLE_NAME).await.0
             }
         };

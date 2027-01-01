@@ -1249,12 +1249,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let task_id = guard.next_task_id();
             let task_arn = crate::state::task_arn(&region, &cluster_name, &task_id);
             placed_arns.push(task_arn.clone());
+            // WHICH subnet of this run's own network configuration the task's interface goes in:
+            // the tasks of one placement are balanced across the Availability Zones of the
+            // subnets it names, so each further task of this run goes into the zone holding the
+            // fewest tasks of its group
+            // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::zone_balanced_network_configuration`]).
+            let balanced = guard.zone_balanced_network_configuration(
+                &cluster_name,
+                &group,
+                input.network_configuration.as_ref(),
+            );
+            let network_configuration = balanced
+                .as_ref()
+                .or(input.network_configuration.as_ref())
+                .cloned();
             // The elastic network interface an `awsvpc` task is allocated, out of the
             // networking this run launches it with.
             let mut attachments = guard.mint_task_attachments(
                 &definition.network_mode,
-                input.network_configuration.as_ref(),
-                container_instance_arn.as_deref(),
+                network_configuration.as_ref(),
                 now,
             );
             // And the managed Amazon EBS volume this run configured at launch, created for
@@ -1327,7 +1340,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::task_availability_zone`]).
                 availability_zone: guard.task_availability_zone(
                     container_instance_arn.as_deref(),
-                    &placement_subnets,
+                    &crate::state::configured_subnets(network_configuration.as_ref()),
                 ),
                 ephemeral_storage_gib: platform.ephemeral_storage_gib,
                 started_by: input.started_by.clone(),
@@ -1372,10 +1385,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // this task is created from
                 // ([`crate::state::settle_managed_ebs_volumes`]).
                 volume_configurations: input.volume_configurations.clone().unwrap_or_default(),
-                // The networking this run launches the task with — the placement the
-                // image fetch is decided against.
-                awsvpc_configuration: input
-                    .network_configuration
+                // The networking this run launches the task with, with the subnet this task
+                // was balanced into named first — the placement the image fetch is decided
+                // against.
+                awsvpc_configuration: network_configuration
                     .as_ref()
                     .and_then(|configuration| configuration.awsvpc_configuration.clone()),
                 // Whether Amazon ECS can assume the roles this launch resolved, and whether

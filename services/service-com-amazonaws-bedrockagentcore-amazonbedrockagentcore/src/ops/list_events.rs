@@ -11,7 +11,10 @@
 //! The memory container is the one addressed resource on the path — it is created through
 //! the CONTROL plane, so a container the account does not hold is a
 //! `ResourceNotFoundException` (404) — while an actor or a session with nothing stored is
-//! an empty page: both are groupings derived from the events written into the container.
+//! an empty page: both are groupings derived from the events written into the container. A
+//! BRANCH the filter names is derived the same way but is not optional once asked for: a name
+//! no event of the session is on names no branch, which is a `ValidationException` (400)
+//! rather than an empty page ([`crate::state::branch_not_found_message`]).
 //!
 //! ## Shape of an operation
 //!
@@ -466,11 +469,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Selecting and sorting walk one session's events, which the store bounds at
         // `crate::state::MAX_EVENTS_PER_SESSION`, and `expressions` is bounded above,
         // so neither the scan nor the sort grows with request volume.
-        let scope = input
+        let branch_filter = input
             .filter
             .as_ref()
-            .and_then(|filter| filter.branch.as_ref())
-            .map(|filter| branch_scope(held, filter));
+            .and_then(|filter| filter.branch.as_ref());
+        // A BRANCH comes into being with the first event written on it, so narrowing to one
+        // the session holds no event on narrows to no branch at all: the request names a
+        // branch that does not exist, and is refused as that rather than served an empty page
+        // a caller would read as a branch with nothing on it
+        // ([`crate::state::branch_not_found_message`]).
+        if let Some(filter) = branch_filter {
+            if !held.iter().any(|event| event.branch_name() == filter.name) {
+                return Err(ListEventsErrorModeled::ValidationException(
+                    ValidationException {
+                        message: crate::state::branch_not_found_message(&filter.name),
+                        reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                        field_list: None,
+                    },
+                )
+                .into());
+            }
+        }
+        let scope = branch_filter.map(|filter| branch_scope(held, filter));
         let mut selected: Vec<&StoredEvent> = held
             .iter()
             .filter(|event| scope.as_ref().is_none_or(|scope| on_branch(event, scope)))

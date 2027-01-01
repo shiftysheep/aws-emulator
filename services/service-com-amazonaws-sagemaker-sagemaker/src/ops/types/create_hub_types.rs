@@ -19,6 +19,7 @@ pub struct CreateHubInput {
     pub hub_display_name: Option<String>,
     pub hub_search_keywords: Option<Vec<String>>,
     pub s3_storage_config: Option<HubS3StorageConfig>,
+    pub security_config: Option<HubSecurityConfig>,
     pub tags: Option<Vec<Tag>>,
 }
 

@@ -21,9 +21,10 @@
 //! instance", and `NoUpdateAvailableException` is the refusal for an agent with nothing to
 //! update to: "the agent is already running the latest version or ... it's so old that there's
 //! no update path to the current version". So an update is available exactly where the release
-//! this emulator publishes ([`LATEST_CONTAINER_AGENT_VERSION`]) is NEWER than the one the host
+//! AWS recommends ([`LATEST_CONTAINER_AGENT_VERSION`]) is NEWER than the one the host
 //! reports, compared as the semantic version the agent's releases are numbered with — and an
-//! agent whose version is not one of those at all has no update path to it.
+//! agent whose version is not one of those at all has no update path to it. A host booted from a
+//! RECOMMENDED image is already running that release, so there is nothing to update it to.
 //!
 //! An accepted update brings the agent to that release: the version it reports and the build
 //! identifier that goes with it move, and the DOCKER version does not — "updates the Amazon ECS
@@ -34,16 +35,19 @@ use ::sha2::Digest as _;
 
 use super::*;
 
-/// The container-agent release this emulator publishes: the release `UpdateContainerAgent`
-/// brings an agent to, and the one an agent already running it has nothing to update to.
+/// The container-agent release AWS RECOMMENDS, and so the release `UpdateContainerAgent` brings
+/// an agent to and the one an agent already running it has nothing to update to.
 ///
-/// EMULATOR-CHOSEN — no model member carries it — and deliberately NEWER than the release the
-/// published ECS-optimized AMI catalogue ships ([`published_agent_catalog`]), so a host booted
-/// from a recommended image has an update available, which is the whole condition
-/// `UpdateContainerAgent` is defined over. A release this emulator publishes as current, not
-/// one it builds: the identifier that goes with it is derived from it
-/// ([`agent_build_hash`]).
-pub const LATEST_CONTAINER_AGENT_VERSION: &str = "1.108.3";
+/// It is the release the published ECS-optimized AMI catalogue SHIPS
+/// ([`published_agent_catalog`]) rather than a release of this service's own: a recommended image
+/// carries the agent AWS recommends, so a host booted from one is already running the current
+/// release and `UpdateContainerAgent` has nothing to do for it — which is the whole condition
+/// `NoUpdateAvailableException` is defined over ("the agent is already running the latest
+/// version"). Read from the publication the Amazon EC2 service renders about its images
+/// ([`ec2::ECS_AGENT_VERSION`]), so the agent a host REPORTS and the release Amazon ECS
+/// publishes as current cannot name two different builds. The identifier that goes with it is
+/// derived from it ([`agent_build_hash`]).
+pub const LATEST_CONTAINER_AGENT_VERSION: &str = ec2::ECS_AGENT_VERSION;
 
 /// The leaf the ECS-optimized AMI catalogue publishes the container-agent release of an image
 /// under, beside that image's id — "the ECS container agent baked into that image".
@@ -111,16 +115,42 @@ pub struct PublishedAgentCatalog {
 
 impl PublishedAgentCatalog {
     /// The `versionInfo` a host booted from `image_id` reports: the facts published about that
-    /// very image where the catalogue publishes them, else the current recommended build's —
-    /// an ECS host runs the agent its image ships, and the one this emulator recommends is what
-    /// it runs where the image itself publishes nothing.
+    /// very image where the catalogue publishes them, and otherwise the release this emulator
+    /// reports for a host outside that catalogue
+    /// ([`UNPUBLISHED_IMAGE_AGENT_VERSION`]) beside the runtime the recommended build ships.
+    ///
+    /// An ECS host runs the agent its image ships. For an image AWS publishes the agent facts of,
+    /// that is those facts; for one it publishes none of, this emulator reports a host running a
+    /// release BEHIND the one AWS recommends — such an image is not one AWS keeps current, and a
+    /// host running an older agent is the case `UpdateContainerAgent` has an update to make for
+    /// ([`agent_update_available`]).
     pub fn reported_version_info(&self, image_id: Option<&str>) -> Option<VersionInfo> {
-        image_id
-            .and_then(|image_id| self.by_image.get(image_id))
-            .or(self.recommended.as_ref())
-            .cloned()
+        if let Some(published) = image_id.and_then(|image_id| self.by_image.get(image_id)) {
+            return Some(published.clone());
+        }
+        // The catalogue publishes nothing about the image. A publication carrying no agent
+        // release at all is an estate this emulator knows nothing about the agent of, so such a
+        // host reports none either.
+        let recommended = self.recommended.as_ref()?;
+        Some(VersionInfo {
+            agent_hash: Some(agent_build_hash(UNPUBLISHED_IMAGE_AGENT_VERSION)),
+            agent_version: Some(UNPUBLISHED_IMAGE_AGENT_VERSION.to_string()),
+            docker_version: recommended.docker_version.clone(),
+        })
     }
 }
+
+/// The container-agent release this emulator reports for a host whose image the published
+/// catalogue carries no agent facts about.
+///
+/// EMULATOR-CHOSEN — no publication carries it — and BELOW the release AWS recommends
+/// ([`LATEST_CONTAINER_AGENT_VERSION`]) by construction, which is the whole point of it: an
+/// image AWS publishes no container-agent facts about is not one it keeps current, so a host
+/// booted from one is behind the recommended release and is the host `UpdateContainerAgent` has
+/// an update to make for. A host booted from a RECOMMENDED image is already running that release
+/// and has nothing to update to, so this is the one reading under which both documented answers
+/// of that operation are reachable.
+pub const UNPUBLISHED_IMAGE_AGENT_VERSION: &str = "1.94.0";
 
 /// Read the published catalogue out of the public Systems Manager parameters the Amazon EC2
 /// service publishes beside its images.
@@ -296,6 +326,46 @@ pub fn agent_update_available(reported: &str) -> bool {
     }
 }
 
+/// The refusal `UpdateContainerAgent` answers for a container instance whose PLATFORM the API
+/// does not serve at all, and `None` for one it does.
+///
+/// The operation's own documentation bounds it by platform: "agent updates with the
+/// `UpdateContainerAgent` API operation do not apply to Windows container instances. We recommend
+/// that you launch new container instances to update the agent version in your Windows clusters."
+/// That is no question about the release the host is running: the API has no update PATH for such
+/// a host, so it is refused before its version is weighed at all.
+///
+/// WHICH platform the host is, is what its registration reported about the machine it runs on —
+/// the operating system ([`super::ec2_capacity::ATTRIBUTE_OS_TYPE`]) — so the platform this
+/// refusal is read off is the one every other reader of the host sees.
+///
+/// The same documentation bounds the API by ARCHITECTURE too ("the `UpdateContainerAgent` API
+/// isn't supported for container instances using the Amazon ECS-optimized Amazon Linux 2 (arm64)
+/// AMI"), which this refusal does NOT answer: the sentence Amazon ECS states for that condition is
+/// not among the wording this emulator has, and a refusal worded differently from the service's is
+/// a defect of its own, so such a host is still answered by the release it is running.
+pub fn agent_update_platform_refusal(instance: &ContainerInstanceRecord) -> Option<&'static str> {
+    let reported = |name: &str| {
+        instance
+            .attributes
+            .iter()
+            .find(|attribute| attribute.name == name)
+            .and_then(|attribute| attribute.value.clone())
+    };
+    (reported(super::ec2_capacity::ATTRIBUTE_OS_TYPE).as_deref()
+        == Some(super::ec2_capacity::OS_TYPE_WINDOWS))
+    .then_some(WINDOWS_AGENT_UPDATE_UNSUPPORTED_MESSAGE)
+}
+
+/// `ClientException$message` for an agent update asked for on a WINDOWS container instance.
+/// RECORDED wording: one fixed sentence naming the platform the update is not supported on,
+/// which is the bound the operation's own documentation states ("agent updates with the
+/// `UpdateContainerAgent` API operation do not apply to Windows container instances. We recommend
+/// that you launch new container instances to update the agent version in your Windows
+/// clusters").
+pub const WINDOWS_AGENT_UPDATE_UNSUPPORTED_MESSAGE: &str =
+    "Update not supported on Windows operating system.";
+
 /// What a host reports for its agent once the update the clock owed has landed: the release
 /// this emulator publishes and the build identifier that goes with it.
 ///
@@ -321,24 +391,127 @@ mod tests {
         }
     }
 
-    /// RULE: an update is available exactly where the release this emulator publishes is newer
+    /// RULE: the API serves an agent update only for the platform its own documentation bounds
+    /// it to, so a host of the platform it names is refused whatever release it is running.
+    #[test]
+    fn an_agent_update_is_refused_on_a_platform_the_api_does_not_serve() {
+        use super::super::container_instance_records::ContainerInstanceRecord;
+        use crate::ops::types::Attribute;
+        use crate::state::{container_instance_arn, reported_instant, CONTAINER_INSTANCE_ACTIVE};
+
+        /// A registered host reporting `attributes` about the machine it runs on.
+        fn host(attributes: &[(&str, &str)]) -> ContainerInstanceRecord {
+            ContainerInstanceRecord {
+                arn: container_instance_arn("us-west-2", "agents", "11111111"),
+                instance_id: "11111111".to_string(),
+                cluster_name: "agents".to_string(),
+                ec2_instance_id: "i-0123456789abcdef0".to_string(),
+                auto_scaling_group_name: None,
+                private_ipv4_address: None,
+                status: CONTAINER_INSTANCE_ACTIVE.to_string(),
+                status_reason: None,
+                agent_connected: true,
+                version_info: None,
+                agent_update_status: None,
+                agent_update_due_at: None,
+                agent_connection_lost_due_at: None,
+                registered_resources: Vec::new(),
+                attributes: attributes
+                    .iter()
+                    .map(|(name, value)| Attribute {
+                        name: (*name).to_string(),
+                        value: Some((*value).to_string()),
+                        ..Attribute::default()
+                    })
+                    .collect(),
+                platform_devices: Vec::new(),
+                tags: Vec::new(),
+                registered_at: reported_instant(::std::time::UNIX_EPOCH),
+                host_departure_applied: false,
+                version: 0,
+            }
+        }
+
+        /// One row of the table below: the case, the attributes the host reports about the
+        /// machine it runs on, and the refusal an agent update of it earns.
+        type Row = (&'static str, Vec<(&'static str, &'static str)>, Option<&'static str>);
+
+        let os_type = super::super::ec2_capacity::ATTRIBUTE_OS_TYPE;
+        let linux = super::super::ec2_capacity::OS_TYPE_LINUX;
+        let windows = super::super::ec2_capacity::OS_TYPE_WINDOWS;
+        // The rows span the platforms a host reports: the one the API serves, the one it does
+        // not, that one on either architecture, and a host that reported neither fact.
+        let rows: [Row; 5] = [
+            (
+                "a 64-bit x86 Linux host",
+                vec![(os_type, linux), (ATTRIBUTE_CPU_ARCHITECTURE, "x86_64")],
+                None,
+            ),
+            (
+                "a Windows host",
+                vec![(os_type, windows), (ATTRIBUTE_CPU_ARCHITECTURE, "x86_64")],
+                Some(WINDOWS_AGENT_UPDATE_UNSUPPORTED_MESSAGE),
+            ),
+            (
+                // The API does not serve this host either, and Amazon ECS words that refusal
+                // in a sentence this emulator does not have, so it answers by release instead
+                // ([`agent_update_platform_refusal`]).
+                "a 64-bit Arm Linux host",
+                vec![(os_type, linux), (ATTRIBUTE_CPU_ARCHITECTURE, "arm64")],
+                None,
+            ),
+            (
+                "a Windows host on 64-bit Arm, which the operating system answers for",
+                vec![(os_type, windows), (ATTRIBUTE_CPU_ARCHITECTURE, "arm64")],
+                Some(WINDOWS_AGENT_UPDATE_UNSUPPORTED_MESSAGE),
+            ),
+            ("a host reporting neither fact", Vec::new(), None),
+        ];
+        for (case, attributes, refusal) in rows {
+            let answer = agent_update_platform_refusal(&host(&attributes));
+            assert_eq!(
+                answer, refusal,
+                "case {case:?}: expected {refusal:?}, got {answer:?}"
+            );
+        }
+    }
+
+    /// RULE: the release a host outside the published catalogue reports is BEHIND the release
+    /// AWS recommends, so both documented answers of an agent update are reachable: a host on
+    /// the recommended release has nothing to update to, and one outside the catalogue has.
+    #[test]
+    fn the_unpublished_image_release_is_behind_the_recommended_one() {
+        assert!(
+            agent_update_available(UNPUBLISHED_IMAGE_AGENT_VERSION),
+            "expected an update to be available for {UNPUBLISHED_IMAGE_AGENT_VERSION}, the \
+             release a host outside the published catalogue reports"
+        );
+        assert!(
+            !agent_update_available(LATEST_CONTAINER_AGENT_VERSION),
+            "expected no update to be available for the release AWS recommends \
+             ({LATEST_CONTAINER_AGENT_VERSION})"
+        );
+    }
+
+    /// RULE: an update is available exactly where the release AWS recommends is newer
     /// than the one the host reports, over the semantic versions the agent's releases are
     /// numbered with — and a value that is not one of those has no update path to it.
     #[test]
     fn an_update_is_available_only_for_an_agent_older_than_the_published_release() {
-        // The rows span what the rule generalises over: a release far below the published one,
-        // one a patch below, the published one itself, releases above it in each component, and
-        // the values that are not releases at all.
+        // The rows span what the rule generalises over: releases below the published one in each
+        // component, the published one itself, releases above it in each component, and the
+        // values that are not releases at all. They are stated against the release the
+        // recommended images ship, which is the one the comparison is made against.
         let rows: [(&str, &str, bool); 10] = [
             ("a release far below the published one", "1.0.0", true),
-            ("a patch below", "1.108.2", true),
-            ("a minor below", "1.107.9", true),
+            ("a patch below", "1.94.9", true),
+            ("a minor below", "1.94.0", true),
             ("the published release itself", LATEST_CONTAINER_AGENT_VERSION, false),
-            ("a patch above", "1.108.4", false),
-            ("a minor above", "1.109.0", false),
+            ("a patch above", "1.95.1", false),
+            ("a minor above", "1.96.0", false),
             ("a major above", "2.0.0", false),
             ("no version at all", "", false),
-            ("a version with no patch component", "1.108", false),
+            ("a version with no patch component", "1.95", false),
             ("a version that is not a number", "custom-build", false),
         ];
         for (case, reported, expected) in rows {
@@ -352,8 +525,8 @@ mod tests {
 
     /// RULE: the version information a host reports is the one published about the IMAGE it
     /// booted, complete with the build identifier of that release and the Docker daemon the
-    /// image ships; a host whose image publishes none reports the newest release the catalogue
-    /// publishes.
+    /// image ships; a host whose image publishes none reports a release behind the recommended
+    /// one, which is the host an agent update has something to do for.
     #[test]
     fn a_host_reports_the_agent_its_image_publishes() {
         let published_names: BTreeMap<String, ec2::PublicSsmParameterValue> = [
@@ -415,13 +588,13 @@ mod tests {
             (
                 "a host booted from an image publishing no agent release",
                 Some("ami-00000000000000003"),
-                "1.97.0",
+                UNPUBLISHED_IMAGE_AGENT_VERSION,
                 "DockerVersion: 25.0.8",
             ),
             (
                 "a host reporting no image at all",
                 None,
-                "1.97.0",
+                UNPUBLISHED_IMAGE_AGENT_VERSION,
                 "DockerVersion: 25.0.8",
             ),
         ];

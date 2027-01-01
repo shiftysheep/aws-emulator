@@ -296,10 +296,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let resume = crate::state::ConsumerPageToken::resume(token, now)
                     .map_err(|refusal| next_token_refusal(refusal, Self::NAME))?;
                 // `StreamARN` is `@required`, so a resumed request carries one too: it has
-                // to name the stream the token names, or the two name different streams.
+                // to name the stream the token names, or the two name different streams —
+                // the refusal this service states for that pair
+                // ([`crate::state::stream_identifier_mismatch_message`]), naming the stream
+                // the token resumes the listing of and the name the request's own ARN
+                // carries.
                 if input.stream_arn != resume.stream_arn {
                     return Err(invalid_argument(
-                        crate::state::NEXT_TOKEN_STREAM_MISMATCH_MESSAGE.to_string(),
+                        crate::state::stream_identifier_mismatch_message(
+                            crate::state::stream_name_in(&resume.stream_arn),
+                            &input.stream_arn,
+                        ),
                     ));
                 }
                 let stream = store

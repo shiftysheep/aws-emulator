@@ -9,11 +9,11 @@
 //! names asked whether they allow the action, before the operation itself runs: a reference
 //! that resolves to nothing has no resource-based policy that could allow the call, so it is
 //! refused `AccessDeniedException` (HTTP 403) stating the reference and the IAM action the call
-//! asks for. What that refusal does NOT precede is the model's own rules about the request: a
-//! member outside its modelled constraints, or a `@required` member the request does not carry,
-//! is a fault in the REQUEST, so such a request is answered the 400 `ValidationException`
-//! naming the member and the rule it broke — whatever its references resolve to — and its
-//! references are never resolved.
+//! asks for. That refusal PRECEDES the model's own rules about the rest of the request: a
+//! request whose reference resolves to nothing is answered the 403 even when another member is
+//! outside its modelled constraints or absent altogether, and only a request whose reference
+//! DOES resolve reaches the modelled walk, which then answers the 400 `ValidationException`
+//! naming the member and the rule it broke.
 //!
 //! What resolving a reference comes to belongs to the reference, and each refusal states what
 //! failed: a configured audience model is resolved from the value itself — whether it names a
@@ -36,8 +36,8 @@
 //! reference the request names, the partition, region, account and resource id that reference
 //! carries, whether it names a resource of the right kind at all, whether this endpoint's
 //! region is the one that holds a held resource, which association the request names for a
-//! model, and which constraint-violating member stands beside an unresolvable reference — which
-//! is what decides the 400 such a request gets instead.
+//! model, and which constraint-violating member stands beside a reference — where an
+//! unresolvable one still earns the 403 and a resolved one leaves the 400 to the modelled walk.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -194,16 +194,6 @@ fn error_message(payload: &Value) -> String {
         .and_then(Value::as_str)
         .unwrap_or("<no message>")
         .to_string()
-}
-
-/// What a row expects the call to be refused FOR: the reference it could not resolve, or the
-/// member whose modelled rule it broke — which is judged first, so a row that breaks one names
-/// a member here however little its reference resolves.
-enum Refusal {
-    /// The sentence the modelled 403 states about the reference.
-    Reference(String),
-    /// The member the modelled 400's clause names.
-    Member(&'static str),
 }
 
 /// Assert `payload` is the modelled 403 `AccessDeniedException` carrying `expected`.
@@ -521,8 +511,8 @@ fn association_denial(arn: &str, collaboration: &str) -> String {
 }
 
 /// A value that names no configured audience model is an AUTHORIZATION failure stating the
-/// reference and the action — unless the request also breaks one of the model's own rules, in
-/// which case it is answered for THAT instead and the reference is never resolved. The rows
+/// reference and the action — and it stays that failure when the request also breaks one of the
+/// model's own rules, because the reference is resolved first. The rows
 /// span the ways a value can name no such resource (another kind of Clean Rooms ML resource,
 /// another service's resource, no ARN at all, an account that is not twelve digits, an empty
 /// resource id, a value shorter than the modelled minimum) and then the same unresolvable
@@ -531,88 +521,74 @@ fn association_denial(arn: &str, collaboration: &str) -> String {
 async fn an_audience_generation_job_naming_no_configured_audience_model_is_denied() {
     let (router, _engine) = emulator();
 
-    // (case, the reference, the members standing beside it, the member the 400 must name —
-    //  or `None` when the reference is what the call is refused for)
-    let rows: Vec<(&str, String, Value, Option<&str>)> = vec![
+    // (case, the reference, the members standing beside it) — every row is refused for the
+    // reference, the rows carrying a broken member included.
+    let rows: Vec<(&str, String, Value)> = vec![
         (
             "an ARN naming another kind of Clean Rooms ML resource",
             format!("arn:aws:cleanrooms-ml:{REGION}:{ACCOUNT}:audience-model/absent-model"),
             json!({}),
-            None,
         ),
         (
             "an ARN naming a training dataset instead",
             format!("arn:aws:cleanrooms-ml:{REGION}:{ACCOUNT}:training-dataset/some-dataset"),
             json!({}),
-            None,
         ),
         (
             "an ARN of another service's resource",
             format!("arn:aws:cleanrooms:{REGION}:{ACCOUNT}:configured-audience-model/elsewhere"),
             json!({}),
-            None,
         ),
         (
             "a resource path that is no ARN at all",
             "configured-audience-model/not-an-arn".to_string(),
             json!({}),
-            None,
         ),
         (
             "an ARN whose account field is not twelve digits",
             format!("arn:aws:cleanrooms-ml:{REGION}:12345:configured-audience-model/short"),
             json!({}),
-            None,
         ),
         (
             "an ARN with an empty resource id",
             format!("arn:aws:cleanrooms-ml:{REGION}:{ACCOUNT}:configured-audience-model/"),
             json!({}),
-            None,
         ),
         (
             "a value shorter than ConfiguredAudienceModelArn's 20-character minimum",
             "arn:aws:cleanrooms".to_string(),
             json!({}),
-            None,
         ),
         (
             "an ARN naming another kind of resource, beside a name past NameString's maximum",
             format!("arn:aws:cleanrooms-ml:{REGION}:{ACCOUNT}:audience-model/absent-model"),
             json!({ "name": "n".repeat(MAX_NAME + 1) }),
-            Some("name"),
         ),
         (
             "the same, beside a description past ResourceDescription's maximum",
             format!("arn:aws:cleanrooms-ml:{REGION}:{ACCOUNT}:audience-model/absent-model"),
             json!({ "description": "d".repeat(MAX_DESCRIPTION + 1) }),
-            Some("description"),
         ),
         (
             "the same, beside an absent required member",
             format!("arn:aws:cleanrooms-ml:{REGION}:{ACCOUNT}:audience-model/absent-model"),
             json!({ "seedAudience": Value::Null }),
-            Some("seedAudience"),
         ),
         (
             "the same, beside a collaboration id outside UUID's pattern",
             format!("arn:aws:cleanrooms-ml:{REGION}:{ACCOUNT}:audience-model/absent-model"),
             json!({ "collaborationId": "not-a-uuid" }),
-            Some("collaborationId"),
         ),
     ];
 
-    for (index, (case, arn, extra, member)) in rows.into_iter().enumerate() {
+    for (index, (case, arn, extra)) in rows.into_iter().enumerate() {
         let (status, payload) = start_audience_job(
             &router,
             REGION,
             audience_job_body(&format!("audience-job-{index}"), &arn, extra),
         )
         .await;
-        match member {
-            Some(member) => assert_validation_error(case, status, &payload, member),
-            None => assert_access_denied(case, status, &payload, &audience_denial(&arn)),
-        }
+        assert_access_denied(case, status, &payload, &audience_denial(&arn));
     }
 }
 
@@ -753,20 +729,21 @@ async fn a_trained_model_inference_job_whose_association_is_unresolvable_is_deni
     );
 
     // (case, the membership in the path, the reference, the members standing beside it, the
-    //  instanceCount the request carries, what the call is refused for: the sentence of the
-    //  403, or the member the 400 names)
-    let rows: Vec<(&str, String, String, Value, i64, Refusal)> = vec![
+    //  instanceCount the request carries, the sentence the 403 states about the reference the
+    //  call could not resolve) — the reference is resolved first, so a row carrying a member
+    //  outside its modelled constraints is refused for the reference too.
+    let rows: Vec<(&str, String, String, Value, i64, String)> = vec![
         (
             "a trained model nothing was created under",
             membership.clone(),
             trained_model_arn(&membership, "never-created", REGION),
             json!({}),
             1,
-            Refusal::Reference(inference_denial(&trained_model_arn(
+            inference_denial(&trained_model_arn(
                 &membership,
                 "never-created",
                 REGION,
-            ))),
+            )),
         ),
         (
             "a trained model whose association nothing created",
@@ -774,7 +751,7 @@ async fn a_trained_model_inference_job_whose_association_is_unresolvable_is_deni
             without_association.clone(),
             json!({}),
             1,
-            Refusal::Reference(inference_denial(&without_association)),
+            inference_denial(&without_association),
         ),
         (
             "a trained model and association held by another region's endpoint",
@@ -782,7 +759,7 @@ async fn a_trained_model_inference_job_whose_association_is_unresolvable_is_deni
             model_elsewhere.clone(),
             json!({}),
             1,
-            Refusal::Reference(inference_denial(&model_elsewhere)),
+            inference_denial(&model_elsewhere),
         ),
         (
             "a held model the request runs through an association nothing created",
@@ -798,13 +775,13 @@ async fn a_trained_model_inference_job_whose_association_is_unresolvable_is_deni
             // The association the REQUEST named is a reference of its own: it is looked for in
             // the collaboration this membership belongs to, and the refusal states that
             // association and that collaboration rather than the model, which is held.
-            Refusal::Reference(association_denial(
+            association_denial(
                 &format!(
                     "arn:aws:cleanrooms-ml:{REGION}:{ACCOUNT}:membership/{membership_here}\
                      /configured-model-algorithm-association/never-created"
                 ),
                 &collaboration,
-            )),
+            ),
         ),
         (
             "an unheld model beside an instanceCount past its range",
@@ -812,7 +789,11 @@ async fn a_trained_model_inference_job_whose_association_is_unresolvable_is_deni
             trained_model_arn(&membership, "never-created", REGION),
             json!({}),
             MAX_INSTANCE_COUNT + 1,
-            Refusal::Member("instanceCount"),
+            inference_denial(&trained_model_arn(
+                &membership,
+                "never-created",
+                REGION,
+            )),
         ),
         (
             "an unheld model beside a name past NameString's maximum",
@@ -820,7 +801,11 @@ async fn a_trained_model_inference_job_whose_association_is_unresolvable_is_deni
             trained_model_arn(&membership, "never-created", REGION),
             json!({ "name": "n".repeat(MAX_NAME + 1) }),
             1,
-            Refusal::Member("name"),
+            inference_denial(&trained_model_arn(
+                &membership,
+                "never-created",
+                REGION,
+            )),
         ),
         (
             "an unheld model beside an absent required member",
@@ -828,11 +813,15 @@ async fn a_trained_model_inference_job_whose_association_is_unresolvable_is_deni
             trained_model_arn(&membership, "never-created", REGION),
             json!({ "dataSource": Value::Null }),
             1,
-            Refusal::Member("dataSource"),
+            inference_denial(&trained_model_arn(
+                &membership,
+                "never-created",
+                REGION,
+            )),
         ),
     ];
 
-    for (index, (case, path_membership, arn, extra, instance_count, refusal)) in
+    for (index, (case, path_membership, arn, extra, instance_count, expected)) in
         rows.into_iter().enumerate()
     {
         let (status, payload) = start_inference_job(
@@ -848,12 +837,7 @@ async fn a_trained_model_inference_job_whose_association_is_unresolvable_is_deni
             ),
         )
         .await;
-        match refusal {
-            Refusal::Reference(expected) => {
-                assert_access_denied(case, status, &payload, &expected);
-            }
-            Refusal::Member(member) => assert_validation_error(case, status, &payload, member),
-        }
+        assert_access_denied(case, status, &payload, &expected);
     }
 
     // The control: the very model the third row was refused at IS resolved by the endpoint that

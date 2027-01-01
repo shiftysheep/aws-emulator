@@ -2638,6 +2638,93 @@ async fn an_element_constraint_of_a_nested_collection_is_stated_at_its_own_colle
     }
 }
 
+// ---------------------------------------------------------------------------
+// A collection member's own length bound
+// ---------------------------------------------------------------------------
+
+/// The elements the largest collection of this model admits (`smithy_query(query="shape",
+/// shape="ProductAttributeValueList")`: a list of `Value` with `@length(1, 6000)`).
+const MAX_PRODUCT_ATTRIBUTE_VALUES: usize = 6_000;
+
+/// A `CreateAnomalySubscription` body whose threshold filters on product attribute values
+/// `<prefix><position>`, `count` of them.
+fn threshold_on_product_attribute_values(prefix: &str, count: usize) -> (Value, Vec<String>) {
+    let values: Vec<String> = (0..count).map(|at| format!("{prefix}{at}")).collect();
+    let body = threshold_subscription(json!({
+        "ProductAttributes": {"Key": "model", "Values": values.clone()}
+    }));
+    (body, values)
+}
+
+/// RULE: the clause a collection member's OWN `@length` earns quotes the collection the
+/// request carried — its elements in position order, comma-separated, in brackets — however
+/// many elements the collection the model declares admits, rather than the element count the
+/// framework summarises such a value as.
+///
+/// The table spans what the rule generalises over: how far past the declared maximum the list
+/// is (one element, several) and how long each element is (a short one, a longer one), so the
+/// rendering a clause quotes runs past both the element count and the byte ceiling a walk
+/// keeps a rendering under by default.
+#[tokio::test]
+async fn a_collection_past_its_own_maximum_is_refused_quoting_what_was_sent() {
+    let emulator = Emulator::start();
+    let member = "anomalySubscription.thresholdExpression.productAttributes.values";
+    let requirement =
+        format!("Member must have length less than or equal to {MAX_PRODUCT_ATTRIBUTE_VALUES}");
+    for (label, prefix, count) in [
+        (
+            "one element past the maximum",
+            "m",
+            MAX_PRODUCT_ATTRIBUTE_VALUES + 1,
+        ),
+        (
+            "several elements past the maximum",
+            "m",
+            MAX_PRODUCT_ATTRIBUTE_VALUES + 9,
+        ),
+        (
+            "a longer element, one past the maximum",
+            "a-model-of-some-provider-",
+            MAX_PRODUCT_ATTRIBUTE_VALUES + 1,
+        ),
+    ] {
+        let (body, values) = threshold_on_product_attribute_values(prefix, count);
+        let (status, answered) = emulator.call("CreateAnomalySubscription", &body).await;
+        let message = error_message(&answered);
+        let expected = one_violation_report(
+            &format!("[{}]", values.join(", ")),
+            member,
+            &requirement,
+        );
+        assert_eq!(
+            (status, error_code(&answered).as_str()),
+            (400, "ValidationException"),
+            "case {label:?}: got {status}: {}",
+            &message[..message.len().min(200)]
+        );
+        assert!(
+            message == expected,
+            "case {label:?}: expected the {} byte report quoting all {count} elements, got a {} \
+             byte message starting {}",
+            expected.len(),
+            message.len(),
+            &message[..message.len().min(200)]
+        );
+    }
+
+    // The other direction: a list AT its declared maximum is not refused at that member, so the
+    // clauses above belong to the length the request carried rather than to the member.
+    let (body, _) = threshold_on_product_attribute_values("m", MAX_PRODUCT_ATTRIBUTE_VALUES);
+    let (status, answered) = emulator.call("CreateAnomalySubscription", &body).await;
+    let message = error_message(&answered);
+    assert!(
+        !message.contains(member),
+        "case \"a list at its maximum\": a list the model admits must not be refused, got \
+         {status} with a message starting {}",
+        &message[..message.len().min(200)]
+    );
+}
+
 /// RULE (the other direction): a list whose every element satisfies its element shape is NOT
 /// refused at that member, so the clauses above belong to the elements rather than to the
 /// member.
@@ -2683,9 +2770,11 @@ async fn a_nested_collection_of_admissible_elements_is_not_refused() {
 // The modelled expression the boundary declares and cannot compile
 // ---------------------------------------------------------------------------
 
-/// The `@pattern` of `CostCategoryName` and `CostCategoryValue` (`smithy_query(query="shape",
-/// shape="CostCategoryName")`), as a clause quotes it.
-const COST_CATEGORY_LABEL_PATTERN: &str = r"^(?! )[\p{L}\p{N}\p{Z}-_]*(?<! )$";
+/// The class Cost Explorer PUBLISHES for `CostCategoryName` and `CostCategoryValue`, the two
+/// shapes a cost category's own labels target, as a clause quotes it: the shape's declared
+/// `@pattern` (`smithy_query(query="shape", shape="CostCategoryName")`) with `:` inside its
+/// character class, which is the class the service enforces and reports.
+const COST_CATEGORY_LABEL_PATTERN: &str = r"^(?! )[\p{L}\p{N}\p{Z}-_:]*(?<! )$";
 
 /// A `CreateCostCategoryDefinition` body named `label`, every other member valid: the two the
 /// input requires beside the name.
@@ -2711,14 +2800,16 @@ fn threshold_on_a_nested_cost_category(label: &str) -> Value {
 }
 
 /// RULE: a member whose modelled `@pattern` the boundary's engine cannot compile is still held
-/// to it — refused 400 `ValidationException` with the constraint report naming the member, the
-/// value and the expression — at whatever depth of the request the member sits, rather than
-/// being admitted into a handler and answered there.
+/// to the class the service PUBLISHES for that member's shape — refused 400
+/// `ValidationException` with the constraint report naming the member, the value and that same
+/// published class — at whatever depth of the request the member sits, rather than being
+/// admitted into a handler and answered there.
 ///
 /// The table spans the positions the rule generalises over (a member of an operation's own
 /// input, the same shape reached inside a filter expression's `CostCategories`, and one nested
 /// under an `And`) and the ways the expression is broken (a leading space, a trailing space,
-/// and a character the class does not admit).
+/// and a character the class does not admit), beside the other direction: a label whose
+/// punctuation the published class does name, which no operation refuses.
 #[tokio::test]
 async fn a_label_is_held_to_the_expression_the_boundary_cannot_compile() {
     /// One position a cost category label arrives at: the operation that carries it, the member
@@ -2750,8 +2841,9 @@ async fn a_label_is_held_to_the_expression_the_boundary_cannot_compile() {
             body: threshold_on_a_nested_cost_category,
         },
     ];
-    // Each way the expression is broken: the look-ahead, the look-behind, and the class.
-    let refused = [" finance", "finance ", "probe!key"];
+    // Each way the expression is broken: the look-ahead, the look-behind, and the class — the
+    // last with a character from either side of the punctuation the class admits.
+    let refused = [" finance", "finance ", "probe!key", "probe@key"];
 
     let emulator = Emulator::start();
     for position in &positions {
@@ -2786,20 +2878,25 @@ async fn a_label_is_held_to_the_expression_the_boundary_cannot_compile() {
 
     // The other direction: a label the expression admits is not refused at that member, so the
     // clauses above belong to the value rather than to the member. The characters are the ones
-    // the class the service APPLIES admits beside its letters, numbers and separators.
+    // the class the service publishes admits beside its letters, numbers and separators — the
+    // `:` among them, which the checked-in shape's own class does not name.
     for (label, value) in [
         ("a plain label", "finance"),
-        ("a label with the separators and the class range", "Team-1_x:9"),
+        ("a label with each punctuation character the class names", "Team-1_x:9"),
+        ("a label whose only punctuation is the colon", "team:finance"),
     ] {
-        let (status, answered) = emulator
-            .call("CreateCostCategoryDefinition", &definition_named(value))
-            .await;
-        let message = error_message(&answered);
-        assert!(
-            !message.contains("regular expression pattern"),
-            "case {label:?} ({value:?}): an admitted label must not be refused, got {status}: \
-             {answered}"
-        );
+        for (operation, body) in [
+            ("CreateCostCategoryDefinition", definition_named as fn(&str) -> Value),
+            ("CreateAnomalySubscription", threshold_on_a_cost_category),
+        ] {
+            let (status, answered) = emulator.call(operation, &body(value)).await;
+            let message = error_message(&answered);
+            assert!(
+                !message.contains("regular expression pattern"),
+                "case {label:?} ({value:?}) at {operation}: an admitted label must not be \
+                 refused, got {status}: {answered}"
+            );
+        }
     }
 }
 

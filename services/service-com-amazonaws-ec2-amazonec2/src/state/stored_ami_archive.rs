@@ -27,7 +27,9 @@
 //!   to that store.
 //! * what the object HOLDS is the AMI's own definition ([`super::stored_ami_object`] writes it,
 //!   [`StoredAmiDefinition`] reads it back), so a restore mints an image out of what the
-//!   archive says rather than out of anything invented for it.
+//!   archive says rather than out of anything invented for it. An AMI is archived TOGETHER WITH
+//!   ITS TAGS, and so are the snapshots its devices restore from ([`image_snapshot_tags`]), so
+//!   a restore brings those tags back on the resources it mints ([`restored_tags`]).
 //!
 //! The READ itself is the tree's one read of an Amazon S3 object
 //! (`service_common::s3_object_read::read_object`), so what the store's answer ESTABLISHES is
@@ -168,6 +170,63 @@ pub fn image_snapshots_hold_no_data<Eng: Send + Sync + 'static>(
     seen > 0 && holding_data == 0
 }
 
+/// The user tags of every snapshot `image`'s devices restore from, keyed by the snapshot's id.
+///
+/// "Any tags assigned to the snapshot" (`Snapshot$Tags`) live on the snapshot's OWN record, and
+/// which plane holds that record follows from which plane created it
+/// ([`super::direct_api_snapshots`]) — so each device's snapshot is looked for in this store
+/// first and in the plane that serves a block second, and a snapshot neither plane holds
+/// contributes no entry rather than an empty one.
+///
+/// What the archive needs it for: an AMI is stored "together with its tags", so the archive has
+/// to carry the tags of the snapshots the AMI's devices restore from as well as the AMI's own
+/// ([`super::stored_ami_object`] writes them, [`StoredAmiDevice::tags`] reads them back).
+///
+/// Called with THIS store's guard held and none of the EBS store's, which is the one lock order
+/// this crate keeps.
+pub fn image_snapshot_tags<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    store: &ComAmazonawsEc2Amazonec2State,
+    image: &Image,
+) -> BTreeMap<String, Vec<Tag>> {
+    let now = SystemTime::now();
+    image
+        .block_device_mappings
+        .iter()
+        .flatten()
+        .filter_map(|mapping| mapping.ebs.as_ref())
+        .filter_map(|ebs| ebs.snapshot_id.as_deref())
+        .filter_map(|snapshot_id| {
+            let tags = match store.snapshots.get(snapshot_id) {
+                Some(record) => record.view.tags.clone(),
+                None => super::direct_api_snapshot(engine, snapshot_id, now)?.tags,
+            };
+            Some((snapshot_id.to_string(), tags.unwrap_or_default()))
+        })
+        .collect()
+}
+
+/// The tags a RESTORE puts on a resource the archive carried `archived` for when the request's
+/// tag specifications asked for `requested` on that kind of resource too.
+///
+/// An AMI is stored together with its tags and the restore recreates the AMI and its snapshots
+/// with those tags, so "the tags to apply to the AMI and snapshots on restoration"
+/// (`CreateRestoreImageTaskRequest$TagSpecifications`) ADD to what the archive brings back
+/// rather than replace it. A key both name is left with the value the REQUEST asked for, the
+/// rule stated for a key a tag write already finds in place ("when you specify an existing tag
+/// key, the value is overwritten with the new value", `CreateTags`), and the archived order is
+/// kept so the restored resource reports its tags in the order the stored one did.
+pub fn restored_tags(archived: &[Tag], requested: &[Tag]) -> Vec<Tag> {
+    let mut restored: Vec<Tag> = archived.to_vec();
+    for tag in requested {
+        match restored.iter_mut().find(|kept| kept.key == tag.key) {
+            Some(kept) => kept.value = tag.value.clone(),
+            None => restored.push(tag.clone()),
+        }
+    }
+    restored
+}
+
 /// The `x-amz-tagging` header the AMI object is written with for `tags`, or `None` for a store
 /// that asked for no object tag at all.
 ///
@@ -212,6 +271,10 @@ pub struct StoredAmiDevice {
     /// "Indicates whether the encryption state of an EBS volume is changed"
     /// (`EbsBlockDevice$Encrypted`), as the archived device reports it.
     pub encrypted: Option<bool>,
+    /// "Any tags assigned to the snapshot" (`Snapshot$Tags`) the ARCHIVED device restored
+    /// from, which the snapshot a restore mints for this device carries
+    /// ([`restored_tags`]).
+    pub tags: Vec<Tag>,
 }
 
 /// The AMI an archive object holds, as the members [`super::stored_ami_object`] wrote into it.
@@ -265,6 +328,9 @@ pub struct StoredAmiDefinition {
     /// "Any block device mapping entries" (`Image$BlockDeviceMappings`) the archived AMI
     /// describes.
     pub block_device_mappings: Vec<StoredAmiDevice>,
+    /// "Any tags assigned to the image" (`Image$Tags`) the archive was made of, which the AMI
+    /// a restore of this object mints carries ([`restored_tags`]).
+    pub tags: Vec<Tag>,
 }
 
 impl StoredAmiDefinition {
@@ -308,6 +374,7 @@ impl StoredAmiDefinition {
                 .and_then(::serde_json::Value::as_array)
                 .map(|mappings| mappings.iter().map(stored_ami_device).collect())
                 .unwrap_or_default(),
+            tags: stored_ami_tags(&document),
         })
     }
 }
@@ -332,7 +399,36 @@ fn stored_ami_device(mapping: &::serde_json::Value) -> StoredAmiDevice {
         encrypted: mapping
             .get("encrypted")
             .and_then(::serde_json::Value::as_bool),
+        tags: stored_ami_tags(mapping),
     }
+}
+
+/// The tag set the archive document `holder` carries, as [`super::stored_ami_object`] wrote it:
+/// one entry per tag, each with the key and the value the tagged resource reported.
+///
+/// A document that carries no tag member at all — one written before the archive recorded tags,
+/// or an object of some other shape — carries no tag, which is the same answer as a resource
+/// that was tagged with none.
+fn stored_ami_tags(holder: &::serde_json::Value) -> Vec<Tag> {
+    holder
+        .get("tags")
+        .and_then(::serde_json::Value::as_array)
+        .map(|tags| {
+            tags.iter()
+                .map(|tag| {
+                    let text = |member: &str| -> Option<String> {
+                        tag.get(member)
+                            .and_then(::serde_json::Value::as_str)
+                            .map(str::to_string)
+                    };
+                    Tag {
+                        key: text("key"),
+                        value: text("value"),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The archived AMI the object at `bucket`/`object_key` of `region` holds, or `None` when the

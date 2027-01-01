@@ -203,17 +203,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // caller sees is unchanged by this read.
         let store = state.lock();
         // `ProfileId` is `@required` with `length 1..255`, so reaching here the only question
-        // is whether any run of this account minted it. An id the service never handed out
-        // resolves NO PROFILE — the address this read is made by — so the refusal names the
-        // profile it could not find and the id it was asked for (RECORDED), which is what
-        // tells a caller a profile was never issued apart from a statistic whose model has
-        // produced nothing yet (the model-result class the narrowing below answers with).
+        // is whether any run of this account minted it. WHICH part of the address the read
+        // could not resolve is what the refusal states: a request that names a STATISTIC
+        // addresses the model of that statistic inside the profile, so the profile is the part
+        // that failed to resolve and the refusal names it and the id it was asked for
+        // (RECORDED); a request that names no statistic addresses the profile's model itself,
+        // and what it could not resolve is the model result, which the one fixed sentence of
+        // that class states (RECORDED, and the same sentence the narrowing below answers with).
         let Some(profile) = store.data_quality_profile(&input.profile_id) else {
+            let message = match input.statistic_id.as_deref() {
+                Some(_) => crate::state::messages::data_profile_not_found(&input.profile_id),
+                None => crate::state::messages::DATA_QUALITY_MODEL_RESULT_NOT_FOUND.to_string(),
+            };
             return Err(GetDataQualityModelErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
-                    message: Some(crate::state::messages::data_profile_not_found(
-                        &input.profile_id,
-                    )),
+                    message: Some(message),
                     from_federation_source: None,
                 },
             )

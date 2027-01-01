@@ -40,6 +40,8 @@ pub mod execution_events;
 /// The report a finished plan execution generates, and its delivery into the bucket the
 /// plan's `reportConfiguration` names.
 pub mod execution_reports;
+/// The PDF document an execution report is delivered as.
+mod execution_report_pdf;
 /// Whether the role a plan's `executionRole` names is one a plan execution could act as.
 pub mod execution_role;
 /// The RESOLUTION every instant this service records is reported at: the one conversion
@@ -1208,6 +1210,34 @@ fn regional_resources(config: &ExecutionBlockConfiguration) -> Vec<RegionalResou
     resources
 }
 
+/// The resources ONE execution block names, as `ExecutionEvent$resources` reports them for
+/// an event about the step that configures it: the ARNs of the resources the block drives,
+/// in ascending order and each once, so the list is the same on every read of the same
+/// block (several of the configurations hold their entries in a hash map).
+///
+/// A block that names no resource of its own yields none: a manual approval waits inside
+/// this service, a Route 53 health check names a hosted zone and a record rather than an
+/// ARN, and a parallel block holds only the steps it nests, each of which is a step in its
+/// own right carrying the resources of the block IT configures. A nested Region switch plan
+/// is named by a Region-less ARN, which is still the resource that block drives, so it is
+/// taken from the configuration here; every other block names its resources by ARNs
+/// carrying the Region they are in, which is how [`regional_resources`] — the one walk over
+/// a block's configured resources — collects them.
+fn block_resources(config: &ExecutionBlockConfiguration) -> Vec<String> {
+    let mut resources: Vec<String> = match config {
+        ExecutionBlockConfiguration::regionSwitchPlanConfig(config) => {
+            ::std::vec![config.arn.clone()]
+        }
+        config => regional_resources(config)
+            .into_iter()
+            .filter_map(|resource| resource.arn)
+            .collect(),
+    };
+    resources.sort();
+    resources.dedup();
+    resources
+}
+
 /// Every step `steps` holds, in document order, descending into the steps a `Parallel`
 /// block nests — each nested step is a step of the workflow, evaluated as one and, in an
 /// execution of that workflow, run as one ([`PlannedStep`]).
@@ -1290,6 +1320,14 @@ pub struct PlannedStep {
     /// What the clock does when it reaches the step, decided by the kind of execution
     /// block the step configures.
     pub block: PlannedBlock,
+    /// The step's own `Step$executionBlockType`, as `ExecutionEvent$executionBlockType`
+    /// reports it for every event about this step. `@required` on `Step`, so a stored step
+    /// always carries one.
+    pub block_type: String,
+    /// The resources the step's execution block names, as `ExecutionEvent$resources`
+    /// reports them for every event about this step ([`block_resources`]); empty for a
+    /// block that names none.
+    pub resources: Vec<String>,
 }
 
 /// What the clock does with one step's execution block when it reaches it.
@@ -1343,8 +1381,25 @@ impl PlannedStep {
         Self {
             name: step.name.clone(),
             block,
+            block_type: step.execution_block_type.clone(),
+            resources: block_resources(&step.execution_block_configuration),
         }
     }
+}
+
+/// What an event about one step of an execution reports about that step: the three
+/// members `ExecutionEvent` carries for the step it is about, read from ONE position of
+/// the execution's step list ([`ComAmazonawsArcregionswitchArcregionswitchState::event_step`]).
+#[derive(Debug, Clone)]
+struct EventStep {
+    /// `ExecutionEvent$stepName`.
+    name: Option<String>,
+    /// `ExecutionEvent$executionBlockType`: the type of execution block the step
+    /// configures.
+    block_type: Option<String>,
+    /// `ExecutionEvent$resources`: the resources that block names, and none when it names
+    /// none.
+    resources: Option<Vec<String>>,
 }
 
 /// How long a step waits on its execution block, from the block's own configuration.
@@ -2133,7 +2188,7 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
         let at = reported_instant(now);
         match outcome {
             Ok(()) => {
-                let name = self.mark_step(key, pending.index, STEP_COMPLETED, at, true);
+                self.mark_step(key, pending.index, STEP_COMPLETED, at, true);
                 if let Some(execution) = self.executions.get_mut(key) {
                     // The outcome is written onto the record now, pause or no pause, so
                     // this is the instant the execution was last updated at.
@@ -2148,7 +2203,14 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                         execution.execution_state = IN_PROGRESS.to_string();
                     }
                 }
-                self.push_detailed_event(key, EVENT_STEP_SUCCEEDED, name, None, None, at);
+                self.push_detailed_event(
+                    key,
+                    EVENT_STEP_SUCCEEDED,
+                    Some(pending.index),
+                    None,
+                    None,
+                    at,
+                );
                 if !paused {
                     self.schedule(key, Some(now + EXECUTION_START_SPAN));
                 }
@@ -2246,12 +2308,19 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
 
         match next {
             Advance::HoldForApproval { index, window } => {
-                let name = self.mark_step(key, index, STEP_PENDING_APPROVAL, at, false);
+                self.mark_step(key, index, STEP_PENDING_APPROVAL, at, false);
                 if let Some(execution) = self.executions.get_mut(key) {
                     execution.execution_state = PENDING_MANUAL_APPROVAL.to_string();
                     execution.updated_at = at;
                 }
-                self.push_detailed_event(key, EVENT_STEP_PENDING_APPROVAL, name, None, None, at);
+                self.push_detailed_event(
+                    key,
+                    EVENT_STEP_PENDING_APPROVAL,
+                    Some(index),
+                    None,
+                    None,
+                    at,
+                );
                 // The clock owes the window's end, not the outcome: until then this is a
                 // call (`ApprovePlanExecutionStep`) the execution is waiting for.
                 self.schedule(key, Some(due + window));
@@ -2266,7 +2335,7 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                     execution.execution_state = IN_PROGRESS.to_string();
                     execution.updated_at = at;
                 }
-                self.push_detailed_event(key, EVENT_STEP_STARTED, name.clone(), None, None, at);
+                self.push_detailed_event(key, EVENT_STEP_STARTED, Some(index), None, None, at);
                 // What the clock owes while the invocation is outstanding is the END of the
                 // window the block's own configuration gives it: the outcome itself comes
                 // from the functions, not from a deadline.
@@ -2307,12 +2376,12 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                 // leaves one more step of this execution finished, and an execution's step
                 // list is fixed when it starts, so the pass gets through at most as many
                 // of them as the workflow has.
-                let name = self.mark_step(key, index, STEP_COMPLETED, at, true);
+                self.mark_step(key, index, STEP_COMPLETED, at, true);
                 if let Some(execution) = self.executions.get_mut(key) {
                     execution.execution_state = IN_PROGRESS.to_string();
                     execution.updated_at = at;
                 }
-                self.push_detailed_event(key, EVENT_STEP_SUCCEEDED, name, None, None, at);
+                self.push_detailed_event(key, EVENT_STEP_SUCCEEDED, Some(index), None, None, at);
                 self.schedule(key, Some(due));
             }
             Advance::UnsupportedStep(index) => {
@@ -2339,7 +2408,7 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                 // execution's. The step failed, and the execution stops ON it — paused,
                 // not ended: it stamps no `endTime`, keeps holding its plan and stays
                 // open to the operator calls that move a paused execution on.
-                let name = self.fail_step(key, index, APPROVAL_TIMEOUT_REASON, at);
+                self.fail_step(key, index, APPROVAL_TIMEOUT_REASON, at);
                 if let Some(execution) = self.executions.get_mut(key) {
                     execution.execution_state = PAUSED_BY_FAILED_STEP.to_string();
                     execution.updated_at = at;
@@ -2349,7 +2418,14 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                     execution.resumes_to = None;
                     execution.owed_on_resume = None;
                 }
-                self.push_detailed_event(key, EVENT_STEP_PAUSED_BY_ERROR, name, None, None, at);
+                self.push_detailed_event(
+                    key,
+                    EVENT_STEP_PAUSED_BY_ERROR,
+                    Some(index),
+                    None,
+                    None,
+                    at,
+                );
                 // The clock owes a paused execution nothing: what it waits for now is a
                 // call.
                 self.schedule(key, None);
@@ -2450,7 +2526,7 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
 
         let at = reported_instant(now);
         if approved {
-            let name = self.mark_step(key, index, STEP_COMPLETED, at, true);
+            self.mark_step(key, index, STEP_COMPLETED, at, true);
             if let Some(execution) = self.executions.get_mut(key) {
                 execution.updated_at = at;
                 execution.record_comment(&comment);
@@ -2470,7 +2546,7 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                     execution.owed_on_resume = None;
                 }
             }
-            self.push_detailed_event(key, EVENT_STEP_SUCCEEDED, name, comment, None, at);
+            self.push_detailed_event(key, EVENT_STEP_SUCCEEDED, Some(index), comment, None, at);
             if !held_by_operator {
                 self.schedule(key, Some(now + EXECUTION_START_SPAN));
             }
@@ -2481,7 +2557,7 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
             // execution by an operator's decline from one an external cancel stopped. The
             // step's own failure event is owed before the execution-level one, so a
             // timeline filtered by the step's name says what became of that step.
-            let name = self.fail_step(key, index, APPROVAL_DECLINED_REASON, at);
+            self.fail_step(key, index, APPROVAL_DECLINED_REASON, at);
             if let Some(execution) = self.executions.get_mut(key) {
                 execution.execution_state = CANCELED.to_string();
                 execution.updated_at = at;
@@ -2491,7 +2567,14 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                 execution.owed_on_resume = None;
                 execution.record_comment(&comment);
             }
-            self.push_detailed_event(key, EVENT_EXECUTION_CANCELED, name, comment, None, at);
+            self.push_detailed_event(
+                key,
+                EVENT_EXECUTION_CANCELED,
+                Some(index),
+                comment,
+                None,
+                at,
+            );
             self.finish_execution(key);
         }
         ApprovalOutcome::Applied
@@ -2682,20 +2765,18 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
             return CancelOutcome::AlreadyEnded;
         }
         // The step the workflow STOOD on is the one the cancel interrupted, so it is the
-        // step the event names; the ones queued behind it were never reached.
+        // step the event is about; the ones queued behind it were never reached.
         let standing = execution
             .step_awaiting_approval()
-            .or_else(|| execution.step_being_performed())
-            .and_then(|index| execution.step_states.get(index))
-            .and_then(|step| step.name.clone());
+            .or_else(|| execution.step_being_performed());
 
         let at = reported_instant(now);
-        // Every step the cancel stops is recorded on the timeline below, so the names are
-        // collected as the statuses are written: what the events account for is exactly
+        // Every step the cancel stops is recorded on the timeline below, so the positions
+        // are collected as the statuses are written: what the events account for is exactly
         // what the cancel changed.
-        let mut stopped: Vec<Option<String>> = Vec::new();
+        let mut stopped: Vec<usize> = Vec::new();
         if let Some(execution) = self.executions.get_mut(key) {
-            for step in &mut execution.step_states {
+            for (index, step) in execution.step_states.iter_mut().enumerate() {
                 let finished = step
                     .status
                     .as_deref()
@@ -2707,7 +2788,7 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                 if step.start_time.is_some() {
                     step.end_time = Some(at);
                 }
-                stopped.push(step.name.clone());
+                stopped.push(index);
             }
             execution.execution_state = CANCELED.to_string();
             execution.updated_at = at;
@@ -2721,8 +2802,8 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
         // its new status corresponds to, naming that step, in workflow order; the
         // execution-level event that follows is what closes the execution, and it is the
         // one the caller's comment is about.
-        for name in stopped {
-            self.push_detailed_event(key, EVENT_STEP_CANCELED, name, None, None, at);
+        for index in stopped {
+            self.push_detailed_event(key, EVENT_STEP_CANCELED, Some(index), None, None, at);
         }
         self.push_detailed_event(key, EVENT_EXECUTION_CANCELED, standing, comment, None, at);
         self.finish_execution(key);
@@ -2805,7 +2886,7 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                 if execution.step_got_past(index) {
                     return StepUpdateOutcome::StepEnded { status };
                 }
-                let name = self.mark_step(key, index, STEP_SKIPPED, at, true);
+                self.mark_step(key, index, STEP_SKIPPED, at, true);
                 if let Some(execution) = self.executions.get_mut(key) {
                     execution.updated_at = at;
                     execution.record_comment(&comment);
@@ -2820,7 +2901,7 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                         execution.owed_on_resume = None;
                     }
                 }
-                self.push_detailed_event(key, EVENT_STEP_SKIPPED, name, comment, None, at);
+                self.push_detailed_event(key, EVENT_STEP_SKIPPED, Some(index), comment, None, at);
                 if !held_by_operator {
                     // The step is out of the way: the clock owes the execution the next
                     // one, so a caller reading straight after the skip still sees the
@@ -2841,7 +2922,7 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                     .and_then(|step| step.step_mode.clone())
                     .as_deref()
                     == Some(MODE_UNGRACEFUL);
-                let mut name = None;
+                let mut changed = false;
                 if let Some(execution) = self.executions.get_mut(key) {
                     if !already || comment.is_some() {
                         execution.updated_at = at;
@@ -2850,15 +2931,15 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                     if !already {
                         if let Some(step) = execution.step_states.get_mut(index) {
                             step.step_mode = Some(MODE_UNGRACEFUL.to_string());
-                            name = step.name.clone();
+                            changed = true;
                         }
                     }
                 }
-                if !already {
+                if changed {
                     self.push_detailed_event(
                         key,
                         EVENT_STEP_BEHAVIOR_CHANGED_TO_UNGRACEFUL,
-                        name,
+                        Some(index),
                         comment,
                         None,
                         at,
@@ -2891,8 +2972,8 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
         step.name.clone()
     }
 
-    /// Move the step at `index` to [`STEP_FAILED`], record the [`EVENT_STEP_FAILED`] event
-    /// its negative outcome owes, and report its name.
+    /// Move the step at `index` to [`STEP_FAILED`] and record the [`EVENT_STEP_FAILED`]
+    /// event its negative outcome owes.
     ///
     /// Every step that reaches a negative outcome of its own gets an event of its own on
     /// the timeline, naming the step and carrying `reason`, whichever outcome it was: a
@@ -2902,23 +2983,16 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
     /// EXECUTION (it ends, or it stands paused on the step) is a separate event the caller
     /// appends after this one,
     /// so a timeline filtered by the step's name tells a caller what became of that step.
-    fn fail_step(
-        &mut self,
-        key: &(String, String),
-        index: usize,
-        reason: &str,
-        at: DateTime,
-    ) -> Option<String> {
-        let name = self.mark_step(key, index, STEP_FAILED, at, true);
+    fn fail_step(&mut self, key: &(String, String), index: usize, reason: &str, at: DateTime) {
+        self.mark_step(key, index, STEP_FAILED, at, true);
         self.push_detailed_event(
             key,
             EVENT_STEP_FAILED,
-            name.clone(),
+            Some(index),
             None,
             Some(reason.to_string()),
             at,
         );
-        name
     }
 
     /// Record when the clock next owes `key` a transition — `None` for never — keeping
@@ -2993,7 +3067,38 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
         self.push_detailed_event(key, event_type, None, None, error, at);
     }
 
-    /// Append one event, which may name the step it is about and carry a description.
+    /// What an event about the step at `index` of `key`'s step list reports about that
+    /// step, or `None` when the execution runs no step at that position — there is then
+    /// no step for the event to be about.
+    fn event_step(&self, key: &(String, String), index: usize) -> Option<EventStep> {
+        let execution = self.executions.get(key)?;
+        let reported = execution.step_states.get(index);
+        let planned = execution.planned_steps.get(index);
+        if reported.is_none() && planned.is_none() {
+            return None;
+        }
+        Some(EventStep {
+            name: reported
+                .and_then(|step| step.name.clone())
+                .or_else(|| planned.map(|planned| planned.name.clone())),
+            block_type: planned.map(|planned| planned.block_type.clone()),
+            // A block naming no resource reports none rather than an empty list: there is
+            // nothing the event has to say about resources.
+            resources: planned
+                .map(|planned| planned.resources.clone())
+                .filter(|resources| !resources.is_empty()),
+        })
+    }
+
+    /// Append one event, which may be ABOUT one step of the execution — named by its
+    /// position in the execution's step list — and carry a description.
+    ///
+    /// An event about a step reports that step as the execution pinned it: its name
+    /// (`StepState$name`), the type of execution block it configures
+    /// (`Step$executionBlockType`) and the resources that block names, all read from the
+    /// one position, so a caller cannot be told about a step by one member and about
+    /// another step by the next. An event about the execution itself (`step` is `None`)
+    /// configures no execution block, so it reports neither a block type nor resources.
     ///
     /// The timeline is bounded by [`MAX_EVENTS_PER_EXECUTION`]: at the ceiling the oldest
     /// event is dropped, and the oldest one kept is unchained, so what a caller can read
@@ -3002,7 +3107,7 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
         &mut self,
         key: &(String, String),
         event_type: &str,
-        step_name: Option<String>,
+        step: Option<usize>,
         description: Option<String>,
         error: Option<String>,
         at: DateTime,
@@ -3011,14 +3116,19 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
             "{:016x}",
             self.next_seed().wrapping_mul(EXECUTION_ID_MULTIPLIER)
         );
+        let about = step.and_then(|index| self.event_step(key, index));
         if let Some(execution) = self.executions.get_mut(key) {
             let previous_event_id = execution.events.last().map(|event| event.event_id.clone());
+            let (step_name, execution_block_type, resources) = match about {
+                Some(about) => (about.name, about.block_type, about.resources),
+                None => (None, None, None),
+            };
             let event = ExecutionEvent {
                 timestamp: Some(at),
                 r#type: Some(event_type.to_string()),
                 step_name,
-                execution_block_type: None,
-                resources: None,
+                execution_block_type,
+                resources,
                 error,
                 description,
                 event_id,

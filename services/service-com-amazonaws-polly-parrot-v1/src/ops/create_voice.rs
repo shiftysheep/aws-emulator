@@ -42,9 +42,13 @@
 //! one token cannot name two voices.
 //!
 //! Nothing here reads Amazon S3 or Amazon Web Services KMS: the recording locations and
-//! the key ARN are recorded as the request gave them and reported back, so
-//! `AccessDeniedException` — which Amazon Polly answers for a missing `s3:GetObject` or
-//! KMS permission — is declared and never constructed (`crate::service::errors`).
+//! the key ARN are recorded as the request gave them and reported back, so the
+//! `AccessDeniedException` Amazon Polly answers for a missing `s3:GetObject` or KMS
+//! permission is not constructed here. The shape IS answered, for the other thing it
+//! states — the caller's own identity-based policies not allowing this action
+//! ([`crate::service::authorization`]) — and this operation answers it as the MODELLED
+//! shape, with the status its `@httpError` gives it, because its own error list declares
+//! it.
 //!
 //! ## Shape of an operation
 //!
@@ -157,6 +161,8 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+use crate::service::authorization as authz;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -294,6 +300,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // THE AUTHORIZATION GATE, taken before the request is judged and before any voice is
+        // created. The voice this call would create has no id yet, so the request addresses
+        // no resource of its own and IAM decides it on the resource-less form; a create that
+        // carries `Tags` also performs the TAGGING action, which AWS separates from the
+        // create, so a caller that may create the voice but may not tag it is refused naming
+        // THAT action and nothing is created. This operation's own error list declares
+        // `AccessDeniedException`, so the refusal is that MODELLED shape.
+        let denied = |message: String| {
+            CreateVoiceErrorModeled::AccessDeniedException(AccessDeniedException {
+                message: Some(message),
+            })
+        };
+        authz::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            authz::ANY_RESOURCE,
+            authz::RequestContext::with_tags(input.tags.as_ref()),
+        )
+        .map_err(denied)?;
+        authz::authorize_tag_on_create(
+            &*self.engine,
+            ctx,
+            authz::ANY_RESOURCE,
+            input.tags.as_ref(),
+        )
+        .map_err(denied)?;
+
         // "You must set this parameter to `true` to create a voice. Otherwise, the
         // request fails with `ValidationException`." The member is modelled as a
         // boolean with a default of `false`, so the value is a REQUEST-shape failure

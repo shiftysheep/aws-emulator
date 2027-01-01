@@ -226,7 +226,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // algorithm to decrypt SAML assertions" (`$AddPrivateKey`), so a value that is not a
         // readable private key is an invalid value for that parameter and nothing is created
         // (`crate::state::invalid_private_key_refusal`, the one reading of that member this
-        // crate holds, which the update of a provider asks too).
+        // crate holds, which the update of a provider asks too). It is read HERE, among the
+        // request's own members and before the store is consulted at all, so a request carrying
+        // key material IAM will not take is answered on the key rather than on a name it has not
+        // successfully used. The CHARACTERS the value may carry are the member's own class,
+        // taken before this in the input-validation plane
+        // (`crate::state::private_key_applied_class`).
         if let Some(message) =
             crate::state::invalid_private_key_refusal(input.add_private_key.as_deref())
         {

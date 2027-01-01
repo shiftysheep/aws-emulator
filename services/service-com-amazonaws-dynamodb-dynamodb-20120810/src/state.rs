@@ -45,6 +45,7 @@ use crate::ops::types::{
     TableClassSummary, TableCreationParameters, TableDescription, TableThroughputModeSummary,
     TableWarmThroughputDescription, TimeToLiveDescription, VectorAttributeDefinition,
     VectorCapacity,
+    ThrottlingException,
     ThrottlingReason,
     VectorIndexDescription,
     VectorIndexInfo,
@@ -589,7 +590,7 @@ pub fn vector_projected_non_key_attributes(index: &VectorIndex) -> usize {
     let inline_filters = index
         .search_schema
         .iter()
-        .filter(|element| element.search_schema_element_type == "INLINE_FILTER")
+        .filter(|element| element.search_schema_element_type == SEARCH_SCHEMA_INLINE_FILTER)
         .count();
     projected_non_key_attributes(&index.projection)
         .saturating_add(1)
@@ -627,14 +628,23 @@ pub const MAX_VECTOR_INDEXES: usize = 5;
 
 /// The most elements one vector index's `SearchSchema` may carry.
 ///
-/// The model bounds that list below ("@length min 1") and not above, so this ceiling is
-/// this emulator's own: the widest key schema this service accepts for an index
-/// ([`MAX_INDEX_KEY_ELEMENTS`]), because a search schema plays the same part for a vector
-/// index — "the search schema that defines partition key and inline filter attributes"
-/// (`VectorIndex$SearchSchema`). It is what bounds the work of matching a request's
-/// attribute definitions against its vector indexes, since both counts come from the
-/// request body.
-pub const MAX_VECTOR_SEARCH_SCHEMA_ELEMENTS: usize = MAX_INDEX_KEY_ELEMENTS;
+/// The model bounds that list below ("@length min 1") and not above, so what bounds it is
+/// how many elements of each ROLE a schema may claim: one partitioning element
+/// ([`MAX_VECTOR_SEARCH_SCHEMA_PARTITION_KEYS`]) and the service's limit of inline filters
+/// ([`MAX_VECTOR_SEARCH_SCHEMA_INLINE_FILTERS`]), which are the whole of
+/// `SearchSchemaElementType`. It is what bounds the work of matching a request's attribute
+/// definitions against its vector indexes, since both counts come from the request body.
+pub const MAX_VECTOR_SEARCH_SCHEMA_ELEMENTS: usize =
+    MAX_VECTOR_SEARCH_SCHEMA_PARTITION_KEYS + MAX_VECTOR_SEARCH_SCHEMA_INLINE_FILTERS;
+
+/// How many `INLINE_FILTER` elements one vector index's search schema may declare.
+///
+/// "INLINE_FILTER - An attribute projected into the vector index for filtering at the
+/// storage layer during search" (`SearchSchemaElement$SearchSchemaElementType`): each one
+/// is filtered on in the index itself, and the service admits this many of them per index,
+/// refusing a schema that declares more as the count of one member's elements
+/// ([`check_search_schema_inline_filters`]).
+pub const MAX_VECTOR_SEARCH_SCHEMA_INLINE_FILTERS: usize = 18;
 
 /// How many `HASH` elements one vector index's search schema may declare.
 ///
@@ -1690,6 +1700,16 @@ impl GlobalSecondaryIndex {
 /// leave out.
 pub const SEARCH_SCHEMA_PARTITION_KEY: &str = "HASH";
 
+/// The other `SearchSchemaElementType`, the one every element that does not partition the
+/// index takes: "INLINE_FILTER - An attribute projected into the vector index for filtering
+/// at the storage layer during search" (`SearchSchemaElement$SearchSchemaElementType`).
+pub const SEARCH_SCHEMA_INLINE_FILTER: &str = "INLINE_FILTER";
+
+/// The `AttributeType` a table declares for an attribute holding NUMBERS: "N" of
+/// `ScalarAttributeType` ("S | N | B"), the one declared type whose values an index
+/// compares as QUANTITIES.
+pub const NUMBER_ATTRIBUTE_TYPE: &str = "N";
+
 /// One stored vector index: the vector attribute it indexes, the schema it is searched
 /// through, and its lifecycle instants.
 ///
@@ -2412,17 +2432,18 @@ impl WriteThrottle {
     }
 
     /// The sentence DynamoDB states for this refusal: the provisioning one for a table
-    /// that has spent what it is provisioned for, and the scaling one for a ceiling
-    /// nothing was provisioned away from — a single partition key value past the internal
-    /// ceiling, or an on-demand table offered more than the maximum throughput in force
-    /// for it ([`CURRENT_CAPACITY_EXCEEDED_MESSAGE`]).
+    /// that has spent what it is provisioned for, the configured-maximum one for an
+    /// on-demand resource past the maximum it carries
+    /// ([`ON_DEMAND_MAXIMUM_EXCEEDED_MESSAGE`]), and the scaling one for a ceiling nothing
+    /// was provisioned away from and nothing configured — a single partition key value past
+    /// the internal ceiling, or an on-demand table past the account-level quota
+    /// ([`CURRENT_CAPACITY_EXCEEDED_MESSAGE`]).
     pub fn message(&self) -> &'static str {
         match self {
             Self::TableProvisioned => THROUGHPUT_EXCEEDED_MESSAGE,
             Self::IndexProvisioned(_) => INDEX_THROUGHPUT_EXCEEDED_MESSAGE,
-            Self::TableMaxOnDemand | Self::TableAccountQuota | Self::KeyRange => {
-                CURRENT_CAPACITY_EXCEEDED_MESSAGE
-            }
+            Self::TableMaxOnDemand => ON_DEMAND_MAXIMUM_EXCEEDED_MESSAGE,
+            Self::TableAccountQuota | Self::KeyRange => CURRENT_CAPACITY_EXCEEDED_MESSAGE,
         }
     }
 
@@ -2488,9 +2509,8 @@ impl ReadThrottle {
         match self {
             Self::TableProvisioned => THROUGHPUT_EXCEEDED_MESSAGE,
             Self::IndexProvisioned => INDEX_THROUGHPUT_EXCEEDED_MESSAGE,
-            Self::TableMaxOnDemand | Self::TableAccountQuota => {
-                CURRENT_CAPACITY_EXCEEDED_MESSAGE
-            }
+            Self::TableMaxOnDemand => ON_DEMAND_MAXIMUM_EXCEEDED_MESSAGE,
+            Self::TableAccountQuota => CURRENT_CAPACITY_EXCEEDED_MESSAGE,
         }
     }
 
@@ -2537,6 +2557,21 @@ pub const CURRENT_CAPACITY_EXCEEDED_MESSAGE: &str =
     "Throughput exceeds the current capacity of your table or index. DynamoDB is \
      automatically scaling your table or index so please try again shortly. If exceptions \
      persist, check if you have a hot key.";
+
+/// How throughput past the maximum an ON-DEMAND resource CONFIGURES is reported: the
+/// sentence DynamoDB states for a request rate past a maximum the CALLER set, which names
+/// that setting and asks for nothing to be retried.
+///
+/// It is the sentence of the one ceiling a caller configured for itself — "sets the maximum
+/// number of read and write units for the specified on-demand table" (the
+/// `OnDemandThroughput` doc), the limit type the model states as
+/// `MaxOnDemandThroughputExceeded`, "the request rate has exceeded the configured maximum
+/// throughput limits set for a table or index in on-demand capacity mode"
+/// (`ThrottlingReason$reason`) — and so is stated apart from the scaling sentence
+/// ([`CURRENT_CAPACITY_EXCEEDED_MESSAGE`]) a ceiling nobody configured earns: a maximum does
+/// not clear on retry, and the caller's answer is to raise or remove it.
+pub const ON_DEMAND_MAXIMUM_EXCEEDED_MESSAGE: &str =
+    "Throughput exceeds the maximum OnDemandThroughput configured on table or index";
 
 
 /// A capacity figure the store holds as an integer, as the arithmetic above takes it.
@@ -2965,6 +3000,13 @@ pub struct Table {
     /// `None` for a table no call has configured one for, which is what makes the member
     /// absent from its description.
     pub multi_region_consistency: Option<String>,
+    /// Whether this table replicates its SETTINGS across its replication group, and which of
+    /// them, as a create or an update set it —
+    /// `GlobalTableSettingsReplicationMode` ([`resolved_settings_replication_mode`]).
+    ///
+    /// `None` for a table no call has set a mode on, which is what makes the member absent
+    /// from its description.
+    pub settings_replication_mode: Option<String>,
     /// The WITNESS Regions of this table's replication group, in the order they were added
     /// ([`TableWitness`]): the Regions that maintain the group's replicated change data
     /// without holding a table of their own. Empty for every group that has none.
@@ -3876,7 +3918,43 @@ pub fn table_arn(region: &str, name: &str) -> String {
     ::engine::emulator_arn("dynamodb", region, &format!("table/{name}"))
 }
 
-/// The modelled `ProvisionedThroughputExceededException` one refused write earns.
+/// WHICH modelled error one refused request earns, which is the ceiling that bound it: a
+/// resource past a maximum its own caller CONFIGURED is refused with `ThrottlingException`,
+/// and every other ceiling with `ProvisionedThroughputExceededException`.
+///
+/// The two are different errors in the model (both are declared on every data-plane
+/// operation) because they ask a client for different things: a configured maximum — the
+/// limit type `MaxOnDemandThroughputExceeded`, "the request rate has exceeded the configured
+/// maximum throughput limits set for a table or index in on-demand capacity mode"
+/// (`ThrottlingReason$reason`) — will not clear on a retry, while capacity that is
+/// provisioned, scaling or shared with the rest of a partition will. Both carry the same
+/// diagnosis beside the sentence, the `ThrottlingReasons` entry naming the limit type and
+/// the resource that experienced the event.
+#[derive(Debug, Clone)]
+pub enum ThroughputRefusal {
+    /// What a ceiling nobody configured earns: provisioned capacity, the per-partition-key
+    /// ceiling, or the account-level quota behind an on-demand resource.
+    Provisioned(ProvisionedThroughputExceededException),
+    /// What a resource past the `OnDemandThroughput` maximum CONFIGURED for it earns.
+    Throttling(ThrottlingException),
+}
+
+impl ThroughputRefusal {
+    /// This refusal as the refusing operation's own error channel carries it: each of the two
+    /// modelled errors lifted through that operation's variant for it.
+    pub fn into_error<E>(
+        self,
+        provisioned: impl FnOnce(ProvisionedThroughputExceededException) -> E,
+        throttling: impl FnOnce(ThrottlingException) -> E,
+    ) -> E {
+        match self {
+            Self::Provisioned(error) => provisioned(error),
+            Self::Throttling(error) => throttling(error),
+        }
+    }
+}
+
+/// The modelled error one refused write earns.
 ///
 /// It carries the sentence for the ceiling that bound and, in `ThrottlingReasons`, that
 /// ceiling's own reason code with "the Amazon Resource Name (ARN) of the DynamoDB table
@@ -3887,20 +3965,24 @@ pub fn table_arn(region: &str, name: &str) -> String {
 /// `resource` is that ARN, which the ceiling that bound decides
 /// ([`write_throttled_resource`]) exactly as it does for a refused read
 /// ([`read_throttled_resource`]).
-pub fn throughput_exceeded(
-    resource: &str,
-    throttle: &WriteThrottle,
-) -> ProvisionedThroughputExceededException {
-    exceeded(resource, throttle.reason(), throttle.message())
+pub fn throughput_exceeded(resource: &str, throttle: &WriteThrottle) -> ThroughputRefusal {
+    exceeded(
+        resource,
+        throttle.reason(),
+        throttle.message(),
+        *throttle == WriteThrottle::TableMaxOnDemand,
+    )
 }
 
-/// The modelled `ProvisionedThroughputExceededException` one refused READ earns, built
-/// the same way from the read ceiling that bound it ([`ReadThrottle`]).
-pub fn read_throughput_exceeded(
-    table_arn: &str,
-    throttle: ReadThrottle,
-) -> ProvisionedThroughputExceededException {
-    exceeded(table_arn, throttle.reason(), throttle.message())
+/// The modelled error one refused READ earns, built the same way from the read ceiling that
+/// bound it ([`ReadThrottle`]).
+pub fn read_throughput_exceeded(table_arn: &str, throttle: ReadThrottle) -> ThroughputRefusal {
+    exceeded(
+        table_arn,
+        throttle.reason(),
+        throttle.message(),
+        throttle == ReadThrottle::TableMaxOnDemand,
+    )
 }
 
 /// The resource a refused WRITE names, by the rule [`read_throttled_resource`] states for a
@@ -3939,19 +4021,31 @@ pub fn read_throttled_resource(
     }
 }
 
-/// The one `ProvisionedThroughputExceededException` builder both kinds of throttle are
-/// reported through, so a refused read and a refused write are worded alike.
+/// The one refusal builder both kinds of throttle are reported through, so a refused read
+/// and a refused write are worded and diagnosed alike; `configured_maximum` is whether the
+/// ceiling that bound is one the caller configured, which is the error the refusal carries
+/// ([`ThroughputRefusal`]).
 fn exceeded(
     resource: &str,
     reason: &str,
     message: &str,
-) -> ProvisionedThroughputExceededException {
-    ProvisionedThroughputExceededException {
-        message: Some(message.to_string()),
-        throttling_reasons: Some(vec![ThrottlingReason {
-            reason: Some(reason.to_string()),
-            resource: Some(resource.to_string()),
-        }]),
+    configured_maximum: bool,
+) -> ThroughputRefusal {
+    let message = Some(message.to_string());
+    let throttling_reasons = Some(vec![ThrottlingReason {
+        reason: Some(reason.to_string()),
+        resource: Some(resource.to_string()),
+    }]);
+    if configured_maximum {
+        ThroughputRefusal::Throttling(ThrottlingException {
+            message,
+            throttling_reasons,
+        })
+    } else {
+        ThroughputRefusal::Provisioned(ProvisionedThroughputExceededException {
+            message,
+            throttling_reasons,
+        })
     }
 }
 
@@ -4304,6 +4398,12 @@ pub use bulk_operations::*;
 mod bulk_operation_objects;
 pub use bulk_operation_objects::*;
 
+/// Whether the TABLE a bulk operation addresses admits one at all: the replication it carries
+/// and the index work still running on it. Re-exported below, so every caller still names
+/// them `crate::state::…`.
+mod bulk_operation_admission;
+pub use bulk_operation_admission::*;
+
 /// The source objects one import READS out of Amazon S3, and the items it makes of them.
 /// Re-exported below, so every caller still names them `crate::state::…`.
 mod import_objects;
@@ -4507,6 +4607,13 @@ pub use index_backfill::*;
 mod async_capacity;
 pub use async_capacity::*;
 
+/// What a write to a table carrying a VECTOR INDEX is held to, and WHICH SENTENCE each
+/// write surface states that refusal with, in its own file: one rule about the value, and
+/// one rendering per voice. Re-exported below, so every caller still names them
+/// `crate::state::…`.
+mod vector_writes;
+pub use vector_writes::*;
+
 /// How the VECTOR-INDEX declarations one request carries are refused — more of them than a
 /// table may carry, a search-schema element nothing declares, and two of them disagreeing
 /// about one vector attribute's dimensions — in its own file, because all three are facts
@@ -4535,6 +4642,11 @@ pub use transaction_locks::*;
 /// build, and what accepting its deletion leaves behind — beside the declaration it is about.
 mod vector_index;
 mod warm_throughput;
+/// Whether a table replicates its SETTINGS across its replication group, and which of them
+/// ([`settings_replication`]). Re-exported below, so every caller still names it
+/// `crate::state::…`.
+mod settings_replication;
+pub use settings_replication::*;
 /// The rules ONE attribute value is held to — what it costs, how deep it may nest, what a
 /// set and a collection may hold, and the canonical form the store keeps it in. Re-exported
 /// below, so every caller still names them `crate::state::…`.

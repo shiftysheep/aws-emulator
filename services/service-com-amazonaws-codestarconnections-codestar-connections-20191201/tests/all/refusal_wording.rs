@@ -29,7 +29,7 @@
 use serde_json::{json, Value};
 
 use super::connection_lifecycle::{
-    error_code, error_message, Emulator, ACCOUNT_ID, CONNECTION_NOT_FOUND_MESSAGE, PROVIDER_TYPES,
+    error_code, error_message, connection_not_found_message, Emulator, ACCOUNT_ID, PROVIDER_TYPES,
     REGION,
 };
 
@@ -699,12 +699,12 @@ async fn a_refused_connection_arn_advertises_the_services_own_expression() {
 }
 
 /// RULE: a connection ARN that names no connection this account holds is refused as the
-/// modelled absence with ONE CONSTANT sentence, in every operation that resolves a
-/// connection by ARN and whatever the ARN looks like — the sentence states that no
-/// connection matches the ARN the caller already holds and interpolates nothing of the
-/// request, so a client that branches on the text reads the same bytes for every absence.
+/// modelled absence with ONE FIXED sentence, in every operation that resolves a connection
+/// by ARN and whatever the ARN looks like — `No connection exists with the ARN`, which
+/// interpolates nothing of the request: not the account field, not the region, not the
+/// resource id, not the ARN itself.
 #[tokio::test]
-async fn an_absent_connection_is_refused_with_one_constant_sentence() {
+async fn an_absent_connection_is_refused_with_one_fixed_sentence() {
     let emulator = Emulator::new();
     // One connection that really exists, so the refusals below come from the lookup and not
     // from an empty store, and one its delete has freed.
@@ -773,27 +773,21 @@ async fn an_absent_connection_is_refused_with_one_constant_sentence() {
                 "case {case:?}: expected the modelled absence, got {status} {response:?}"
             );
             let message = error_message(&response);
-            // One sentence for every row and every operation, and nothing of the row in it:
-            // the ARN the request supplied does not appear, nor does the account, the region
-            // or the connection id it carries.
+            // One sentence for every row and every operation, carrying nothing of the
+            // request — the ARN it supplied included.
             assert_eq!(
-                message, CONNECTION_NOT_FOUND_MESSAGE,
+                message,
+                connection_not_found_message(connection_arn),
                 "case {case:?}: wrong refusal message in {response:?}"
-            );
-            assert!(
-                !message.contains(connection_arn.as_str()),
-                "case {case:?}: the refusal must interpolate nothing of the request, got \
-                 {message:?}"
             );
         }
     }
 }
 
 /// RULE (the same one, on the DELETE path): once a connection is gone, every operation
-/// that resolves it answers that one constant sentence, whatever the connection was — its
-/// provider, its name and its minted ARN contribute nothing to the text, so a repeat
-/// delete, a read and a tag of a deleted connection are indistinguishable from an ARN that
-/// never named anything.
+/// that resolves it answers that one fixed sentence, whatever the connection was — its
+/// provider and its name contribute nothing to the text, so a repeat delete, a read and a tag
+/// of a deleted connection are indistinguishable from an ARN that never named anything.
 #[tokio::test]
 async fn a_deleted_connection_reads_the_same_sentence_whatever_it_was() {
     let emulator = Emulator::new();
@@ -859,12 +853,13 @@ async fn a_deleted_connection_reads_the_same_sentence_whatever_it_was() {
             );
             let message = error_message(&response);
             assert_eq!(
-                message, CONNECTION_NOT_FOUND_MESSAGE,
+                message,
+                connection_not_found_message(arn),
                 "case {case:?}: wrong refusal message in {response:?}"
             );
-            // Not one field of the ARN reaches the sentence: not the ARN, not the account,
-            // not the region, not the connection id.
-            for part in [arn.as_str(), ACCOUNT_ID, REGION] {
+            // Nothing of what the connection WAS reaches the sentence: not its provider,
+            // not its name, and not the ARN that named it.
+            for part in ["GitHub", "Bitbucket", arn.as_str()] {
                 assert!(
                     !message.contains(part),
                     "case {case:?}: the refusal must not carry {part:?}, got {message:?}"
@@ -1240,4 +1235,116 @@ async fn a_value_outside_an_enumerated_type_states_that_types_requirement() {
         status, 200,
         "expected the accepted connection to resolve, got {status} {response:?}"
     );
+}
+
+/// The whole absent-connection sentence, written out here as a LITERAL so this suite pins
+/// what a client reads rather than re-deriving it from the constant the handlers answer from.
+const ABSENT_CONNECTION_SENTENCE: &str = "No connection exists with the ARN";
+
+/// RULE: the sentence that refuses a connection ARN resolving to nothing is FIXED text — it
+/// identifies no value of the request, so two different absent ARNs read exactly alike and a
+/// client matching on the sentence matches every absence.
+///
+/// Asserted over rows that differ along everything the modelled `ConnectionArn` admits — the
+/// account field, the resource id, the region, the partition and
+/// the length (`@length 0..256`, pattern `^arn:aws(-[\w]+)*:.+:.+:[0-9]{12}:.+$`,
+/// `smithy_query(query="shape", shape="ConnectionArn")`) — on both operations that resolve a
+/// connection by ARN, each row checked to leave no part of its own ARN in the text.
+#[tokio::test]
+async fn an_absent_connection_refusal_is_one_fixed_sentence() {
+    let emulator = Emulator::new();
+    // A connection that really exists, so every refusal below comes from resolving the ARN
+    // against a populated store and not from an empty one.
+    emulator
+        .create(
+            "a connection that stays",
+            json!({ "ConnectionName": "kept", "ProviderType": "GitHub" }),
+        )
+        .await;
+
+    let prefix = format!("arn:aws:codestar-connections:{REGION}:{ACCOUNT_ID}:connection/");
+    // The shortest resource segment the pattern admits (`.+`) and the longest ARN the
+    // published maximum admits, so the length dimension is covered at both ends.
+    let longest = format!("{prefix}{}", "a".repeat(ARN_MAX_LENGTH - prefix.len()));
+    let rows: Vec<(&str, String)> = vec![
+        (
+            "the all-zero account field and the all-zero connection id",
+            "arn:aws:codestar-connections:us-west-2:000000000000:connection/\
+             00000000-0000-0000-0000-000000000000"
+                .to_string(),
+        ),
+        (
+            "a connection id whose tail field is zeroed",
+            "arn:aws:codestar-connections:us-west-2:000000000000:connection/\
+             6f924ed7-2380-4bdb-807a-000000000000"
+                .to_string(),
+        ),
+        (
+            "an account this emulator does not serve",
+            format!("arn:aws:codestar-connections:{REGION}:210987654321:connection/absent-here"),
+        ),
+        (
+            "another region of this partition",
+            format!("arn:aws:codestar-connections:eu-west-3:{ACCOUNT_ID}:connection/absent-here"),
+        ),
+        (
+            "another partition the pattern admits",
+            format!(
+                "arn:aws-cn:codestar-connections:cn-north-1:{ACCOUNT_ID}:connection/absent-here"
+            ),
+        ),
+        ("the shortest resource segment", format!("{prefix}a")),
+        ("the longest ARN the length admits", longest),
+    ];
+
+    let mut seen: Vec<(String, String, String)> = Vec::new();
+    for (arn_case, connection_arn) in &rows {
+        for operation in ["GetConnection", "DeleteConnection"] {
+            let case = format!("{operation} / {arn_case}");
+            let (status, response) = emulator
+                .call(operation, json!({ "ConnectionArn": connection_arn }))
+                .await;
+            assert_eq!(
+                (status, error_code(&response).as_str()),
+                (400, "ResourceNotFoundException"),
+                "case {case:?}: expected the modelled absence, got {status} {response:?}"
+            );
+            let message = error_message(&response);
+            // The whole sentence, and the other half of the rule: no part of the ARN the
+            // request carried reaches it — neither the resource id nor the account field.
+            assert_eq!(
+                message, ABSENT_CONNECTION_SENTENCE,
+                "case {case:?}: expected the fixed absence sentence, got {response:?}"
+            );
+            assert_eq!(
+                message,
+                connection_not_found_message(connection_arn),
+                "case {case:?}: wrong refusal message in {response:?}"
+            );
+            let resource_id = connection_arn
+                .rsplit('/')
+                .next()
+                .expect("every row's ARN carries a resource segment");
+            for part in [connection_arn.as_str(), resource_id] {
+                assert!(
+                    !message.contains(part),
+                    "case {case:?}: the refusal must carry no part of the ARN, got {part:?} \
+                     in {message:?}"
+                );
+            }
+            seen.push((case, connection_arn.clone(), message));
+        }
+    }
+
+    // Every absent ARN reads the same sentence, whichever operation resolved it: the text is
+    // the answer to the CLASS and not to one ARN.
+    for (left_case, _, left) in &seen {
+        for (right_case, _, right) in &seen {
+            assert_eq!(
+                left, right,
+                "cases {left_case:?} and {right_case:?}: expected one sentence for every \
+                 absence, got {left:?} and {right:?}"
+            );
+        }
+    }
 }

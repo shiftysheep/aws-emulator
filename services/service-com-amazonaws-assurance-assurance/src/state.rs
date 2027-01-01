@@ -23,6 +23,10 @@ pub mod control_decisions;
 /// is worded. See that module's own docs.
 pub mod evidence;
 
+/// The assessments a project runs against a framework version's controls, what one scores from the
+/// project's own state, and the remediation tasks its gaps open. See that module's own docs.
+pub mod assessments;
+
 /// The region an ARN is minted in when the request carries no SigV4 credential scope to
 /// read one from.
 pub const DEFAULT_REGION: &str = "us-east-1";
@@ -248,6 +252,22 @@ pub struct Project {
     /// project it was added to: two projects of one environment hold their own documents, and
     /// a deleted project takes its evidence with it.
     pub evidence: BTreeMap<String, evidence::StoredEvidence>,
+    /// The assessments run for this project, keyed by the framework version, the control each one
+    /// scored and the identifier of the run it belongs to.
+    ///
+    /// An assessment is started for "a project in a governance environment"
+    /// (`smithy_query(query="operation",operation="StartAssessment")`: `project` is `@required`),
+    /// so it is held under the project it was run for: two projects of one environment assess the
+    /// same framework version independently, and a deleted project takes its assessments with it.
+    pub assessments: BTreeMap<assessments::AssessmentKey, assessments::StoredAssessment>,
+    /// The remediation tasks this project holds, keyed by the framework version, the control each
+    /// one is about and the task's own identifier.
+    ///
+    /// A task is addressed by an environment, a project, a framework version, a control and a task
+    /// id (`smithy_query(query="operation",operation="GetTask")`), so it is held under the project
+    /// whose gap it is: the record IS the modelled `Task` shape, so a read reports what opened it
+    /// rather than a second projection of it that could drift.
+    pub tasks: BTreeMap<assessments::TaskKey, crate::ops::types::Task>,
 }
 
 impl Project {
@@ -618,6 +638,9 @@ pub struct ComAmazonawsAssuranceAssuranceState {
     /// The number of environments minted so far, which the next `environmentId` is
     /// derived from.
     next_environment_seq: u64,
+    /// The number of assessment runs started so far, which the next `assessmentId` is derived
+    /// from and which orders the runs of one project ([`assessments::StoredAssessment::sequence`]).
+    next_assessment_seq: u64,
 }
 
 impl ComAmazonawsAssuranceAssuranceState {
@@ -675,6 +698,28 @@ impl ComAmazonawsAssuranceAssuranceState {
             "a{:07x}-0000-4000-8000-{:012x}",
             seq & 0x0fff_ffff,
             seq & 0xffff_ffff_ffff
+        )
+    }
+
+    /// Mint the identifier of a new assessment run, and the position it takes in the order the
+    /// runs of this store were started in.
+    ///
+    /// `AssessmentId` is `@length 1..128, @pattern ^[a-zA-Z0-9][a-zA-Z0-9\-_]*$`
+    /// (`smithy_query(query="shape",shape="AssessmentId")`), and AWS names a run with a UUID, so
+    /// the id is minted in that form from the sequence — which is what makes it unique within this
+    /// store without anything having to be scanned. The sequence is answered beside it because
+    /// "the most recent assessment of the control" (`GetControlStatusOutput$lastAssessmentId`) is
+    /// the LAST run started, a question the order settles whatever the clock reads.
+    pub fn next_assessment_identity(&mut self) -> (u64, String) {
+        self.next_assessment_seq += 1;
+        let sequence = self.next_assessment_seq;
+        (
+            sequence,
+            format!(
+                "a{:07x}-0000-4000-8000-{:012x}",
+                sequence & 0x0fff_ffff,
+                sequence & 0xffff_ffff_ffff
+            ),
         )
     }
 

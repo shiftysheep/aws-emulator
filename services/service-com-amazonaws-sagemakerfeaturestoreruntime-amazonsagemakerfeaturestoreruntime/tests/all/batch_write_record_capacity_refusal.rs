@@ -490,7 +490,14 @@ async fn an_entry_reported_unprocessed_is_written_into_neither_store() {
         let seeded_group = Aws::seeded_group(row.bound);
         let (status, answered) = aws.get_record(seeded_group, SEEDED_IDENTIFIER).await;
         assert_eq!(
-            (status, answered.get("Record").is_some()),
+            (
+                status,
+                !answered
+                    .get("Record")
+                    .cloned()
+                    .unwrap_or(Value::Null)
+                    .is_null()
+            ),
             (200, true),
             "case {case:?}: the seeded record must be served from the online store, got \
              {status} with {answered}"
@@ -526,8 +533,14 @@ async fn an_entry_reported_unprocessed_is_written_into_neither_store() {
         // Nothing online for the refused entry.
         let (status, answered) = aws.get_record(REFUSED_GROUP, "C1").await;
         assert_eq!(
-            (status, answered.get("Record")),
-            (200, None),
+            (
+                status,
+                answered
+                    .get("Record")
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            ),
+            (200, Value::Null),
             "case {case:?}: an unprocessed entry stores no online record, got {status} with \
              {answered}"
         );
@@ -550,7 +563,14 @@ async fn an_entry_reported_unprocessed_is_written_into_neither_store() {
             );
             let (status, answered) = aws.get_record(ACCEPTED_GROUP, "C2").await;
             assert_eq!(
-                (status, answered.get("Record").is_some()),
+                (
+                    status,
+                    !answered
+                        .get("Record")
+                        .cloned()
+                        .unwrap_or(Value::Null)
+                        .is_null()
+                ),
                 (200, true),
                 "case {case:?}: the accepted entry must be stored online, got {status} with \
                  {answered}"

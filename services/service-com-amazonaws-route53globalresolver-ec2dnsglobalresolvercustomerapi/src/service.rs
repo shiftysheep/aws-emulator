@@ -43,9 +43,7 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
-use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
-};
+use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 use std::sync::Arc;
 
 /// The authorization this service takes on a caller-supplied resource ARN ahead of the
@@ -65,48 +63,24 @@ mod access_source_listing;
 /// binding lives in the operation's own file.
 pub(crate) mod query_bound_listing;
 
+/// The layer every other operation is served behind, so a request refused before its handler
+/// runs is refused at the right stage — see that module.
+mod refused_requests;
+
+/// How this service WORDS such a refusal, whichever of its two seams answered it — see that
+/// module.
+mod stated_refusal;
+
+/// How a body value the modelled member it is bound to cannot be READ from is refused, which is
+/// a different error class from a value that was read and then broke a rule — see that module.
+mod unreadable_values;
+
 /// The error code this service answers a request refused for a modelled input
 /// constraint with: the `ValidationException` (`@httpError 400`) every operation of
 /// this service declares, which is also the code the framework's own default picks
 /// there. Restated here because a reworded refusal replaces the code and the message
 /// together.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
-
-/// `violation` with its `@pattern` requirement quoted the way this service quotes one:
-/// the expression WITHOUT the whole-value anchors the model writes around it
-/// (`service_common::validation::unanchored`, the shared home for that rendering).
-/// Every other violation is left exactly as the framework's walk reported it.
-///
-/// Only the RENDERING drops the anchors: the check the walk ran used the model's
-/// pattern as written, so a value that merely contains a match is still refused.
-fn requoting_pattern(violation: &Violation) -> Violation {
-    let ViolationKind::Pattern(pattern) = &violation.kind else {
-        return violation.clone();
-    };
-    Violation {
-        kind: ViolationKind::Pattern(::service_common::validation::unanchored(pattern)),
-        ..violation.clone()
-    }
-}
-
-/// State a request the framework refused before any handler ran the way this service
-/// states it, or `None` to keep the framework's own wording.
-///
-/// The envelope (`N validation error(s) detected: `), the clause
-/// `Value '<value>' at '<member path>' failed to satisfy constraint: <requirement>`, the
-/// member paths and every requirement stay the framework's
-/// (`aws_smithy_schema_server::envelope`), so this service cannot drift from them; the
-/// one thing restated is how a `@pattern` requirement quotes its expression.
-fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
-    let Refusal::Invalid(violations) = refusal else {
-        return None;
-    };
-    let restated: Vec<Violation> = violations.iter().map(requoting_pattern).collect();
-    Some(Refused {
-        code: VALIDATION_EXCEPTION.to_string(),
-        message: ::aws_smithy_schema_server::envelope(&restated)?,
-    })
-}
 
 /// The `com-amazonaws-route53globalresolver-ec2dnsglobalresolvercustomerapi` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -200,20 +174,32 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         (key
             == access_source_listing::ListAccessSourcesFromQuery::<::engine::InMemoryEngine>::routing_key())
             .then_some(&self.list_access_sources as &dyn ErasedOperation)
+            .or_else(|| {
+                // Every other modelled operation is served behind the layer that still holds
+                // the request, so a refusal taken before its handler runs is taken at the
+                // right stage and in this service's own words ([`refused_requests`]). The key
+                // is the generated table's own, so a request this resolves is the request that
+                // table would have resolved, and a key the model does not name resolves to
+                // `None` here exactly as it does there.
+                refused_requests::serves(key)
+                    .then_some(&refused_requests::REFUSED_REQUESTS as &dyn ErasedOperation)
+            })
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. A refusal for a modelled input constraint is stated
-        // with the `@pattern` requirement quoted as this service quotes one — the
-        // expression without the whole-value anchors the model writes around it —
-        // and with the framework's envelope, clauses and member paths otherwise
-        // untouched. The code travels with the message: it stays the modelled
-        // `ValidationException`, which is what the framework answers too. An
-        // authentication refusal is not an input-constraint failure, so it keeps
-        // the framework's 403 code and wording.
-        stated_refusal(refusal)
+        // service reword it.
+        //
+        // The words are [`stated_refusal`]'s. The layer that serves every modelled operation
+        // ([`refused_requests`]) words its refusals through the same module — it re-reads the
+        // request, so a clause stated at a collection member can quote the collection the
+        // caller sent — so a refusal reads the same whichever of the two answered it, and the
+        // one thing only the request can supply is left out here rather than guessed. The code
+        // travels with the message: it stays the modelled `ValidationException` (HTTP 400),
+        // which is what the framework answers too. An authentication refusal is not an
+        // input-constraint failure, so it keeps the framework's 403 code and wording.
+        stated_refusal::stated_without_the_request(refusal)
     }
 
     fn override_routing_error(

@@ -76,6 +76,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::service::authorization as authz;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -145,6 +147,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        let region = crate::state::request_region(ctx.parts());
+        // THE AUTHORIZATION GATE, taken before any state is read. AWS decides a signed call
+        // against the caller's own identity-based policies at the IAM layer, ahead of the
+        // service looking at what the handler would do, so a caller those policies do not
+        // allow is told it is not authorized rather than told whether the lexicon exists.
+        // The lexicon's own stored tags are what answer an `aws:ResourceTag/<key>` condition
+        // on the grant, which is why the decision is taken on this lexicon's ARN.
+        authz::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &authz::lexicon_arn(&region, &input.name),
+            authz::RequestContext::default(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::access_denied)?;
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetLexiconErrorModeled::ServiceFailureException(
                 crate::service::errors::service_failure(),
@@ -156,7 +174,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // not found here, which is exactly what `LexiconNotFoundException` documents
         // ("specifying a lexicon that is in a different region"). It is also why the
         // reported `LexiconArn` always names the caller's own Region.
-        let region = crate::state::request_region(ctx.parts());
         let guard = state.lock();
         let stored = guard.lexicon(&region, &input.name).ok_or_else(|| {
             GetLexiconErrorModeled::LexiconNotFoundException(

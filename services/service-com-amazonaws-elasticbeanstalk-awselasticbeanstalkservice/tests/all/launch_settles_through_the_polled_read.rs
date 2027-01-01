@@ -43,7 +43,11 @@
 //! event descriptions matching criteria up to the last 6 weeks"). Each row launches
 //! its own environment and then sends NOTHING but that one read until the read itself
 //! reports the launch as settled, so the row really does drive the settling through
-//! the read under test rather than through a neighbour's poll.
+//! the read under test rather than through a neighbour's poll. A read the launch's own
+//! first phase WITHHOLDS — the per-instance health report, which needs the health agent
+//! the environment's instances run (`instances_health_during_initial_launch`) — is
+//! refused for the environment's state until the clock completes that launch, which is
+//! that read not having settled yet rather than that read being broken.
 //!
 //! The caller's own records, the launch's members and the reads around the guard are
 //! the ones `application_lifecycle_guard` states (`caller_network`, `caller_roles`,
@@ -198,12 +202,21 @@ async fn wait_until_that_read_settles(emulator: &Emulator, row: &Row) {
     let started = std::time::Instant::now();
     loop {
         let answered = row.read.send(emulator, row).await;
-        assert_eq!(
-            answered.status, 200,
+        // A read the launch's own phase withholds — the per-instance health
+        // report, which needs the health agent the environment's instances run —
+        // is a read that has not settled yet, not a read that is broken: it is
+        // refused for the state the environment is in and becomes available from
+        // the moment the clock completes the launch.
+        let withheld = answered.status == 400
+            && answered.error_code() == "InvalidParameterValue"
+            && answered.error_message().ends_with("Must be Ready.");
+        assert!(
+            answered.status == 200 || withheld,
             "case {case:?}: the polled read must be served, got {} and body {}",
-            answered.status, answered.body
+            answered.status,
+            answered.body
         );
-        if row.read.settled(&answered, row.environment) {
+        if answered.status == 200 && row.read.settled(&answered, row.environment) {
             return;
         }
         assert!(

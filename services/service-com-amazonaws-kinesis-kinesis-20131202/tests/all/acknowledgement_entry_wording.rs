@@ -6,11 +6,11 @@
 //! RULE: `AcknowledgeQueueRecords` and `AcknowledgeDeadLetterQueueRecords` answer HTTP 200 and
 //! report such a handle as an entry of `Failed` — never as a refusal of the request — carrying the
 //! handle the entry supplied, the one `ErrorCode` of the four its member documents that is about the
-//! value the entry held (`InvalidArgumentException`), and ONE fixed sentence for that whole class:
-//! nothing of the entry reaches the message and nothing of it selects the message, so however the
-//! value is written, whoever issued it and whichever record path the call addresses, both
-//! acknowledgements state the same words and the value appears only in the entry's own
-//! `ReceiptHandle` member.
+//! value the entry held (`InvalidArgumentException`), and the sentence the FORM of the value earns:
+//! a value written as one of the opaque tokens a receive hands a handle out as is quoted back as
+//! not a valid receipt handle, and any other value earns the fixed invalid-input sentence — the
+//! same choice every operation of this record surface makes, whichever record path the call
+//! addresses and whoever issued the value.
 //!
 //! The rows span what the rule generalises over: a handle a SIBLING queue of the same data stream
 //! genuinely issued, a value written in the token alphabet that no receive handed out, a value
@@ -46,11 +46,26 @@ use crate::stream_tags::{active_streams_in, poll_until, poll_until_active, Emula
 /// that is about that value — the queue the request named WAS found.
 const ENTRY_INVALID_ARGUMENT: &str = "InvalidArgumentException";
 
-/// The sentence an acknowledgement entry earns for a value the addressed queue holds no record
-/// under — spelled out here, rather than borrowed from the crate, so the case pins the WORDING a
-/// client matches on. Entirely FIXED text: the value the entry carried is reported in its own
-/// member and never inside the message.
-const UNRESOLVABLE_HANDLE_MESSAGE: &str = "The receipt handle is not valid.";
+/// Whether a value is written AS one of the opaque tokens a receive hands a receipt handle out as:
+/// non-empty and drawn entirely from the base64 alphabet. Spelled out here rather than borrowed
+/// from the crate, so the cases pin the choice a client sees.
+fn written_as_a_token(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '+' | '/' | '='))
+}
+
+/// The sentence an entry earns for a value the addressed queue holds no record under, selected on
+/// the FORM of the value and on nothing else — spelled out here, rather than borrowed from the
+/// crate, so the case pins the WORDING a client matches on.
+fn unresolvable_handle_message(handle: &str) -> String {
+    if written_as_a_token(handle) {
+        format!("The input receipt handle \"{handle}\" is not a valid receipt handle.")
+    } else {
+        "The input receipt handle is invalid.".to_string()
+    }
+}
 
 /// The `@length` maximum of `ReceiptHandle` (`smithy_query(query="shape",shape="ReceiptHandle")` ->
 /// len 1..1024), which is the longest value an entry may carry at all.
@@ -234,8 +249,8 @@ fn failed_entries(case: &str, response: &Value) -> Vec<(String, String, String)>
 }
 
 /// RULE: both acknowledgement batches report EVERY receipt handle the addressed queue holds no
-/// record under in ONE fixed sentence, with the handle echoed in the entry's own member and in no
-/// other place.
+/// record under in the sentence that value's own FORM earns, with the handle echoed in the entry's
+/// own member.
 #[tokio::test]
 async fn an_acknowledgement_words_an_unresolvable_handle_as_the_record_surface_does() {
     let emulator = Emulator::new();
@@ -286,7 +301,7 @@ async fn an_acknowledgement_words_an_unresolvable_handle_as_the_record_surface_d
         for operation in ACKNOWLEDGEMENTS {
             let case = format!("{case} / {row} / {operation}");
             // The one sentence that value earns from either operation.
-            let expected = UNRESOLVABLE_HANDLE_MESSAGE.to_string();
+            let expected = unresolvable_handle_message(&handle);
             let answered = emulator
                 .ok(
                     &case,
@@ -316,7 +331,8 @@ async fn an_acknowledgement_words_an_unresolvable_handle_as_the_record_surface_d
 }
 
 /// RULE, the same one read over a MIXED batch: an entry the queue can act on is still served while
-/// the unresolvable ones beside it are each reported in that one sentence, so the report belongs to
+/// the unresolvable ones beside it are each reported in the sentence its own value earns, so the
+/// report belongs to
 /// the entry and not to the batch it travelled in.
 #[tokio::test]
 async fn an_unresolvable_entry_is_reported_beside_the_live_entries_a_batch_serves() {
@@ -328,16 +344,16 @@ async fn an_unresolvable_entry_is_reported_beside_the_live_entries_a_batch_serve
     let live = one_live_handle(&emulator, case, &queue_arn).await;
 
     // One forged value of each FORM a value can take, beside each other in one batch of this LIVE
-    // path: a token of the alphabet a handle is handed out in and a value that is no such token,
-    // which earn the same sentence because no acknowledgement reads that form.
+    // path: a token of the alphabet a handle is handed out in, quoted back, and a value that is no
+    // such token, which earns the fixed invalid-input sentence.
     let forged = [
         (
             "Zm9yZ2VkLXR3bw==".to_string(),
-            UNRESOLVABLE_HANDLE_MESSAGE.to_string(),
+            unresolvable_handle_message("Zm9yZ2VkLXR3bw=="),
         ),
         (
             "forged-by-the-caller".to_string(),
-            UNRESOLVABLE_HANDLE_MESSAGE.to_string(),
+            unresolvable_handle_message("forged-by-the-caller"),
         ),
     ];
     let answered = emulator
@@ -369,7 +385,7 @@ async fn an_unresolvable_entry_is_reported_beside_the_live_entries_a_batch_serve
                 expected.clone(),
             ))
             .collect::<Vec<_>>(),
-        "case {case:?}: expected each forged entry in the one sentence the class earns, got \
+        "case {case:?}: expected each forged entry in the sentence its own value earns, got \
          {answered}"
     );
 }
@@ -498,15 +514,15 @@ async fn the_entries_an_acknowledgement_batch_serves_take_effect_beside_the_refu
                 .iter()
                 .filter_map(|entry| match entry {
                     BatchEntry::Live => None,
-                    // The one sentence the class earns, whatever the value is written like.
+                    // The sentence the value's own form earns.
                     BatchEntry::Unresolvable(value) => Some((
                         (*value).to_string(),
                         ENTRY_INVALID_ARGUMENT.to_string(),
-                        UNRESOLVABLE_HANDLE_MESSAGE.to_string(),
+                        unresolvable_handle_message(value),
                     )),
                 })
                 .collect::<Vec<_>>(),
-            "case {case:?}: expected each unresolvable entry in the one sentence the class earns, \
+            "case {case:?}: expected each unresolvable entry in the sentence its own value earns, \
              got {answered}"
         );
 

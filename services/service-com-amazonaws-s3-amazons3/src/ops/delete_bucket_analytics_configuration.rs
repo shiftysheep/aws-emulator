@@ -174,9 +174,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Everything this delete needs is in its deserialized input: the expected owner and
-        // the id travel as members, not as raw headers.
-        let _ = ctx;
+        // The expected owner and the id travel as deserialized members; what the context is
+        // read for is the request's own query string, where the id the call addresses the
+        // configuration by is stated — and a value stated twice over is read there rather
+        // than in the one value a deserialized member can hold.
 
         // "The account ID of the expected bucket owner. If the account ID that you provide
         // does not match the actual owner of the bucket, the request fails with the HTTP
@@ -213,19 +214,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // A value outside the rule every bucket configuration id shares
-        // ([`crate::state::configuration_id_fault`]) is not an id at all, so it addresses no
-        // configuration this bucket could ever have carried: refused against the id itself,
-        // ahead of the per-id lookup below, by the one reading every delete of an id-addressed
-        // configuration shares ([`crate::service::configuration_id::removal_refusal`]).
-        if let Some(refusal) = crate::service::configuration_id::removal_refusal(
+        // WHICH configuration the request addresses, and the refusal a value that is no id at
+        // all earns instead of one: the reading every delete of an id-addressed configuration
+        // shares ([`crate::service::configuration_id::addressed_id`]). This family RESOLVES a
+        // request that states the id more than once to the one value a query reader takes
+        // (recorded behaviour, which the S3 Inventory and S3 Intelligent-Tiering deletes take to
+        // name no configuration), and a value that could be no id — none stated, or one past the
+        // published bound — is refused against the id itself, ahead of the per-id lookup below.
+        let id = crate::service::configuration_id::addressed_id(
+            ctx.parts().uri.query().unwrap_or_default(),
             &input.id,
-            // Recorded behaviour: this family LOOKS UP every spelling inside the published bound
-            // and answers the configuration as the one that is not there.
-            crate::service::configuration_id::SpelledId::LookedUp,
-        ) {
-            return Err(refusal);
-        }
+            crate::service::configuration_id::RepeatedId::Resolved,
+        )?;
         let Some(bucket) = store.bucket_mut(&input.bucket) else {
             // Unreachable: the lookup above ran under this same guard.
             return Err(
@@ -237,7 +237,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A bucket carrying no configuration under that id has nothing to delete, which is
         // the `NoSuchConfiguration` the read side of this same configuration answers; a
         // delete that removed nothing must not report the modelled 204.
-        if !bucket.delete_analytics_configuration(&input.id) {
+        if !bucket.delete_analytics_configuration(&id) {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::NO_SUCH_CONFIGURATION_CODE,
                 crate::state::NO_SUCH_CONFIGURATION_STATUS,

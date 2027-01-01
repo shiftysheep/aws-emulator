@@ -23,12 +23,10 @@
 //!   quoting no part of the value;
 //! * a batch entry whose receipt handle is not one the queue holds a record under is reported
 //!   inside a 200 under `Failed`, with the `ErrorCode` of the four its own member documents that
-//!   is about the value the entry carried (`InvalidArgumentException`) and the sentence the
-//!   operation's FAMILY words that fault with: an acknowledgement states ONE fixed sentence for
-//!   the whole class, whatever the value is written like and whichever record path it addresses,
-//!   while the two visibility updates and the restore select by the FORM of the value — a value
+//!   is about the value the entry carried (`InvalidArgumentException`) and the sentence the FORM
+//!   of the value earns, on every operation of the surface alike — a value
 //!   written entirely in the alphabet a receive hands a handle out in is quoted back, and any
-//!   other value earns their fixed invalid-input sentence, on either record path. The handle the
+//!   other value earns the fixed invalid-input sentence, on either record path. The handle the
 //!   entry carried is reported beside the message in its own member.
 //!
 //! The rows differ along what the rules generalise over: which operation the request reached
@@ -63,18 +61,13 @@ pub(crate) const INVALID_ARGUMENT_EXCEPTION: &str = "InvalidArgumentException";
 /// matches on. Entirely fixed text: it quotes no identifier and no account.
 const ABSENT_QUEUE_MESSAGE: &str = "The specified queue does not exist.";
 
-/// The sentence an ACKNOWLEDGEMENT batch carries for a receipt handle the queue holds no record
-/// under — one it never issued, one a caller mangled, one another queue issued — whatever the value
-/// looks like and whichever of its record paths the call addresses: the fault's CLASS and nothing
-/// of the request. Spelled out here rather than borrowed from the crate, so the case pins the
-/// WORDING a client matches on.
-pub(crate) const UNISSUED_HANDLE_MESSAGE: &str = "The receipt handle is not valid.";
-
-/// The sentence a VISIBILITY update or the RESTORE carries for such a handle whose value is
-/// written as no token a receive hands a handle out as. Entirely fixed text as well.
+/// The sentence a queue record operation carries for a receipt handle the queue holds no record
+/// under whose value is written as no token a receive hands a handle out as — one it never issued,
+/// one a caller mangled, one another queue issued. Entirely fixed text. Spelled out here rather
+/// than borrowed from the crate, so the case pins the WORDING a client matches on.
 pub(crate) const INPUT_HANDLE_INVALID_MESSAGE: &str = "The input receipt handle is invalid.";
 
-/// The sentence a VISIBILITY update or the RESTORE carries for a value written AS one of those
+/// The sentence a queue record operation carries for a value written AS one of those
 /// tokens that the queue holds no record under: fixed text around the value the entry carried,
 /// quoted back exactly as the request spelled it.
 pub(crate) fn quoted_handle_message(handle: &str) -> String {
@@ -92,15 +85,12 @@ pub(crate) fn written_as_a_token(value: &str) -> bool {
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '+' | '/' | '='))
 }
 
-/// The sentence `operation` reports for an entry carrying `handle`, a value the addressed queue
-/// holds no record under: an acknowledgement states one fixed sentence for that whole class,
-/// whatever the value is and whichever record path it addresses, while the visibility updates and
-/// the restore quote a value written as one of those tokens back and state their fixed
-/// invalid-input sentence for any other value, on either path.
-pub(crate) fn unresolvable_handle_message(operation: &str, handle: &str) -> String {
-    if operation.starts_with("Acknowledge") {
-        UNISSUED_HANDLE_MESSAGE.to_string()
-    } else if written_as_a_token(handle) {
+/// The sentence any operation of the record surface reports for an entry carrying `handle`, a value
+/// the addressed queue holds no record under: a value written as one of those tokens is quoted
+/// back, and any other value earns the fixed invalid-input sentence — the same choice on every
+/// operation and on either record path.
+pub(crate) fn unresolvable_handle_message(handle: &str) -> String {
+    if written_as_a_token(handle) {
         quoted_handle_message(handle)
     } else {
         INPUT_HANDLE_INVALID_MESSAGE.to_string()
@@ -535,7 +525,7 @@ async fn a_malformed_queue_arn_is_refused_on_its_form() {
 ///
 /// One batch therefore carries several spellings of each form beside each other, so no slot's report
 /// can turn on the form a SIBLING slot carried or on where in the batch it sat: every slot is
-/// reported in the sentence its OWN value and the operation's family earn
+/// reported in the sentence its OWN value earns
 /// ([`unresolvable_handle_message`]).
 fn unissued_slot_handle(position: usize) -> String {
     match position % 6 {
@@ -551,7 +541,7 @@ fn unissued_slot_handle(position: usize) -> String {
     }
 }
 
-/// The sentence is the FAMILY's and the VALUE's, and not one batch size's nor one slot's: a batch
+/// The sentence is the VALUE's, and not one batch size's nor one slot's: a batch
 /// carrying one entry, a pair, and the ten its member admits report the same `ErrorCode` and the
 /// sentence each slot's own value earns, on every batch operation of the record surface.
 ///
@@ -609,7 +599,7 @@ async fn every_slot_of_a_batch_states_its_own_sentence_whatever_the_batch_carrie
                     "case {case}: expected {INVALID_ARGUMENT_EXCEPTION} in slot {position}, got \
                      {response}"
                 );
-                let expected = unresolvable_handle_message(operation, &carried);
+                let expected = unresolvable_handle_message(&carried);
                 assert_eq!(
                     slot["ErrorMessage"].as_str(),
                     Some(expected.as_str()),
@@ -622,14 +612,14 @@ async fn every_slot_of_a_batch_states_its_own_sentence_whatever_the_batch_carrie
 
 /// A batch entry whose receipt handle is not one the queue holds a record under is reported
 /// inside the 200, under the `ErrorCode` of the four its own member documents that is about the
-/// value the entry carried, and in the sentence the operation's family words that fault with — over
+/// value the entry carried, and in the sentence the FORM of that value earns — over
 /// every batch operation of the surface, every way a handle names no record, and every way a handle
 /// can be written.
 ///
-/// What selects that sentence is the FAMILY first: an acknowledgement words the whole class in one
-/// fixed sentence, while the visibility updates and the restore read the FORM of the value — a
+/// What selects that sentence is the FORM of the value and nothing else: a
 /// value written as one of the opaque tokens a receive hands a handle out as is quoted back, on
-/// either record path, and any other value earns their fixed invalid-input sentence. Which of
+/// either record path and from every operation, and any other value earns the fixed invalid-input
+/// sentence. Which of
 /// several handles was rejected is read off the `ReceiptHandle` the entry reports beside it either
 /// way.
 #[tokio::test]
@@ -690,7 +680,7 @@ async fn a_receipt_handle_the_queue_never_issued_fails_its_entry_rather_than_the
     for (row, handle) in handles {
         for (operation, template) in batch_operations() {
             let case = format!("{operation}/{row}");
-            let expected = unresolvable_handle_message(operation, &handle);
+            let expected = unresolvable_handle_message(&handle);
             let mut body = request(&template, &held);
             body["Entries"][0]["ReceiptHandle"] = json!(handle);
             let response = emulator.ok(&case, operation, &body).await;
@@ -724,19 +714,17 @@ async fn a_receipt_handle_the_queue_never_issued_fails_its_entry_rather_than_the
 const MAX_RECEIPT_HANDLE_LENGTH: usize = 1024;
 
 /// RULE read as an INVARIANT over the whole surface: the sentence an unresolvable receipt handle
-/// earns is selected by the operation's FAMILY and, for the visibility updates and the restore, by
-/// the FORM of the value the entry held — so the whole matrix of batch operations by value forms
+/// earns is selected by the FORM of the value the entry held and by nothing else
+/// — so the whole matrix of batch operations by value forms
 /// answers exactly the SET of sentences those inputs predict, and nothing else varies it: not the
-/// length of the value, not the operation inside a family and, for an acknowledgement, not the
-/// value at all.
+/// length of the value and not which operation of the surface the entry travelled to.
 ///
 /// The rows span what the rule generalises over in one pass — the five batch operations of the
 /// record surface, both record paths among them, and values written every way a caller can write
 /// one: a word, a value carrying characters no encoded token does, a complete encoded token, a
 /// token of the very form a receive mints, a single character of either form, a value at the
 /// longest the member admits, and a value that is ITSELF a sentence, so a case covers text that
-/// could be mistaken for a template. The assertion is on the SET of sentences the matrix produced,
-/// which is what a single collapsed message cannot satisfy.
+/// could be mistaken for a template. The assertion is on the SET of sentences the matrix produced.
 #[tokio::test]
 async fn each_family_words_every_value_form_as_its_own_rule_says() {
     let emulator = Emulator::new();
@@ -754,7 +742,7 @@ async fn each_family_words_every_value_form_as_its_own_rule_says() {
         "a".to_string(),
         "~".to_string(),
         longest,
-        UNISSUED_HANDLE_MESSAGE.to_string(),
+        INPUT_HANDLE_INVALID_MESSAGE.to_string(),
     ];
 
     let mut stated: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -762,7 +750,7 @@ async fn each_family_words_every_value_form_as_its_own_rule_says() {
     for value in &values {
         for (operation, template) in batch_operations() {
             let case = format!("{operation}/a value of {} characters", value.len());
-            predicted.insert(unresolvable_handle_message(operation, value));
+            predicted.insert(unresolvable_handle_message(value));
             let mut body = request(&template, &queue);
             body["Entries"][0]["ReceiptHandle"] = json!(value);
             let response = emulator.ok(&case, operation, &body).await;
@@ -778,7 +766,7 @@ async fn each_family_words_every_value_form_as_its_own_rule_says() {
                     panic!("case {case}: expected a sentence on the entry, got {response}")
                 })
                 .to_string();
-            let expected = unresolvable_handle_message(operation, value);
+            let expected = unresolvable_handle_message(value);
             assert_eq!(
                 message, expected,
                 "case {case}: expected {expected:?}, got {message:?}"
@@ -790,6 +778,6 @@ async fn each_family_words_every_value_form_as_its_own_rule_says() {
     assert_eq!(
         stated, predicted,
         "case \"every batch operation by every value form\": expected exactly the sentences the \
-         family and the value form predict, got {stated:?}"
+         value form predicts, got {stated:?}"
     );
 }

@@ -557,7 +557,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: crate::state::StreamStatus::Creating,
             pending: Some((
                 crate::state::PendingTransition::Activate,
-                now + crate::state::CREATION_SETTLE_DELAY,
+                now + crate::state::TRANSITION_DELAY,
             )),
             stream_type,
             version_id: 1,
@@ -783,12 +783,19 @@ fn role_arns(input: &CreateDeliveryStreamInput, configured: ConfiguredSource) ->
     crate::state::distinct_role_arns(found)
 }
 
-/// The member every destination configuration names its Amazon S3 bucket by, and the
-/// member the nested configuration a destination delivers or backs up through is carried
-/// at. Spelled as the model declares them, because [`at`] is what re-cases a path.
+/// The member every destination configuration names its Amazon S3 bucket by, the members a
+/// location's custom object-key prefixes are carried at, and the member the nested
+/// configuration a destination delivers or backs up through is carried at. Spelled as the
+/// model declares them, because [`at`] is what re-cases a path.
 const BUCKET_ARN_MEMBER: &str = "BucketARN";
+const PREFIX_MEMBER: &str = "Prefix";
+const ERROR_OUTPUT_PREFIX_MEMBER: &str = "ErrorOutputPrefix";
 const S3_CONFIGURATION_MEMBER: &str = "S3Configuration";
 const S3_BACKUP_CONFIGURATION_MEMBER: &str = "S3BackupConfiguration";
+
+/// The member an Apache Iceberg Tables destination is submitted at, spelled as the model
+/// declares it.
+const ICEBERG_DESTINATION_MEMBER: &str = "IcebergDestinationConfiguration";
 
 /// The dotted path a member of a nested configuration is submitted at, spelled by the
 /// framework's own path builder so a refusal this handler states names the member exactly
@@ -798,151 +805,217 @@ fn at(members: &[&str]) -> String {
     path::join(&segments)
 }
 
-/// Every Amazon S3 bucket ARN the create names, each at the dotted path it was submitted
-/// at.
+/// The members of the Amazon S3 locations a create names that this handler judges against a
+/// modelled `@pattern` the request boundary could not apply, each at the dotted path it was
+/// submitted at.
 ///
-/// The same collection as [`role_arns`], over the other resource a destination
-/// configuration names: an object Firehose delivers goes to the bucket of a `BucketARN`,
-/// whichever member of whichever destination type carried it — a plain or extended Amazon
-/// S3 destination's own, the `S3Configuration` every other destination kind delivers or
-/// backs up through, and an extended or Redshift destination's `S3BackupConfiguration` —
-/// so the gate is over all of them rather than over the destination's own bucket alone.
-/// Every one is the modelled `BucketARN` shape, so one rule answers for them all.
-fn bucket_arns<'a>(input: &'a CreateDeliveryStreamInput) -> Vec<(String, &'a str)> {
-    let mut found: Vec<(String, &str)> = Vec::new();
-    let mut bucket = |members: &[&str], bucket_arn: &'a str| {
-        found.push((at(members), bucket_arn));
-    };
+/// Collected by ONE walk ([`s3_members`]) over every location a destination configures, so a
+/// location is read for all of its judged members at once and no destination kind can be
+/// judged by one of these rules and skipped by the other.
+#[derive(Default)]
+struct S3Members<'a> {
+    /// Every Amazon S3 bucket ARN the create names. Every one is the modelled `BucketARN`
+    /// shape, so one rule answers for them all.
+    bucket_arns: Vec<(String, &'a str)>,
+    /// Every custom object-key prefix the create names — `Prefix` and `ErrorOutputPrefix`,
+    /// both of them targeting a shape whose expression is an unanchored run of any
+    /// character, so one rule answers for them all too.
+    prefixes: Vec<(String, &'a str)>,
+}
 
-    if let Some(config) = input.s3_destination_configuration.as_ref() {
-        bucket(
-            &["S3DestinationConfiguration", BUCKET_ARN_MEMBER],
+impl<'a> S3Members<'a> {
+    /// Take the judged members of one `S3DestinationConfiguration`, submitted at `at`.
+    fn location(&mut self, at: &[&str], config: &'a S3DestinationConfiguration) {
+        self.members(
+            at,
             &config.bucket_arn,
+            config.prefix.as_deref(),
+            config.error_output_prefix.as_deref(),
         );
     }
+
+    /// Take them value by value, for the EXTENDED Amazon S3 destination, which declares the
+    /// same members under a shape of its own.
+    fn members(
+        &mut self,
+        at: &[&str],
+        bucket_arn: &'a str,
+        prefix: Option<&'a str>,
+        error_output_prefix: Option<&'a str>,
+    ) {
+        self.bucket_arns
+            .push((member_at(at, BUCKET_ARN_MEMBER), bucket_arn));
+        self.prefix(at, PREFIX_MEMBER, prefix);
+        self.prefix(at, ERROR_OUTPUT_PREFIX_MEMBER, error_output_prefix);
+    }
+
+    /// Take one prefix member, when the configuration carries a value there: a member the
+    /// request left out carries no value to judge.
+    fn prefix(&mut self, at: &[&str], member: &str, prefix: Option<&'a str>) {
+        if let Some(prefix) = prefix {
+            self.prefixes.push((member_at(at, member), prefix));
+        }
+    }
+}
+
+/// The dotted path of `member` inside the configuration submitted at `location`.
+fn member_at(location: &[&str], member: &str) -> String {
+    let mut members: Vec<&str> = location.to_vec();
+    members.push(member);
+    at(&members)
+}
+
+/// Every Amazon S3 location the create configures, read for the members above.
+///
+/// The same collection as [`role_arns`], over the other resources and values a destination
+/// configuration names: an object Firehose delivers goes to the bucket of a `BucketARN`
+/// under the key its prefixes build, whichever member of whichever destination type carried
+/// them — a plain or extended Amazon S3 destination's own, the `S3Configuration` every other
+/// destination kind delivers or backs up through, an extended or Redshift destination's
+/// `S3BackupConfiguration`, and the per-table error output prefix an Apache Iceberg
+/// destination's tables report their own failures under — so the gate is over all of them
+/// rather than over the destination's own location alone.
+fn s3_members(input: &CreateDeliveryStreamInput) -> S3Members<'_> {
+    let mut found = S3Members::default();
+
+    if let Some(config) = input.s3_destination_configuration.as_ref() {
+        found.location(&[S3_DESTINATION_MEMBER], config);
+    }
     if let Some(config) = input.extended_s3_destination_configuration.as_ref() {
-        bucket(
-            &["ExtendedS3DestinationConfiguration", BUCKET_ARN_MEMBER],
+        found.members(
+            &[EXTENDED_S3_DESTINATION_MEMBER],
             &config.bucket_arn,
+            config.prefix.as_deref(),
+            config.error_output_prefix.as_deref(),
         );
         if let Some(backup) = config.s3_backup_configuration.as_ref() {
-            bucket(
+            found.location(
                 &[
-                    "ExtendedS3DestinationConfiguration",
+                    EXTENDED_S3_DESTINATION_MEMBER,
                     S3_BACKUP_CONFIGURATION_MEMBER,
-                    BUCKET_ARN_MEMBER,
                 ],
-                &backup.bucket_arn,
+                backup,
             );
         }
     }
     if let Some(config) = input.redshift_destination_configuration.as_ref() {
-        bucket(
-            &[
-                "RedshiftDestinationConfiguration",
-                S3_CONFIGURATION_MEMBER,
-                BUCKET_ARN_MEMBER,
-            ],
-            &config.s3_configuration.bucket_arn,
+        found.location(
+            &["RedshiftDestinationConfiguration", S3_CONFIGURATION_MEMBER],
+            &config.s3_configuration,
         );
         if let Some(backup) = config.s3_backup_configuration.as_ref() {
-            bucket(
+            found.location(
                 &[
                     "RedshiftDestinationConfiguration",
                     S3_BACKUP_CONFIGURATION_MEMBER,
-                    BUCKET_ARN_MEMBER,
                 ],
-                &backup.bucket_arn,
+                backup,
             );
         }
     }
     if let Some(config) = input.elasticsearch_destination_configuration.as_ref() {
-        bucket(
+        found.location(
             &[
                 "ElasticsearchDestinationConfiguration",
                 S3_CONFIGURATION_MEMBER,
-                BUCKET_ARN_MEMBER,
             ],
-            &config.s3_configuration.bucket_arn,
+            &config.s3_configuration,
         );
     }
     if let Some(config) = input
         .amazonopensearchservice_destination_configuration
         .as_ref()
     {
-        bucket(
+        found.location(
             &[
                 "AmazonopensearchserviceDestinationConfiguration",
                 S3_CONFIGURATION_MEMBER,
-                BUCKET_ARN_MEMBER,
             ],
-            &config.s3_configuration.bucket_arn,
+            &config.s3_configuration,
         );
     }
     if let Some(config) = input.splunk_destination_configuration.as_ref() {
-        bucket(
-            &[
-                "SplunkDestinationConfiguration",
-                S3_CONFIGURATION_MEMBER,
-                BUCKET_ARN_MEMBER,
-            ],
-            &config.s3_configuration.bucket_arn,
+        found.location(
+            &["SplunkDestinationConfiguration", S3_CONFIGURATION_MEMBER],
+            &config.s3_configuration,
         );
     }
     if let Some(config) = input.http_endpoint_destination_configuration.as_ref() {
-        bucket(
+        found.location(
             &[
-                "HttpEndpointDestinationConfiguration",
+                HTTP_ENDPOINT_DESTINATION_MEMBER,
                 S3_CONFIGURATION_MEMBER,
-                BUCKET_ARN_MEMBER,
             ],
-            &config.s3_configuration.bucket_arn,
+            &config.s3_configuration,
         );
     }
     if let Some(config) = input
         .amazon_open_search_serverless_destination_configuration
         .as_ref()
     {
-        bucket(
+        found.location(
             &[
                 "AmazonOpenSearchServerlessDestinationConfiguration",
                 S3_CONFIGURATION_MEMBER,
-                BUCKET_ARN_MEMBER,
             ],
-            &config.s3_configuration.bucket_arn,
+            &config.s3_configuration,
         );
     }
     if let Some(config) = input.snowflake_destination_configuration.as_ref() {
-        bucket(
-            &[
-                "SnowflakeDestinationConfiguration",
-                S3_CONFIGURATION_MEMBER,
-                BUCKET_ARN_MEMBER,
-            ],
-            &config.s3_configuration.bucket_arn,
+        found.location(
+            &["SnowflakeDestinationConfiguration", S3_CONFIGURATION_MEMBER],
+            &config.s3_configuration,
         );
     }
     if let Some(config) = input.iceberg_destination_configuration.as_ref() {
-        bucket(
-            &[
-                "IcebergDestinationConfiguration",
-                S3_CONFIGURATION_MEMBER,
-                BUCKET_ARN_MEMBER,
-            ],
-            &config.s3_configuration.bucket_arn,
+        found.location(
+            &[ICEBERG_DESTINATION_MEMBER, S3_CONFIGURATION_MEMBER],
+            &config.s3_configuration,
         );
+        // A destination table reports its own failures under a prefix of its own ("the table
+        // specific S3 error output prefix" — `DestinationTableConfiguration$\
+        // S3ErrorOutputPrefix`), which targets the same modelled shape as every other error
+        // output prefix, so it is judged as one — at the position in the list it was
+        // submitted at.
+        for (index, table) in config
+            .destination_table_configuration_list
+            .iter()
+            .flatten()
+            .enumerate()
+        {
+            if let Some(prefix) = table.s3_error_output_prefix.as_deref() {
+                found.prefixes.push((
+                    path::join(&[
+                        path::member(ICEBERG_DESTINATION_MEMBER),
+                        path::member("DestinationTableConfigurationList"),
+                        path::element(index + 1),
+                        path::member("S3ErrorOutputPrefix"),
+                    ]),
+                    prefix,
+                ));
+            }
+        }
     }
 
     found
+}
+
+/// Every Amazon S3 bucket ARN the create names, each at the dotted path it was submitted
+/// at — the half of [`s3_members`] the resources a destination names are resolved from.
+fn bucket_arns(input: &CreateDeliveryStreamInput) -> Vec<(String, &str)> {
+    s3_members(input).bucket_arns
 }
 
 /// Every constraint of the destination configuration this handler judges itself, in the
 /// order the destination's own shape declares the members they sit at: the members the model
 /// constrains to a non-blank value — an HTTP endpoint's name and the attribute names of its
 /// request configuration, which that shape declares ahead of its `S3Configuration` — and
-/// then every `BucketARN` the create names ([`bucket_arns`] walks the destinations in the
-/// input shape's own declaration order).
+/// then every member of every Amazon S3 location the create names, the `BucketARN` each
+/// location is named by ahead of the custom object-key prefixes it writes objects under, as
+/// the `S3DestinationConfiguration` shape declares them ([`s3_members`] walks the
+/// destinations in the input shape's own declaration order).
 fn configuration_violations(input: &CreateDeliveryStreamInput) -> Vec<Violation> {
+    let s3 = s3_members(input);
     crate::service::non_blank_violations(crate::service::non_blank_http_endpoint_members(
         HTTP_ENDPOINT_DESTINATION_MEMBER,
         input
@@ -955,7 +1028,8 @@ fn configuration_violations(input: &CreateDeliveryStreamInput) -> Vec<Violation>
             .and_then(|config| config.request_configuration.as_ref()),
     ))
     .into_iter()
-    .chain(crate::service::bucket_arn_violations(bucket_arns(input)))
+    .chain(crate::service::bucket_arn_violations(s3.bucket_arns))
+    .chain(crate::service::prefix_violations(s3.prefixes))
     .collect()
 }
 

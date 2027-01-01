@@ -302,6 +302,19 @@ impl TagWriteRefusal {
     }
 }
 
+/// What a group CREATE answers a tag whose `ResourceType` names a kind of resource this
+/// service does not tag: the value the request sent, and nothing else.
+///
+/// The same rule the two tag-WRITING operations hold the member to
+/// ([`TagWriteRefusal::UnsupportedResourceType`]) — "the only supported value is
+/// `auto-scaling-group`" (`smithy_query(query="doc",shape="Tag",member="ResourceType")`) — in
+/// the wording the create's own recorded refusal states it in: the opening clause alone, where
+/// those two close with the type they accept.
+#[must_use]
+pub fn invalid_tag_resource_type_message(resource_type: &str) -> String {
+    format!("Invalid resourceType: {resource_type}")
+}
+
 /// The most tags ONE call that writes a group's tags may carry.
 ///
 /// A group carries at most [`MAX_TAGS_PER_GROUP`] tags, so a call stating more than that many

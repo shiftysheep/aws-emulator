@@ -331,7 +331,11 @@ pub(crate) fn policy_name(member: &str) -> String {
 }
 
 /// The `(Name, Priority)` of each cipher of one policy member, in the reported order.
-fn reported_ciphers(member: &str) -> Vec<(String, String)> {
+///
+/// `pub(crate)` because the suite that spells each published policy's document out
+/// (`all/ssl_policy_published_documents.rs`) reads a policy's ciphers the same way, so one
+/// reader serves both.
+pub(crate) fn reported_ciphers(member: &str) -> Vec<(String, String)> {
     members(member, "Ciphers")
         .iter()
         .map(|cipher| {

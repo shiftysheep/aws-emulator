@@ -944,10 +944,12 @@ pub mod messages {
     pub const DELETE_SCHEMA_MAPPING_SUCCESS: &str = "SchemaMapping Deleted.";
 
     /// `DeleteMatchingWorkflowOutput$message` — modelled @required, target `String`,
-    /// doc "A successful operation message". Not itself recorded; it is this
-    /// operation's own constant, spelled with the resource type the API uses, in the
-    /// same form as the recorded [`DELETE_SCHEMA_MAPPING_SUCCESS`].
-    pub const DELETE_MATCHING_WORKFLOW_SUCCESS: &str = "MatchingWorkflow Deleted.";
+    /// doc "A successful operation message". The value is this fixed service string,
+    /// observed on the wire from AWS: the resource type the API uses followed by a
+    /// LOWERCASE `deleted.`, which is not the casing of the recorded
+    /// [`DELETE_SCHEMA_MAPPING_SUCCESS`] — each delete path's text is its own and is
+    /// never derived from another's, however alike the two deletes are.
+    pub const DELETE_MATCHING_WORKFLOW_SUCCESS: &str = "MatchingWorkflow deleted.";
 
     /// `GetSchemaMapping`'s `ResourceNotFoundException$message` (HTTP 404). AWS
     /// answers this constant and does NOT name the schema that was asked for.
@@ -1117,17 +1119,18 @@ pub mod messages {
     pub const START_ID_MAPPING_JOB_ALREADY_RUNNING: &str =
         "IdMappingWorkflow is currently running";
 
-    /// `GetIdMappingJob`'s `ResourceNotFoundException$message` (HTTP 404) when the
-    /// `workflowName` names no ID mapping workflow. This reader's own constant: not
-    /// recorded, so it stands on the `<ResourceType> Not Found` form this API's readers
-    /// use rather than on any other operation's observed text.
-    pub const GET_ID_MAPPING_JOB_WORKFLOW_NOT_FOUND: &str = "IdMappingWorkflow Not Found";
-
-    /// `GetIdMappingJob`'s `ResourceNotFoundException$message` (HTTP 404) when the
-    /// workflow exists but holds no job of the requested `jobId` — including a job id
-    /// that belongs to ANOTHER workflow, which this workflow does not have. This
-    /// reader's own constant, naming the resource type that was not found.
-    pub const GET_ID_MAPPING_JOB_NOT_FOUND: &str = "IdMappingJob Not Found";
+    /// `GetIdMappingJob`'s `ResourceNotFoundException$message` (HTTP 404) for a `jobId`
+    /// the addressed workflow holds no job for — a job id of another workflow, one of a
+    /// workflow that was deleted, or one no workflow of the account ever held.
+    ///
+    /// AWS's own text for this miss, a TEMPLATE over the request: the resource this
+    /// reader addresses is the JOB, so the refusal names the job that was asked for —
+    /// the `jobId` @httpLabel verbatim — and not the workflow label beside it, which is
+    /// what lets a caller polling a job id tell this refusal from any other. The
+    /// template is the rule: any job id goes through it unchanged.
+    pub fn get_id_mapping_job_not_found(job_id: &str) -> String {
+        format!("ID Mapping job ID: {job_id} not found")
+    }
 
     /// `ListIdMappingJobs`'s `ResourceNotFoundException$message` (HTTP 404) when the
     /// `workflowName` names no ID mapping workflow. The jobs are listed ON a workflow,
@@ -1143,12 +1146,14 @@ pub mod messages {
 
     /// `DeleteIdMappingWorkflowOutput$message` — modelled @required, target `String`,
     /// doc "A successful operation message"
-    /// (`smithy_query(query="operation",operation="DeleteIdMappingWorkflow")`). Not
-    /// itself recorded; it is this operation's own constant, spelled with the resource
-    /// type the API uses, in the same form as the recorded
+    /// (`smithy_query(query="operation",operation="DeleteIdMappingWorkflow")`). The
+    /// value is this fixed service string, observed on the wire from AWS: the resource
+    /// type the API uses followed by a LOWERCASE `deleted.`, the same form as
+    /// [`DELETE_MATCHING_WORKFLOW_SUCCESS`] and the recorded
+    /// [`DELETE_ID_NAMESPACE_SUCCESS`] and NOT the casing of the recorded
     /// [`DELETE_SCHEMA_MAPPING_SUCCESS`]. It carries nothing of the record that was
     /// removed.
-    pub const DELETE_ID_MAPPING_WORKFLOW_SUCCESS: &str = "IdMappingWorkflow Deleted.";
+    pub const DELETE_ID_MAPPING_WORKFLOW_SUCCESS: &str = "IdMappingWorkflow deleted.";
 
     /// `DeleteIdMappingWorkflow`'s `ResourceNotFoundException$message` (HTTP 404) — the
     /// refusal its own doc describes ("This operation returns a
@@ -1771,47 +1776,6 @@ pub fn stored_output_source_config(mut sources: Vec<OutputSource>) -> Vec<Output
             .get_or_insert(DEFAULT_APPLY_NORMALIZATION);
     }
     sources
-}
-
-/// The order this service STATES the `IdNamespaceType` value set in when it refuses a
-/// value outside it.
-///
-/// A service states an enum's value set in its own published order, which is not the
-/// order that set reaches a refusal in (the order the MODEL declares the enum's members
-/// in): `IdNamespaceType` is declared `SOURCE, TARGET`
-/// (`smithy_query(query="shape",shape="IdNamespaceType")`), and the refusal of a value
-/// outside it lists the set in THIS order. It is FIXED text — no member of the request
-/// and nothing in the store varies it.
-///
-/// It holds exactly the values the model declares for that enum, reordered and nothing
-/// else, which the `enum_value_set_order` suite pins against
-/// `crate::ops::types::ID_NAMESPACE_TYPE_VALUES`.
-pub const ID_NAMESPACE_TYPE_VALUE_SET: [&str; 2] = ["TARGET", "SOURCE"];
-
-/// Every enum value set this service publishes an order for.
-///
-/// One row per enum whose stated order is known to differ from its declaration order;
-/// a value set absent from this table is stated as the model declares it, because this
-/// service has shown no other order for it.
-const PUBLISHED_ENUM_VALUE_SETS: &[&[&str]] = &[&ID_NAMESPACE_TYPE_VALUE_SET];
-
-/// The order this service states `values` in, when `values` is the value set of an
-/// enum whose order it publishes ([`PUBLISHED_ENUM_VALUE_SETS`]); `None` for any other
-/// value set.
-///
-/// An enum is recognised by its value SET rather than by the member that carried the
-/// rejected value, so every member targeting one enum — of any operation, at any depth
-/// — states that enum's set in the one order, and a set this service publishes no
-/// order for keeps the order it was presented in. The match is on membership and size,
-/// never on position, so a model revision that reordered its own declaration of the
-/// same enum would still be stated in the published order.
-pub fn published_enum_value_set(values: &[String]) -> Option<&'static [&'static str]> {
-    PUBLISHED_ENUM_VALUE_SETS.iter().copied().find(|published| {
-        published.len() == values.len()
-            && published
-                .iter()
-                .all(|value| values.iter().any(|presented| presented == value))
-    })
 }
 
 /// What the comparison value of a matching key joins its fields' values with.

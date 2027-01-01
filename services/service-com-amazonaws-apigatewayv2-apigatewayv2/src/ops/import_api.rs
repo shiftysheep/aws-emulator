@@ -641,8 +641,12 @@ const AUTH_EXTENSION: &str = "x-amazon-apigateway-auth";
 /// The catalog is the root fields of the OpenAPI 3.0/3.1 Document Object and the Swagger
 /// 2.0 Object that are neither read above nor `info`/`paths`/`openapi`/`swagger`/`servers`
 /// (OpenAPI 3) or `basePath` (Swagger 2.0).
+///
+/// `components` is NOT one of them: the import DOES read it — the schemes its
+/// `securitySchemes` catalogue declares become this api's authorizers — so the object is
+/// walked and the keys of it that are read over are reported one by one
+/// ([`ignored_component_keys`]).
 const IGNORED_DOCUMENT_MEMBERS: &[&str] = &[
-    "components",
     "consumes",
     "definitions",
     "externalDocs",
@@ -656,6 +660,21 @@ const IGNORED_DOCUMENT_MEMBERS: &[&str] = &[
     "tags",
     "webhooks",
 ];
+
+/// The keys of an OpenAPI Operation Object that configure something an HTTP api's route has
+/// no member for, so an import carries them over as nothing and reports each one it meets in
+/// `ImportInfo`.
+///
+/// `requestBody` declares the body the operation accepts and the schema it is held to. An HTTP
+/// api validates no body against a schema — it holds no models at all ("Currently, Models are
+/// not permitted for APIs with a protocol type of HTTP", `crate::state::protocol_restriction`)
+/// — so the declaration configures nothing and the caller is told it was discarded.
+///
+/// The rest of the Operation Object is either READ (`security`, the integration extension and
+/// the authorization extension) or DESCRIBES the operation for a human reader (`summary`,
+/// `description`, `operationId`, `tags`, `externalDocs`, `responses`, `deprecated`), which the
+/// import carries over without reporting — nothing was configured by it to discard.
+const IGNORED_OPERATION_KEYS: &[&str] = &["requestBody"];
 
 /// The `PayloadFormatVersion` an imported integration carries when its extension names
 /// none.
@@ -1419,6 +1438,18 @@ fn read_definition(document: &Node, basepath: BasePathMode) -> Result<ImportedAp
             })
             .collect(),
     };
+    // `components` is read rather than ignored whole — the schemes its `securitySchemes`
+    // catalogue declares become this api's authorizers below — so every OTHER key it declares
+    // (the reusable schemas, parameters and examples an HTTP api holds no resource for) is
+    // carried over as nothing and reported under the object's own location, which is what
+    // `ImportApi$ImportInfo` tells a caller: \"particular properties of your OpenAPI definition
+    // which are ignored during import\".
+    for key in ignored_component_keys(document) {
+        report(
+            &mut definition.import_info,
+            ignored_key_message(COMPONENTS_MEMBER, key),
+        );
+    }
 
     // The document's SECURITY, read before the paths that name it: each scheme either
     // describes an authorizer this control plane can build — which the methods naming that
@@ -1550,6 +1581,23 @@ fn read_definition(document: &Node, basepath: BasePathMode) -> Result<ImportedAp
                 );
                 continue;
             }
+            // Every key of the operation that configures something an HTTP api's route has no
+            // member for is carried over as nothing and reported as ignored under the location
+            // the document wrote it at ([`IGNORED_OPERATION_KEYS`]). Nothing is FORMATTED once
+            // the report is full, for the reason the integration extension's own keys are not:
+            // the location is as long as the path the document wrote.
+            if definition.import_info.len() < MAX_REPORTED_MESSAGES {
+                let location = format!("paths.{path}.{declared}");
+                for key in ignored_operation_keys(declaration) {
+                    report(
+                        &mut definition.import_info,
+                        ignored_key_message(&location, key),
+                    );
+                    if definition.import_info.len() >= MAX_REPORTED_MESSAGES {
+                        break;
+                    }
+                }
+            }
             let integration = match declaration.member(INTEGRATION_EXTENSION) {
                 Some(extension) => {
                     // Every key the extension declares that an HTTP api's integration has
@@ -1588,13 +1636,12 @@ fn read_definition(document: &Node, basepath: BasePathMode) -> Result<ImportedAp
                     }
                 }
                 None => {
-                    // The route is still imported: a route with no `Target` is a route an
-                    // HTTP api may hold, and `CreateIntegration`/`UpdateRoute` is what
-                    // wires one up afterwards.
-                    report(
-                        &mut definition.warnings,
-                        format!("No integration defined for route '{route_key}'"),
-                    );
+                    // An operation that declares no integration extension is imported as a
+                    // route with no `Target`, which is a route an HTTP api may hold, and
+                    // `CreateIntegration`/`UpdateRoute` is what wires one up afterwards.
+                    // NOTHING is reported for it: the definition asked for nothing the import
+                    // could not do, so there is no warning to make `FailOnWarnings` refuse a
+                    // document whose routes are declared ahead of their backends.
                     None
                 }
             };
@@ -1925,6 +1972,47 @@ fn integration_warning(method: &str, path: &str, reason: &str) -> String {
 /// as nothing, naming the location the document wrote it at.
 fn ignored_key_message(location: &str, key: &str) -> String {
     format!("{location}: key [{key}] will be ignored by API Gateway")
+}
+
+/// The keys the document's `components` object declares that the import reads over, in the
+/// order they are REPORTED.
+///
+/// The object itself is READ — its `securitySchemes` catalogue is where a definition declares
+/// the schemes its operations name ([`SECURITY_SCHEMES_MEMBER`]) — so what is reported is every
+/// other key under it: the reusable schemas, parameters, responses and examples an OpenAPI
+/// document factors out, none of which an HTTP api holds a resource for.
+///
+/// Reported in key order rather than the document's, for the reason
+/// [`ignored_integration_keys`] is: what an import reports for an object is a function of the
+/// SET of keys it declares, so the same keys laid out differently report the same entries in the
+/// same order, whichever way the JSON reader this crate is built with carries a mapping.
+fn ignored_component_keys(document: &Node) -> Vec<&str> {
+    let Some(components) = document.member(COMPONENTS_MEMBER) else {
+        return Vec::new();
+    };
+    let mut reported: Vec<&str> = components
+        .entries()
+        .unwrap_or_default()
+        .iter()
+        .map(|(key, _)| key.as_str())
+        .filter(|key| *key != SECURITY_SCHEMES_MEMBER)
+        .collect();
+    reported.sort_unstable();
+    reported
+}
+
+/// The keys one OPERATION of the document declares that configure nothing an HTTP api's route
+/// holds ([`IGNORED_OPERATION_KEYS`]), in the order that catalog lists them.
+///
+/// The catalog's own order is the reported one, for the reason [`ignored_component_keys`]'s key
+/// order is: the report follows the SET of keys the operation declares and not the order the
+/// submitted document happens to write them in.
+fn ignored_operation_keys(declaration: &Node) -> Vec<&'static str> {
+    IGNORED_OPERATION_KEYS
+        .iter()
+        .copied()
+        .filter(|key| declaration.member(key).is_some())
+        .collect()
 }
 
 /// The keys an integration extension declares that an HTTP api's integration has no member

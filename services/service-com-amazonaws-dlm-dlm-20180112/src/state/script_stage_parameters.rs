@@ -55,8 +55,12 @@ const PRE_STAGE: &str = "PRE";
 
 /// How a refusal names the member that carries the script sets, relative to the
 /// schedule carrying it, as every other schedule refusal names a nested member.
-const CREATE_RULE: &str = "CreateRule";
-const SCRIPTS: &str = "Scripts";
+///
+/// Read by [`super::execution_handler_document`] too, which refuses a script set
+/// for the document its handler names: both refusals point a caller at the same
+/// member, so both spell it from these.
+pub(super) const CREATE_RULE: &str = "CreateRule";
+pub(super) const SCRIPTS: &str = "Scripts";
 
 /// The script-set member the documented sentence supports for a pre script
 /// alone.

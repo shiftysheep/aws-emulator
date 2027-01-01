@@ -730,10 +730,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(state::invalid_route_table_id_not_found(route_table_id));
             };
             if route_table.vpc_id.as_deref() != Some(vpc_id.as_str()) {
-                return Err(state::invalid_parameter_value(format!(
-                    "route table {route_table_id} and VPC {vpc_id} belong to different \
-                     networks"
-                )));
+                return Err(state::resource_not_in_vpc(route_table_id, &vpc_id));
             }
         }
         // The destination of the route a gateway endpoint adds to each table it is associated

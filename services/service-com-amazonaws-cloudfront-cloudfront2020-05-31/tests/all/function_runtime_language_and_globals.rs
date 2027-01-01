@@ -20,11 +20,18 @@
 //!    refused as the KIND of failure it is — a type error naming the algorithm the caller
 //!    asked for, verbatim — so code that branches on the kind of error it caught, or reports
 //!    which algorithm was refused, reads both off the error.
+//! 4. The earlier runtime NAMES an identifier its diagnostic is about the same way wherever the
+//!    diagnostic comes from: the identifier in double quotes, followed by the one-based line of
+//!    the submitted code it stands on. So a run of code that reads an identifier that runtime
+//!    defines nothing for reports `ReferenceError: "<identifier>" is not defined in <line>`,
+//!    exactly as a parse that stopped at a token reports that token and its line (rule 2).
 //!
 //! The rows differ along what each rule generalises over: WHICH encoding a buffer is written in
 //! and read back under, which way the conversion goes, which `Buffer` call is made; WHERE in
-//! the submitted code the later language's token appears and WHICH of the two tokens it is; and
-//! WHICH algorithm name is refused, including one differing only in case from a named one.
+//! the submitted code the later language's token appears and WHICH of the two tokens it is;
+//! WHICH algorithm name is refused, including one differing only in case from a named one; and
+//! WHICH identifier is read, WHERE in the code it is read, and what else of the text spells the
+//! same word.
 
 use ::serde_json::Value as Json;
 use smithy_server_runtime::MultiServiceRouter;
@@ -253,7 +260,9 @@ async fn the_later_runtime_provides_the_buffer_built_in() {
         );
         assert_eq!(
             earlier.error,
-            format!("{FUNCTION_FAILED_SENTENCE}ReferenceError: Buffer is not defined"),
+            format!(
+                "{FUNCTION_FAILED_SENTENCE}ReferenceError: \"Buffer\" is not defined in 2"
+            ),
             "case {case}: expected the earlier runtime to report Buffer as undefined, got {:?}",
             earlier.error
         );
@@ -425,6 +434,157 @@ async fn an_algorithm_the_crypto_module_does_not_name_is_refused_by_kind_and_nam
         assert_eq!(
             caught, expected,
             "case {case}: expected the code to catch {expected:?}, got {caught:?}"
+        );
+    }
+}
+
+/// Every reading of an identifier the earlier runtime defines nothing for, with the identifier
+/// it names and the line it must point at — the rows of rule 4.
+///
+/// (the case, the code, the identifier, the line of its first reading).
+fn undefined_identifier_table() -> Vec<(&'static str, String, &'static str, usize)> {
+    vec![
+        (
+            "an identifier read before the handler is declared",
+            "var held = absentOnFirstLine;\n\
+             function handler(event) {\n\
+             \x20   return event.request;\n\
+             }\n"
+                .to_string(),
+            "absentOnFirstLine",
+            1,
+        ),
+        (
+            "an identifier read inside the handler",
+            "function handler(event) {\n\
+             \x20   var held = absentInsideHandler;\n\
+             \x20   return event.request;\n\
+             }\n"
+                .to_string(),
+            "absentInsideHandler",
+            2,
+        ),
+        (
+            // A comment that spells the word is TEXT: the line the diagnostic points at is the
+            // line the identifier is READ on.
+            "an identifier a comment names before it is read",
+            "function handler(event) {\n\
+             \n\
+             \x20   // absentAfterComment is read on the line below\n\
+             \x20   var held = absentAfterComment;\n\
+             \x20   return event.request;\n\
+             }\n"
+                .to_string(),
+            "absentAfterComment",
+            4,
+        ),
+        (
+            "an identifier a string spells before it is read",
+            "function handler(event) {\n\
+             \x20   var label = 'absentAfterString';\n\
+             \x20   return absentAfterString;\n\
+             }\n"
+                .to_string(),
+            "absentAfterString",
+            3,
+        ),
+        (
+            // A MEMBER of that name is a member of an object, read without failing at all; the
+            // identifier itself is read on the line after it.
+            "a member of the event spelled the same way",
+            "function handler(event) {\n\
+             \x20   var held = event.absentAsMember;\n\
+             \x20   return absentAsMember;\n\
+             }\n"
+                .to_string(),
+            "absentAsMember",
+            3,
+        ),
+        (
+            "an identifier read twice",
+            "function handler(event) {\n\
+             \x20   var first = absentTwice;\n\
+             \x20   var second = absentTwice;\n\
+             \x20   return event.request;\n\
+             }\n"
+                .to_string(),
+            "absentTwice",
+            2,
+        ),
+        (
+            // The global the later runtime provides and this one does not, read as the base of
+            // a member call on the third line.
+            "the buffer built-in called on the third line",
+            "function handler(event) {\n\
+             \x20   var text = event.request.uri;\n\
+             \x20   var bytes = Buffer.from(text, 'utf8');\n\
+             \x20   return event.request;\n\
+             }\n"
+                .to_string(),
+            "Buffer",
+            3,
+        ),
+    ]
+}
+
+/// RULE 4: a run under the earlier runtime that reads an identifier nothing defines is reported
+/// as that runtime names one — the identifier in double quotes and the line of the submitted code
+/// it is read on — and produces no event object. The later runtime, whose engine gives its own
+/// account of the same raise, reports the kind of failure it was and the identifier it was
+/// about; this suite pins the earlier runtime's WORDING, which is the one that differs.
+#[tokio::test]
+async fn the_earlier_runtime_names_an_undefined_identifier_and_its_line() {
+    let router = emulator();
+
+    for (index, (case, code, identifier, line)) in
+        undefined_identifier_table().into_iter().enumerate()
+    {
+        let earlier = ran(
+            &router,
+            case,
+            &format!("undefined_identifier_earlier_{index}"),
+            RUNTIME_EARLIER,
+            &code,
+        )
+        .await;
+        let expected = format!(
+            "{FUNCTION_FAILED_SENTENCE}ReferenceError: \"{identifier}\" is not defined in {line}"
+        );
+        assert_eq!(
+            earlier.error, expected,
+            "case {case}: expected {expected:?}, got {:?}",
+            earlier.error
+        );
+        assert_eq!(
+            earlier.output, EMPTY_EVENT_OBJECT,
+            "case {case}: a run that failed returned no event object, got {:?}",
+            earlier.output
+        );
+
+        // The SAME code under the later runtime: whatever that runtime's own engine defines, a
+        // reading it cannot resolve is still reported as a reference to the identifier the code
+        // named — and code whose identifier that runtime DOES define (the buffer built-in) runs.
+        let later = ran(
+            &router,
+            case,
+            &format!("undefined_identifier_later_{index}"),
+            RUNTIME_LATER,
+            &code,
+        )
+        .await;
+        if identifier == "Buffer" {
+            assert_eq!(
+                later.error, "",
+                "case {case}: the later runtime provides the buffer built-in, got {:?}",
+                later.error
+            );
+            continue;
+        }
+        assert!(
+            later.error.contains("ReferenceError") && later.error.contains(identifier),
+            "case {case}: expected the later runtime to report a reference to {identifier:?}, \
+             got {:?}",
+            later.error
         );
     }
 }

@@ -16,8 +16,10 @@
 //!    request naming both is answered from the profile's. An environment belongs to its own
 //!    domain, so another domain resolves neither its id.
 //! 2. Provisioning is ASYNCHRONOUS: the create answers `CREATING` with a `CREATE` deployment
-//!    in progress, and the clock owes the environment `ACTIVE` with that deployment complete
-//!    — which a read materialises without anybody having written anything.
+//!    in progress, and the clock owes the environment the status the environment role it holds
+//!    earns it, with that deployment complete — which a read materialises without anybody
+//!    having written anything. This create takes no environment role at all, so the
+//!    environment it makes settles `DISABLED` and only an association of a role moves it on.
 //! 3. A member this create takes as an unconstrained `String` that every report of the
 //!    environment carries as a CONSTRAINED shape is checked against that shape: a value no
 //!    answer could report is refused as the bad input it is, naming the member.
@@ -40,8 +42,8 @@ use service_com_amazonaws_datazone_datazone::state::{
     AWS_ACCOUNT_ID_PATTERN, AWS_REGION_PATTERN, CALLER_USER_PROFILE_ID, DESCRIPTION_MOST_LEN,
     ENVIRONMENT_BLUEPRINT_V1_ONLY_MESSAGE, ENVIRONMENT_CONFIGURATION_ID_PATTERN,
     ENVIRONMENT_NAME_LEAST_LEN, ENVIRONMENT_NAME_MOST_LEN, ENVIRONMENT_NAME_PATTERN,
-    ENVIRONMENT_PROFILE_OR_BLUEPRINT_REQUIRED_MESSAGE, ENVIRONMENT_STATUS_ACTIVE,
-    ENVIRONMENT_STATUS_CREATING,
+    ENVIRONMENT_PROFILE_OR_BLUEPRINT_REQUIRED_MESSAGE, ENVIRONMENT_STATUS_CREATING,
+    ENVIRONMENT_STATUS_DISABLED,
 };
 
 /// A GENEROUS deadline for the provisioning the clock owes an environment: far longer than
@@ -534,8 +536,11 @@ async fn the_clock_finishes_provisioning_an_environment_and_its_deployment() {
         let id = created.s("id");
 
         // The clock owes the environment its settled status: a read materialises it, and
-        // nothing had to be written for that to happen.
-        let settled = await_environment_status(&dz, &domain, &id, ENVIRONMENT_STATUS_ACTIVE).await;
+        // nothing had to be written for that to happen. This create supplied no environment
+        // role — it takes none at all — so the status the environment settles in is the one a
+        // role-less environment earns, whichever blueprint provisioned it.
+        let settled =
+            await_environment_status(&dz, &domain, &id, ENVIRONMENT_STATUS_DISABLED).await;
         assert_eq!(
             (
                 settled.body["lastDeployment"]["deploymentStatus"].as_str(),

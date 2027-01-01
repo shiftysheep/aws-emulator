@@ -500,12 +500,11 @@ async fn the_record_shaped_endpoints_answer_in_the_services_own_envelope() {
         )
         .await;
         let body = String::from_utf8_lossy(&answered).to_string();
+        let expected =
+            json!({"Context": Value::Null, "Message": AUTHENTICATION_FAILED}).to_string();
         assert_eq!(
             (status, body.as_str()),
-            (
-                403,
-                json!({"message": AUTHENTICATION_FAILED}).to_string().as_str()
-            ),
+            (403, expected.as_str()),
             "case {path}: expected the JSON envelope, got {status} with {body:?}"
         );
     }

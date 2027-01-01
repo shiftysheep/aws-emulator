@@ -132,35 +132,29 @@ pub const API_REGION: &str = ENDPOINT_REGIONS[0];
 /// The actions AWS performs ONLY in [`API_REGION`], so even the other front door this API
 /// publishes refuses them: the account-global registry-catalog write, which rebrands the
 /// account's single public registry for the whole gallery rather than acting on anything
-/// regional, and the legs of an image PUSH.
+/// regional.
 ///
 /// Which actions belong here is recorded behaviour: the model binds
 /// `UnsupportedCommandException` to every operation alike and says nothing about WHICH
 /// Region performs which action, and this API's other actions — the repository lifecycle,
-/// the policy and catalog legs, the authorization token, the reads — are answered at either
-/// front door this API publishes ([`ENDPOINT_REGIONS`]). An action is admitted here on a
-/// Region refusal of IT or of another LEG OF THE SAME ACTION, and on nothing else: the legs
-/// of one push are performed where the push is, so the observed refusal of one of them is a
-/// fact about the push rather than about that one call. Nothing is admitted by analogy with
-/// a neighbouring action, and an action that is not a leg of one already here needs its own
-/// recorded refusal.
+/// the image push, the policy and catalog legs, the authorization token, the reads — are
+/// answered at either front door this API publishes ([`ENDPOINT_REGIONS`]). An action is
+/// admitted here only on a Region refusal of ITSELF for a caller whose OTHER actions that
+/// same front door serves, and on nothing else: nothing is admitted by analogy with a
+/// neighbouring action, and nothing is admitted because it is a step of an action already
+/// here.
 ///
-/// The LEGS OF ONE PUSH are `InitiateLayerUpload`, which opens an
-/// upload, `UploadLayerPart`, which appends to that same upload, `CompleteLayerUpload`,
-/// which closes it, and `PutImage`, which publishes the manifest that refers to the layers
-/// those three uploaded — four steps of one operation on one repository, so a front door
-/// that does not perform the append performs none of them, and a caller served the open
-/// would otherwise be told halfway through that the append is not performed where the upload
-/// was opened. The recorded refusal is `UploadLayerPart`'s at the non-primary front door.
-/// The layer availability REPORT a client consults before it pushes is not one of those legs:
-/// it uploads nothing and changes nothing, and is answered wherever the reads are.
-pub const REGION_SCOPED_OPERATIONS: &[&str] = &[
-    "PutRegistryCatalogData",
-    "InitiateLayerUpload",
-    "UploadLayerPart",
-    "CompleteLayerUpload",
-    "PutImage",
-];
+/// The legs of an image PUSH are NOT among them. A push is work on one repository of this
+/// registry — `InitiateLayerUpload` opens an upload, `UploadLayerPart` appends to it,
+/// `CompleteLayerUpload` closes it and `PutImage` publishes the manifest that refers to the
+/// layers those three uploaded — and the repository it pushes into is created, described,
+/// policied and deleted at either front door, so the front door that performs a caller's
+/// repository lifecycle performs that caller's push too: every leg is served there and
+/// answers with its OWN modelled refusals (the part-ordering, unknown-upload, empty-upload,
+/// digest, manifest and duplicate-image ones). `UnsupportedCommandException` is what a
+/// caller who reached this API at no front door at all is answered ([`serves_region`]), not
+/// what one leg of a push a front door is otherwise serving answers.
+pub const REGION_SCOPED_OPERATIONS: &[&str] = &["PutRegistryCatalogData"];
 
 /// Whether `operation` is one of the actions performed only in [`API_REGION`]
 /// ([`REGION_SCOPED_OPERATIONS`]), so even a caller that reached this API at its other

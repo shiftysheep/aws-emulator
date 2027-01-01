@@ -518,12 +518,7 @@ const DISPLACED: &[(&str, &str, &str)] = &[
 /// quota that exists in AWS look nonexistent.
 const MOVED_ONTO: &[(&str, &str, &str)] = &[
     ("sns", "L-9A72FF33", "GetSMSAttributes Transactions per Second"),
-    (
-        "sns",
-        "L-6635B4C9",
-        "PutDataProtectionPolicy Transactions per Second",
-    ),
-    ("sns", "L-BCD4AAF3", "FIFO Topics per Account"),
+    ("sns", "L-CC5551AD", "Message Attributes per Message"),
     ("timestream", "L-8FD9593E", "UpdateTable request rate"),
 ];
 
@@ -531,6 +526,12 @@ const MOVED_ONTO: &[(&str, &str, &str)] = &[
 /// displaced that no source available here gives a code for. Minting one would publish a
 /// quota under an identity AWS never assigned it.
 const UNPUBLISHED: &[(&str, &str)] = &[
+    // The account's FIFO topics and the `PutDataProtectionPolicy` rate, which `L-BCD4AAF3`
+    // and `L-6635B4C9` carried until the recorded listing bound those codes to the account's
+    // SMS message spend and to the promotional SMS delivery rate: those bindings vacated no
+    // code, so both planes are left with none of their own.
+    ("sns", "FIFO Topics per Account"),
+    ("sns", "PutDataProtectionPolicy Transactions per Second"),
     ("storagegateway", "Gateways per Region"),
     ("storagegateway", "Virtual tapes in the tape archive"),
     ("storagegateway", "Audit logs per file share"),

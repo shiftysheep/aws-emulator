@@ -202,6 +202,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .resolve_mut(input.stream_name.as_deref(), input.stream_arn.as_deref())
             .map_err(lookup_error)?;
 
+        // NO state gate, and the model is what says so: this operation's error set
+        // declares no `ResourceInUseException`, so a record the store holds in a
+        // transient status is not a condition this call can report to its caller at all,
+        // and the merge below is served whatever status the record carries. The gate
+        // reaches exactly as far as that failure is modeled
+        // ([`crate::state::Stream::is_active`], where the census is stated once).
         // Tagging is a MERGE: a key the stream already carries takes the new value,
         // a key it does not is added. The per-resource ceiling is therefore checked
         // against the UNION, not against the request alone (whose size the modeled

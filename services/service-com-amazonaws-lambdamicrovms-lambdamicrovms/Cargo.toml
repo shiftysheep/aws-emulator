@@ -68,6 +68,11 @@ service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # recorded `versionStateTimeBucket` names (`src/state.rs`): no calendar arithmetic is
 # hand-written here.
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+# Runs the `@pattern` a MAP member's KEY shape declares — the one constraint class the
+# request boundary does not reach — against the keys a request carried, so no character
+# grammar of this model is hand-written (`src/service/map_key_constraints.rs`). The same
+# crate the framework's own constraint walk runs a `@pattern` with.
+regex = "1"
 # Reads an IPv4 prefix (a subnet's CIDR, a security-group rule's range) and answers
 # whether one contains an address or another prefix, so no address arithmetic is
 # hand-written here.

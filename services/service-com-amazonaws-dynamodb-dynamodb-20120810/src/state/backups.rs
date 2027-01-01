@@ -107,6 +107,19 @@ pub fn table_being_created_or_deleted_message(addressed: &str) -> String {
     format!("Table is being created or deleted: {addressed}")
 }
 
+/// How a restore refuses a target name a restore ALREADY IN FLIGHT is creating: the sentence
+/// names the target table the name is taken by and the backup it is being restored from.
+///
+/// The conflict is the TARGET's rather than the backup's — "a target table with the specified
+/// name is either being created or deleted" is what `TableInUseException` is declared for,
+/// while `BackupInUseException` is "there is another ongoing conflicting backup control plane
+/// operation on the table" — so the restore that meets it is told which table name is taken
+/// and by which restore, and a caller branching on the error class waits for that restore or
+/// picks another name rather than looking for another backup.
+pub fn table_being_restored_message(target: &str, backup_arn: &str) -> String {
+    format!("Table: {target} is already being restored from backup: {backup_arn}")
+}
+
 /// How a backup-path operation refuses a table it has none of: the sentence
 /// `TableNotFoundException` carries, whose fixed text is `Table not found: ` and whose
 /// variable part is the value the request ADDRESSED the table by — the table's ARN where
@@ -429,10 +442,9 @@ impl Backup {
     /// the transition has fallen due, never later than one [`STATUS_TRANSITION`]. A poll
     /// landing inside the span would otherwise be told the backup is still being taken for a
     /// transition already a fraction of a second away, and a client that looks again only on
-    /// its own cadence would never observe it settling. A TABLE's own transient statuses are
-    /// reported as they stand instead ([`crate::ops::describe_table`]), because operations
-    /// are refused while they hold and that window is itself the contract; nothing is gated
-    /// on a backup still being taken but the restore that names it.
+    /// its own cadence would never observe it settling. It is the same rule a table's own
+    /// lifecycle transitions are polled by ([`crate::state::Table::lifecycle_settles_in`]),
+    /// which is what `DescribeTable` answers a waiter with.
     pub fn creation_settles_in(&self, now: SystemTime) -> Option<Duration> {
         self.available_at
             .duration_since(now)

@@ -192,13 +192,19 @@ const DEFAULT_PAGE_SIZE: i32 = 100;
 /// `MaxResults` of 1001 at this member with the bound 1000, so a thousand is the page size
 /// it admits — above the 100 the checked-in model declares for `CatalogGetterPageSize`,
 /// which is why a size between the two is served rather than refused.
-const MAX_PAGE_SIZE: i32 = 1_000;
+///
+/// `pub(crate)` because it is the bound the catalog's GETTERS enforce rather than this one
+/// listing's: each of them takes its page size at a member targeting that same modelled type,
+/// so the function listing holds a request to it too
+/// (`crate::ops::get_user_defined_functions`) instead of carrying a second copy of the number.
+pub(crate) const MAX_PAGE_SIZE: i32 = 1_000;
 
 /// How the API spells the member a page size is sent at, for the refusal of a size outside
 /// its range: the member's own name as a parameter path, which is the lowerCamel spelling
 /// the validating walk builds for `MaxResults`
-/// (`aws_smithy_schema_server::constraints::path::member`).
-const MAX_RESULTS_MEMBER: &str = "maxResults";
+/// (`aws_smithy_schema_server::constraints::path::member`). `pub(crate)` for the reason
+/// [`MAX_PAGE_SIZE`] is: every catalog getter spells that member the same way.
+pub(crate) const MAX_RESULTS_MEMBER: &str = "maxResults";
 
 /// The smallest page a request may ask for: the minimum of that same modelled range. A
 /// request naming fewer than one table per page asks for a page no listing can serve, and

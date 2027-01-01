@@ -16,13 +16,15 @@
 //! other member keeps the clause, which is what the service answers there.
 //!
 //! It sits on the refusal seam rather than in a handler because the validator finds the value
-//! while READING the request, so the handler never runs; the handler holds the same rule for a
-//! value that reaches it (`crate::state::set_activity_stream_audit_policy`), so the two cannot
-//! disagree about what the service accepts.
+//! while READING the request, so the handler never runs; where the handler holds a rule about
+//! the same member for a value that reaches it (`crate::state::set_activity_stream_audit_policy`
+//! for one, `service_common::rds_cluster_parameters::validate_apply_method` for the other), the
+//! two cannot disagree about what the service accepts.
 //!
-//! One member position identifies one member here: the walk spells a position as the model's
-//! member name with its first character lowered, and each position below is declared by a
-//! single input of this model.
+//! A member position identifies one member here: the walk spells a position as the model's
+//! member name with its first character lowered, prefixed by the position of each collection it
+//! sits inside, so the member is read off the LAST segment of the recorded path and each
+//! position below names one member of this model.
 
 use aws_smithy_schema_server::{Violation, ViolationKind};
 use smithy_server_runtime::{Refusal, Refused};
@@ -30,27 +32,52 @@ use smithy_server_runtime::{Refusal, Refused};
 /// One member whose domain the service words itself: where the walk records it, the Query API
 /// code the refusal carries, and the sentence.
 struct ServiceWordedDomain {
-    /// The member position the validating walk records the value at.
+    /// The member position the validating walk records the value at. A member of a STRUCTURE
+    /// carried in a collection is recorded under its element's position
+    /// (`parameters.1.member.applyMethod`), so the position is matched as the LAST segment of
+    /// the path ([`stated_domain`]).
     path: &'static str,
     /// The Query API error code Amazon RDS answers that value with.
     code: &'static str,
-    /// The sentence it answers with — fixed text, echoing nothing of the request.
-    message: &'static str,
+    /// The sentence it answers with, built from the value the request carried — which for a
+    /// sentence that echoes nothing of the request ignores it.
+    message: fn(&str) -> String,
 }
 
 /// The members this front door words the domain of itself.
 ///
-/// `AuditPolicyState` is the one so far: `ModifyActivityStream` is the only operation of this
-/// model that declares it (`smithy_query(query="operation",
+/// `AuditPolicyState`: `ModifyActivityStream` is the only operation of this model that declares
+/// it (`smithy_query(query="operation",
 /// operation="ModifyActivityStream,StartActivityStream")`), it targets an enum of two members,
 /// and the recorded refusal of a third value is `InvalidParameterCombination` with the
 /// service's own sentence naming that pair
 /// (`crate::state::AUDIT_POLICY_STATE_UNSUPPORTED_MESSAGE`).
-const SERVICE_WORDED_DOMAINS: &[ServiceWordedDomain] = &[ServiceWordedDomain {
-    path: "auditPolicyState",
-    code: "InvalidParameterCombination",
-    message: crate::state::AUDIT_POLICY_STATE_UNSUPPORTED_MESSAGE,
-}];
+///
+/// `ApplyMethod`: the method a parameter change asks for, declared by `Parameter` and so
+/// carried by every operation that takes a `ParametersList`. It targets an enum of two members,
+/// and the recorded refusal of a value that is neither names the two and then the value the
+/// request carried
+/// (`service_common::rds_cluster_parameters::apply_method_outside_the_set_message`). Text
+/// naming one of the two in ANOTHER letter case never reaches this seam: this front door reads
+/// it as the method it names ([`super::apply_method_case`]) and answers the rule that method is
+/// about.
+const SERVICE_WORDED_DOMAINS: &[ServiceWordedDomain] = &[
+    ServiceWordedDomain {
+        path: "auditPolicyState",
+        code: "InvalidParameterCombination",
+        message: audit_policy_state_message,
+    },
+    ServiceWordedDomain {
+        path: "applyMethod",
+        code: super::INVALID_PARAMETER_VALUE,
+        message: ::service_common::rds_cluster_parameters::apply_method_outside_the_set_message,
+    },
+];
+
+/// The sentence `AuditPolicyState` is worded with: fixed text, echoing nothing of the request.
+fn audit_policy_state_message(_value: &str) -> String {
+    crate::state::AUDIT_POLICY_STATE_UNSUPPORTED_MESSAGE.to_string()
+}
 
 /// The service's own refusal for a value outside one of those members' domains, or `None` when
 /// this refusal is about anything else — another member, or a member these say nothing about.
@@ -62,22 +89,28 @@ pub fn refusal(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
     };
-    let worded = violations.iter().find_map(stated_domain)?;
+    let (worded, violation) = violations
+        .iter()
+        .find_map(|violation| Some((stated_domain(violation)?, violation)))?;
     Some(Refused {
         code: worded.code.to_string(),
-        message: worded.message.to_string(),
+        message: (worded.message)(violation.value.as_deref().unwrap_or_default()),
     })
 }
 
 /// The entry this violation is about, or `None` for a violation of any other member or of a
 /// requirement these members do not state.
+///
+/// The position is the LAST segment of the recorded path, so a member of a structure carried in
+/// a collection is recognised wherever in that collection the element sat.
 fn stated_domain(violation: &Violation) -> Option<&'static ServiceWordedDomain> {
     if !matches!(violation.kind, ViolationKind::EnumValue(_)) {
         return None;
     }
+    let member = violation.path.rsplit('.').next()?;
     SERVICE_WORDED_DOMAINS
         .iter()
-        .find(|worded| worded.path == violation.path)
+        .find(|worded| worded.path == member)
 }
 
 #[cfg(test)]
@@ -117,6 +150,38 @@ mod tests {
                     crate::state::AUDIT_POLICY_STATE_UNSUPPORTED_MESSAGE.to_string()
                 )),
                 "case {value:?}: expected the service's own code and sentence, got {answered:?}"
+            );
+        }
+    }
+
+    /// The apply method is worded by the two methods and then the value the request carried,
+    /// at whatever position in `Parameters` the element sat.
+    #[test]
+    fn an_apply_method_outside_the_set_names_the_two_methods_and_the_value() {
+        // (case, the position the walk recorded, the value) — the first element of the list, a
+        // later one, and the empty value.
+        let rows = [
+            ("the first parameter", "parameters.1.member.applyMethod", "deferred"),
+            ("a later parameter", "parameters.7.member.applyMethod", "later"),
+            ("the empty value", "parameters.1.member.applyMethod", ""),
+        ];
+        for (case, path, value) in rows {
+            let stated = refusal(&Refusal::Invalid(vec![violation(
+                path,
+                ViolationKind::EnumValue(vec![
+                    "immediate".to_string(),
+                    "pending-reboot".to_string(),
+                ]),
+                Some(value),
+            )]));
+            let answered = stated.map(|refused| (refused.code, refused.message));
+            assert_eq!(
+                answered,
+                Some((
+                    super::super::INVALID_PARAMETER_VALUE.to_string(),
+                    format!("ApplyMethod can be either immediate or pending-reboot but not:{value}")
+                )),
+                "case {case:?}: expected the service's own code and sentence, got {answered:?}"
             );
         }
     }

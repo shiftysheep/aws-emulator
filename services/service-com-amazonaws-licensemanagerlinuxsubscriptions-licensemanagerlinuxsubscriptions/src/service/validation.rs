@@ -270,9 +270,12 @@ struct Clause {
     /// How many collection steps were walked out of: 0 for a member reported on its own.
     depth: usize,
     /// The offending values, in walk order, capped at [`MAX_RENDERED_ELEMENTS`] — empty
-    /// for a clause that states no value half at all.
+    /// for a clause that states no value half at all, which states none of them
+    /// ([`Clause::absorb`]).
     values: Vec<String>,
-    /// Which value half the clause states, decided by its FIRST violation.
+    /// Which value half the clause states, decided by EVERY violation the clause groups:
+    /// a value this service withholds withholds the half whichever of them carried it,
+    /// and otherwise the half the first violation brought stands ([`Clause::absorb`]).
     value_half: ValueHalf,
     /// The framework's own clause, kept verbatim for a violation class this module has
     /// no wording for, so one such class does not cost the refusal its other clauses.
@@ -356,6 +359,34 @@ static WITHHELD_SUBJECT: LazyLock<String> = LazyLock::new(|| {
 });
 
 impl Clause {
+    /// Fold one more violation of this clause into it: `half` is the value half THAT
+    /// violation states and `value` the value it carried.
+    ///
+    /// EVERY violation of a clause decides its half, not only the first one that reached
+    /// it: violations are grouped by the member path and the requirement they share, so
+    /// one of them carrying a value this service withholds withholds the value half of
+    /// the clause they share (rule 6) — and the values already collected for it. A half
+    /// nothing withholds is the one the first violation brought: the `null` that reports
+    /// a member the request did not carry is not revised by another violation of the same
+    /// requirement, which is about a value of its own.
+    ///
+    /// A clause holds values only while it states the half that QUOTES them: a clause
+    /// stating no value half at all renders none of them ([`Clause::render`] reads
+    /// `values` for [`ValueHalf::Submitted`] alone), so it carries none either.
+    fn absorb(&mut self, half: ValueHalf, value: Option<&str>) {
+        if half == ValueHalf::Withheld {
+            self.value_half = ValueHalf::Withheld;
+        }
+        if self.value_half != ValueHalf::Submitted {
+            self.values.clear();
+            return;
+        }
+        let Some(value) = value else { return };
+        if self.values.len() < MAX_RENDERED_ELEMENTS {
+            self.values.push(value.to_string());
+        }
+    }
+
     /// The clause as the envelope states it.
     fn render(&self) -> String {
         if let Some(verbatim) = &self.verbatim {
@@ -462,25 +493,10 @@ pub(crate) fn envelope(violations: &[Violation]) -> Option<String> {
                 })
             }
         };
-        // EVERY violation of a clause decides its half, not only the first one that
-        // reached it: violations are grouped by the member path and the requirement they
-        // share, so one of them carrying a value this service withholds withholds the
-        // value half of the clause they share — and the values already collected for it.
-        if half == ValueHalf::Withheld {
-            clause.value_half = ValueHalf::Withheld;
-            clause.values.clear();
-            continue;
-        }
-        // A clause that states no value half holds no values either: a value this service
-        // withholds is not carried into the rendering at all.
-        if clause.value_half == ValueHalf::Withheld {
-            continue;
-        }
-        if let Some(value) = violation.value.as_deref() {
-            if clause.values.len() < MAX_RENDERED_ELEMENTS {
-                clause.values.push(value.to_string());
-            }
-        }
+        // The half the clause states and the values it holds are decided by EVERY
+        // violation it groups, not only the first one that reached it: see
+        // [`Clause::absorb`], which is the one place that fold is spelled.
+        clause.absorb(half, violation.value.as_deref());
     }
     let rendered: Vec<String> = order
         .iter()
@@ -1036,6 +1052,135 @@ mod tests {
                 "case {case:?}: expected {expected:?}, got {ours:?}"
             );
         }
+    }
+
+    /// One row of [`a_clause_holds_only_the_values_it_states`]: the case, the halves and
+    /// values of the violations the clause groups in walk order, the half the clause
+    /// states, and the values it holds.
+    type ClauseRow<'a> = (
+        &'a str,
+        &'a [(ValueHalf, Option<&'a str>)],
+        ValueHalf,
+        &'a [&'a str],
+    );
+
+    /// What a clause HOLDS follows what it STATES: the half is decided by every violation
+    /// the clause groups — a withheld value withholds it whichever of them carried it, and
+    /// otherwise the first violation's half stands — and a clause stating no value half
+    /// holds none of the values its violations carried, because it states none of them.
+    ///
+    /// The rows span the halves a grouped clause can mix and the positions the deciding
+    /// violation can take in the group, which is what the rule generalises over; the
+    /// envelope below is the same rule on the formatter's own path.
+    #[test]
+    fn a_clause_holds_only_the_values_it_states() {
+        let rows: &[ClauseRow] = &[
+            (
+                "every violation states its own value",
+                &[
+                    (ValueHalf::Submitted, Some("a")),
+                    (ValueHalf::Submitted, Some("b")),
+                ],
+                ValueHalf::Submitted,
+                &["a", "b"],
+            ),
+            (
+                "a withheld violation reaches the clause last",
+                &[
+                    (ValueHalf::Submitted, Some("a")),
+                    (ValueHalf::Withheld, Some("51 entries")),
+                ],
+                ValueHalf::Withheld,
+                &[],
+            ),
+            (
+                "a withheld violation reaches the clause first",
+                &[
+                    (ValueHalf::Withheld, Some("51 entries")),
+                    (ValueHalf::Submitted, Some("a")),
+                ],
+                ValueHalf::Withheld,
+                &[],
+            ),
+            (
+                "a withheld violation between two stated ones",
+                &[
+                    (ValueHalf::Submitted, Some("a")),
+                    (ValueHalf::Withheld, None),
+                    (ValueHalf::Submitted, Some("b")),
+                ],
+                ValueHalf::Withheld,
+                &[],
+            ),
+            (
+                "a clause that states no value at all",
+                &[
+                    (ValueHalf::Null, None),
+                    (ValueHalf::Submitted, Some("a")),
+                    (ValueHalf::Null, None),
+                ],
+                ValueHalf::Null,
+                &[],
+            ),
+            (
+                "an absent member joins a clause that states its value",
+                &[
+                    (ValueHalf::Submitted, Some("a")),
+                    (ValueHalf::Null, None),
+                ],
+                ValueHalf::Submitted,
+                &["a"],
+            ),
+        ];
+        for (case, grouped, expected_half, expected_values) in rows {
+            let (first_half, _) = grouped
+                .first()
+                .unwrap_or_else(|| panic!("case {case}: a clause groups a violation"));
+            // The clause as `envelope` creates it: the first violation's half, no values
+            // yet, and every violation of the group folded in — the first one included.
+            let mut clause = Clause {
+                path: "secretArn".to_string(),
+                requirement: "Member must have length less than or equal to 4".to_string(),
+                depth: 0,
+                values: Vec::new(),
+                value_half: *first_half,
+                verbatim: None,
+            };
+            for (half, value) in *grouped {
+                clause.absorb(*half, *value);
+            }
+            assert_eq!(
+                clause.value_half, *expected_half,
+                "case {case}: expected the half {expected_half:?}, got {:?}",
+                clause.value_half
+            );
+            assert_eq!(
+                clause.values, *expected_values,
+                "case {case}: expected the values {expected_values:?}, got {:?}",
+                clause.values
+            );
+        }
+
+        // The same rule on the formatter's path: a clause created by a violation carrying
+        // no value states `null`, and the value a later violation of the same requirement
+        // carried is nowhere in the message.
+        let absent = Violation {
+            path: "secretArn".to_string(),
+            kind: ViolationKind::MaxLength(4),
+            value: None,
+            sensitive: false,
+        };
+        let stated = Violation {
+            value: Some("too-long".to_string()),
+            ..absent.clone()
+        };
+        let message = envelope(&[absent.clone(), stated])
+            .expect("a length violation is a class this module words");
+        let expected = format!("1 validation error detected: {}", absent.message());
+        assert_eq!(
+            message, expected,
+            "case the clause states no value: expected {expected:?}, got {message:?}"
+        );
     }
 
     /// The formatter is LINEAR in the violation count and its RENDERED output is

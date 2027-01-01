@@ -832,28 +832,43 @@ impl AlarmKind {
     }
 }
 
-/// The member a decision record (`StateReasonData`) names the statistic it folded the graded
-/// series by under, whichever request member the alarm configured that statistic on: the lower
-/// camel case of `MetricAlarm$Statistic`.
-///
-/// A decision record reports the fold that was PERFORMED, and "you must specify either Statistic
-/// or ExtendedStatistic but not both"
-/// (`smithy_query(query="doc",shape="PutMetricAlarmInput",member="Statistic")`) — so at most one
-/// statistic ever folded the series and the record keeps ONE slot for it, carrying the
-/// percentile form exactly as it carries one of the basic five. Which modelled member the alarm
-/// is defined on is read off the alarm itself, not off this document.
+/// The member a decision record (`StateReasonData`) names a BASIC statistic under: the lower
+/// camel case of `MetricAlarm$Statistic`, "The statistic for the metric specified in MetricName,
+/// other than percentile."
 pub const REASON_STATISTIC_MEMBER: &str = "statistic";
 
-/// The member an alarm-history snapshot states a statistic under, whichever alarm member
-/// configured it: the lower camel case of `MetricAlarm$ExtendedStatistic`.
+/// The member a decision record names a PERCENTILE under, and the one member an alarm-history
+/// snapshot states any statistic under: the lower camel case of
+/// `MetricAlarm$ExtendedStatistic`.
 pub const HISTORY_STATISTIC_MEMBER: &str = "extendedStatistic";
 
 /// The member a decision record (`StateReasonData`) names the statistic of an alarm that
-/// configured it on a given request member under: the one slot every such record keeps for the
-/// statistic it folded by ([`REASON_STATISTIC_MEMBER`]), whichever of the two modelled members
-/// carried it — which is why the request member it was configured on does not change the answer.
-pub fn reason_statistic_member(_configured_on: &str) -> &'static str {
-    REASON_STATISTIC_MEMBER
+/// configured it on the request member `configured_on` under: the lower camel case of the
+/// MODELLED member that kind of statistic is declared on.
+///
+/// "you must specify either Statistic or ExtendedStatistic but not both"
+/// (`smithy_query(query="doc",shape="PutMetricAlarmInput",member="Statistic")`) — so at most one
+/// statistic ever folded the series and a record states exactly one of the two members: a basic
+/// statistic under [`REASON_STATISTIC_MEMBER`] and a percentile under
+/// [`HISTORY_STATISTIC_MEMBER`], so a reader recovers which KIND of statistic folded the series
+/// from the member it is stated on.
+pub fn reason_statistic_member(configured_on: &str) -> &'static str {
+    if configured_on == "ExtendedStatistic" {
+        HISTORY_STATISTIC_MEMBER
+    } else {
+        REASON_STATISTIC_MEMBER
+    }
+}
+
+/// The statistic member a decision record of an alarm configured on `configured_on` does NOT
+/// state: the other of the two ([`reason_statistic_member`]), which the record carries no value
+/// under at all.
+pub fn other_reason_statistic_member(configured_on: &str) -> &'static str {
+    if reason_statistic_member(configured_on) == REASON_STATISTIC_MEMBER {
+        HISTORY_STATISTIC_MEMBER
+    } else {
+        REASON_STATISTIC_MEMBER
+    }
 }
 
 /// The statistic an alarm-history snapshot states for an alarm that configured `statistic` on

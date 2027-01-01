@@ -20,7 +20,12 @@
 //! (`service_common::rds_front_door_catalog_elements`, whose module documentation states the
 //! rule and the published scope of every element), which is where the Amazon RDS view of this
 //! same door serves its operations from too
-//! (`services/service-com-amazonaws-rds-amazonrdsv19/src/service/management_events.rs`).
+//! (`services/service-com-amazonaws-rds-amazonrdsv19/src/service/management_events.rs`). That
+//! seam carries the door's OTHER rendering with it: this door speaks an XML protocol, whose
+//! floating-point members carry a fractional part the framework's writer drops for a whole
+//! value (`service_common::query_decimal_floats`), so a capacity or a ratio this view answers
+//! reads `256.0` as AWS writes it and as the Amazon RDS view of the same door already answers
+//! it — one record, one rendering, whichever view a client addresses.
 //!
 //! The table below holds the SAME operations the generated routing table holds, under the same
 //! keys and each constructed from the same shared engine, so routing stays the model's and the
@@ -43,7 +48,7 @@
 use std::sync::Arc;
 
 use ::service_common::query_error_envelope::RequestIdReportingOperation;
-use ::service_common::rds_front_door_catalog_elements::CatalogElementsOperation;
+use ::service_common::rds_front_door_catalog_elements::CatalogElementsInDecimalText;
 use smithy_server_runtime::{
     ErasedOperation, Operation, OperationRoutingTable, PreDispatchProtocol,
 };
@@ -71,7 +76,7 @@ macro_rules! serve_with_published_elements {
             $table.add_operation(
                 <crate::ops::$module::$operation<Eng> as Operation>::NAME,
                 Box::new(RequestIdReportingOperation::reported(
-                    CatalogElementsOperation::new(
+                    CatalogElementsInDecimalText::new(
                         crate::ops::$module::$operation::new(Arc::clone($engine)),
                         QUERY_ENVELOPE,
                     ),

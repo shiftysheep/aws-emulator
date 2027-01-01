@@ -445,6 +445,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // And an entry has to name an instance INSIDE the cluster the request names: a
+        // container-instance ARN carries the cluster the registration is in
+        // (`container-instance/<cluster>/<id>`), so a reference in that form naming another
+        // cluster carries two scopes at once and names no instance this call could start a task
+        // on. That is the two IDENTIFIERS of one request disagreeing rather than a host that
+        // could not be found — the same answer a task reference of another cluster earns
+        // ([`crate::state::CLUSTER_IDENTIFIERS_MISMATCH_MESSAGE`]) — so the WHOLE request is
+        // refused and nothing is placed on the instances the other entries name either. An entry
+        // in the ID form carries no cluster of its own and is scoped by the request's `cluster`
+        // alone, so an id this cluster holds nothing under is a host that was not found and is
+        // reported as one failure among the placements the call did make.
+        if crate::state::foreign_cluster_reference(
+            input.container_instances.iter().map(String::as_str),
+            crate::state::CONTAINER_INSTANCE_RESOURCE_TYPE,
+            &cluster_name,
+        )
+        .is_some()
+        {
+            return Err(StartTaskErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(crate::state::CLUSTER_IDENTIFIERS_MISMATCH_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
         // "If a revision isn't specified, the latest ACTIVE revision is used", and a
         // revision this call NAMES has to be one it may use: "You can't use an INACTIVE
         // task definition to run new tasks."
@@ -653,15 +679,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let shortfall = guard
                 .container_instances
                 .get(&container_instance_arn)
-                .and_then(|instance| guard.instance_resource_shortfall(instance, &needs));
-            if let Some(resource) = shortfall {
+                .and_then(|instance| {
+                    guard
+                        .instance_resource_shortfall(instance, &needs)
+                        .map(|resource| {
+                            (
+                                resource,
+                                guard.resource_failure_detail(resource, instance, &needs),
+                            )
+                        })
+                });
+            if let Some((resource, detail)) = shortfall {
+                // The entry names the host it was refused on by its id alone and says what ran
+                // out there, the same way a placement Amazon ECS chose the host for reports it
+                // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::placement_failures`]).
                 failures.push(Failure {
                     arn: Some(crate::state::unqualified_container_instance_arn(
                         &region,
                         crate::state::container_instance_id_from_reference(reference),
                     )),
                     reason: Some(crate::state::resource_failure_reason(resource)),
-                    detail: None,
+                    detail,
                 });
                 continue;
             }
@@ -673,7 +711,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut attachments = guard.mint_task_attachments(
                 &definition.network_mode,
                 input.network_configuration.as_ref(),
-                Some(container_instance_arn.as_str()),
                 now,
             );
             // And the managed Amazon EBS volume this placement configured at launch,

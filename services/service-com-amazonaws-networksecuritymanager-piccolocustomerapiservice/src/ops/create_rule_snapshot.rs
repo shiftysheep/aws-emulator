@@ -222,6 +222,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_deref()
             .map(|token| crate::state::idempotency_key(Self::NAME, token));
 
+        // The members this request spends its `clientToken` on: every input member but the
+        // token itself.
+        let request_fingerprint = crate::state::RequestFingerprint::new()
+            .member(crate::state::RULE_IDENTIFIER_MEMBER, &input.rule_identifier)
+            .tags("tags", input.tags.as_ref())
+            .finish();
+
         let mut store = state.lock();
 
         let Some(rule_id) = store.resolve_rule_id(&input.rule_identifier) else {
@@ -241,17 +248,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // client token and the same parameters, the service returns the result of the
         // original successful request." The record names the rule and the version the
         // original call froze, so the replay is answered from that stored snapshot and
-        // freezes nothing a second time.
-        if let Some(facts) = idempotency_key
-            .as_deref()
-            .and_then(|key| store.idempotent_call(key))
+        // freezes nothing a second time. A token carrying any other parameters is not that
+        // retry: it is refused, and freezes nothing.
+        let replayed = store
+            .replayable_call(idempotency_key.as_deref(), &request_fingerprint)
+            .map_err(|message| {
+                CreateRuleSnapshotErrorModeled::ValidationException(ValidationException {
+                    reason: Some(crate::state::VALIDATION_REASON_OTHER.to_string()),
+                    field_list: None,
+                    message: message.to_string(),
+                })
+            })?
             .filter(|call| call.resource_id == rule_id)
-            .map(|call| call.version)
-            .and_then(|version| {
-                let rule = store.rules.get(&rule_id)?;
-                Some(store.rule_snapshot(&rule_id, version)?.facts(rule))
-            })
-        {
+            .map(|call| call.version);
+        if let Some(facts) = replayed.and_then(|version| {
+            let rule = store.rules.get(&rule_id)?;
+            Some(store.rule_snapshot(&rule_id, version)?.facts(rule))
+        }) {
             return Ok(output_of(facts));
         }
 
@@ -290,7 +303,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|snapshot| snapshot.facts(rule))
         {
             if let Some(key) = idempotency_key {
-                store.remember_idempotent_call(key, rule_id, version);
+                store.remember_idempotent_call(key, rule_id, version, request_fingerprint);
             }
             return Ok(output_of(facts));
         }
@@ -331,7 +344,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .rule_snapshots
             .insert((rule_id.clone(), version), snapshot);
         if let Some(key) = idempotency_key {
-            store.remember_idempotent_call(key, rule_id, version);
+            store.remember_idempotent_call(key, rule_id, version, request_fingerprint);
         }
         Ok(output_of(facts))
     }

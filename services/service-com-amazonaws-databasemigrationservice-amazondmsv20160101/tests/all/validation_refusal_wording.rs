@@ -23,8 +23,15 @@
 //!    enum, refused by the request boundary, and the members it types as a plain string,
 //!    refused by the handlers.
 //! 5. A value an endpoint's engine-settings block does not admit is stated by DMS's
-//!    endpoint-settings layer, naming the settings block, the role the request declared the
-//!    endpoint in and the field, rather than in the constraint envelope.
+//!    endpoint-settings layer, naming the settings block and the field in a sentence whose role
+//!    word is fixed, rather than in the constraint envelope — and a value one of the settings
+//!    DMS reads WITH the endpoint's credentials does not admit comes back as the credential
+//!    combination it is. A value the published set carries in another spelling is no refusal at
+//!    all: the endpoint is created holding the spelling the model publishes.
+//! 7. An authentication method is read against what the endpoint's ENGINE offers: the engines
+//!    whose own set offers the Amazon Web Services identity method hold a method to that set,
+//!    and the engines whose alternative the store arranges read any other method as the password
+//!    login.
 //! 6. The sentence a filtered report answers when its `Filters` select nothing is DMS's own
 //!    per resource kind, so the data migration report's names that resource as DMS spells it.
 //!
@@ -47,6 +54,16 @@ const VALIDATION: &str = "ValidationException";
 
 /// The error `DescribeDataMigrations` models for a filtered report that selects nothing.
 const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundFault";
+
+/// The error code DMS answers a credential COMBINATION it will not accept with.
+const INVALID_PARAMETER_COMBINATION: &str = "InvalidParameterCombinationException";
+
+/// The whole sentence that refusal carries, with no variable part at all.
+const INVALID_CREDENTIAL_SETTINGS: &str = "Invalid credential settings provided.";
+
+/// What DMS answers an authentication method an endpoint's engine does not offer — fixed text
+/// naming neither the method, the engine nor the field.
+const INVALID_AUTHENTICATION_METHOD: &str = "Invalid Authentication Method";
 
 /// The whole message AWS's constraint envelope carries for ONE broken rule.
 fn one_violation_envelope(clause: &str) -> String {
@@ -308,7 +325,9 @@ async fn a_refused_endpoint_setting_is_stated_by_the_endpoint_settings_layer() {
     // (`smithy_query(query="shape",shape="PluginNameValue")` -> ["no-preference",
     // "test-decoding", "pglogical"]), so a value outside it is refused by the request
     // boundary. The rows span the role the endpoint is declared in, the settings block and
-    // the field, and the sentence names all three.
+    // the field; the sentence names the block and the field, and its role word is FIXED — DMS
+    // writes `source` for a setting carried on a target endpoint too, a Kinesis target's
+    // message format included, which no source endpoint has at all.
     let rows: Vec<(&str, &str, &str, &str, &str, Value)> = vec![
         (
             "a source endpoint's PostgreSQL plugin",
@@ -337,6 +356,28 @@ async fn a_refused_endpoint_setting_is_stated_by_the_endpoint_settings_layer() {
             "targetDbType",
             json!({ "TargetDbType": "every-database" }),
         ),
+        (
+            // A setting only a TARGET endpoint has
+            // (`smithy_query(query="shape",shape="MessageFormatValue")` -> ["json",
+            // "json-unformatted"]), stated with the same fixed role word.
+            "a target endpoint's Kinesis message format",
+            "target",
+            "KinesisSettings",
+            "KinesisSettings",
+            "messageFormat",
+            json!({ "MessageFormat": "avro" }),
+        ),
+        (
+            // A setting only a SQL Server endpoint has
+            // (`smithy_query(query="shape",shape="TlogAccessMode")` -> ["BackupOnly",
+            // "PreferBackup", "PreferTlog", "TlogOnly"]).
+            "a source endpoint's transaction log access mode",
+            "source",
+            "MicrosoftSQLServerSettings",
+            "MicrosoftSQLServerSettings",
+            "tlogAccessMode",
+            json!({ "TlogAccessMode": "PreferTlogBackup" }),
+        ),
     ];
 
     for (case, role, member, settings, field, block) in rows {
@@ -346,7 +387,7 @@ async fn a_refused_endpoint_setting_is_stated_by_the_endpoint_settings_layer() {
             "EngineName": "postgres",
             member: block,
         });
-        let message = format!("Invalid value provided for {settings} {role} field {field}");
+        let message = format!("Invalid value provided for {settings} source field {field}");
         assert_refused(
             &emulator,
             case,
@@ -357,6 +398,127 @@ async fn a_refused_endpoint_setting_is_stated_by_the_endpoint_settings_layer() {
         )
         .await;
     }
+
+    // The settings that select HOW DMS authenticates are read with the endpoint's user name
+    // and password, so a value one of them does not admit is a credential COMBINATION
+    // (`smithy_query(query="shape",shape="AuthTypeValue,AuthMechanismValue")` -> ["no",
+    // "password"] and ["default", "mongodb_cr", "scram_sha_1"]).
+    let credentials: Vec<(&str, &str, Value)> = vec![
+        (
+            "a MongoDB authentication type outside its set",
+            "authType",
+            json!({ "AuthType": "scram" }),
+        ),
+        (
+            "the mechanism beside it",
+            "authMechanism",
+            json!({ "AuthMechanism": "scram_sha_256" }),
+        ),
+    ];
+    for (case, field, block) in credentials {
+        assert_refused(
+            &emulator,
+            case,
+            "CreateEndpoint",
+            &json!({
+                "EndpointIdentifier": format!("endpoint-credentials-{field}"),
+                "EndpointType": "source",
+                "EngineName": "mongodb",
+                "MongoDbSettings": block,
+            }),
+            INVALID_PARAMETER_COMBINATION,
+            INVALID_CREDENTIAL_SETTINGS,
+        )
+        .await;
+    }
+
+    // The same value sets, read without regard to CASE — the case each member's own
+    // documentation publishes ("The message format is JSON (default) or JSON_UNFORMATTED",
+    // `KinesisSettings$MessageFormat`) — create the endpoint, which then holds the spelling the
+    // model publishes.
+    let spellings: Vec<(&str, &str, &str, Value, &str, &str)> = vec![
+        (
+            "the message format a member's own doc publishes",
+            "kinesis",
+            "KinesisSettings",
+            json!({ "MessageFormat": "JSON" }),
+            "/Endpoint/KinesisSettings/MessageFormat",
+            "json",
+        ),
+        (
+            "a transaction log access mode in another case",
+            "sqlserver",
+            "MicrosoftSQLServerSettings",
+            json!({ "TlogAccessMode": "prefertlog" }),
+            "/Endpoint/MicrosoftSQLServerSettings/TlogAccessMode",
+            "PreferTlog",
+        ),
+        (
+            "a MongoDB mechanism in another case, under the setting's lower-camel name",
+            "mongodb",
+            "MongoDbSettings",
+            json!({ "authMechanism": "SCRAM_SHA_1" }),
+            "/Endpoint/MongoDbSettings/AuthMechanism",
+            "scram_sha_1",
+        ),
+    ];
+    for (case, engine, member, block, pointer, held) in spellings {
+        let created = emulator
+            .ok(
+                case,
+                "CreateEndpoint",
+                &json!({
+                    "EndpointIdentifier": format!("endpoint-spelling-{engine}"),
+                    "EndpointType": "target",
+                    "EngineName": engine,
+                    member: block,
+                }),
+            )
+            .await;
+        assert_eq!(
+            text(&created, pointer),
+            held,
+            "case {case:?}: expected the endpoint to hold {held:?}, got {created}"
+        );
+    }
+
+    // An attribute of the `ExtraConnectionAttributes` bag names the same settings and is held
+    // to the same sets — read by its letters and digits, which is how DMS's own attribute
+    // documentation writes those values — so a value outside one is refused in the same
+    // sentence, and the documented spelling of one inside it is accepted.
+    assert_refused(
+        &emulator,
+        "a transaction log access mode carried as a connection attribute",
+        "CreateEndpoint",
+        &json!({
+            "EndpointIdentifier": "endpoint-settings-attribute",
+            "EndpointType": "source",
+            "EngineName": "sqlserver",
+            "ExtraConnectionAttributes": "tlogAccessMode=PreferTlogBackup",
+        }),
+        INVALID_PARAMETER_VALUE,
+        "Invalid value provided for MicrosoftSQLServerSettings source field tlogAccessMode",
+    )
+    .await;
+    let created = emulator
+        .ok(
+            "the safeguard policy as DMS's attribute documentation writes it",
+            "CreateEndpoint",
+            &json!({
+                "EndpointIdentifier": "endpoint-settings-attribute-admitted",
+                "EndpointType": "source",
+                "EngineName": "sqlserver",
+                "ExtraConnectionAttributes":
+                    "safeguardPolicy=RELY_ON_SQL_SERVER_REPLICATION_AGENT",
+            }),
+        )
+        .await;
+    assert_eq!(
+        text(&created, "/Endpoint/ExtraConnectionAttributes"),
+        "safeguardPolicy=RELY_ON_SQL_SERVER_REPLICATION_AGENT",
+        "case \"the safeguard policy as DMS's attribute documentation writes it\": expected the \
+         bag to be accepted as written, got {created}"
+    );
 
     // A refused argument of the request ITSELF is not an endpoint setting, so it keeps the
     // envelope: the endpoint-settings sentence belongs to the settings blocks alone.
@@ -397,6 +559,105 @@ async fn a_refused_endpoint_setting_is_stated_by_the_endpoint_settings_layer() {
         "pglogical",
         "case \"a plugin the field admits\": expected the setting to be persisted, got {created}"
     );
+}
+
+#[tokio::test]
+async fn an_authentication_method_is_read_against_what_the_endpoints_engine_offers() {
+    let emulator = Emulator::new();
+
+    // DMS publishes the same setting across the engines that offer a choice of authentication,
+    // with a different pair of methods each
+    // (`smithy_query(query="shape",shape="MySQLAuthenticationMethod,PostgreSQLAuthenticationMethod,
+    // OracleAuthenticationMethod,SqlServerAuthenticationMethod")` -> [password, iam], [password,
+    // iam], [password, kerberos], [password, kerberos]). Where the engine's own set offers the
+    // Amazon Web Services identity method — the authentication DMS itself has to arrange — a
+    // method the engine does not offer is refused in the sentence DMS words for that setting;
+    // where its alternative is one the store arranges, the endpoint holds the password login
+    // instead, which is what DMS reports for an endpoint created without a method at all.
+    //
+    // `(case, engine, settings member, method, the method the endpoint holds)`, with `None`
+    // where the request is refused.
+    let rows: Vec<(&str, &str, &str, &str, Option<&str>)> = vec![
+        (
+            "a MySQL method the engine does not offer",
+            "mysql",
+            "MySQLSettings",
+            "kerberos",
+            None,
+        ),
+        (
+            "a MySQL method of no engine at all",
+            "mysql",
+            "MySQLSettings",
+            "ldap",
+            None,
+        ),
+        (
+            "the same on the other engine that offers the identity method",
+            "postgres",
+            "PostgreSQLSettings",
+            "kerberos",
+            None,
+        ),
+        (
+            "a method a PostgreSQL endpoint does offer",
+            "postgres",
+            "PostgreSQLSettings",
+            "iam",
+            Some("iam"),
+        ),
+        (
+            "an Oracle method of no engine at all",
+            "oracle",
+            "OracleSettings",
+            "ldap",
+            Some("password"),
+        ),
+        (
+            "an Oracle method the engine does offer, in another case",
+            "oracle",
+            "OracleSettings",
+            "KERBEROS",
+            Some("kerberos"),
+        ),
+        (
+            "a SQL Server method the store does not arrange",
+            "sqlserver",
+            "MicrosoftSQLServerSettings",
+            "iam",
+            Some("password"),
+        ),
+    ];
+
+    for (case, engine, member, method, held) in rows {
+        let body = json!({
+            "EndpointIdentifier": format!("endpoint-authentication-{engine}-{method}"),
+            "EndpointType": "source",
+            "EngineName": engine,
+            member: { "AuthenticationMethod": method },
+        });
+        match held {
+            None => {
+                assert_refused(
+                    &emulator,
+                    case,
+                    "CreateEndpoint",
+                    &body,
+                    INVALID_PARAMETER_VALUE,
+                    INVALID_AUTHENTICATION_METHOD,
+                )
+                .await;
+            }
+            Some(held) => {
+                let created = emulator.ok(case, "CreateEndpoint", &body).await;
+                assert_eq!(
+                    text(&created, &format!("/Endpoint/{member}/AuthenticationMethod")),
+                    held,
+                    "case {case:?}: expected the endpoint to hold {held:?}, got {created}"
+                );
+            }
+        }
+    }
 }
 
 #[tokio::test]

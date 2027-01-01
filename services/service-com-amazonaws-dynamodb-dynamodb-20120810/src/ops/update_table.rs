@@ -599,6 +599,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // throughput is left exactly as it was.
         crate::state::check_on_demand_ceilings(&billing_mode, requested_on_demand_ceilings(&input))
             .map_err(lift)?;
+        // Whether the table replicates its SETTINGS after this update, and which of them: the
+        // mode the request names, held to the model's value set and to the group the table is
+        // part of AS IT STANDS — a table with no replica is its own only regional table, so the
+        // mode that lets a replica override a replicated setting is refused for it
+        // ([`crate::state::resolved_settings_replication_mode`]). Resolved here, before
+        // anything is written, so a refused mode leaves the table carrying the one it had.
+        let settings_replication_mode = crate::state::resolved_settings_replication_mode(
+            input.global_table_settings_replication_mode.as_deref(),
+            stored.settings_replication_mode.as_deref(),
+            !stored.replicas.is_empty(),
+        )
+        .map_err(lift)?;
         if let Some(member) = unsupported_member(&input) {
             return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
                 "UpdateTable with {member}"
@@ -893,6 +905,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         table.on_demand_throughput = table
             .on_demand_throughput
             .apply(input.on_demand_throughput.as_ref());
+        // ...and the settings-replication mode this update resolved to, which a request that
+        // named none leaves exactly as it was.
+        table.settings_replication_mode = settings_replication_mode;
 
         // The replica actions are applied LAST, because each one reaches tables of other
         // Regions as well as this one: a created replica is a table of its own in its own
@@ -932,21 +947,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         } else {
             capacity_in_force.restate(&mut description);
         }
-        // And the on-demand maximum each of them carries is restated as the answer TO THIS
-        // CALL states it: a dimension this request REMOVED is stated through the member it was
-        // removed with, while the table's own description reports the maxima in force from the
-        // next read on ([`crate::state::restate_removed_ceilings`]).
-        crate::state::restate_removed_ceilings(
-            &mut description,
-            input.on_demand_throughput.as_ref(),
-            |index_name| {
-                index_updates
-                    .iter()
-                    .filter_map(|update| update.update.as_ref())
-                    .find(|change| change.index_name == index_name)
-                    .and_then(|change| change.on_demand_throughput.as_ref())
-            },
-        );
         // Every regional table of this group and the encryption each HOLDS after the writes
         // above: the local table and, where the request moved a replication group, each
         // replica's own table ([`crate::state::encryption_grant::group_settlements`]). Read
@@ -1447,9 +1447,6 @@ fn requested_capacities(input: &UpdateTableInput) -> impl Iterator<Item = &Provi
 
 /// The first input member present that this slice does not store, if any.
 fn unsupported_member(input: &UpdateTableInput) -> Option<&'static str> {
-    if input.global_table_settings_replication_mode.is_some() {
-        return Some("GlobalTableSettingsReplicationMode");
-    }
     if input.disassociation_protection_enabled.is_some() {
         return Some("DisassociationProtectionEnabled");
     }
@@ -1797,8 +1794,9 @@ fn vector_index_actions_over_limit(updates: &[VectorIndexUpdate]) -> Option<Stri
 ///
 /// A `Create`'s own caller-chosen list is clamped here too: a vector index's search schema
 /// carries at most [`crate::state::MAX_VECTOR_SEARCH_SCHEMA_ELEMENTS`] elements, the bound
-/// `CreateTable` holds a vector index declared WITH the table to, so neither the walk below
-/// nor the stored index can be grown by one request.
+/// `CreateTable` holds a vector index declared WITH the table to — counted per ROLE, which
+/// is how the service states it — so neither the walk below nor the stored index can be
+/// grown by one request.
 fn validated_vector_index_updates(
     input: &UpdateTableInput,
 ) -> Result<Vec<VectorIndexUpdate>, crate::state::RequestError> {
@@ -1850,10 +1848,7 @@ fn validated_vector_index_updates(
         // to the per-index element bound before either happens — by the one statement of
         // that rule, which `CreateTable` holds a declared index to as well.
         if let Some(create) = &update.create {
-            crate::ops::create_table::clamped_search_schema(
-                &create.index_name,
-                create.search_schema.as_ref().map_or(0, Vec::len),
-            )?;
+            crate::ops::create_table::clamped_search_schema(create.search_schema.as_deref())?;
         }
     }
     Ok(updates)

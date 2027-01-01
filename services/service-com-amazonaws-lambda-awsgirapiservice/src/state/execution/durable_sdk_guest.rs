@@ -165,12 +165,14 @@ const DURABLE_SDK_EXCEPTIONS_SOURCE: &str =
 
 from aws_durable_execution_sdk_python import (
     CallableRuntimeError,
+    CallbackError,
     CallbackFailureError,
     CallbackTimeoutError,
 )
 
 __all__ = [
     "CallableRuntimeError",
+    "CallbackError",
     "CallbackFailureError",
     "CallbackTimeoutError",
 ]
@@ -208,6 +210,7 @@ __all__ = [
     "CallableRuntimeError",
     "Callback",
     "CallbackConfig",
+    "CallbackError",
     "CallbackFailureError",
     "CallbackTimeoutError",
     "Duration",
@@ -233,16 +236,29 @@ class CallableRuntimeError(Exception):
     """
 
 
-class CallbackTimeoutError(Exception):
-    """What a WAIT FOR CALLBACK whose window closed raises.
+class CallbackError(Exception):
+    """What a CALLBACK of this execution that ended badly raises, whichever way it ended.
 
-    The callback was open for the timeout its configuration named; once that window closed
-    nothing can signal it any more, so the wait raises here and the execution fails with it
-    unless the handler catches it.
+    One callback can end badly in more than one way -- a client FAILED it, the window it was
+    open for closed, or the external system stopped sending heartbeats -- and each of them is
+    delivered to the handler waiting on the callback's `result()`. They are the SAME class of
+    thing to a handler that has a compensating path for "the outside world did not come
+    through", so each raises a subclass of this one and `except CallbackError` catches every
+    one of them.
     """
 
 
-class CallbackFailureError(Exception):
+class CallbackTimeoutError(CallbackError):
+    """What a WAIT FOR CALLBACK whose window closed raises.
+
+    The callback was open for the timeout its configuration named, or for the span it was
+    allowed to go without a heartbeat; once that window closed nothing can signal it any more,
+    so the wait raises here carrying the service's name for the window that lapsed, and the
+    execution fails with it unless the handler catches it.
+    """
+
+
+class CallbackFailureError(CallbackError):
     """What a WAIT FOR CALLBACK a client FAILED raises, carrying that client's own error."""
 
 

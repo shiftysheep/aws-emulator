@@ -193,6 +193,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::settle_due_job_timeouts`]), so the jobs this call lists carry
         // the status and the counts the clock's own rollout decision left.
         crate::state::settle_due_job_timeouts(&*self.engine, now);
+        // A job created with a `schedulingConfig.startTime` begins its rollout at that
+        // instant, owed whether or not anybody asks, so the rollouts the clock has already
+        // made due are carried out before either store is taken here as well
+        // ([`crate::state::start_due_scheduled_job_rollouts`]).
+        crate::state::start_due_scheduled_job_rollouts(&*self.engine, now);
 
         // The EXECUTIONS, in ONE pass and under their own lock, released before any other
         // store is reached: a timer the job or a device armed moves an execution to

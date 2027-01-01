@@ -773,9 +773,10 @@ async fn a_deregistered_ami_id_selects_no_image_and_is_no_longer_available() {
             );
         }
 
-        // The other two id classes are still told apart: a well-formed AMI id nothing of this
-        // account was ever stored under, and a value that is no AMI id at all.
-        let (status, body) = describe_images_by_id(&router, &["ami-0ffffffffffffffff"]).await;
+        // The other two id classes are still told apart: a well-formed AMI id of the retired
+        // short form nothing of this account was ever stored under, and a value that is no AMI
+        // id at all.
+        let (status, body) = describe_images_by_id(&router, &["ami-0abc1234"]).await;
         assert_eq!(
             (status, error_code(&body).as_str()),
             (REFUSAL_STATUS, INVALID_AMI_ID_NOT_FOUND),

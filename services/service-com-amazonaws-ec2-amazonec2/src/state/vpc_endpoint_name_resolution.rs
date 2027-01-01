@@ -149,6 +149,93 @@ pub fn vpc_endpoint_interface_addresses(
         .collect()
 }
 
+/// The interface VPC ENDPOINT one of whose endpoint network interfaces holds `address`, and the
+/// name that endpoint is reached by — the reading for whatever ARRIVES at such an address.
+///
+/// An interface endpoint IS its endpoint network interfaces ([`vpc_endpoint_interface_addresses`],
+/// the one reading of the addresses it answers on), so a connection opened to one of those
+/// addresses arrives AT the endpoint and is answered by the service the endpoint reaches
+/// (`VpcEndpoint$ServiceName`, "the name of the endpoint service"). The name reported beside it
+/// is the endpoint's own ENDPOINT-SPECIFIC regional name ([`regional_endpoint_dns_name`]), which
+/// is the name a client addresses the service behind it by.
+///
+/// `None` for an address no endpoint of this account answers on — the address of an instance, of
+/// another service's interface, or of nothing at all — and for an endpoint that is still being
+/// provisioned, whose interfaces are in service only once the endpoint is
+/// ([`vpc_endpoint_interface_addresses`]). Nothing is written: it is one reading of what a create
+/// persisted.
+#[must_use]
+pub fn vpc_endpoint_at_address(
+    store: &ComAmazonawsEc2Amazonec2State,
+    address: &str,
+) -> Option<EndpointAtAddress> {
+    let address = address.trim();
+    if address.is_empty() {
+        return None;
+    }
+    store
+        .vpc_endpoints
+        .iter()
+        .find_map(|(vpc_endpoint_id, endpoint)| {
+            let holds = vpc_endpoint_interface_addresses(store, vpc_endpoint_id)
+                .iter()
+                .any(|held| held.eq_ignore_ascii_case(address));
+            if !holds {
+                return None;
+            }
+            Some(EndpointAtAddress {
+                vpc_endpoint_id: vpc_endpoint_id.clone(),
+                service_name: endpoint.service_name.clone().unwrap_or_default(),
+                dns_name: regional_endpoint_dns_name(endpoint, vpc_endpoint_id)?,
+            })
+        })
+}
+
+/// The interface VPC endpoint whose interfaces hold one address, as [`vpc_endpoint_at_address`]
+/// answers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndpointAtAddress {
+    /// The endpoint's own id.
+    pub vpc_endpoint_id: String,
+    /// "The name of the endpoint service" (`VpcEndpoint$ServiceName`): which service a client
+    /// reaching this address arrives at. Empty for an endpoint the store holds none for.
+    pub service_name: String,
+    /// The endpoint's own endpoint-specific REGIONAL DNS name, the one name of it that names no
+    /// Availability Zone — the name the service behind the endpoint answers on.
+    pub dns_name: String,
+}
+
+/// The ENDPOINT-SPECIFIC REGIONAL name among the entries `endpoint` announces: the one that names
+/// the endpoint as a whole rather than one Availability Zone of it.
+///
+/// An interface endpoint announces one regional endpoint-specific name, one ZONAL name per zone
+/// its interfaces sit in and one entry per name the SERVICE publishes
+/// ([`crate::ops::create_vpc_endpoint::dns_entries`]). The endpoint's own two kinds are the only
+/// ones whose first label names the endpoint ([`vpc_endpoint_specific_dns_name`], the one place
+/// they are built: the id and its discriminator form that label, and a zonal name QUALIFIES that
+/// same label with its zone) — so a zonal name's first label is the regional name's with `-{zone}`
+/// appended, and the regional one is the shortest of them. A name the service publishes sits under
+/// no label of the endpoint's at all and is never one of these.
+///
+/// `None` for an endpoint that announces nothing at all, which is one served through no interface.
+fn regional_endpoint_dns_name(endpoint: &VpcEndpoint, vpc_endpoint_id: &str) -> Option<String> {
+    endpoint
+        .dns_entries
+        .iter()
+        .flatten()
+        .filter_map(|entry| entry.dns_name.as_deref())
+        .filter(|name| {
+            name.split('.').next().is_some_and(|label| {
+                label.len() >= vpc_endpoint_id.len()
+                    && label
+                        .get(..vpc_endpoint_id.len())
+                        .is_some_and(|named| named.eq_ignore_ascii_case(vpc_endpoint_id))
+            })
+        })
+        .min_by_key(|name| name.split('.').next().unwrap_or(name).len())
+        .map(ToString::to_string)
+}
+
 /// Whether the name `published` an endpoint announces ANSWERS the query for `asked`.
 ///
 /// The name itself does, as a resolver compares a DNS name: without the root dot either
@@ -338,6 +425,210 @@ mod tests {
                 "case {case:?}: expected {published:?} to answer {asked:?} = {expected}, got \
                  {answers}"
             );
+        }
+    }
+
+    /// One endpoint network interface holding `address` in `zone`, as the store records one.
+    fn endpoint_interface(interface_id: &str, zone: &str, address: &str) -> NetworkInterface {
+        NetworkInterface {
+            network_interface_id: Some(interface_id.to_string()),
+            availability_zone: Some(zone.to_string()),
+            private_ip_address: Some(address.to_string()),
+            interface_type: Some("vpc_endpoint".to_string()),
+            ..NetworkInterface::default()
+        }
+    }
+
+    /// One interface VPC endpoint in `state`, served through `interfaces`, announcing the names
+    /// such an endpoint announces: its regional endpoint-specific name, one per zone, and one name
+    /// the SERVICE publishes, in the order a create writes them
+    /// ([`crate::ops::create_vpc_endpoint::dns_entries`]).
+    fn interface_endpoint(
+        vpc_endpoint_id: &str,
+        service: &str,
+        state: &str,
+        interfaces: &[(&str, &str)],
+    ) -> VpcEndpoint {
+        // The endpoint's own first label carries its id and the discriminator this emulator
+        // derives from it ([`vpc_endpoint_specific_dns_name`]); a zonal name qualifies that same
+        // label with its zone.
+        let label = format!("{vpc_endpoint_id}-7k2qd");
+        let mut dns_entries = vec![DnsEntry {
+            dns_name: Some(format!("{label}.{service}.us-west-2.vpce.amazonaws.com")),
+            hosted_zone_id: None,
+        }];
+        for (_interface_id, zone) in interfaces {
+            dns_entries.push(DnsEntry {
+                dns_name: Some(format!(
+                    "{label}-{zone}.{service}.us-west-2.vpce.amazonaws.com"
+                )),
+                hosted_zone_id: None,
+            });
+        }
+        // And the name the SERVICE publishes, which sits under no label of the endpoint's own.
+        dns_entries.push(DnsEntry {
+            dns_name: Some(format!("{service}.us-west-2.amazonaws.com")),
+            hosted_zone_id: None,
+        });
+        VpcEndpoint {
+            vpc_endpoint_id: Some(vpc_endpoint_id.to_string()),
+            vpc_endpoint_type: Some("Interface".to_string()),
+            vpc_id: Some("vpc-0aa".to_string()),
+            service_name: Some(format!("com.amazonaws.us-west-2.{service}")),
+            state: Some(state.to_string()),
+            network_interface_ids: Some(
+                interfaces
+                    .iter()
+                    .map(|(interface_id, _zone)| (*interface_id).to_string())
+                    .collect(),
+            ),
+            dns_entries: Some(dns_entries),
+            ..VpcEndpoint::default()
+        }
+    }
+
+    /// RULE: an address one of an interface VPC endpoint's own network interfaces holds resolves
+    /// to THAT endpoint and to the endpoint's own regional endpoint-specific name — whichever
+    /// interface and whichever zone the address belongs to — while an address no endpoint of the
+    /// account answers on resolves to no endpoint at all.
+    ///
+    /// The rows span what the reading generalises over: which interface of an endpoint holds the
+    /// address (the first, a second in another zone), which endpoint of the account it is (two
+    /// endpoints to two services), the spellings a caller hands an address in (surrounding
+    /// whitespace), and the addresses outside the class (one held by an ordinary interface of the
+    /// account, one an endpoint that is still being provisioned would answer on, one nothing holds
+    /// at all, and the empty string).
+    #[test]
+    fn an_endpoint_interface_address_resolves_to_that_endpoint() {
+        let mut store = ComAmazonawsEc2Amazonec2State::default();
+        for (interface_id, zone, address) in [
+            ("eni-aaa1", "us-west-2a", "10.70.1.10"),
+            ("eni-aaa2", "us-west-2b", "10.70.2.10"),
+            ("eni-bbb1", "us-west-2a", "10.70.1.20"),
+            ("eni-ccc1", "us-west-2a", "10.70.1.30"),
+        ] {
+            store.network_interfaces.insert(
+                interface_id.to_string(),
+                endpoint_interface(interface_id, zone, address),
+            );
+        }
+        // An ordinary interface of the account, which belongs to no endpoint.
+        store.network_interfaces.insert(
+            "eni-plain".to_string(),
+            NetworkInterface {
+                network_interface_id: Some("eni-plain".to_string()),
+                private_ip_address: Some("10.70.1.99".to_string()),
+                interface_type: Some(NETWORK_INTERFACE_TYPE_INTERFACE.to_string()),
+                ..NetworkInterface::default()
+            },
+        );
+        for (vpc_endpoint_id, service, state, interfaces) in [
+            (
+                "vpce-0123456789abcdef0",
+                "execute-api",
+                VPC_ENDPOINT_STATE_AVAILABLE,
+                &[("eni-aaa1", "us-west-2a"), ("eni-aaa2", "us-west-2b")][..],
+            ),
+            (
+                "vpce-00000000000000bbb",
+                "logs",
+                VPC_ENDPOINT_STATE_AVAILABLE,
+                &[("eni-bbb1", "us-west-2a")][..],
+            ),
+            (
+                "vpce-00000000000000ccc",
+                "execute-api",
+                VPC_ENDPOINT_STATE_PENDING,
+                &[("eni-ccc1", "us-west-2a")][..],
+            ),
+        ] {
+            store.vpc_endpoints.insert(
+                vpc_endpoint_id.to_string(),
+                interface_endpoint(vpc_endpoint_id, service, state, interfaces),
+            );
+        }
+        // One row: the case, the address asked about, and the endpoint id and name it answers on.
+        struct Row {
+            case: &'static str,
+            address: &'static str,
+            endpoint: Option<&'static str>,
+            dns_name: Option<&'static str>,
+        }
+        const EXECUTE_API_NAME: &str =
+            "vpce-0123456789abcdef0-7k2qd.execute-api.us-west-2.vpce.amazonaws.com";
+        let rows: &[Row] = &[
+            Row {
+                case: "the address of the endpoint's first interface",
+                address: "10.70.1.10",
+                endpoint: Some("vpce-0123456789abcdef0"),
+                dns_name: Some(EXECUTE_API_NAME),
+            },
+            Row {
+                case: "the address of its interface in another zone, which is the same endpoint",
+                address: "10.70.2.10",
+                endpoint: Some("vpce-0123456789abcdef0"),
+                dns_name: Some(EXECUTE_API_NAME),
+            },
+            Row {
+                case: "the same address with surrounding whitespace",
+                address: " 10.70.1.10 ",
+                endpoint: Some("vpce-0123456789abcdef0"),
+                dns_name: Some(EXECUTE_API_NAME),
+            },
+            Row {
+                case: "another endpoint of the account, to another service",
+                address: "10.70.1.20",
+                endpoint: Some("vpce-00000000000000bbb"),
+                dns_name: Some("vpce-00000000000000bbb-7k2qd.logs.us-west-2.vpce.amazonaws.com"),
+            },
+            Row {
+                case: "an address an ordinary interface of the account holds",
+                address: "10.70.1.99",
+                endpoint: None,
+                dns_name: None,
+            },
+            Row {
+                case: "an address of an endpoint that is still being provisioned",
+                address: "10.70.1.30",
+                endpoint: None,
+                dns_name: None,
+            },
+            Row {
+                case: "an address nothing of the account holds",
+                address: "10.70.9.9",
+                endpoint: None,
+                dns_name: None,
+            },
+            Row {
+                case: "no address at all",
+                address: "",
+                endpoint: None,
+                dns_name: None,
+            },
+        ];
+        for row in rows {
+            let answered = vpc_endpoint_at_address(&store, row.address);
+            let reached = answered.as_ref().map(|at| at.vpc_endpoint_id.as_str());
+            assert_eq!(
+                reached, row.endpoint,
+                "case {:?}: expected {:?} for {:?}, got {reached:?}",
+                row.case, row.endpoint, row.address
+            );
+            let named = answered.as_ref().map(|at| at.dns_name.as_str());
+            assert_eq!(
+                named, row.dns_name,
+                "case {:?}: expected the endpoint's own regional name {:?}, got {named:?}",
+                row.case, row.dns_name
+            );
+            // And the service the endpoint reaches travels with it, as the record states it.
+            if let Some(at) = answered {
+                assert!(
+                    at.service_name.starts_with("com.amazonaws."),
+                    "case {:?}: expected the endpoint's own service name, got {:?}",
+                    row.case,
+                    at.service_name
+                );
+            }
         }
     }
 }

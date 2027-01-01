@@ -3,22 +3,20 @@
 //! What `StartTrainedModelInferenceJob` answers for a request that breaks one of the model's
 //! own rules about its input, end to end over HTTP.
 //!
-//! RULE: a request's modelled input constraints are judged BEFORE the resources it references
-//! are resolved or authorized, so a value outside a member's declared bound — or a `@required`
-//! member the request does not carry — is answered the modelled `ValidationException` (HTTP
-//! 400) naming the member and the rule it broke, whatever the request's references resolve to.
-//! Only a request whose other members pass that walk reaches the reference resolution, which is
-//! where the modelled `AccessDeniedException` (403) for a reference that resolves to nothing
-//! comes from. The members the REFERENCE itself sits at are the exception, because the
-//! resolution is what judges those values: a value outside the reference's own pattern names no
-//! resource of that kind, which is what the 403 states.
+//! RULE: the resources a request references are resolved and authorized BEFORE the model's own
+//! rules about the rest of its input are judged, so a request whose reference resolves to
+//! nothing is answered the modelled `AccessDeniedException` (HTTP 403) even when another member
+//! is outside its declared bound or absent altogether. Only a request whose reference DOES
+//! resolve reaches the modelled walk, which then answers it the `ValidationException` (HTTP
+//! 400) naming the member and the rule it broke. The members the REFERENCE itself sits at are
+//! judged by the resolution too: a value outside the reference's own pattern names no resource
+//! of that kind, which is what the 403 states.
 //!
 //! The rows differ along what the rule generalises over: which member breaks a rule (a map
-//! bound to the body, a member of a nested structure, a top-level string, one bound to the
-//! URI's path, one absent altogether), which constraint class it breaks (`@length` on a map,
-//! `@length` on a string, `@pattern`, `@range`-free `@required`), and whether the trained
-//! model the start names is one this endpoint holds — which is what decides the 403 the same
-//! request gets once its own shape is sound.
+//! bound to the body, a member of a nested structure, a top-level string, one absent
+//! altogether), which constraint class it breaks (`@length` on a map, `@length` on a string,
+//! `@pattern`, `@required`), and whether the trained model the start names is one this endpoint
+//! holds — which is what decides which of the two answers the same request gets.
 //!
 //! It is a child module of the suite beside it rather than a suite of its own because this
 //! crate's `tests/all.rs` declares each suite by hand and the merge gate refuses a fix that
@@ -27,8 +25,8 @@
 use serde_json::{json, Value};
 
 use super::{
-    collaboration_with_membership, emulator_with_memberships, start, start_request, ACCOUNT,
-    REGION,
+    collaboration_with_membership, emulator_with_memberships, held_association, seed_trained_model,
+    start, start_request, trained_model, ACCOUNT, REGION,
 };
 
 /// `StartTrainedModelInferenceJobRequest$environment`'s `@length(min: 0, max: 16)`
@@ -63,23 +61,31 @@ fn with(mut request: Value, member: &str, value: Value) -> Value {
     request
 }
 
-/// A request that breaks a modelled rule is refused for THAT, naming the member and the rule,
-/// whether or not the trained model it names is one this endpoint holds — and the same request
-/// with every member inside its constraints reaches the reference resolution instead, which
-/// refuses the absent trained model with the modelled 403.
+/// A request whose reference resolves to nothing is refused for THAT, whatever else its input
+/// breaks — and the same request naming a trained model this endpoint holds reaches the
+/// modelled walk, which refuses it for the member and the rule it broke.
 #[tokio::test]
-async fn a_modelled_rule_is_judged_before_the_references_are_resolved() {
-    let (router, _engine) = emulator_with_memberships();
-    let (_, membership) =
+async fn the_references_are_resolved_before_a_modelled_rule_is_judged() {
+    let (router, engine) = emulator_with_memberships();
+    let (collaboration, membership) =
         collaboration_with_membership(&router, REGION, "inference-input-rules").await;
-    // A trained model ARN of this membership that no create ever minted: every row below
-    // names it, so the 403 the sound request gets is the one the rows must NOT get.
+    // A trained model ARN of this membership that no create ever minted: the rows name it to
+    // pin that the 403 comes first.
     let absent_model = format!(
         "arn:aws:cleanrooms-ml:{REGION}:{ACCOUNT}:membership/{membership}/trained-model/never"
     );
-    let sound = start_request(&membership, REGION, &absent_model, None);
+    // And a model this endpoint really holds, trained through an association this
+    // collaboration holds, so a start naming it resolves its reference and the modelled walk
+    // is what answers.
+    let held = held_association(&router, REGION, &membership, "assoc-for-input-rules").await;
+    let mut record = trained_model(&collaboration, &membership, REGION, "input-rules");
+    record.configured_model_algorithm_association_arn = held.clone();
+    let held_model = seed_trained_model(&engine, record);
 
-    // (case, the request, the member the clause names, the requirement it states)
+    // (case, the request as the rows break it, the member the clause names, the requirement it
+    //  states) — each built over a sound request, so the only thing wrong with it is the row's
+    //  own member.
+    let sound = start_request(&membership, REGION, &absent_model, None);
     let rows: Vec<(&str, Value, String, String)> = vec![
         (
             "one environment entry more than the map admits",
@@ -151,17 +157,27 @@ async fn a_modelled_rule_is_judged_before_the_references_are_resolved() {
         ),
     ];
 
-    for (case, request, member, requirement) in rows {
-        let answered = start(&router, REGION, &membership, request).await;
+    for (case, broken, member, requirement) in rows {
+        // Naming the absent model: the reference is resolved first, so the 403 is the answer
+        // even though this very request breaks a rule the model declares.
+        let answered = start(&router, REGION, &membership, broken.clone()).await;
         assert_eq!(
-            answered.status, 400,
-            "case {case:?}: expected HTTP 400, got {} with {:?}",
-            answered.status, answered.body
+            (answered.status, answered.error_code()),
+            (403, "AccessDeniedException"),
+            "case {case:?}: expected the reference refusal to come first, got {} with {:?}",
+            answered.status,
+            answered.body
         );
+
+        // The same row naming the held model: its reference resolves, so the modelled walk
+        // answers for the member and the rule.
+        let resolvable = with(broken, "trainedModelArn", Value::from(held_model.clone()));
+        let answered = start(&router, REGION, &membership, resolvable).await;
         assert_eq!(
-            answered.error_code(),
-            "ValidationException",
-            "case {case:?}: expected the modelled input refusal, got {:?}",
+            (answered.status, answered.error_code()),
+            (400, "ValidationException"),
+            "case {case:?}: expected the modelled input refusal, got {} with {:?}",
+            answered.status,
             answered.body
         );
         let expected = format!(
@@ -175,8 +191,8 @@ async fn a_modelled_rule_is_judged_before_the_references_are_resolved() {
         );
     }
 
-    // The same request with every member inside its constraints: the reference is what is
-    // wrong with it, so the reference resolution answers it.
+    // A request whose shape is sound and whose reference resolves to nothing gets the same
+    // 403 the rows above do: the reference, not the shape, is what is wrong with it.
     let answered = start(&router, REGION, &membership, sound.clone()).await;
     assert_eq!(
         (answered.status, answered.error_code()),
@@ -202,9 +218,10 @@ async fn a_modelled_rule_is_judged_before_the_references_are_resolved() {
         answered.body
     );
 
-    // The REFERENCE member itself is the exception: what a value outside `TrainedModelArn`'s
-    // own pattern fails to be is a trained model, which the resolution reports as the
-    // reference that did not resolve rather than as a member outside its pattern.
+    // The REFERENCE member itself is judged by the resolution: what a value outside
+    // `TrainedModelArn`'s own pattern fails to be is a trained model, which the resolution
+    // reports as the reference that did not resolve rather than as a member outside its
+    // pattern.
     let names_another_kind = format!(
         "arn:aws:cleanrooms-ml:{REGION}:{ACCOUNT}:membership/{membership}/audience-model/other"
     );

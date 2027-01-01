@@ -314,7 +314,13 @@ fn a_build_starts_only_for_an_artifacts_bucket_s3_holds() {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
+            // The runtime the EMULATOR serves on (`aws_emulator_router`'s own `main`) has every
+            // driver enabled, and a build's run is performed on the clock — the spans its steps
+            // are given and the pass that materialises what the clock owes both ask the timer for
+            // it — so a harness that drives those handlers builds the same runtime rather than
+            // one with no timer in it.
             let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
                 .build()
                 .expect("a current-thread runtime");
 

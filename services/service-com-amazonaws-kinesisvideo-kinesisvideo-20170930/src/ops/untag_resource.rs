@@ -180,6 +180,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Removal is by key and is idempotent: a key the resource never carried is
         // already in the state the request asks for (`crate::state::remove_tags`, which
         // the `StreamName`/`StreamARN`-keyed half asks too).
+        //
+        // NO state gate ahead of it, and the model is what says so: this operation's
+        // error set declares no `ResourceInUseException`, so the status of the record the
+        // ARN names — of either index — is not a condition this call can report to its
+        // caller at all. The gate reaches exactly as far as that failure is modeled
+        // ([`crate::state::Stream::is_active`] and its channel twin, where the census is
+        // stated once).
         let wrote =
             crate::state::remove_tags(stored, input.tag_key_list.iter().map(String::as_str));
 

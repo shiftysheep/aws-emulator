@@ -1192,3 +1192,242 @@ async fn a_next_token_no_query_can_resume_is_an_input_format_failure() {
          {resumed}"
     );
 }
+
+/// RULE: a member the request ADDRESSES ITS TARGET by — the stream's ARN and the shard
+/// iterator, the two handles a call is resolved from — is decoded ahead of every modelled
+/// bound, so a value outside that member's `@length` earns the SAME input-format verdict an
+/// undecodable value of it earns: 400 `ValidationException`, `errorCode` `InvalidFormat` and
+/// that handle's fixed sentence, rather than a clause about a length.
+///
+/// The rows span both handles, both ends of each one's declared bound and every operation
+/// that declares them (`smithy_query(query="operation",
+/// operation="GetRecords,GetShardIterator,GetStream")`).
+#[tokio::test]
+async fn a_handle_outside_its_modelled_bounds_is_the_same_input_format_failure() {
+    let (engine, router) = emulator();
+    let seeded = given_stream(&engine, "shop", "orders");
+    let values = request_values(&seeded, "shop", "orders");
+
+    // (case, operation, request, the refusal it earns)
+    let rows: Vec<(&str, &str, Value, Expected)> = vec![
+        (
+            "an iterator below ShardIterator's minimum of 1",
+            "GetRecords",
+            json!({ "shardIterator": "" }),
+            Expected::invalid_shard_iterator(),
+        ),
+        (
+            "an iterator above ShardIterator's maximum of 4096",
+            "GetRecords",
+            json!({ "shardIterator": "i".repeat(4097) }),
+            Expected::invalid_shard_iterator(),
+        ),
+        (
+            "an ARN below StreamArn's minimum of 37",
+            "GetShardIterator",
+            json!({
+                "streamArn": "not-a-stream-arn",
+                "shardId": seeded.shard_id,
+                "shardIteratorType": "TRIM_HORIZON",
+            }),
+            Expected::invalid_stream_arn(),
+        ),
+        (
+            "an ARN above StreamArn's maximum of 1024",
+            "GetShardIterator",
+            json!({
+                "streamArn": format!("arn:aws:cassandra:{}", "a".repeat(1024)),
+                "shardId": seeded.shard_id,
+                "shardIteratorType": "TRIM_HORIZON",
+            }),
+            Expected::invalid_stream_arn(),
+        ),
+        (
+            "an ARN below the minimum, on the stream description",
+            "GetStream",
+            json!({ "streamArn": "not-a-stream-arn" }),
+            Expected::invalid_stream_arn(),
+        ),
+        (
+            "an ARN above the maximum, on the stream description",
+            "GetStream",
+            json!({ "streamArn": format!("arn:aws:cassandra:{}", "a".repeat(1024)) }),
+            Expected::invalid_stream_arn(),
+        ),
+        (
+            "an undecodable ARN beside another member outside its own bound",
+            "GetStream",
+            json!({ "streamArn": "not-a-stream-arn", "maxResults": 0 }),
+            Expected::invalid_stream_arn(),
+        ),
+    ];
+
+    for (case, operation, request, expected) in rows {
+        let (status, body) = call(&router, operation, &request).await;
+        assert_refusal(
+            &format!("{operation} with {case}"),
+            status,
+            &body,
+            expected,
+            &values,
+        );
+        // The verdict is the handle's own, so no clause about a bound reaches the caller.
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(
+            !message.contains("failed to satisfy constraint"),
+            "case {case:?}: expected the handle's own verdict, got {message:?}"
+        );
+    }
+
+    // A handle inside its bounds is decoded and the call is served, so the rule refuses the
+    // value and not the member.
+    let (status, described) = call(
+        &router,
+        "GetStream",
+        &json!({ "streamArn": seeded.stream_arn }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case \"a handle this service issued\": the call must be served, got {status} \
+         {described}"
+    );
+}
+
+/// RULE: a constraint clause quotes the value the request carried AS IT CARRIED IT, however
+/// long that value was — no prefix and no elision marker — so a caller comparing the echo
+/// against what it sent finds its own value in it.
+///
+/// The rows span the paginated operations and both sides of the ceiling the value is quoted
+/// through: a token inside the bound, one just past the declared maximum, and one well past
+/// it.
+#[tokio::test]
+async fn a_constraint_clause_quotes_the_whole_value_the_request_carried() {
+    let (engine, router) = emulator();
+    let seeded = given_stream(&engine, "shop", "orders");
+
+    // `ShardIdToken` and `StreamArnToken` both declare @length 1*80..3000
+    // (`smithy_query(query="shape",shape="ShardIdToken,StreamArnToken")`).
+    let token_maximum = 3000;
+    // (case, operation, the token, the requirement the clause states)
+    let rows: Vec<(&str, &str, String, String)> = vec![
+        (
+            "a token one byte past the maximum",
+            "GetStream",
+            "p".repeat(token_maximum + 1),
+            format!("Member must have length less than or equal to {token_maximum}"),
+        ),
+        (
+            "a token well past the maximum",
+            "GetStream",
+            "p".repeat(token_maximum * 3),
+            format!("Member must have length less than or equal to {token_maximum}"),
+        ),
+        (
+            "a listing's token past the maximum",
+            "ListStreams",
+            "p".repeat(token_maximum + 7),
+            format!("Member must have length less than or equal to {token_maximum}"),
+        ),
+        (
+            "a token below the minimum, inside the quoting ceiling",
+            "ListStreams",
+            "p".repeat(79),
+            "Member must have length greater than or equal to 80".to_string(),
+        ),
+    ];
+
+    for (case, operation, token, requirement) in rows {
+        let request = match operation {
+            "GetStream" => json!({ "streamArn": seeded.stream_arn, "nextToken": token }),
+            _ => json!({ "nextToken": token }),
+        };
+        let (status, body) = call(&router, operation, &request).await;
+        assert_eq!(
+            status, CLIENT_FAULT_STATUS,
+            "case {case:?}: expected HTTP {CLIENT_FAULT_STATUS}, got {status}"
+        );
+        let message = body["message"].as_str().unwrap_or_default();
+        let expected = format!(
+            "{ONE_VALIDATION_ERROR}Value '{token}' at 'nextToken' failed to satisfy \
+             constraint: {requirement}"
+        );
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the whole submitted value in the clause, got a \
+             {}-character message",
+            message.chars().count()
+        );
+    }
+}
+
+/// RULE: the requirement half of a clause states the set an enumerated member admits in the
+/// order this front door walks its own table of those values, and the clauses ONE member
+/// earns state the EXPRESSION its value had to match ahead of the bounds on that value.
+///
+/// The second half needs a value that breaks two of one member's constraints at once, which
+/// the names of this model are the only members that can: `KeyspaceName` and `TableName`
+/// declare both a `@pattern` and a `@length`
+/// (`smithy_query(query="operation",operation="ListStreams")`).
+#[tokio::test]
+async fn one_members_clauses_are_ordered_as_this_service_reports_them() {
+    let (engine, router) = emulator();
+    let seeded = given_stream(&engine, "shop", "orders");
+
+    // `ShardIteratorType` is declared [TRIM_HORIZON, LATEST, AT_SEQUENCE_NUMBER,
+    // AFTER_SEQUENCE_NUMBER] (`smithy_query(query="shape",shape="ShardIteratorType")`) and is
+    // reported in neither that order nor lexicographic order.
+    let (status, body) = call(
+        &router,
+        "GetShardIterator",
+        &json!({
+            "streamArn": seeded.stream_arn,
+            "shardId": seeded.shard_id,
+            "shardIteratorType": "OLDEST_AVAILABLE",
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, CLIENT_FAULT_STATUS,
+        "case \"an iterator type the model does not declare\": expected HTTP \
+         {CLIENT_FAULT_STATUS}, got {status} {body}"
+    );
+    assert_eq!(
+        body["message"].as_str().unwrap_or_default(),
+        format!(
+            "{ONE_VALIDATION_ERROR}Value 'OLDEST_AVAILABLE' at 'shardIteratorType' failed to \
+             satisfy constraint: Member must satisfy enum value set: [AFTER_SEQUENCE_NUMBER, \
+             LATEST, AT_SEQUENCE_NUMBER, TRIM_HORIZON]"
+        ),
+        "case \"an iterator type the model does not declare\": expected the value set in the \
+         order this service lists it, got {body}"
+    );
+
+    // A value that is both outside the expression and past the length maximum, on each
+    // member that declares the two.
+    let too_long = format!("_{}", "k".repeat(48));
+    for (member, request) in [
+        ("keyspaceName", json!({ "keyspaceName": too_long })),
+        (
+            "tableName",
+            json!({ "keyspaceName": "shop", "tableName": too_long }),
+        ),
+    ] {
+        let (status, body) = call(&router, "ListStreams", &request).await;
+        assert_eq!(
+            status, CLIENT_FAULT_STATUS,
+            "case {member:?}: expected HTTP {CLIENT_FAULT_STATUS}, got {status} {body}"
+        );
+        let expected = format!(
+            "2 validation errors detected: Value '{too_long}' at '{member}' failed to satisfy \
+             constraint: Member must satisfy regular expression pattern: \
+             {NAME_PATTERN_AS_STATED}; Value '{too_long}' at '{member}' failed to satisfy \
+             constraint: Member must have length less than or equal to 48"
+        );
+        assert_eq!(
+            body["message"].as_str().unwrap_or_default(),
+            expected,
+            "case {member:?}: expected the expression ahead of the bound, got {body}"
+        );
+    }
+}

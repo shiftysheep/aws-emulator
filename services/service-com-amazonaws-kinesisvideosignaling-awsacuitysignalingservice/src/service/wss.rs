@@ -39,7 +39,10 @@
 //!    ([`routed`]): a viewer's frame goes to the master under the viewer's `ClientId`, and
 //!    the master's goes to the viewer its `recipientClientId` names — or, when that
 //!    recipient holds no socket, to whoever is waiting for that answer, which is how a
-//!    `SendAlexaOfferToMaster` caller is answered by the live master.
+//!    `SendAlexaOfferToMaster` caller is answered by the live master. A master that has just
+//!    attached is handed the offers the channel was still HOLDING for one first
+//!    ([`crate::state::retained_offer`]), because "the offer is delivered as soon as the
+//!    master is connected to the specified signaling channel".
 //! 5. The CLOSE, which detaches the peer: from then on the channel has no master, or one
 //!    fewer viewer.
 //!
@@ -316,7 +319,9 @@ async fn serve_connection(
         let mut store = state.lock();
         match store.resolve_channel_mut(&channel_arn) {
             Ok(channel) => match &role {
-                Role::Master => channel.session.attach_master(peer),
+                // The channel's own attach, which also hands the new master every offer the
+                // channel is still holding for one ([`crate::state::SignalingChannel`]).
+                Role::Master => channel.attach_master(peer, ::std::time::SystemTime::now()),
                 Role::Viewer(client_id) => channel.session.attach_viewer(client_id, peer),
             },
             // The channel was deleted between the handshake and here.

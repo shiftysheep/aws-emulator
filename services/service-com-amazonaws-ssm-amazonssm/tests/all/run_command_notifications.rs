@@ -179,14 +179,34 @@ pub(crate) async fn given_topic_with_a_queue(
     (topic_arn, url)
 }
 
-/// The role the sends below publish their notifications by: a role of this account, which IAM
-/// holds nothing under — a service role is routinely provisioned out of band, so naming one is
-/// not a refusal, and what these rows are about is what reaches the topic.
+/// The role the sends below publish their notifications by. A send that ASKS FOR
+/// NOTIFICATIONS is held to a role this account's IAM really holds — the publishing is done as
+/// it — so the rows create it before they send
+/// (`tests/all/send_command_notification_role.rs` pins that refusal).
 fn publishing_role() -> String {
     format!(
         "arn:aws:iam::{}:role/SSMRunCommandNotifications",
         engine::emulator_account_id()
     )
+}
+
+/// The trust policy that role carries: the publishing is done as SYSTEMS MANAGER, so its trust
+/// policy admits this service's own principal.
+const SSM_TRUST_POLICY: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ssm.amazonaws.com"},"Action":"sts:AssumeRole"}]}"#;
+
+/// Create [`publishing_role`] through IAM's own `CreateRole`, so the role the sends name is one
+/// IAM holds.
+async fn given_publishing_role(emulator: &Emulator, case: &str) {
+    emulator
+        .iam(
+            case,
+            "CreateRole",
+            &[
+                ("RoleName", "SSMRunCommandNotifications"),
+                ("AssumeRolePolicyDocument", SSM_TRUST_POLICY),
+            ],
+        )
+        .await;
 }
 
 /// Send `row`'s command to `instance` with the notification configuration it carries, and
@@ -320,6 +340,7 @@ pub(crate) fn about<'a>(summaries: &'a [Value], command_id: &str) -> Vec<&'a Val
 async fn a_command_notifies_its_topic_for_the_events_its_configuration_listed() {
     let case = "the notification table";
     let emulator = Emulator::new();
+    given_publishing_role(&emulator, case).await;
     let instance = node(&emulator, case, "command-notification-role").await;
     let (topic, queue) = given_topic_with_a_queue(&emulator, case, "command-notifications").await;
 

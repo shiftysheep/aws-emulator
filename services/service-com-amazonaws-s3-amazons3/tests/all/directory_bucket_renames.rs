@@ -38,7 +38,11 @@ use super::object_and_tagging_roundtrip::{bucket, get_object, put_object, text};
 
 /// `PUT /<bucket>/<key>?renameObject` — `RenameObject`, carrying the source in
 /// `x-amz-rename-source` and whatever conditional or idempotency headers the case names.
-async fn rename_object(
+///
+/// `pub(crate)`, like [`stored`] below it: the suite that pins WHICH condition a refused rename
+/// names ([`super::rename_object_refusal_members`]) drives its renames through this one helper
+/// rather than keeping a second copy of the request.
+pub(crate) async fn rename_object(
     router: &MultiServiceRouter,
     bucket_name: &str,
     key: &str,
@@ -58,7 +62,7 @@ async fn rename_object(
 }
 
 /// The object `key` holds, as text, or `None` when the bucket holds nothing at that key.
-async fn stored(router: &MultiServiceRouter, bucket_name: &str, key: &str) -> Option<String> {
+pub(crate) async fn stored(router: &MultiServiceRouter, bucket_name: &str, key: &str) -> Option<String> {
     let read = get_object(router, bucket_name, key, "", &[]).await;
     (read.status == 200).then(|| text(&read))
 }

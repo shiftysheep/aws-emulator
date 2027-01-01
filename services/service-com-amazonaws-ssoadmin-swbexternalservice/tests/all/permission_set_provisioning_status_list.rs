@@ -718,7 +718,7 @@ async fn an_instance_that_serves_no_history_is_refused() {
             "an instance ARN this account holds no instance for",
             &organization_router,
             UNKNOWN_INSTANCE_ARN.to_string(),
-            "ResourceNotFoundException",
+            "AccessDeniedException",
         ),
         (
             "an account instance, which serves no permission sets",
@@ -730,7 +730,7 @@ async fn an_instance_that_serves_no_history_is_refused() {
             "an unknown instance ARN on the account that holds an account instance",
             &account_router,
             UNKNOWN_INSTANCE_ARN.to_string(),
-            "ResourceNotFoundException",
+            "AccessDeniedException",
         ),
     ];
 

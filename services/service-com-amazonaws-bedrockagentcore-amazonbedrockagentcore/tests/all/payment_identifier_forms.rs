@@ -21,12 +21,13 @@
 //! branch of its pattern, and whether the value sits inside its bounds, at a bound, one
 //! character under the minimum, one past the maximum, or outside the character class.
 //! `GetPaymentInstrument`
-//! is the call every row drives because it carries both identifiers and no state of its own:
-//! an admitted request reaches the operation, whose FIRST act is to resolve the payment
-//! manager it names against the plane that owns managers — and no row creates one, so an
-//! admitted request is answered with that plane's denial (HTTP 403) instead of a boundary
-//! refusal. What each row asserts is therefore the BOUNDARY's reading of the identifier and
-//! nothing about an instrument.
+//! is the call every row drives because it carries both identifiers and no state of its own.
+//! An identifier the boundary REFUSES is refused whatever manager the call names, so those rows
+//! name one the control plane minted and read the boundary's own refusal; an identifier it
+//! ADMITS reaches the operation, whose first act is to resolve the payment manager it names
+//! against the plane that owns managers — so those rows name a manager nothing minted and are
+//! answered with that plane's denial (HTTP 403). What each row asserts is therefore the
+//! BOUNDARY's reading of the identifier and nothing about an instrument.
 //!
 //! Every case drives real HTTP through the same `MultiServiceRouter` the emulator serves
 //! with, so what is asserted is what a client parses.
@@ -36,6 +37,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use std::sync::Arc;
 
 use service_com_amazonaws_bedrockagentcore_amazonbedrockagentcore as agentcore;
+use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol as agentcorecontrol;
 
 /// The region every case signs for.
 const REGION: &str = "us-east-1";
@@ -96,23 +98,61 @@ impl Exchange {
 }
 
 /// The emulator, with request authentication off so a test signs nothing.
+///
+/// The CONTROL plane is mounted beside the data plane because a payment manager is that
+/// plane's resource: a row that reads the boundary's refusal of an identifier names a manager
+/// minted there, so the call gets past the resolution every payments call makes first.
 fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
+    router.register_service(agentcorecontrol::EmulatedService::new(Arc::clone(&engine)));
     router.register_service(agentcore::EmulatedService::new(engine));
     router
 }
 
-/// Read one payment instrument, naming `connector` and `instrument`.
-async fn get_payment_instrument(
+/// Mint a payment manager through the plane that owns one, and answer its ARN.
+async fn minted_manager(router: &MultiServiceRouter) -> String {
+    let host = format!("bedrock-agentcore.{REGION}.amazonaws.com");
+    let request = http::Request::builder()
+        .method("POST")
+        .uri(format!("https://{host}/payments/managers"))
+        .header("host", &host)
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/bedrock-agentcore/\
+                 aws4_request, SignedHeaders=host, Signature=0"
+            ),
+        )
+        .header("content-type", "application/json")
+        .body(bytes::Bytes::from(
+            json!({
+                "name": "probe",
+                "authorizerType": "AWS_IAM",
+                "roleArn": "arn:aws:iam::123456789012:role/AgentCorePayments",
+            })
+            .to_string(),
+        ))
+        .expect("build the request");
+    let response = router.dispatch(request).await;
+    let minted: Value = serde_json::from_slice(&response.into_body()).unwrap_or(Value::Null);
+    minted["paymentManagerArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("CreatePaymentManager reported no ARN: {minted:?}"))
+        .to_string()
+}
+
+/// Read one payment instrument under `manager`, naming `connector` and `instrument`.
+async fn get_payment_instrument_under(
     router: &MultiServiceRouter,
+    manager: &str,
     connector: &str,
     instrument: &str,
 ) -> Exchange {
     let host = format!("bedrock-agentcore.{REGION}.amazonaws.com");
     let body = json!({
-        "paymentManagerArn": MANAGER_ARN,
+        "paymentManagerArn": manager,
         "paymentConnectorId": connector,
         "paymentInstrumentId": instrument,
     });
@@ -137,6 +177,16 @@ async fn get_payment_instrument(
         headers: parts.headers,
         body,
     }
+}
+
+/// Read one payment instrument under the manager nothing minted, so the call is answered by
+/// the resolution every payments call makes first.
+async fn get_payment_instrument(
+    router: &MultiServiceRouter,
+    connector: &str,
+    instrument: &str,
+) -> Exchange {
+    get_payment_instrument_under(router, MANAGER_ARN, connector, instrument).await
 }
 
 /// Every spelling the two shapes admit reaches the operation: both branches of the instrument
@@ -198,6 +248,9 @@ async fn every_identifier_the_shapes_admit_reaches_the_operation() {
 #[tokio::test]
 async fn an_identifier_outside_what_its_shape_declares_is_refused() {
     let router = emulator();
+    // The boundary's refusal is only reachable once the call gets past the resolution every
+    // payments call makes first, so these rows name a manager the control plane minted.
+    let manager = minted_manager(&router).await;
 
     // (case, the connector id, the instrument id, the member the refusal must name)
     let rows: Vec<(&str, &str, &str, &str)> = vec![
@@ -240,7 +293,7 @@ async fn an_identifier_outside_what_its_shape_declares_is_refused() {
     ];
 
     for (case, connector, instrument, member) in rows {
-        let refused = get_payment_instrument(&router, connector, instrument).await;
+        let refused = get_payment_instrument_under(&router, &manager, connector, instrument).await;
         let body = refused.json();
 
         assert_eq!(

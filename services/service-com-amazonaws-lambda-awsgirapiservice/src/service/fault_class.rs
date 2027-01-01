@@ -273,6 +273,26 @@ const NAMES_NO_CLASS: &[NamesNoClass] = &[
         shape: "InvalidParameterValueException",
         states: Some(UNSUPPORTED_FEATURE_RUNTIME_PREFIX),
     },
+    // The refusal of a routing configuration an alias that invokes the UNPUBLISHED version
+    // would split its invocations by (`crate::state::WEIGHTED_ALIAS_ON_UNPUBLISHED_MESSAGE`),
+    // recorded with its message alone (corpus `simparity-wire-aws-v1`, fixtures
+    // `lambda-alias-latest-with-additional-version-weights-refused` and
+    // `lambda-updates-failing-two-checks-at-once`, where such a write is answered
+    // `400 InvalidParameterValueException` with no `Type` member at all). The rows name the
+    // SENTENCE, because the other refusals these operations answer under this shape — the
+    // cardinality of the weights among them — are recorded WITH the member; and both alias
+    // writes, because the condition belongs to the configuration rather than to the operation
+    // that stated it.
+    NamesNoClass {
+        operation: "CreateAlias",
+        shape: "InvalidParameterValueException",
+        states: Some(crate::state::WEIGHTED_ALIAS_ON_UNPUBLISHED_MESSAGE),
+    },
+    NamesNoClass {
+        operation: "UpdateAlias",
+        shape: "InvalidParameterValueException",
+        states: Some(crate::state::WEIGHTED_ALIAS_ON_UNPUBLISHED_MESSAGE),
+    },
 ];
 
 /// The fixed text the feature-support refusal of a runtime opens with, as

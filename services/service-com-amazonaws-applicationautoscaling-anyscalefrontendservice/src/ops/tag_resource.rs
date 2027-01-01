@@ -207,18 +207,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for (key, value) in &input.tags {
             merged.insert(key.clone(), value.clone());
         }
+        // The bound is on the RESULTANT tag set, so the request that takes it past the
+        // maximum is refused exactly as one whose own batch already does
+        // ([`crate::state::check_tag_count`]): the same `ValidationException` and the same
+        // fixed sentence, which states the bound and nothing computed from the request.
         if merged.len() > MAX_TAGS_PER_RESOURCE {
-            return Err(TagResourceErrorModeled::TooManyTagsException(
-                TooManyTagsException {
-                    message: Some(format!(
-                        "The request would leave the scalable target carrying {} tags; a \
-                         resource holds at most {MAX_TAGS_PER_RESOURCE}",
-                        merged.len()
-                    )),
-                    resource_name: Some(input.resource_arn.clone()),
-                },
-            )
-            .into());
+            return Err(validation(crate::state::tag_set_too_large_message()));
         }
         record.tags = merged;
 

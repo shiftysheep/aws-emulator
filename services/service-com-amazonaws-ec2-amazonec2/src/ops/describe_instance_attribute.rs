@@ -20,10 +20,12 @@
 //! * `InvalidParameterValue` (HTTP 400) for an attribute outside the modelled catalog,
 //!   which no member of the result corresponds to.
 //! * `InvalidParameterValue` (HTTP 400) for a value that is no instance id EC2 issues,
-//!   naming the parameter and the form it expected ([`instance_id_is_not_an_issued_id`]),
-//!   and `InvalidInstanceID.NotFound` (HTTP 400) for a readable id this account holds no
-//!   instance for — the split [`crate::state::require_instance_record_worded`] makes, which
-//!   is the one reading of those two cases this crate has.
+//!   naming the parameter and the form it expected ([`instance_id_is_not_an_issued_id`]) —
+//!   a value outside the printed forms, and a long-form value whose obfuscated identifier
+//!   this service never issued — and `InvalidInstanceID.NotFound` (HTTP 400) for a readable
+//!   id this account holds no instance for — the split
+//!   [`crate::state::require_decoded_instance_record_worded`] makes, which is the one reading
+//!   of those two cases this crate has.
 //! * `DryRunOperation` (HTTP 412) for a dry run of a request that would have succeeded.
 //!
 //! ## Shape of an operation
@@ -119,7 +121,8 @@ use super::types::*;
 use crate::state::{
     ComAmazonawsEc2Amazonec2State, INSTANCE_ID_PREFIX, INSTANCE_IDS_PARAMETER, InstanceRecord,
     dry_run_operation, echoed_resource_id, internal_error, invalid_id_parameter_value,
-    require_instance_record_worded, require_service_state, unknown_attribute_parameter_value,
+    require_decoded_instance_record_worded, require_service_state,
+    unknown_attribute_parameter_value,
 };
 
 /// The `InstanceAttributeName` members this action does not serve: "note that the
@@ -261,8 +264,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Describes the specified attribute of the specified instance": the instance
         // first, since every member of the response is a fact of it — a value that is no
         // issued instance id before an id that names no instance, in the class of refusal
-        // this operation's own recorded answer carries.
-        let instance = require_instance_record_worded(
+        // this operation's own recorded answer carries. The long id form is an obfuscated
+        // identifier the service DECODES before it looks anything up, so a long-form value
+        // whose identifier this service never issued is in the first class rather than the
+        // second ([`crate::state::require_decoded_instance_record_worded`]): it names no
+        // instance this emulator could ever have held, while the retired short form carries
+        // no identifier to decode and is reported absent.
+        let instance = require_decoded_instance_record_worded(
             &store,
             &region,
             &input.instance_id,

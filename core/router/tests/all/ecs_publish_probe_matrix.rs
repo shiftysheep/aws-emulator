@@ -14,12 +14,11 @@
 //!
 //! * [`crate::ecs_task_role_signs_container_aws_calls`] — that an AWS call a container's program
 //!   makes is signed as the task role the launch resolved and decided by the policies in force on
-//!   it, including the arms a grant for another action and no task role at all;
-//! * [`crate::ecs_task_role_documents_in_force_at_each_launch`] — the same decision for `aws sns
-//!   publish` itself, in every form and direction the documents can be in force in, with the CLI's
-//!   own words for the refusal;
-//! * [`crate::ecs_task_role_denial_is_repaired_by_its_grant`] — the repair half, over the account
-//!   shape a client really stands up.
+//!   it, including the arms a grant for another action and no task role at all. It is the LIVE
+//!   suite of this family; the two siblings this husk named beside it
+//!   ([`crate::ecs_task_role_documents_in_force_at_each_launch`],
+//!   [`crate::ecs_task_role_denial_is_repaired_by_its_grant`]) are retired to this target's link
+//!   budget and name it in turn.
 //!
 //! Why it is empty: this one test target links every service crate of the workspace, and the
 //! x86-64 release refuses to link a binary whose code reaches further than the limit the merge

@@ -146,6 +146,10 @@ pub struct LoadBalancerEndpoint {
     /// its own ([`::service_common::dialable_data_planes`]). Never read: it is held because
     /// dropping it withdraws the address, exactly as dropping the listener closes the port.
     _dialable: Option<::service_common::dialable_data_planes::OpenedPlanes>,
+    /// The records that say THIS SERVICE answers at the values this load balancer was published
+    /// at ([`LoadBalancerEndpoint::announce_published_addresses`]). Never read, and held for the
+    /// same reason the two above are: dropping one withdraws the record.
+    _announced: Vec<::service_common::published_data_planes::AnnouncedPlane>,
 }
 
 impl std::fmt::Debug for LoadBalancerEndpoint {
@@ -186,6 +190,52 @@ impl LoadBalancerEndpoint {
     /// it has minted the ARN. Called once; a second call changes nothing.
     pub fn serves(&self, load_balancer_arn: &str) {
         let _ = self.load_balancer.set(load_balancer_arn.to_string());
+    }
+
+    /// Record that THIS SERVICE answers at each of `published`, for as long as this socket is
+    /// held — the values the control plane hands a client of this load balancer.
+    ///
+    /// Nobody can read a service off an ADDRESS
+    /// (`::service_common::data_plane_addressing::names_a_service` answers `None` for every one
+    /// of them), so the service that opened the listener records it
+    /// ([`::service_common::published_data_planes`], whose own documentation states both
+    /// readers) and whatever has to decide WHOSE resource answers there reads it back. The
+    /// reader this matters to is another service's DATA PLANE: a plane that resolves its own
+    /// resource out of the request's PATH on a host that names no service — a deployed API
+    /// Gateway stage, a WebSocket stage — asks that register first, because an address another
+    /// service published for one of its resources is that service's to answer whatever the path
+    /// spells. Without the record two services claim one request, which the router answers `500`
+    /// rather than serving.
+    ///
+    /// EVERY value is recorded, as the sibling Classic Elastic Load Balancing crate records its
+    /// own (`service_com_amazonaws_elasticloadbalancing_elasticloadbalancing_v7::state`): the
+    /// value published as `DNSName` — the one a client that was handed it dials — the NAME kept
+    /// beside it ([`super::LoadBalancerRecord::published_host`]), which a client that resolves it
+    /// addresses, and the address the core says the socket answers at, which a client of the
+    /// emulator's own may dial directly. They collapse to one record wherever they agree, and an
+    /// empty value is no address at all. Nothing is recorded on an engine that vends no register.
+    pub fn announce_published_addresses<Eng: Send + Sync + 'static>(
+        &mut self,
+        engine: &Eng,
+        published: &[String],
+    ) {
+        let Some(planes) = ::service_common::published_data_planes::PublishedPlanes::of(engine)
+        else {
+            return;
+        };
+        let mut announced_at: Vec<&String> = Vec::with_capacity(published.len());
+        for address in published.iter().filter(|address| !address.is_empty()) {
+            if !announced_at
+                .iter()
+                .any(|held| held.eq_ignore_ascii_case(address))
+            {
+                announced_at.push(address);
+            }
+        }
+        self._announced = announced_at
+            .into_iter()
+            .map(|address| planes.announcing(address, super::SERVICE_NAMESPACE))
+            .collect();
     }
 }
 
@@ -322,6 +372,10 @@ pub async fn open_load_balancer_endpoint<Eng: Send + Sync + 'static>(
         load_balancer,
         _listener: listener,
         _dialable: dialable,
+        // Which values this load balancer is PUBLISHED at is not known until the create has
+        // minted its name ([`LoadBalancerEndpoint::announce_published_addresses`], called from
+        // `super::mint_load_balancer`), so the records are made there.
+        _announced: Vec::new(),
     })
 }
 

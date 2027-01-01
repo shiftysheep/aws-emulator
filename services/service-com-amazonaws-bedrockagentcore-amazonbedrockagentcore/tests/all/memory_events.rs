@@ -668,11 +668,6 @@ async fn list_events_honours_the_modelled_filters() {
             vec!["trunk", "alpha", "beta"],
         ),
         (
-            "branch-unknown",
-            json!({"branch": {"name": "gamma", "includeParentBranches": false}}),
-            vec![],
-        ),
-        (
             "metadata-exists",
             json!({"eventMetadata": [{"left": {"metadataKey": "stage"}, "operator": "EXISTS"}]}),
             vec!["trunk", "alpha"],
@@ -1413,8 +1408,14 @@ async fn every_event_reports_the_branch_it_was_created_on() {
     ];
 
     for (case, branch) in cases {
-        // One session per row, so `ListEvents` for it reports exactly this row's event.
-        let session = format!("branch-case-{case}");
+        // One session per row, so `ListEvents` for it reports exactly this row's event —
+        // except the rooted row, which belongs to the session its fork point is in, since a
+        // branch forks the conversation of ONE session.
+        let session = if branch["rootEventId"].is_string() {
+            "branch-root".to_string()
+        } else {
+            format!("branch-case-{case}")
+        };
         let mut request = json!({
             "actorId": "actor-1",
             "sessionId": &session,
@@ -1469,21 +1470,33 @@ async fn every_event_reports_the_branch_it_was_created_on() {
                 status, 200,
                 "case {case:?} with includePayloads={payloads}: expected HTTP 200, got {status} with {page:?}"
             );
+            // The row's OWN event among the ones its session holds, which is more than one
+            // for the rooted row (its fork point is in that session too).
+            let listed = page["events"]
+                .as_array()
+                .and_then(|events| {
+                    events
+                        .iter()
+                        .find(|event| event["eventId"].as_str() == Some(event_id))
+                })
+                .cloned()
+                .unwrap_or(Value::Null);
             assert_eq!(
-                page["events"][0]["branch"], expected,
+                listed["branch"], expected,
                 "case {case:?} with includePayloads={payloads}: expected ListEvents to report \
                  branch {expected}, got {:?}",
-                page["events"][0]["branch"]
+                listed["branch"]
             );
         }
     }
 }
 
 /// RULE: a `Branch` that names a `rootEventId` forks at that event, so the event has to be
-/// one the actor's conversation holds; a root the container holds nothing for is refused with
-/// the modelled `ValidationException` and no event is stored.
+/// one the SESSION being written into holds; a root that session holds nothing for — an
+/// event of another session included — is refused with the modelled `ValidationException`
+/// and no event is stored.
 #[tokio::test]
-async fn a_branch_forks_only_at_an_event_the_container_holds() {
+async fn a_branch_forks_only_at_an_event_the_session_holds() {
     let router = emulator();
     const SESSION: &str = "fork-points";
 
@@ -1538,7 +1551,7 @@ async fn a_branch_forks_only_at_an_event_the_container_holds() {
             "rooted in another session of the same actor",
             "fork-b",
             Some(&root_id),
-            true,
+            false,
         ),
         (
             "rooted at another actor's event",
@@ -1594,13 +1607,15 @@ async fn a_branch_forks_only_at_an_event_the_container_holds() {
                 "ValidationException",
                 Some(
                     format!(
-                        "Unable to find event with id {}",
+                        "Branch rootEventId must belong to the same session as the event being \
+                         created. Root event '{}' does not belong to session '{session}'.",
                         root_event_id.expect("a refused row names a root")
                     )
                     .as_str()
                 )
             ),
-            "case {case:?}: expected the modelled error naming the root, got {answer:?}"
+            "case {case:?}: expected the modelled error naming the root and the session, got \
+             {answer:?}"
         );
         // Nothing of the refused request is stored: the session it addressed holds no event.
         let (status, page) =

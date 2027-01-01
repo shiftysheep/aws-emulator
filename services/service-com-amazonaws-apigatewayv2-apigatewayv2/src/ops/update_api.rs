@@ -248,6 +248,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(&message));
         }
 
+        // Two members a PATCH gates that the create does not, each asking the api for
+        // something the APIs of another protocol do not do
+        // (`crate::state::protocol_restriction`, which owns both sentences):
+        //
+        // * `DisableSchemaValidation` asks the api to skip validating its models when a
+        //   deployment is created, which an api holding no models does not do at all - gated
+        //   on the create too, since a create asks for the same thing;
+        // * `ApiKeySelectionExpression` asks the api to select an api key out of a call. A
+        //   CREATE takes the member for an api of either protocol, because the modelled `Api`
+        //   reports one whatever the protocol and an HTTP api is answered the default; a patch
+        //   CHANGES what the api selects by, which is a change an api that selects no key has
+        //   nothing to apply, so it is refused.
+        //
+        // What each is weighed on is whether THIS request CONFIGURES it, which is the gate's
+        // own reading: "a member the request left out asks for nothing, and neither does one
+        // set to the value it would carry anyway"
+        // ([`crate::state::ProtocolRestrictedMember`]). So a patch that restates the value the
+        // api already holds asks for no change at all and is served - which is what a patch
+        // written as a whole desired state does, the way an infrastructure tool sends one -
+        // while one that would MOVE the member is refused.
+        //
+        // Both are weighed BEFORE the merge below, so a refused patch applies none of its
+        // other members either and the api is left exactly as it was.
+        crate::state::validate_protocol_restricted_members(
+            &protocol_type,
+            &[
+                crate::state::ProtocolRestrictedMember::websocket_only_capability(
+                    "DisableSchemaValidation",
+                    crate::state::SCHEMA_VALIDATION_CAPABILITY,
+                    input
+                        .disable_schema_validation
+                        .is_some_and(|wanted| wanted != existing.disable_schema_validation),
+                ),
+                crate::state::ProtocolRestrictedMember::websocket_only_capability(
+                    "ApiKeySelectionExpression",
+                    crate::state::API_KEY_SELECTION_CAPABILITY,
+                    input
+                        .api_key_selection_expression
+                        .as_deref()
+                        .is_some_and(|wanted| wanted != existing.api_key_selection_expression),
+                ),
+            ],
+        )
+        .map_err(|message| bad_request(&message))?;
+
         // The same rule `CreateApi` holds a new api's string members to, over the members
         // THIS request rewrites: the window each shape documents is prose rather than a
         // constraint, so a longer value is stored, and a member that has to carry a value is
@@ -343,6 +388,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(bad_request(&message));
         }
+
+        // And the MERGED api key selection expression is the one this api would select a key
+        // by, so that is what has to name one of the two places the gateway looks for one
+        // (`crate::state::api_key_selection_expression`): a patch that would leave a WebSocket
+        // api selecting its keys from somewhere no call is ever metered by is refused, and the
+        // api keeps the expression it had.
+        crate::state::api_key_selection_expression::validate_api_key_selection_expression(
+            &protocol_type,
+            Some(updated.api_key_selection_expression.as_str()),
+        )
+        .map_err(|message| bad_request(&message))?;
+        // And the credentials a quick-created integration would be left invoked with name an
+        // IAM role, the same form the create holds them to
+        // (`crate::state::quick_create_credentials`) — weighed before anything is written, so a
+        // patch naming a malformed one replaces nothing.
+        crate::state::validate_quick_create_credentials(
+            &protocol_type,
+            input.credentials_arn.as_deref(),
+        )
+        .map_err(|message| bad_request(&message))?;
 
         // Quick create's members patch the resources quick create minted: "The value
         // provided updates the integration URI and integration type"

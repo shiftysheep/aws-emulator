@@ -348,8 +348,8 @@ async fn a_published_memcached_endpoint_is_the_name_its_vpc_resolves_and_its_lab
         let port = described.text("CacheCluster/ConfigurationEndpoint/Port");
         assert!(
             port.is_some_and(|port| port.parse::<u16>().is_ok_and(|port| port > 0)),
-            "case {:?}: the configuration endpoint must carry the port the socket serving it \
-             answers on, got {}",
+            "case {:?}: the configuration endpoint must carry the port the cluster's engine \
+             accepts connections on, got {}",
             row.case,
             described.body
         );
@@ -411,7 +411,8 @@ async fn a_published_memcached_endpoint_is_the_name_its_vpc_resolves_and_its_lab
             assert_published_address(row.case, &what, &node.published);
             assert!(
                 node.port.parse::<u16>().is_ok_and(|port| port > 0),
-                "case {:?}: {what} must carry the port the socket serving it answers on, got {:?}",
+                "case {:?}: {what} must carry the port the cluster's engine accepts connections \
+                 on, got {:?}",
                 row.case,
                 node.port
             );

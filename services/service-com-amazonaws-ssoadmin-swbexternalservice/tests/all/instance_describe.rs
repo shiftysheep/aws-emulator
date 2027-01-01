@@ -6,7 +6,7 @@
 //! `InstanceArn` names, from the same records `ListInstances` enumerates — every member it
 //! shares with `InstanceMetadata` carries the stored value, it reports no member the
 //! instance has no value for, and it writes nothing; an `InstanceArn` this account holds
-//! no instance for is refused with the modelled `AccessDeniedException` (403), the only
+//! no instance for is refused with the modelled `AccessDeniedException`, the only
 //! not-found channel the operation's model declares.
 //!
 //! The table spans the class the rule generalises over: the ARN that resolves, and ARNs
@@ -42,7 +42,7 @@ use crate::ssoadmin_permission_sets::{
 enum Expected {
     /// The ARN names an instance this account holds: 200, and the stored record.
     Reported,
-    /// No instance of this account has that ARN: 403 `AccessDeniedException`.
+    /// No instance of this account has that ARN: `AccessDeniedException`.
     Denied,
 }
 
@@ -133,7 +133,8 @@ fn is_identity_store_arn(arn: &str) -> bool {
 
 /// The rule, over the whole table: an ARN this account holds is reported from the stored
 /// record and agrees with `ListInstances` member for member; any other pattern-valid ARN
-/// is refused `AccessDeniedException` with HTTP 403.
+/// is refused `AccessDeniedException` with HTTP 400, the status this awsJson1_1 service
+/// answers every refusal of a request at.
 #[tokio::test]
 async fn describe_instance_reports_the_stored_instance_and_denies_every_other_arn() {
     let router = router();
@@ -150,8 +151,8 @@ async fn describe_instance_reports_the_stored_instance_and_denies_every_other_ar
         match case.expected {
             Expected::Denied => {
                 assert_eq!(
-                    status, 403,
-                    "case {:?}: expected HTTP 403 for {arn}, got {status} {body}",
+                    status, 400,
+                    "case {:?}: expected HTTP 400 for {arn}, got {status} {body}",
                     case.label
                 );
                 assert_eq!(

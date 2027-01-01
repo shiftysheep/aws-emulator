@@ -208,7 +208,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // happen under one lock beside the record they read
         // (`crate::state::ca_certificates`) and no caller can observe the record between
         // the values the call read and the ones it left.
+        //
+        // One thing is decided BEFORE that lock, because deciding it means asking IAM: a
+        // `registrationConfig` names the role just-in-time provisioning would run under, so
+        // the CA this call addresses is resolved first (its ARN is the resource that assume
+        // is for), the role is read against it with no lock held, and only a configuration
+        // this service could act on reaches the record
+        // (`crate::state::ca_registration_role`).
         let new_status = input.new_status.clone().unwrap_or_default();
+        let region = crate::state::request_region(ctx.parts());
+        let addressed = state
+            .lock()
+            .ca_certificates
+            .get(&input.certificate_id)
+            .map(|certificate| certificate.certificate_arn.clone());
+        if let Some(certificate_arn) = addressed.as_deref() {
+            if let Some(message) =
+                crate::state::ca_registration_role::unassumable_registration_role_refusal(
+                    ctx,
+                    &region,
+                    certificate_arn,
+                    input.registration_config.as_ref(),
+                )
+                .await
+            {
+                audit(ctx, &input.certificate_id, &new_status, "unassumable-role");
+                return Err(UpdateCACertificateErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+        }
+
         let updated = state.lock().update_ca_certificate(
             &input.certificate_id,
             crate::state::CaCertificateUpdate {

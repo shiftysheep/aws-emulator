@@ -113,12 +113,28 @@ pub struct GameServerGroupRecord {
     pub instance_definitions: Vec<InstanceDefinition>,
     pub balancing_strategy: String,
     pub game_server_protection_policy: String,
+    /// The Amazon EC2 launch template the linked Auto Scaling group launches its instances
+    /// from, as the create named it. Held because the FleetIQ properties an update changes —
+    /// the instance definitions and the balancing strategy — are carried on that group's MIXED
+    /// INSTANCES POLICY, which names the launch template beside them
+    /// ([`update_auto_scaling_group_capacity_mix`]).
+    pub launch_template: LaunchTemplateSpecification,
     /// The ARN of the Auto Scaling group this group is linked to, as the service that owns
     /// that group answered it — `None` until that group has been created.
     pub auto_scaling_group_arn: Option<String>,
     pub status: String,
     pub status_reason: Option<String>,
-    pub suspended_actions: Vec<String>,
+    /// The activities currently suspended for this group, or `None` for a group neither
+    /// `SuspendGameServerGroup` nor `ResumeGameServerGroup` has been called on: that group has no
+    /// list of suspended activities yet, while one either of them has left behind HAS a list,
+    /// empty where it suspends nothing.
+    ///
+    /// `GameServerGroup$SuspendedActions` tells the two apart itself — "[i]f this property is
+    /// empty, all activities are occurring" can only be read off a list that REACHES the caller
+    /// — and the recorded answers of this service carry the member as a present but empty array
+    /// for a group that currently suspends nothing, past the `@length(1..1)` the list shape
+    /// declares.
+    pub suspended_actions: Option<Vec<String>>,
     /// The size bounds the group was created with, which are the Auto Scaling group's own.
     pub min_size: i32,
     pub max_size: i32,
@@ -167,13 +183,50 @@ impl GameServerGroupRecord {
             status: Some(self.status.clone()),
             status_reason: self.status_reason.clone(),
             // "A list of activities that are currently suspended for this game server group.
-            // If this property is empty, all activities are occurring" — and the modelled
-            // list is `@length(1..1)`, so a group suspending nothing reports no list.
-            suspended_actions: (!self.suspended_actions.is_empty())
-                .then(|| self.suspended_actions.clone()),
+            // If this property is empty, all activities are occurring" — so the list a group HAS
+            // is reported whether or not it is empty (the recorded answers carry the empty one as
+            // a present array, past the `@length(1..1)` the list shape declares), and the group
+            // that has no list at all is the one whose activities have never been suspended or
+            // resumed.
+            suspended_actions: self.suspended_actions.clone(),
             creation_time: Some(to_date_time(self.creation_time)),
             last_updated_time: Some(to_date_time(self.last_updated_time)),
         }
+    }
+
+    /// SUSPEND `actions` on this group: every activity the request names is listed among the
+    /// group's suspended activities from now on, and the group counts as updated.
+    ///
+    /// `SuspendGameServerGroup`'s own doc: "To suspend activity, specify a game server group ARN
+    /// and the type of activity to be suspended. If successful, a `GameServerGroup` object is
+    /// returned showing that the activity is listed in `SuspendedActions`." An activity already
+    /// suspended is not listed twice — the list reports WHICH activities are suspended, not how
+    /// often each was asked for — and a group that had no list at all has one from here on,
+    /// since the answer has to SHOW the activity listed in it.
+    pub fn suspend_actions(&mut self, actions: &[String], now: SystemTime) {
+        let suspended = self.suspended_actions.get_or_insert_with(Vec::new);
+        for action in actions {
+            if !suspended.iter().any(|held| held == action) {
+                suspended.push(action.clone());
+            }
+        }
+        self.last_updated_time = now;
+    }
+
+    /// RESUME `actions` on this group: every activity the request names stops being listed, and
+    /// the group counts as updated.
+    ///
+    /// `ResumeGameServerGroup`'s own doc: "To resume activity, specify a game server group ARN
+    /// and the type of activity to be resumed. If successful, a `GameServerGroup` object is
+    /// returned showing that the resumed activity is no longer listed in `SuspendedActions`."
+    /// An activity that was not suspended is simply not listed either way — and the group's list
+    /// is there to be read from here on, empty where it suspends nothing, since that is what
+    /// shows the activity is no longer in it.
+    pub fn resume_actions(&mut self, actions: &[String], now: SystemTime) {
+        self.suspended_actions
+            .get_or_insert_with(Vec::new)
+            .retain(|held| !actions.iter().any(|action| action == held));
+        self.last_updated_time = now;
     }
 }
 
@@ -197,10 +250,16 @@ pub fn game_server_group_name_of(name_or_arn: &str) -> &str {
 /// an operation was asked to act on — the message of the modelled `NotFoundException` ("The
 /// resource was either not created yet or deleted").
 ///
-/// The one variable part is the identifier the CALLER supplied, verbatim, since either of the
-/// two forms the member accepts selects the same group.
-pub fn game_server_group_not_found_message(name_or_arn: &str) -> String {
-    format!("Game server group {name_or_arn} is not found")
+/// The one variable part is the group's own ARN, rendered in the Region the request was served
+/// in ([`game_server_group_arn`]) however the caller selected the group: `GameServerGroupNameOrArn`
+/// is "[a] unique identifier for the game server group[; u]se either the name or ARN value", and
+/// both forms name the same group, so the refusal reports the one identifier a client can address
+/// the missing group by rather than echoing the form the request happened to use.
+pub fn game_server_group_not_found_message(region: &str, name_or_arn: &str) -> String {
+    format!(
+        "Game server group {} does not exists on account",
+        game_server_group_arn(region, game_server_group_name_of(name_or_arn))
+    )
 }
 
 /// What the service answers when a group is asked to be deleted from a status it cannot be
@@ -214,6 +273,21 @@ pub fn game_server_group_not_deletable_message(name_or_arn: &str, status: &str) 
     format!(
         "Game server group {name_or_arn} is in {status} status and cannot be deleted. Game \
          server groups can only be deleted if they are in ACTIVE or ERROR status."
+    )
+}
+
+/// What the service answers when an `InstanceDefinitions` list names one instance type more
+/// than once — the message of the modelled `InvalidRequestException` ("[o]ne or more parameter
+/// values in the request are invalid").
+///
+/// The fixed part is the rule `InstanceDefinitions` states, "[t]he instance definitions must
+/// specify at least two different instance types"; the one variable part is the type the
+/// request repeated. Shared by every operation that takes a definitions list, so the create and
+/// the update of a group cannot word the same refusal two ways.
+pub fn repeated_instance_type_message(instance_type: &str) -> String {
+    format!(
+        "InstanceDefinitions names the instance type {instance_type} more than once; the \
+         definitions must specify at least two different instance types."
     )
 }
 
@@ -438,7 +512,11 @@ pub async fn provision_auto_scaling_group(
         // over, so the Auto Scaling group launches through a MIXED INSTANCES POLICY: that is
         // where a group states several types, their capacity weights and how it buys Spot and
         // On-Demand capacity.
-        .mixed_instances_policy(mixed_instances_policy(spec));
+        .mixed_instances_policy(mixed_instances_policy(
+            spec.launch_template,
+            spec.instance_definitions,
+            spec.balancing_strategy,
+        ));
     created = match spec.vpc_subnets {
         // "A list of virtual private cloud (VPC) subnets to use with instances in the game
         // server group": the subnets are where the Auto Scaling group places its instances.
@@ -589,6 +667,72 @@ pub async fn release_auto_scaling_group(
     })
 }
 
+/// What an update of a game server group's FleetIQ properties restates on the Auto Scaling group
+/// it is linked to: the types its capacity may be spread over, their weights, and how it buys
+/// Spot and On-Demand capacity — all three carried on that group's MIXED INSTANCES POLICY, which
+/// names the launch template the group launches from beside them.
+#[derive(Debug)]
+pub struct LinkedCapacityMix<'request> {
+    /// The name BOTH groups carry (see this module's own documentation).
+    pub group_name: &'request str,
+    /// The Region both groups live in.
+    pub region: &'request str,
+    pub launch_template: &'request LaunchTemplateSpecification,
+    pub instance_definitions: &'request [InstanceDefinition],
+    pub balancing_strategy: &'request str,
+}
+
+/// RESTATE the capacity mix of the Auto Scaling group a game server group is linked to, in the
+/// service that owns it — or answer the reason it could not be restated.
+///
+/// `UpdateGameServerGroup`'s `InstanceDefinitions` is "[a]n updated list of Amazon EC2 instance
+/// types to use in the Auto Scaling group", and `BalancingStrategy` states how that group buys
+/// Spot and On-Demand capacity, so an update of either has to reach the group that launches the
+/// instances: it is a resource of the service that OWNS Auto Scaling groups, reached through that
+/// service's own `UpdateAutoScalingGroup` over the in-process callback, exactly as
+/// [`provision_auto_scaling_group`] created it.
+///
+/// Called with NO guard of this service's store held (see this module's own documentation).
+pub async fn update_auto_scaling_group_capacity_mix(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    mix: &LinkedCapacityMix<'_>,
+) -> Result<(), String> {
+    let Some(endpoint) = peer_endpoint(mix.region) else {
+        return Err(failure_reason(&format!(
+            "{} is not a Region Amazon EC2 Auto Scaling is reachable in",
+            mix.region
+        )));
+    };
+    ::tokio::time::timeout(
+        PEER_CALL_TIMEOUT,
+        autoscaling_client(ctx, &endpoint, mix.region)
+            .update_auto_scaling_group()
+            .auto_scaling_group_name(mix.group_name)
+            .mixed_instances_policy(mixed_instances_policy(
+                mix.launch_template,
+                mix.instance_definitions,
+                mix.balancing_strategy,
+            ))
+            .send(),
+    )
+    .await
+    .map_err(|_unanswered| {
+        failure_reason(&format!(
+            "the Auto Scaling group {} could not be updated: {}",
+            mix.group_name,
+            unanswered_peer_detail()
+        ))
+    })?
+    .map(|_| ())
+    .map_err(|error| {
+        failure_reason(&format!(
+            "the Auto Scaling group {} could not be updated: {}",
+            mix.group_name,
+            service_error_detail(&error)
+        ))
+    })
+}
+
 /// `PutScalingPolicyType$PolicyType` for the target-tracking policy FleetIQ puts on the group:
 /// "`TargetTrackingScaling`", the type whose configuration is a tracked metric and a target
 /// value for it.
@@ -598,11 +742,13 @@ const TARGET_TRACKING_POLICY_TYPE: &str = "TargetTrackingScaling";
 /// own launch template, overridden with each instance type the group may launch and the
 /// capacity weight that type carries, and the distribution its balancing strategy states.
 fn mixed_instances_policy(
-    spec: &AutoScalingGroupSpec<'_>,
+    launch_template: &LaunchTemplateSpecification,
+    instance_definitions: &[InstanceDefinition],
+    balancing_strategy: &str,
 ) -> ::aws_sdk_autoscaling::types::MixedInstancesPolicy {
     let mut template = ::aws_sdk_autoscaling::types::LaunchTemplate::builder()
-        .launch_template_specification(launch_template_specification(spec.launch_template));
-    for definition in spec.instance_definitions {
+        .launch_template_specification(launch_template_specification(launch_template));
+    for definition in instance_definitions {
         let mut over = ::aws_sdk_autoscaling::types::LaunchTemplateOverrides::builder()
             .instance_type(&definition.instance_type);
         if let Some(weight) = definition.weighted_capacity.as_deref() {
@@ -612,7 +758,7 @@ fn mixed_instances_policy(
     }
     ::aws_sdk_autoscaling::types::MixedInstancesPolicy::builder()
         .launch_template(template.build())
-        .instances_distribution(instances_distribution(spec.balancing_strategy))
+        .instances_distribution(instances_distribution(balancing_strategy))
         .build()
 }
 
@@ -759,6 +905,77 @@ fn failure_reason(detail: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stored group to drive the record's own rules over, with the instant every timestamp
+    /// starts at.
+    fn stored_group(created_at: SystemTime) -> GameServerGroupRecord {
+        GameServerGroupRecord {
+            game_server_group_name: "fleetiq-record".to_string(),
+            game_server_group_arn: game_server_group_arn("us-west-2", "fleetiq-record"),
+            role_arn: "arn:aws:iam::000000000000:role/fleetiq".to_string(),
+            instance_definitions: Vec::new(),
+            balancing_strategy: DEFAULT_BALANCING_STRATEGY.to_string(),
+            game_server_protection_policy: DEFAULT_GAME_SERVER_PROTECTION_POLICY.to_string(),
+            launch_template: LaunchTemplateSpecification::default(),
+            auto_scaling_group_arn: None,
+            status: GAME_SERVER_GROUP_STATUS_ACTIVE.to_string(),
+            status_reason: None,
+            suspended_actions: None,
+            min_size: 1,
+            max_size: 2,
+            tags: Vec::new(),
+            region: "us-west-2".to_string(),
+            creation_time: created_at,
+            last_updated_time: created_at,
+            active_at: None,
+            activation_failure: None,
+            deleting_at: None,
+            deleted_at: None,
+            deletion_failure: None,
+        }
+    }
+
+    /// RULE: a suspension lists the activities it names on the group and a resumption strikes
+    /// them, each leaving the group a list — empty where it suspends nothing — and stamping the
+    /// instant it was served; a group neither has been called on has no list at all.
+    #[test]
+    fn suspending_and_resuming_write_the_groups_activity_list() {
+        let created_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_765_400_867);
+        let replace = vec!["REPLACE_INSTANCE_TYPES".to_string()];
+        // (case, the call made, the activities the group must then list)
+        let steps: [(&str, bool, &[&str]); 4] = [
+            ("the suspension", true, &["REPLACE_INSTANCE_TYPES"]),
+            ("the same suspension again", true, &["REPLACE_INSTANCE_TYPES"]),
+            ("the resumption", false, &[]),
+            ("the resumption again", false, &[]),
+        ];
+
+        let mut group = stored_group(created_at);
+        assert_eq!(
+            group.to_modelled().suspended_actions,
+            None,
+            "a group neither suspended nor resumed carries no list at all"
+        );
+        for (index, (case, suspend, listed)) in steps.into_iter().enumerate() {
+            // A distinct instant per step, so the stamp the call writes is the one it was served
+            // at rather than any earlier one.
+            let served_at = created_at + Duration::from_secs(u64::try_from(index + 1).unwrap_or(1));
+            match suspend {
+                true => group.suspend_actions(&replace, served_at),
+                false => group.resume_actions(&replace, served_at),
+            }
+            let expected: Vec<String> = listed.iter().map(|action| (*action).to_string()).collect();
+            assert_eq!(
+                group.to_modelled().suspended_actions,
+                Some(expected.clone()),
+                "case {case:?}: expected the group to list {expected:?}"
+            );
+            assert_eq!(
+                group.last_updated_time, served_at,
+                "case {case:?}: expected the call to stamp the instant it was served"
+            );
+        }
+    }
 
     /// RULE: an instance definition that states no capacity weight is stored with the default
     /// weight the service applies, and one that states a weight keeps it.

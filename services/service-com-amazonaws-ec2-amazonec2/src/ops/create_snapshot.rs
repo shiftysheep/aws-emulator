@@ -14,9 +14,11 @@
 //!
 //! A `VolumeId` this operation cannot resolve to a volume of the account is refused the FORM
 //! question before the EXISTENCE question ([`require_source_volume`]): a value this service
-//! cannot READ as a volume id is `InvalidVolumeID.Malformed` before any lookup, in this
-//! operation's own parameter-layer wording, and a value it CAN read that the account holds no
-//! volume for — a deleted volume's own id included — is `InvalidVolume.NotFound`.
+//! cannot READ as a volume id — one outside the printed forms EC2 issues, and one whose
+//! long-form identifier this service never issued — is `InvalidVolumeID.Malformed` before any
+//! lookup, in this operation's own parameter-layer wording, and a value it CAN read that the
+//! account holds no volume for — a deleted volume's own id included — is
+//! `InvalidVolume.NotFound`.
 //!
 //! The snapshot is answered `pending`, and its OUTCOME — the state the clock settles it in —
 //! is published onto the account's default EventBridge bus once that outcome falls due
@@ -446,16 +448,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// question before the EXISTENCE question, the order this service asks the two in.
 ///
 /// WHICH value is unreadable is a fact of the SERVICE rather than of this handler, so the
-/// question is asked through the crate's one reader of a `VolumeId`
-/// ([`crate::state::volume_id_is_well_formed`] — the printed forms EC2 ISSUES, and nothing
-/// beyond them). An operation that acts on one named volume cannot read one value two ways:
+/// question is asked through the crate's one reader of a `VolumeId` that makes EC2's decode —
+/// [`crate::state::ComAmazonawsEc2Amazonec2State::volume_id_is_readable`]: the printed forms EC2
+/// ISSUES ([`crate::state::volume_id_is_well_formed`]) with the DECODE clause EC2 applies to a
+/// long-form id on top of them
+/// ([`crate::state::ComAmazonawsEc2Amazonec2State::long_form_id_was_never_issued`]). An
+/// operation that acts on one named volume cannot read one value two ways:
 ///
 /// * a value this service cannot read is refused BEFORE any lookup — HTTP 400
 ///   [`crate::state::INVALID_VOLUME_ID_MALFORMED`], in this operation's own parameter-layer
-///   wording ([`unresolvable_source_volume_id`]);
+///   wording ([`unresolvable_source_volume_id`]). That is where a LONG-form id EC2's own decode
+///   cannot resolve falls: the long id form is an obfuscated identifier the service decodes
+///   before it resolves anything, so a value whose identifier this service never issued names
+///   no volume it could ever have held, however well the printed form reads — the
+///   `vol-0123456789abcdef0` shape documentation examples and hand-written probes reach for,
+///   which the recorded unit `ec2.op-contract-create-snapshot` carries this refusal for;
 /// * a value it CAN read that the account holds no volume for — a volume the account DELETED,
-///   an id of the retired short form nothing was ever created under, and a long-form id of the
-///   printed form this process's own mint never handed out — is reported
+///   an id of the retired short form nothing was ever created under, and a long-form id whose
+///   identifier is one this service's mint could have spent — is reported
 ///   `InvalidVolume.NotFound` by [`crate::state::require_held_volume`], the one writer of that
 ///   refusal, so a snapshot flow that tolerates a deleted volume sees the not-found code
 ///   rather than a client-side input defect. That is the half the recorded wire units
@@ -472,7 +482,7 @@ fn require_source_volume<'store, E>(
     store: &'store crate::state::ComAmazonawsEc2Amazonec2State,
     volume_id: &str,
 ) -> Result<&'store crate::state::VolumeRecord, crate::scaffolded::Scaffolded<E>> {
-    if !crate::state::volume_id_is_well_formed(volume_id) {
+    if !store.volume_id_is_readable(volume_id) {
         return Err(unresolvable_source_volume_id(volume_id));
     }
     crate::state::require_held_volume(store, volume_id)

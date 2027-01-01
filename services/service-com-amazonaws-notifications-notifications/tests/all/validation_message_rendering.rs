@@ -1168,3 +1168,79 @@ async fn the_identifier_of_a_channel_association_is_decided_by_the_expression_it
         );
     }
 }
+
+/// The route whose label addresses ONE managed notification event, and the shape that label
+/// has to have to address one:
+/// `^arn:[a-z-]{3,10}:notifications::[0-9]{12}:managed-notification-configuration/category/[a-zA-Z0-9\-]{3,64}/sub-category/[a-zA-Z0-9\-]{3,64}/event/[a-z0-9]{27}$`
+/// (`smithy_query(query="operation",operation="GetManagedNotificationEvent")`).
+const MANAGED_EVENT_ROUTE: &str = "/managed-notification-events";
+
+/// A label that satisfies that pattern: a managed configuration ARN with the `/event/<id>`
+/// segment the model appends.
+const MANAGED_EVENT_ARN: &str = "arn:aws:notifications::123456789012:managed-notification-configuration/category/AWS-Health/sub-category/Billing/event/abcdefghij0123456789abcdefg";
+
+/// RULE: a REST front door resolves the route a request names and authorizes the resource
+/// its path LABELS address before any member-level constraint of the operation is
+/// evaluated, so a managed-notification-event read whose label is no identifier of such an
+/// event addresses no resource to authorize and is answered by that layer — HTTP 401 with
+/// the bare `{"message":"Unauthorized"}` body and no modelled error shape — rather than with
+/// the 400 the label's `@pattern` would state. A label that IS one reaches the service.
+#[tokio::test]
+async fn a_managed_event_read_whose_label_addresses_nothing_is_answered_by_the_front_door() {
+    let emulator = Emulator::new();
+
+    // Rows differ in HOW the label fails to identify an event: not an ARN at all, an ARN of
+    // another service, the managed configuration ARN the event's own ARN extends (so the
+    // `/event/<id>` segments are missing), an id outside the segment's alphabet, and an id
+    // of the wrong width.
+    let labels = [
+        ("a label that is no ARN at all", "not-an-arn".to_string()),
+        (
+            "an ARN naming another service",
+            "arn:aws:sns::123456789012:managed-notification-configuration/category/AWS-Health/sub-category/Billing/event/abcdefghij0123456789abcdefg".to_string(),
+        ),
+        (
+            "the managed configuration ARN the event ARN extends",
+            MANAGED_CONFIGURATION_ARN.to_string(),
+        ),
+        (
+            "an event id outside the segment's alphabet",
+            MANAGED_EVENT_ARN.replace("abcdefghij0123456789abcdefg", "ABCDEFGHIJ0123456789ABCDEFG"),
+        ),
+        (
+            "an event id one character short",
+            MANAGED_EVENT_ARN.replace("abcdefghij0123456789abcdefg", "abcdefghij0123456789abcdef"),
+        ),
+    ];
+
+    for (case, label) in &labels {
+        let uri = format!("{MANAGED_EVENT_ROUTE}/{}", encode_path_label(label));
+        let (status, answered) = emulator.send("GET", &uri, None).await;
+        assert_eq!(
+            status, 401,
+            "case {case:?}: a label addressing nothing is answered 401, got {status} {answered:?}"
+        );
+        assert_eq!(
+            answered,
+            serde_json::json!({ "message": "Unauthorized" }),
+            "case {case:?}: that answer carries the bare sentence alone, got {answered:?}"
+        );
+        assert!(
+            !error_code(&answered).contains("ValidationException"),
+            "case {case:?}: the front door's answer is no modelled refusal, got {answered:?}"
+        );
+    }
+
+    // A label that addresses an event reaches the service, which answers for the operation
+    // rather than for the route: `GetManagedNotificationEvent` is still a scaffold, so what
+    // comes back is its own answer and never this 401.
+    let uri = format!(
+        "{MANAGED_EVENT_ROUTE}/{}",
+        encode_path_label(MANAGED_EVENT_ARN)
+    );
+    let (status, answered) = emulator.send("GET", &uri, None).await;
+    assert_ne!(
+        status, 401,
+        "a label that addresses an event is not refused by the front door, got {answered:?}"
+    );
+}

@@ -77,6 +77,17 @@
 //! never offered — stated with the one sentence that names the refused value
 //! ([`crate::state::parameter_pagination::unissued_next_token_message`]).
 //!
+//! The cursor also carries the IDENTITY of the query it was minted under — the path, how
+//! deep the read reaches and the filters that narrow it
+//! ([`crate::state::parameter_pagination::query_identity`]) — so a token offered to another
+//! query is `InvalidNextToken` as well rather than a page stitched from two queries:
+//! one of this read's own pages under other conditions is refused for the condition
+//! ([`crate::state::parameter_pagination::INCONSISTENT_QUERY_CONDITION`]) and one another
+//! parameter read handed out for the query conditions it does not fit
+//! ([`crate::state::parameter_pagination::INCOMPATIBLE_QUERY_CONDITIONS`]). A refusal
+//! consumes nothing: the position travels inside the token, so the token still finishes its
+//! own walk.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -258,7 +269,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::parameter_pagination::{
-            already_served, page_cursor, page_token, unissued_next_token_message, PagedRead,
+            already_served, next_token_refusal_message, page_cursor, page_token, query_identity,
+            PagedRead,
         };
         use crate::state::{
             canonical_name, invalid_filter_key_message, invalid_filter_option_message,
@@ -328,22 +340,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_size = parameters_by_path_page_size(input.max_results)
             .map_err(crate::scaffolded::Scaffolded::validation)?;
 
+        // Parameter Store is regional: a parameter is reached through the endpoint it
+        // was created against, which is the Region this request was signed for. The
+        // store yields that Region's parameters in ascending canonical-name order, which
+        // is what makes the resume cursor total.
+        let recursive = input.recursive.unwrap_or(false);
+        // WHICH query this page walks: the hierarchy it is of, how deep it reaches and the
+        // filters that narrow it — every member that plans the walk, so the same request
+        // names the same query and any change of those conditions names another
+        // ([`crate::state::parameter_pagination::query_identity`]).
+        let mut conditions: Vec<String> = vec![path.to_string(), recursive.to_string()];
+        for filter in filters {
+            conditions.push(filter.key.clone());
+            conditions.push(filter.option.clone().unwrap_or_default());
+            conditions.extend(filter.values.clone().unwrap_or_default());
+        }
+        let query = query_identity(conditions.iter().map(String::as_str));
+
         // The token is this read's own continuation token, which carries the name of the
-        // LAST parameter the previous page served behind an authenticator only this store
-        // can produce ([`crate::state::parameter_pagination`]) — so a value this read did
-        // not issue names no position at all, however exactly it is shaped like one, and is
-        // refused rather than silently restarting the scan. The refusal NAMES the value that
-        // was offered as a token ([`unissued_next_token_message`]), so a client reads which
-        // cursor was rejected.
+        // LAST parameter the previous page served, beside the identity of the query that
+        // page was served under, behind an authenticator only this store can produce
+        // ([`crate::state::parameter_pagination`]) — so a value this read did not issue
+        // names no position at all, however exactly it is shaped like one, and a token of
+        // another query is refused rather than resumed into this one. The refusal that
+        // names the value that was offered as a token
+        // ([`unissued_next_token_message`]) lets a client read which cursor was rejected;
+        // the two query refusals state the conditions instead
+        // ([`crate::state::parameter_pagination::next_token_refusal_message`]).
         let page_key = state.lock().page_token_key();
         let resume_after = match input.next_token.as_deref() {
             None | Some("") => None,
-            Some(token) => match page_cursor(&page_key, PagedRead::Hierarchy, token) {
-                Some(cursor) => Some(cursor),
-                None => {
+            Some(token) => match page_cursor(&page_key, PagedRead::Hierarchy, &query, token) {
+                Ok(cursor) => Some(cursor),
+                Err(refusal) => {
                     return Err(GetParametersByPathErrorModeled::InvalidNextToken(
                         InvalidNextToken {
-                            message: Some(unissued_next_token_message(token)),
+                            message: next_token_refusal_message(
+                                PagedRead::Hierarchy,
+                                refusal,
+                                token,
+                            ),
                         },
                     )
                     .into())
@@ -351,11 +387,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
         };
 
-        // Parameter Store is regional: a parameter is reached through the endpoint it
-        // was created against, which is the Region this request was signed for. The
-        // store yields that Region's parameters in ascending canonical-name order, which
-        // is what makes the resume cursor total.
-        let recursive = input.recursive.unwrap_or(false);
         let region = request_region(ctx.parts());
         // A parameter POLICY that came due ACTED at that instant whether or not anybody
         // called — an expiry removed its parameter, and every action announced itself — so
@@ -468,7 +499,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         "a full page of a hierarchy read served at least one parameter"
                     );
                     next_token =
-                        cut.map(|cut| page_token(&page_key, PagedRead::Hierarchy, cut));
+                        cut.map(|cut| page_token(&page_key, PagedRead::Hierarchy, &query, cut));
                     break;
                 }
                 // The request named no `name:selector`, so the reported parameter carries

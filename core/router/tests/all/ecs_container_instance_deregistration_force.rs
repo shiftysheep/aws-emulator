@@ -384,10 +384,12 @@ async fn host_of(router: &MultiServiceRouter, row: &Row) -> String {
             );
             // The documented way to launch an instance into a cluster: the agent's
             // `ECS_CLUSTER` variable, appended to its configuration file by the launch's user
-            // data. The text is the one an instance reads — a launch that carries it base64,
-            // as a client's does, is covered by the Amazon ECS crate's own suite.
-            let user_data =
-                format!("#!/bin/bash\necho ECS_CLUSTER={} >> /etc/ecs/ecs.config\n", row.cluster);
+            // data — carried base64, as "user data must be base64-encoded"
+            // (`RunInstancesRequest$UserData`) and as a client's own SDK sends it.
+            let user_data = ::aws_smithy_types::base64::encode(format!(
+                "#!/bin/bash\necho ECS_CLUSTER={} >> /etc/ecs/ecs.config\n",
+                row.cluster
+            ));
             let launched = ec2(
                 router,
                 case,

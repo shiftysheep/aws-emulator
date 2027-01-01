@@ -36,6 +36,9 @@ tracing = { workspace = true }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# One integration-test target rooted at `tests/all/main.rs`: `automod` declares one
+# `mod <name>;` per `tests/all/<name>.rs`, so a new suite is a new file and nothing else.
+automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 # Real certificates for the unit tests of `ops::get_revocation_status`: the

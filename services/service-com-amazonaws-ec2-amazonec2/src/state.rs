@@ -1059,7 +1059,8 @@
 //! [`ComAmazonawsEc2Amazonec2State::materialize_due_image_copies`]. The `ClientToken` such a
 //! call carried names the image it minted in
 //! [`ComAmazonawsEc2Amazonec2State::image_client_tokens`], so a replay of the same request
-//! answers that image and mints nothing more.
+//! answers that image and mints nothing more, and a call carrying that token with different
+//! parameters is refused rather than minting a second one ([`ImageClaim`]).
 //!
 //! ## Allowed AMIs is an account-and-Region SETTING, not a resource
 //!
@@ -3619,6 +3620,13 @@ mod vpn_tunnel_status;
 /// beside the creation of a tunnel. Everything it declares is re-exported below, so a handler
 /// reaches it as `crate::state::modified_tunnel_option` like any helper of this module.
 mod vpn_tunnel_modification;
+/// WHERE the pre-shared key of ONE tunnel of a Site-to-Site VPN connection is kept — the two
+/// storage modes `PreSharedKeyStorage` publishes, the key secret of a connection whose keys
+/// Amazon Web Services Secrets Manager holds, and the write paths that move a key between the
+/// two places — in a file of its own rather than as more lines beside the modification of a
+/// tunnel. Everything it declares is re-exported below, so a handler reaches it as
+/// `crate::state::requested_pre_shared_key_storage` like any helper of this module.
+mod vpn_pre_shared_key_storage;
 /// What MODIFYING the CONNECTION-LEVEL options of a Site-to-Site VPN connection consists of —
 /// the merge of the members a request names with the ones the connection is already running
 /// with, the address family those network blocks have to belong to, and the one write path
@@ -3718,6 +3726,16 @@ mod ipam_prefix_list_resolver_deletion;
 /// more lines here. Everything it declares is re-exported below, so a handler reaches these as
 /// `crate::state::<item>` like any primitive of this module.
 mod ipam_prefix_list_resolver_rules;
+/// What an IPAM prefix list resolver SELECTS — the evaluation of its CIDR selection rules
+/// against the IPAM data this store holds, and the snapshot each of its versions keeps — in a
+/// file of its own rather than as more lines here. Everything it declares is re-exported below,
+/// so a handler reaches these as `crate::state::<item>` like any primitive of this module.
+mod ipam_prefix_list_resolver_selection;
+/// ENABLING the delegated RPKI setup of an IPAM internet registry association — the states that
+/// move names, the messages they report and the one writer that starts the move — in a file of
+/// its own rather than as more lines here. Everything it declares is re-exported below, so a
+/// handler reaches these as `crate::state::<item>` like any primitive of this module.
+mod ipam_internet_registry_enablement;
 /// What an IPAM prefix list resolver TARGET synchronizes — the prefix list version a created
 /// target records as synchronized, and what a `ModifyIpamPrefixListResolverTarget` does to a
 /// stored one — in a file of its own rather than as more lines here. Everything it declares is
@@ -3900,6 +3918,21 @@ mod vpc_endpoint_service_private_dns_verification;
 /// `crate::state::endpoint_service_principal_type` like any primitive of this module.
 mod vpc_endpoint_service_permissions;
 mod volumes;
+/// What every request member that carries a launch's user data is held to: the documented
+/// ceiling on its text, and the base64 form a launch TEMPLATE's own member states. Everything
+/// it declares is re-exported below, so a handler reaches it as
+/// `crate::state::refuse_unusable_user_data` like any other primitive of this module.
+mod launch_user_data;
+/// What one AMI-minting `ClientToken` claimed — the image it minted and the digest of the
+/// request it was spent on — and the sentence an AMI copy refuses a replay that does not match
+/// it with. Everything it declares is re-exported below, so a handler reaches it as
+/// `crate::state::ImageClaim` like any other primitive of this module.
+mod image_copy_idempotency;
+/// Which tag keys an instance whose tags are readable from its metadata may carry: the option
+/// that publishes them, and the keys the metadata service could not publish. Everything it
+/// declares is re-exported below, so a handler reaches it as
+/// `crate::state::instance_publishes_tags_in_metadata` like any other primitive of this module.
+mod instance_metadata_tag_keys;
 /// What one EBS-volume `ClientToken` claimed: the members of a stored volume the request that
 /// minted it decided, and the sentence a volume COPY refuses a replay that does not match them
 /// with. Everything it declares is re-exported below, so a handler reaches it as
@@ -4080,6 +4113,9 @@ pub use multi_volume_snapshot_notifications::*;
 pub use image_state_notifications::*;
 pub use instance_state_notifications::*;
 pub use volumes::*;
+pub use launch_user_data::*;
+pub use image_copy_idempotency::*;
+pub use instance_metadata_tag_keys::*;
 pub use volume_idempotency::*;
 pub use import_image_tasks_and_verified_access::*;
 pub use export_image_tasks::*;
@@ -4112,7 +4148,9 @@ pub use ipam_resource_discovery_deletion::*;
 pub use ipam_verification_tokens::*;
 pub use ipam_policy_enablement::*;
 pub use ipam_prefix_list_resolver_deletion::*;
+pub use ipam_internet_registry_enablement::*;
 pub use ipam_prefix_list_resolver_rules::*;
+pub use ipam_prefix_list_resolver_selection::*;
 pub use ipam_prefix_list_resolver_target_sync::*;
 pub use ipam_prefix_list_resolver_versions::*;
 pub use ipam_pool_cidrs::*;
@@ -4134,6 +4172,7 @@ pub use nat_gateway_metrics::*;
 pub use vpn_connection_creation::*;
 pub use vpn_tunnel_status::*;
 pub use vpn_tunnel_modification::*;
+pub use vpn_pre_shared_key_storage::*;
 pub use vpn_connection_options_modification::*;
 pub use vpn_tunnel_certificate::*;
 pub use vpn_tunnel_maintenance::*;
@@ -4415,7 +4454,12 @@ impl ComAmazonawsEc2Amazonec2State {
             IpamRoutingPolicyRegistrationDeltaRecord {
                 view,
                 ipam_internet_registry_association_id: spec.ipam_internet_registry_association_id,
-                cidr: spec.cidr,
+                cidrs: spec.cidrs,
+                // "The JSON specification describing the changes applied in this delta" is the
+                // record of a change that happened at an instant, so the delta carries this
+                // service's own reading of the wall clock at the write — what an ordered report
+                // of one association's deltas reads its chronology off.
+                created_at: system_time_to_date_time(SystemTime::now()),
                 pending: Some(PendingStateMove::starting_now(
                     IPAM_ROUTING_POLICY_REGISTRATION_DELTA_STATE_PUBLISHED,
                 )),

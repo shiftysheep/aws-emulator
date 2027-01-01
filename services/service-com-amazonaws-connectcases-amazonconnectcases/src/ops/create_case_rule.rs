@@ -222,8 +222,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !unknown.is_empty() {
             return Err(CreateCaseRuleErrorModeled::ValidationException(
                 // `rule` is the input member the references rode in, which the
-                // refusal attributes them to.
-                crate::state::unknown_fields_in("rule", &unknown),
+                // refusal attributes them to, and the options the rule names on
+                // a field that does not exist cannot exist either.
+                crate::state::unresolvable_case_rule_rule("rule", &input.rule, &unknown),
             )
             .into());
         }

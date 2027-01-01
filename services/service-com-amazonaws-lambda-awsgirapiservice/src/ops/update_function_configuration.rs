@@ -799,19 +799,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        // "When you update a function, Lambda provisions an instance of the function and
-        // its supporting resources. [...] During this time, you can't modify the
-        // function, but you can still invoke it."
-        if record.update_in_progress() {
-            return Err(resource_conflict(crate::state::update_in_progress_message(
-                &record.arn,
-            )));
-        }
-
         // "Update the function only if the revision ID matches the ID that's specified.
         // Use this option to avoid modifying a function that has changed since you last
         // read it." A mismatch is the one failure `PreconditionFailedException` is
         // modelled for.
+        //
+        // Decided BEFORE the update window below, and independently of it: a revision the
+        // caller holds is stale whatever else is happening to the function, and the two
+        // refusals tell a client opposite things to do — the precondition says re-read the
+        // revision and retry, the conflict says wait for work in flight to finish — so a
+        // caller holding a revision the function has moved past is told to refresh rather
+        // than to wait for an update that would not make its revision current again.
         if input
             .revision_id
             .as_deref()
@@ -828,6 +826,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into(),
             );
+        }
+
+        // "When you update a function, Lambda provisions an instance of the function and
+        // its supporting resources. [...] During this time, you can't modify the
+        // function, but you can still invoke it."
+        if record.update_in_progress() {
+            return Err(resource_conflict(crate::state::update_in_progress_message(
+                &record.arn,
+            )));
         }
 
         // Which members a package type admits is the same rule `CreateFunction`

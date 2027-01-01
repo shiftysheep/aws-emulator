@@ -75,7 +75,29 @@ pub struct ResolvedFleetConfigs {
     /// The configurations as the fleet stores and reports them
     /// (`FleetData$LaunchTemplateConfigs`), with the launch template id and version resolved.
     pub configs: Vec<FleetLaunchTemplateConfig>,
+    /// Whether any configuration named NO launch template version: "the launch template
+    /// version number, `$Latest`, or `$Default`. You must specify a value, otherwise the
+    /// request fails" (`FleetLaunchTemplateSpecificationRequest$Version`).
+    ///
+    /// The requirement is reported rather than refused here, so the CALLER refuses it after
+    /// it has answered the `DryRun` the request may carry — the order this surface is
+    /// recorded keeping ([`fleet_version_missing`] is the one refusal they answer with).
+    pub names_no_version: bool,
 }
+
+/// Refuse a fleet configuration that names no launch template version: HTTP 400
+/// `MissingParameter`, naming the member the specification left out.
+///
+/// The ONE refusal both fleet surfaces answer for it, so the requirement is worded once
+/// however the configuration reached the service.
+pub fn fleet_version_missing<E>() -> Scaffolded<E> {
+    Scaffolded::missing_parameter(FLEET_VERSION_MISSING_MESSAGE)
+}
+
+/// The sentence both fleet surfaces answer a configuration that names no launch template
+/// version with: fixed text end to end, naming the member the specification left out and
+/// nothing of the request.
+pub const FLEET_VERSION_MISSING_MESSAGE: &str = "Version in LaunchTemplateSpecification is missing.";
 
 /// The caller-chosen bytes one RESOLVED pool retains on the fleet record: the launch
 /// specification it places every instance from, plus the price it pays.
@@ -128,6 +150,7 @@ pub fn fleet_template_pools<E>(
 ) -> Result<ResolvedFleetConfigs, Scaffolded<E>> {
     let mut pools: Vec<ResolvedFleetPool> = Vec::new();
     let mut stored: Vec<FleetLaunchTemplateConfig> = Vec::with_capacity(configs.len());
+    let mut names_no_version = false;
     for config in configs {
         // "The launch template to use. You must specify either the launch template ID or
         // launch template name in the request"
@@ -169,21 +192,43 @@ pub fn fleet_template_pools<E>(
                 }
                 id.to_string()
             }
+            // A NAME has no shape to be wrong — the modelled `LaunchTemplateName` of this
+            // specification publishes the bounds and the character set a name is held to
+            // (`smithy_query(query="shape",shape="FleetLaunchTemplateSpecificationRequest")`),
+            // and a value outside them is refused as no name at all before this resolution is
+            // reached ([`invalid_launch_template_name_malformed`]) — so a readable name this
+            // account holds no template under is a LOOKUP failure, and this surface's member
+            // names exactly ONE template, which is the template the refusal names
+            // ([`specified_launch_template_name_not_found`]).
             (None, Some(name)) => store
                 .launch_template_id_for_name(name)
-                .ok_or_else(invalid_launch_template_name_not_found)?,
+                .ok_or_else(|| specified_launch_template_name_not_found(name))?,
         };
         let Some(record) = store.launch_templates.get(&template_id) else {
             return Err(specified_launch_template_id_is_malformed(&template_id));
         };
-        // "The launch template version number, `$Latest`, or `$Default`"
-        // (`FleetLaunchTemplateSpecificationRequest$Version`): a configuration that names
-        // none launches the template's default version, which is the version a launch with
-        // no version named gets everywhere in this API.
-        let version = specification
+        // "The launch template version number, `$Latest`, or `$Default`. YOU MUST SPECIFY A
+        // VALUE, OTHERWISE THE REQUEST FAILS"
+        // (`FleetLaunchTemplateSpecificationRequest$Version`): unlike the launch's own
+        // `LaunchTemplateSpecification`, which documents "Default: The default version of the
+        // launch template", this shape names no default — a fleet places from ONE version of
+        // the template for as long as it stands, so which version that is is the request's to
+        // state. A configuration that leaves it out is REFUSED, by the caller of this
+        // resolution and after it has answered the `DryRun` the request may carry
+        // ([`ResolvedFleetConfigs::names_no_version`]): the recorded contract of this surface
+        // answers `DryRunOperation` for a dry run of a request whose configuration names no
+        // version, so the requirement is read after the flag rather than before it. The pools
+        // are still resolved here, against the version a launch with none named would take,
+        // so a request that is refused for ANOTHER resource it names is refused for that
+        // reason first.
+        let named_version = specification
             .version
             .as_deref()
-            .unwrap_or(LAUNCH_TEMPLATE_VERSION_DEFAULT);
+            .filter(|version| !version.is_empty());
+        if named_version.is_none() {
+            names_no_version = true;
+        }
+        let version = named_version.unwrap_or(LAUNCH_TEMPLATE_VERSION_DEFAULT);
         let number = resolve_launch_template_version(record, version)?;
         let Some(data) = record.versions.get(&number).map(|held| held.data.clone()) else {
             return Err(Scaffolded::internal_error(format!(
@@ -438,6 +483,7 @@ pub fn fleet_template_pools<E>(
     Ok(ResolvedFleetConfigs {
         pools,
         configs: stored,
+        names_no_version,
     })
 }
 

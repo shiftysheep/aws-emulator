@@ -18,8 +18,9 @@
 //!    applied to the stack are refused with the modelled `InvalidChangeSetStatus` naming the
 //!    execution status that refuses it, and such a refusal writes nothing, so every read still
 //!    resolves the change set afterwards. A plan the stack no longer HOLDS — one whose execution
-//!    was carried out — is addressed by its own ARN rather than by the name it deployed under,
-//!    which is free for the next plan.
+//!    was carried out — is READ by its own ARN rather than by the name it deployed under, which is
+//!    free for the next plan, while an EXECUTION naming it either way is answered on the execution
+//!    that was carried out (`executed_plan_answers_a_later_execution.rs`).
 //! 3. **A refusal names the member whose value refuses the call.** A change set whose
 //!    creation left nothing to execute is refused on its `ChangeSetStatus`; one whose
 //!    creation completed is refused on its `ExecutionStatus`, the only member that says the
@@ -517,33 +518,44 @@ async fn an_executed_change_set_keeps_the_record_of_its_execution() {
             (200, execution_status::EXECUTE_COMPLETE.to_string()),
             "case {case:?}: the executed change set stays readable by its ARN, got {body}"
         );
-        for (operation, answered) in [
+        let (code, body) =
+            describe_change_set(&router, &change_set_name, Some(&stack_name)).await;
+        assert_eq!(
             (
-                "DescribeChangeSet",
-                describe_change_set(&router, &change_set_name, Some(&stack_name)).await,
+                code,
+                xml_text(&body, "Code").unwrap_or_default(),
+                xml_text(&body, "Message").unwrap_or_default(),
             ),
             (
-                "ExecuteChangeSet",
-                execute_change_set(&router, &change_set_name, Some(&stack_name)).await,
+                404,
+                "ChangeSetNotFound".to_string(),
+                format!("ChangeSet [{change_set_name}] does not exist"),
             ),
-        ] {
-            assert_eq!(
-                (
-                    answered.0,
-                    xml_text(&answered.1, "Code").unwrap_or_default(),
-                    xml_text(&answered.1, "Message").unwrap_or_default(),
-                ),
-                (
-                    404,
-                    "ChangeSetNotFound".to_string(),
-                    format!("ChangeSet [{change_set_name}] does not exist"),
-                ),
-                "case {case:?}: the retired name addresses no change set of the stack, so \
-                 {operation} is answered the modelled not-found, got {} {}",
-                answered.0,
-                answered.1
-            );
-        }
+            "case {case:?}: the retired name addresses no change set of the stack, so the read \
+             is answered the modelled not-found, got {code} {body}"
+        );
+        // ...while a request to EXECUTE it is answered on the execution that happened, naming
+        // the record's own ARN, whichever identifier the request carried.
+        let refused_again = format!(
+            "ChangeSet [{change_set_id}] cannot be executed in its current execution status of \
+             [{}]",
+            execution_status::EXECUTE_COMPLETE
+        );
+        let (code, body) = execute_change_set(&router, &change_set_name, Some(&stack_name)).await;
+        assert_eq!(
+            (
+                code,
+                xml_text(&body, "Code").unwrap_or_default(),
+                xml_text(&body, "Message").unwrap_or_default(),
+            ),
+            (
+                400,
+                "InvalidChangeSetStatus".to_string(),
+                refused_again.clone(),
+            ),
+            "case {case:?}: expected the retired name to be answered {refused_again:?}, got \
+             {code} {body}"
+        );
         let (code, body) = call(
             &router,
             "ListChangeSets",

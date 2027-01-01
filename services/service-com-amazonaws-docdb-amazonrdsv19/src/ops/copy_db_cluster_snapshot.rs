@@ -304,6 +304,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // `KmsKeyId`: "If you copy an unencrypted cluster snapshot and specify a value for the
+        // KmsKeyId parameter, an error is returned." A copy cannot ADD encryption — the copy
+        // is encrypted exactly as its source is — so a request that names a key for an
+        // unencrypted source asks for a snapshot this API does not make, and it is refused
+        // here, before anything is minted. The judgement is the SOURCE record's own
+        // `StorageEncrypted`, and the rule and its sentence are the front door's, shared by
+        // every view of it that serves this copy
+        // ([`::service_common::rds_cluster_snapshot_copy_encryption`]).
+        if ::service_common::rds_cluster_snapshot_copy_encryption::copy_adds_encryption(
+            source.storage_encrypted,
+            input.kms_key_id.as_deref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                ::service_common::rds_cluster_snapshot_copy_encryption::COPY_ADDS_ENCRYPTION_MESSAGE,
+            ));
+        }
         let source_arn = source.arn();
         let copy = docdb::DbClusterSnapshotRecord {
             identifier: target_key.clone(),
@@ -321,9 +337,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             availability_zones: source.availability_zones.clone(),
             // `KmsKeyId`: "If you don't specify a value for KmsKeyId, then the copy of the
             // cluster snapshot is encrypted with the same KMS key as the source cluster
-            // snapshot" — and a copy encrypted under a named key is an encrypted snapshot
-            // even when the source was not.
-            storage_encrypted: source.storage_encrypted || input.kms_key_id.is_some(),
+            // snapshot." The copy's ENCRYPTION is the source's — a copy adds none, which is
+            // what the refusal above holds to — so what a named key can change is only WHICH
+            // key an already-encrypted copy is encrypted under.
+            storage_encrypted: source.storage_encrypted,
             kms_key_id: input
                 .kms_key_id
                 .clone()

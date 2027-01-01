@@ -134,10 +134,22 @@ impl Emulator {
         );
     }
 
-    /// `CreateCommand`, so the seeded command execution names a command that exists.
+    /// `CreateCommand`, so the seeded command execution names a command that exists. A
+    /// command of the `AWS-IoT` namespace carries the bytes its devices run, so the create
+    /// carries a payload.
     async fn create_command(&self) {
         let reply = self
-            .call("PUT", &format!("/commands/{COMMAND_ID}"), Some(&json!({})))
+            .call(
+                "PUT",
+                &format!("/commands/{COMMAND_ID}"),
+                // A blob is base64 on the wire: this is `{"cmd":"reboot"}`.
+                Some(&json!({
+                    "payload": {
+                        "content": "eyJjbWQiOiJyZWJvb3QifQ==",
+                        "contentType": "application/json",
+                    },
+                })),
+            )
             .await;
         assert_eq!(
             reply.status, 200,

@@ -60,10 +60,12 @@ mod refusals;
 /// boundary refusals come back under.
 mod model_validated;
 
-/// How this service states a value an endpoint's engine-settings block does not admit, and
-/// the operation wrapper that puts the served operation and the request within reach of the
-/// refusal wording above.
+/// How this service states a value an endpoint's engine-settings block does not admit.
 mod endpoint_settings;
+
+/// How an endpoint request's settings are READ, which is the front half of the wrapper every
+/// request this service serves goes through.
+mod endpoint_setting_spelling;
 
 /// Which timestamp members of this model carry the `date-time` form it declares for them,
 /// which the protocol this file serves supplies.
@@ -94,7 +96,7 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     protocol: ::service_common::date_time_json::DateTimeAwsJson,
     /// The wrapper every request the routing table can serve is served through, held here
     /// because [`Service::override_operation`] hands back a borrow of it.
-    refusals: ::service_common::restated_refusal::RestatedRefusalOperation,
+    refusals: endpoint_setting_spelling::EndpointSettingSpelling,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -107,7 +109,11 @@ impl EmulatedService<::engine::InMemoryEngine> {
             protocol: ::service_common::date_time_json::DateTimeAwsJson::aws_json_1_1_for_members(
                 date_time_members::DATE_TIME_MEMBERS,
             ),
-            refusals: endpoint_settings::REFUSAL_OPERATION,
+            refusals: endpoint_setting_spelling::EndpointSettingSpelling::new(
+                ::service_common::restated_refusal::RestatedRefusalOperation::new(
+                    endpoint_settings::REFUSAL_RESTATEMENT,
+                ),
+            ),
         }
     }
 }

@@ -17,10 +17,13 @@
 //!
 //! # What one command invocation does
 //!
-//! 1. IAM decides, before anything the request named is resolved: the identity-based
+//! 1. IAM decides, before anything the request named is resolved AND before the request's own
+//!    members are judged against the constraints the model declares on them: the identity-based
 //!    policies in force on the calling principal say whether it may invoke the agent the
-//!    request addresses ([`crate::state::authorize`]), so a refusal discloses nothing about
-//!    what exists.
+//!    request addresses, under the account its own `accountId` names
+//!    ([`crate::state::authorize_addressed_account`]), so a refusal discloses nothing about
+//!    what exists and a caller without the grant is not told instead that its input is
+//!    malformed.
 //! 2. The ENDPOINT is resolved against the AgentCore CONTROL plane, which owns agent
 //!    runtimes and their endpoints ([`crate::state::resolve_runtime_endpoint`]): an
 //!    `agentRuntimeArn` naming no runtime of this account, and a `qualifier` naming no
@@ -257,6 +260,22 @@ impl<Eng> InvokeAgentRuntimeCommand<Eng> {
 }
 
 impl<Eng: Send + Sync + 'static> InvokeAgentRuntimeCommand<Eng> {
+    /// The agent runtime this request ADDRESSES, as the ARN the access decision is taken
+    /// against: the label's runtime under the account the request's own `accountId` names, in
+    /// the Region the request reached when the label names none
+    /// ([`crate::state::addressed_runtime_arn`]).
+    fn addressed(
+        &self,
+        input: &InvokeAgentRuntimeCommandInput,
+        ctx: &OperationContext<'_>,
+    ) -> String {
+        crate::state::addressed_runtime_arn(
+            &input.agent_runtime_arn,
+            input.account_id.as_deref(),
+            &crate::state::request_region(ctx.parts()),
+        )
+    }
+
     /// The whole request: resolve the runtime endpoint and what it has deployed, perform the
     /// command in the session it was sent to, and frame what it produced.
     async fn respond(
@@ -265,23 +284,47 @@ impl<Eng: Send + Sync + 'static> InvokeAgentRuntimeCommand<Eng> {
         req: &Request,
         ctx: &OperationContext<'_>,
     ) -> Result<Response, InvokeAgentRuntimeCommandErrorModeled> {
-        let input: InvokeAgentRuntimeCommandInput = read_request_admitting(
+        let read: Result<InvokeAgentRuntimeCommandInput, RequestRefusal> = read_request_admitting(
             protocol,
             req,
             &InvokeAgentRuntimeCommandInput::SCHEMA,
             &crate::service::media_type_length::is_unapplied,
-        )
-        .map_err(stated)?;
+        );
 
-        // IAM decides FIRST: the resource this call addresses is the agent its ARN names,
-        // taken from the request alone.
-        crate::state::authorize(
-            &*self.engine,
-            ctx,
-            "InvokeAgentRuntimeCommand",
-            &input.agent_runtime_arn,
-        )
-        .map_err(InvokeAgentRuntimeCommandErrorModeled::AccessDeniedException)?;
+        // IAM decides FIRST — ahead of every statement about the request's own members, which
+        // is the order AWS takes: a caller the decision refuses is told that rather than told
+        // what is wrong with its input. The resource is the agent the request ADDRESSES,
+        // composed from the request alone ([`crate::state::addressed_runtime_arn`]), so the
+        // call its `accountId` places in another account is judged against that account's
+        // runtime. A request the walk above refused is read again for the members the decision
+        // needs, and only such a request is: a request it served carries them already. A body
+        // this service cannot read AT ALL yields no members, so nothing addresses a resource
+        // and the reading's own refusal stands.
+        let addressed = match &read {
+            Ok(input) => Some(self.addressed(input, ctx)),
+            Err(RequestRefusal::Invalid(_)) => read_request_admitting::<
+                InvokeAgentRuntimeCommandInput,
+            >(
+                protocol,
+                req,
+                &InvokeAgentRuntimeCommandInput::SCHEMA,
+                &|_| true,
+            )
+            .ok()
+            .map(|carried| self.addressed(&carried, ctx)),
+            Err(RequestRefusal::Unreadable(_)) => None,
+        };
+        if let Some(addressed) = &addressed {
+            crate::state::authorize_addressed_account(
+                &*self.engine,
+                ctx,
+                "InvokeAgentRuntimeCommand",
+                addressed,
+            )
+            .map_err(InvokeAgentRuntimeCommandErrorModeled::AccessDeniedException)?;
+        }
+
+        let input = read.map_err(stated)?;
 
         // WHAT the label addresses is next, ahead of the lookup: it is either the runtime's
         // ARN or its `agentRuntimeId`, and an id names no account of its own — so a label
@@ -293,6 +336,15 @@ impl<Eng: Send + Sync + 'static> InvokeAgentRuntimeCommand<Eng> {
         ) {
             return Err(target_refusal(message));
         }
+
+        // The agent this command is addressed TO, as the ARN that names it: the label spells
+        // either the runtime's ARN or its `agentRuntimeId`, and the id alone names no agent —
+        // so the ARN is composed once, from the label and the account the request's own
+        // `accountId` names ([`crate::state::addressed_runtime_arn`]), and is what the lookups
+        // below resolve and what their refusals NAME. RECORDED: a command sent to an agent
+        // this account does not hold is refused with the agent's ARN, whichever of the two
+        // spellings the label carried.
+        let addressed_arn = addressed.unwrap_or_else(|| self.addressed(&input, ctx));
 
         // The TIME the invocation allows the command, held to the range the member publishes,
         // before anything is performed: an allowance outside it is a value this API does not
@@ -317,7 +369,7 @@ impl<Eng: Send + Sync + 'static> InvokeAgentRuntimeCommand<Eng> {
         // alias naming no endpoint on one addresses nothing either.
         let addressed = crate::state::resolve_runtime_endpoint(
             &*self.engine,
-            &input.agent_runtime_arn,
+            &addressed_arn,
             input.qualifier.as_deref(),
             SystemTime::now(),
         )
@@ -339,7 +391,7 @@ impl<Eng: Send + Sync + 'static> InvokeAgentRuntimeCommand<Eng> {
         // to perform it in at all.
         let deployed = crate::state::deployed_agent(
             &*self.engine,
-            &input.agent_runtime_arn,
+            &addressed_arn,
             &addressed.agent_runtime_id,
             &addressed.endpoint_name,
         )

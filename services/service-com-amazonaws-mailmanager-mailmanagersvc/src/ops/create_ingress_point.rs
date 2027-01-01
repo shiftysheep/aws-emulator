@@ -324,6 +324,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         let ingress_point_id = ingress_point_id_of_this_call;
+        // The network this endpoint answers on and the policy it answers under: each is the
+        // member the request carried, or the value this service records for a request that
+        // carried none (`crate::state::default_network_configuration`,
+        // `crate::state::default_tls_policy`).
+        let network_configuration = input
+            .network_configuration
+            .unwrap_or_else(crate::state::default_network_configuration);
+        let tls_policy = input.tls_policy.unwrap_or_else(|| {
+            crate::state::default_tls_policy(&input.r#type, &network_configuration).to_string()
+        });
         let record = crate::state::IngressPointRecord {
             ingress_point_arn: crate::state::ingress_point_arn(&region, &ingress_point_id),
             ingress_point_id: ingress_point_id.clone(),
@@ -331,12 +341,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ingress_point_type: input.r#type,
             rule_set_id: input.rule_set_id,
             traffic_policy_id: input.traffic_policy_id,
-            tls_policy: input
-                .tls_policy
-                .unwrap_or_else(|| crate::state::DEFAULT_TLS_POLICY.to_string()),
-            network_configuration: input
-                .network_configuration
-                .unwrap_or_else(crate::state::default_network_configuration),
+            tls_policy,
+            network_configuration,
             auth,
             a_record,
             smtp_password_digest,
@@ -470,7 +476,8 @@ fn accepted(
     // present the endpoint's credential in the clear
     // (`crate::state::refuses_public_auth_tls_policy`). Both values are read as the endpoint
     // would carry them, so a create that states no TLS policy is judged on the one its
-    // endpoint would answer under.
+    // endpoint would answer under (`crate::state::default_tls_policy`), which for such an
+    // endpoint is not the optional one.
     let network_of_this_endpoint = input
         .network_configuration
         .clone()
@@ -478,10 +485,9 @@ fn accepted(
     if crate::state::refuses_public_auth_tls_policy(
         &input.r#type,
         &network_of_this_endpoint,
-        input
-            .tls_policy
-            .as_deref()
-            .unwrap_or(crate::state::DEFAULT_TLS_POLICY),
+        input.tls_policy.as_deref().unwrap_or_else(|| {
+            crate::state::default_tls_policy(&input.r#type, &network_of_this_endpoint)
+        }),
     ) {
         return Err(CreateIngressPointErrorModeled::ValidationException(
             ValidationException {

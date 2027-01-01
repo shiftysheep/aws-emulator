@@ -1,20 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Which IAM ROLES a bucket policy may grant to: the roles the account's IAM REPORTS, which
-//! includes the service-linked role an AWS service keeps provisioned.
+//! Which IAM ROLES a bucket policy may grant to: the roles the account's IAM REPORTS, the
+//! service-linked role an AWS service has provisioned included.
 //!
 //! The rule under test: `PutBucketPolicy` resolves a `Principal` that names an IAM role of
-//! this account against the role IAM reports under that ARN — the record the account created
-//! AND the record the owning service keeps provisioned under a published service-linked role
-//! name, which is the same record `iam:GetRole` answers. A document naming such a role names
-//! an identity that EXISTS, so it is stored and answered `204 No Content` with an empty body;
-//! only an ARN IAM reports no role for is refused 400 `MalformedPolicy` / `Invalid principal
-//! in policy`, leaving the policy the bucket already carried as it was.
+//! this account against the role IAM reports under that ARN — the record IAM holds for it,
+//! whoever created it, which is the same record `iam:GetRole` answers. A document naming such a
+//! role names an identity that EXISTS, so it is stored and answered `204 No Content` with an
+//! empty body; only an ARN IAM reports no role for is refused 400 `MalformedPolicy` / `Invalid
+//! principal in policy`, leaving the policy the bucket already carried as it was.
 //!
 //! That is what a resource policy written for AWS's own delivery paths depends on: the bucket
-//! policy a report- or log-delivery setup writes grants to a role the service provisioned on
-//! the account's behalf, which no caller ever created, so resolving a principal against the
-//! account's own role records alone refuses a document AWS stores.
+//! policy a report- or log-delivery setup writes grants to the service-linked role that
+//! service provisioned on the account's behalf, which the caller never created under a name of
+//! its own, so a reading narrower than IAM's own role report refuses a document AWS stores.
 //!
 //! The rows below span what the rule generalises over rather than one recorded document:
 //!
@@ -177,6 +176,38 @@ async fn reported_role_arn(emulator: &Emulator, case: &str, role_name: &str) -> 
     })
 }
 
+/// The ARN `iam:GetRole` reports for the service-linked role of `service_principal`, having the
+/// service PROVISION it first where IAM holds none.
+///
+/// A service-linked role exists in an account only once its service created it there
+/// (`iam:CreateServiceLinkedRole`), so a row naming one establishes it the way a client's
+/// documented bootstrap does — except for the roles AWS creates WITH the account, which IAM
+/// already reports.
+async fn provisioned_role_arn(
+    emulator: &Emulator,
+    case: &str,
+    service_principal: &str,
+    role_name: &str,
+) -> String {
+    if get_role(emulator, role_name).await.0 != 200 {
+        let (status, body) = emulator
+            .query(
+                ACCOUNT_KEY,
+                "iam",
+                IAM_VERSION,
+                "CreateServiceLinkedRole",
+                &[("AWSServiceName", service_principal.to_string())],
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: provisioning the service-linked role of {service_principal:?} must \
+             succeed, got {status} with {body}"
+        );
+    }
+    reported_role_arn(emulator, case, role_name).await
+}
+
 /// Store `document` on `bucket` and read it back: the put answers 204 with an empty body and
 /// the read reports the bytes the put stored.
 async fn stored_and_read_back(emulator: &Emulator, case: &str, bucket: &str, document: &str) {
@@ -222,9 +253,9 @@ async fn refused(emulator: &Emulator, case: &str, bucket: &str, document: &str) 
     );
 }
 
-/// RULE: a bucket policy naming the service-linked role an AWS service keeps provisioned — the
-/// role `iam:GetRole` reports and no caller created — is STORED and answered 204 with an empty
-/// body.
+/// RULE: a bucket policy naming a service-linked role an AWS service has provisioned — the
+/// role `iam:GetRole` reports and no caller created under a name of its own — is STORED and
+/// answered 204 with an empty body.
 #[tokio::test]
 async fn a_policy_naming_a_service_provisioned_role_is_stored() {
     // The catalog rows this suite names are the ones IAM publishes for those principals.
@@ -253,7 +284,7 @@ async fn a_policy_naming_a_service_provisioned_role_is_stored() {
 
             // The ARN the document names is the one IAM's own report carries, so the two
             // readings are of one record rather than of two spellings.
-            let arn = reported_role_arn(&emulator, &case, role_name).await;
+            let arn = provisioned_role_arn(&emulator, &case, service_principal, role_name).await;
             assert_eq!(
                 arn,
                 role_arn(&format!("/aws-service-role/{service_principal}/"), role_name),
@@ -380,8 +411,9 @@ async fn the_policy_resolves_exactly_what_the_role_report_reports() {
         stored.status, stored.body
     );
 
-    // While IAM reports the role, the document naming it is storable.
-    let arn = reported_role_arn(&emulator, case, published_name).await;
+    // The service provisions its service-linked role, and while IAM reports it the document
+    // naming it is storable.
+    let arn = provisioned_role_arn(&emulator, case, service_principal, published_name).await;
     let document = delivery_document(&Form::Alone.element(&arn), bucket);
     stored_and_read_back(&emulator, case, bucket, &document).await;
     let restored = put_bucket_policy(&emulator, bucket, &baseline).await;
@@ -391,26 +423,12 @@ async fn the_policy_resolves_exactly_what_the_role_report_reports() {
         restored.status, restored.body
     );
 
-    // The account asks for that service-linked role under its own name, so it holds a record
-    // of its own to delete, and the record carries the identical ARN: one identity, whichever
-    // record reports it.
-    let (status, body) = emulator
-        .query(
-            ACCOUNT_KEY,
-            "iam",
-            IAM_VERSION,
-            "CreateServiceLinkedRole",
-            &[("AWSServiceName", service_principal.to_string())],
-        )
-        .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: creating the service-linked role must succeed, got {status} with {body}"
-    );
+    // The record IAM holds is the one the deletion addresses, and it carries the identical
+    // ARN: one identity, read the same way by both.
     let created = reported_role_arn(&emulator, case, published_name).await;
     assert_eq!(
         created, arn,
-        "case {case:?}: the account's own record must carry the same ARN, got {created:?}"
+        "case {case:?}: the record must carry the same ARN every read, got {created:?}"
     );
 
     // The deletion: "submits a service-linked role deletion request" and answers the

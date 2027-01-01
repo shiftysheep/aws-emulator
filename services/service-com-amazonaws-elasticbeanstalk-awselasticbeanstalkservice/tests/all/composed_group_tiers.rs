@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What a `ComposeEnvironments` call composes for manifests declaring DIFFERENT
-//! tiers: nothing, in any of them.
+//! tiers: one environment per manifest, each in the tier its own manifest
+//! declared.
 //!
-//! The rule under test: the tier a manifest's `EnvironmentTier` declares makes no
-//! difference to what the call does, because the call composes no environment at
-//! all — a web-server component, a worker component and a manifest declaring no
-//! tier are each answered `200` with no `EnvironmentDescription`, and none of
-//! them leaves an environment behind in any tier.
+//! The rule under test: "the name of each environment and other required
+//! information must be included in the source bundles in an environment
+//! manifest named `env.yaml`" — so the tier a manifest's `EnvironmentTier`
+//! declares is the tier the environment composed from it runs in, and the
+//! components of one group each run in their own: a web-server component beside
+//! a worker one. A manifest that declares no tier takes the tier every launch
+//! stating none takes, which is the model's own default
+//! (`EnvironmentTier$Name` "if the tier is not specified, the default is
+//! `WebServer`").
 //!
 //! The rows span the tier declarations a manifest can carry, by the service's own
 //! tier constants: `WebServer`/`Standard`, `Worker`/`SQS/HTTP`, and no declaration
@@ -25,14 +30,17 @@ use crate::harness::{Emulator, SOLUTION_STACK};
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
 /// One component of the call: the version label whose bundle carries its
-/// manifest, the tier that manifest declares and the environment name it asks for
-/// once the group has completed it — the name nothing answers to afterwards.
+/// manifest, the tier that manifest declares, the environment name it asks for
+/// once the group has completed it, and the tier the composed environment then
+/// REPORTS — written out rather than recomputed.
 struct Row {
     case: &'static str,
     version_label: &'static str,
     manifest_name: &'static str,
     tier: Option<(&'static str, &'static str)>,
     requested_name: &'static str,
+    /// `EnvironmentTier$Name` / `$Type` the composed environment reports.
+    reported_tier: (&'static str, &'static str),
 }
 
 fn rows() -> Vec<Row> {
@@ -43,6 +51,7 @@ fn rows() -> Vec<Row> {
             manifest_name: "cgt-front+",
             tier: Some((eb::state::TIER_NAME_WEB_SERVER, eb::state::TIER_TYPE_STANDARD)),
             requested_name: "cgt-front-dev",
+            reported_tier: (eb::state::TIER_NAME_WEB_SERVER, eb::state::TIER_TYPE_STANDARD),
         },
         Row {
             case: "a worker component",
@@ -50,23 +59,25 @@ fn rows() -> Vec<Row> {
             manifest_name: "cgt-worker+",
             tier: Some((eb::state::TIER_NAME_WORKER, WORKER_TIER_TYPE)),
             requested_name: "cgt-worker-dev",
+            reported_tier: (eb::state::TIER_NAME_WORKER, WORKER_TIER_TYPE),
         },
         Row {
-            // A manifest that declares no tier would take the tier every launch
-            // stating none takes; this call takes none for it either.
+            // A manifest that declares no tier takes the tier every launch
+            // stating none takes: the model's own default.
             case: "a component whose manifest declares no tier",
             version_label: "cgt-v-plain",
             manifest_name: "cgt-plain+",
             tier: None,
             requested_name: "cgt-plain-dev",
+            reported_tier: (eb::state::TIER_NAME_WEB_SERVER, eb::state::TIER_TYPE_STANDARD),
         },
     ]
 }
 
-/// RULE: a manifest set spanning several tiers composes an environment in none of
-/// them.
+/// RULE: a manifest set spanning several tiers composes one environment per
+/// manifest, each in the tier that manifest declared.
 #[tokio::test]
-async fn a_multi_tier_manifest_set_composes_no_environment_in_any_tier() {
+async fn a_multi_tier_manifest_set_composes_one_environment_per_tier() {
     let case = "a group spanning two tiers";
     let emulator = Emulator::with_object_storage();
     given_application(&emulator, case).await;
@@ -92,16 +103,20 @@ async fn a_multi_tier_manifest_set_composes_no_environment_in_any_tier() {
         "case {case:?}: expected HTTP 200 from ComposeEnvironments, got {} and body {}",
         composed.status, composed.body
     );
-    assert!(
-        composed_environment_names(&composed).is_empty(),
-        "case {case:?}: expected no environment to be reported for any component, got {:?} and \
-         body {}",
+    let expected: Vec<String> = rows
+        .iter()
+        .map(|row| row.requested_name.to_string())
+        .collect();
+    assert_eq!(
+        composed_environment_names(&composed),
+        expected,
+        "case {case:?}: expected one environment per component, got {:?} and body {}",
         composed_environment_names(&composed),
         composed.body
     );
 
-    // Nothing exists under the name any component's manifest asked for, in any
-    // tier.
+    // Each component stands under the name its manifest asked for, in the tier
+    // that manifest declared.
     for row in &rows {
         let described = emulator
             .call(
@@ -117,19 +132,31 @@ async fn a_multi_tier_manifest_set_composes_no_environment_in_any_tier() {
             "case {:?}: expected 200 from DescribeEnvironments, got {} and body {}",
             row.case, described.status, described.body
         );
-        assert!(
-            composed_environment_names(&described).is_empty(),
-            "case {:?}: expected no environment under {:?}, got {:?} and body {}",
+        let members = described.elements_at("Environments/member");
+        let [member] = members.as_slice() else {
+            panic!(
+                "case {:?}: expected exactly one environment under {:?}, got body {}",
+                row.case, row.requested_name, described.body
+            );
+        };
+        assert_eq!(
+            (
+                member.value("Tier/Name").unwrap_or_default(),
+                member.value("Tier/Type").unwrap_or_default(),
+            ),
+            row.reported_tier,
+            "case {:?}: expected the tier the manifest declared, got body {}",
             row.case,
-            row.requested_name,
-            composed_environment_names(&described),
             described.body
         );
     }
+    // And the application holds exactly those environments: one per manifest.
     let (environments, described) = described_environments(&emulator, case).await;
-    assert!(
-        environments.is_empty(),
-        "case {case:?}: expected the application to hold no environment, got body {}",
+    assert_eq!(
+        environments.len(),
+        rows.len(),
+        "case {case:?}: expected the application to hold one environment per component, got body \
+         {}",
         described.body
     );
 }

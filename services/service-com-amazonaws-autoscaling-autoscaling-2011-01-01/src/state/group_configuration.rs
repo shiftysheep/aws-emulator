@@ -253,7 +253,7 @@ pub const FORCE_DELETE_RETAINS_INSTANCES_MESSAGE: &str =
     "You can't force delete this Auto Scaling group because the TerminateHookAbandon retention \
      trigger is set to retain. Change the retention trigger to terminate and try again.";
 
-/// The refusal for an Availability Zone (or Availability Zone id) the Region does not have.
+/// The refusal for an Availability Zone the Region does not have.
 ///
 /// The value the request supplied is the one variable part, in the brackets the service puts
 /// it in, after the launch-source sentence every refusal of a group's placement and launch
@@ -261,6 +261,19 @@ pub const FORCE_DELETE_RETAINS_INSTANCES_MESSAGE: &str =
 #[must_use]
 pub fn invalid_availability_zone_message(zone: &str) -> String {
     format!("{INVALID_LAUNCH_SOURCE} Invalid availability zone: [{zone}]")
+}
+
+/// The refusal for an Availability Zone ID the Region does not have — the sibling of
+/// [`invalid_availability_zone_message`] for the OTHER spelling of a placement.
+///
+/// A zone is named either way ([`super::availability_zone_ids`]), and the two spellings are
+/// refused with different sentences: a value on the ID member is reported as an ID, with the
+/// submitted value as the one variable part in the brackets the service puts it in, and
+/// nothing about a launch source — the member a value arrived on is the member a client has
+/// to fix.
+#[must_use]
+pub fn illegal_availability_zone_id_message(zone_id: &str) -> String {
+    format!("The availability zone ID [{zone_id}] is not legal")
 }
 
 /// The refusal for a request whose group would be placed in a zone its Region does not have,
@@ -276,25 +289,32 @@ pub fn invalid_availability_zone_message(zone: &str) -> String {
 /// Both spellings are resolved against that catalog: `AvailabilityZones` names a zone by its
 /// NAME and `AvailabilityZoneIds` by its ID, and a value that is neither a name nor an id of
 /// the Region names nothing. Zones are resolved in the order the request wrote them, so the
-/// first value that names nothing is the one the refusal is about.
+/// first value that names nothing is the one the refusal is about — and the refusal is the
+/// one for the MEMBER it arrived on: a name is reported as a zone
+/// ([`invalid_availability_zone_message`]) and an id as an id
+/// ([`illegal_availability_zone_id_message`]), because the member a value arrived on is the
+/// member a client has to fix.
 pub fn unknown_availability_zone_error<E>(
     region: &str,
     availability_zones: Option<&[String]>,
     availability_zone_ids: Option<&[String]>,
 ) -> Option<Scaffolded<E>> {
     let catalog = ec2::availability_zones_in_region(region);
-    let unknown = availability_zones
+    if let Some(unknown) = availability_zones
         .unwrap_or_default()
         .iter()
         .find(|zone| !catalog.iter().any(|held| held.zone_name == **zone))
-        .or_else(|| {
-            availability_zone_ids
-                .unwrap_or_default()
-                .iter()
-                .find(|zone_id| !catalog.iter().any(|held| held.zone_id == **zone_id))
-        })?;
+    {
+        return Some(Scaffolded::validation_error(
+            invalid_availability_zone_message(unknown),
+        ));
+    }
+    let unknown_id = availability_zone_ids
+        .unwrap_or_default()
+        .iter()
+        .find(|zone_id| !catalog.iter().any(|held| held.zone_id == **zone_id))?;
     Some(Scaffolded::validation_error(
-        invalid_availability_zone_message(unknown),
+        illegal_availability_zone_id_message(unknown_id),
     ))
 }
 
@@ -889,6 +909,22 @@ fn absent_image_detail(image_id: &str) -> Option<String> {
     }
 }
 
+/// The owning service's sentence for an AMI id its id parser cannot READ as one at all, as its
+/// LAUNCH path words it: `Invalid id: "<id>" (expecting "ami-...")`, taken from that service
+/// rather than restated here, and `None` when that constructor stops answering it.
+///
+/// The sibling of [`absent_image_detail`], for the other half of the owning service's reading of
+/// an image reference: a value inside neither published id form — the all-zero placeholder, a
+/// long-form id outside the issued shape — is no AMI id, which its launch path answers for the
+/// FORM before any image is looked up, while a readable id it resolves no image for is reported
+/// as absent.
+fn malformed_image_detail(image_id: &str) -> Option<String> {
+    match ec2::invalid_ami_id_malformed_expecting_ami::<()>(image_id) {
+        Ec2Refusal::ServiceError(refusal) => Some(refusal.message),
+        _ => None,
+    }
+}
+
 /// The refusal for a launch source whose launch-template version names an image NO launch
 /// could ever run, or `None` when every version it names one a launch could be made from.
 ///
@@ -902,6 +938,10 @@ fn absent_image_detail(image_id: &str) -> Option<String> {
 /// that service's own launch does, so a configuration refused here and a launch that would be
 /// refused are judged by one reading:
 ///
+/// * a value the owning service's id parser cannot READ as an AMI id at all
+///   ([`ec2::exportable_image_id_is_well_formed`]) is refused for the FORM, in that parser's own
+///   words ([`malformed_image_detail`]), which is what its launch path answers such a value
+///   before any image is looked up — the all-zero placeholder no mint produces among them;
 /// * a value outside the id form that service ISSUES an AMI id in
 ///   ([`ec2::issued_image_id_is_well_formed`]) "names no image that could ever exist", which is
 ///   what its launch path refuses such a value for — a long-form id it never minted is the
@@ -959,6 +999,17 @@ pub fn unresolvable_launch_image_error<Eng: Send + Sync + 'static, E>(
             .collect();
     if image_ids.is_empty() {
         return None;
+    }
+    // The FORM question before the existence one, the order every id validator of the owning
+    // service follows: a value its parser cannot read as an AMI id is reported as that parser
+    // words it, and only a readable id is reported as naming no image.
+    if let Some(unreadable) = image_ids
+        .iter()
+        .find(|image_id| !ec2::exportable_image_id_is_well_formed(image_id))
+    {
+        return malformed_image_detail(unreadable).map(|detail| {
+            Scaffolded::validation_error(format!("{INVALID_LAUNCH_SOURCE} {detail}"))
+        });
     }
     let absent = match image_ids
         .iter()

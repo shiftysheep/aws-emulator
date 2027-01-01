@@ -27,7 +27,9 @@
 //!   the framework's constraint envelope instead, naming that bound;
 //! * a `CheckpointToken` is opaque, so a value outside the form this service mints identifies
 //!   no checkpoint state of any execution and is refused as the token it is not — before the
-//!   `DurableExecutionArn` beside it is resolved;
+//!   `DurableExecutionArn` beside it is RESOLVED, while a handle that addresses nothing on this
+//!   endpoint at all is named ahead of it
+//!   (`tests/all/durable_checkpoint_handle_before_token.rs`);
 //! * `DeleteFunction` deletes the function or one published version of it, so a `Qualifier`
 //!   in the ALIAS namespace is refused with AWS's restriction ([`ALIAS_DELETION_UNSUPPORTED`])
 //!   whether or not the function, or that alias, exists;

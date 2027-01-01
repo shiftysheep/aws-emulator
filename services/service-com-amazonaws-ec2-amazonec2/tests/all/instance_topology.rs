@@ -478,7 +478,10 @@ async fn an_instance_that_is_not_running_is_reported_without_a_path() {
             case,
             &[
                 p("InstanceType", "trn1.2xlarge"),
-                p("Placement.AvailabilityZone", ZONES[0]),
+                // The zone this type's published offering set names, the way the seeded
+                // launches above place their Trainium instances: a zone that does not offer
+                // the type refuses the launch (`ec2::state::zone_offers_instance_type`).
+                p("Placement.AvailabilityZone", ZONES[1]),
             ],
         )
         .await;
@@ -510,7 +513,7 @@ async fn an_instance_that_is_not_running_is_reported_without_a_path() {
         // The placement is reported whatever the state: it is where the instance was placed,
         // not where it is running right now.
         assert_eq!(
-            row.availability_zone, ZONES[0],
+            row.availability_zone, ZONES[1],
             "case {case:?}: expected the instance's zone, got {:?}",
             row.availability_zone
         );

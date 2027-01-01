@@ -4,9 +4,9 @@
 //! reached.
 //!
 //! THE RULE UNDER TEST: a `skip` naming a step whose status is still `notStarted` is
-//! refused as a REQUEST-level invalid argument — HTTP 400 under the error code
-//! `IllegalArgumentException`, the shape THIS service models for a request carrying an
-//! invalid argument, carrying the service's fixed sentence — because the caller asked
+//! refused as a REQUEST-level refusal — HTTP 400 under the error code
+//! `ValidationException`, the code this service answers a request its validation will not
+//! act on with, carrying the service's fixed sentence — because the caller asked
 //! for an action that is not valid for the step it named, not for one the addressed
 //! resource's lifecycle has moved past. Where the execution stands (running on an earlier
 //! gate, paused by a failed step, paused by the operator), how many steps sit behind the
@@ -37,9 +37,10 @@ use crate::switch_support::{
 /// is created in.
 const TARGET_REGION: &str = "us-west-2";
 
-/// What a request refused as invalid for the step it names is called on the wire — the
-/// shape THIS service models for an invalid argument.
-const INVALID_ARGUMENT_REFUSAL: &str = "IllegalArgumentException";
+/// What a request refused as invalid for the step it names is called on the wire — the code
+/// this service answers a request its validation will not act on with. This operation's own
+/// model declares no shape for an invalid argument.
+const VALIDATION_REFUSAL: &str = "ValidationException";
 
 /// What a request the addressed resource's lifecycle has moved past is called on the wire —
 /// the shape THIS service models for that, which the not-started refusal is not.
@@ -178,7 +179,7 @@ async fn standing_execution(emulator: &Emulator, row: &Row, plan_name: &str) -> 
 }
 
 /// RULE: a `skip` of a step the execution has not reached is refused as invalid for the
-/// step it names — `IllegalArgumentException`, HTTP 400, the service's fixed sentence — and
+/// step it names — `ValidationException`, HTTP 400, the service's fixed sentence — and
 /// changes nothing, wherever the execution stands and whichever unreached step is named.
 #[tokio::test]
 async fn a_skip_of_an_unreached_step_is_refused_as_invalid_for_that_step() {
@@ -195,8 +196,8 @@ async fn a_skip_of_an_unreached_step_is_refused_as_invalid_for_that_step() {
                 update_step(&emulator, &plan_arn, &execution_id, step_name, "skip").await;
             assert_eq!(
                 (status, error_code(&body).as_str()),
-                (400, INVALID_ARGUMENT_REFUSAL),
-                "case {case:?}: expected 400 {INVALID_ARGUMENT_REFUSAL}, got {status} with {body}"
+                (400, VALIDATION_REFUSAL),
+                "case {case:?}: expected 400 {VALIDATION_REFUSAL}, got {status} with {body}"
             );
             assert_eq!(
                 error_message(&body),
@@ -306,7 +307,7 @@ async fn the_unreached_and_the_ended_step_carry_different_classifications() {
 
     // One row per bucket: the step the request is not valid for, and the step the
     // lifecycle has moved past.
-    for (step_name, expected) in [("Third", INVALID_ARGUMENT_REFUSAL), ("First", STATE_REFUSAL)] {
+    for (step_name, expected) in [("Third", VALIDATION_REFUSAL), ("First", STATE_REFUSAL)] {
         let (status, body) =
             update_step(&emulator, &plan_arn, &execution_id, step_name, "skip").await;
         assert_eq!(

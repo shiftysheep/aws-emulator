@@ -7,9 +7,9 @@
 //! **a truncated page issues as `NextMarker` the id of the LAST record it served, and the page
 //! fetched with that marker resumes STRICTLY AFTER that record — so a caller can reconcile the
 //! cursor it is handed against the page it just read, and a cursor it builds from the last row
-//! it was shown is not re-served. A marker is that POSITION in the listing's own id order and
-//! not a claim that the listing holds a record under it, so a value the listing never issued is
-//! answered with the records past where it sorts.**
+//! it was shown is not re-served. A marker names a RECORD of the listing's own order and not a
+//! position its value merely sorts at, so a value the listing never issued identifies no page of
+//! it and is refused `InvalidInput` (HTTP 400) with the fixed sentence for that class.**
 //!
 //! And for the listings paged by an opaque `NextToken`: **a token the listing never minted is
 //! refused with the error CODE alone — the `InvalidInput` SHAPE's documentation sentence is not
@@ -21,7 +21,8 @@
 //! each of them is spelled in (a `/hostedzone/`-prefixed id, a `/delegationset/`-prefixed one, a
 //! bare `UUID`), the three listings that page on a token, and HOW a cursor departs from the ones
 //! a listing issues (a value no id resembles, an id-shaped value nothing holds, a value at the
-//! member's own length maximum, and the id of a record the request's own filter leaves out).
+//! member's own length maximum, values sorting below and above every id of the listing, and the
+//! id of a record the request's own filter leaves out).
 //!
 //! Every test drives the service through the real router, using the SAME harness the other
 //! listing suites use, so what is asserted is the HTTP/restXml behaviour a Route 53 client sees.
@@ -36,6 +37,10 @@ use crate::vpc_associations::{bare_zone_id, create_zone};
 
 /// The wire error code this service states every input-level refusal under.
 const INVALID_INPUT: &str = "InvalidInput";
+
+/// The whole sentence a marker a listing never issued is refused with: FIXED TEXT for the class,
+/// naming neither the marker the request carried nor the listing it was sent to.
+const UNISSUED_MARKER_MESSAGE: &str = "The specified marker is not valid.";
 
 /// The published maximum of `PageMarker`, which every `Marker` member targets
 /// (`smithy_query(query="shape",shape="PageMarker")`: `len 0..64`) — the longest marker the
@@ -268,12 +273,11 @@ async fn a_truncated_page_issues_the_id_of_the_record_it_last_served() {
 }
 
 #[tokio::test]
-async fn a_marker_a_listing_never_issued_resumes_where_its_value_sorts() {
+async fn a_marker_a_listing_never_issued_is_refused() {
     let router = router();
     let listings = markered_listings(&router, "unissued").await;
     // The id of a zone the delegation-set-scoped listing leaves out: a marker of ANOTHER
-    // listing of the same resource, which still names the position that id sorts at in this
-    // one.
+    // listing of the same resource, which this one holds no record under.
     let outside = create_zone(
         &router,
         "unissued-other-listing.example.com",
@@ -285,6 +289,14 @@ async fn a_marker_a_listing_never_issued_resumes_where_its_value_sorts() {
 
     for listing in &listings {
         let before = listing.ids(&listing.page(&router, "").await);
+        assert!(
+            !before.is_empty(),
+            "case {:?}: the suite needs records for an unissued marker to be judged against",
+            listing.case
+        );
+        // The rows differ in HOW the marker departs from the ones this listing issues, and in
+        // where its value would sort among them: below every id of the listing, above every
+        // one, and at a value no id resembles.
         let mut markers = vec![
             ("a marker no id of this listing resembles", "not-a-marker".to_string()),
             (
@@ -295,6 +307,14 @@ async fn a_marker_a_listing_never_issued_resumes_where_its_value_sorts() {
                 "a marker at the member's own length maximum",
                 "m".repeat(MARKER_MAX_LEN),
             ),
+            (
+                "a value below every id of this listing",
+                "0000000000000000".to_string(),
+            ),
+            (
+                "a value above every id of this listing",
+                "zzzzzzzzzzzzzzzz".to_string(),
+            ),
         ];
         if !listing.scope.is_empty() {
             markers.push((
@@ -303,28 +323,48 @@ async fn a_marker_a_listing_never_issued_resumes_where_its_value_sorts() {
             ));
         }
         for (case, marker) in markers {
-            let page = listing.page(&router, &format!("marker={marker}")).await;
+            let refused = listing.page(&router, &format!("marker={marker}")).await;
             assert_eq!(
-                page.status, 200,
-                "case {:?} ({case}): expected 200, got {} with body {}",
-                listing.case, page.status, page.body
+                refused.status, 400,
+                "case {:?} ({case}): expected 400, got {} with body {}",
+                listing.case, refused.status, refused.body
             );
-            // The rule, read off the listing itself: the page holds exactly the records of
-            // this listing whose id sorts past the marker, in the listing's own order.
-            let past_the_marker: Vec<String> = before
-                .iter()
-                .filter(|id| id.as_str() > marker.as_str())
-                .cloned()
-                .collect();
             assert_eq!(
-                listing.ids(&page),
-                past_the_marker,
-                "case {:?} ({case}): the page must hold the records past the marker; body {}",
+                refused.error_code(),
+                INVALID_INPUT,
+                "case {:?} ({case}): expected {INVALID_INPUT}, got {:?}; body {}",
                 listing.case,
-                page.body
+                refused.error_code(),
+                refused.body
+            );
+            assert_eq!(
+                refused.first("Error/Message"),
+                Some(UNISSUED_MARKER_MESSAGE),
+                "case {:?} ({case}): expected the fixed sentence for the class, got {:?}; body {}",
+                listing.case,
+                refused.first("Error/Message"),
+                refused.body
             );
         }
-        // The reads changed nothing: the listing still reports exactly what it did.
+        // A marker this listing DID issue still serves its page, so the refusal is about the
+        // cursor and not about carrying one at all — and the refused reads changed nothing:
+        // the listing still reports exactly what it did.
+        let first = listing.page(&router, "maxitems=1").await;
+        let issued = first
+            .first("NextMarker")
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: a truncated page must issue a marker; body {}",
+                    listing.case, first.body
+                )
+            })
+            .to_string();
+        let resumed = listing.page(&router, &format!("marker={issued}")).await;
+        assert_eq!(
+            resumed.status, 200,
+            "case {:?}: a marker this listing issued must still be served, got {} with body {}",
+            listing.case, resumed.status, resumed.body
+        );
         let after = listing.ids(&listing.page(&router, "").await);
         assert_eq!(
             after, before,

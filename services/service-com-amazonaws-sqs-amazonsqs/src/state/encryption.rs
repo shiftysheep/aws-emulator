@@ -162,7 +162,7 @@ pub fn apply_encryption_choice(carried: &mut BTreeMap<String, String>, supplied:
         None => {
             if supplied
                 .get(SQS_MANAGED_SSE_ENABLED)
-                .is_some_and(|value| value == "true")
+                .is_some_and(|value| crate::state::reads_as_true(value))
             {
                 carried.remove(KMS_MASTER_KEY_ID);
                 carried.remove(KMS_DATA_KEY_REUSE_PERIOD_SECONDS);
@@ -189,7 +189,7 @@ pub fn encryption_choice_refusal(supplied: &AttributeMap) -> Option<InvalidAttri
         .is_some_and(|key| !key.trim().is_empty());
     let enables_sqs_managed = supplied
         .get(SQS_MANAGED_SSE_ENABLED)
-        .is_some_and(|value| value == "true");
+        .is_some_and(|value| crate::state::reads_as_true(value));
     (names_a_key && enables_sqs_managed).then(|| InvalidAttributeName {
         message: Some(BOTH_ENCRYPTION_OPTIONS_MESSAGE.to_string()),
     })
@@ -294,7 +294,12 @@ pub(crate) fn relayed(message: &str, code: &str) -> String {
     format!(
         "{message} (Service: {KMS_SERVICE_NAME}; Status Code: {KMS_REFUSAL_STATUS}; \
          Error Code: {code}; Request ID: {}; Proxy: null)",
-        ::uuid::Uuid::new_v4()
+        // The id of the request that was refused: the one THIS answer names its request by
+        // ([`::service_common::query_error_envelope::served_request_id`], decided before the
+        // walk began), so the id the sentence states and the id the response reports are one.
+        // A message built outside such a walk names a request of its own.
+        ::service_common::query_error_envelope::served_request_id()
+            .unwrap_or_else(::service_common::query_error_envelope::new_request_id)
     )
 }
 
@@ -434,7 +439,7 @@ pub fn authorize_queue_key_as_role<Eng: Send + Sync + 'static>(
         )));
     };
     let key = KeySnapshot::of(found);
-    if let Some(refusal) = unusable(&key) {
+    if let Some(refusal) = unusable(&key, action) {
         return Err(refusal);
     }
     // An Amazon Web Services managed key's policy is managed by AWS for the service that
@@ -474,13 +479,21 @@ fn via_service(region: &str) -> String {
     format!("{}.{region}.amazonaws.com", crate::state::ARN_SERVICE)
 }
 
-/// Why the key cannot be used in a cryptographic operation AT ALL, whoever asks — it is
-/// disabled, it is in a state no such operation can use, or it is not a key a data key can
-/// be sealed under — or `None` when it can.
+/// Why the key cannot serve the KMS call `action` on it AT ALL, whoever asks — it is
+/// disabled, it is in a state no cryptographic operation can use, or the call is a data-key
+/// GENERATION and the key is one no data key can be generated under (its usage is another, or
+/// its material is not a symmetric encryption key) — or `None` when it can.
+///
+/// The state conditions hold for every call; the two conditions on the KEY ITSELF are the
+/// generating call's alone. A receive opens the data key its MESSAGE carries — a sealed copy
+/// names the key it was sealed under, which is the key the queue was on when the message
+/// arrived and not necessarily the one it is on now — so a message sealed under a symmetric key
+/// stays receivable after the queue is moved onto a key no data key could be generated under,
+/// while the SEND that would need a new data key is refused.
 ///
 /// The one reading of those conditions, so a call made on a request's own credential and one
 /// made acting as a role are refused the same key for the same reason.
-fn unusable(key: &KeySnapshot) -> Option<KeyRefusal> {
+fn unusable(key: &KeySnapshot, action: &str) -> Option<KeyRefusal> {
     if key.state == kms_store::KEY_STATE_DISABLED {
         return Some(KeyRefusal::Disabled(relayed(
             &key.state_message,
@@ -493,22 +506,45 @@ fn unusable(key: &KeySnapshot) -> Option<KeyRefusal> {
             "KMSInvalidStateException",
         )));
     }
-    // "For encrypting, decrypting, re-encrypting, and generating data keys, the KeyUsage
-    // must be ENCRYPT_DECRYPT", and a data key is generated under a symmetric encryption
-    // key, so a key that is neither cannot seal this queue's messages.
+    if action != GENERATE_DATA_KEY_ACTION {
+        return None;
+    }
+    // The two conditions KMS's own `GenerateDataKey` judges a key by, in its order and in its
+    // words — this service RELAYS what its call failed with rather than wording a refusal of
+    // its own, so a caller matching KMS's sentence recognises either one.
+    //
+    // First the USAGE: "for encrypting, decrypting, re-encrypting, and generating data keys,
+    // the KeyUsage must be ENCRYPT_DECRYPT", and a key whose usage is another names that
+    // usage and the operation it is not valid for ([`kms_store::wrong_key_usage_message`]).
     if !key.encrypt_decrypt {
         return Some(KeyRefusal::InvalidKeyUsage(relayed(
-            &format!(
-                "{} cannot be used to encrypt or decrypt a message; its KeyUsage must be \
-                 {} and its key spec a symmetric encryption spec.",
-                key.arn,
-                kms_store::KEY_USAGE_ENCRYPT_DECRYPT
-            ),
+            &key.wrong_usage_message,
+            "InvalidKeyUsageException",
+        )));
+    }
+    // Then the MATERIAL: "you must use a symmetric encryption KMS key to encrypt data keys.
+    // You cannot use an asymmetric KMS key or a key in a custom key store", which is the
+    // sentence an asymmetric key whose usage IS encrypt-decrypt is refused with.
+    if !key.symmetric_encryption {
+        return Some(KeyRefusal::InvalidKeyUsage(relayed(
+            ASYMMETRIC_DATA_KEY_MESSAGE,
             "InvalidKeyUsageException",
         )));
     }
     None
 }
+
+/// The sentence KMS refuses a data key under a key that cannot generate one with, which this
+/// service RELAYS rather than wording one of its own: KMS's own
+/// [`kms_store::NOT_SYMMETRIC_ENCRYPTION_MESSAGE`] — "You must use a symmetric encryption KMS
+/// key to encrypt data keys. You cannot use an asymmetric KMS key or a key in a custom key
+/// store" is the rule it states — named here so this service and KMS's own `GenerateDataKey`
+/// cannot drift on the wording.
+///
+/// RECORDED: a send to a queue whose `KmsMasterKeyId` is an RSA key, and one whose key is a
+/// sign-verify key, are each refused `KMS.InvalidKeyUsageException` reading exactly this,
+/// followed by the metadata block [`relayed`] appends.
+pub(crate) const ASYMMETRIC_DATA_KEY_MESSAGE: &str = kms_store::NOT_SYMMETRIC_ENCRYPTION_MESSAGE;
 
 /// Whether the queue's customer master key may be used for `action` on behalf of this
 /// request's caller, which is what a send (generating a data key) and a receive
@@ -586,9 +622,9 @@ pub fn authorize_master_key<Eng: Send + Sync + 'static>(
         }
     };
 
-    // Whether the key can be used in a cryptographic operation at all, which is the same
-    // question for every caller ([`unusable`]).
-    if let Some(refusal) = unusable(&key) {
+    // Whether the key can serve this call at all, which is the same question for every
+    // caller ([`unusable`]).
+    if let Some(refusal) = unusable(&key, action) {
         return Err(refusal);
     }
     // An Amazon Web Services managed key's policy is managed by AWS for the service that
@@ -700,9 +736,13 @@ struct KeySnapshot {
     state_message: String,
     /// Whether the key can be used in a cryptographic operation at all right now.
     usable: bool,
-    /// Whether the key is a symmetric encryption key, which is the only kind a data key
-    /// is generated under.
+    /// Whether the key's `KeyUsage` is the one a data key is generated under.
     encrypt_decrypt: bool,
+    /// Whether the key's MATERIAL is a symmetric encryption key, which is the only kind a data
+    /// key can be sealed under.
+    symmetric_encryption: bool,
+    /// How KMS words a refusal caused by that usage, for the call that generates a data key.
+    wrong_usage_message: String,
     /// Whether AWS manages the key, and therefore its policy.
     aws_managed: bool,
     /// The key's key policy document.
@@ -717,8 +757,12 @@ impl KeySnapshot {
             state: key.key_state.clone(),
             state_message: kms_store::invalid_state_message(key),
             usable: key.is_usable(),
-            encrypt_decrypt: key.key_usage == kms_store::KEY_USAGE_ENCRYPT_DECRYPT
-                && key.is_symmetric_encryption(),
+            encrypt_decrypt: key.key_usage == kms_store::KEY_USAGE_ENCRYPT_DECRYPT,
+            symmetric_encryption: key.is_symmetric_encryption(),
+            wrong_usage_message: kms_store::wrong_key_usage_message(
+                key,
+                super::data_keys::GENERATE_DATA_KEY_OPERATION,
+            ),
             aws_managed: key.key_manager != kms_store::KEY_MANAGER_CUSTOMER,
             policy: key.policy.clone(),
         }

@@ -20,15 +20,17 @@
 //! ## The stages ahead of this handler
 //!
 //! Three decisions are taken before this handler runs, in `crate::service::front_door`: the
-//! `InstanceId` is resolved to an Amazon Connect instance (an identifier that resolves to
-//! none is refused `UnauthorizedException` / "Unauthorized"), IAM is asked whether the caller
-//! may perform this action on the contact the request addresses (a denied caller is refused
-//! the modelled `AccessDeniedException`), and the body is judged against the model's own
+//! identifiers the request addresses its resource by are resolved — the `InstanceId` to an
+//! Amazon Connect instance and the `ContactId` to a contact under it (one that resolves to
+//! nothing is refused `UnauthorizedException` / "Unauthorized") — IAM is asked whether the
+//! caller may perform this action on the contact the request addresses (a denied caller is
+//! refused the modelled `AccessDeniedException`), and the body is judged against the model's own
 //! constraints (refused as the modelled `InvalidRequestException` with the body validator's
-//! finding list). So an input that reaches `handle` names a resolvable instance, comes from a
-//! caller IAM permits and satisfies every modelled constraint that Contact Lens applies — and
-//! the only refusals left to this handler are the ones about STORED state: no session for the
-//! pair, and a `NextToken` this service did not mint for it.
+//! finding list). So an input that reaches `handle` names a resolvable instance and contact,
+//! comes from a caller IAM permits and satisfies every modelled constraint that Contact Lens
+//! applies — and the only refusals left to this handler are the ones about the request's own
+//! FILTER (a `CategoriesAttributeFilter` that names no applicable condition) and about STORED
+//! state: no session for the pair, and a `NextToken` this service did not mint for it.
 //!
 //! ONE modelled constraint is NOT applied there, so a value breaking it does reach `handle`:
 //! the maximum number of entries a condition list of the `ListFilter` carries
@@ -221,8 +223,62 @@ enum Condition<'filter> {
     Tag(&'filter TagCondition),
 }
 
+/// The message the service answers a filter carrying a tag condition that states no
+/// comparison with: entirely fixed text, interpolating neither the condition's position in
+/// the filter nor anything else of the request, so a caller is told the filter is not one
+/// the service can apply and nothing about what it carried.
+const BAD_REQUEST_MESSAGE: &str = "Bad request.";
+
+/// Whether `tag_condition` states the comparison it is: a tag condition "consists of a tag
+/// key, a tag value, and a comparison operator"
+/// (`smithy_query(query="doc",shape="TagCondition")`), so a condition that leaves out the
+/// tag it reads or the value it compares that tag against names no comparison at all and
+/// cannot admit or refuse a single category.
+///
+/// PRESENCE, not content: `TagValue` is `@length(min: 0)`, so the EMPTY STRING is a value a
+/// rule's tag may be compared against and a condition naming it states its comparison, while
+/// a condition that omits the member names none. The content of each half is the model's own
+/// business and is judged by the constraint walk ahead of this handler.
+fn states_its_comparison(tag_condition: &TagCondition) -> bool {
+    tag_condition.tag_key.is_some() && tag_condition.tag_value.is_some()
+}
+
+/// Whether every tag condition `and_condition` carries states its comparison — so a condition
+/// carrying no tag condition at all states nothing wrong.
+fn and_condition_states_its_comparisons(and_condition: &CategoriesAttributeAndCondition) -> bool {
+    and_condition
+        .tag_conditions
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .all(states_its_comparison)
+}
+
+/// `condition` once every tag condition under it states its comparison, or the modelled
+/// `InvalidRequestException` for one that does not.
+///
+/// Applied wherever a tag condition sits in the filter — the single `TagCondition`, each tag
+/// condition of an `AndCondition`, and each tag condition of every element of `OrConditions`
+/// — because it is the CONDITION that has to name a comparison, whatever position in the
+/// filter states it.
+fn comparing_condition(condition: Condition<'_>) -> Result<Condition<'_>, InvalidRequestException> {
+    let states_its_comparisons = match &condition {
+        Condition::Or(or_conditions) => or_conditions
+            .iter()
+            .all(and_condition_states_its_comparisons),
+        Condition::And(and_condition) => and_condition_states_its_comparisons(and_condition),
+        Condition::Tag(tag_condition) => states_its_comparison(tag_condition),
+    };
+    states_its_comparisons
+        .then_some(condition)
+        .ok_or(InvalidRequestException {
+            message: Some(BAD_REQUEST_MESSAGE.to_string()),
+        })
+}
+
 /// The condition `filter` names, or the modelled `InvalidRequestException` for a filter
-/// that names none of the three or more than one of them.
+/// that names none of the three or more than one of them, and for one whose tag conditions
+/// do not state the comparison they are ([`comparing_condition`]).
 fn condition_of(
     filter: &CategoriesAttributeFilter,
 ) -> Result<Condition<'_>, InvalidRequestException> {
@@ -234,7 +290,7 @@ fn condition_of(
     let mut named = named.into_iter().flatten();
     // Exactly one: a first condition and no second one.
     match (named.next(), named.next()) {
-        (Some(condition), None) => Ok(condition),
+        (Some(condition), None) => comparing_condition(condition),
         _ => Err(InvalidRequestException {
             message: Some(ONE_CONDITION_MESSAGE.to_string()),
         }),
@@ -487,7 +543,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         state.purge_expired(now);
 
-        let key: crate::state::SessionKey = (input.instance_id.clone(), input.contact_id.clone());
+        let key = crate::state::session_key(&input.instance_id, &input.contact_id);
 
         let Some(session) = state.session(&key) else {
             return Err(
@@ -544,7 +600,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             condition,
             rules: Rules {
                 state: &state,
-                instance_id: &input.instance_id,
+                // The instance the request's `InstanceId` addresses, as the key above resolved
+                // it: a rule belongs to the instance, not to the spelling that named it.
+                instance_id: &key.0,
             },
             verdicts: ::std::collections::HashMap::new(),
             without_a_rule: None,

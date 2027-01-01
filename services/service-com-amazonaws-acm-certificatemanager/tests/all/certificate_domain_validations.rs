@@ -233,10 +233,9 @@ pub(crate) fn assert_summary_matches_record(
     match method {
         // `DnsValidationChallenge` says the domain is proved by publishing a CNAME: its arm
         // is what names the method the name stands under. The record itself — "the CNAME
-        // record that ACM creates for DNS validation" — is reported by the configuration ACM
-        // is validating the name UNDER, so a configuration that has only been requested
-        // reports that arm empty; the record is the certificate's detail to publish, at
-        // `DomainValidationOptions[*].ResourceRecord`.
+        // record that ACM creates for DNS validation" — is created WITH the validation, so
+        // every configuration the summary reports carries it, and the certificate's detail
+        // publishes the same one at `DomainValidationOptions[*].ResourceRecord`.
         "DNS" => {
             let arm = &challenge["DnsValidationChallenge"];
             assert!(
@@ -244,25 +243,18 @@ pub(crate) fn assert_summary_matches_record(
                 "case {case}: a DNS-validated domain names the DNS arm, got {summary}"
             );
             assert_resource_record(case, &described["ResourceRecord"], &summary["DomainName"]);
+            assert_eq!(
+                &arm["ResourceRecord"],
+                &described["ResourceRecord"],
+                "case {case}: the requested configuration reports the CNAME the detail \
+                 publishes for the name, got {summary}"
+            );
             if in_effect {
-                assert_eq!(
-                    &arm["ResourceRecord"],
-                    &described["ResourceRecord"],
-                    "case {case}: the requested configuration is in effect, so it reports the \
-                     CNAME the detail publishes for the name, got {summary}"
-                );
                 assert_eq!(
                     &active["ValidationChallenge"]["DnsValidationChallenge"]["ResourceRecord"],
                     &described["ResourceRecord"],
                     "case {case}: the configuration in effect carries the CNAME the detail \
                      publishes for the name, got {summary}"
-                );
-            } else {
-                assert_eq!(
-                    arm,
-                    &json!({}),
-                    "case {case}: the configuration has only been requested, so its DNS arm \
-                     reports no record, got {summary}"
                 );
             }
         }

@@ -258,11 +258,26 @@ const AUTHENTICATION_ROWS: &[AuthenticationRow] = &[
 /// the catalog against the same wording, so neither suite can expect a different one.
 pub fn published_wording(connection_type: &str, authentication_type: &str) -> &'static str {
     match (connection_type, authentication_type) {
-        // The work-tracking platform names the mechanism after the personal access token its
-        // accounts issue, and the business-intelligence platform ends its own account of the
-        // OAuth2 mechanism with a full stop.
+        // The work-tracking and work-management platforms name the mechanism after the
+        // personal access token their accounts issue, the identity provider after the API token
+        // its organizations issue and the product-management platform after the signed token it
+        // takes; the business-intelligence platform ends its own account of the OAuth2
+        // mechanism with a full stop.
         ("ASANA", "CUSTOM") => "PAT Authentication",
+        ("MONDAY", "CUSTOM") => "PAT Authentication",
+        ("OKTA", "CUSTOM") => "Okta API Token Authentication",
+        ("PRODUCTBOARD", "CUSTOM") => "JWT Authentication",
         ("DOMO", "OAUTH2") => "OAUTH2 Authentication.",
+        // The warehouse whose users authenticate with a KEY PAIR names the mechanism after that
+        // key pair, and the table catalogs read over the Iceberg REST protocol name the
+        // credentials their own connector defines as a sentence words them.
+        ("SNOWFLAKE", "CUSTOM") => "KEY_PAIR Authentication",
+        ("DATABRICKSICEBERGRESTCATALOG", "CUSTOM")
+        | ("ICEBERGRESTCATALOG", "CUSTOM")
+        | ("SNOWFLAKEICEBERGRESTCATALOG", "CUSTOM") => "Custom Authentication",
+        // The engines reached by a JDBC driver word an account of the engine as a sentence
+        // words it rather than as the modelled value is spelled.
+        ("ORACLE", "BASIC") | ("POSTGRESQL", "BASIC") => "Basic Authentication",
         (_, "CUSTOM") => "CUSTOM Authentication",
         (_, "OAUTH2") => "OAUTH2 Authentication",
         (_, "BASIC") => "BASIC Authentication",
@@ -273,13 +288,17 @@ pub fn published_wording(connection_type: &str, authentication_type: &str) -> &'
     }
 }
 
-/// The label the catalog publishes one authentication type under: the value as written, which
-/// is the only name such a value has.
+/// The label the catalog publishes one authentication type under: the value as written, unless
+/// the connector's own row records the name its PROVIDER gives the mechanism.
 ///
-/// The label and the ACCOUNT of a mechanism are published together, so every mechanism is
-/// named as the value spells it rather than by a word of the catalog's own.
-pub fn published_label(_connection_type: &str, authentication_type: &str) -> String {
-    authentication_type.to_string()
+/// The label and the ACCOUNT of a mechanism are published together, so a mechanism a row words
+/// itself is labelled as that row names it and every other is named as the value spells it.
+pub fn published_label(connection_type: &str, authentication_type: &str) -> String {
+    match (connection_type, authentication_type) {
+        ("SNOWFLAKE", "CUSTOM") => "KEY_PAIR".to_string(),
+        ("ORACLE", "BASIC") | ("POSTGRESQL", "BASIC") => "Basic".to_string(),
+        _ => authentication_type.to_string(),
+    }
 }
 
 /// The authentication types a read publishes are the ones that connector is reached with, each

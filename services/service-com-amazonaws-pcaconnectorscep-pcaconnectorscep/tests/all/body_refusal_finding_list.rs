@@ -10,19 +10,22 @@
 //! body-schema validator quotes its own schema's expression) and the string the request sent,
 //! and nothing else: no member name, no count, and none of the `N validation error(s)
 //! detected` framing a value bound to the request line is refused in (`request_line_refusal`).
+//! A value sent inside a member the model types as a UNION is one entry of that same list, as
+//! the choice it failed rather than as the value that failed it (`body_constraint_findings`).
 //!
 //! `model_pattern_refusal` pins that rule over requests breaking ONE pattern each. This suite
 //! is the other dimension the rule generalises over: HOW MANY of a body's members the schema
 //! refused at once, which is what makes the answer a LIST rather than a sentence. Its rows
 //! therefore differ along the finding count (one, two, three), which operation carries the
-//! body (both creates), the depth the refused member sits at (a top-level member, two members
+//! body (both creates), the depth the refused member sits at (a top-level member, members
 //! inside a union member's structure) and which members are refused together — including
 //! `ClientToken`, the one patterned body member both creates share and the only one whose
 //! expression admits any printable ASCII run.
 //!
 //! Every expression below is quoted from the model (smithy_query
-//! operation="CreateConnector,CreateChallenge", shape="ClientToken,AzureApplicationId,
-//! AzureDomain,VpcEndpointId", model_path="services/service-com-amazonaws-pcaconnectorscep-pcaconnectorscep/smithy-model/com-amazonaws-pcaconnectorscep-pcaconnectorscep.json")
+//! operation="CreateConnector,CreateChallenge", shape="ClientToken,CertificateAuthorityArn,
+//! ConnectorArn,VpcEndpointId,MobileDeviceManagement",
+//! model_path="services/service-com-amazonaws-pcaconnectorscep-pcaconnectorscep/smithy-model/com-amazonaws-pcaconnectorscep-pcaconnectorscep.json")
 //! and every value a row sends is inside that member's own `@length` bounds — asserted per
 //! row — so the one constraint each value breaks is its pattern.
 //!
@@ -51,12 +54,6 @@ const VPC_ENDPOINT_ID_PATTERN: &str = r"^vpce-[0-9a-f]{8}([0-9a-f]{9})?$";
 /// `ClientToken`'s published pattern, with `@length(1, 64)`: any run of printable ASCII
 /// characters, space excluded.
 const CLIENT_TOKEN_PATTERN: &str = r"^[!-~]+$";
-
-/// `AzureApplicationId`'s published pattern, with `@length(15, 100)`.
-const AZURE_APPLICATION_ID_PATTERN: &str = r"^[a-zA-Z0-9]{2,15}-[a-zA-Z0-9]{2,15}-[a-zA-Z0-9]{2,15}-[a-zA-Z0-9]{2,15}-[a-zA-Z0-9]{2,15}$";
-
-/// `AzureDomain`'s published pattern, with `@length(1, 256)`.
-const AZURE_DOMAIN_PATTERN: &str = r"^[a-zA-Z0-9._-]+$";
 
 /// A private-CA ARN the `CertificateAuthorityArn` pattern admits, for the rows whose refusal
 /// is about some other member.
@@ -90,12 +87,27 @@ impl Refused {
     }
 }
 
-/// One row: a request body, and every member of it the schema refuses.
+/// One row: a request body, every member of it the schema refuses, and whether the body also
+/// states the choice clause for its union-typed member.
 struct Row {
     name: &'static str,
     path: &'static str,
     body: Value,
     refused: Vec<Refused>,
+    /// The alternatives the union at `MobileDeviceManagement` declares, for a row whose body
+    /// carries a value inside it the schema refuses — that value is reported as the choice it
+    /// failed, with no finding about the member inside.
+    choice: Option<usize>,
+}
+
+/// The alternatives `MobileDeviceManagement` declares (smithy_query shape=MobileDeviceManagement:
+/// a union whose single member is `Intune`).
+const INTUNE_ALTERNATIVES: usize = 1;
+
+/// The finding that layer states for a value inside a union-typed member: the choice it
+/// failed, naming how many of the union's schemas it matched out of how many there are.
+fn choice_finding(alternatives: usize) -> String {
+    format!("instance failed to match exactly one schema (matched 0 out of {alternatives})")
 }
 
 fn rows() -> Vec<Row> {
@@ -111,6 +123,7 @@ fn rows() -> Vec<Row> {
                 value: "token one",
                 length: (1, 64),
             }],
+            choice: None,
         },
         Row {
             name: "CreateChallenge's ClientToken alone",
@@ -125,6 +138,7 @@ fn rows() -> Vec<Row> {
                 value: "token two",
                 length: (1, 64),
             }],
+            choice: None,
         },
         // Two findings, from two top-level members of one body.
         Row {
@@ -145,6 +159,7 @@ fn rows() -> Vec<Row> {
                     length: (1, 64),
                 },
             ],
+            choice: None,
         },
         Row {
             name: "CreateChallenge's ConnectorArn and ClientToken",
@@ -164,6 +179,7 @@ fn rows() -> Vec<Row> {
                     length: (1, 64),
                 },
             ],
+            choice: None,
         },
         // Three findings, from three top-level members.
         Row {
@@ -194,9 +210,11 @@ fn rows() -> Vec<Row> {
                     length: (1, 64),
                 },
             ],
+            choice: None,
         },
-        // Two findings from members nested inside a union member's structure, so the count is
-        // not a property of the body's top level.
+        // Two refused members nested inside a union member's structure, which the ONE choice
+        // clause is stated for: the count is not a property of the body's top level, and a
+        // choice states its own outcome rather than the values inside it.
         Row {
             name: "CreateConnector's Intune application id and domain together",
             path: "/connectors",
@@ -209,22 +227,10 @@ fn rows() -> Vec<Row> {
                     }
                 },
             }),
-            refused: vec![
-                Refused {
-                    member: "AzureApplicationId",
-                    pattern: AZURE_APPLICATION_ID_PATTERN,
-                    value: "not-an-application-id!!",
-                    length: (15, 100),
-                },
-                Refused {
-                    member: "Domain",
-                    pattern: AZURE_DOMAIN_PATTERN,
-                    value: "not a domain",
-                    length: (1, 256),
-                },
-            ],
+            refused: Vec::new(),
+            choice: Some(INTUNE_ALTERNATIVES),
         },
-        // A nested member refused beside a top-level one of the same body.
+        // A nested member refused beside a top-level one of the same body: one finding each.
         Row {
             name: "CreateConnector's ClientToken beside its Intune domain",
             path: "/connectors",
@@ -238,20 +244,13 @@ fn rows() -> Vec<Row> {
                     }
                 },
             }),
-            refused: vec![
-                Refused {
-                    member: "ClientToken",
-                    pattern: CLIENT_TOKEN_PATTERN,
-                    value: "token six",
-                    length: (1, 64),
-                },
-                Refused {
-                    member: "Domain",
-                    pattern: AZURE_DOMAIN_PATTERN,
-                    value: "also not a domain",
-                    length: (1, 256),
-                },
-            ],
+            refused: vec![Refused {
+                member: "ClientToken",
+                pattern: CLIENT_TOKEN_PATTERN,
+                value: "token six",
+                length: (1, 64),
+            }],
+            choice: Some(INTUNE_ALTERNATIVES),
         },
     ]
 }
@@ -298,6 +297,9 @@ async fn every_body_member_the_schema_refuses_gets_its_own_finding_in_one_list()
                  the list cannot be read back, got {finding:?}"
             );
             expected.push(finding);
+        }
+        if let Some(alternatives) = row.choice {
+            expected.push(choice_finding(alternatives));
         }
         expected.sort();
 

@@ -5,28 +5,24 @@
 //!
 //! Every response that reports a domain's portal URL ("The data portal URL for the Amazon
 //! DataZone domain", `smithy_query(query="doc", shape="DomainSummary", member="portalUrl")`)
-//! hands the caller an address to FOLLOW, and the address names WHICH domain's portal it is in
-//! the HOST: the domain's own id as the leftmost label, this service's own label after it and
-//! the Region after that ([`data_portal_host`]) — the layout AWS publishes a domain's data
-//! portal under — so a client that reads the portal host recovers the domain and the Region
-//! from it, and a portal is one page at the root of its own host rather than a path on the API
-//! endpoint.
+//! hands the caller an address to FOLLOW, so the value has to be one a client of THIS machine
+//! can open and reach that domain's portal at. That is what decides it
+//! ([`data_portal_url`]): the address this emulator ANSWERS on — the endpoint it is served at
+//! ([`announced_portal_base`]) — with the domain carried in the PATH
+//! ([`data_portal_path`]), behind the reserved namespace every emulator-served plane is
+//! addressed in (`::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`), because
+//! an address is all a client configured with nothing but this emulator's endpoint resolves.
 //!
-//! The ZONE those labels sit over is the one this emulator may announce a name of its own in
-//! (`::service_common::data_plane_addressing::announced_zone_of_authority`), with the port the
-//! request was dialled on: a name in a zone AWS serves resolves at genuine AWS infrastructure
-//! rather than anywhere near this process, while the zone RFC 6761 reserves for the loopback
-//! interface covers `localhost` "and any names falling within `.localhost.`", which is the
-//! interface the core binds its listeners on. So the published address carries AWS's own
-//! layout over an address this emulator ANSWERS — and `crate::service` serves exactly that
-//! host from the stored domain ([`data_portal_host_route`]).
-//!
-//! The same page is served at a PATH on this emulator's own endpoint as well
-//! ([`data_portal_path`], [`data_portal_route`]), under the reserved namespace every
-//! emulator-served plane is addressed in
-//! (`::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`), which is how a client
-//! configured with nothing but this emulator's endpoint URL — resolving no name of its own —
-//! reaches the portal of a domain it read.
+//! The NAME a data portal is known by is the other half of the address and the half nothing on
+//! this machine resolves: a portal is published under a host naming the domain — the domain's
+//! own id as the leftmost label, the studio label after it and the Region after that, over the
+//! portal domain ([`data_portal_host`]) — and a resolver a client of this machine has answers
+//! for no such name, neither one in a zone AWS serves, which leads away from this process, nor
+//! one of this emulator's own invention, which leads nowhere at all. So the name is ANSWERED
+//! FOR rather than announced: `crate::service` claims a fetch of that host and serves the
+//! stored domain's portal at it ([`data_portal_host_route`]), for a client whose own resolver,
+//! hosts file or proxy sends the name here, while what a response PUBLISHES is the address
+//! above.
 //!
 //! One function mints the published URL ([`data_portal_url`]) and one reads each address back
 //! ([`data_portal_host_route`], [`data_portal_route`]), so what a response advertises and what
@@ -36,13 +32,28 @@ use ::service_common::data_plane_addressing as addressing;
 
 use super::Domain;
 
-/// The label every DataZone data-portal host carries between the domain's own id and the
-/// Region it lives in: this service's own name, as AWS's portal host for a domain spells it
-/// (`<domainId>.datazone.<region>.<zone>`).
+/// The label every data-portal host carries between the domain's own id and the Region it
+/// lives in — the fixed text of the host a domain's portal is known by
+/// (`<domainId>.sagemaker.<region>.on.aws`), which is the studio the data portal of a domain of
+/// this service is served by.
 ///
-/// Shared by the host a domain reports and by the route that answers there, so the address
-/// this service publishes is the address it answers on.
-pub const DATA_PORTAL_SERVICE_LABEL: &str = "datazone";
+/// Read by the route that ANSWERS for such a host ([`data_portal_host_route`]), so a client
+/// whose own resolver sends that name here reaches the portal it names.
+pub const DATA_PORTAL_SERVICE_LABEL: &str = "sagemaker";
+
+/// The DOMAIN the host a data portal is known by sits under, behind the Region label: the other
+/// half of that host's fixed text (`<domainId>.sagemaker.<region>.on.aws`).
+///
+/// This emulator answers for the name and never ANNOUNCES it: a zone AWS serves resolves at
+/// genuine AWS infrastructure rather than anywhere near this process, so a client handed such a
+/// name would be handed a portal address nothing here answers (see the module docs, and
+/// [`data_portal_url`] for what a response publishes instead).
+pub const DATA_PORTAL_DOMAIN: &str = "on.aws";
+
+/// The scheme a data portal is reached over: a portal is a web page, and every address of this
+/// process is served over TLS
+/// (`::service_common::data_plane_addressing::ANNOUNCED_SCHEME`).
+const DATA_PORTAL_SCHEME: &str = addressing::ANNOUNCED_SCHEME;
 
 /// The segment that names this service's data-portal plane, behind the reserved namespace
 /// segment: `/_aws/datazone-portal/{domainId}`.
@@ -50,13 +61,17 @@ pub const DATA_PORTAL_SERVICE_LABEL: &str = "datazone";
 /// Shared by the local path a client reaches a portal at and by the route that serves it.
 pub const DATA_PORTAL_PLANE: &str = "datazone-portal";
 
-/// `<domainId>.datazone.<region>.<zone>` — the HOST a domain's data portal is published at in
-/// `zone`: the domain's own id, this service's label ([`DATA_PORTAL_SERVICE_LABEL`]) and the
-/// Region, which is the layout AWS publishes a domain's portal host under, with the zone left
-/// open because the zone a portal is announced in is the zone THIS emulator answers in.
+/// `<domainId>.sagemaker.<region>.on.aws` — the HOST a domain's data portal is KNOWN by: the
+/// domain's own id, the studio label ([`DATA_PORTAL_SERVICE_LABEL`]), the Region and the portal
+/// domain ([`DATA_PORTAL_DOMAIN`]), which is the layout a domain's portal host is published
+/// under.
 ///
-/// The ONE composer of such a host, so the reading of one ([`data_portal_host_route`]) reads
-/// back exactly what is published. The domain id is written AS THE SERVICE MINTED IT: a
+/// The ONE spelling of that host: no response announces it (what a response publishes is the
+/// address this emulator answers the portal at, [`data_portal_url`]), and the route that
+/// ANSWERS for it reads a host apart rather than composing one
+/// ([`data_portal_host_route`]) — so this composer is what states the layout that reading is
+/// the inverse of, and what the suites drive a fetch of the known-by host at.
+/// The domain id is written AS THE SERVICE MINTED IT: a
 /// `DomainId` is admitted only by `^dzd[-_][a-zA-Z0-9_-]{1,36}$` (`smithy_query(query="shape",
 /// shape="DomainId")`), so it carries no host or path delimiter at all, and a client that
 /// reads the leftmost label back gets the id the store holds rather than a folded copy of it.
@@ -64,9 +79,9 @@ pub const DATA_PORTAL_PLANE: &str = "datazone-portal";
 /// name from (`addressing::dns_label`), because it is read off the caller's own credential
 /// scope.
 #[must_use]
-pub fn data_portal_host(domain_id: &str, region: &str, zone: &str) -> String {
+pub fn data_portal_host(domain_id: &str, region: &str) -> String {
     format!(
-        "{domain_id}.{DATA_PORTAL_SERVICE_LABEL}.{}.{zone}",
+        "{domain_id}.{DATA_PORTAL_SERVICE_LABEL}.{}.{DATA_PORTAL_DOMAIN}",
         addressing::dns_label(region)
     )
 }
@@ -87,58 +102,61 @@ pub fn data_portal_path(domain_id: &str) -> String {
     )
 }
 
-/// Where a client reaches the data portal of the domain `domain_id` in `region`: the portal's
-/// own host ([`data_portal_host`]) over the address this emulator was reached at
-/// (`announced_base`, as `addressing::announced_emulator_base` reads it), carrying the port
-/// that address was dialled on.
+/// What a response PUBLISHES as the data portal of `domain_id`: the address this emulator
+/// ANSWERS that portal at — the base it is reached at (`announced_base`, as
+/// [`announced_portal_base`] reads it) with the portal's own plane path behind it
+/// ([`data_portal_path`]).
 ///
-/// The zone is the one this emulator may announce a name of its own in
-/// ([`addressing::announced_zone_of_authority`]) rather than the zone AWS serves its own
-/// portals in, and the port is the one the request itself arrived on, so the published address
-/// leads back to the listener that answered the call: a URL a caller is told to follow has to
-/// reach the emulator it is already talking to. The address names no path, because a data
-/// portal is one page at the root of its own host.
+/// What a client DOES with the member is open it, and the only address a client of this
+/// machine can open is one of this process's own: no resolver it has answers for the host a
+/// portal is KNOWN by ([`data_portal_host`]) — a name in a zone AWS serves leads away from this
+/// process and a name of this emulator's own invention leads nowhere — so a name published here
+/// would be a portal address nothing reaches, however a portal host reads. The domain is
+/// therefore carried in the PATH, the only part of such an address left to carry it, and
+/// `crate::service` answers the portal of the stored domain there ([`data_portal_route`]).
+///
+/// Settled ONCE, by the create that mints the domain, and stored on its record, so
+/// `GetDomain`, `ListDomains` and every other read of that domain report the one address the
+/// create published rather than recomposing it per request.
 #[must_use]
-pub fn data_portal_url(announced_base: &str, domain_id: &str, region: &str) -> String {
-    let (scheme, authority) = match announced_base.split_once("://") {
-        Some((scheme, authority)) => (scheme, authority.trim_end_matches('/')),
-        None => (
-            addressing::ANNOUNCED_SCHEME,
-            announced_base.trim_end_matches('/'),
-        ),
-    };
-    let host = data_portal_host(
-        domain_id,
-        region,
-        &addressing::announced_zone_of_authority(authority),
-    );
-    match addressing::addressed_port(Some(authority)) {
-        Some(port) => format!("{scheme}://{host}:{port}"),
-        None => format!("{scheme}://{host}"),
-    }
+pub fn data_portal_url(announced_base: &str, domain_id: &str) -> String {
+    format!(
+        "{}{}",
+        announced_base.trim_end_matches('/'),
+        data_portal_path(domain_id)
+    )
 }
 
-/// The BASE URL — `scheme://host[:port]`, no path — this emulator publishes a domain's portal
-/// over, for the request in `ctx`.
+/// The BASE URL — `scheme://host[:port]`, no path — a domain's portal is published over, for
+/// the emulator serving `ctx`.
 ///
-/// The workspace's one reading of which address this emulator announces an address of its own
-/// at ([`addressing::announced_emulator_base`]): the emulator's own endpoint this request
-/// reached, port included, for a client that resolves nothing else; else the address this
-/// process is served at, for a request that addressed one of AWS's own hosts — an in-process
-/// call of another service included; else the base an emulator served on no port at all
-/// reports.
+/// The workspace's one reading of which address a STORED address of this emulator's own is
+/// announced at ([`addressing::announced_bound_emulator_authority`]): the endpoint a forwarding
+/// front end states the client dialled, else the one the request states about itself — each
+/// taken only where this process ANSWERS on that host, because a portal address outlives the
+/// call that minted it and is opened by somebody else, so a host a caller merely stated must
+/// not become the address that later caller is sent to — else the port of this emulator's front
+/// door such a request dialled, else the address this process is served at.
+///
+/// The scheme is this process's own ([`DATA_PORTAL_SCHEME`]): every listener the core opens
+/// presents a certificate for it, which is why the base `OperationContext::endpoint` reports is
+/// always written with it.
 #[must_use]
 pub fn announced_portal_base(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
-    addressing::announced_emulator_base(ctx.parts(), ctx.endpoint().as_str())
+    format!(
+        "{DATA_PORTAL_SCHEME}://{}",
+        addressing::announced_bound_emulator_authority(ctx.parts(), ctx.endpoint().as_str())
+    )
 }
 
 /// The domain whose data portal the authority `authority` addresses, for a host of the form
-/// [`data_portal_host`] publishes, and `None` for every other host.
+/// [`data_portal_host`] names, and `None` for every other host.
 ///
-/// The inverse of the minting above: the leftmost label is the domain's id, the next is this
-/// service's own label and the one after it names the Region, with the zone the emulator
-/// answers in behind them — whichever zone and port that is, since one domain is published at
-/// one host per address this emulator answers on. The id is reported as the host carries it,
+/// The inverse of the minting above: the leftmost label is the domain's id, the next is the
+/// studio label and the one after it names the Region, with the portal domain behind them. The
+/// domain behind the name is read whatever zone those labels sit over, because a request
+/// reaches this process at whatever name a client's own resolver, hosts file or proxy sends
+/// here — the published host's own domain included. The id is reported as the host carries it,
 /// which is how the store keys the domain.
 ///
 /// The labels after the id are compared without regard to case, because a DNS name is
@@ -272,89 +290,198 @@ fn escaped(value: &str) -> String {
 mod tests {
     use super::*;
 
-    /// RULE: a domain's portal URL names the domain in the HOST — its own id, this service's
-    /// label and the Region — over the zone this emulator may announce a name of its own in and
-    /// the port it was reached at, and never a zone AWS serves its own endpoints in.
+    /// The host a data portal is known by, written out here rather than read from the
+    /// composer, so a change to either constant fails a case instead of travelling into the
+    /// expectation: `<domainId>.sagemaker.<region>.on.aws`.
+    const EXPECTED_STUDIO_LABEL: &str = "sagemaker";
+    const EXPECTED_PORTAL_DOMAIN: &str = "on.aws";
+
+    /// RULE: what a response PUBLISHES for a domain's data portal is an address THIS emulator
+    /// answers on — the endpoint it is served at, with the portal's own plane path naming the
+    /// domain behind it — and never a host of AWS's own, which this process answers at none of.
     ///
-    /// The rows span the forms the address this emulator is reached at takes: a loopback
-    /// literal with a port, a name an operator serves it under, a name with no port, a
-    /// bracketed IPv6 literal, and a host AWS publishes its own endpoints at (which is no name
-    /// of this emulator's to label).
+    /// The rows span what the composition generalises over: the forms the endpoint this
+    /// emulator is served at takes (a loopback literal with a port, a name an operator serves it
+    /// under, a bracketed IPv6 literal, a base written with a trailing slash, and the base an
+    /// emulator served on no port reports) and the domain ids a create mints.
     #[test]
-    fn a_published_portal_url_names_the_domain_in_its_host() {
-        // (case, the base this emulator is reached at, the host[:port] the portal is published
-        // at)
-        let rows: &[(&str, &str, &str)] = &[
+    fn a_published_portal_url_is_an_address_this_emulator_answers_on() {
+        // (case, the base this emulator is served at, the domain id, the published URL)
+        let rows: &[(&str, &str, &str, &str)] = &[
             (
                 "a loopback literal",
                 "https://127.0.0.1:9297",
-                "dzd_one.datazone.us-west-2.localhost:9297",
+                "dzd_one",
+                "https://127.0.0.1:9297/_aws/datazone-portal/dzd_one",
             ),
             (
                 "a name an operator serves this emulator under",
                 "https://emulator-host:39355",
-                "dzd_one.datazone.us-west-2.emulator-host:39355",
-            ),
-            (
-                "a name with no port",
-                "https://emulator-host",
-                "dzd_one.datazone.us-west-2.emulator-host",
+                "dzd-two",
+                "https://emulator-host:39355/_aws/datazone-portal/dzd-two",
             ),
             (
                 "a bracketed IPv6 literal",
                 "https://[::1]:8443",
-                "dzd_one.datazone.us-west-2.localhost:8443",
+                "dzd_three",
+                "https://[::1]:8443/_aws/datazone-portal/dzd_three",
             ),
             (
-                "a host AWS publishes its own endpoints at",
-                "https://datazone.us-west-2.amazonaws.com",
-                "dzd_one.datazone.us-west-2.localhost",
+                "a base written with a trailing slash",
+                "https://127.0.0.1:9297/",
+                "dzd_four",
+                "https://127.0.0.1:9297/_aws/datazone-portal/dzd_four",
+            ),
+            (
+                "the base an emulator served on no port reports",
+                ::smithy_server_runtime::UNSERVED_URL_BASE,
+                "dzd_0123456789012345678901234567890123456",
+                "https://emulator.invalid/_aws/datazone-portal/\
+                 dzd_0123456789012345678901234567890123456",
             ),
         ];
-        for (case, base, expected_authority) in rows {
-            let url = data_portal_url(base, "dzd_one", "us-west-2");
-            let expected = format!("https://{expected_authority}");
+        for (case, base, domain_id, expected) in rows {
+            let url = data_portal_url(base, domain_id);
             assert_eq!(
-                url, expected,
-                "case {case:?}: expected the portal of dzd_one to be published at \
+                url, *expected,
+                "case {case:?}: expected the portal of {domain_id} to be published at \
                  {expected:?}, got {url:?}"
             );
-            for suffix in addressing::AWS_ENDPOINT_DNS_SUFFIXES {
-                assert!(
-                    !addressing::host_only(expected_authority).ends_with(suffix),
-                    "case {case:?}: a published portal host must name no zone AWS serves, got \
-                     {url:?}"
-                );
-            }
+            // The address READS BACK as that domain's portal, which is what this service
+            // answers there: what is published and what is served cannot drift apart.
             assert_eq!(
-                data_portal_host_route(expected_authority),
-                Some("dzd_one"),
-                "case {case:?}: expected {expected_authority:?} to resolve back to the domain \
-                 it names, got {:?}",
-                data_portal_host_route(expected_authority)
+                data_portal_route(&url),
+                Some(*domain_id),
+                "case {case:?}: expected {url:?} to address the portal of {domain_id}, got {:?}",
+                data_portal_route(&url)
+            );
+            // And it names no endpoint of AWS's own: this process answers at none of them.
+            let authority = url
+                .split_once("://")
+                .map_or(url.as_str(), |(_scheme, rest)| rest)
+                .split('/')
+                .next()
+                .unwrap_or_default();
+            assert!(
+                !addressing::addresses_an_aws_endpoint(authority),
+                "case {case:?}: a published portal address must name no host of AWS's own, got \
+                 {url:?}"
+            );
+            assert_eq!(
+                data_portal_url(base, domain_id),
+                url,
+                "case {case:?}: expected one domain on one endpoint to publish one portal \
+                 address, got a second value"
             );
         }
     }
 
-    /// RULE: only a host carrying a domain id, this service's label, a Region and a zone
-    /// addresses a data portal; every other host is some other address.
+    /// RULE: the host a domain's data portal is KNOWN by names the domain in its leading labels
+    /// — its own id, the studio label and the Region, over the portal domain — carries no port,
+    /// and reads back as the domain it names, which is what this emulator answers for host-style.
+    ///
+    /// The rows span what that composition generalises over: the two separators a `DomainId`
+    /// admits behind `dzd`, a short id, an id as long as the pattern allows, and the Regions —
+    /// another partition's, and one written in capitals, which is folded to the one case a
+    /// minted label has.
+    #[test]
+    fn a_portal_host_names_the_domain_in_its_leading_labels() {
+        // (case, domain id, the Region the domain lives in, the host its portal is known by)
+        let rows: &[(&str, &str, &str, &str)] = &[
+            (
+                "a minted id",
+                "dzd_one",
+                "us-west-2",
+                "dzd_one.sagemaker.us-west-2.on.aws",
+            ),
+            (
+                "the other separator the id pattern admits",
+                "dzd-two",
+                "eu-central-1",
+                "dzd-two.sagemaker.eu-central-1.on.aws",
+            ),
+            ("the shortest id", "dzd_a", "us-east-1", "dzd_a.sagemaker.us-east-1.on.aws"),
+            (
+                "the longest id the pattern admits",
+                "dzd_012345678901234567890123456789012345",
+                "ap-southeast-4",
+                "dzd_012345678901234567890123456789012345.sagemaker.ap-southeast-4.on.aws",
+            ),
+            (
+                "another partition's Region",
+                "dzd_three",
+                "cn-north-1",
+                "dzd_three.sagemaker.cn-north-1.on.aws",
+            ),
+            (
+                "a Region written in capitals",
+                "dzd_four",
+                "US-WEST-2",
+                "dzd_four.sagemaker.us-west-2.on.aws",
+            ),
+        ];
+        for (case, domain_id, region, expected_host) in rows {
+            let host = data_portal_host(domain_id, region);
+            assert_eq!(
+                host, *expected_host,
+                "case {case:?}: expected the portal of {domain_id} to be known by \
+                 {expected_host:?}, got {host:?}"
+            );
+            // A host is a NAME: no port, no userinfo, no path.
+            assert!(
+                addressing::addressed_port(Some(host.as_str())).is_none()
+                    && !host.contains('/')
+                    && !host.contains('@'),
+                "case {case:?}: expected a portless host with no path, got {host:?}"
+            );
+            let labels: Vec<&str> = host.split('.').collect();
+            assert_eq!(
+                labels.first().copied(),
+                Some(*domain_id),
+                "case {case:?}: expected the domain's own id as the leftmost label, got {host:?}"
+            );
+            assert!(
+                labels
+                    .get(1)
+                    .is_some_and(|label| *label == EXPECTED_STUDIO_LABEL)
+                    && host.ends_with(&format!(".{EXPECTED_PORTAL_DOMAIN}")),
+                "case {case:?}: expected the studio label and the portal domain around the \
+                 Region, got {host:?}"
+            );
+            assert_eq!(
+                data_portal_host_route(&host),
+                Some(*domain_id),
+                "case {case:?}: expected {host:?} to resolve back to the domain it names, \
+                 got {:?}",
+                data_portal_host_route(&host)
+            );
+        }
+    }
+
+    /// RULE: only a host carrying a domain id, the studio label, a Region and a domain behind
+    /// them addresses a data portal; every other host is some other address.
     #[test]
     fn only_a_portal_host_resolves_to_a_domain() {
         // (case, authority, the domain it addresses)
         let rows: &[(&str, &str, Option<&str>)] = &[
             (
-                "a portal host",
-                "dzd-two.datazone.eu-west-1.localhost:9297",
+                "a published portal host",
+                "dzd-two.sagemaker.eu-west-1.on.aws",
                 Some("dzd-two"),
             ),
             (
-                "a zone of several labels",
-                "dzd_two.datazone.eu-west-1.emulator.example:9297",
+                "the same host carrying the port a client dialled",
+                "dzd_two.sagemaker.eu-west-1.on.aws:443",
+                Some("dzd_two"),
+            ),
+            (
+                "the same labels over an operator's own zone",
+                "dzd_two.sagemaker.eu-west-1.emulator.example:9297",
                 Some("dzd_two"),
             ),
             (
                 "the labels in another case",
-                "dzd_two.DataZone.EU-WEST-1.LOCALHOST",
+                "dzd_two.SageMaker.EU-WEST-1.ON.AWS",
                 Some("dzd_two"),
             ),
             ("this emulator's own endpoint", "127.0.0.1:9297", None),
@@ -365,19 +492,19 @@ mod tests {
             ),
             (
                 "a first label that is no domain id",
-                "portal.datazone.us-west-2.localhost",
+                "portal.sagemaker.us-west-2.on.aws",
                 None,
             ),
             (
                 "another service's label",
-                "dzd_two.glue.us-west-2.localhost",
+                "dzd_two.glue.us-west-2.on.aws",
                 None,
             ),
-            ("no zone behind the Region", "dzd_two.datazone.us-west-2", None),
-            ("the id alone", "dzd_two.localhost", None),
+            ("nothing behind the Region", "dzd_two.sagemaker.us-west-2", None),
+            ("the id alone", "dzd_two.on.aws", None),
             (
                 "an id longer than the pattern admits",
-                "dzd_0123456789012345678901234567890123456789.datazone.us-west-2.localhost",
+                "dzd_0123456789012345678901234567890123456789.sagemaker.us-west-2.on.aws",
                 None,
             ),
         ];

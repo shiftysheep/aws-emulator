@@ -6,8 +6,9 @@
 //! `IN_PROGRESS` from the moment it is started — the operation models no deferred
 //! execution — and the clock owes it `COMPLETED` a
 //! [`crate::state::JOB_TRANSITION_DELAY`] later, or `FAILED` with the modelled
-//! `FailureReason` when the media it was pointed at contradicts the `MediaFormat` the
-//! request declared (see [`crate::state::media_failure_reason`]).
+//! `FailureReason` when the media it was pointed at contradicts the `MediaFormat` or the
+//! `MediaSampleRateHertz` the request declared (see
+//! [`crate::state::media_failure_reason`]).
 //!
 //! THE TRANSCRIPT IS THE SPEECH THE MEDIA CARRIES: the words the stored audio holds are
 //! read out of its own samples when the job is started (see
@@ -396,13 +397,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(crate::state::URI_NAMES_NO_OBJECT));
         }
         // What the clock owes this job instead of a transcript, judged once here from
-        // the media the request pointed at: a job the service found nothing wrong with
+        // the media the request pointed at, by the same rule the family beside it is
+        // judged by: a declared `MediaFormat` or `MediaSampleRateHertz` the stored media
+        // contradicts ends the job FAILED, and a job the service found nothing wrong with
         // completes (see
         // [`crate::state::MedicalTranscriptionJobRecord::advance_clock`]).
         let failure_due = crate::state::media_failure_reason(
             media_verdict,
             input.media_format.as_deref(),
             &input.media,
+            input.media_sample_rate_hertz,
+            media_resolution.sample_rate,
         );
 
         let now = ::std::time::SystemTime::now();

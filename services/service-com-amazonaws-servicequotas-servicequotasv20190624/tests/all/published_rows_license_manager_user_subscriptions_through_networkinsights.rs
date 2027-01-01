@@ -211,7 +211,7 @@ const ROWS: &[Row] = &[
         "medical-imaging",
         "L-685AAB3A",
         "Maximum number of files in a DICOM import job",
-        10_000.0,
+        5000.0,
     ),
     // memorydb — the per-Region planes and the per-user-group plane, every one of them named
     // with the engine the quota belongs to.

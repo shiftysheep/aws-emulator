@@ -133,6 +133,14 @@ use service_common::event_stream::{
 use smithy_server_runtime::{BoxFuture, OperationContext, ServerHttpProtocol, Service};
 use std::sync::Arc;
 
+use crate::service::authorization as authz;
+
+/// This operation's own name, which is the IAM action it is authorized by
+/// (`polly:StartSpeechSynthesisStream`). Spelled here because the operation is
+/// hand-written: it serves through [`service_common::event_stream`] rather than through
+/// the generated `Operation` impl that would carry a `NAME`.
+const OPERATION_NAME: &str = "StartSpeechSynthesisStream";
+
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-polly-parrot-v1.json");
 
 /// The URI the model binds this operation to
@@ -354,6 +362,18 @@ impl<Eng: Send + Sync + 'static> StartSpeechSynthesisStream<Eng> {
         })?;
 
         let output_format = settings.output_format.as_str();
+        // THE AUTHORIZATION GATE, taken before the settings are judged and before any state
+        // is read or any audio is framed. The lexicons this stream applies are named by the
+        // request's own headers, so they are read first and the action is then authorized
+        // once per named lexicon — and on the resource-less form when it names none — exactly
+        // as the two other synthesis paths authorize theirs.
+        authz::authorize_each_lexicon(
+            &*self.engine,
+            ctx,
+            OPERATION_NAME,
+            settings.lexicon_names.as_deref().unwrap_or_default(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::access_denied)?;
         if settings.engine != STREAMING_ENGINE {
             return Err(field_refusal(
                 "engine",
@@ -1041,7 +1061,7 @@ impl<Eng: Send + Sync + 'static> service_common::event_stream::EventStreamOperat
             // One access record per request, so a refused stream is diagnosable. No
             // request payload and no credential reaches it.
             tracing::debug!(
-                operation = "StartSpeechSynthesisStream",
+                operation = OPERATION_NAME,
                 service = ctx.identity().signing_name(),
                 method = ctx.parts().method.as_str(),
                 status = response.status().as_u16(),

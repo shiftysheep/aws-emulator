@@ -43,10 +43,24 @@ fn target_group_arn(target_group: &str) -> String {
     format!("arn:aws:elasticloadbalancing:{REGION}:{ACCOUNT}:{target_group}")
 }
 
+/// The load-balancer metric type each predefined specification publishes for the ECS service
+/// dimension: the quantity a specification names is part of WHICH metric type it may carry — the
+/// load balancer's own request count pairs a load with a scaling metric, the count PER TARGET is
+/// the scaling metric, and the TOTAL count is the load metric — and all three are dimensioned by
+/// the target group a `ResourceLabel` names, which is what this suite is about.
+fn load_balancer_metric_type(specification: &str) -> &'static str {
+    match specification {
+        "PredefinedMetricPairSpecification" => "ALBRequestCount",
+        "PredefinedScalingMetricSpecification" => "ALBRequestCountPerTarget",
+        // `PredefinedLoadMetricSpecification`, the remaining one.
+        _ => "TotalALBRequestCount",
+    }
+}
+
 /// A predictive configuration carrying `label` on one of the three PREDEFINED metric
 /// specifications, named by the member that carries it.
 fn predictive_config(specification: &str, label: Option<&str>) -> Value {
-    let mut predefined = json!({"PredefinedMetricType": "ALBRequestCount"});
+    let mut predefined = json!({"PredefinedMetricType": load_balancer_metric_type(specification)});
     if let Some(label) = label {
         predefined["ResourceLabel"] = json!(label);
     }

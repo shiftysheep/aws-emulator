@@ -295,6 +295,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObjectTagging<
         // refused request leaves the object's tags exactly as they were. Asked BEFORE the
         // address is resolved, so a caller that may not tag learns that rather than learning
         // which keys the bucket holds.
+        // The tag set THIS call asks the version to carry, which a policy fencing tagged
+        // writes off is decided by: the pairs the request-object-tag keys are answered from.
+        let requested: Vec<(String, String)> = tags
+            .iter()
+            .map(|tag| (tag.key.clone(), tag.value.clone()))
+            .collect();
         let tagging_denial = store.bucket(&input.bucket).and_then(|bucket| {
             crate::service::request_authorization::object_tagging_denial(
                 &caller,
@@ -303,7 +309,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObjectTagging<
                 &input.key,
                 version_id,
                 bucket.addressed_object(&input.key, version_id),
-                crate::service::request_authorization::ObjectTaggingAccess::Write,
+                crate::service::request_authorization::ObjectTaggingAccess::Write(&requested),
             )
         });
         if let Some(message) = tagging_denial {

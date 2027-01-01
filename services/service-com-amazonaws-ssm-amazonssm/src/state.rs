@@ -696,6 +696,12 @@ pub use application_configuration_schema::*;
 mod policy_attributes;
 pub use policy_attributes::*;
 
+/// The parameter-name grammar and the sentences a name outside it is refused with, in
+/// `state/parameter_names.rs`. Re-exported, so every name stays reachable as
+/// `crate::state::<name>`.
+mod parameter_names;
+pub use parameter_names::*;
+
 use service_settings::ServiceSettingRecord;
 
 use crate::ops::types::{
@@ -1194,133 +1200,6 @@ pub const DATA_TYPE_EC2_IMAGE: &str = "aws:ec2:image";
 /// reaches through this alias.
 pub const DEFAULT_SECURE_STRING_KEY_ID: &str = "alias/aws/ssm";
 
-/// The characters a parameter name may carry: "Parameter names can include only the
-/// following symbols and letters: a-zA-Z0-9_.-" plus the `/` hierarchy separator
-/// (`PutParameter`'s `Name` doc).
-fn is_name_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | '/')
-}
-
-/// The prefixes a parameter name may not start with: "A parameter name can't be
-/// prefixed with "aws" or "ssm" (case-insensitive)" (`PutParameter`'s `Name` doc).
-pub const RESERVED_NAME_PREFIXES: &[&str] = &["aws", "ssm"];
-
-/// The store key for a parameter name: the name without its leading `/`.
-///
-/// A hierarchical name must carry the leading separator and a top-level one may
-/// ("For parameters in a hierarchy, you must include a leading forward slash
-/// character (/) when you create or reference a parameter"), so dropping it is what
-/// makes `MyParameter` and `/MyParameter` the one parameter they are, while
-/// `/Dev/DBServer` keeps its whole path.
-pub fn canonical_name(name: &str) -> &str {
-    name.strip_prefix('/').unwrap_or(name)
-}
-
-/// The name a request carries, with the spaces rule applied, or the reason it is
-/// refused.
-///
-/// "Parameter names can't contain spaces. The service removes any spaces specified for
-/// the beginning or end of a parameter name. If the specified name for a parameter
-/// contains spaces between characters, the request fails with a `ValidationException`
-/// error" (`PutParameter`'s `Name` doc; `GetParameter`'s own doc repeats it). So the
-/// name is trimmed, and a trimmed name that still carries whitespace is refused with a
-/// message naming the member and the constraint.
-pub fn trimmed_name(name: &str) -> Result<&str, String> {
-    let trimmed = name.trim();
-    if trimmed.chars().any(char::is_whitespace) {
-        return Err(format!(
-            "Name '{name}' contains spaces between characters: a parameter name can't contain spaces"
-        ));
-    }
-    Ok(trimmed)
-}
-
-/// Why a name is not one `PutParameter` accepts. Each variant maps to the modelled
-/// error that reports it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NameRejection {
-    /// The name is not shaped like a parameter name:
-    /// `ParameterPatternMismatchException`.
-    Pattern(String),
-    /// The name is not a parameter name at ALL — it ends in the hierarchy separator, so
-    /// its last level has no name in it, or it names a hierarchy without naming the
-    /// hierarchy's own root — so it is refused as a malformed request value rather than as
-    /// a name that fails one of the naming constraints: `ValidationException`.
-    Malformed(String),
-    /// The name is nested deeper than Parameter Store allows:
-    /// `HierarchyLevelLimitExceededException`.
-    Depth(String),
-}
-
-/// Why `name` is not a parameter name this service accepts, or `None` when it is.
-///
-/// Every rule here is one of the naming constraints `PutParameter`'s `Name` doc lists;
-/// the modelled `PSParameterName` carries only a length, so none of them is refused by
-/// the boundary walk.
-pub fn name_rejection(name: &str) -> Option<NameRejection> {
-    if name.starts_with(ARN_PREFIX) {
-        return Some(NameRejection::Pattern(format!(
-            "Name '{name}' is an ARN: you can't enter the Amazon Resource Name (ARN) for a \
-             parameter, only the parameter name itself"
-        )));
-    }
-    let path = canonical_name(name);
-    if path.is_empty() {
-        return Some(NameRejection::Pattern(
-            "Name carries no parameter name at all".to_string(),
-        ));
-    }
-    if let Some(bad) = path.chars().find(|c| !is_name_char(*c)) {
-        return Some(NameRejection::Pattern(format!(
-            "Name '{name}' carries '{bad}': parameter names can include only the symbols and \
-             letters a-zA-Z0-9_.- and the / hierarchy separator"
-        )));
-    }
-    // A name that ends in the separator names a last level with no name in it, which is
-    // not a parameter name at all: it is refused as a malformed request value, before any
-    // of the naming constraints is read off it.
-    if path.ends_with('/') {
-        return Some(NameRejection::Malformed(
-            TRAILING_SEPARATOR_MESSAGE.to_string(),
-        ));
-    }
-    if path.split('/').any(str::is_empty) {
-        return Some(NameRejection::Pattern(format!(
-            "Name '{name}' carries an empty hierarchy level"
-        )));
-    }
-    // The hierarchy rule: a name below the top level must name the hierarchy it lives in,
-    // by the leading separator, or it is not the fully qualified name a parameter is
-    // addressed by at all — so `Dev/DBServer` is a malformed request value rather than a
-    // name that broke one of the naming constraints.
-    if path.contains('/') && !name.starts_with('/') {
-        return Some(NameRejection::Malformed(
-            UNQUALIFIED_NAME_MESSAGE.to_string(),
-        ));
-    }
-    if let Some(reserved) = RESERVED_NAME_PREFIXES.iter().find(|prefix| {
-        // Case-insensitive, compared against the head of the path rather than a
-        // lowercased copy of it, so matching allocates nothing. Every character of the
-        // path has already been checked to be ASCII above, so the slice is on a
-        // character boundary.
-        path.len() >= prefix.len() && path[..prefix.len()].eq_ignore_ascii_case(prefix)
-    }) {
-        return Some(NameRejection::Pattern(format!(
-            "Name '{name}' is prefixed with '{reserved}': a parameter name can't be prefixed with \
-             {} (case-insensitive)",
-            RESERVED_NAME_PREFIXES.join(" or ")
-        )));
-    }
-    // The levels are the hierarchy the name hangs in, which is the name without its leaf
-    // ([`MAX_HIERARCHY_LEVELS`]), so a top-level name is at depth zero and a name of
-    // `MAX_HIERARCHY_LEVELS` levels plus a leaf is still accepted.
-    let levels = path.split('/').count().saturating_sub(1);
-    if levels > MAX_HIERARCHY_LEVELS {
-        return Some(NameRejection::Depth(hierarchy_depth_message()));
-    }
-    None
-}
-
 /// The content size limit a parameter of `tier` holds (see [`STANDARD_VALUE_LIMIT`]
 /// and [`ADVANCED_VALUE_LIMIT`]).
 pub fn value_limit(tier: &str) -> usize {
@@ -1432,27 +1311,37 @@ pub const PARAMETER_NAME_REQUIREMENTS: &str = concat!(
 pub const RESTRICTED_PARAMETER_MESSAGE: &str =
     "Cannot access/update data for the restricted parameter.";
 
+/// What a put whose `Value` nests another parameter is refused with: "parameters can't be
+/// referenced or nested in the values of other parameters. You can't include values wrapped
+/// in double brackets {{}} or {{ssm:parameter-name}} in a parameter value"
+/// (`PutParameterRequest$Value`).
+///
+/// RECORDED BEHAVIOUR: the sentence is the `failed to satisfy constraint` family Parameter
+/// Store words a broken value constraint in — wholly fixed text, naming the constraint and
+/// the brackets that break it and quoting no part of the offending value back.
+pub const NESTED_PARAMETER_VALUE_MESSAGE: &str = concat!(
+    r#"Parameter value failed to satisfy constraint: Parameter value can't nest another "#,
+    r#"parameter. Do not use "{{}}" in the value."#,
+);
+
+/// What a put naming a `KeyId` on a parameter whose type is not `SecureString` is refused
+/// with: "to use a custom KMS key, choose the SecureString data type with the Key ID
+/// parameter" (`PutParameterRequest$KeyId`), so the member belongs to that one type.
+///
+/// RECORDED BEHAVIOUR: wholly fixed text naming the member, the type that may carry it and
+/// nothing of the request — not the key the request named and not the type it declared. It is
+/// a refusal of the REQUEST rather than of the key, so it does not travel on the modelled
+/// `InvalidKeyId` ("the query key ID isn't valid"), which is what a key id this endpoint
+/// cannot seal under earns.
+pub const KEY_ID_SECURE_STRING_ONLY_MESSAGE: &str =
+    "KeyId is required for SecureString type parameter only.";
+
 /// What a `Policies` document carrying more policies than a parameter may hold is refused
 /// with: the sentence the service words that quota with, carrying the published maximum
 /// ([`MAX_POLICIES`]) and nothing of the request — not how many policies the document
 /// carried, and not the parameter it addressed.
 pub fn policies_limit_message() -> String {
     format!("Number of policies attached to a parameter cannot exceed {MAX_POLICIES}")
-}
-
-/// What a call addressed to a reserved name AWS publishes nothing under is refused with.
-///
-/// The sentence names the reserved name the request addressed, canonically (the spelling the
-/// parameter's ARN carries after its `parameter/` prefix). It is NOT
-/// [`RESTRICTED_PARAMETER_MESSAGE`], which a call addressed to a name in a hierarchy AWS
-/// really publishes in is refused with: which of the two a refusal carries is decided by
-/// where in the reserved hierarchy the name lies
-/// ([`public_parameters::reserved_name_refusal_message`]), not by which call asked.
-pub fn reserved_name_denial_message(name: &str) -> String {
-    format!(
-        "No access to reserved parameter name: {}.",
-        canonical_name(name)
-    )
 }
 
 /// What a call whose `BaselineId` names no patch baseline reachable at this endpoint is
@@ -1463,30 +1352,6 @@ pub fn reserved_name_denial_message(name: &str) -> String {
 /// addressed by a reference Patch Manager resolves to the baseline's ARN, so a reference no
 /// baseline stands behind is stated as the ARN problem it is.
 pub const INVALID_BASELINE_ARN: &str = "One or more request parameters are invalid. Invalid ARN.";
-
-/// What a name that ENDS in the hierarchy separator is refused with.
-///
-/// Wholly fixed text stating the mistake and nothing of the request: the level after the
-/// final separator has no name in it, so the value names no parameter at all.
-pub const TRAILING_SEPARATOR_MESSAGE: &str = "Parameter name must not end with slash.";
-
-/// What a hierarchical name that does not name the hierarchy it lives in is refused with:
-/// the name is not the "fully qualified name" a parameter is addressed by ("The fully
-/// qualified name includes the complete hierarchy of the parameter path and name. For
-/// parameters in a hierarchy, you must include a leading forward slash character (/)",
-/// `PutParameter`'s `Name` doc), so the value names no parameter at all.
-///
-/// Wholly fixed text stating what the name must be, with nothing of the request in it.
-pub const UNQUALIFIED_NAME_MESSAGE: &str = "Parameter name must be a fully qualified name.";
-
-/// What a name nested deeper than Parameter Store allows is refused with.
-///
-/// Wholly fixed text carrying the published depth and nothing of the request: what the
-/// refusal has to say is the limit the tree has ([`MAX_HIERARCHY_LEVELS`]), which neither
-/// the rejected name nor its own depth adds to.
-pub fn hierarchy_depth_message() -> String {
-    format!("Depth of the tree cannot exceed {MAX_HIERARCHY_LEVELS}")
-}
 
 /// What a value that does not satisfy the request's `AllowedPattern` is refused with.
 ///

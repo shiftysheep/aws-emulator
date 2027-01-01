@@ -165,7 +165,7 @@ async fn an_alias_of_a_deleted_function_is_refused_by_the_alias_sentence() {
 
     for row in &cases {
         for (form, alias) in alias_names() {
-            create_function(&router, row.function, row.published).await;
+            create_function(&router, &engine, row.function, row.published).await;
             let created = create_alias(
                 &router,
                 row.function,
@@ -237,7 +237,7 @@ async fn an_alias_of_a_deleted_function_is_refused_by_the_alias_sentence() {
 
             // The second leg: the function is recreated under the SAME name and holds no
             // aliases, so the same read is refused with the same sentence.
-            create_function(&router, row.function, row.published).await;
+            create_function(&router, &engine, row.function, row.published).await;
             for (addressed, reference) in references(row.function) {
                 let case = format!(
                     "{form} on {} recreated, addressed by {addressed}",
@@ -329,7 +329,7 @@ async fn a_qualified_function_name_reads_the_alias_its_name_addresses() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     let function = "qualified-read";
-    create_function(&router, function, 1).await;
+    create_function(&router, &engine, function, 1).await;
     for (form, alias) in alias_names() {
         let created = create_alias(
             &router,
@@ -392,7 +392,7 @@ async fn a_qualified_function_name_reads_the_alias_its_name_addresses() {
     // 128-character alias is at both bounds at once, and is served like any other.
     let at_the_bound = "q-read-140x";
     let longest_alias = format!("g{}", "h".repeat(ALIAS_MAX_LEN - 1));
-    create_function(&router, at_the_bound, 1).await;
+    create_function(&router, &engine, at_the_bound, 1).await;
     let created = create_alias(
         &router,
         at_the_bound,

@@ -313,8 +313,8 @@ async fn subject_with_qualifiers(
 ) {
     create_function(router, name).await;
     make_activation_due(engine);
-    publish_version(router, name, 1).await;
-    publish_version(router, name, 2).await;
+    publish_version(router, engine, name, 1).await;
+    publish_version(router, engine, name, 2).await;
     create_alias(router, name, ALIAS, ALIAS_VERSION).await;
     make_activation_due(engine);
 }

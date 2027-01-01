@@ -253,7 +253,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             environment: input.environment,
             changed,
             latest_configurations,
-            synced_at: now,
+            // The watermark a syncing agent sends back on its next poll, stated at the
+            // resolution these operations state an instant at — the domain the `Changed` of
+            // that next poll is then decided in
+            // (`ComAmazonawsApplicationsignalsApplicationsignalsState::instrumentation_changed_since`).
+            synced_at: crate::state::instrumentation_instant(now),
             sync_interval: crate::state::SYNC_INTERVAL_SECONDS,
             next_token,
         })

@@ -34,8 +34,13 @@
 //! non-terminal command executions); a device already at that limit is refused 402
 //! `ServiceQuotaExceededException` and nothing is stored. Then it mints and persists
 //! a job execution for the thing named by `targetArn`, with
-//! status `QUEUED` and a job document built from `commandArn` + `parameters`, and
-//! returns its id.
+//! status `QUEUED` and a job document built from `commandArn` + the EFFECTIVE
+//! parameters of the execution — the ones the request supplied, plus the value every
+//! parameter the command declares that the request did not supply assumes
+//! (`iot:CommandParameter$defaultValue`, "the value assumed by the parameter if no
+//! other value is assigned to it", over which `CommandParameter$value` takes
+//! precedence) — and returns its id. Those are the parameters the device is handed and
+//! the ones the control plane reports for the execution.
 //!
 //! The `targetArn` is judged for its FORM alone: it must name an addressable thing of this
 //! service (`arn:<partition>:iot:<region>:<account>:thing/<ThingName>`), or the call is
@@ -137,6 +142,9 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use std::collections::BTreeMap;
+
+use crate::state::iot_commands::CommandParameterValue as IndexedParameterValue;
 use crate::state::JobExecutionRecord;
 
 /// `JobDocument`'s modeled maximum length (len 0..32768).
@@ -312,52 +320,21 @@ fn command_deprecated_message(command_name: &str) -> String {
 const STATIC_PAYLOAD_PARAMETERS_MESSAGE: &str =
     "The parameters option is unsupported for commands with static payloads.";
 
-/// A `double` as the JSON protocols spell it. JSON has a numeric literal for every
-/// FINITE double and none at all for the three non-finite ones, which the JSON
-/// protocols carry as the strings `"NaN"`, `"Infinity"` and `"-Infinity"` — the very
-/// spelling the request reader accepted this value in, since the member declares no
-/// range that would keep one out. Rendering a non-finite double as a number instead
-/// writes JSON `null`, a DIFFERENT value: the parameter the caller sent would be gone
-/// from the document the device fetches, and two requests carrying two different
-/// values would read alike.
-fn double_json(value: f64) -> serde_json::Value {
-    match serde_json::Number::from_f64(value) {
-        Some(number) => serde_json::Value::Number(number),
-        None if value.is_nan() => serde_json::Value::from("NaN"),
-        None if value.is_sign_positive() => serde_json::Value::from("Infinity"),
-        None => serde_json::Value::from("-Infinity"),
+/// One command parameter's value as the shared IoT command index carries it — the same
+/// seven members `CommandParameterValue` declares, in the ONE form both IoT planes
+/// render a parameter value in ([`IndexedParameterValue::to_json`]), so the value this
+/// start persists and the value the control plane declared for the same parameter are
+/// spelled alike.
+fn indexed_parameter_value(value: &CommandParameterValue) -> IndexedParameterValue {
+    IndexedParameterValue {
+        s: value.s.clone(),
+        b: value.b,
+        i: value.i,
+        l: value.l,
+        d: value.d,
+        bin: value.bin.clone(),
+        ul: value.ul.clone(),
     }
-}
-
-/// One command parameter as JSON, keyed by the member the model names on the wire
-/// (`S`, `B`, `I`, `L`, `D`, `BIN`, `UL`). A blob is base64, the restJson1 form.
-fn parameter_value_json(value: &CommandParameterValue) -> serde_json::Value {
-    let mut object = serde_json::Map::new();
-    if let Some(s) = value.s.as_ref() {
-        object.insert("S".to_string(), serde_json::Value::from(s.as_str()));
-    }
-    if let Some(b) = value.b {
-        object.insert("B".to_string(), serde_json::Value::from(b));
-    }
-    if let Some(i) = value.i {
-        object.insert("I".to_string(), serde_json::Value::from(i));
-    }
-    if let Some(l) = value.l {
-        object.insert("L".to_string(), serde_json::Value::from(l));
-    }
-    if let Some(d) = value.d {
-        object.insert("D".to_string(), double_json(d));
-    }
-    if let Some(bin) = value.bin.as_ref() {
-        object.insert(
-            "BIN".to_string(),
-            serde_json::Value::from(aws_smithy_types::base64::encode(bin)),
-        );
-    }
-    if let Some(ul) = value.ul.as_ref() {
-        object.insert("UL".to_string(), serde_json::Value::from(ul.as_str()));
-    }
-    serde_json::Value::Object(object)
 }
 
 /// The parameters as a JSON object, in SORTED name order — so one request always
@@ -366,16 +343,26 @@ fn parameter_value_json(value: &CommandParameterValue) -> serde_json::Value {
 /// and `serde_json::Map` preserves insertion order whenever anything in the
 /// workspace enables `serde_json/preserve_order`, so the sort is what makes this
 /// canonical rather than merely usually-equal.
+///
+/// `declared` are the values the COMMAND assigns the parameters it declares (the shared
+/// index's `parameter_defaults`), which an execution carries for every parameter its
+/// start did not supply; the caller's own value for a parameter wins over the declared
+/// one, which is what makes the declared one a default.
 fn parameters_json(
-    parameters: Option<&std::collections::HashMap<String, CommandParameterValue>>,
+    supplied: Option<&std::collections::HashMap<String, CommandParameterValue>>,
+    declared: &BTreeMap<String, IndexedParameterValue>,
 ) -> serde_json::Value {
-    let mut pairs: Vec<(&String, &CommandParameterValue)> =
-        parameters.into_iter().flatten().collect();
-    pairs.sort_unstable_by_key(|(name, _)| *name);
+    let mut pairs: BTreeMap<&str, serde_json::Value> = declared
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.to_json()))
+        .collect();
+    for (name, value) in supplied.into_iter().flatten() {
+        pairs.insert(name.as_str(), indexed_parameter_value(value).to_json());
+    }
     serde_json::Value::Object(
         pairs
             .into_iter()
-            .map(|(name, value)| (name.clone(), parameter_value_json(value)))
+            .map(|(name, value)| (name.to_string(), value))
             .collect(),
     )
 }
@@ -388,6 +375,28 @@ fn job_document(command_arn: &str, parameters: &serde_json::Value) -> String {
         "parameters": parameters,
     })
     .to_string()
+}
+
+/// Refuse a job document past `JobDocument`'s modeled maximum length.
+///
+/// It is applied to the document the REQUEST's own parameters produce, before anything
+/// is looked up, and again to the document this start will PERSIST — the one that also
+/// carries the values the command declares for the parameters the request left out,
+/// since that is the document the device fetches and the store has to hold.
+fn check_document_length(document: &str) -> Result<(), StartCommandExecutionError> {
+    // Smithy `length` counts characters, so the modeled maximum does too.
+    let document_len = document.chars().count();
+    if document_len > MAX_JOB_DOCUMENT_LEN {
+        return Err(StartCommandExecutionErrorModeled::ValidationException(
+            ValidationException {
+                message: Some(format!(
+                    "parameters produce a job document of {document_len} characters, over the {MAX_JOB_DOCUMENT_LEN} character maximum"
+                )),
+            },
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// Digest of the request members a `clientToken` covers, so a replay can be told
@@ -514,20 +523,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_request(reason));
         }
 
-        let parameters = parameters_json(input.parameters.as_ref());
+        let parameters = parameters_json(input.parameters.as_ref(), &BTreeMap::new());
         let document = job_document(&input.command_arn, &parameters);
-        // Smithy `length` counts characters, so the modeled maximum does too.
-        let document_len = document.chars().count();
-        if document_len > MAX_JOB_DOCUMENT_LEN {
-            return Err(StartCommandExecutionErrorModeled::ValidationException(
-                ValidationException {
-                    message: Some(format!(
-                        "parameters produce a job document of {document_len} characters, over the {MAX_JOB_DOCUMENT_LEN} character maximum"
-                    )),
-                },
-            )
-            .into());
-        }
+        check_document_length(&document)?;
         let fingerprint = request_fingerprint(&input, &parameters);
 
         // What the referenced COMMAND admits, read as ONE snapshot before anything is
@@ -543,7 +541,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(commands) = crate::state::command_registry(&*self.engine) else {
             return Err(unavailable("command registry"));
         };
-        let command = commands.lock().facts(&input.command_arn);
+        // ONE snapshot: what the command admits, and the value each parameter it
+        // declares assumes when a start assigns it none — read together under one lock,
+        // so the execution this start creates is judged by and built from one reading
+        // of one command.
+        let (command, declared_parameters) = {
+            let index = commands.lock();
+            (
+                index.facts(&input.command_arn),
+                index.parameter_defaults(&input.command_arn),
+            )
+        };
 
         // The DEVICE is not resolved at all: `targetArn` is documented only as "the Amazon
         // Resource Number (ARN) of the device where the command execution is occurring" and
@@ -631,6 +639,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if command.static_payload && supplies_parameters {
             return Err(invalid_request(STATIC_PAYLOAD_PARAMETERS_MESSAGE.to_string()));
         }
+
+        // The EFFECTIVE parameters of the execution this start creates: the ones the
+        // request supplied, plus the value every parameter the command declares that the
+        // request did NOT supply assumes ("the default value [...] is the value assumed
+        // by the parameter if no other value is assigned to it",
+        // `CommandParameter$defaultValue`). They go into the document the device
+        // fetches, so the device is handed the values the command will deliver, and the
+        // control plane reports that same document as the execution's `parameters` —
+        // "the list of parameters that the StartCommandExecution API used when
+        // performing the command on the device". A command that declares no value for
+        // anything leaves the request's own map exactly as it arrived.
+        let document = if declared_parameters.is_empty() {
+            document
+        } else {
+            let effective = parameters_json(input.parameters.as_ref(), &declared_parameters);
+            let effective = job_document(&input.command_arn, &effective);
+            check_document_length(&effective)?;
+            effective
+        };
 
         // ADMISSION CONTROL, before anything is minted: a device may hold only so
         // many command executions that have not reached a terminal status at once

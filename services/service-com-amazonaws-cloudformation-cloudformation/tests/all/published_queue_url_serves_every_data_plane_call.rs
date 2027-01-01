@@ -56,6 +56,12 @@ use crate::stack_lifecycle::sns;
 /// produce, so the two surfaces would agree by accident and every call would still be answered.
 const SERVED_AT: &str = "https://127.0.0.1:9297";
 
+/// The endpoint root Amazon SQS reports a queue url at for an emulator served at
+/// [`SERVED_AT`]: that service's host for the queue's own region, written in the zone the
+/// served address resolves in and carrying its port — so the url names the service and the
+/// region and still leads back to this process.
+const REPORTED_ROOT: &str = "https://sqs.us-east-1.localhost:9297/";
+
 /// The logical ids every row's template declares its resources under.
 const QUEUE_ID: &str = "Queue";
 const TOPIC_ID: &str = "Topic";
@@ -420,9 +426,9 @@ async fn the_url_a_stack_publishes_is_accepted_by_every_queue_addressed_call() {
                  ({handle:?}), got {value:?}"
             );
             assert!(
-                value.starts_with(&format!("{SERVED_AT}/")),
-                "case {case:?}: expected {surface} to carry a url on the served endpoint \
-                 {SERVED_AT}, got {value:?}"
+                value.starts_with(REPORTED_ROOT),
+                "case {case:?}: expected {surface} to carry a url under {REPORTED_ROOT}, got \
+                 {value:?}"
             );
         }
 

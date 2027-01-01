@@ -231,8 +231,8 @@ async fn every_published_group_endpoint_names_a_host_this_emulator_answers_at() 
             let parsed: Option<u16> = port.parse().ok();
             assert!(
                 parsed.is_some_and(|port| port > 0),
-                "case {:?}: {what} must carry the port the socket serving it answers on, got \
-                 {port:?}",
+                "case {:?}: {what} must carry the port the group's members accept connections on, \
+                 got {port:?}",
                 row.case
             );
 

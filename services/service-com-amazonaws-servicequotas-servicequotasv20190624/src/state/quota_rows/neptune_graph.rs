@@ -14,7 +14,19 @@ use super::*;
 /// `Rate of <Api> API requests` ([`current_region_rate_description`]) — so one constructor
 /// fills them and two rows of the class cannot drift apart.
 fn neptune_graph_api_rate_at(code: &str, api_name: &str, rate: f64) -> QuotaRow {
-    quota(format!("Rate of {api_name} API requests"), rate)
+    neptune_graph_rate_named(code, &format!("Rate of {api_name} API requests"), api_name, rate)
+}
+
+/// One per-API request-rate quota of this service published under a `QuotaName` of its own.
+///
+/// Every row of the class but its NAME is built the same way — the hard limit, the one-second
+/// window, that API's own `AWS/Usage` `CallCount` series and the sentence the class is
+/// published with — and the recorded listing states one code's name without the `API` word
+/// its siblings carry, which is a fact of that code rather than of the class. So the name is
+/// this constructor's own parameter and every other published member still comes from the one
+/// construction, rather than a row of the class being spelled out beside it.
+fn neptune_graph_rate_named(code: &str, quota_name: &str, api_name: &str, rate: f64) -> QuotaRow {
+    quota(quota_name, rate)
         .code(code)
         .fixed()
         .period(1, "SECOND")
@@ -63,13 +75,15 @@ pub(in crate::state) fn neptune_graph_quotas() -> Vec<QuotaRow> {
         // The PROVISIONED MEMORY one graph may be given: the one plane of this catalog that is
         // not a request rate, so it publishes no window at all, and AWS meters it with the
         // RESOURCE count of the graph's provisioned memory rather than with a call count. Its
-        // own sentence is not among the data available here, and this catalog's rate wording
-        // states a per-second allowance this plane has none of, so the row carries the plane its
-        // own name states in the catalog-wide MAXIMUM form and is replaced the moment its own
-        // sentence can be sourced (see the module header of [`super`]).
+        // sentence is the one the recorded listing states under its code — the memory a graph
+        // may be CREATED WITH, scoped to the current Region and, like this catalog's rate
+        // sentences, with no closing stop.
         quota("Maximum provisioned memory for each graph", 1024.0)
             .code("L-145975CA")
-            .describe("The maximum provisioned memory for each graph.")
+            .describe(
+                "The maximum provisioned memory each graph can be created with in current \
+                 region",
+            )
             .metric_without_period(usage_metric(
                 NEPTUNE_GRAPH_USAGE_SERVICE,
                 &[
@@ -78,6 +92,19 @@ pub(in crate::state) fn neptune_graph_quotas() -> Vec<QuotaRow> {
                     ("Type", "Resource"),
                 ],
             )),
+        // Three more rows of the per-API rate class: the graph UPDATE and the snapshot READ,
+        // each at the per-second allowance the recorded listing states for its code, and the
+        // TAG READ, whose name that listing states WITHOUT the class's `API` word — a fact of
+        // the code rather than of the class — and whose own allowance it does not state, so
+        // that row carries the one this service publishes the class at ([`API_RATE`]).
+        neptune_graph_api_rate("L-E50E3387", "UpdateGraph"),
+        neptune_graph_api_rate("L-A53FC974", "GetGraphSnapshot"),
+        neptune_graph_rate_named(
+            "L-8DE01AD2",
+            "Rate of ListTagsForResource requests",
+            "ListTagsForResource",
+            API_RATE,
+        ),
     ]
 }
 

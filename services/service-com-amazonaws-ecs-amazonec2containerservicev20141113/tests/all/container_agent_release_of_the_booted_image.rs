@@ -8,10 +8,11 @@
 //! > `ContainerInstance$versionInfo` is "the Docker and Amazon ECS container agent version
 //! > information about a container instance" — `agentVersion` "the version number of the Amazon
 //! > ECS container agent" — so the release a host reports is the one published about the image it
-//! > booted, and a host whose image publishes none reports the newest release that publication
-//! > carries. Every operation that reports the instance replays that release:
+//! > booted, and a host whose image publishes none reports a release BEHIND the one AWS
+//! > recommends. Every operation that reports the instance replays that release:
 //! > `UpdateContainerAgent` answers with the instance's own stored `versionInfo`, not with the
-//! > release the update it accepted will bring the agent to.
+//! > release the update it accepted will bring the agent to — and a host already running the
+//! > recommended release has nothing to update to at all.
 //!
 //! > The two facts a host reports about its build therefore tell ONE story: the release
 //! > `versionInfo.agentVersion` carries and the image the `ecs.ami-id` attribute names are the
@@ -33,7 +34,8 @@
 //! One row per published ECS-optimized variant: both Amazon Linux families, both architectures
 //! each is built for, and the accelerator builds beside them — so the rows differ along the image
 //! the host booted, which is what the rule generalises over. The contrast row is a host booted
-//! from an image of no published hierarchy at all.
+//! from an image of no published hierarchy at all, which is also the one host an agent update has
+//! anything to do for.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -42,9 +44,12 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
-    create_cluster, ec2_element, ec2_form, list, ok, poll_until, string, xml_element,
+    create_cluster, ec2_element, ec2_form, list, ok, poll_until, refusal, string, xml_element,
     SIGNED_REGION,
 };
+
+/// `NoUpdateAvailableException`'s wire message: fixed text in full, with no variable part.
+const NO_UPDATE_AVAILABLE: &str = "There is no update available for your container agent.";
 
 /// The cluster every host of this suite joins.
 const CLUSTER: &str = "agentimages";
@@ -336,14 +341,21 @@ async fn a_host_reports_the_agent_release_published_for_the_image_it_booted() {
         "case {case:?}: expected the published namespace to recommend several container-host \
          images, got {published:?}"
     );
-    // What a host whose image publishes no agent release runs: the newest release the
-    // publication carries, which is the release the images it recommends ship.
+    // What a host whose image publishes no agent release runs: a release BEHIND the one the
+    // recommended images ship (`state::UNPUBLISHED_IMAGE_AGENT_VERSION`) — such an image is not
+    // one AWS keeps current.
     let newest = published
         .values()
         .filter_map(|leaves| leaves.get(AGENT_VERSION_LEAF))
         .max_by_key(|version| release_numbers(version))
         .cloned()
         .unwrap_or_else(|| panic!("case {case:?}: expected a published agent release"));
+    let unpublished_release = "1.94.0".to_string();
+    assert!(
+        release_numbers(&unpublished_release) < release_numbers(&newest),
+        "case {case:?}: expected the unpublished-image release {unpublished_release:?} to be \
+         behind the recommended one {newest:?}"
+    );
 
     let mut rows: Vec<Row> = Vec::new();
     for (path, leaves) in &published {
@@ -372,7 +384,7 @@ async fn a_host_reports_the_agent_release_published_for_the_image_it_booted() {
     rows.push(Row {
         case: "a host booted from an image no hierarchy publishes".to_string(),
         image_id: UNPUBLISHED_IMAGE.to_string(),
-        agent_version: newest,
+        agent_version: unpublished_release.clone(),
         runtime_version: None,
         architecture: None,
         manifest: None,
@@ -498,27 +510,45 @@ async fn a_host_reports_the_agent_release_published_for_the_image_it_booted() {
             );
         }
 
-        // The OTHER read of the same release: `UpdateContainerAgent` answers with the instance's
-        // stored version information — the agent it is running now — rather than with the release
-        // the update it just accepted will bring it to.
+        // The OTHER read of the same release: `UpdateContainerAgent`. A host whose image
+        // publishes nothing is BEHIND the release AWS recommends, so its update is accepted and
+        // answers with the instance's stored version information — the agent it is running now —
+        // rather than with the release the update will bring it to; a host booted from a
+        // RECOMMENDED build is already running that release and has nothing to update to.
         let arn = string(instance, "containerInstanceArn", case);
-        let accepted = ok(
-            &router,
-            "UpdateContainerAgent",
-            json!({ "cluster": CLUSTER, "containerInstance": arn }),
-            case,
-        )
-        .await;
-        let reported = accepted["containerInstance"].clone();
-        assert_eq!(
-            reported["agentUpdateStatus"].as_str(),
-            Some(UPDATE_PENDING),
-            "case {case:?}: expected the accepted update's first stage, got {accepted}"
-        );
-        assert_eq!(
-            reported["versionInfo"], instance["versionInfo"],
-            "case {case:?}: expected the update to report the version the host is running, got \
-             {accepted}"
-        );
+        if row.agent_version == unpublished_release {
+            let accepted = ok(
+                &router,
+                "UpdateContainerAgent",
+                json!({ "cluster": CLUSTER, "containerInstance": arn }),
+                case,
+            )
+            .await;
+            let reported = accepted["containerInstance"].clone();
+            assert_eq!(
+                reported["agentUpdateStatus"].as_str(),
+                Some(UPDATE_PENDING),
+                "case {case:?}: expected the accepted update's first stage, got {accepted}"
+            );
+            assert_eq!(
+                reported["versionInfo"], instance["versionInfo"],
+                "case {case:?}: expected the update to report the version the host is running, \
+                 got {accepted}"
+            );
+        } else {
+            let (code, message) = refusal(
+                &router,
+                "UpdateContainerAgent",
+                json!({ "cluster": CLUSTER, "containerInstance": arn }),
+                case,
+            )
+            .await;
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                ("NoUpdateAvailableException", NO_UPDATE_AVAILABLE),
+                "case {case:?}: expected a host on the recommended agent to have nothing to \
+                 update to, got {code} with {message:?}"
+            );
+        }
     }
 }

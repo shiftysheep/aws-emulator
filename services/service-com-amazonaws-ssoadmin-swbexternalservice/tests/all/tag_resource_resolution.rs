@@ -17,7 +17,7 @@
 //!    modelled `ResourceNotFoundException`;
 //! 3. and a resource whose holding instance is still being created is refused by all
 //!    three, on the channel each one's model carries: the modelled `ConflictException`
-//!    (HTTP 400) for the two writes, and the modelled `AccessDeniedException` (HTTP 403)
+//!    (HTTP 400) for the two writes, and the modelled `AccessDeniedException`
 //!    for the report, whose model declares no `ConflictException` — one window, one
 //!    message, since that window serves only the instance's own describe and delete.
 //!
@@ -185,7 +185,7 @@ fn assert_refusal(
 }
 
 /// The same assertion for a refusal whose error shape carries an HTTP status of its own —
-/// the `AccessDeniedException` (403) the report answers the creation window on, beside the
+/// the `AccessDeniedException` the report answers the creation window on, beside the
 /// `ConflictException` (400) the two writes answer the SAME window on.
 #[allow(clippy::too_many_arguments)]
 fn assert_refusal_with_status(
@@ -565,7 +565,7 @@ async fn every_tag_operation_withholds_a_resource_whose_instance_is_still_being_
         assert_refusal_with_status(
             &case,
             "ListTagsForResource",
-            403,
+            400,
             "AccessDeniedException",
             &refusal,
             status,

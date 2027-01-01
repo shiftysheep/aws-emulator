@@ -160,7 +160,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let after = crate::state::decode_cursor(input.next_token.as_deref()).map_err(|_| {
             ListAccessPointsErrorModeled::ValidationException(crate::state::invalid(
-                "nextToken is not a token this service issued",
+                crate::state::INVALID_PAGINATION_TOKEN_MESSAGE,
             ))
         })?;
 

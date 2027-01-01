@@ -741,13 +741,12 @@ fn addressed_part(
     // carries that rule): "a part number uniquely identifies a part and also defines its
     // position within the object being created" (this operation's own documentation), so a
     // completion that left a number out assembled an object whose parts carry numbers that are
-    // not their positions, and a part number would have to mean both at once to reach one.
-    // Recorded behaviour: EVERY part number of such an upload is refused, the ones it really did
-    // carry parts under included — so no number addresses a part of it, which is the first
-    // clause `NoSuchPart` states ("either the part has not been uploaded, or the part number
-    // exceeds the number of parts in the completed object").
+    // not their positions, and a part number would have to mean both at once to reach one. Such
+    // an OBJECT is not part-addressable at all, which is a different thing from a part number
+    // that names nothing, so EVERY number of such an upload earns the refusal that says so
+    // ([`not_part_addressable`]) rather than the `NoSuchPart` a missing part earns.
     if !object.parts_are_numbered_by_position() {
-        return Err(GetPartErrorModeled::NoSuchPart(NoSuchPart {}).into());
+        return Err(not_part_addressable());
     }
     // WHICH part of the completed object a number addresses, and when it addresses none, are
     // the two clauses `NoSuchPart` itself states: "either the part has not been uploaded, or the
@@ -808,6 +807,43 @@ fn no_such_upload() -> GetPartError {
         crate::state::PART_READ_NO_SUCH_UPLOAD_MESSAGE,
     )
 }
+
+/// The refusal this read answers a COMPLETED upload whose part numbers are not the positions of
+/// the object's parts with.
+///
+/// Such an object cannot be served part-wise at all — "a part number uniquely identifies a part
+/// and also defines its position within the object being created" (this operation's own
+/// documentation), and a completion that left a number out assembled an object for which no
+/// number can be both — so what the caller is told is that the OPERATION is not supported for
+/// this object, together with the call that does serve it (recorded behaviour: HTTP
+/// [`NOT_PART_ADDRESSABLE_STATUS`] with [`UNSUPPORTED_OPERATION_CODE`] and the whole sentence
+/// below, which carries nothing of the request). It is NOT the `NoSuchPart` a number that names
+/// no part earns: a client reading this one falls back to `GetObject` instead of retrying the
+/// same part.
+fn not_part_addressable() -> GetPartError {
+    crate::scaffolded::Scaffolded::unmodeled(
+        UNSUPPORTED_OPERATION_CODE,
+        NOT_PART_ADDRESSABLE_STATUS,
+        NOT_PART_ADDRESSABLE_MESSAGE,
+    )
+}
+
+/// The code S3 answers a call the addressed resource does not support at all, as opposed to one
+/// whose argument names nothing: the class [`not_part_addressable`] is answered under (recorded
+/// behaviour; the code is not in this operation's modelled error list, which is why the refusal
+/// travels on the unmodelled channel).
+const UNSUPPORTED_OPERATION_CODE: &str = "UnsupportedOperation";
+
+/// The status that code is answered with here: the method is not allowed against THIS object, so
+/// the class is the 405 S3 answers a call an addressed resource does not serve with
+/// ([`crate::state::METHOD_NOT_ALLOWED_STATUS`] is the same figure for the same reason).
+const NOT_PART_ADDRESSABLE_STATUS: u16 = crate::state::METHOD_NOT_ALLOWED_STATUS;
+
+/// The sentence that refusal carries: FIXED text, naming the condition and the call to use
+/// instead, with nothing of the request in it (recorded behaviour).
+const NOT_PART_ADDRESSABLE_MESSAGE: &str = "GetPart is not supported for this object because its \
+                                            multipart upload was completed with non-consecutive \
+                                            part numbers. Use GetObject instead.";
 
 /// The `MultipartUploadStatus` of an upload `CompleteMultipartUpload` has not been called for,
 /// as the model spells it ([`MULTIPART_UPLOAD_STATUS_VALUES`]).

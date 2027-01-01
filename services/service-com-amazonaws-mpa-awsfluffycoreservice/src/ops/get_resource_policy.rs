@@ -22,7 +22,7 @@
 //!   stated once in [`crate::state::screen_resource_arn`];
 //! * a `ResourceArn` this store records no resource under
 //!   ([`crate::state::ComAmazonawsMpaAwsfluffycoreserviceState::records_resource`], the
-//!   one existence decision every ARN-addressed operation of this service shares, so a
+//!   one existence decision every operation keyed by this member shares, so a
 //!   resource the tagging reads report cannot be missing here) fails the RESOURCE
 //!   lookup, before any policy-name or policy-type matching is reached, so the answer to
 //!   an unrecorded resource does not depend on either: `ResourceNotFoundException` (404)

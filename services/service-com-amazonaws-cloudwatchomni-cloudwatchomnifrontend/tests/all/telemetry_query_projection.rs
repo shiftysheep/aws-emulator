@@ -189,6 +189,12 @@ async fn the_pages_of_one_result_set_partition_it_in_order() {
         .iter()
         .map(|(label, tally)| row(&[("label", label), ("tally", &tally.to_string())]))
         .collect();
+    // The pages are of what the RUN produced, so they are read once that run has settled.
+    assert_eq!(
+        omni.settled(&submitted.query_id).await,
+        QUERY_STATUS_COMPLETE,
+        "the run settles complete before its results are paged"
+    );
 
     // Rows differ along the page size asked for, at each published bound of `maxResults`
     // (`@range(min: 1, max: 1000)`) and at sizes that divide the result set and that do not:

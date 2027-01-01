@@ -985,6 +985,12 @@ pub fn denial(
     // account), and a request addressed to a bucket under ABAC knows the whole family naming
     // that bucket's tags.
     let mut also_published: Vec<&'static str> = Vec::new();
+    // The tag set the REQUEST asks the object to carry, which this gate knows for every
+    // request it judges — a write states it in `x-amz-tagging` and a tagging call as its
+    // document, and every other request states none — so the family naming those tags is
+    // published whether or not the request states any, and a clause over a tag key the request
+    // does not ask for is decided as absent rather than left undecided.
+    also_published.push(authorization::REQUEST_OBJECT_TAG_CONDITION_KEY_FAMILY);
     if let Some(call) = &caller.service_principal {
         context.extend(authorization::service_principal_conditions(
             &call.source_arn,
@@ -999,6 +1005,7 @@ pub fn denial(
     if let Some(tags) = addressed_tags.bucket_answered() {
         context.extend(tags.iter().cloned());
         also_published.push(state::RESOURCE_TAG_CONDITION_KEY_FAMILY);
+        also_published.push(state::BUCKET_TAG_CONDITION_KEY_FAMILY);
     }
     // The tag set of the OBJECT the request addressed, which is what a statement conditioned
     // on `s3:ExistingObjectTag/<key>` is decided against — the key an attribute-based grant
@@ -1532,7 +1539,11 @@ pub fn object_read_denial(
     version_id: Option<&str>,
     addressed: Option<&Object>,
 ) -> Option<String> {
-    let conditions = authorization::read_conditions();
+    // The VERSION the read addressed is part of the context it is judged in, which is what a
+    // policy fencing off one version of an object is written over
+    // ([`authorization::addressed_version_conditions`]); a read naming none answers that key
+    // with nothing.
+    let conditions = authorization::addressed_version_conditions(version_id);
     let policy = bucket.policy.as_deref();
     // The bucket's own tags are in force on a read of it and on a read of anything it holds
     // alike, while ABAC is enabled on it ([`AddressedTags`]). The ADDRESSED version's own tag
@@ -1604,7 +1615,7 @@ pub fn object_attributes_denial(
     if addressed.is_none() {
         return object_read_denial(caller, bucket, name, key, version_id, addressed);
     }
-    let conditions = authorization::read_conditions();
+    let conditions = authorization::addressed_version_conditions(version_id);
     let addressed_tags = AddressedTags::of(bucket).with_object(addressed);
     let resource = state::object_arn(name, key);
     [
@@ -1720,17 +1731,19 @@ pub fn delete_object_action(version_id: Option<&str>) -> &'static str {
 /// What a call DOES to an object's TAG SET, which is what decides the action it is charged for
 /// ([`ObjectTaggingAccess::action`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ObjectTaggingAccess {
+pub enum ObjectTaggingAccess<'a> {
     /// Reports the tag set without changing it (`GetObjectTagging`).
     Read,
-    /// Replaces it with the set the request carries (`PutObjectTagging`).
-    Write,
+    /// Replaces it with the set the request carries (`PutObjectTagging`), which travels with
+    /// the access because it is what the call ASKS the object to carry: the pairs the
+    /// request-object-tag keys are answered from.
+    Write(&'a [(String, String)]),
     /// Removes the whole set (`DeleteObjectTagging`), which AWS publishes an action of its own
     /// for rather than charging the write's.
     Remove,
 }
 
-impl ObjectTaggingAccess {
+impl ObjectTaggingAccess<'_> {
     /// The IAM action this access to the tag set of `version_id` is charged for: the
     /// version-scoped action for a call that NAMES a version and the plain one for a call that
     /// names none, each from the three pairs above.
@@ -1744,8 +1757,8 @@ impl ObjectTaggingAccess {
         match (self, version_id.is_some()) {
             (Self::Read, false) => GET_OBJECT_TAGGING_ACTION,
             (Self::Read, true) => GET_OBJECT_VERSION_TAGGING_ACTION,
-            (Self::Write, false) => PUT_OBJECT_TAGGING_ACTION,
-            (Self::Write, true) => PUT_OBJECT_VERSION_TAGGING_ACTION,
+            (Self::Write(_), false) => PUT_OBJECT_TAGGING_ACTION,
+            (Self::Write(_), true) => PUT_OBJECT_VERSION_TAGGING_ACTION,
             (Self::Remove, false) => DELETE_OBJECT_TAGGING_ACTION,
             (Self::Remove, true) => DELETE_OBJECT_VERSION_TAGGING_ACTION,
         }
@@ -1768,6 +1781,11 @@ impl ObjectTaggingAccess {
 /// nothing at — a decision taken before the address is resolved, which is why it cannot depend
 /// on whether the object is there.
 ///
+/// `requested` is carried by the ACCESS itself: the tag set a write asks the object to carry
+/// (`ObjectTaggingAccess::Write`), which is what answers the request-object-tag keys
+/// ([`authorization::request_object_tag_conditions`]) — the keys a policy fencing tagged writes
+/// off is written over.
+///
 /// Asked BEFORE anything about the tag set is reported or written, so a refused call leaves
 /// the object exactly as it was.
 #[must_use]
@@ -1778,18 +1796,24 @@ pub fn object_tagging_denial(
     key: &str,
     version_id: Option<&str>,
     addressed: Option<&Object>,
-    access: ObjectTaggingAccess,
+    access: ObjectTaggingAccess<'_>,
 ) -> Option<String> {
+    // A tag-set call carries none of the write-header members a policy over an object write is
+    // conditioned on, so the context is the one every call that states no such member is judged
+    // under, carrying the VERSION the call addressed
+    // ([`authorization::addressed_version_conditions`]) and the tag set it asks for.
+    let mut conditions = authorization::addressed_version_conditions(version_id);
+    conditions.extend(authorization::request_object_tag_conditions(match access {
+        ObjectTaggingAccess::Write(requested) => requested,
+        ObjectTaggingAccess::Read | ObjectTaggingAccess::Remove => &[],
+    }));
     denial(
         caller,
         bucket.policy.as_deref(),
         &AddressedTags::of(bucket).with_object(addressed),
         access.action(version_id),
         &state::object_arn(name, key),
-        // A tag-set call carries none of the write-header members a policy over an object
-        // write is conditioned on, so the context is the one every call that states no such
-        // member is judged under ([`authorization::read_conditions`]).
-        &authorization::read_conditions(),
+        &conditions,
     )
 }
 
@@ -2021,6 +2045,164 @@ mod tests {
             assert!(
                 refused.is_some(),
                 "case {case:?}: expected the explicit deny to refuse, got {refused:?}"
+            );
+        }
+    }
+
+    /// A document whose ONLY statement allows `action` on `resource` while `condition` holds —
+    /// the shape a grant SCOPED to a member of the request is written in.
+    fn conditioned_grant(action: &str, resource: &str, condition: &::serde_json::Value) -> String {
+        ::serde_json::json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Allow",
+                "Action": action,
+                "Resource": resource,
+                "Condition": condition,
+            }],
+        })
+        .to_string()
+    }
+
+    /// RULE: a grant held under a condition over a key the REQUEST answers is decided by what
+    /// that request carried — the namespace a create asks for, the version a call addresses and
+    /// the tag set a write states — and, because every one of those keys is published, a
+    /// request carrying no value for one is decided on that absence rather than left undecided.
+    ///
+    /// The rows span what the rule generalises over: WHICH member the clause is written over,
+    /// whether the request's value is the one the grant names, whether the request states the
+    /// member at all, and the operator the clause compares with (the plain comparison and the
+    /// set qualifier a multi-valued key is decided under).
+    #[test]
+    fn a_grant_conditioned_on_a_request_member_is_decided_by_what_the_request_carried() {
+        let bucket = "arn:aws:s3:::reports";
+        let object = "arn:aws:s3:::reports/held.csv";
+        // (case, the action asked for, the resource it is asked on, the clause the grant is
+        // held under, the members the request carried, whether the grant then admits it)
+        let rows: [(
+            &str,
+            &str,
+            &str,
+            ::serde_json::Value,
+            authorization::ObjectWriteContext<'_>,
+            bool,
+        ); 9] = [
+            (
+                "a create asking for the namespace the grant names",
+                "s3:CreateBucket",
+                bucket,
+                ::serde_json::json!({"StringEquals": {"s3:x-amz-bucket-namespace": "account-regional"}}),
+                authorization::ObjectWriteContext {
+                    bucket_namespace: Some("account-regional"),
+                    ..Default::default()
+                },
+                true,
+            ),
+            (
+                "a create asking for the other namespace",
+                "s3:CreateBucket",
+                bucket,
+                ::serde_json::json!({"StringEquals": {"s3:x-amz-bucket-namespace": "account-regional"}}),
+                authorization::ObjectWriteContext {
+                    bucket_namespace: Some("global"),
+                    ..Default::default()
+                },
+                false,
+            ),
+            (
+                "a create naming no namespace at all",
+                "s3:CreateBucket",
+                bucket,
+                ::serde_json::json!({"StringEquals": {"s3:x-amz-bucket-namespace": "account-regional"}}),
+                authorization::ObjectWriteContext::default(),
+                false,
+            ),
+            (
+                "a read of the version the grant names",
+                GET_OBJECT_VERSION_ACTION,
+                object,
+                ::serde_json::json!({"StringEquals": {"s3:VersionId": "3HL4kqtJlcpXroDTDmjVBH40Nrjfkd"}}),
+                authorization::ObjectWriteContext {
+                    version_id: Some("3HL4kqtJlcpXroDTDmjVBH40Nrjfkd"),
+                    ..Default::default()
+                },
+                true,
+            ),
+            (
+                "a read of another version",
+                GET_OBJECT_VERSION_ACTION,
+                object,
+                ::serde_json::json!({"StringEquals": {"s3:VersionId": "3HL4kqtJlcpXroDTDmjVBH40Nrjfkd"}}),
+                authorization::ObjectWriteContext {
+                    version_id: Some("pHGHaHBPSzaB.aa5YaUyFbHbDPCw5zPz"),
+                    ..Default::default()
+                },
+                false,
+            ),
+            (
+                "a write stating the tag the grant names",
+                PUT_OBJECT_ACTION,
+                object,
+                ::serde_json::json!({"StringEquals": {"s3:RequestObjectTag/stage": "held"}}),
+                authorization::ObjectWriteContext {
+                    tagging: Some("stage=held"),
+                    ..Default::default()
+                },
+                true,
+            ),
+            (
+                "a write stating another value for it",
+                PUT_OBJECT_ACTION,
+                object,
+                ::serde_json::json!({"StringEquals": {"s3:RequestObjectTag/stage": "held"}}),
+                authorization::ObjectWriteContext {
+                    tagging: Some("stage=free"),
+                    ..Default::default()
+                },
+                false,
+            ),
+            (
+                "a write whose every tag key the grant lists",
+                PUT_OBJECT_ACTION,
+                object,
+                ::serde_json::json!({
+                    "ForAllValues:StringEquals": {"s3:RequestObjectTagKeys": ["stage", "owner"]},
+                }),
+                authorization::ObjectWriteContext {
+                    tagging: Some("stage=held&owner=data"),
+                    ..Default::default()
+                },
+                true,
+            ),
+            (
+                "a write stating a tag key the grant does not list",
+                PUT_OBJECT_ACTION,
+                object,
+                ::serde_json::json!({
+                    "ForAllValues:StringEquals": {"s3:RequestObjectTagKeys": ["stage", "owner"]},
+                }),
+                authorization::ObjectWriteContext {
+                    tagging: Some("stage=held&project=atlas"),
+                    ..Default::default()
+                },
+                false,
+            ),
+        ];
+        for (case, action, resource, condition, context, admitted) in rows {
+            let grant = conditioned_grant(action, resource, &condition);
+            let caller = named_caller(&[grant.as_str()]);
+            let answer = denial(
+                &caller,
+                None,
+                &AddressedTags::default(),
+                action,
+                resource,
+                &context.conditions(),
+            );
+            assert_eq!(
+                answer.is_none(),
+                admitted,
+                "case {case:?}: expected admitted={admitted}, got {answer:?}"
             );
         }
     }

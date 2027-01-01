@@ -699,13 +699,13 @@ fn seal_refusal_sentence(trajectory_id: &str, target: &str, current: &str) -> St
 
 /// RULE: `CompleteRollout` seals the trajectory with its terminal status; that seal is
 /// the trajectory's status from then on, and because the lifecycle runs forwards once,
-/// every later seal of it is refused `400 ValidationException` with the transition
-/// sentence, including one asking for the status it already holds, and no further turn
-/// can be appended either. (The identifier the recorded seal was made under does not
-/// exempt a later seal from that; see
-/// `a_later_seal_is_refused_whatever_identifier_it_carries`.)
+/// a later seal of it under a FRESH identifier is refused `400 ValidationException` with the
+/// transition sentence, including one asking for the status it already holds, and no further
+/// turn can be appended either. (The retry of the recorded seal, which carries the
+/// identifier that seal was made under, is answered with that seal's own success; see
+/// `a_later_seal_is_served_only_as_the_retry_of_the_recorded_one`.)
 #[tokio::test]
-async fn complete_rollout_seals_the_trajectory_and_refuses_every_later_seal() {
+async fn complete_rollout_seals_the_trajectory_and_refuses_a_later_fresh_seal() {
     // Rows: the status the first call asks for (including the omitted form,
     // which the model leaves optional), and the status a later call tries to
     // move it to. The catalogue of values comes from the model's own
@@ -1558,8 +1558,8 @@ async fn a_mark_that_would_create_a_trajectory_past_the_store_bound_is_a_quota()
 /// RULE: `UpdateReward` records the reward list on a trajectory sealed `ready`
 /// and moves it to `reward_received` — the one transition that status admits — so a
 /// trajectory that is not sealed, one sealed `failed`, and one already rewarded (by
-/// the same list or another, under any identifier) are all refused `400
-/// ValidationException` with the transition sentence.
+/// the same list or another, under an identifier no submission of it was made under) are all
+/// refused `400 ValidationException` with the transition sentence.
 #[tokio::test]
 async fn update_reward_records_scores_only_on_a_ready_trajectory() {
     // Rows differ along the length and the values of the reward list: one score,
@@ -1662,11 +1662,11 @@ async fn update_reward_records_scores_only_on_a_ready_trajectory() {
             );
         }
 
-        // The reward is the whole transition: every later submission is refused by the
-        // status it established, whether it repeats the recorded scores or carries others,
-        // and whatever identifier it carries. (The identifier the recorded submission was
-        // made under is checked on its own; see
-        // `a_repeated_reward_submission_is_refused_whatever_identifier_it_carries`.)
+        // The reward is the whole transition: a later submission under a fresh identifier is
+        // refused by the status it established, whether it repeats the recorded scores or
+        // carries others. (The retry of the recorded submission, which carries the identifier
+        // that submission was made under, is answered with its own success; see
+        // `a_later_reward_submission_is_served_only_as_the_retry_of_the_recorded_one`.)
         let replayed_sentence = transition_sentence("traj-1", "reward_received", "reward_received");
         for (replay_case, submitted) in [("the same list", &rewards), ("a different list", &other)] {
             let reply = update_reward(&router, &arn, "traj-1", submitted, "tok-r2").await;
@@ -2427,8 +2427,20 @@ fn recorded(engine: &engine::InMemoryEngine, arn: &str, trajectory_id: &str) -> 
 /// How often a later call is driven, so what a row pins is the answer to the call rather
 /// than the answer to the FIRST later call: a call the lifecycle refuses is refused
 /// however often it
-/// arrives, and writes nothing each time.
+/// arrives, and one it answers with a recorded call's success is answered that way however
+/// often it arrives; each writes nothing every time.
 const LATER_ATTEMPTS: usize = 3;
+
+/// What a later rollout-lifecycle call of a row is owed.
+#[derive(Debug, Clone, Copy)]
+enum LaterAnswer {
+    /// The RETRY of the call the trajectory's transition is recorded under: answered with
+    /// the `200` that call was answered, writing nothing.
+    Replayed,
+    /// A later call the lifecycle does not admit: refused `400 ValidationException` with the
+    /// sentence worded from the `(target, current)` statuses it carries.
+    Refused(&'static str, &'static str),
+}
 
 /// One row of the later-seal table: a trajectory sealed once, and ONE later
 /// `CompleteRollout` driven against it.
@@ -2447,8 +2459,8 @@ struct LaterSeal {
     asks_for: Option<&'static str>,
     /// The `ClientToken` the later call carries, omitted when `None`.
     token: Option<&'static str>,
-    /// The `(target, current)` statuses the seal refusal is worded from.
-    refused: (&'static str, &'static str),
+    /// What that later call is owed.
+    answer: LaterAnswer,
 }
 
 fn later_seal_rows() -> Vec<LaterSeal> {
@@ -2456,54 +2468,54 @@ fn later_seal_rows() -> Vec<LaterSeal> {
     let at_max_id = "s".repeat(256);
     vec![
         LaterSeal {
-            case: "a failed mark repeated under its own identifier",
+            case: "a failed mark retried under its own identifier",
             trajectory_id: "traj-failed".to_string(),
             turns: 0,
             sealed_with: Some("failed"),
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("failed"),
             token: Some(RECORDED_TOKEN),
-            refused: ("failed", "failed"),
+            answer: LaterAnswer::Replayed,
         },
         LaterSeal {
-            case: "a ready seal repeated under its own identifier",
+            case: "a ready seal retried under its own identifier",
             trajectory_id: at_max_id,
             turns: 2,
             sealed_with: Some("ready"),
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("ready"),
             token: Some(RECORDED_TOKEN),
-            refused: ("ready", "ready"),
+            answer: LaterAnswer::Replayed,
         },
         LaterSeal {
-            case: "a repeat that omits the Status the recorded seal spelled",
+            case: "a retry that omits the Status the recorded seal spelled",
             trajectory_id: "t".to_string(),
             turns: 1,
             sealed_with: Some("ready"),
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: None,
             token: Some(RECORDED_TOKEN),
-            refused: ("ready", "ready"),
+            answer: LaterAnswer::Replayed,
         },
         LaterSeal {
-            case: "a repeat that spells the Status the recorded seal omitted",
+            case: "a retry that spells the Status the recorded seal omitted",
             trajectory_id: "traj-default".to_string(),
             turns: 3,
             sealed_with: None,
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("ready"),
             token: Some(RECORDED_TOKEN),
-            refused: ("ready", "ready"),
+            answer: LaterAnswer::Replayed,
         },
         LaterSeal {
-            case: "a repeat of a mark that established the trajectory, Status omitted twice",
+            case: "a retry of a mark that established the trajectory, Status omitted twice",
             trajectory_id: "traj-both-default".to_string(),
             turns: 1,
             sealed_with: None,
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: None,
             token: Some(RECORDED_TOKEN),
-            refused: ("ready", "ready"),
+            answer: LaterAnswer::Replayed,
         },
         LaterSeal {
             case: "a seal under a fresh identifier",
@@ -2513,7 +2525,7 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("ready"),
             token: Some(FRESH_TOKEN),
-            refused: ("ready", "ready"),
+            answer: LaterAnswer::Refused("ready", "ready"),
         },
         LaterSeal {
             case: "a seal whose identifier differs only in case",
@@ -2523,7 +2535,7 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: Some("tok-recorded"),
             asks_for: Some("ready"),
             token: Some("TOK-RECORDED"),
-            refused: ("ready", "ready"),
+            answer: LaterAnswer::Refused("ready", "ready"),
         },
         LaterSeal {
             case: "a seal carrying no identifier at all",
@@ -2533,7 +2545,7 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("failed"),
             token: None,
-            refused: ("failed", "failed"),
+            answer: LaterAnswer::Refused("failed", "failed"),
         },
         LaterSeal {
             case: "a repeat of a seal that carried no identifier either",
@@ -2543,7 +2555,7 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: None,
             asks_for: Some("failed"),
             token: None,
-            refused: ("failed", "failed"),
+            answer: LaterAnswer::Refused("failed", "failed"),
         },
         LaterSeal {
             case: "an identifier presented where the recorded seal carried none",
@@ -2553,7 +2565,7 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: None,
             asks_for: Some("ready"),
             token: Some(RECORDED_TOKEN),
-            refused: ("ready", "ready"),
+            answer: LaterAnswer::Refused("ready", "ready"),
         },
         LaterSeal {
             case: "the recorded identifier asking for the other terminal status",
@@ -2563,7 +2575,7 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("failed"),
             token: Some(RECORDED_TOKEN),
-            refused: ("failed", "ready"),
+            answer: LaterAnswer::Refused("failed", "ready"),
         },
         LaterSeal {
             case: "the recorded identifier asking to revive a platform-failed rollout",
@@ -2573,28 +2585,32 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("ready"),
             token: Some(RECORDED_TOKEN),
-            refused: ("ready", "failed"),
+            answer: LaterAnswer::Refused("ready", "failed"),
         },
     ]
 }
 
 /// RULE: sealing a rollout is ONE transition of the stored trajectory and the lifecycle
-/// runs forwards once, so EVERY later seal of a sealed trajectory is refused `400
+/// runs forwards once, so a later seal of a sealed trajectory is refused `400
 /// ValidationException` with the sentence the lifecycle words such a refusal with, and
-/// writes nothing. `CompleteRollout` is `@idempotent` and binds a `@idempotencyToken`
-/// `ClientToken`, "a unique, case-sensitive identifier that you provide to ensure the
-/// idempotency of the request", which is recorded with the seal it was made under; a later
-/// call repeating it is still a request to take a transition already taken, so it is
-/// refused exactly as a later seal under any other identifier is.
+/// writes nothing — unless it is the RETRY of the seal the trajectory holds.
+/// `CompleteRollout` is `@idempotent` and binds a `@idempotencyToken` `ClientToken`, "a
+/// unique, case-sensitive identifier that you provide to ensure the idempotency of the
+/// request", which is recorded with the seal it was made under: a call carrying that same
+/// identifier and asking for the terminal status that seal established asks for exactly the
+/// state the trajectory is already in, so it is answered with the `200` that seal was
+/// answered and writes nothing either. A call carrying no identifier, another identifier, or
+/// the recorded one with the other terminal status is a request to take a transition already
+/// taken and is refused.
 ///
 /// Rows span what the rule generalises over: the terminal status sealed with (both modelled
 /// values and the omitted form), whether the rollout was sampled and how many turns it
 /// captured, the trajectory id's length (both modelled bounds), whether each call carries an
 /// identifier at all, and how the later call's identifier and `Status` relate to the
-/// recorded ones — equal, equal but for case, fresh, absent, recorded on another
-/// trajectory, or asking for the other terminal status.
+/// recorded ones — equal, equal but for case, fresh, absent, recorded nowhere, or asking for
+/// the other terminal status.
 #[tokio::test]
-async fn a_later_seal_is_refused_whatever_identifier_it_carries() {
+async fn a_later_seal_is_served_only_as_the_retry_of_the_recorded_one() {
     for row in later_seal_rows() {
         let case = row.case;
         let (engine, router) = mounted_service();
@@ -2632,12 +2648,14 @@ async fn a_later_seal_is_refused_whatever_identifier_it_carries() {
             let reply =
                 complete_rollout_with(&router, &arn, &row.trajectory_id, row.asks_for, row.token)
                     .await;
-            let (target, current) = row.refused;
-            let expected = (
-                400,
-                "ValidationException",
-                seal_refusal_sentence(&row.trajectory_id, target, current),
-            );
+            let expected = match row.answer {
+                LaterAnswer::Replayed => (200, "", String::new()),
+                LaterAnswer::Refused(target, current) => (
+                    400,
+                    "ValidationException",
+                    seal_refusal_sentence(&row.trajectory_id, target, current),
+                ),
+            };
             assert_eq!(
                 (
                     reply.status,
@@ -2654,8 +2672,9 @@ async fn a_later_seal_is_refused_whatever_identifier_it_carries() {
                 reply.text()
             );
 
-            // The refused seal wrote nothing: the trajectory the
-            // next caller reads is the one the recorded seal left.
+            // Neither answer wrote anything: the trajectory the next caller reads is the one
+            // the recorded seal left — a refused seal because it was refused, and a retry
+            // because the seal it retries is what already wrote it.
             let after = recorded(&engine, &arn, &row.trajectory_id);
             assert_eq!(
                 after, before,
@@ -2685,9 +2704,8 @@ struct SealAfterReward {
     asks_for: Option<&'static str>,
     /// The `ClientToken` the later seal carries, omitted when `None`.
     token: Option<&'static str>,
-    /// The status the later seal would move the trajectory to, which the refusal is worded
-    /// from beside the status the trajectory holds.
-    target: &'static str,
+    /// What that later seal is owed.
+    answer: LaterAnswer,
 }
 
 fn seal_after_reward_rows() -> Vec<SealAfterReward> {
@@ -2701,7 +2719,10 @@ fn seal_after_reward_rows() -> Vec<SealAfterReward> {
             rewards: vec![0.5],
             asks_for: Some("ready"),
             token: Some(RECORDED_TOKEN),
-            target: "ready",
+            // The RETRY of the seal this trajectory holds, which the reward submission that
+            // followed it did not undo: it asks for the seal that is already recorded, under
+            // the identifier it is recorded with.
+            answer: LaterAnswer::Replayed,
         },
         SealAfterReward {
             case: "the rewarding identifier asking for the other terminal status",
@@ -2709,15 +2730,15 @@ fn seal_after_reward_rows() -> Vec<SealAfterReward> {
             rewards: vec![1.0, -2.5],
             asks_for: Some("failed"),
             token: Some(REWARD_TOKEN),
-            target: "failed",
+            answer: LaterAnswer::Refused("failed", "reward_received"),
         },
         SealAfterReward {
             case: "a seal omitting the Status under a fresh identifier",
             trajectory_id: at_max_id,
             rewards: vec![0.0, 0.25, 3.0],
             asks_for: None,
-            target: "ready",
             token: Some(FRESH_TOKEN),
+            answer: LaterAnswer::Refused("ready", "reward_received"),
         },
         SealAfterReward {
             case: "a seal carrying no identifier at all",
@@ -2725,27 +2746,30 @@ fn seal_after_reward_rows() -> Vec<SealAfterReward> {
             rewards: vec![7.5],
             asks_for: Some("failed"),
             token: None,
-            target: "failed",
+            answer: LaterAnswer::Refused("failed", "reward_received"),
         },
     ]
 }
 
 /// RULE: the one lifecycle predicate admits a seal out of the in-progress status alone, so
 /// a trajectory that has moved ON from a seal — one whose scores `UpdateReward` has
-/// recorded — admits no `CompleteRollout` either: every such call is refused
+/// recorded — admits no `CompleteRollout` either: such a call is refused
 /// `400 ValidationException`, naming the error shape in `x-amzn-errortype` and carrying the
-/// sentence the lifecycle words such a refusal with, whichever of the identifiers the
-/// trajectory's own transitions were made under the call quotes, and it writes nothing.
+/// sentence the lifecycle words such a refusal with, and it writes nothing. The seal the
+/// trajectory holds is not undone by the scoring that followed it, so the RETRY of that seal
+/// — its own identifier, asking for the terminal status it established — is still answered
+/// with the `200` it earned; a call quoting the identifier the REWARD was made under quotes
+/// no seal and is refused like any other.
 ///
 /// This is the fourth stored status the rule ranges over; the terminal statuses a seal
 /// itself leaves are spanned by
-/// `a_later_seal_is_refused_whatever_identifier_it_carries`. Rows differ along
+/// `a_later_seal_is_served_only_as_the_retry_of_the_recorded_one`. Rows differ along
 /// the trajectory id's length (both modelled bounds), how many turns were captured and
 /// scored, the `Status` the later seal asks for (both modelled values and the omitted
 /// form), and which identifier it carries — the one the seal was made under, the one the
 /// reward was made under, one no call of this trajectory used, and none at all.
 #[tokio::test]
-async fn a_scored_trajectory_admits_no_further_seal() {
+async fn a_scored_trajectory_admits_no_seal_but_the_retry_of_its_own() {
     for row in seal_after_reward_rows() {
         let case = row.case;
         let (engine, router) = mounted_service();
@@ -2805,22 +2829,31 @@ async fn a_scored_trajectory_admits_no_further_seal() {
             let reply =
                 complete_rollout_with(&router, &arn, &row.trajectory_id, row.asks_for, row.token)
                     .await;
-            let sentence = seal_refusal_sentence(&row.trajectory_id, row.target, before.status);
+            let expected = match row.answer {
+                LaterAnswer::Replayed => (200, "", String::new()),
+                LaterAnswer::Refused(target, current) => (
+                    400,
+                    "ValidationException",
+                    seal_refusal_sentence(&row.trajectory_id, target, current),
+                ),
+            };
             assert_eq!(
                 (
                     reply.status,
                     reply.error_code().as_str(),
                     reply.message().as_str()
                 ),
-                (400, "ValidationException", sentence.as_str()),
-                "case {case:?} (attempt {attempt}): expected 400 \"ValidationException\" \
-                 {sentence:?}, got {} {:?} / {}",
+                (expected.0, expected.1, expected.2.as_str()),
+                "case {case:?} (attempt {attempt}): expected {} {:?} {:?}, got {} {:?} / {}",
+                expected.0,
+                expected.1,
+                expected.2,
                 reply.status,
                 reply.error_type,
                 reply.text()
             );
 
-            // The refused seal wrote nothing: the trajectory the next caller reads is the
+            // Neither answer wrote anything: the trajectory the next caller reads is the
             // one the reward submission left.
             let after = recorded(&engine, &arn, &row.trajectory_id);
             assert_eq!(
@@ -2846,6 +2879,8 @@ struct RewardRetry {
     submits: Vec<f64>,
     /// The `ClientToken` the later submission carries, omitted when `None`.
     token: Option<&'static str>,
+    /// What that later submission is owed.
+    answer: LaterAnswer,
 }
 
 fn reward_retry_rows() -> Vec<RewardRetry> {
@@ -2853,28 +2888,31 @@ fn reward_retry_rows() -> Vec<RewardRetry> {
     let at_max_id = "r".repeat(256);
     vec![
         RewardRetry {
-            case: "one score repeated under its own identifier",
+            case: "one score retried under its own identifier",
             trajectory_id: "t".to_string(),
             recorded_rewards: vec![0.5],
             recorded_token: Some(RECORDED_TOKEN),
             submits: vec![0.5],
             token: Some(RECORDED_TOKEN),
+            answer: LaterAnswer::Replayed,
         },
         RewardRetry {
-            case: "three scores, a zero and a negative among them, repeated",
+            case: "three scores, a zero and a negative among them, retried",
             trajectory_id: at_max_id,
             recorded_rewards: vec![0.0, -1.5, 2.25],
             recorded_token: Some(RECORDED_TOKEN),
             submits: vec![0.0, -1.5, 2.25],
             token: Some(RECORDED_TOKEN),
+            answer: LaterAnswer::Replayed,
         },
         RewardRetry {
-            case: "five whole-numbered scores repeated",
+            case: "five whole-numbered scores retried",
             trajectory_id: "traj-whole".to_string(),
             recorded_rewards: vec![1.0, 2.0, 3.0, 4.0, 5.0],
             recorded_token: Some(RECORDED_TOKEN),
             submits: vec![1.0, 2.0, 3.0, 4.0, 5.0],
             token: Some(RECORDED_TOKEN),
+            answer: LaterAnswer::Replayed,
         },
         RewardRetry {
             case: "the same scores under a fresh identifier",
@@ -2883,6 +2921,7 @@ fn reward_retry_rows() -> Vec<RewardRetry> {
             recorded_token: Some(RECORDED_TOKEN),
             submits: vec![0.1, -0.2, 7.5],
             token: Some(FRESH_TOKEN),
+            answer: LaterAnswer::Refused("reward_received", "reward_received"),
         },
         RewardRetry {
             case: "the same scores under an identifier differing only in case",
@@ -2891,6 +2930,7 @@ fn reward_retry_rows() -> Vec<RewardRetry> {
             recorded_token: Some("tok-recorded"),
             submits: vec![0.25, 0.75],
             token: Some("TOK-RECORDED"),
+            answer: LaterAnswer::Refused("reward_received", "reward_received"),
         },
         RewardRetry {
             case: "the same scores carrying no identifier at all",
@@ -2899,6 +2939,7 @@ fn reward_retry_rows() -> Vec<RewardRetry> {
             recorded_token: Some(RECORDED_TOKEN),
             submits: vec![3.5],
             token: None,
+            answer: LaterAnswer::Refused("reward_received", "reward_received"),
         },
         RewardRetry {
             case: "a repeat of a submission that carried no identifier either",
@@ -2907,6 +2948,7 @@ fn reward_retry_rows() -> Vec<RewardRetry> {
             recorded_token: None,
             submits: vec![3.5],
             token: None,
+            answer: LaterAnswer::Refused("reward_received", "reward_received"),
         },
         RewardRetry {
             case: "the recorded identifier with the scores in another order",
@@ -2915,6 +2957,7 @@ fn reward_retry_rows() -> Vec<RewardRetry> {
             recorded_token: Some(RECORDED_TOKEN),
             submits: vec![7.5, 0.1, -0.2],
             token: Some(RECORDED_TOKEN),
+            answer: LaterAnswer::Refused("reward_received", "reward_received"),
         },
         RewardRetry {
             case: "the recorded identifier with one score changed",
@@ -2923,6 +2966,7 @@ fn reward_retry_rows() -> Vec<RewardRetry> {
             recorded_token: Some(RECORDED_TOKEN),
             submits: vec![1.0, 2.0],
             token: Some(RECORDED_TOKEN),
+            answer: LaterAnswer::Refused("reward_received", "reward_received"),
         },
         RewardRetry {
             case: "the recorded identifier with fewer scores than it recorded",
@@ -2931,6 +2975,7 @@ fn reward_retry_rows() -> Vec<RewardRetry> {
             recorded_token: Some(RECORDED_TOKEN),
             submits: vec![0.1, -0.2],
             token: Some(RECORDED_TOKEN),
+            answer: LaterAnswer::Refused("reward_received", "reward_received"),
         },
     ]
 }
@@ -2938,12 +2983,14 @@ fn reward_retry_rows() -> Vec<RewardRetry> {
 /// RULE: recording the scores is ONE transition of the stored trajectory — "transitions it
 /// to reward-received status" — so EVERY later submission against a trajectory that has
 /// taken it is refused `400 ValidationException` with the sentence the lifecycle words such
-/// a refusal with, and writes nothing. `UpdateReward` is `@idempotent` and binds a
-/// `@idempotencyToken` `ClientToken`, "a unique, case-sensitive identifier that you provide
-/// to ensure the idempotency of the request", which is recorded with the scores it was
-/// submitted under; a later submission repeating it, even carrying exactly the recorded
-/// scores, still asks for a transition already taken and is refused exactly as one under
-/// any other identifier is.
+/// a refusal with, and writes nothing — unless it is the RETRY of the submission the
+/// trajectory holds. `UpdateReward` is `@idempotent` and binds a `@idempotencyToken`
+/// `ClientToken`, "a unique, case-sensitive identifier that you provide to ensure the
+/// idempotency of the request", which is recorded with the scores it was submitted under: a
+/// submission carrying that same identifier and repeating exactly those scores asks for the
+/// state the trajectory is already in, so it is answered with the `200` that submission was
+/// answered and writes nothing either. A submission under another identifier, under none, or
+/// carrying other scores is a request to take a transition already taken and is refused.
 ///
 /// Rows span what the rule generalises over: how many scores the submission carries and
 /// their values (whole, fractional, zero, negative), the trajectory id's length (both
@@ -2951,7 +2998,7 @@ fn reward_retry_rows() -> Vec<RewardRetry> {
 /// submission's identifier and scores relate to the recorded ones — equal, equal but for
 /// case, fresh, absent, reordered, changed, or fewer.
 #[tokio::test]
-async fn a_repeated_reward_submission_is_refused_whatever_identifier_it_carries() {
+async fn a_later_reward_submission_is_served_only_as_the_retry_of_the_recorded_one() {
     for row in reward_retry_rows() {
         let case = row.case;
         let (engine, router) = mounted_service();
@@ -3003,11 +3050,14 @@ async fn a_repeated_reward_submission_is_refused_whatever_identifier_it_carries(
                 row.token,
             )
             .await;
-            let expected = (
-                400,
-                "ValidationException",
-                transition_sentence(&row.trajectory_id, "reward_received", "reward_received"),
-            );
+            let expected = match row.answer {
+                LaterAnswer::Replayed => (200, "", String::new()),
+                LaterAnswer::Refused(target, current) => (
+                    400,
+                    "ValidationException",
+                    transition_sentence(&row.trajectory_id, target, current),
+                ),
+            };
             assert_eq!(
                 (
                     reply.status,
@@ -3024,8 +3074,8 @@ async fn a_repeated_reward_submission_is_refused_whatever_identifier_it_carries(
                 reply.text()
             );
 
-            // The refused submission wrote nothing: the scores the
-            // next caller reads are the recorded ones.
+            // Neither answer wrote anything: the scores the next caller reads are the
+            // recorded ones.
             let after = recorded(&engine, &arn, &row.trajectory_id);
             assert_eq!(
                 after, before,
@@ -3122,9 +3172,11 @@ fn shared_token_store(
 
 /// RULE: a seal is served by the status of the trajectory the call names and by nothing
 /// another trajectory holds, so one identifier used across a store's rollouts seals each of
-/// them on its own record — each being a trajectory no seal of which the store holds — and
-/// every later seal of any of them is then refused by that trajectory's own status, whether
-/// it carries the identifier that rollout was sealed under or another.
+/// them on its own record — each being a trajectory no seal of which the store holds — and a
+/// later seal of any of them is then answered from that trajectory's own record: the retry
+/// of ITS recorded seal is answered with that seal's success, and a call carrying an
+/// identifier no seal of it was made under is refused by its status. Neither writes anything,
+/// to the trajectory it names or to any other holding that same identifier.
 ///
 /// Rows span WHICH record of one store a call is served by (a sibling
 /// trajectory of one job, the same trajectory id under another job, another job category,
@@ -3192,14 +3244,19 @@ async fn one_identifier_seals_each_rollout_on_its_own_record() {
 
     // No later seal of any rollout writes anything — not to the trajectory it names, and
     // not to any of the others holding that same identifier. The rows differ in the
-    // identifier the later call carries: the one that rollout was sealed under, and one no
-    // seal of it was made under; both ask a sealed trajectory to take a transition again
-    // and are refused by its status.
+    // identifier the later call carries: the one that rollout was sealed under, which makes
+    // the call the RETRY of that seal and is answered with its success, and one no seal of
+    // it was made under, which asks a sealed trajectory to take a transition again and is
+    // refused by its status.
     for row in &rows {
         let case = row.case;
         let sentence = seal_refusal_sentence(row.trajectory_id, row.sealed_with, row.sealed_with);
         for token in [RECORDED_TOKEN, FRESH_TOKEN] {
-            let expected = (400, "ValidationException", sentence.clone());
+            let expected = if token == RECORDED_TOKEN {
+                (200, "", String::new())
+            } else {
+                (400, "ValidationException", sentence.clone())
+            };
             for attempt in 1..=LATER_ATTEMPTS {
                 let reply = complete_rollout_with(
                     &router,
@@ -3348,10 +3405,12 @@ async fn rollout_at(
 /// not is refused the modelled `400 ValidationException` — the class the recorded behavior
 /// answers a transition the lifecycle does not admit with — carrying the sentence the
 /// lifecycle words such a refusal with, and it writes nothing. A caller is told WHICH
-/// transition was refused and the status the trajectory is actually in. The
-/// `@idempotencyToken` each of the two operations binds does not exempt such a call: it is
-/// recorded with the transition it was made under, so a later call repeating it is refused
-/// the same way a call carrying any other identifier is.
+/// transition was refused and the status the trajectory is actually in. The one call that
+/// escapes the refusal is the RETRY of the call a recorded transition was made under: the
+/// `@idempotencyToken` each of the two operations binds is recorded with that transition, so
+/// a call carrying it and asking for exactly the effect it had is answered with that call's
+/// own `200`, writing nothing — while a call carrying any other identifier, or carrying it
+/// for another effect, is refused.
 ///
 /// The grid spans what the rule generalises over: every status a stored trajectory can hold
 /// (in progress, sealed with either value of the modelled `CompletionStatus` enum, and
@@ -3359,7 +3418,8 @@ async fn rollout_at(
 /// status or carrying none at all, and a reward submission), each driven twice — under an
 /// identifier no transition of the trajectory was taken under, and under the identifier the
 /// seeding call of that same operation was made under. The two transitions the
-/// lifecycle admits answer 200; every other cell is the refusal, and writes nothing.
+/// lifecycle admits answer 200; the retries of a recorded call answer 200 and write nothing;
+/// every other cell is the refusal, and writes nothing.
 #[tokio::test]
 async fn a_refused_lifecycle_transition_is_answered_as_a_validation_error() {
     let arn = job_arn("aws", "us-east-1", "123456789012", "AgentRFT", "class-run");
@@ -3411,7 +3471,22 @@ async fn a_refused_lifecycle_transition_is_answered_as_a_validation_error() {
                     Lifecycle::Seal(_) => current == "in_progress",
                     Lifecycle::Reward => current == "ready",
                 };
-                let expected = if admitted {
+                // Past that, the call is served when it RETRIES the recorded one: it carries
+                // the identifier the seeding call of its own operation was made under and
+                // asks for exactly that call's effect — the terminal status the trajectory
+                // was sealed with (a seal the later scoring did not undo), or the one score
+                // the seeding submission recorded.
+                let sealed_with = match reached {
+                    Reached::InProgress => None,
+                    Reached::Sealed(status) => Some(status),
+                    Reached::Rewarded => Some("ready"),
+                };
+                let retried = token == seeding_token
+                    && match call {
+                        Lifecycle::Seal(_) => sealed_with == Some(target),
+                        Lifecycle::Reward => matches!(reached, Reached::Rewarded),
+                    };
+                let expected = if admitted || retried {
                     (200, "", String::new())
                 } else if matches!(call, Lifecycle::Seal(_)) {
                     (
@@ -3442,14 +3517,13 @@ async fn a_refused_lifecycle_transition_is_answered_as_a_validation_error() {
                     reply.text()
                 );
 
-                // A refused call wrote nothing: the trajectory the next caller reads is the
-                // one the seeding calls left.
+                // A call that was refused, and one answered as a retry, each wrote nothing:
+                // the trajectory the next caller reads is the one the seeding calls left.
                 if !admitted {
                     let after = recorded(&engine, &arn, trajectory_id);
                     assert_eq!(
                         after, before,
-                        "case {case:?}: expected the refused call to have written nothing, got \
-                         {after:?}"
+                        "case {case:?}: expected the call to have written nothing, got {after:?}"
                     );
                 }
             }

@@ -349,6 +349,10 @@ fn expected_rows(
 }
 
 /// Register every thing a case names and attach `principal` to each as the case states.
+///
+/// A principal holds at most ONE thing EXCLUSIVELY — `EXCLUSIVE_THING` makes its thing "the
+/// only thing that's attached to the principal" — so a case that attaches one principal to
+/// several things states an exclusive relation for at most one of them, and that one alone.
 async fn given_attachments(
     emulator: &Emulator,
     case: &str,
@@ -399,12 +403,12 @@ fn principal_cases() -> Vec<PrincipalCase> {
             }],
         },
         PrincipalCase {
-            case: "a certificate attached to three things, one of each type",
+            case: "a certificate attached to three things, none of them exclusively",
             form: PrincipalForm::Certificate,
             attachments: vec![
                 Attachment {
                     thing: "v2-mixed-z",
-                    thing_principal_type: Some(EXCLUSIVE),
+                    thing_principal_type: Some(NON_EXCLUSIVE),
                 },
                 Attachment {
                     thing: "v2-mixed-a",
@@ -426,7 +430,7 @@ fn principal_cases() -> Vec<PrincipalCase> {
                 },
                 Attachment {
                     thing: "v2-cognito-a",
-                    thing_principal_type: Some(EXCLUSIVE),
+                    thing_principal_type: None,
                 },
             ],
         },
@@ -500,11 +504,14 @@ async fn the_listing_reports_every_attachment_of_the_principal_with_its_recorded
 #[tokio::test]
 async fn the_thing_principal_type_selects_which_attachments_are_reported() {
     let emulator = Emulator::new();
-    let case = "a certificate attached to four things, two of each recorded type";
+    let case = "a certificate attached to four things, none of them exclusively";
+    // A principal holds at most ONE thing exclusively, so a principal attached to four
+    // things holds every one of them non-exclusively; the exclusive selection is then made
+    // by RE-RECORDING one of those attachments below.
     let attachments = [
         Attachment {
             thing: "v2-filter-d",
-            thing_principal_type: Some(EXCLUSIVE),
+            thing_principal_type: Some(NON_EXCLUSIVE),
         },
         Attachment {
             thing: "v2-filter-a",
@@ -516,7 +523,7 @@ async fn the_thing_principal_type_selects_which_attachments_are_reported() {
         },
         Attachment {
             thing: "v2-filter-b",
-            thing_principal_type: Some(EXCLUSIVE),
+            thing_principal_type: None,
         },
     ];
     let principal = emulator.create_certificate(case).await;
@@ -548,11 +555,10 @@ async fn the_thing_principal_type_selects_which_attachments_are_reported() {
         .await;
     assert_eq!(
         exclusive.rows(),
-        Some(vec![
-            ("v2-filter-a".to_string(), Some(EXCLUSIVE.to_string())),
-            ("v2-filter-b".to_string(), Some(EXCLUSIVE.to_string())),
-            ("v2-filter-d".to_string(), Some(EXCLUSIVE.to_string())),
-        ]),
+        Some(vec![(
+            "v2-filter-a".to_string(),
+            Some(EXCLUSIVE.to_string())
+        )]),
         "case {case:?}: a re-recorded attachment must follow its new type, got {exclusive:?}"
     );
 
@@ -564,7 +570,10 @@ async fn the_thing_principal_type_selects_which_attachments_are_reported() {
         .await;
     assert_eq!(
         non_exclusive.rows(),
-        Some(Vec::new()),
+        Some(vec![
+            ("v2-filter-b".to_string(), Some(NON_EXCLUSIVE.to_string())),
+            ("v2-filter-d".to_string(), Some(NON_EXCLUSIVE.to_string())),
+        ]),
         "case {case:?}: a detached attachment must leave the listing, got {non_exclusive:?}"
     );
 }
@@ -575,19 +584,17 @@ async fn the_thing_principal_type_selects_which_attachments_are_reported() {
 #[tokio::test]
 async fn the_pages_together_report_the_whole_selection() {
     let emulator = Emulator::new();
-    let case = "a certificate attached to five things, three of them exclusively";
+    let case = "a certificate attached to five things, one of them exclusively";
+    // The exclusive attachment is recorded LAST: a principal that already holds a thing
+    // exclusively takes no second one, so the four non-exclusive attachments are made first.
     let attachments = [
-        Attachment {
-            thing: "v2-page-e",
-            thing_principal_type: Some(EXCLUSIVE),
-        },
         Attachment {
             thing: "v2-page-b",
             thing_principal_type: Some(NON_EXCLUSIVE),
         },
         Attachment {
             thing: "v2-page-d",
-            thing_principal_type: Some(EXCLUSIVE),
+            thing_principal_type: Some(NON_EXCLUSIVE),
         },
         Attachment {
             thing: "v2-page-a",
@@ -595,6 +602,10 @@ async fn the_pages_together_report_the_whole_selection() {
         },
         Attachment {
             thing: "v2-page-c",
+            thing_principal_type: Some(NON_EXCLUSIVE),
+        },
+        Attachment {
+            thing: "v2-page-e",
             thing_principal_type: Some(EXCLUSIVE),
         },
     ];
@@ -742,12 +753,14 @@ async fn a_value_that_names_no_principal_of_the_account_is_refused() {
         &principal,
         &[
             Attachment {
-                thing: "v2-token-a",
-                thing_principal_type: Some(EXCLUSIVE),
-            },
-            Attachment {
                 thing: "v2-token-b",
                 thing_principal_type: Some(NON_EXCLUSIVE),
+            },
+            // Recorded last, for the reason the paging fixture records its exclusive
+            // attachment last.
+            Attachment {
+                thing: "v2-token-a",
+                thing_principal_type: Some(EXCLUSIVE),
             },
         ],
     )

@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The tag surface's `@pattern` dialect over the whole FAMILY and over values that miss the
-//! expression INSIDE it, end to end over the wire (the same `MultiServiceRouter` the
+//! The tag surface's `@pattern` rendering over the whole FAMILY and over values that miss
+//! the expression INSIDE it, end to end over the wire (the same `MultiServiceRouter` the
 //! emulator boots, through the harness in `canary_lifecycle`).
 //!
-//! `pattern_requirement_wording.rs` owns the rule itself — which expression a refusal names
-//! depends on whether the OPERATION declares `ValidationException` in its own modelled error
-//! set — and pins it over both families, every binding and values that break the declared
-//! expression at its ENDS. This suite extends the published half of it along two axes that
+//! `pattern_requirement_wording.rs` owns the rule itself — a refusal names the expression
+//! this service's request validator publishes, the declared one with the model's whole-value
+//! pair dropped — and pins it over both modelled error families, every binding and values
+//! that break the declared expression at its ENDS. This suite extends it along two axes that
 //! one does not reach:
 //!
 //! 1. **The whole family.** All three tagging operations — `TagResource`, `UntagResource` and
@@ -18,8 +18,8 @@
 //!    on one INNER part of `ResourceArn`'s expression — another service's namespace, a
 //!    resource type its `(canary|group)` alternation does not admit, an account that is not
 //!    twelve digits, a Region in the wrong shape, a name segment outside the charset of its
-//!    last run — is refused with the same published expression, so the dialect is a property
-//!    of the operation and not of where in the value the match failed.
+//!    last run — is refused with the same published expression, so the rendering does not
+//!    depend on where in the value the match failed.
 //!
 //! The expression is read out of the model this crate ships
 //! (`canary_lifecycle::declared_pattern`) and the published form comes from
@@ -89,7 +89,7 @@ async fn every_tagging_operation_states_the_published_expression_for_a_value_fai
 
     let declared = declared_pattern("ResourceArn");
     // The rows prove something only if the model's own expression carries the whole-value
-    // pair: that pair is the only difference between the two dialects.
+    // pair: that pair is what the published rendering drops.
     assert!(
         declared.starts_with('^') && declared.ends_with('$'),
         "case ResourceArn: the modelled pattern {declared:?} is not anchored, so this suite \

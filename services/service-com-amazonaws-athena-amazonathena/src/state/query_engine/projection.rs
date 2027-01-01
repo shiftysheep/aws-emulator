@@ -25,7 +25,7 @@
 //! expression has.
 
 use ::sqlparser::ast::{
-    BinaryOperator, DataType, Expr, Function, Query, Select, SelectItem, SetExpr,
+    BinaryOperator, CharacterLength, DataType, Expr, Function, Query, Select, SelectItem, SetExpr,
     Statement as SqlStatement, TableFactor, UnaryOperator, Value as SqlValue, Values,
     WildcardAdditionalOptions,
 };
@@ -71,7 +71,7 @@ const FIXED_RESULT_FUNCTIONS: &[(&str, ColumnType)] = &[
     // `from_iso8601_date(string) → date` and `date_format(timestamp, format) → varchar`.
     ("from_iso8601_timestamp", ColumnType::ZonedTimestamp),
     ("from_iso8601_date", ColumnType::Date),
-    ("date_format", ColumnType::VarChar),
+    ("date_format", ColumnType::UNBOUNDED_VARCHAR),
     // `date_parse(string, format) → timestamp` reads the other way, and
     // `from_unixtime(unixtime) → timestamp` names the instant a count of seconds since the
     // epoch addresses.
@@ -82,7 +82,7 @@ const FIXED_RESULT_FUNCTIONS: &[(&str, ColumnType)] = &[
     // `parse_datetime(string, format) → timestamp with time zone` reads one under it — the
     // zoned type for the same reason `from_iso8601_timestamp`'s is zoned, the reading
     // carrying the offset its text may state.
-    ("format_datetime", ColumnType::VarChar),
+    ("format_datetime", ColumnType::UNBOUNDED_VARCHAR),
     ("parse_datetime", ColumnType::ZonedTimestamp),
     // The COLLECTION readings of the same reference whose own signature fixes a type whatever
     // collection they are given (see [`super::trino_collections`]): `cardinality(x) → bigint`
@@ -94,7 +94,7 @@ const FIXED_RESULT_FUNCTIONS: &[(&str, ColumnType)] = &[
     ("cardinality", ColumnType::BigInt),
     ("array_position", ColumnType::BigInt),
     ("contains", ColumnType::Boolean),
-    ("array_join", ColumnType::VarChar),
+    ("array_join", ColumnType::UNBOUNDED_VARCHAR),
     // The readings of those same chapters whose result is itself a COLLECTION — `array_sort`,
     // `array_distinct` and `slice` answer an array of their argument's elements, and
     // `map_keys(x) → array(K)` and `map_values(x) → array(V)` answer the halves of a map's
@@ -152,28 +152,28 @@ const FIXED_RESULT_FUNCTIONS: &[(&str, ColumnType)] = &[
     ("codepoint", ColumnType::Integer),
     ("starts_with", ColumnType::Boolean),
     ("ends_with", ColumnType::Boolean),
-    ("lower", ColumnType::VarChar),
-    ("upper", ColumnType::VarChar),
-    ("lpad", ColumnType::VarChar),
-    ("rpad", ColumnType::VarChar),
-    ("reverse", ColumnType::VarChar),
-    ("split_part", ColumnType::VarChar),
-    ("chr", ColumnType::VarChar),
+    ("lower", ColumnType::UNBOUNDED_VARCHAR),
+    ("upper", ColumnType::UNBOUNDED_VARCHAR),
+    ("lpad", ColumnType::UNBOUNDED_VARCHAR),
+    ("rpad", ColumnType::UNBOUNDED_VARCHAR),
+    ("reverse", ColumnType::UNBOUNDED_VARCHAR),
+    ("split_part", ColumnType::UNBOUNDED_VARCHAR),
+    ("chr", ColumnType::UNBOUNDED_VARCHAR),
     ("split", ColumnType::Array),
     // The REGULAR-EXPRESSION readings: a match is a truth value, a count a whole number, an
     // extracted or replaced value character data, and the plural forms arrays.
     ("regexp_like", ColumnType::Boolean),
     ("regexp_count", ColumnType::BigInt),
-    ("regexp_extract", ColumnType::VarChar),
-    ("regexp_replace", ColumnType::VarChar),
+    ("regexp_extract", ColumnType::UNBOUNDED_VARCHAR),
+    ("regexp_replace", ColumnType::UNBOUNDED_VARCHAR),
     ("regexp_extract_all", ColumnType::Array),
     ("regexp_split", ColumnType::Array),
     // The JSON readings: `json_extract_scalar` and `json_format` answer character data,
     // `json_size` and `json_array_length` whole numbers, and the two truth-valued ones truth
     // values. `json_extract` and `json_parse` answer a JSON value, whose type is the type of
     // the value they found, which the values the engine produced already report.
-    ("json_extract_scalar", ColumnType::VarChar),
-    ("json_format", ColumnType::VarChar),
+    ("json_extract_scalar", ColumnType::UNBOUNDED_VARCHAR),
+    ("json_format", ColumnType::UNBOUNDED_VARCHAR),
     ("json_size", ColumnType::BigInt),
     ("json_array_length", ColumnType::BigInt),
     ("json_array_contains", ColumnType::Boolean),
@@ -533,6 +533,13 @@ fn widest(held: ColumnType, found: ColumnType) -> Option<ColumnType> {
                 scale,
             })
         }
+        (ColumnType::VarChar { length: held }, ColumnType::VarChar { length: found }) => {
+            // The common type of two character types holds every value of each: the longer of
+            // the two lengths, and the unbounded type where either is unbounded.
+            Some(ColumnType::VarChar {
+                length: held.zip(found).map(|(held, found)| held.max(found)),
+            })
+        }
         _ => None,
     }
 }
@@ -676,8 +683,16 @@ fn fixed_type_of_read(
                 declared_column_type(expression, source_types)
                     .filter(|declared| matches!(declared, ColumnType::Array))
             }),
-        Expr::Value(value) => matches!(value.value, SqlValue::Boolean(..))
-            .then_some(ColumnType::Boolean),
+        Expr::Value(value) => match &value.value {
+            SqlValue::Boolean(..) => Some(ColumnType::Boolean),
+            // A character LITERAL carries its own length: Athena's SQL, which is Trino's, types
+            // `'abc'` as `varchar(3)` — the type of the expression, not of the value the run
+            // produced — and that length is what a result column of it reports.
+            SqlValue::SingleQuotedString(text) => {
+                Some(ColumnType::varchar_of(text.chars().count()))
+            }
+            _ => None,
+        },
         // Every operator below answers a truth value: the comparisons, the logical
         // connectives and the tests a predicate is written with.
         Expr::BinaryOp { op, .. } if answers_a_truth_value(op) => Some(ColumnType::Boolean),
@@ -750,11 +765,14 @@ fn cast_type(data_type: &DataType) -> Option<ColumnType> {
         | DataType::Real
         | DataType::Double(..)
         | DataType::DoublePrecision => Some(ColumnType::Double),
-        DataType::Char(..)
-        | DataType::Varchar(..)
-        | DataType::CharVarying(..)
-        | DataType::Text
-        | DataType::String(..) => Some(ColumnType::VarChar),
+        // A cast to a CHARACTER type is typed by that type, carrying the LENGTH the cast names
+        // where it names one: `CAST(x AS varchar(13))` is a `varchar(13)`, and a cast to the
+        // unbounded `varchar` holds any length.
+        DataType::Char(length) | DataType::CharVarying(length) => {
+            Some(character_type(length.as_ref()))
+        }
+        DataType::Varchar(length) => Some(character_type(length.as_ref())),
+        DataType::Text | DataType::String(..) => Some(ColumnType::UNBOUNDED_VARCHAR),
         DataType::Binary(..) | DataType::Varbinary(..) | DataType::Blob(..) => {
             Some(ColumnType::VarBinary)
         }
@@ -771,6 +789,18 @@ fn cast_type(data_type: &DataType) -> Option<ColumnType> {
             })
         }
         _ => None,
+    }
+}
+
+/// The character type a declaration naming `length` has: the length it names where that is a
+/// count of characters, and the unbounded type where it names none, names `MAX`, or names a
+/// count no `ColumnInfo` length can carry.
+fn character_type(length: Option<&CharacterLength>) -> ColumnType {
+    match length {
+        Some(CharacterLength::IntegerLength { length, .. }) => {
+            ColumnType::varchar_of(usize::try_from(*length).unwrap_or(usize::MAX))
+        }
+        _ => ColumnType::UNBOUNDED_VARCHAR,
     }
 }
 
@@ -971,7 +1001,7 @@ mod tests {
             ("amount", Some(ColumnType::BigInt)),
             ("quantity", Some(ColumnType::Integer)),
             ("price", Some(ColumnType::Double)),
-            ("label", Some(ColumnType::VarChar)),
+            ("label", Some(ColumnType::UNBOUNDED_VARCHAR)),
             ("active", Some(ColumnType::Boolean)),
             // A name two of the objects declare differently carries no type.
             ("mixed", None),
@@ -1023,7 +1053,7 @@ mod tests {
             (
                 "the greatest of a character column",
                 "SELECT max(label) AS last FROM items",
-                vec![Some(ColumnType::VarChar)],
+                vec![Some(ColumnType::UNBOUNDED_VARCHAR)],
             ),
             (
                 "the greatest of a boolean column",

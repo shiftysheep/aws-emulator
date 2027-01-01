@@ -421,10 +421,13 @@ fn fixed_offset_secs(named: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     //! The grid's own rule, read off instants chosen here rather than off the wall clock: which
-    //! period a ROLLING range ends with. The end-to-end half — what an alarm then reports — is
+    //! period a range ends with, for either window an alarm may select its range with. The
+    //! end-to-end half — what an alarm then reports — is
     //! `tests/all/rolling_evaluation_grades_closed_periods.rs` and its neighbours.
 
     use super::*;
+    use crate::ops::types::{SlidingWindow, WallClockWindow};
+    use ::chrono::{Datelike, NaiveDateTime, Timelike, Weekday};
 
     /// The instant every row below is measured from: a whole number of weeks past the epoch, so it
     /// is a boundary of every period width an alarm may carry and the offsets in the table read as
@@ -570,6 +573,222 @@ mod tests {
                  granule it is in has been open ({}), got {lag}",
                 now - end
             );
+        }
+    }
+
+    /// How far apart two instants this grid computes may read and still be the same instant.
+    const TOLERANCE_SECS: f64 = 1e-6;
+
+    /// The period widths an alarm may be graded over: "Valid values are 10, 20, 30, and any
+    /// multiple of 60."
+    /// (`smithy_query(query="doc",shape="PutMetricAlarmInput",member="Period")`) — the three
+    /// sub-minute cadences, the minute itself, multiples of it, and the widest span an alarm may
+    /// be graded over, up to the week an aligned window lays on the calendar ([`WEEK_SECS`]).
+    const EVERY_PERIOD_SECS: &[f64] = &[
+        10.0, 20.0, 30.0, 60.0, 120.0, 300.0, 600.0, 3_600.0, 86_400.0, WEEK_SECS,
+    ];
+
+    /// How far into a period an evaluation runs, as a fraction of that period: on its boundary,
+    /// a hair past it, inside it and a hair short of the next one.
+    const PHASE_FRACTIONS: &[f64] = &[0.0, 0.000_01, 0.1, 0.5, 0.9, 0.999_99];
+
+    /// How far into a period an evaluation runs, in seconds: inside the storage granule a rolling
+    /// range's end moves in, and past it.
+    const PHASE_SECS: &[f64] = &[0.25, 1.0, 9.0, 59.0, 61.0];
+
+    /// The instants an evaluation of an alarm carrying `period` is run at here.
+    fn phases(period: f64) -> Vec<f64> {
+        PHASE_FRACTIONS
+            .iter()
+            .map(|fraction| BASE_SECS + fraction * period)
+            .chain(PHASE_SECS.iter().map(|secs| BASE_SECS + secs))
+            .collect()
+    }
+
+    /// The clock an ALIGNED window's boundaries are read on in one case below, named here so the
+    /// boundary a range ends on is checked against the CALENDAR rather than against the shift
+    /// arithmetic under test.
+    #[derive(Debug, Clone, Copy)]
+    enum Clock {
+        /// The zone a window naming none is read in: "If you don't specify a time zone, CloudWatch
+        /// uses `UTC`." (`WallClockWindow$Timezone`).
+        Utc,
+        /// A zone of the IANA database, read through that database.
+        Named(Tz),
+        /// A zone the case's identifier spells an offset out in, in seconds east of UTC — read off
+        /// that identifier here rather than parsed.
+        Offset(i32),
+    }
+
+    impl Clock {
+        /// What this clock reads at `secs`, as a local date and time the calendar can be asked
+        /// about.
+        fn reading(self, secs: f64) -> NaiveDateTime {
+            #[allow(clippy::cast_possible_truncation)]
+            let at = DateTime::from_timestamp(secs as i64, 0).expect("an instant the calendar holds");
+            match self {
+                Self::Utc => at.naive_utc(),
+                Self::Named(zone) => at.with_timezone(&zone).naive_local(),
+                Self::Offset(east) => at
+                    .with_timezone(&FixedOffset::east_opt(east).expect("a zone offset"))
+                    .naive_local(),
+            }
+        }
+    }
+
+    /// Whether `local` falls on a boundary a `period`-wide window repeats at on the clock that read
+    /// it, asked of the CALENDAR: an aligned range begins at "fixed clock boundaries that match the
+    /// alarm's period, such as the top of the hour, midnight, or the start of the calendar week"
+    /// (`WallClockWindow`), so a period that divides a day repeats at its own multiples of the
+    /// local day and a week-wide one begins where a calendar week does — midnight on Sunday.
+    fn on_a_clock_boundary(local: NaiveDateTime, period: f64) -> bool {
+        if period == WEEK_SECS {
+            return local.weekday() == Weekday::Sun && local.num_seconds_from_midnight() == 0;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let period = period as u32;
+        local.num_seconds_from_midnight().is_multiple_of(period)
+    }
+
+    /// The windows an alarm may select its evaluated range with, and the clock each ALIGNED one
+    /// lays its boundaries on (`None` for a window that lays them on no calendar at all): "Set
+    /// exactly one of its members, `SlidingWindow` or `WallClockWindow`. If you don't set
+    /// `EvaluationWindow`, the alarm uses a `SlidingWindow` by default." (`EvaluationWindow`), each
+    /// aligned one naming its zone in one of the three forms `WallClockWindow$Timezone` documents —
+    /// an IANA name (including one observing daylight saving and one half an hour off the hour), a
+    /// fixed offset, and an offset-prefixed identifier.
+    fn windows() -> Vec<(&'static str, Option<EvaluationWindow>, Option<Clock>)> {
+        let zone = |timezone: Option<&str>| {
+            Some(EvaluationWindow::WallClockWindow(WallClockWindow {
+                timezone: timezone.map(str::to_string),
+            }))
+        };
+        vec![
+            ("no evaluation window named", None, None),
+            (
+                "a sliding window named",
+                Some(EvaluationWindow::SlidingWindow(SlidingWindow {})),
+                None,
+            ),
+            (
+                "an aligned window naming no zone",
+                zone(None),
+                Some(Clock::Utc),
+            ),
+            (
+                "an aligned window in a zone that observes daylight saving",
+                zone(Some("America/New_York")),
+                Some(Clock::Named(Tz::America__New_York)),
+            ),
+            (
+                "an aligned window in a zone half an hour off the hour",
+                zone(Some("Asia/Kolkata")),
+                Some(Clock::Named(Tz::Asia__Kolkata)),
+            ),
+            (
+                "an aligned window stated as a fixed offset",
+                zone(Some("+05:30")),
+                Some(Clock::Offset(5 * 3_600 + 30 * 60)),
+            ),
+            (
+                "an aligned window stated as an offset-prefixed identifier",
+                zone(Some("UTC-08:00")),
+                Some(Clock::Offset(-8 * 3_600)),
+            ),
+        ]
+    }
+
+    /// RULE: NEITHER window grades a period the clock is still in, whatever width that period has
+    /// and wherever in it the evaluation runs. The range an evaluation reads ends at the NEWEST
+    /// boundary at or before the evaluation instant — the newest multiple of the storage granule
+    /// the series is read at for a rolling range, and the newest boundary its own period repeats at
+    /// on the window's clock for an aligned one — and the newest period graded, with the whole
+    /// look-back, is counted back from THAT end, never from the evaluation instant itself.
+    ///
+    /// The end is pinned to the clock here rather than to the grid: each case says where the
+    /// boundary lies independently of the arithmetic under test, so a range carried to the
+    /// evaluation instant fails its case.
+    #[test]
+    fn no_evaluation_window_grades_a_period_that_has_not_closed() {
+        for (window_case, window, clock) in windows() {
+            let alarm = MetricAlarm {
+                evaluation_window: window,
+                ..MetricAlarm::default()
+            };
+            for &period in EVERY_PERIOD_SECS {
+                for now in phases(period) {
+                    let case =
+                        format!("{window_case}, a {period}-second period evaluated at {now}");
+                    let grid = EvaluationGrid::of(&alarm, now);
+                    let end = grid.range_end(now, period);
+                    assert!(
+                        end <= now,
+                        "case {case:?}: the newest period graded has to end at or before the \
+                         evaluation instant, got a range ending {end}"
+                    );
+                    if let Some(clock) = clock {
+                        // An ALIGNED range ends on the newest boundary its period repeats at on
+                        // the window's own clock that the evaluation instant has passed: a
+                        // boundary of the calendar, and the newest one, since the next falls after
+                        // that instant.
+                        let local = clock.reading(end);
+                        assert!(
+                            on_a_clock_boundary(local, period),
+                            "case {case:?}: an aligned range ends on a boundary a {period}-second \
+                             period repeats at on its own clock, got {end}, which reads {local} \
+                             there"
+                        );
+                        assert!(
+                            now < end + period,
+                            "case {case:?}: and on the NEWEST such boundary the evaluation instant \
+                             has passed, so the next one ({}) must follow that instant, got a \
+                             range ending {end}",
+                            end + period
+                        );
+                    } else {
+                        // A ROLLING range ends at the newest boundary of the granule its series is
+                        // read at — the minute, or the alarm's own period where that is finer —
+                        // that the evaluation instant has passed, worked out from the clock rather
+                        // than from the grid.
+                        let granule = period.clamp(1.0, REGULAR_RESOLUTION_SECS);
+                        let expected = (now / granule).floor() * granule;
+                        assert!(
+                            (end - expected).abs() < TOLERANCE_SECS,
+                            "case {case:?}: a rolling range ends at the newest {granule}-second \
+                             granule boundary the evaluation instant has passed ({expected}), got \
+                             {end}"
+                        );
+                        assert!(
+                            now < end + granule,
+                            "case {case:?}: and at the NEWEST of them, so the next granule \
+                             boundary ({}) must follow the evaluation instant, got a range ending \
+                             {end}",
+                            end + granule
+                        );
+                    }
+                    // The newest period graded, and the whole look-back, are counted back from
+                    // that end.
+                    let newest_start = grid.window_start(now, 0, period);
+                    assert!(
+                        (newest_start + period - end).abs() < TOLERANCE_SECS,
+                        "case {case:?}: the newest period graded is one whole period wide, ending \
+                         at {end}, so it opens at {}, got {newest_start}",
+                        end - period
+                    );
+                    for evaluation_periods in 1..=4_usize {
+                        let start = grid.look_back_start(now, evaluation_periods, period);
+                        #[allow(clippy::cast_precision_loss)]
+                        let periods = evaluation_periods as f64;
+                        let expected = end - periods * period;
+                        assert!(
+                            (start - expected).abs() < TOLERANCE_SECS,
+                            "case {case:?}: a look-back of {evaluation_periods} periods is counted \
+                             back from the end of the newest period graded ({end}), so it opens at \
+                             {expected}, got {start}"
+                        );
+                    }
+                }
+            }
         }
     }
 }

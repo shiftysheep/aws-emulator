@@ -260,7 +260,7 @@ async fn a_rule_the_group_already_holds_is_refused_naming_that_rule() {
             case: "a protocol number from an IPv4 range, inbound",
             action: INGRESS,
             rule: Rule::new("47", None, Peer::Ipv4("10.1.0.0/16".to_string())),
-            descriptor: "peer: 10.1.0.0/16, 47, ALLOW".to_string(),
+            descriptor: "peer: 10.1.0.0/16, protocol: 47, ALLOW".to_string(),
         },
         DuplicateRow {
             // "Amazon Web Services canonicalizes IPv4 and IPv6 CIDRs … if you attempt to add

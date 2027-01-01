@@ -608,10 +608,10 @@ pub(crate) fn listed_members(reply: &Reply) -> Vec<String> {
 // CreateChannelMembership -> DescribeChannelMembership / ListChannelMemberships
 // ---------------------------------------------------------------------------
 
-/// RULE: the identity that creates a channel is its first member and its first moderator,
-/// and `CreateChannelMembership` adds a member the channel then reports through
-/// `DescribeChannelMembership` and `ListChannelMemberships` — a DEFAULT member always, a
-/// HIDDEN member only to a listing that asks for that type.
+/// RULE: the identity that creates a channel naming no participants of its own is its first
+/// member and its first moderator, and `CreateChannelMembership` adds a member the channel
+/// then reports through `DescribeChannelMembership` and `ListChannelMemberships` — a DEFAULT
+/// member always, a HIDDEN member only to a listing that asks for that type.
 ///
 /// The rows span both `ChannelMembershipType` values, both `ChannelMode` values and both
 /// `ChannelPrivacy` values: the membership set does not depend on either of the latter.

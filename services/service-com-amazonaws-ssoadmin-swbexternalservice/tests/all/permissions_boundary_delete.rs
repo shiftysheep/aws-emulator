@@ -534,16 +534,20 @@ async fn an_unknown_instance_or_permission_set_is_not_found() {
     .await;
     assert_eq!(status, 200, "the put expected 200, got {status} {body}");
 
-    let mut rows: Vec<(String, String, String)> = vec![
+    // Each row names its expected wire code: the instance decision is the authorization
+    // one, the permission-set lookup is the not-found one.
+    let mut rows: Vec<(String, String, String, &str)> = vec![
         (
             "an InstanceArn no instance is held under".to_string(),
             UNKNOWN_INSTANCE_ARN.to_string(),
             present.clone(),
+            "AccessDeniedException",
         ),
         (
             "a PermissionSetArn never minted".to_string(),
             instance_arn.clone(),
             UNKNOWN_PERMISSION_SET_ARN.to_string(),
+            "ResourceNotFoundException",
         ),
     ];
 
@@ -563,17 +567,12 @@ async fn an_unknown_instance_or_permission_set_is_not_found() {
         "a deleted PermissionSetArn".to_string(),
         instance_arn.clone(),
         gone,
+        "ResourceNotFoundException",
     ));
 
-    for (label, instance, permission_set) in rows {
+    for (label, instance, permission_set, expected) in rows {
         let (status, body) = delete_boundary(&router, &instance, &permission_set).await;
-        assert_refused(
-            &label,
-            "the delete",
-            "ResourceNotFoundException",
-            status,
-            &body,
-        );
+        assert_refused(&label, "the delete", expected, status, &body);
     }
 
     // And the refusals changed nothing: the present permission set still carries its

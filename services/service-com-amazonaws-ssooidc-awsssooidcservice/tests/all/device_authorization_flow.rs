@@ -17,8 +17,8 @@ use service_com_amazonaws_ssoadmin_swbexternalservice as identity_center;
 use service_com_amazonaws_ssooidc_awsssooidcservice as ssooidc;
 use ssooidc::state::{
     ACCESS_TOKEN_EXPIRES_IN, CLIENT_SECRET_LIFETIME, DESCRIPTION_INVALID_DEVICE_CODE,
-    DESCRIPTION_INVALID_START_URL, DESCRIPTION_SCOPES_REQUIRED, DESCRIPTION_START_URL_REQUIRED,
-    DESCRIPTION_UNRESOLVED_INSTANCE, DESCRIPTION_UNSUPPORTED_GRANT_TYPE, DEVICE_CODE_EXPIRES_IN,
+    DESCRIPTION_INVALID_REQUEST, DESCRIPTION_INVALID_START_URL, DESCRIPTION_SCOPES_REQUIRED,
+    DESCRIPTION_START_URL_REQUIRED, DESCRIPTION_UNRESOLVED_INSTANCE, DEVICE_CODE_EXPIRES_IN,
     DEVICE_CODE_INTERVAL, GRANT_TYPE_AUTHORIZATION_CODE, GRANT_TYPE_DEVICE_CODE,
     GRANT_TYPE_REFRESH_TOKEN, REFRESH_TOKEN_EXPIRES_IN, SUPPORTED_GRANT_TYPES, TOKEN_TYPE_BEARER,
 };
@@ -218,12 +218,27 @@ pub(crate) fn text(body: &Value, member: &str) -> String {
         .to_string()
 }
 
-/// The modeled error shape a failure response names (`__type`).
+/// The modeled error shape a FRAMEWORK error body names (`__type`): the router's own
+/// refusals — an unclaimed request, an unauthenticated one — are rendered in the
+/// protocol's JSON envelope, which names the shape there.
+///
+/// A MODELED error of this service is not: its body is the OAuth 2.0 error object the
+/// endpoint serves (`error`, `error_description`), and the shape it is travels in the
+/// `x-amzn-ErrorType` header, read through [`Emulator::post_with_error_type`].
 pub(crate) fn error_shape(body: &Value) -> String {
     body["__type"]
         .as_str()
         .unwrap_or_else(|| panic!("expected a `__type` in {body}"))
         .to_string()
+}
+
+/// Assert that `error_type`, the `x-amzn-ErrorType` header of a refusal, names
+/// `expected_shape` — the one place a modeled error of this service names its shape.
+pub(crate) fn assert_error_shape(case: &str, error_type: Option<&str>, expected_shape: &str) {
+    assert!(
+        error_type.is_some_and(|named| named.contains(expected_shape)),
+        "case {case:?}: expected the {expected_shape} error-type header, got {error_type:?}"
+    );
 }
 
 fn now_epoch_seconds() -> i64 {
@@ -269,8 +284,10 @@ pub(crate) async fn device_flow_token(
     token
 }
 
-/// Assert a failure: the HTTP status, the modeled shape, and the OAuth 2.0 `error`
-/// code the model documents for that shape.
+/// Assert a failure: the HTTP status, the OAuth 2.0 `error` code the model documents
+/// for the shape expected, and that the body names no error shape at all — a modeled
+/// error of this endpoint is the OAuth error object, and the shape it is travels in the
+/// `x-amzn-ErrorType` header, asserted with [`assert_error_shape`] where a case reads it.
 pub(crate) fn assert_failure(
     case: &str,
     status: u16,
@@ -284,8 +301,9 @@ pub(crate) fn assert_failure(
         "case {case:?}: expected HTTP {expected_status}, got {status} with {body}"
     );
     assert!(
-        error_shape(body).contains(expected_shape),
-        "case {case:?}: expected the {expected_shape} shape, got {body}"
+        body.get("__type").is_none(),
+        "case {case:?}: the body of a modeled error carries only the members the error \
+         shape models, so it must not name {expected_shape} in it, got {body}"
     );
     assert_eq!(
         body["error"].as_str(),
@@ -468,8 +486,9 @@ async fn register_client_mints_a_distinct_persisted_pair_for_every_registration(
 }
 
 /// RULE: RegisterClient refuses a registration whose metadata is outside what the
-/// model documents — a `clientType` other than `public`, and a `clientName` no
-/// registration can be recorded under — each with the modeled error for that member.
+/// model documents — a `clientType` naming a client class other than `public`, however
+/// it is spelled, and a `clientName` no registration can be recorded under — each with
+/// the modeled error for that member.
 #[tokio::test]
 async fn register_client_refuses_metadata_outside_the_documented_rules() {
     let emulator = Emulator::new();
@@ -496,8 +515,8 @@ async fn register_client_refuses_metadata_outside_the_documented_rules() {
             "invalid_client_metadata",
         ),
         (
-            "clientType in another case",
-            json!({"clientName": "demo", "clientType": "PUBLIC"}),
+            "a clientType that is `public` with a suffix",
+            json!({"clientName": "demo", "clientType": "public-application"}),
             400,
             "InvalidClientMetadataException",
             "invalid_client_metadata",
@@ -923,8 +942,8 @@ async fn create_token_answers_each_grant_from_the_state_it_resolves() {
                 "grantType": "client_credentials",
             }),
             400,
-            "UnsupportedGrantTypeException",
-            "unsupported_grant_type",
+            "InvalidRequestException",
+            "invalid_request",
         ),
         (
             "the password grant",
@@ -934,15 +953,15 @@ async fn create_token_answers_each_grant_from_the_state_it_resolves() {
                 "grantType": "password",
             }),
             400,
-            "UnsupportedGrantTypeException",
-            "unsupported_grant_type",
+            "InvalidRequestException",
+            "invalid_request",
         ),
         (
             "an empty grant type",
             json!({"clientId": client_id, "clientSecret": client_secret, "grantType": ""}),
             400,
-            "UnsupportedGrantTypeException",
-            "unsupported_grant_type",
+            "InvalidRequestException",
+            "invalid_request",
         ),
         (
             "the device-code grant with no device code",
@@ -1011,8 +1030,8 @@ async fn create_token_answers_each_grant_from_the_state_it_resolves() {
                 "redirectUri": "http://127.0.0.1:52000/oauth/callback",
             }),
             400,
-            "InvalidGrantException",
-            "invalid_grant",
+            "InvalidRequestException",
+            "invalid_request",
         ),
     ];
 
@@ -1645,7 +1664,8 @@ async fn register_client_records_every_grant_type_it_is_handed() {
         );
 
         // The per-grant refusal belongs to the token endpoint: every declared grant
-        // this API does not serve is the unsupported grant type there.
+        // this API does not serve asks that endpoint for something it does not do,
+        // whatever the registration declared.
         for unserved in grant_types
             .iter()
             .filter(|grant| !SUPPORTED_GRANT_TYPES.contains(&grant.as_str()))
@@ -1663,12 +1683,12 @@ async fn register_client_records_every_grant_type_it_is_handed() {
                 status,
                 &refused,
                 400,
-                "UnsupportedGrantTypeException",
-                "unsupported_grant_type",
+                "InvalidRequestException",
+                "invalid_request",
             );
             assert_eq!(
                 refused["error_description"].as_str(),
-                Some(DESCRIPTION_UNSUPPORTED_GRANT_TYPE),
+                Some(DESCRIPTION_INVALID_REQUEST),
                 "case {case:?}: expected the fixed text of that class, got {refused}"
             );
         }

@@ -330,6 +330,76 @@ pub const PROVISIONED_IOPS_VOLUME_TYPES: [&str; 3] = ["io1", "io2", "io2a"];
 /// `Iops` a request may omit for the documented default ([`DEFAULT_GP3_IOPS`]).
 pub const THROUGHPUT_VOLUME_TYPES: [&str; 2] = ["gp3", "gp3a"];
 
+/// The volume types a BOOT volume may be of, in the order EC2 lists them when it refuses one
+/// that may not.
+///
+/// "Throughput Optimized HDD (st1) and Cold HDD (sc1) volumes can't be used as boot volumes"
+/// (`CreateVolumeRequest$VolumeType`): the two HDD types are the ones a root device cannot
+/// carry, so this catalog is the modelled `VolumeType` enum
+/// ([`crate::ops::types::VOLUME_TYPE_VALUES`]) less those two. The ORDER is EC2's own, the one
+/// its refusal sentence lists them in ([`boot_volume_type_unsupported_message`]) rather than
+/// the catalog's alphabetical one.
+pub const BOOT_VOLUME_TYPES: [&str; 7] =
+    ["standard", "io1", "gp2", "io2", "gp3", "gp3a", "io2a"];
+
+/// Whether a ROOT device may be a volume of `volume_type`: the ONE reading of
+/// [`BOOT_VOLUME_TYPES`], so every launch path that resolves a root device asks the same
+/// question.
+pub fn volume_type_can_boot(volume_type: &str) -> bool {
+    BOOT_VOLUME_TYPES.contains(&volume_type)
+}
+
+/// EC2's code for a root device whose volume type cannot be a boot volume. The model declares
+/// no error shapes for any operation of this service, so what a caller branches on is this
+/// code.
+pub const BOOT_FOR_VOLUME_TYPE_UNSUPPORTED: &str = "BootForVolumeTypeUnsupported";
+
+/// How EC2 states that refusal: the type the request asked for and the catalog of the types a
+/// boot volume may be of, in the one order EC2 lists them
+/// ([`BOOT_VOLUME_TYPES`], comma-separated with no spaces), around fixed text.
+pub fn boot_volume_type_unsupported_message(volume_type: &str) -> String {
+    format!(
+        "The {volume_type} volume type cannot be used for boot volumes. \
+         Please use a supported boot volume type: {}.",
+        BOOT_VOLUME_TYPES.join(",")
+    )
+}
+
+/// Refuse the root device `root_device` — the Amazon EBS device ONE LAUNCH would create for
+/// the instance's ROOT device, as that launch resolved it — when its volume type is not one a
+/// boot volume may be of; `Ok(())` for every other launch, the one that creates no root volume
+/// at all included.
+///
+/// "When you launch an instance, the root device volume […] contains the image used to boot
+/// the instance", and "Throughput Optimized HDD (st1) and Cold HDD (sc1) volumes can't be used
+/// as boot volumes" (`CreateVolumeRequest$VolumeType`): a launch whose ROOT device would be
+/// one of those types names an instance that could never boot, so it is refused with
+/// [`BOOT_FOR_VOLUME_TYPE_UNSUPPORTED`] before anything is created — and the DATA devices
+/// beside it are not asked, a volume that is not booted from being free to be of any type.
+///
+/// The device judged is the one the launch would really create, which is why this is asked of
+/// the RESOLVED root device
+/// ([`ComAmazonawsEc2Amazonec2State::launch_root_block_device`]): a type that reached the
+/// launch from the AMI's own mapping or from a launch template version is held to this rule
+/// exactly as one the request spelled out is, and a device naming no type at all is the
+/// documented default ([`DEFAULT_VOLUME_TYPE`]), which boots.
+pub fn refuse_unbootable_root_volume_type<E>(
+    root_device: Option<&EbsBlockDevice>,
+) -> Result<(), Scaffolded<E>> {
+    let Some(ebs) = root_device else {
+        return Ok(());
+    };
+    let volume_type = ebs.volume_type.as_deref().unwrap_or(DEFAULT_VOLUME_TYPE);
+    if volume_type_can_boot(volume_type) {
+        return Ok(());
+    }
+    Err(Scaffolded::service_error(
+        BOOT_FOR_VOLUME_TYPE_UNSUPPORTED,
+        400,
+        boot_volume_type_unsupported_message(volume_type),
+    ))
+}
+
 /// Whether a volume of `volume_type` provisions throughput: the ONE reading of
 /// [`THROUGHPUT_VOLUME_TYPES`], so the create, the copy, the modify and the launch path
 /// cannot each decide the question for themselves.
@@ -443,15 +513,33 @@ pub const MAX_THROUGHPUT_MIB_PER_IOPS: f64 = 0.25;
 /// The most IOPS one GiB of a volume may carry, per volume type whose IOPS a request
 /// provisions outright ([`PROVISIONED_IOPS_VOLUME_TYPES`]), as `(type, IOPS per GiB)`.
 ///
-/// Source: the Amazon EBS User Guide's "Provisioned IOPS SSD volumes" ratios of provisioned
-/// IOPS to the volume's size in GiB — io1 "a maximum ratio of 50:1", io2 (which that guide
-/// now describes as io2 Block Express throughout) "a maximum ratio of 1,000:1". A type absent
-/// from this table is bounded by its IOPS range alone ([`VOLUME_IOPS_RANGES`]): the types that
-/// provision throughput carry a documented default every size of them is given
-/// ([`DEFAULT_GP3_IOPS`]) rather than a figure the request has to provision, and the rest
-/// provision no IOPS at all.
-pub const VOLUME_IOPS_PER_GIB_MAXIMA: [(&str, i32); 3] =
-    [("io1", 50), ("io2", 1_000), ("io2a", 1_000)];
+/// Source: the Amazon EBS User Guide's ratios of provisioned IOPS to the volume's size in
+/// GiB — the "Provisioned IOPS SSD volumes" ones for io1 ("a maximum ratio of 50:1") and io2
+/// (which that guide now describes as io2 Block Express throughout, "a maximum ratio of
+/// 1,000:1"), and the "General Purpose SSD volumes" one for gp3 ("a maximum ratio of 500:1"),
+/// which a volume may exceed only up to the baseline its type includes at any size
+/// ([`volume_included_iops`]). A type absent from this table is bounded by its IOPS range
+/// alone ([`VOLUME_IOPS_RANGES`]): the guide publishes no ratio for it, and the rest provision
+/// no IOPS at all.
+pub const VOLUME_IOPS_PER_GIB_MAXIMA: [(&str, i32); 4] =
+    [("gp3", 500), ("io1", 50), ("io2", 1_000), ("io2a", 1_000)];
+
+/// The IOPS a volume of `volume_type` carries whatever its size, which the ratio per GiB of
+/// [`VOLUME_IOPS_PER_GIB_MAXIMA`] is therefore read ON TOP of.
+///
+/// A type that provisions throughput is given a documented default at EVERY size — "gp3: 3,000
+/// (default)" (`CreateVolumeRequest$Iops`), which a one-GiB volume of that type is created
+/// with as readily as a one-tebibyte one ([`default_volume_iops`]) — so that figure is
+/// included rather than earned per GiB, and asking for it is never above the type's ratio. A
+/// type whose IOPS a request provisions outright includes none: every one of them is measured
+/// against the size the volume has.
+pub fn volume_included_iops(volume_type: &str) -> i32 {
+    if provisions_throughput(volume_type) {
+        DEFAULT_GP3_IOPS
+    } else {
+        0
+    }
+}
 
 /// The most IOPS one GiB of a `volume_type` volume may carry, or `None` for a type
 /// [`VOLUME_IOPS_PER_GIB_MAXIMA`] publishes no ratio for.
@@ -473,11 +561,11 @@ pub fn volume_iops_per_gib_maximum(volume_type: &str) -> Option<i32> {
 ///
 /// Shared by every operation that provisions a volume's performance — the create, the copy
 /// and the modify — because a configuration has to hold together however it is asked for: the
-/// ratio each sentence states is computed from the figures the REQUEST would leave the volume
-/// with and reported to six decimal places beside the maximum in the same form, while the
-/// comparisons themselves are made in whole IOPS and MiB/s, so a volume exactly at either
-/// bound is accepted. A size of zero or less has no ratio to report and is refused by the
-/// size rule instead.
+/// IOPS sentence states the ratio the REQUEST asks for to six decimal places and the type's
+/// published maximum as a bare integer, and the throughput one states both figures to six
+/// decimal places, while the comparisons themselves are made in whole IOPS and MiB/s, so a
+/// volume exactly at either bound is accepted. A size of zero or less has no ratio to report
+/// and is refused by the size rule instead.
 pub fn volume_performance_refusal<E>(
     volume_type: &str,
     size: i32,
@@ -485,12 +573,19 @@ pub fn volume_performance_refusal<E>(
     throughput: Option<i32>,
 ) -> Option<Scaffolded<E>> {
     if let (Some(iops), Some(maximum)) = (iops, volume_iops_per_gib_maximum(volume_type)) {
-        if size > 0 && i64::from(iops) > i64::from(size) * i64::from(maximum) {
+        // What the size EARNS at the type's ratio, or the IOPS the type includes at any size
+        // where that is more ([`volume_included_iops`]) — so a small volume of a type with an
+        // included baseline is held to that baseline rather than to a ratio it was never
+        // measured against.
+        let allowance =
+            (i64::from(size) * i64::from(maximum)).max(i64::from(volume_included_iops(volume_type)));
+        if size > 0 && i64::from(iops) > allowance {
             let ratio = f64::from(iops) / f64::from(size);
-            let maximum = f64::from(maximum);
+            // The sentence ENDS at the maximum, which is stated as the bare integer the type
+            // publishes: that is how AWS words this class, and the recorded refusals of both
+            // the create and the modify carry it.
             return Some(invalid_parameter_value(format!(
-                "Iops to volume size ratio of {ratio:.6} is too high; \
-                 maximum is {maximum:.6} IOPS per GiB"
+                "Iops to volume size ratio of {ratio:.6} is too high; maximum is {maximum}"
             )));
         }
     }
@@ -1488,7 +1583,9 @@ pub const VOLUME_IDS_PARAMETER: &str = "volumes";
 /// handed that identifier out. An operation whose OWN recorded refusal of a fabricated
 /// long-form id is the malformed class reads the decode clause
 /// ([`ComAmazonawsEc2Amazonec2State::long_form_id_was_never_issued`]) on top of this reader,
-/// the way `CopyVolumes` does; the printed form itself has one definition either way.
+/// the way `CopyVolumes` and `CreateSnapshot` do — through
+/// [`ComAmazonawsEc2Amazonec2State::volume_id_is_readable`], the one statement of that wider
+/// reading; the printed form itself has one definition either way.
 ///
 /// The rule itself is [`issued_id_is_well_formed`] — the reading `DescribeVolumes` already
 /// holds its `VolumeIds` entries to, and the one every resource kind recorded refusing a
@@ -1496,6 +1593,53 @@ pub const VOLUME_IDS_PARAMETER: &str = "volumes";
 /// place; only the prefix is this function's own.
 pub fn volume_id_is_well_formed(id: &str) -> bool {
     issued_id_is_well_formed(VOLUME_ID_PREFIX, id)
+}
+
+impl ComAmazonawsEc2Amazonec2State {
+    /// Whether this service can READ `volume_id` as a volume id at all: the printed forms EC2
+    /// has issued volume ids in ([`volume_id_is_well_formed`]) PLUS the DECODE EC2 makes of a
+    /// long-form id before it resolves anything — a long-form value whose obfuscated identifier
+    /// this service never issued names no volume it could ever have held
+    /// ([`ComAmazonawsEc2Amazonec2State::long_form_id_was_never_issued`], where that clause and
+    /// its reasoning live), the `vol-0123456789abcdef0` shape documentation examples and
+    /// hand-written probes reach for.
+    ///
+    /// The retired SHORT form carries no identifier to decode, and neither does a long-form
+    /// identifier inside the run this service's mint allots from, so each of those is LOOKED UP
+    /// and reported as a volume that does not exist — which is what keeps the not-found half of
+    /// the pair reachable for a volume the account held and deleted.
+    ///
+    /// The ONE statement of that reading, so the operations recorded taking it cannot disagree
+    /// about which values they can read: `CreateSnapshot` and `CopyVolumes` both ask it, each
+    /// wording the unreadable half the way its own recorded refusal does. Which reading an
+    /// operation takes is a fact of that operation, recorded with it, the way it is for a
+    /// security group id ([`ComAmazonawsEc2Amazonec2State::security_group_id_is_readable`]):
+    /// every other reader of a `VolumeId` in this crate keeps [`volume_id_is_well_formed`], the
+    /// screen its own recorded refusals carry — `AttachVolume` among them, whose fixture records
+    /// a 17-digit value of the printed form as a volume that does not exist.
+    pub fn volume_id_is_readable(&self, volume_id: &str) -> bool {
+        volume_id_is_well_formed(volume_id) && !self.long_form_id_was_never_issued(volume_id)
+    }
+}
+
+/// Refuse a value `AttachVolume` cannot read as a volume id: HTTP 400
+/// [`INVALID_PARAMETER_VALUE`] with the volume id kind's own malformed sentence, `The volume ID
+/// '<the value sent>' is malformed` ([`malformed_volume_id_message`]).
+///
+/// EC2 answers a bad id in one of two classes, and WHICH one belongs to the OPERATION rather
+/// than to the id kind ([`invalid_id_parameter_value`] states that split): the one recorded
+/// refusal of a volume id this attach answers carries the PARAMETER layer's code with the
+/// KIND's sentence, where the operations whose subject is the volume itself answer the kind's
+/// own [`INVALID_VOLUME_ID_MALFORMED`] ([`invalid_volume_id_malformed`]) and `CreateSnapshot`
+/// answers that code with the parameter layer's sentence. The sentence has one definition for
+/// the kind, so the two classes cannot word it two ways.
+///
+/// WHICH values this is answered for is the volume id kind's one reading of its printed form
+/// ([`volume_id_is_well_formed`]) and nothing beyond it — the fixture that records this attach's
+/// refusals answers a 17-digit value of that form as a volume that does not exist, so a clause
+/// that refused more would report a volume EC2 could have issued as unreadable.
+pub fn attach_volume_unreadable_volume_id<E>(volume_id: &str) -> crate::scaffolded::Scaffolded<E> {
+    invalid_parameter_value(malformed_volume_id_message(volume_id))
 }
 
 /// The sentence EC2 words for a request that asks for Multi-Attach on a volume type that

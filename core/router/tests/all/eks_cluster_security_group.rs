@@ -17,13 +17,13 @@
 //!   cluster's group alone. Rows span which VPC the subnets sit in (two the client
 //!   created and the account's own default one), how many subnets a create names, and the
 //!   characters a cluster name is built from — the group's name is built out of it.
-//! * THE WRAPPED TAIL OF A PEER'S REFUSAL. When EKS refuses a create because a call it
-//!   made to EC2 on the caller's behalf failed, the message carries that call's whole
-//!   wrapped form: the service, the HTTP status, the error code, the id of the call and
-//!   the proxy it went through. Rows span both creates that resolve subnets
-//!   (`CreateCluster`, `CreateNodegroup`) and both of EC2's subnet-id forms, and two
-//!   refusals are compared to each other: a request id names ONE call, so two refusals do
-//!   not share one.
+//! * THE SENTENCE A SUBNET REFUSAL CARRIES. When EKS refuses a create because an id in its
+//!   subnet list resolves to no subnet of the account, the message is Amazon EKS's own
+//!   sentence about that id and nothing more: none of the EC2 call it made on the caller's
+//!   behalf — not the service, its status, its error code, its request id or its proxy —
+//!   is in it. Rows span both creates that resolve subnets (`CreateCluster`,
+//!   `CreateNodegroup`) and both of EC2's subnet-id forms, and two identical requests are
+//!   compared to each other: nothing in the sentence is drawn per call.
 //!
 //! Assembling the whole router costs stack (see `boot_serve.rs`), so it is built — and
 //! the requests driven — on a sized thread.
@@ -454,12 +454,9 @@ fn eks_mints_the_cluster_security_group_in_ec2_and_releases_it_on_delete() {
     });
 }
 
-/// The wrapped tail of the refusal EKS answers when the EC2 call it made on the caller's
-/// behalf failed: `(Service: …; Status Code: …; Error Code: …; Request ID: …; Proxy: …)`.
-///
-/// The request id is a per-call value, so it is checked for its shape and for being
-/// distinct between two refusals rather than compared to a literal.
-fn assert_wrapped_tail(case: &str, unresolved: &str, answer: &Answer) -> String {
+/// The refusal EKS answers when an id in a request's subnet list resolves to no subnet of
+/// the account: Amazon EKS's OWN sentence naming that id, and nothing after it.
+fn assert_subnet_sentence(case: &str, unresolved: &str, answer: &Answer) {
     assert_eq!(
         (answer.status, answer.error_type.as_deref()),
         (400, Some("InvalidParameterException")),
@@ -467,35 +464,24 @@ fn assert_wrapped_tail(case: &str, unresolved: &str, answer: &Answer) -> String 
          got {answer:?}"
     );
     let message = answer.message();
-    let head = format!(
-        "The subnet ID '{unresolved}' does not exist (Service: AmazonEC2; Status Code: 400; \
-         Error Code: {EC2_NOT_FOUND_CODE}; Request ID: "
+    assert_eq!(
+        message,
+        format!("The subnet ID '{unresolved}' does not exist"),
+        "case {case:?}: the refusal must be EKS's own sentence about the id, got {message:?}"
     );
-    let tail = "; Proxy: null)";
-    assert!(
-        message.starts_with(&head),
-        "case {case:?}: the refusal must carry EC2's wrapped head {head:?}, got {message:?}"
-    );
-    assert!(
-        message.ends_with(tail),
-        "case {case:?}: the wrapped form must end {tail:?}, got {message:?}"
-    );
-    let request_id = message[head.len()..message.len() - tail.len()].to_string();
-    // A request id is a UUID: 32 hex digits in five hyphenated groups.
-    assert!(
-        request_id.len() == 36
-            && request_id
-                .bytes()
-                .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
-            && request_id.matches('-').count() == 4,
-        "case {case:?}: the wrapped tail must name the inner call's request id, \
-         got {request_id:?} in {message:?}"
-    );
-    request_id
+    // Nothing of the EC2 call this service made on the caller's behalf is in it: not the
+    // service, not the code it answered under, and no per-call request id.
+    for leaked in ["(Service:", "Status Code:", EC2_NOT_FOUND_CODE, "Request ID:", "Proxy:"] {
+        assert!(
+            !message.contains(leaked),
+            "case {case:?}: the refusal must carry no inner-call diagnostic, but \
+             {leaked:?} appears in {message:?}"
+        );
+    }
 }
 
 #[test]
-fn a_refusal_that_carries_an_ec2_failure_carries_its_whole_wrapped_form() {
+fn a_refusal_that_carries_an_ec2_failure_states_only_the_sentence_about_the_subnet() {
     crate::sized_thread::on_a_sized_thread("eks-wrapped-ec2-refusal", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
@@ -546,7 +532,6 @@ fn a_refusal_that_carries_an_ec2_failure_carries_its_whole_wrapped_form() {
 
             // Both of EC2's subnet-id forms (`^subnet-[0-9a-f]{8,}$`: 8 and 17 hex
             // digits), on both creates that resolve subnets against EC2.
-            let mut request_ids: Vec<String> = Vec::new();
             for (index, unresolved) in ["subnet-0badf00d", "subnet-00000000deadbeef1"]
                 .into_iter()
                 .enumerate()
@@ -562,7 +547,7 @@ fn a_refusal_that_carries_an_ec2_failure_carries_its_whole_wrapped_form() {
                         &[held[0].clone(), unresolved.to_string()],
                     )),
                 );
-                request_ids.push(assert_wrapped_tail(&case, unresolved, &answer));
+                assert_subnet_sentence(&case, unresolved, &answer);
 
                 let case = format!("CreateNodegroup naming {unresolved}");
                 let answer = eks(
@@ -576,16 +561,29 @@ fn a_refusal_that_carries_an_ec2_failure_carries_its_whole_wrapped_form() {
                         "subnets": [held[0].clone(), unresolved.to_string()],
                     })),
                 );
-                request_ids.push(assert_wrapped_tail(&case, unresolved, &answer));
+                assert_subnet_sentence(&case, unresolved, &answer);
             }
 
-            // A request id names ONE call, so no two of these refusals share one.
-            let distinct: std::collections::BTreeSet<&str> =
-                request_ids.iter().map(String::as_str).collect();
+            // The same request refused twice is refused with the SAME sentence: nothing
+            // in it is drawn per call.
+            let twice: Vec<String> = (0..2)
+                .map(|_| {
+                    let answer = eks(
+                        &router,
+                        &runtime,
+                        "POST",
+                        "/clusters",
+                        Some(cluster_body(
+                            "wrapped-tail-cluster",
+                            &[held[0].clone(), "subnet-0badf00d".to_string()],
+                        )),
+                    );
+                    answer.message()
+                })
+                .collect();
             assert_eq!(
-                distinct.len(),
-                request_ids.len(),
-                "each refusal must name the id of its own inner call, got {request_ids:?}"
+                twice[0], twice[1],
+                "the refusal must be stable between two identical requests, got {twice:?}"
             );
     });
 }

@@ -10,6 +10,9 @@
 //!   the members it does not supply as they stand, and reports the profile as it now is —
 //!   so a later read of the same ARN reports the UPDATED resource, never the create-time
 //!   one;
+//! * a shaping member whose value falls outside the range its own documentation states is
+//!   IGNORED rather than refused or clamped, so the stored value stands while the rest of
+//!   the request applies;
 //! * a delete releases the record, so the ARN afterwards resolves to nothing for every
 //!   operation addressed by it.
 //!
@@ -241,6 +244,119 @@ async fn updated_network_profiles_are_persisted_and_read_back_identically() {
             updated["arn"]
         );
         assert_reads_back(&emu, case, &updated, &expected).await;
+    }
+}
+
+/// RULE: a network-profile shaping member whose value falls outside the range that member's
+/// own documentation states is IGNORED by an update — the call is served, the member does
+/// not take (so the profile keeps the value it already held), and every other member of the
+/// same request applies normally; the ends of the range are inside it, so a value at either
+/// end is stored as sent.
+///
+/// The ranges are the model's own member documentation, read with
+/// `smithy_query(query="shape",shape="UpdateNetworkProfileRequest")`: the delay and jitter
+/// members are "milliseconds as an integer from 0 to 2000" and the bandwidth members "bits
+/// per second, as an integer from 0 to 104857600" — none of the four carries a `@range`, so
+/// the wire accepts the value and the service is what ignores it.
+///
+/// The rows differ along what the rule generalises over: which member carries the
+/// out-of-range value (each delay, each jitter, each bandwidth, and all four impairments at
+/// once), which end of the range it falls past (just above the maximum, far above it, below
+/// zero, the largest value a `Long` carries), and what rides along in the same request (an
+/// in-range member of the other direction, a rename, the two defaulted loss members, nothing
+/// at all). Both published bounds are asserted as values that ARE stored.
+#[tokio::test]
+async fn shaping_values_outside_their_documented_range_are_ignored_by_an_update() {
+    let emu = Emulator::new();
+    let project_arn = arn_of(&emu.create(&json!({ "name": "out-of-range-owner" })).await);
+
+    // (case, the update's members beyond the arn, the subset of them that takes)
+    let cases: Vec<(&str, Value, Value)> = vec![
+        (
+            "a downlink delay one past the maximum, beside an in-range uplink delay",
+            json!({ "downlinkDelayMs": 2001, "uplinkDelayMs": 300 }),
+            json!({ "uplinkDelayMs": 300 }),
+        ),
+        (
+            "an uplink jitter one past the maximum",
+            json!({ "uplinkJitterMs": 2001 }),
+            json!({}),
+        ),
+        (
+            "a downlink jitter far past the maximum, beside a rename",
+            json!({ "downlinkJitterMs": 1_000_000, "name": "renamed-anyway" }),
+            json!({ "name": "renamed-anyway" }),
+        ),
+        (
+            "a negative uplink delay, below the documented minimum of zero",
+            json!({ "uplinkDelayMs": -1 }),
+            json!({}),
+        ),
+        (
+            "the largest value a Long carries, as a downlink delay",
+            json!({ "downlinkDelayMs": i64::MAX }),
+            json!({}),
+        ),
+        (
+            "an uplink bandwidth one past its own documented maximum",
+            json!({ "uplinkBandwidthBits": 104_857_601_i64 }),
+            json!({}),
+        ),
+        (
+            "a negative downlink bandwidth, beside an in-range uplink bandwidth",
+            json!({ "downlinkBandwidthBits": -5_000, "uplinkBandwidthBits": 777 }),
+            json!({ "uplinkBandwidthBits": 777 }),
+        ),
+        (
+            "every impairment past the maximum at once, with the loss members in range",
+            json!({
+                "uplinkDelayMs": 2001,
+                "downlinkDelayMs": 5000,
+                "uplinkJitterMs": 2001,
+                "downlinkJitterMs": 9999,
+                "uplinkLossPercent": 7,
+                "downlinkLossPercent": 8
+            }),
+            json!({ "uplinkLossPercent": 7, "downlinkLossPercent": 8 }),
+        ),
+        (
+            "both ends of the delay and jitter range are inside it",
+            json!({
+                "uplinkDelayMs": 0,
+                "downlinkDelayMs": 2000,
+                "uplinkJitterMs": 2000,
+                "downlinkJitterMs": 0
+            }),
+            json!({
+                "uplinkDelayMs": 0,
+                "downlinkDelayMs": 2000,
+                "uplinkJitterMs": 2000,
+                "downlinkJitterMs": 0
+            }),
+        ),
+        (
+            "both ends of the bandwidth range are inside it",
+            json!({ "uplinkBandwidthBits": 0, "downlinkBandwidthBits": 104_857_600_i64 }),
+            json!({ "uplinkBandwidthBits": 0, "downlinkBandwidthBits": 104_857_600_i64 }),
+        ),
+    ];
+
+    for (index, (case, patch, applied)) in cases.iter().enumerate() {
+        let before = create_profile(&emu, &project_arn, &format!("range-{index}")).await;
+        let arn = arn_of(&before);
+        // Only the members that take are applied to the profile the update started from;
+        // the two defaulted loss members resolve from the request either way.
+        let expected = expected_after(&before, applied);
+
+        let mut request = patch.clone();
+        request["arn"] = json!(arn);
+        let (status, response) = emu.call("UpdateNetworkProfile", REGION, &request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected UpdateNetworkProfile to answer 200 and ignore the \
+             out-of-range member, got {status} with {response}"
+        );
+        assert_reads_back(&emu, case, &response["networkProfile"], &expected).await;
     }
 }
 

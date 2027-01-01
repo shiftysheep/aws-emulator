@@ -470,9 +470,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 ///
 /// The last-run members name a RUN of the data source, so they are read off `last_run` —
 /// the newest run this domain holds for it — and a data source nothing has run has no last
-/// run to describe. Nor is an `errorMessage` reported: nothing in this emulator makes a
-/// creation fail, and no run of one fails either
-/// (`crate::state::data_source_runs`).
+/// run to describe. The data source's OWN `errorMessage` is not reported: nothing in this
+/// emulator makes a creation fail (`crate::state::data_source_runs`).
 fn data_source_output(
     data_source: &crate::state::DataSource,
     last_run: Option<&crate::state::DataSourceRun>,
@@ -495,7 +494,7 @@ fn data_source_output(
         schedule: data_source.schedule.clone(),
         last_run_status: last_run.map(|run| run.status.clone()),
         last_run_at: last_run.map(crate::state::DataSourceRun::last_run_at),
-        last_run_error_message: None,
+        last_run_error_message: last_run.and_then(|run| run.error_message.clone()),
         error_message: None,
         created_at: Some(data_source.created_at()),
         updated_at: Some(data_source.updated_at()),

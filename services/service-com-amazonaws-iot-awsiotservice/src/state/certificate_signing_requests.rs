@@ -6,7 +6,8 @@
 //! `CreateCertificateFromCsr` is documented "Creates an X.509 certificate using the
 //! specified certificate signing request", so the certificate's SUBJECT and its PUBLIC
 //! KEY are the request's — read out of the PKCS#10 `CertificationRequest` the caller sent
-//! (RFC 2986) with `x509-cert` — and nothing about them is chosen here. A request this
+//! (RFC 2986) with `x509-cert`, in either encoding one travels in (the PEM block, or the
+//! bare base64 of its DER bytes) — and nothing about them is chosen here. A request this
 //! service cannot read is refused rather than answered with a certificate that certifies
 //! something the caller never asked for.
 //!
@@ -98,7 +99,8 @@ const ISSUING_AUTHORITY_COMMON_NAME: &str = "AWS IoT Certificate Authority";
 /// before the store is read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CertificateSigningRequestRefusal {
-    /// Material that is not a PEM-encoded PKCS#10 certification request at all.
+    /// Material that is not a PKCS#10 certification request at all, in either encoding one
+    /// may be sent in ([`read_certificate_signing_request`]).
     Unreadable(String),
     /// A readable request whose public key is not one of the keys the operation documents.
     UnsupportedKey(String),
@@ -144,10 +146,19 @@ pub fn unsupported_csr_key_message() -> String {
 /// The surrounding whitespace is trimmed because `CertificateSigningRequest` is modelled
 /// with the pattern `^[\s\S]*$` — any whitespace is part of a legal value — so a PEM block
 /// that arrived with a trailing newline is the same request as one that did not.
+///
+/// Two ENCODINGS of one request are read: the PEM block a client writes a CSR out as, and
+/// the bare base64 of the request's DER bytes with no `BEGIN`/`END` armor around them. The
+/// model requires neither — `CertificateSigningRequest` is `@length 1..4096` with pattern
+/// `^[\s\S]*$` (`smithy_query(query="operation",operation="CreateCertificateFromCsr")`), so
+/// the armor is not part of the value a caller may send — and the request a certificate is
+/// issued over is the same PKCS#10 `CertificationRequest` either way: the armor is a
+/// transport wrapper around exactly those DER bytes, so reading one encoding and refusing
+/// the other would refuse a request this operation can serve.
 pub fn read_certificate_signing_request(
     material: &str,
 ) -> Result<CertReq, CertificateSigningRequestRefusal> {
-    let request = CertReq::from_pem(material.trim().as_bytes()).map_err(|_| {
+    let request = read_certification_request(material.trim()).ok_or_else(|| {
         CertificateSigningRequestRefusal::Unreadable(
             unreadable_certificate_signing_request_message(),
         )
@@ -159,6 +170,34 @@ pub fn read_certificate_signing_request(
     }
     Ok(request)
 }
+
+/// The PKCS#10 `CertificationRequest` `material` encodes, in either encoding a caller may
+/// send it in, and `None` for material that is neither.
+///
+/// The PEM block is read first because it is the form that announces itself; a value with no
+/// armor is then read as the base64 of the request's DER bytes. The base64 is decoded with
+/// the maintained decoder this crate already uses for the other base64 a caller sends
+/// (`state::custom_authorizer`), under the forgiving alphabet a transported block carries:
+/// the line breaks a wrapped block is split across are not part of the encoded bytes, so they
+/// are dropped before the decode, and the padding is optional because a client that encodes
+/// the DER itself may leave it off.
+fn read_certification_request(material: &str) -> Option<CertReq> {
+    if let Ok(request) = CertReq::from_pem(material.as_bytes()) {
+        return Some(request);
+    }
+    let encoded: String = material.chars().filter(|byte| !byte.is_whitespace()).collect();
+    let der = ::base64::Engine::decode(&BASE64_DER_ENGINE, encoded).ok()?;
+    CertReq::from_der(&der).ok()
+}
+
+/// The base64 alphabet a bare DER certification request is decoded under: the standard
+/// alphabet, with the trailing padding optional — a client that base64-encodes the DER itself
+/// may write it either way, and the bytes it decodes to are the same.
+const BASE64_DER_ENGINE: ::base64::engine::GeneralPurpose = ::base64::engine::GeneralPurpose::new(
+    &::base64::alphabet::STANDARD,
+    ::base64::engine::GeneralPurposeConfig::new()
+        .with_decode_padding_mode(::base64::engine::DecodePaddingMode::Indifferent),
+);
 
 /// Whether `public_key` is one of the keys the operation documents: an RSA key of at least
 /// [`MIN_CSR_RSA_KEY_BITS`] bits, or an EC key on one of [`CSR_EC_CURVES`].

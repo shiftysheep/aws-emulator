@@ -1,24 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! An EMPTY suite — the husk of a suite that MOVED.
+//! An EMPTY suite — the husk of a two-service suite that MOVED into the crate
+//! that owns the operations it drove.
 //!
-//! What it held — that the principal Billing names in an `AccessDeniedException` is the
-//! identity the token service reports for the SAME credential — needs Billing and the token
-//! service crate Billing's own crate already depends on, and nothing else: it mounted those
-//! two on a router of its own rather than the assembled one. It moved unchanged, assertion
-//! for assertion, into
+//! What it held — that the principal Billing names in an `AccessDeniedException`
+//! is the identity `sts:GetCallerIdentity` answers for the SAME credential, over
+//! every Billing operation that identifies a view by ARN and every form of a
+//! foreign ARN — needs Billing and the token service and nothing else, and the
+//! Billing crate DEPENDS on that crate (it resolves the caller identity out of
+//! its store on every such refusal), so it mounts both on one engine exactly as
+//! `core/router/src/lib.rs` does. It moved unchanged, assertion for assertion, to
 //! `services/service-com-amazonaws-billing-awsbilling/tests/all/access_denied_principal_agrees_with_sts.rs`,
-//! where both services are mounted on one router over one shared engine exactly as
-//! `core/router/src/lib.rs` mounts them — so nothing it asserted is unasserted now. The one
-//! reading it took from this crate's own helpers (the text of an XML element) travels with
-//! it as a function of its own.
+//! so nothing it asserted is unasserted now.
 //!
-//! It is moved rather than kept because this crate's one integration-test target links every
-//! service crate of the workspace, and its compiled code has to stay inside the link budget
-//! the merge gate measures — a binary that does not link blocks every release: a suite that
-//! needs ONE service and a service that service's crate already depends on belongs in that
-//! service's own test binary.
+//! It is moved rather than kept because this crate's one integration-test target
+//! links every service crate of the workspace, and the x86-64 release refuses to
+//! link a binary whose code reaches further than the limit the merge gate
+//! measures: a suite that needs no service this target alone assembles belongs
+//! beside the service it drives.
 //!
-//! What is left is this file, and only because the fixer tool set that wrote it can write a
-//! file but not remove one. `automod` declares it as an empty module, which runs no test;
-//! the next change to touch this directory should delete it.
+//! `automod` declares it as an empty module, which runs no test; the next change
+//! able to delete a file here should delete it.

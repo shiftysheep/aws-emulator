@@ -66,6 +66,24 @@ mod cidr_routability;
 #[path = "global_resolver_lifecycle/access_source_update_and_delete.rs"]
 mod access_source_update_and_delete;
 
+// The STAGE a refused request is answered at — which layer refuses it and in whose words — as a
+// ninth child module of this suite, in the same directory and reusing this file's emulator for
+// the same reason.
+#[path = "global_resolver_lifecycle/refusal_stages.rs"]
+mod refusal_stages;
+
+// The core network an endpoint attaches to, resolved against the service that OWNS core
+// networks, as a tenth child module of this suite: it mounts that service beside this one on a
+// single engine, so it brings its own emulator rather than reusing this file's.
+#[path = "global_resolver_lifecycle/core_network_reference.rs"]
+mod core_network_reference;
+
+// The HOSTED ZONE a hosted-zone association ties to a resolution scope of this service, resolved
+// against the service that OWNS hosted zones, as an eleventh child module of this suite: it
+// mounts Route 53 beside this one on a single engine, so it brings its own emulator too.
+#[path = "global_resolver_lifecycle/hosted_zone_associations.rs"]
+mod hosted_zone_associations;
+
 /// The Region the request's SigV4 credential scope names. Route 53 Global
 /// Resolver's own docs tell callers to use US East (Ohio).
 const REGION: &str = "us-east-2";

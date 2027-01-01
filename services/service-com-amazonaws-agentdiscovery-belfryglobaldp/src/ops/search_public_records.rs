@@ -87,7 +87,7 @@
 use super::types::*;
 
 use crate::service::validation;
-use crate::state::{invalid_argument, store_unavailable};
+use crate::state::{invalid_argument, same_domain_name, store_unavailable};
 use ::aws_smithy_types::Document;
 use ::service_common::document_fingerprint::append_document_fields;
 use ::service_common::document_text_search::{query_terms, SearchableText};
@@ -658,9 +658,9 @@ enum Held {
     /// string, a provenance source and a URI identifier are all matched exactly, their
     /// types documenting no other comparison.
     Exact(String),
-    /// A `DomainName` — "FQDN per RFC-1035/1123, case-insensitive, at least two labels" —
-    /// so it is matched with ASCII case folded; a domain name's labels are letters,
-    /// digits and hyphens, so folding ASCII folds the whole name.
+    /// A `DomainName`, matched through [`same_domain_name`] — the one comparison this
+    /// crate applies to a domain, the index's own record identity included — so a domain
+    /// an operand names in another case is the domain the record holds.
     Domain(String),
     /// A `ProvenanceRelation`, whose own documentation states what the `provenance`
     /// filter takes for it: "these values or `authoritative`, `discovered` and
@@ -682,7 +682,7 @@ impl Held {
     fn named_by(&self, operand: &str) -> bool {
         match self {
             Held::Exact(value) => value == operand,
-            Held::Domain(value) => value.eq_ignore_ascii_case(operand),
+            Held::Domain(value) => same_domain_name(value, operand),
             Held::Relation(value) => canonical_relation(operand)
                 .is_some_and(|relation| value.eq_ignore_ascii_case(relation)),
         }

@@ -58,6 +58,20 @@ pub const MEDICAL_CODING_JOB_STEP_SPAN: Duration = Duration::from_millis(400);
 /// limit.
 pub const MAX_MEDICAL_CODING_JOBS_PER_DOMAIN: usize = 100;
 
+/// The most CHARACTERS of clinical text ONE medical coding job is started with.
+///
+/// DOCUMENTED rather than modelled: `StartMedicalCodingJobRequest$text` targets
+/// `SensitiveNonEmptyString`, which declares a `@pattern` and NO `@length`
+/// (`smithy_query(query="shape",shape="SensitiveNonEmptyString",model_path="services/service-com-amazonaws-connecthealth-connecthealth/smithy-model/com-amazonaws-connecthealth-connecthealth.json")`),
+/// so nothing at the request boundary bounds the note — while the service itself states a
+/// 100,000-character ceiling on the text submitted for medical coding and refuses a longer
+/// note at submit time rather than starting work it will not do.
+///
+/// Measured in CHARACTERS, as `@length` on a string is defined, so the ceiling a caller is
+/// judged against does not move with the encoding of the note: a note of accented or
+/// non-Latin characters is bounded exactly as an ASCII one of the same length is.
+pub const MAX_MEDICAL_CODING_TEXT_CHARS: usize = 100_000;
+
 /// The object a completed medical coding job stores its generated codes as, which is the
 /// object its reported `medicalCodingOutput.uri` names.
 pub const MEDICAL_CODES_OBJECT_NAME: &str = "medical-codes.json";

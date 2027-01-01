@@ -687,16 +687,25 @@ impl EdgeConfiguration {
 }
 
 impl Stream {
-    /// Whether this record is in the ONE status in which a mutation of the stream is
-    /// served: [`STATUS_ACTIVE`].
+    /// Whether this record is in the ONE status in which a mutation of the stream
+    /// GUARDED BY the record's status is served: [`STATUS_ACTIVE`].
     ///
     /// Every other status a stream record carries is transient — the creation whose
-    /// move to `ACTIVE` the clock still owes, or the deletion whose removal of the
-    /// record it owes — and that is the condition `ResourceInUseException` is modeled
-    /// for ("if the provided input StreamARN or ChannelARN is not in Active status …
-    /// The DescribeStream … API to determine the status of the resource"), reported
-    /// with [`STREAM_NOT_ACTIVE_MESSAGE`]. Stated once here so every stream mutation
-    /// reads the status one way.
+    /// move to `ACTIVE` the clock still owes, the asynchronous update whose move back it
+    /// owes, or the deletion whose removal of the record it owes — and that is the
+    /// condition `ResourceInUseException` is modeled for ("if the provided input
+    /// StreamARN or ChannelARN is not in Active status … The DescribeStream … API to
+    /// determine the status of the resource"), reported with
+    /// [`STREAM_NOT_ACTIVE_MESSAGE`].
+    ///
+    /// The gate reaches exactly as far as that failure is MODELED, and no further: an
+    /// operation whose error set declares `ResourceInUseException` reads this before it
+    /// writes, while an operation that declares no such failure — the tag writes of
+    /// either tagging surface, and the edge-configuration delete — has no modeled way to
+    /// report the condition at all and serves its write whatever status the record
+    /// carries. Stated once here so every stream mutation that DOES read the status
+    /// reads it one way; the delete narrows it further to the one status that blocks its
+    /// own work ([`Self::marked_for_deletion`]).
     pub fn is_active(&self) -> bool {
         self.status == STATUS_ACTIVE
     }
@@ -1090,8 +1099,12 @@ impl SignalingChannel {
     /// of them is the condition `ResourceInUseException` is modeled for ("if the provided
     /// input StreamARN or ChannelARN is not in Active status … The DescribeSignalingChannel
     /// API to determine the status of the resource"), reported with
-    /// [`CHANNEL_NOT_ACTIVE_MESSAGE`]. The companion of [`Stream::is_active`], stated once
-    /// here so every operation that acts on a channel reads the status one way.
+    /// [`CHANNEL_NOT_ACTIVE_MESSAGE`]. The companion of [`Stream::is_active`], and it
+    /// reaches as far as the same census does: stated once here so every operation whose
+    /// model declares `ResourceInUseException` reads a channel's status one way, while an
+    /// operation that declares no such failure (the tag writes keyed on the open
+    /// `ResourceARN`) has no modeled way to report the condition and acts on the record
+    /// whatever status it carries.
     pub fn is_active(&self) -> bool {
         self.status == STATUS_ACTIVE
     }

@@ -253,9 +253,23 @@ async fn a_path_this_service_minted_and_deleted_is_reported_as_not_there() {
         ],
     )
     .await;
-    assert!(
-        element(&started, "networkInsightsAnalysisId").is_some(),
-        "case {case:?}: the start of a held path must answer an analysis, got {started}"
+    let analysis_id = element(&started, "networkInsightsAnalysisId").unwrap_or_else(|| {
+        panic!("case {case:?}: the start of a held path must answer an analysis, got {started}")
+    });
+
+    // An analysis is an analysis OF the path, so it is taken away first: a path whose analyses
+    // still stand is not deleted at all.
+    let removed = ok(
+        case,
+        &router,
+        "DeleteNetworkInsightsAnalysis",
+        &[param("NetworkInsightsAnalysisId", &analysis_id)],
+    )
+    .await;
+    assert_eq!(
+        element(&removed, "networkInsightsAnalysisId").as_deref(),
+        Some(analysis_id.as_str()),
+        "case {case:?}: the delete must answer the analysis it removed, got {removed}"
     );
 
     let deleted = ok(

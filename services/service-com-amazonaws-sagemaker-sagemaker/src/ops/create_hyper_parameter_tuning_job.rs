@@ -216,6 +216,19 @@ const EARLY_STOPPING_AUTO: &str = "Auto";
 /// request dropped it.
 const TRAINING_IMAGE_IS_NULL: &str = "TrainingImage can not be null.";
 
+/// The `Autotune` `Mode` that lets SageMaker choose the ranges itself ("set `Mode` to
+/// `Enabled` if you want to use Autotune"; `AutotuneMode` declares no other member), i.e.
+/// the one way a request that declares no range of its own still has ranges to search.
+const AUTOTUNE_ENABLED: &str = "Enabled";
+
+/// How the service words the refusal of a tuning job that searches over no hyperparameter
+/// at all.
+///
+/// Fixed text in full: it carries nothing from the request, so a client reads one sentence
+/// whichever request dropped its ranges.
+const HYPERPARAMETER_RANGES_ARE_REQUIRED: &str =
+    "Hyperparameter ranges are required. Provide them in the tuning job configuration.";
+
 /// Every `ParameterRanges` this request searches over: the tuning job config's, plus the
 /// one each training job definition carries.
 ///
@@ -251,6 +264,13 @@ fn searched_hyperparameters(ranges: &ParameterRanges) -> usize {
             .categorical_parameter_ranges
             .as_ref()
             .map_or(0, Vec::len)
+}
+
+/// How many hyperparameters a `ParameterRanges` hands Autotune a range to determine: one
+/// per `AutoParameters` entry ("a list containing hyperparameter names and example values
+/// to be used by Autotune to determine optimal ranges for your tuning job").
+fn autotuned_hyperparameters(ranges: &ParameterRanges) -> usize {
+    ranges.auto_parameters.as_ref().map_or(0, Vec::len)
 }
 
 /// Which constraint a hyperparameter range breaks, of the rules the model's own
@@ -403,6 +423,22 @@ fn validation_refusal(input: &CreateHyperParameterTuningJobInput) -> Option<Stri
     }
 
     let ranges = parameter_ranges(input);
+    // A tuning job's work IS the search over hyperparameter ranges, so a request naming
+    // not one — neither on the tuning job configuration nor on any training job definition
+    // it carries — asks for a job with nothing to tune and is refused before anything is
+    // stored. Ranges SageMaker is asked to determine itself count as named: a request
+    // whose `Autotune` mode is `Enabled` leaves the ranges to the service, and an
+    // `AutoParameters` entry names a hyperparameter whose range Autotune picks.
+    let searches_nothing = ranges
+        .iter()
+        .all(|range| searched_hyperparameters(range) + autotuned_hyperparameters(range) == 0);
+    let autotuned = input
+        .autotune
+        .as_ref()
+        .is_some_and(|autotune| autotune.mode == AUTOTUNE_ENABLED);
+    if searches_nothing && !autotuned {
+        return Some(HYPERPARAMETER_RANGES_ARE_REQUIRED.to_string());
+    }
     if let Some(message) = parameter_ranges_refusal(&ranges) {
         return Some(message);
     }

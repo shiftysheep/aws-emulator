@@ -26,9 +26,10 @@ use crate::catalog_reads::{describe, policy_name, reported_policies, reported_po
 use crate::provisioning_loop::{emulator, members, p};
 
 /// The listener types the predefined policy `name` is published for: an HTTPS listener of an
-/// Application Load Balancer and a TLS listener of a Network Load Balancer, which is what
-/// every policy of the published catalogue is published for. Source: "Security policies" in
-/// the Application Load Balancers Guide and in the Network Load Balancers Guide.
+/// Application Load Balancer and, for every generation but the CNSA 2.0 one, a TLS listener
+/// of a Network Load Balancer as well. Source: "Security policies" in the Application Load
+/// Balancers Guide and in the Network Load Balancers Guide — the CNSA 2.0 generation appears
+/// in the first and in the second only for the listener types it names there.
 ///
 /// `pub(crate)` because the suites that assert the catalogue's CONTENT
 /// (`all/catalog_reads.rs`) and its FAMILIES (`all/ssl_policy_families.rs`) relate every
@@ -40,6 +41,9 @@ pub(crate) fn published_for(name: &str) -> Vec<String> {
         name.starts_with("ELBSecurityPolicy-"),
         "case {name:?}: expected a predefined policy name"
     );
+    if name.contains("-CNSA2-") {
+        return vec!["application".to_string()];
+    }
     vec!["application".to_string(), "network".to_string()]
 }
 

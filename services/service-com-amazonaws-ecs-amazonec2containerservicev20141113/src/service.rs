@@ -416,19 +416,28 @@ fn refusal_answer(violations: &[Violation]) -> Refused {
 /// member of an Amazon EFS volume configuration
 /// ([`crate::state::efs_volume_enum_value_message`]), the proxy kind a task definition asks for
 /// ([`crate::state::proxy_type_value_message`]), the isolation a task is run under
-/// ([`crate::state::isolation_mode_value_message`]) and the bounds of a GPU sharing allocation's
-/// own members ([`crate::state::gpu_sharing_range_message`]). RECORDED behaviour of
+/// ([`crate::state::isolation_mode_value_message`]), the bounds of a GPU sharing allocation's
+/// own members ([`crate::state::gpu_sharing_range_message`]) and the closed value sets of the
+/// registration's remaining members
+/// ([`crate::state::task_definition_enum_value_message`]). RECORDED behaviour of
 /// `RegisterTaskDefinition` is that each of them carries the client-error class, which is why
 /// they are answered here rather than in [`refusal_message`].
 fn client_error_condition(violation: &Violation) -> Option<String> {
     match &violation.kind {
-        ViolationKind::EnumValue(_) => crate::state::efs_volume_enum_value_message(&violation.path)
-            .or_else(|| {
+        ViolationKind::EnumValue(accepted) => {
+            crate::state::efs_volume_enum_value_message(&violation.path).or_else(|| {
                 let value = violation.value.as_deref()?;
-                crate::state::proxy_type_value_message(&violation.path, value).or_else(|| {
-                    crate::state::isolation_mode_value_message(&violation.path, value)
-                })
-            }),
+                crate::state::proxy_type_value_message(&violation.path, value)
+                    .or_else(|| crate::state::isolation_mode_value_message(&violation.path, value))
+                    .or_else(|| {
+                        crate::state::task_definition_enum_value_message(
+                            &violation.path,
+                            value,
+                            accepted,
+                        )
+                    })
+            })
+        }
         ViolationKind::MinValue(_) | ViolationKind::MaxValue(_) => {
             crate::state::gpu_sharing_range_message(&violation.path)
         }

@@ -1232,10 +1232,15 @@ pub fn resource_cannot_be_in_state_message(status: &str, resource_arn: &str) -> 
     ))
 }
 
-/// The sentence a `@paginated` listing of this service refuses a `NextToken` that names no
-/// position in it with. It is fixed text and names no value of the request: the token is
-/// opaque to the caller, so quoting it back says nothing the caller can act on, and the one
-/// thing it reports is that this service did not issue it.
+/// The sentence a `@paginated` listing of this service refuses a `NextToken` it cannot decode
+/// for that listing with: `Pagination token exception in operation '<operation>': invalid
+/// payload wrapping schema <n>`.
+///
+/// Both variable parts are functions of the request being served: `operation` is the listing
+/// the token was presented to, taken from the operation answering, and `<n>` is the wrapping
+/// schema the SUPPLIED token's own payload states ([`payload_wrapping_schema`]). Nothing of the
+/// token's own text travels in the sentence, so an opaque value a caller sent is not echoed
+/// back.
 ///
 /// The one place this service words that refusal, for every listing it serves —
 /// `ListConnectors` over the connectors of one Region and `ListChallengeMetadata` over one
@@ -1252,9 +1257,52 @@ pub fn resource_cannot_be_in_state_message(status: &str, resource_arn: &str) -> 
 /// service never minted, one another store minted, and one minted by the other listing, by
 /// another Region's endpoint or for another connector all name no position here and are
 /// refused the same way.
-pub fn unminted_pagination_token_message(_failure: MalformedCursor) -> String {
-    "Invalid pagination token: it was not issued by this service".to_string()
+pub fn unminted_pagination_token_message(
+    _failure: MalformedCursor,
+    operation: &str,
+    next_token: &str,
+) -> String {
+    format!(
+        "Pagination token exception in operation '{operation}': invalid payload wrapping \
+         schema {}",
+        payload_wrapping_schema(next_token)
+    )
 }
+
+/// The wrapping schema a pagination token's own payload states: the first 16 bits of that
+/// payload, read as a big-endian SIGNED integer.
+///
+/// A continuation token carries a WRAPPED payload whose leading field states which schema the
+/// rest of it is written under, and a decoder handed a schema it does not write reports the
+/// value it read — so the number is a function of the token presented and of nothing else. A
+/// token is base64 text, so only its first group of [`BASE64_GROUP`] characters carries those
+/// bits: a token shorter than one group is read as if padded with zero sextets
+/// ([`ZERO_SEXTET`]), and leading characters that are not base64 at all carry no payload to
+/// read a schema out of, which is the zero this answers.
+///
+/// `services/service-com-amazonaws-pcaconnectorad-pcaconnectorad/src/state.rs` states the same
+/// reading for the sibling connector service, written before this one; the two are to be
+/// migrated onto one shared statement rather than copied again.
+fn payload_wrapping_schema(next_token: &str) -> i16 {
+    let mut leading: String = next_token.chars().take(BASE64_GROUP).collect();
+    while leading.chars().count() < BASE64_GROUP {
+        leading.push(ZERO_SEXTET);
+    }
+    // The base64url codec this workspace already reads opaque token payloads with, so this
+    // service introduces no second decoder.
+    let octets = ::service_common::jwt::decode_base64url(&leading).unwrap_or_default();
+    i16::from_be_bytes([
+        octets.first().copied().unwrap_or_default(),
+        octets.get(1).copied().unwrap_or_default(),
+    ])
+}
+
+/// The number of characters one base64 group spells three octets in (RFC 4648 §4).
+const BASE64_GROUP: usize = 4;
+
+/// The base64 character for six zero bits, which a token shorter than one group is read as if
+/// padded with.
+const ZERO_SEXTET: char = 'A';
 
 /// The Region segment every ARN of this service carries, as both `ConnectorArn`'s and
 /// `ChallengeArn`'s own `@pattern` write it (smithy_query: shape ConnectorArn, ChallengeArn):

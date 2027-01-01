@@ -470,6 +470,19 @@ pub const HOST_OFFERING_CURRENCY_CODE: &str = "USD";
 /// ids read (`hro-03f707bf363b6b324`, the form the `OfferingId` member's examples name).
 pub const HOST_OFFERING_ID_PREFIX: &str = "hro";
 
+/// How many of a published offering identifier's low bits are MIXED ([`host_offering_id`]):
+/// twenty, five of the seventeen hexadecimal digits such an id prints — the width the store's
+/// own long resource-id mint allots in.
+const HOST_OFFERING_ID_MIXED_BITS: u32 = 20;
+
+/// The block the FIRST entry of the published catalog sits in ([`host_offering_id`]), the part of
+/// that identifier above [`HOST_OFFERING_ID_MIXED_BITS`] — the part that climbs once per catalog
+/// place.
+///
+/// A run of this catalog's own, clear of the ones the store's mints allot a stored resource's
+/// identifier from, so no offering can come to carry the id of a resource this account holds.
+const FIRST_HOST_OFFERING_ID_BLOCK: u64 = 0x5e_08d3 << HOST_OFFERING_ID_MIXED_BITS;
+
 /// Whether `offering_id` is an offering id AWS could have ISSUED.
 ///
 /// AWS's own offering ids are the LONG EC2 resource id form under this prefix
@@ -518,7 +531,7 @@ const SECONDS_PER_HOUR: i64 = 3_600;
 /// cannot drift apart from the arithmetic that produced them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostOfferingRecord {
-    /// `hro-00000000000000000` — [`host_offering_id`] of the three facts below.
+    /// `hro-0000005e08d38f2a1` — [`host_offering_id`] of the three facts below.
     pub offering_id: String,
     /// The instance family the reservation covers, e.g. `m4`.
     pub instance_family: String,
@@ -723,17 +736,30 @@ pub fn host_reservation_durations() -> Vec<i32> {
 /// able to name an offering a describe reported earlier. The place is unique by
 /// construction — no two entries of [`host_offering_catalog`] share one — and the
 /// catalog is built from the model's own value lists and two constants, so the same
-/// offering carries the same id on every call and in every build, with no mixing
-/// function needed to make it so. The form is the `<prefix>-<17 lowercase hex digits>`
-/// EC2 uses, the same shape `ComAmazonawsEc2Amazonec2State::next_id` mints a stored
-/// resource's id in.
+/// offering carries the same id on every call and in every build. The form is the
+/// `<prefix>-<17 lowercase hex digits>` EC2 uses, the same shape
+/// `ComAmazonawsEc2Amazonec2State::next_id` mints a stored resource's id in.
 ///
-/// The ids COUNT FROM ONE, exactly as that mint does: `hro-00000000000000000` is the
-/// placeholder every client reaches for and no id AWS ever issued, so it is the value this
-/// operation answers `InvalidHostReservationOfferingId.Malformed` for
-/// ([`host_offering_id_is_well_formed`]) and can therefore never be an offering's own.
+/// The identifier the digits print is ALLOTTED out of this catalog's own run
+/// ([`crate::state::allotted_identifier`], the layout every allotted identifier of this crate
+/// takes) rather than being the place written out as a number: a count printed into seventeen
+/// digits reads as a run of `0`s with the count at its end, which is not the form AWS hands out,
+/// lets a client guess the id of an offering it was never shown, and leaves the id carrying a
+/// long enough run of zeros to be mangled by any consumer that rewrites account numbers out of
+/// a response. The all-zero id every client reaches for is no offering's own, so it stays the
+/// value this operation answers `InvalidHostReservationOfferingId.Malformed` for
+/// ([`host_offering_id_is_well_formed`]).
 fn host_offering_id(index: usize) -> String {
-    format!("{HOST_OFFERING_ID_PREFIX}-{:017x}", index + 1)
+    let ordinal = u64::try_from(index).unwrap_or_default().saturating_add(1);
+    let identifier = crate::state::allotted_identifier(
+        FIRST_HOST_OFFERING_ID_BLOCK,
+        HOST_OFFERING_ID_MIXED_BITS,
+        ordinal,
+    );
+    format!(
+        "{HOST_OFFERING_ID_PREFIX}-{identifier:0width$x}",
+        width = crate::state::LONG_RESOURCE_ID_DIGITS
+    )
 }
 
 /// The published offering `offering_id` names, and `None` for an id no entry of the

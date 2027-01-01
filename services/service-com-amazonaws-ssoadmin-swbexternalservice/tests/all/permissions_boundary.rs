@@ -588,25 +588,30 @@ async fn a_boundary_outside_the_modeled_constraints_is_refused() {
     }
 }
 
-/// An `InstanceArn` or `PermissionSetArn` nothing is held under is a missing resource for
-/// BOTH operations — never a 200 — and a deleted permission set is as absent as one that
-/// never existed.
+/// An `InstanceArn` that resolves to nothing is refused as an AUTHORIZATION outcome on
+/// both operations, a `PermissionSetArn` nothing is held under is a missing resource for
+/// both — never a 200 — and a deleted permission set is as absent as one that never
+/// existed.
 #[tokio::test]
 async fn an_unknown_instance_or_permission_set_is_not_found() {
     let (router, instance_arn) = organization_router();
     let permission_set_arn = create_permission_set(&router, &instance_arn, "Present").await;
     let boundary = boundary_cases()[0].sent.clone();
 
-    let mut rows: Vec<(String, String, String)> = vec![
+    // Each row names its expected wire code: the instance decision is the authorization
+    // one, the permission-set lookup is the not-found one.
+    let mut rows: Vec<(String, String, String, &str)> = vec![
         (
             "an InstanceArn no instance is held under".to_string(),
             UNKNOWN_INSTANCE_ARN.to_string(),
             permission_set_arn.clone(),
+            "AccessDeniedException",
         ),
         (
             "a PermissionSetArn never minted".to_string(),
             instance_arn.clone(),
             UNKNOWN_PERMISSION_SET_ARN.to_string(),
+            "ResourceNotFoundException",
         ),
     ];
 
@@ -623,9 +628,10 @@ async fn an_unknown_instance_or_permission_set_is_not_found() {
         "a deleted PermissionSetArn".to_string(),
         instance_arn.clone(),
         deleted,
+        "ResourceNotFoundException",
     ));
 
-    for (label, instance, permission_set) in rows {
+    for (label, instance, permission_set, expected) in rows {
         let (status, body) = put_boundary(&router, &instance, &permission_set, &boundary).await;
         assert_eq!(
             status, 400,
@@ -633,8 +639,8 @@ async fn an_unknown_instance_or_permission_set_is_not_found() {
         );
         assert_eq!(
             error_code(&body),
-            "ResourceNotFoundException",
-            "case {label:?}: the put expected ResourceNotFoundException, got {body}"
+            expected,
+            "case {label:?}: the put expected {expected}, got {body}"
         );
 
         let (status, body) = get_boundary(&router, &instance, &permission_set).await;
@@ -644,8 +650,8 @@ async fn an_unknown_instance_or_permission_set_is_not_found() {
         );
         assert_eq!(
             error_code(&body),
-            "ResourceNotFoundException",
-            "case {label:?}: the get expected ResourceNotFoundException, got {body}"
+            expected,
+            "case {label:?}: the get expected {expected}, got {body}"
         );
     }
 }

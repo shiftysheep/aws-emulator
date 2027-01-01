@@ -897,6 +897,18 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // filter).
     ("lakeformation", "LakeFormation", SdkDiagnostic::Attempts),
     ("lambda", "Lambda", SdkDiagnostic::Attempts),
+    // AWS License Manager's SDK names it `LicenseManager` — that model's own `sdkId` (`License
+    // Manager`, `smithy_query(query="service_info")` on that service's model) written as one
+    // word, exactly as Amazon CloudWatch Logs's below is — so the name is neither its signing
+    // name (`license-manager`) nor that name initial-capped. The shape is the ATTEMPT-counting
+    // one, the one the providers of this generation word. The three resource types this emulator
+    // provisions over this signing name are all that service's
+    // ([`crate::state::provisioner::license_manager`]).
+    (
+        crate::state::provisioner::license_manager::LICENSE_MANAGER_SIGNING_NAME,
+        "LicenseManager",
+        SdkDiagnostic::Attempts,
+    ),
     // Amazon CloudWatch Logs's SDK names it by that model's own `sdkId` (`CloudWatch Logs`,
     // `smithy_query(query="service_info")` on that service's model) written as one word,
     // exactly as Application Auto Scaling's above is. Its diagnostic is worded for a refusal
@@ -949,6 +961,25 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // three TRANSCODING types are provisioned by a provider that words another shape, which is
     // recorded per provider ([`SDK_PROVIDER_SHAPES`]).
     ("mediaconvert", "MediaConvert", SdkDiagnostic::Operation),
+    // Amazon MemoryDB's SDK names it `MemoryDb` — that model's own `sdkId` (`MemoryDB`,
+    // `smithy_query(query="service_info")` on that service's model) written as the client name
+    // its SDK carries, with only the initial of each word capitalised, exactly as Amazon MQ's
+    // below is; the name is therefore neither the signing name (`memorydb`) nor the
+    // `cloudFormationName` the type names of its resources carry (`MemoryDB`). The shape is the
+    // ATTEMPT-counting one, as the recorded `ResourceStatusReason` of an `AWS::MemoryDB::User`
+    // whose declared password is shorter than that service's own bound carries it (in the
+    // behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `cloudformation__ec2__memorydb.deploy-memorydb-user-password-too-short-rejected`, whose
+    // reason reads `<the service's sentence> (Service: MemoryDb, Status Code: 400, Request ID:
+    // …) (SDK Attempt Count: …)`). Every resource type this emulator provisions over this
+    // signing name is that service's — the two configuration groups
+    // ([`crate::state::provisioner::memorydb_groups`]) and the access-control pair
+    // ([`crate::state::provisioner::memorydb_access`]).
+    (
+        crate::state::provisioner::memorydb_groups::MEMORYDB_SIGNING_NAME,
+        "MemoryDb",
+        SdkDiagnostic::Attempts,
+    ),
     // Amazon CloudWatch's SDK names it `AmazonCloudWatch` — the name the SDK client of that
     // service's own query-era surface carries, which is neither its signing name
     // (`monitoring`) nor its `sdkId` (`CloudWatch`,
@@ -2568,6 +2599,26 @@ const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
         CLOUDWATCH_PUT_METRIC_ALARM,
         SdkDiagnostic::Attempts,
     ),
+    // The `AWS::CloudWatch::Dashboard` type's provider holds a client of a later generation than
+    // that service's query-era surface as well, and of yet another one than the metric alarm's:
+    // it words the BARE comma-separated envelope — the opening the attempt-counting shape shares
+    // and nothing after it — and names the service by that model's own `sdkId`
+    // ([`SDK_PROVIDER_SERVICE_NAMES`]), where that service's entry above carries the
+    // semicolon-separated PROXIED shape and the legacy client name. Read from the recorded
+    // `ResourceStatusReason` of an `AWS::CloudWatch::Dashboard` whose declared `DashboardBody`
+    // sizes a widget wider than the dashboard grid (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check `cloudformation__cloudwatch.deploy-dashboard-body-\
+    // widget-wider-than-the-grid-rejected-and-rolled-back`, whose reason reads `Resource handler
+    // returned message: "<the service's sentence> (Service: CloudWatch, Status Code: 400, Request
+    // ID: …)" (RequestToken: …, HandlerErrorCode: InvalidRequest)`). The put is the one call of
+    // that provider this crate can name here — it is both the create and the in-place update of a
+    // dashboard's body — because the read, the delete and the tag calls it makes are operations
+    // that service's OTHER providers make too, and a row is keyed by the operation alone.
+    (
+        crate::state::provisioner::CLOUDWATCH_SIGNING_NAME,
+        CLOUDWATCH_PUT_DASHBOARD,
+        SdkDiagnostic::Envelope,
+    ),
     // The `AWS::BedrockAgentCore::ResourcePolicy` provider — the one that PUTS a policy
     // document on another AgentCore resource — reports the control plane through a client of
     // another generation than the rest of that estate's providers: it words the
@@ -2752,6 +2803,53 @@ const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
     (
         "ec2",
         "DisassociateEnclaveCertificateIamRole",
+        SdkDiagnostic::Attempts,
+    ),
+    // The CUSTOMER GATEWAY and the DHCP OPTIONS SET of Amazon EC2
+    // ([`super::ec2_network_plumbing`]) are provisioned by providers that word the
+    // ATTEMPT-counting shape as well, where that service's entry above carries the
+    // semicolon-separated one its launch template's provider words. Read from the recorded
+    // `ResourceStatusReason` of an `AWS::EC2::CustomerGateway` whose declared `BgpAsn` is no
+    // autonomous-system number that service reads, and of an `AWS::EC2::DHCPOptions` whose
+    // declared `NtpServers` carries text that is no address (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, checks
+    // `cloudformation__ec2.deploy-ec2-customer-gateway-invalid-bgp-asn-rejected` and
+    // `cloudformation__ec2.cfn-dhcp-options-invalid-ntp-server-rolls-back`, whose reasons read
+    // `Resource handler returned message: "<the service's sentence> (Service: Ec2, Status Code:
+    // 400, Request ID: …) (SDK Attempt Count: …)" (RequestToken: …, HandlerErrorCode: …)` — with
+    // no error code and no proxy among the fields, and the fields separated by commas). The
+    // DELETE beside each create is the same provider's other call on the resource, which no
+    // other type this emulator provisions makes; the association calls the DHCP options set is
+    // put on a VPC with belong to the `AWS::EC2::VPCDHCPOptionsAssociation` type's own provider
+    // and are NOT rows here, and neither are the tag calls every other provider of that service
+    // makes too.
+    ("ec2", "CreateCustomerGateway", SdkDiagnostic::Attempts),
+    ("ec2", "DeleteCustomerGateway", SdkDiagnostic::Attempts),
+    ("ec2", "CreateDhcpOptions", SdkDiagnostic::Attempts),
+    ("ec2", "DeleteDhcpOptions", SdkDiagnostic::Attempts),
+    // ...and so is the EC2 INSTANCE CONNECT ENDPOINT's provider
+    // ([`crate::state::provisioner::ec2_instance_connect_endpoints`]). Read from the recorded
+    // `ResourceStatusReason` of an `AWS::EC2::InstanceConnectEndpoint` declared in a subnet that
+    // service holds none under (in the same corpus, check `cloudformation__ec2.deploy-ec2-\
+    // instance-connect-endpoint-invalid-subnet-rejected-and-rolled-back`, whose reason reads
+    // `Resource handler returned message: "<the service's sentence> (Service: Ec2, Status Code:
+    // 400, Request ID: …) (SDK Attempt Count: …)" (RequestToken: …, HandlerErrorCode:
+    // NotFound)`). The read its drift detection makes and the delete beside the create are the
+    // same provider's other calls on the endpoint, which no other type this emulator provisions
+    // makes.
+    (
+        "ec2",
+        "CreateInstanceConnectEndpoint",
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "ec2",
+        "DeleteInstanceConnectEndpoint",
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "ec2",
+        "DescribeInstanceConnectEndpoints",
         SdkDiagnostic::Attempts,
     ),
     // The MOUNT TARGET of an Amazon EFS file system ([`provisioning::efs_resources`]) is
@@ -3160,12 +3258,24 @@ const SDK_PROVIDER_SERVICE_NAMES: &[(&str, &str, &str)] = &[
         CLOUDWATCH_PUT_METRIC_ALARM,
         CLOUDWATCH_SDK_ID_NAME,
     ),
+    // The `AWS::CloudWatch::Dashboard` type's provider reports that service by the same `sdkId`,
+    // which the generation of client it holds carries too — read from the same recorded reason
+    // its row of [`SDK_PROVIDER_SHAPES`] cites, and keyed by the same call.
+    (
+        crate::state::provisioner::CLOUDWATCH_SIGNING_NAME,
+        CLOUDWATCH_PUT_DASHBOARD,
+        CLOUDWATCH_SDK_ID_NAME,
+    ),
 ];
 
 /// The one call of the metric-alarm provider this crate can key a row on, as Amazon CloudWatch's
 /// own model names it ([`SDK_PROVIDER_SHAPES`]).
 const CLOUDWATCH_PUT_METRIC_ALARM: &str =
     crate::state::provisioner::cloudwatch_alarms::PUT_METRIC_ALARM;
+
+/// The one call of the DASHBOARD provider this crate can key a row on, as that same model names
+/// it ([`SDK_PROVIDER_SHAPES`]).
+const CLOUDWATCH_PUT_DASHBOARD: &str = crate::state::provisioner::PUT_DASHBOARD;
 
 /// See [`SDK_PROVIDER_SERVICE_NAMES`]: Amazon CloudWatch's own `sdkId`, which is the name the
 /// generation of SDK client the metric-alarm provider holds reports that service under.
@@ -3706,7 +3816,10 @@ pub(super) const HANDLER_ERROR_CLASSES: &[(&str, &[&str])] = &[
             "ResourceExists",
         ],
     ),
-    ("NotFound", &["NotFound", "NoSuch", "DoesNotExist"]),
+    (
+        HANDLER_ERROR_NOT_FOUND,
+        &["NotFound", "NoSuch", "DoesNotExist"],
+    ),
     (
         "ResourceConflict",
         &["Conflict", "InUse", "InvalidState", "Concurrent"],
@@ -3749,6 +3862,15 @@ pub(crate) const HANDLER_ERROR_INVALID_REQUEST: &str = "InvalidRequest";
 /// class a provider that maps its owning service's own CONFLICT exception onto this one
 /// reports a name collision under.
 pub(in crate::state) const HANDLER_ERROR_ALREADY_EXISTS: &str = "AlreadyExists";
+
+/// The class a refusal that says the owning service holds NO SUCH RESOURCE falls in — the one
+/// class that is evidence about the resource rather than about the request: the service answers
+/// it because there is nothing under that identifier for a call to act on.
+///
+/// Read by the WALK too ([`crate::state::provisioning::Materialised::absent_from_owning_service`]):
+/// a change refused under this class reached no resource, so neither it nor its revert altered
+/// anything in that service.
+pub(crate) const HANDLER_ERROR_NOT_FOUND: &str = "NotFound";
 
 /// The resource-provider plugin's own INTERNAL-FAILURE class.
 ///

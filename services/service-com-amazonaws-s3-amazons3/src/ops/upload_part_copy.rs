@@ -570,7 +570,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
             crate::service::request_authorization::get_object_action(source.version_id.as_deref()),
             &crate::state::object_arn(&source.bucket, &source.key),
-            &crate::service::authorization::read_conditions(),
+            // The VERSION this part copy reads, which a policy fencing off one version of the
+            // source is written over — the same reading `CopyObject` takes for the same
+            // reference ([`crate::service::authorization::addressed_version_conditions`]).
+            &crate::service::authorization::addressed_version_conditions(
+                source.version_id.as_deref(),
+            ),
         ) {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::ACCESS_DENIED_CODE,

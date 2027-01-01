@@ -33,14 +33,27 @@
 //!    evaluation order this crate takes over a caller's documents, which the control-plane
 //!    gate beside it takes too.
 //!
-//! What the CALLER is told is this plane's own refusal and nothing of the decision: an
-//! `execute-api` endpoint answers a request its credential did not admit `403`
-//! `{"message":"Forbidden"}` ([`super::super::data_plane::forbidden`], the same answer an
-//! unauthenticated caller of the same route earns), and the sentence IAM words the failure in
-//! is written to this emulator's log instead. That is where the two gates differ: a
-//! control-plane call is answered the modelled `AccessDeniedException` carrying that
-//! sentence, while this endpoint's own taxonomy has one `403` for every credential that did
-//! not admit the call.
+//! What the gate ANSWERS is the sentence IAM words the failure in — the principal that
+//! signed, `execute-api:Invoke`, the resource it asked for and which of IAM's rules withheld
+//! the grant — with the resource named as an `execute-api` endpoint reports it: the route ARN
+//! with its account masked ([`reported_resource`]), while the ARN the DECISION rests on
+//! carries the account itself, because that is the ARN a policy statement names the resource
+//! by.
+//!
+//! WHO reads that sentence is each plane's own. A WEBSOCKET opening handshake refused by this
+//! decision carries it as the body of its `403`
+//! ([`crate::service::websocket::connect_authorization`]), which is what lets a client — or an
+//! operator debugging a grant — tell WHICH principal was refused WHICH route, so the common
+//! "granted one route but not the connection request's" misconfiguration is told apart from
+//! every other `403`; an HTTP api's invoke is answered that plane's own one-word refusal
+//! ([`super::super::data_plane::forbidden`]) with the sentence written to this emulator's log
+//! instead. Either way the classes that are about the caller's CREDENTIAL rather than about
+//! its permissions carry no sentence of IAM's, because no decision of IAM's was taken for
+//! them.
+//!
+//! That is where this gate and the control-plane one differ in SHAPE: a control-plane call is
+//! answered the modelled `AccessDeniedException` carrying the sentence, while this endpoint
+//! carries it in the `{"message": …}` body its own taxonomy answers with.
 //!
 //! The callers this gate does not bound are the ones that module names: the account's own
 //! published credential, which holds no IAM policies and is what every in-process caller of
@@ -60,8 +73,8 @@ const INVOKE_ACTION: &str = super::request_authorizer::INVOKE_ACTION;
 ///
 /// `ctx` is the context the request is being served under, which is where the credential
 /// store the access key id is resolved in comes from; `engine` is the shared engine holding
-/// the STS and IAM records. The answer is a reason for this emulator's own log — the caller
-/// is told the plane's own refusal (see the module docs).
+/// the STS and IAM records. What the surface asking DOES with the sentence — answer it, or log
+/// it and refuse in its own words — is that plane's own (see the module docs).
 pub(crate) fn withheld<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
@@ -87,7 +100,25 @@ pub(crate) fn withheld_in(
     route_arn: &str,
 ) -> Option<String> {
     let caller = crate::service::authorization::caller_in(stores, access_key_id, credential_store);
-    crate::service::authorization::withheld(&caller, INVOKE_ACTION, route_arn)
+    crate::service::authorization::withheld_reporting(
+        &caller,
+        INVOKE_ACTION,
+        route_arn,
+        &reported_resource(route_arn),
+    )
+}
+
+/// The resource this gate's sentence NAMES: the route ARN the decision was taken about with
+/// its ACCOUNT masked down to the last four digits.
+///
+/// WHY only the reported one: an `execute-api` endpoint does not publish the whole account id
+/// in a sentence it hands a caller it just refused, while the ARN the decision rests on
+/// ([`super::request_authorizer::websocket_route_arn`] and its HTTP sibling) carries the
+/// account itself, because that is the ARN a policy statement names the resource by. The
+/// masking is the shared [`::service_common::iam_authorization::with_masked_account`], so
+/// every endpoint of this tree that reports a resource this way words it the same.
+fn reported_resource(route_arn: &str) -> String {
+    ::service_common::iam_authorization::with_masked_account(route_arn)
 }
 
 /// The access key id `req` PRESENTS, read through this plane's one reading of that question

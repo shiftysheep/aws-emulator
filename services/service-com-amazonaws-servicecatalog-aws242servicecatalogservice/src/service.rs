@@ -50,8 +50,14 @@
 //! The clause for the one constraint class that walk cannot report at all — a MAP KEY outside
 //! the set its shape declares — lives beside it ([`property_map`]), applied by the handler the
 //! key would otherwise be stored by.
+//!
+//! `override_refusal` words every constraint refusal the framework's own channel answers — the
+//! ones that pass restates nothing in — and the ONE thing it states there is the expression a
+//! clause quotes for a `@pattern` ([`published_patterns`]), which the pass states too, so both
+//! layers quote one expression.
 
 pub(crate) mod property_map;
+mod published_patterns;
 mod submitted_collections;
 
 use smithy_server_runtime::{
@@ -156,17 +162,46 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
-        // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // A value one of this model's own constraints does not admit is refused at the REQUEST
+        // BOUNDARY, ahead of any handler, and this seam is where the refusals that pass
+        // restates nothing in are worded. The envelope is NOT restated: same HTTP 400, same
+        // `ValidationException` code, same `N validation error(s) detected: ` prefix, same
+        // `Value '<value>' at '<member path>' failed to satisfy constraint: <requirement>`
+        // clause, same member paths and the same requirement sentences. What this service
+        // states is the RENDERING of two of that clause's interpolated slots, each a value a
+        // client matches verbatim:
+        //
+        // * the REQUIREMENT slot for a `@pattern`: the expression is quoted as this service
+        //   PUBLISHES it for the violated member's shape ([`published_patterns`]), which is the
+        //   model's own text for almost every shape of this model and that text less its
+        //   closing anchor for the identifier grammar published that way. The CHECK is
+        //   unchanged: it still runs the model's pattern as written. The collection pass states
+        //   the same rendering, so a refusal it answers quotes the same expression this one
+        //   does.
+        // * the VALUE slot for an EMPTY collection whose `@length` a request broke: the
+        //   collection as the request carried it (`{}` for an empty map, `[]` for an empty
+        //   list), never the walk's own `<n> entries` / `<n> items` summary, which is text no
+        //   caller sent. This seam is handed the violations and NOT the request they were found
+        //   in, so the collections it can state are the ones that summary determines
+        //   completely; a summary of any other size needs the request's own elements, which is
+        //   what [`submitted_collections`] states from the request itself.
+        //
+        // Both renderings are shared by every service on a JSON protocol (this one answers
+        // awsJson1_1 and rpcv2Cbor), so both are reached in `service-common` rather than
+        // spelled here. An authentication refusal keeps the framework's wording: it is not an
+        // input-constraint failure and is not this service's to restate.
+        let Refusal::Invalid(violations) = refusal else {
+            return None;
+        };
+        let stated = violations
+            .iter()
+            .cloned()
+            .map(::service_common::validation_message::quoting_an_empty_submitted_collection)
+            .collect();
+        ::service_common::validation_message::aws_validation_refusal_with(
+            &Refusal::Invalid(stated),
+            published_patterns::published_pattern,
+        )
     }
 
     fn override_routing_error(

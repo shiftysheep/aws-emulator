@@ -391,8 +391,8 @@ fn component_at_path<'a>(
 /// here as it does through `GetEntity` and
 /// `GetPropertyValue`: the definition that gives the property its meaning —
 /// the component's own, else the one it inherits from the component type it
-/// instantiates, marked `isInherited` whenever the type it instantiates or a
-/// type that type extends declares the property
+/// instantiates, marked `isInherited` whenever a type the instantiated type
+/// EXTENDS declares the property
 /// ([`crate::state::Workspace::property_definition_is_inherited`]) — the value
 /// the property reads as, and whether every value of a list- or map-typed one
 /// was reported. This wrapper, which names the property, is all that is this

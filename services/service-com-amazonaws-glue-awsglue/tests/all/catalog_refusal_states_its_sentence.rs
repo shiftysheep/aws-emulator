@@ -10,11 +10,13 @@
 //! plain string (`smithy_query(query="shape", shape="EntityNotFoundException,
 //! InvalidInputException,AlreadyExistsException,ConcurrentModificationException")`: each is a
 //! structure whose only member is `Message`, a `MessageString`, "A message describing the
-//! problem"), so a refusal of this surface states its SENTENCE in that member as prose — the
-//! fixed text of its class with whatever the request and this store supplied filled into it,
-//! and nothing wrapping or re-serializing it. The same text is what every SDK reports as the
-//! error's message, so a client that matches, logs or renders it reads a sentence rather than a
-//! document it would have to decode.
+//! problem"), and a refusal of this surface WORDS itself as a SENTENCE — the fixed text of its
+//! class with whatever the request and this store supplied filled into it, as prose rather than
+//! as a structure of its own. That sentence is what every SDK reports as the error's message,
+//! so a client that matches, logs or renders it reads a sentence. The catalog's own refusal
+//! document reports that same sentence on the wire
+//! (`crate::catalog_entity_refusal_envelope`); this suite is the WORDING, read as a client
+//! reads it.
 //!
 //! The rows differ along what the rule generalises over: the operation stating the refusal
 //! (reads, a list, a batch read, two creates, an update, an attachment write and an
@@ -101,13 +103,13 @@ async fn term(router: &MultiServiceRouter, glossary: &str, name: &str) -> String
     )
 }
 
-/// Assert that the refusal `body` states `sentence` in the modelled `Message`, that an SDK
-/// reports that same text, and that the text is prose rather than a JSON document.
+/// Assert that the refusal `body` states `sentence` as its wording, that an SDK reports that
+/// same text, and that the wording is prose rather than a structure of its own.
 fn assert_states_the_sentence(case: &str, body: &Value, sentence: &str) {
     let stated = error_message(body);
     assert_eq!(
         stated, sentence,
-        "case {case:?}: expected the modelled Message to state {sentence:?}, got {stated:?} \
+        "case {case:?}: expected the refusal to state {sentence:?}, got {stated:?} \
          in {body}"
     );
     let told = as_an_sdk_reports_it(body);
@@ -130,9 +132,9 @@ fn assert_states_the_sentence(case: &str, body: &Value, sentence: &str) {
     );
 }
 
-/// RULE: every refusal of this catalog states its sentence whole in the modelled `Message`.
+/// RULE: every refusal of this catalog words itself as a sentence, whole.
 #[tokio::test]
-async fn every_catalog_refusal_states_its_sentence_in_the_modelled_member() {
+async fn every_catalog_refusal_states_its_sentence_whole() {
     let router = emulator();
 
     // The records the rows collide with or address: one asset, one glossary holding a term,

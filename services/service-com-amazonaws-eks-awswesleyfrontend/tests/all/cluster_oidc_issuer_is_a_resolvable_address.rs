@@ -1,31 +1,27 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! That the address a cluster publishes its OpenID Connect issuer at is one a CLIENT OF THIS
-//! EMULATOR can resolve and dial, whichever way that client addressed the create.
+//! That the URL a cluster publishes as its OpenID Connect issuer is one THIS EMULATOR
+//! SERVES the provider's documents at, whichever way the client addressed the create.
 //!
 //! RULE under test: `Cluster$identity.oidc.issuer` — "the issuer URL for the OIDC identity
 //! provider" (`smithy_query(query="shape", shape="OIDC")`) — is a URL whoever holds it
 //! FETCHES: IAM reads `<issuer>/.well-known/openid-configuration` to register the cluster's
 //! provider, and a holder of a projected service account token reads it to verify that token
-//! offline. So the emulator publishes it the way it publishes every address a caller is
-//! handed to fetch later: the endpoint THIS emulator is reached at — its host and the PORT it
-//! answers on — followed by the resource's own path. Two things therefore cannot appear in
-//! the authority:
+//! offline. Its authority is the service endpoint's HOST under the `oidc.` label EKS
+//! publishes a cluster's provider at, and the documents beneath it are served by PATH, so
+//! the URL this emulator publishes is one it answers for verbatim. Two things therefore
+//! cannot appear in that authority:
 //!
-//! * a label composed in front of that host, because a resolver answers the names a zone
-//!   holds and not labels somebody prepended to them — `oidc.127.0.0.1` resolves nowhere at
-//!   all, and no client reaches the documents under it;
-//! * a host AWS serves its OWN endpoints at, which resolves nowhere near this process or, far
-//!   worse, at genuine AWS infrastructure.
-//!
-//! The port is part of that address: an emulator answering on 45923 publishes 45923, since a
-//! client dialling the published URL without it would reach the scheme's default port, where
-//! nothing of this deployment listens.
+//! * a PORT or any other address detail of the serving socket, because the authority is the
+//!   provider's identity — IAM keys the provider on `<host><path>` and every trust policy
+//!   written for the cluster names that same pair;
+//! * a host AWS serves its OWN endpoints at, which would send a relying party at genuine
+//!   AWS infrastructure instead of at this deployment.
 //!
 //! The rows differ along what the rule generalises over — HOW the create reached this
 //! emulator and WHICH address this process is served at: a loopback literal with a port, the
-//! loopback name on another port, a bracketed IPv6 literal (no address a client dials a name
-//! at), an operator's own name, the wildcard bind (which names no one interface), and a
+//! loopback name on another port, a bracketed IPv6 literal (no host a label composes onto),
+//! an operator's own name, the wildcard bind (which names no one interface), and a
 //! client that resolved Amazon EKS's own regional host, whose create carries no address of
 //! this emulator at all, so the address this process is served at stands.
 //!
@@ -38,12 +34,10 @@
 //! cluster-returning response publishes and its stability across reads,
 //! `cluster_oidc_provider_documents.rs` the CONTENTS of the two documents, and
 //! `cluster_oidc_issuer_is_an_address_this_emulator_answers_on.rs` the fetch per served base.
-//! This one is the RESOLVABILITY of the address itself.
+//! This one is that the ANNOUNCED URL itself is the one served.
 //!
 //! Nothing here waits a span out: the issuer is reported once the control plane behind the
 //! cluster is provisioned, which is reached by LOOKING AGAIN through the shared `read_until`.
-
-use std::net::IpAddr;
 
 use smithy_server_runtime::{EndpointUrl, MultiServiceRouter};
 
@@ -58,14 +52,14 @@ const REGION: &str = "us-west-2";
 const AWS_ENDPOINT_ZONES: [&str; 4] = [".amazonaws.com", ".amazonaws.com.cn", ".api.aws", ".on.aws"];
 
 /// One row: how the create reached this emulator, where this process is served, and the
-/// `host[:port]` the published issuer must carry.
+/// authority the published issuer must carry.
 struct Row {
     case: &'static str,
     /// The `host[:port]` the create is addressed at, or `None` for a create that states none.
     reached: Option<&'static str>,
     /// The base this emulator is served at, or `None` for one served nowhere.
     served: Option<&'static str>,
-    /// The address the published issuer must be dialable at.
+    /// The authority the published issuer must carry.
     authority: &'static str,
 }
 
@@ -75,37 +69,37 @@ const ROWS: &[Row] = &[
         case: "a create addressed at a loopback literal with a port",
         reached: Some("127.0.0.1:45923"),
         served: None,
-        authority: "127.0.0.1:45923",
+        authority: "oidc.127.0.0.1",
     },
     Row {
         case: "a create addressed at the loopback name on another port",
         reached: Some("localhost:39355"),
         served: None,
-        authority: "localhost:39355",
+        authority: "oidc.localhost",
     },
     Row {
         case: "a create addressed at a bracketed IPv6 literal",
         reached: Some("[::1]:9443"),
         served: None,
-        authority: "localhost:9443",
+        authority: "oidc.localhost",
     },
     Row {
         case: "a create that states no address, on an emulator served under an operator's name",
         reached: None,
         served: Some("https://emulator.test:8443"),
-        authority: "emulator.test:8443",
+        authority: "oidc.emulator.test",
     },
     Row {
         case: "a create that states no address, on an emulator bound to the wildcard address",
         reached: None,
         served: Some("https://0.0.0.0:9297"),
-        authority: "localhost:9297",
+        authority: "oidc.localhost",
     },
     Row {
         case: "a create by a client that resolved Amazon EKS's own regional host",
         reached: Some("eks.us-west-2.amazonaws.com"),
         served: Some("https://127.0.0.1:19297"),
-        authority: "127.0.0.1:19297",
+        authority: "oidc.127.0.0.1",
     },
 ];
 
@@ -163,30 +157,20 @@ fn authority_and_path(case: &str, issuer: &str) -> (String, String) {
     (rest[..slash].to_string(), rest[slash..].to_string())
 }
 
-/// The host of an authority, and the port beside it when it names one.
-fn host_and_port(authority: &str) -> (&str, Option<&str>) {
-    match authority.rsplit_once(':') {
-        Some((host, port)) if port.bytes().all(|byte| byte.is_ascii_digit()) && !port.is_empty() => {
-            (host, Some(port))
-        }
-        _ => (authority, None),
-    }
-}
-
-/// Hold one published authority to the rule: it resolves (no label composed onto an address
-/// literal, no zone AWS serves its own endpoints under) and it carries an address and nothing
-/// else.
-fn assert_the_authority_resolves(case: &str, issuer: &str, authority: &str) {
-    let (host, port) = host_and_port(authority);
-    // A label PREPENDED to an address literal: the last label of a name is never all
-    // digits (RFC 1123), so a host ending in one either IS an address literal or is a name
-    // somebody composed in front of one — which no resolver answers.
-    let last_label = host.rsplit('.').next().unwrap_or(host);
-    let names_an_address = host.parse::<IpAddr>().is_ok();
+/// Hold one published authority to the rule: it carries the provider's label ahead of a host
+/// AWS serves no endpoint at, and an address detail of the serving socket nowhere.
+fn assert_the_authority_is_the_providers_own(case: &str, issuer: &str, authority: &str) {
+    let host = authority
+        .strip_prefix("oidc.")
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the issuer's authority carries the provider's own label ahead of \
+                 the endpoint host, got {issuer:?}"
+            )
+        });
     assert!(
-        names_an_address || !last_label.bytes().all(|byte| byte.is_ascii_digit()),
-        "case {case:?}: the issuer's host must be an address a resolver answers, not a label \
-         composed onto an address literal, got {issuer:?}"
+        !host.is_empty(),
+        "case {case:?}: the label is composed onto the endpoint host, got {issuer:?}"
     );
     for zone in AWS_ENDPOINT_ZONES {
         assert!(
@@ -195,27 +179,21 @@ fn assert_the_authority_resolves(case: &str, issuer: &str, authority: &str) {
              got {issuer:?}"
         );
     }
-    // The authority carries an address alone: no credential, no brackets a dialler would
-    // have to strip, and no port the socket does not answer on.
-    for forbidden in ['@', '?', '#', '[', ']'] {
+    // The authority carries a host alone: no credential, no brackets a dialler would have to
+    // strip, and no port, which would key a provider no trust policy of a deployment names.
+    for forbidden in ['@', '?', '#', '[', ']', ':'] {
         assert!(
             !authority.contains(forbidden),
             "case {case:?}: the issuer's authority must carry no {forbidden:?}, got {issuer:?}"
         );
     }
-    if let Some(port) = port {
-        assert!(
-            port.parse::<u16>().is_ok(),
-            "case {case:?}: the published port must be one a socket answers on, got {issuer:?}"
-        );
-    }
 }
 
-/// RULE: see the module docs — the published issuer is the address this emulator is reached
-/// at, port included, and a client dialling that URL verbatim is served the provider's
+/// RULE: see the module docs — the published issuer carries the service endpoint's host under
+/// the provider's label, and a client dialling that URL verbatim is served the provider's
 /// discovery document.
 #[tokio::test]
-async fn the_published_issuer_is_an_address_a_client_of_this_emulator_can_dial() {
+async fn the_published_issuer_is_the_url_this_emulator_serves_the_provider_at() {
     for (index, row) in ROWS.iter().enumerate() {
         let Row {
             case,
@@ -242,10 +220,10 @@ async fn the_published_issuer_is_an_address_a_client_of_this_emulator_can_dial()
         let (published, path) = authority_and_path(case, &issuer);
         assert_eq!(
             published, *authority,
-            "case {case:?}: the issuer must be published at the address this emulator is \
-             reached at, got {issuer:?}"
+            "case {case:?}: the issuer must be published under the endpoint host's own \
+             provider label, got {issuer:?}"
         );
-        assert_the_authority_resolves(case, &issuer, &published);
+        assert_the_authority_is_the_providers_own(case, &issuer, &published);
         assert!(
             path.starts_with("/id/"),
             "case {case:?}: a cluster's issuer is published under /id/<id>, got {issuer:?}"

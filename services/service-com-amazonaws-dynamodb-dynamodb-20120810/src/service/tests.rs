@@ -145,9 +145,20 @@ fn the_returned_values_check_states_the_published_order_in_the_value_echoing_for
         "case the returned-values set: expected the order this service publishes for that enum, \
          got {stated:?}"
     );
-    // And the requirement-alone form states the same VALUES, read out in an order of its own.
+    // And the requirement-alone form states the same values, read out in an order of its own and
+    // with the ONE spelling this service's own sentence words differently from the spelling the
+    // member declares (`crate::service`'s row for the member records which).
     let mut alone = sets.stated_in(CheckedEnumClause::RequirementAlone).to_vec();
-    let mut echoed = stated.to_vec();
+    let mut echoed: Vec<&str> = stated
+        .iter()
+        .map(|value| {
+            if *value == "UPDATED_NEW" {
+                "UPDATE_NEW"
+            } else {
+                *value
+            }
+        })
+        .collect();
     alone.sort_unstable();
     echoed.sort_unstable();
     assert_eq!(

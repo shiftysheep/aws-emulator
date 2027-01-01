@@ -320,7 +320,7 @@ async fn both_writers_answer_alike_for_a_source_entry_and_for_the_same_arn_as_th
              {create_body:?}"
         );
         if *want_status == 404 {
-            let want = format!("sourceViews: billing view {source} does not exist");
+            let want = crate::unresolvable_billing_view_arn::expected_message(source);
             for (operation, body) in [
                 ("CreateBillingView", &create_body),
                 ("AssociateSourceViews", &associate_body),
@@ -328,8 +328,7 @@ async fn both_writers_answer_alike_for_a_source_entry_and_for_the_same_arn_as_th
                 assert_eq!(
                     message(body),
                     want,
-                    "case {case:?}: {operation} must name the member and the unresolvable ARN, \
-                     got {:?}",
+                    "case {case:?}: {operation} must state the unresolvable ARN, got {:?}",
                     message(body)
                 );
                 assert_eq!(

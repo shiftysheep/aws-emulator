@@ -865,6 +865,43 @@ pub fn endpoint_settings_schema(engine_name: &str) -> Option<&'static Schema> {
     family_of(engine_name).map(|family| family.settings)
 }
 
+/// The settings structure an endpoint request carries under `member`, matched by its letters and
+/// digits alone, as the model spells that shape and the schema whose members say what its
+/// settings admit.
+///
+/// A setting is named by its letters and digits wherever it is carried
+/// ([`super::connection_attributes`]), and so is the structure that carries it: an endpoint
+/// request carries each structure under a member of the SHAPE's own name
+/// (`MicrosoftSQLServerSettings`, `KinesisSettings`, …
+/// `smithy_query(query="operation",operation="CreateEndpoint")`), and the model spells that one
+/// with the engine's own capitals while a caller writes the same name in plain camel.
+pub fn settings_structure_read_as(member: &str) -> Option<(&'static str, &'static Schema)> {
+    ENGINE_ENDPOINT_SETTINGS
+        .iter()
+        .map(|family| family.settings)
+        .find(|settings| super::names_one_thing(settings.shape_id().shape_name(), member))
+        .map(|settings| (settings.shape_id().shape_name(), settings))
+}
+
+/// The setting of `settings` the wire carries under `name` — matched by its LETTERS AND DIGITS
+/// alone, since one setting has more than one spelling (the model's leading capital, and the
+/// lower camel of the attribute a caller sends) and they name one setting — as the model spells
+/// the member, with the value set the model constrains it to.
+///
+/// `None` for a name that is no setting of that structure, and for a setting the model
+/// constrains to no set at all: there is no set to hold such a value to.
+pub fn published_setting_value_set(
+    settings: &'static Schema,
+    name: &str,
+) -> Option<(&'static str, &'static [&'static str])> {
+    let member = settings.members().iter().copied().find(|member| {
+        member
+            .member_name()
+            .is_some_and(|member_name| super::names_one_thing(member_name, name))
+    })?;
+    Some((member.member_name()?, enum_values_of(member)?))
+}
+
 /// One setting of one engine: a member of that engine's settings structure, read as the
 /// report publishes it.
 #[derive(Debug, Clone)]

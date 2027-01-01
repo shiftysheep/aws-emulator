@@ -135,7 +135,9 @@ fn endpoint_cases() -> Vec<EndpointCase> {
             extra: json!({
                 "routeSelectionExpression": "$request.body.action",
                 "disableExecuteApiEndpoint": true,
-                "apiKeySelectionExpression": "$request.querystring.apiKey"
+                // One of the two expressions a WebSocket api may select an api key by
+                // (`api_key_selection_expression` owns that rule).
+                "apiKeySelectionExpression": "$context.authorizer.usageIdentifierKey"
             }),
         },
         EndpointCase {

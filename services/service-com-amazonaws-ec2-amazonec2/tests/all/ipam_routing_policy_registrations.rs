@@ -629,7 +629,12 @@ async fn one_client_token_names_one_delta() {
     const REGISTERED_CIDR: &str = "203.0.113.0/24";
     for (case, token) in [
         ("a short token", "token-1"),
-        ("a token of the longest accepted length", &"t".repeat(128)),
+        (
+            "a token of the longest accepted length",
+            // "Up to 64 ASCII characters" (the API's "Ensuring idempotency" guide), which is
+            // what this crate holds every token of this API to.
+            &"t".repeat(ec2::state::MAX_CLIENT_TOKEN_CHARS),
+        ),
     ] {
         let (router, engine) = super::ec2_query::emulator();
         let association_id = seed_association(&engine);

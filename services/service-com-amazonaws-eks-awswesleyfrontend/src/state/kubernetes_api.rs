@@ -100,6 +100,9 @@ use super::kubernetes_authentication::{self as authentication, ApiServerPrincipa
 use super::kubernetes_autoscaling::{self as autoscaling, HORIZONTAL_POD_AUTOSCALERS_RESOURCE};
 use super::kubernetes_collection_scope as collection_scope;
 use super::kubernetes_container_run;
+use super::kubernetes_custom_resource_definitions::{
+    self as custom_resource_definitions, CUSTOM_RESOURCE_DEFINITIONS_RESOURCE,
+};
 use super::kubernetes_endpoint_slices::{self as endpoint_slices, ENDPOINT_SLICES_RESOURCE};
 use super::kubernetes_endpoints::ENDPOINTS_RESOURCE;
 use super::kubernetes_events::{self as events, EVENT_FIELD_SELECTORS};
@@ -1826,6 +1829,7 @@ fn route_addressed(
                         endpoint_slices::api_resource_list_document(),
                         events::api_resource_list_document(),
                         storage_classes::api_resource_list_document(),
+                        custom_resource_definitions::api_resource_list_document(),
                         rbac::api_resource_list_document(),
                         self_review::api_resource_list_document(),
                         access_review::api_resource_list_document(),
@@ -1851,6 +1855,7 @@ fn route_addressed(
                         endpoint_slices::api_group_entry(),
                         events::api_group_entry(),
                         storage_classes::api_group_entry(),
+                        custom_resource_definitions::api_group_entry(),
                         rbac::api_group_entry(),
                         self_review::api_group_entry(),
                         access_review::api_group_entry(),
@@ -2071,6 +2076,28 @@ fn route_addressed(
                 && *version == storage_classes::STORAGE_GROUP_VERSION =>
         {
             return route_storage(state, key, request, rest, now);
+        }
+        // The CUSTOM RESOURCE DEFINITIONS the cluster holds: the resource types its API
+        // server serves beyond the built-in ones, among them the ones the controllers of
+        // a managed capability register
+        // ([`super::kubernetes_custom_resource_definitions`]). The group is part of every
+        // Kubernetes API server rather than of anything installed in it, so it is served
+        // on every cluster — a cluster holding no definition answers the collection with
+        // an empty list.
+        ["apis", group] if *group == custom_resource_definitions::APIEXTENSIONS_API_GROUP => {
+            return Ok((200, custom_resource_definitions::api_group_document()));
+        }
+        ["apis", group, version]
+            if *group == custom_resource_definitions::APIEXTENSIONS_API_GROUP
+                && *version == custom_resource_definitions::APIEXTENSIONS_GROUP_VERSION =>
+        {
+            return Ok((200, custom_resource_definitions::api_resource_list_document()));
+        }
+        ["apis", group, version, rest @ ..]
+            if *group == custom_resource_definitions::APIEXTENSIONS_API_GROUP
+                && *version == custom_resource_definitions::APIEXTENSIONS_GROUP_VERSION =>
+        {
+            return route_apiextensions(state, key, request, rest, now);
         }
         ["apis", group] if *group == rbac::RBAC_API_GROUP => {
             return Ok((200, rbac::api_group_document()));
@@ -2819,11 +2846,21 @@ fn settled(
     // ([`super::kubernetes_metrics`]): read from the same control-plane records, before
     // the objects are borrowed.
     let metrics_api = super::kubernetes_metrics::cluster_serves_metrics(store, key, now);
+    // The CUSTOM RESOURCE DEFINITIONS the controllers of this cluster's managed
+    // capabilities have registered, read from the same control-plane records before the
+    // objects are borrowed: a capability's software registers them as it starts
+    // ([`super::kubernetes_custom_resource_definitions::installed_ack_crds`]).
+    let installed_definitions =
+        custom_resource_definitions::installed_ack_crds(store, &key.0, &key.1, now);
     let network = store.service_network(&key.0, &key.1);
     let objects = &mut plane_mut(store, key)?.objects;
     objects.pod_identity = admission;
     objects.materialize_due_transitions(now, &capacity);
     objects.materialize_managed_workloads(&managed, now);
+    // The resource types those controllers register, applied the way the workloads above
+    // are: a definition the cluster already holds stays as it stands, and one whose
+    // service has since been turned off stays installed.
+    objects.materialize_installed_definitions(&installed_definitions);
     // The autoscalers DECIDE before the workloads are converged, because what each
     // of them decides is a workload's replica count and the convergence is what
     // creates the pods that count needs ([`super::kubernetes_autoscaling`]) — and
@@ -3443,6 +3480,60 @@ fn route_storage(
         }
         (method, Some(name)) if method == ::http::Method::DELETE.as_str() => {
             Ok((200, objects.delete_storage_class(name)?))
+        }
+        (method, _) => Err(ApiRefusal::method_not_allowed(method, path)),
+    }
+}
+
+/// Route one request to `apiextensions.k8s.io/v1`: the custom resource definitions the
+/// group serves, which belong to no namespace.
+///
+/// `rest` is the path under the group version, so a definition is addressed as
+/// `["customresourcedefinitions"]` or with its name after that. The resource is
+/// cluster-scoped, so one addressed inside a namespace is a path the group does not
+/// serve.
+fn route_apiextensions(
+    state: &::engine::ServiceState<ServiceStore>,
+    key: &(String, String),
+    request: &ApiRequest<'_>,
+    rest: &[&str],
+    now: SystemTime,
+) -> Result<(u16, ::serde_json::Value), ApiRefusal> {
+    let (method, path, body) = (request.method, request.path, request.body);
+    let name = match rest {
+        [resource] if *resource == CUSTOM_RESOURCE_DEFINITIONS_RESOURCE => None,
+        [resource, name] if *resource == CUSTOM_RESOURCE_DEFINITIONS_RESOURCE => Some(*name),
+        _ => return Err(ApiRefusal::no_such_path(path)),
+    };
+    let mut store = state.lock();
+    // Everything this cluster is owed first, as every other read of its objects does:
+    // the definitions the controllers of its managed capabilities have registered are
+    // part of what it is owed ([`settled`]).
+    settled(&mut store, key, now)?;
+    let list_request = ListRequest::from_query(request.query);
+    let objects = &mut plane_mut(&mut store, key)?.objects;
+    match (method, name) {
+        (method, None) if method == ::http::Method::POST.as_str() => {
+            let manifest = read_manifest(request.content_type, body)?;
+            Ok((
+                201,
+                objects.create_custom_resource_definition(&manifest, now)?,
+            ))
+        }
+        (method, None) if method == ::http::Method::GET.as_str() => Ok((
+            200,
+            objects.custom_resource_definition_list_json(&selected(
+                list_request?,
+                // A definition belongs to no namespace, so the one field it is
+                // selected by is its own name.
+                &NAMESPACED_FIELD_SELECTORS[..1],
+            )?),
+        )),
+        (method, Some(name)) if method == ::http::Method::GET.as_str() => {
+            Ok((200, objects.custom_resource_definition_json(name)?))
+        }
+        (method, Some(name)) if method == ::http::Method::DELETE.as_str() => {
+            Ok((200, objects.delete_custom_resource_definition(name)?))
         }
         (method, _) => Err(ApiRefusal::method_not_allowed(method, path)),
     }

@@ -21,11 +21,13 @@
 //!   for anything the model does not express: a signing name shared by several
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
-//!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//!   correctly. This service takes it: every modelled operation is served behind the layer
+//!   that reads the value and the collections a constraint clause quotes
+//!   ([`submitted_collections`]), which is NOT a re-route — each wrapper delegates to the
+//!   very operation the generated table names for the same key, built from the same shared
+//!   engine.
 //! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. The default returns `None`, keeping the framework's
-//!   wording. See the inline note on that method for how to reword.
+//!   before any handler ran. This service takes it too ([`stated_refusal`]).
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -47,11 +49,13 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
 mod enum_value_sets;
+mod stated_refusal;
+mod submitted_collections;
 
 /// The `com-amazonaws-networksecuritymanager-piccolocustomerapiservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -63,6 +67,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// This service's wire protocol, built ONCE here because
     /// [`Service::override_protocol`] hands back a borrow of it.
     protocol: ::service_common::date_time_json::DateTimeRestJson,
+    /// Every modelled operation, served so that a constraint clause states the value — and
+    /// the collection — the request carried ([`submitted_collections`]). Keyed by the
+    /// routing key the protocol resolves — the key the generated table uses — and built from
+    /// the SAME shared engine, so a wrapped operation reads and writes the one store.
+    quoting_submitted_values: OperationRoutingTable,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -71,6 +80,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
+            quoting_submitted_values: submitted_collections::operations(&engine),
             entry: crate::ServiceDefinition::new(engine),
             protocol: ::service_common::date_time_json::DateTimeRestJson::new(),
         }
@@ -99,12 +109,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // NOT a re-route: every operation named here is the one the generated routing table
+        // holds for this request's own key, wrapped so that a constraint clause can state
+        // the value — and the collection — the request carried, which no wording seam can
+        // state because it is handed the violations alone ([`submitted_collections`]). A key
+        // the table does not hold declines here, leaving the generated table's own routing
+        // untouched.
+        self.quoting_submitted_values
+            .get(self.entry.protocol().routing_key(req).ok()?)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -112,20 +124,24 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // required member, or a value outside a declared bound) to let this service
         // reword it.
         //
-        // Two things about such a refusal are AWS's rather than the framework's, and both
-        // live in the fleet's shared home for refusal wording, which [`enum_value_sets`]
-        // delegates to: a `@pattern` requirement is quoted without the whole-value anchors
-        // the model wraps it in, and a collection that broke its `@length` is stated with
-        // no value. A third is this service's own: the ORDER an enumerated type's
-        // admissible values are listed in, which follows the front door's own table of
-        // those values and not the order the model declares them in.
+        // What this service states rather than the framework lives in [`stated_refusal`],
+        // over the fleet's shared home for refusal wording: a `@pattern` requirement quoted
+        // without the whole-value anchors the model wraps it in, an enumerated type's
+        // admissible values listed in the order the front door's own table of those values
+        // is walked, and a constraint broken by one ELEMENT of a collection stated at the
+        // collection member over the element shape's whole declared set.
         //
-        // The envelope, the clause, the member path, the echoed value and every other
+        // The envelope, the clause, the member path, the clause count and every other
         // requirement stay the framework's, so this seam cannot word a constraint
         // differently from the services that state the same sentence. `None` for anything
         // that is not a constraint refusal — an unauthenticated caller keeps the
         // framework's 403 and its wording.
-        enum_value_sets::refused(refusal)
+        //
+        // The VALUE a clause quotes needs the request this seam is not handed, so a clause
+        // quoting the whole submitted value or a submitted collection is stated by the
+        // layer in front of each operation ([`submitted_collections`]), which words the
+        // refusal through this same module.
+        stated_refusal::stated(refusal)
     }
 
     fn override_routing_error(

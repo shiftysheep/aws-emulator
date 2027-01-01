@@ -246,6 +246,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::settle_due_job_timeouts`]), so what this call acts on is the
         // rollout the clock has already decided.
         crate::state::settle_due_job_timeouts(&*self.engine, now);
+        // A scheduled job's rollout falls due at its own `startTime`, owed whether or not
+        // anybody asks, so it is carried out here too: the execution this call acts on may be
+        // one that instant created ([`crate::state::start_due_scheduled_job_rollouts`]).
+        crate::state::start_due_scheduled_job_rollouts(&*self.engine, now);
 
         // LOCK ORDER: the shared jobs store first, the shared execution store second, as
         // `crate::state::job_store` documents. A job execution belongs to a job of this

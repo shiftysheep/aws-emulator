@@ -708,10 +708,11 @@ async fn every_entry_naming_a_lapsed_handle_is_applied_and_the_last_one_wins() {
 /// own form earns.
 ///
 /// The rows span what the rule generalises over: HOW the message a handle issued for went
-/// away (deleted on its own, deleted in a batch, purged with the whole queue), and the
+/// away (deleted on its own, deleted in a batch), and the
 /// values that name no message of this queue (one written as no handle at all, and a handle
 /// another queue issued). Each row rides in the same batch as an entry naming a live
-/// message, which must still be served.
+/// message, which must still be served. (A handle whose message a PURGE took is not one of
+/// them: that release is accepted, which is [`super::purged_handle_release`]'s rule.)
 #[tokio::test]
 async fn a_batch_entry_whose_message_is_gone_reports_the_message_and_not_the_handle() {
     /// How the row makes the message its handle named go away.
@@ -719,7 +720,6 @@ async fn a_batch_entry_whose_message_is_gone_reports_the_message_and_not_the_han
     enum Gone {
         Deleted,
         DeletedInBatch,
-        Purged,
     }
 
     let rows: &[(&str, Gone)] = &[
@@ -728,7 +728,6 @@ async fn a_batch_entry_whose_message_is_gone_reports_the_message_and_not_the_han
             "a handle whose message a batched delete consumed",
             Gone::DeletedInBatch,
         ),
-        ("a handle whose message a purge removed", Gone::Purged),
     ];
 
     // The sentence AWS states for a message that is not there to be hidden again: fixed
@@ -769,9 +768,6 @@ async fn a_batch_entry_whose_message_is_gone_reports_the_message_and_not_the_han
                     }),
                 )
                 .await;
-            }
-            Gone::Purged => {
-                ok(&router, "PurgeQueue", json!({"QueueUrl": &url})).await;
             }
         }
 

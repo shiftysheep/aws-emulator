@@ -6,40 +6,35 @@
 //! written through those services' own stores — as `iam:CreateRole`,
 //! `iam:PutRolePolicy` and `sts:AssumeRole` write them.
 //!
-//! RULE under test: managing a client VPC connection is a call on the TARGET
-//! cluster's multi-VPC private connectivity, the surface a cluster's own
-//! resource-based policy is attached for, so the grant for it can rest on a document
-//! that lives ON that cluster — and a cluster this endpoint's Region holds no record
-//! of carries no document at all. Such a call therefore reaches no grant and is
-//! refused as unauthorized: HTTP 403 `AccessDeniedException` carrying AWS's sentence
-//! for a request no resource-based policy allows, whose variable parts all come from
-//! the request and this emulator's own identity — the principal the presented
-//! credential speaks for (as `sts:GetCallerIdentity` reports it), the IAM action the
-//! operation asks for (`kafka:<ApiName>`), and the cluster ARN exactly as submitted —
-//! and naming no member at fault, since nothing about a parameter is being complained
-//! about. The decision is taken before the cluster's own state and before every
-//! parameter the call then acts on, and it reports nothing about what the registry
-//! holds.
+//! RULE under test: managing a client VPC connection names the TARGET cluster, and a
+//! cluster this endpoint's Region holds no record of names no cluster whose
+//! connections could be managed — a document attached to a cluster can widen a grant
+//! only on a cluster that exists — so such a call is answered with the absence it is:
+//! HTTP 404 `NotFoundException` carrying this service's one absence sentence and
+//! naming the member that carried the reference, whichever credential signed it. The
+//! CALLER's own identity-based documents are still asked FIRST, so a principal whose
+//! document denies the action is refused in IAM's identity-based sentence whether or
+//! not the target exists.
 //!
 //! The rows differ along what the rule generalises over: the CREDENTIAL the request
-//! is signed with and therefore the principal the sentence names (the account's own
-//! published credential, and an assumed-role session whose identity policy allows the
-//! action), the way this endpoint comes to hold no cluster under the submitted ARN,
-//! and what the `vpcConnectionArn` member carries — including a value the operation
-//! could not act on either, since the decision precedes reading it.
+//! is signed with (the account's own published credential, and an assumed-role session
+//! whose identity policy allows the action), the way this endpoint comes to hold no
+//! cluster under the submitted ARN, and what the `vpcConnectionArn` member carries —
+//! including a value the operation could not act on either, since the target is
+//! resolved before it is read.
 //!
-//! The boundaries are pinned beside the rule: the CALLER's own identity-based
-//! documents are still asked first, so a session whose document denies the action is
-//! refused in IAM's identity-based sentence instead; and a cluster this endpoint DOES
-//! hold carries the decision past this gate, where the same request is answered about
-//! the connection it names and a connection the cluster really holds is rejected. An
-//! ARN of another ACCOUNT is refused by the gate that reads the ARN's account segment
-//! before this one (`client_vpc_connection_rejection.rs` and
-//! `cluster_mutation_authorization_order.rs` pin that one).
+//! The boundaries are pinned beside the rule: a session whose document denies the
+//! action is refused in IAM's identity-based sentence instead; and a cluster this
+//! endpoint DOES hold carries the call past the target, where the same request is
+//! answered about the connection it names and a connection the cluster really holds is
+//! rejected. An ARN of another ACCOUNT is refused by the gate that reads the ARN's
+//! account segment before the registry is read (`client_vpc_connection_rejection.rs`
+//! and `cluster_mutation_authorization_order.rs` pin that one).
 
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_kafka_kafka::state::{CLUSTER_ARN_MEMBER, RESOURCE_NOT_FOUND_MESSAGE};
 
 use crate::kafka_harness::{
     given_assumed_role_session, given_role_inline_policy, poll_until_active, poll_until_deleted,
@@ -96,16 +91,6 @@ fn ambient_principal() -> String {
     format!("arn:aws:iam::{ACCOUNT}:user/emulator")
 }
 
-/// AWS's sentence for a request no RESOURCE-based policy allows: fixed text around
-/// the principal that signed, the action asked for and the resource addressed, with
-/// the action repeated in the closing clause.
-fn no_resource_policy_message(principal: &str, action: &str, resource: &str) -> String {
-    format!(
-        "User: {principal} is not authorized to perform: {action} on resource: {resource} \
-         because no resource-based policy allows the {action} action"
-    )
-}
-
 /// AWS's sentence for a request one of the principal's OWN documents explicitly
 /// denies — the boundary beside the rule, so the two decisions are shown to word
 /// their refusals differently.
@@ -148,40 +133,36 @@ async fn reject_as(
         .await
 }
 
-/// Assert `reply` is the authorization refusal for a request nothing attached to
-/// `resource` could grant, blaming `principal` and naming no member at fault.
-fn assert_no_resource_policy_refusal(reply: &Reply, case: &str, principal: &str, resource: &str) {
-    let expected = no_resource_policy_message(principal, ACTION, resource);
+/// Assert `reply` reported the absence of the cluster the request addressed: the
+/// service's one absence sentence, with the member that carried the reference named
+/// at fault.
+fn assert_reported_absent(reply: &Reply, case: &str) {
     assert_eq!(
         (reply.status, reply.error_code(), reply.error_message()),
-        (
-            ACCESS_DENIED_STATUS,
-            ACCESS_DENIED_CODE,
-            expected.as_str()
-        ),
-        "case {case:?}: expected {ACCESS_DENIED_STATUS} {ACCESS_DENIED_CODE} {expected:?}, \
+        (404, "NotFoundException", RESOURCE_NOT_FOUND_MESSAGE),
+        "case {case:?}: expected 404 NotFoundException {RESOURCE_NOT_FOUND_MESSAGE:?}, \
          got {} {}",
         reply.status,
         reply.body
     );
     assert_eq!(
-        reply.at("/invalidParameter"),
-        &Value::Null,
-        "case {case:?}: an authorization refusal complains about no parameter, got {}",
+        reply.at("/invalidParameter").as_str(),
+        Some(CLUSTER_ARN_MEMBER),
+        "case {case:?}: expected {CLUSTER_ARN_MEMBER} as the parameter at fault, got {}",
         reply.body
     );
 }
 
-/// RULE: a `ClusterArn` this endpoint's Region holds no cluster under carries no
-/// document that could grant the call, so the reject reaches no grant and is refused
-/// as unauthorized — whichever credential signed it, however the endpoint came to
-/// hold no cluster under that ARN, and whatever the connection member carries.
+/// RULE: a `ClusterArn` this endpoint's Region holds no cluster under names no
+/// cluster whose connections could be managed, so the reject reports that absence —
+/// whichever credential signed it, however the endpoint came to hold no cluster under
+/// that ARN, and whatever the connection member carries.
 #[tokio::test]
-async fn a_target_no_document_can_be_attached_to_reaches_no_grant() {
+async fn an_absent_target_is_reported_absent_whichever_credential_signs() {
     let emulator = Emulator::new();
     // The session's own identity policy ALLOWS the action, so the rows it signs
-    // reach this gate rather than the caller's own ([`explicit_deny_message`] is the
-    // boundary asserted in the suite below).
+    // reach the registry rather than the caller's own gate ([`explicit_deny_message`]
+    // is the boundary asserted in the suite below).
     let session = given_assumed_role_session(&emulator.engine, ROLE, SESSION, SESSION_KEY_ID);
     given_role_inline_policy(&emulator.engine, ROLE, Some(&document("Allow")));
 
@@ -293,11 +274,11 @@ async fn a_target_no_document_can_be_attached_to_reaches_no_grant() {
                 let case =
                     format!("{caller_case} / {target_case} / {connection_case}");
                 let reply = reject_as(&emulator, access_key_id, region, target, connection).await;
-                assert_no_resource_policy_refusal(&reply, &case, principal, target);
+                assert_reported_absent(&reply, &case);
                 principals_seen.insert(principal.clone());
-                // The refusal discloses nothing the request did not carry: neither
+                // The report discloses nothing the request did not carry: neither
                 // the cluster this endpoint does hold nor the connection on it
-                // appears in a sentence about another ARN.
+                // appears in it.
                 if target != &held {
                     for secret in [&held, &live] {
                         assert!(
@@ -314,12 +295,11 @@ async fn a_target_no_document_can_be_attached_to_reaches_no_grant() {
     assert_eq!(
         principals_seen.len(),
         2,
-        "expected the two signing principals to be named by their own refusals, got \
-         {principals_seen:?}"
+        "expected both signing principals to have been exercised, got {principals_seen:?}"
     );
 
     // CONTROL (the boundary above the rule): the cluster this endpoint DOES hold
-    // carries the call past this gate — the same request is answered about the
+    // carries the call past the target — the same request is answered about the
     // CONNECTION it names, and the connection that cluster really holds is rejected.
     let unresolvable = reject_as(
         &emulator,

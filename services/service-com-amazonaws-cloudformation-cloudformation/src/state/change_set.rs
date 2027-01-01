@@ -48,12 +48,39 @@ pub struct StackProgress {
     pub carried_through: bool,
 }
 
-/// Which records a change-set lookup considers: the ones the store still HOLDS, or the ones a
-/// `DeleteChangeSet` has DISCARDED ([`StoredChangeSet::discarded`]).
+/// Which records a change-set lookup considers: the ones the store still HOLDS, or the ones an
+/// execution has already been applied for ([`StoredChangeSet::execution_began`]), which a
+/// `DeleteChangeSet` may since have discarded ([`StoredChangeSet::discarded`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Records {
     Held,
-    Discarded,
+    ExecutionBegun,
+}
+
+impl ComAmazonawsCloudformationCloudformationState {
+    /// The record a request addresses that CloudFormation has ALREADY applied an execution for,
+    /// for the one caller that must still answer on that execution rather than as a change set
+    /// that never existed: `ExecuteChangeSet`, which refuses it on the `ExecutionStatus` that
+    /// execution reached ([`StoredChangeSet::not_executable_refusal`] names the record's own ARN
+    /// in the refusal, whichever identifier the request carried).
+    ///
+    /// The record is reached by every identifier that addresses it — the ARN CloudFormation
+    /// minted for it, and the `ChangeSetName` it was created under beside its stack — and
+    /// whether or not it is still one of the stack's plans: an execution carried out retires the
+    /// name it deployed under ([`StoredChangeSet::name_addresses_it`]) and a `DeleteChangeSet`
+    /// discards the record ([`StoredChangeSet::discarded`]), and after both the one thing nobody
+    /// may do with it is execute it again. A plan created under that name AFTERWARDS is the
+    /// record the name addresses, and is found by the lookup for the records the store holds
+    /// before this one is asked at all.
+    pub fn executed_change_set(
+        &self,
+        region: &str,
+        name_or_id: &str,
+        stack_name_or_id: Option<&str>,
+    ) -> Option<&StoredChangeSet> {
+        self.change_set_position(region, name_or_id, stack_name_or_id, Records::ExecutionBegun)
+            .map(|index| &self.change_sets[index])
+    }
 }
 
 /// One change set, as this emulator persists it.

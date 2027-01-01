@@ -1365,12 +1365,20 @@ async fn pagination_token_of_another_listing_is_refused() {
 }
 
 /// The sentence this service refuses a `NextToken` that names no position in a listing with,
-/// spelled here as a wire expectation rather than read back out of the implementation. One
-/// sentence, because the rule is the service's own and not each listing handler's.
-const UNMINTED_TOKEN_MESSAGE: &str = "Invalid pagination token: it was not issued by this service";
+/// up to the wrapping schema the presented token's own payload states: spelled here as a wire
+/// expectation rather than read back out of the implementation. One sentence, because the rule
+/// is the service's own and not each listing handler's; the operation it names is the listing
+/// the token was presented to, and the schema number is pinned token by token in
+/// `pagination_token_wrapping_schema`.
+fn unminted_token_message(operation: &str) -> String {
+    format!(
+        "Pagination token exception in operation '{operation}': invalid payload wrapping schema "
+    )
+}
 
 /// What one refused listing answered, in the values a caller branches on: the status, the
-/// error code, the `Reason` and the sentence.
+/// error code, the `Reason` and the sentence, with the schema the presented token states left
+/// as it came so a row can compare the two listings' answers.
 fn listing_refusal(answer: &Answer) -> (u16, String, Value, String) {
     (
         answer.status,
@@ -1392,6 +1400,8 @@ fn minted_token(page: &Answer, listing: &str) -> String {
 /// Both listings decode a `NextToken` for their own scope and refuse one that names no
 /// position in them with the SAME answer: the same status, the same error code, no `Reason`,
 /// and one sentence — because the rule and its wording are the service's, not each handler's.
+/// The one thing that differs is the listing each sentence names, which is the operation the
+/// token was presented to.
 ///
 /// The rows differ along what the rule generalises over, the way a token can fail to name a
 /// position: a value that is not a cursor at all (long and short), one that decodes but
@@ -1443,12 +1453,6 @@ async fn both_listings_word_an_unminted_pagination_token_identically() {
         ),
     ];
 
-    let expected = (
-        400u16,
-        "ValidationException".to_string(),
-        Value::Null,
-        UNMINTED_TOKEN_MESSAGE.to_string(),
-    );
     for (case, connectors_cursor, challenges_cursor) in rows {
         let refused_connectors =
             list_connectors(&router, &format!("?NextToken={}", label(connectors_cursor))).await;
@@ -1458,26 +1462,41 @@ async fn both_listings_word_an_unminted_pagination_token_identically() {
             &format!("&NextToken={}", label(challenges_cursor)),
         )
         .await;
+        let mut stated: Vec<String> = Vec::new();
         for (listing, answer) in [
             ("ListConnectors", &refused_connectors),
             ("ListChallengeMetadata", &refused_challenges),
         ] {
+            let opening = unminted_token_message(listing);
+            let (status, code, reason, message) = listing_refusal(answer);
             assert_eq!(
-                listing_refusal(answer),
-                expected,
-                "case {case:?} on {listing}: expected {expected:?}, got {:?} / {:?}",
-                listing_refusal(answer),
+                (status, code.as_str(), &reason),
+                (400, "ValidationException", &Value::Null),
+                "case {case:?} on {listing}: expected a 400 ValidationException carrying no \
+                 Reason, got {status} / {code:?} / {:?}",
                 answer.body
             );
+            let schema = message.strip_prefix(&opening).unwrap_or_else(|| {
+                panic!("case {case:?} on {listing}: expected {opening:?}, got {message:?}")
+            });
+            assert!(
+                schema.parse::<i16>().is_ok(),
+                "case {case:?} on {listing}: the sentence states the 16-bit wrapping schema \
+                 the presented token carries, got {schema:?}"
+            );
+            stated.push(schema.to_string());
         }
-        assert_eq!(
-            listing_refusal(&refused_connectors),
-            listing_refusal(&refused_challenges),
-            "case {case:?}: the two listings must refuse such a token identically, got {:?} \
-             and {:?}",
-            listing_refusal(&refused_connectors),
-            listing_refusal(&refused_challenges)
-        );
+        // The two listings state ONE sentence, so the halves behind the operation each names
+        // agree wherever the two were handed the same token.
+        if connectors_cursor == challenges_cursor {
+            assert_eq!(
+                stated[0], stated[1],
+                "case {case:?}: the two listings must refuse the same token identically, got \
+                 {:?} and {:?}",
+                refused_connectors.message(),
+                refused_challenges.message()
+            );
+        }
     }
 
     // The agreement is not an agreement on refusing everything: each listing's own cursor

@@ -489,7 +489,10 @@ async fn a_replayed_client_token_answers_with_its_job_and_another_payload_is_ref
             );
             assert_eq!(
                 text(&answered, "message"),
-                format!("clientToken '{CLIENT_TOKEN}' was already used with different parameters"),
+                format!(
+                    "clientToken '{CLIENT_TOKEN}' was already used with a different request \
+                     payload"
+                ),
                 "case {case:?}: expected the sentence naming the spent token, got {answered:?}"
             );
         }

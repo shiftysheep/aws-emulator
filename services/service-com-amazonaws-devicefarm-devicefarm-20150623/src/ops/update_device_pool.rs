@@ -195,17 +195,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // The two ceiling members are mutually exclusive, and the refusal says so in the
-        // service's own words for it: `UpdateDevicePool$clearMaxDevices` documents "If you
-        // use this parameter in your request, you cannot use the maxDevices parameter in the
-        // same request."
+        // The two ceiling members are mutually exclusive — `UpdateDevicePool$clearMaxDevices`
+        // documents it as "If you use this parameter in your request, you cannot use the
+        // maxDevices parameter in the same request." — and the refusal states the rule in the
+        // service's own words for it, which is one fixed sentence with no part taken from the
+        // request.
         if input.clear_max_devices.is_some() && input.max_devices.is_some() {
             return Err(UpdateDevicePoolErrorModeled::ArgumentException(ArgumentException {
-                message: Some(
-                    "If you use this parameter in your request, you cannot use the maxDevices \
-                     parameter in the same request."
-                        .to_string(),
-                ),
+                message: Some(crate::state::EXCLUSIVE_DEVICE_CEILING_MESSAGE.to_string()),
             })
             .into());
         }

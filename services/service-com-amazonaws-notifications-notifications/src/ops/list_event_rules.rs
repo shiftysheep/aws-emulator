@@ -164,6 +164,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
 
+        // Whether `nextToken` is a token this listing issued is a fact of the
+        // REQUEST, so it is settled before the configuration the listing is
+        // scoped to is resolved: a caller holding a stale or garbled page token
+        // is told its token is stale rather than told the configuration is gone.
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(decode_page_token(token).ok_or_else(|| {
+                ListEventRulesErrorModeled::ValidationException(crate::state::invalid_page_token())
+            })?),
+            None => None,
+        };
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListEventRulesErrorModeled::InternalServerException(InternalServerException {
                 message: "the notifications store is unavailable".to_string(),
@@ -195,23 +206,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-
-        let resume_after = match input.next_token.as_deref() {
-            Some(token) => Some(decode_page_token(token).ok_or_else(|| {
-                // A token this process never issued is refused, rather than
-                // silently restarting the listing at the newest rule.
-                ListEventRulesErrorModeled::ValidationException(ValidationException {
-                    message: "nextToken is not a token this service issued".to_string(),
-                    reason: Some("fieldValidationFailed".to_string()),
-                    field_list: Some(vec![ValidationExceptionField {
-                        name: "nextToken".to_string(),
-                        message: "the value is not a pagination token this service issued"
-                            .to_string(),
-                    }]),
-                })
-            })?),
-            None => None,
-        };
 
         // "in reverse chronological order (newest first)", so the most recently
         // created rule leads the listing and a page token walks backwards through

@@ -126,6 +126,10 @@ pub mod lambda_health_check;
 /// workload the registered target itself runs.
 pub mod instance_target;
 
+/// A `forward` to an `ip` registration whose address is an INTERFACE VPC ENDPOINT's own: how
+/// such a request arrives at the endpoint and is answered by the service behind it.
+pub mod endpoint_target;
+
 pub mod invalid_header_fields;
 
 pub mod request_framing;

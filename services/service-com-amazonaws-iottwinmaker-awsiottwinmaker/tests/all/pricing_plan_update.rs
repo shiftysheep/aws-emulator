@@ -50,12 +50,29 @@ use crate::harness::{Emulator, REGION};
 /// the `PricingBundles` list's own constraint.
 const MAX_PRICING_BUNDLES: usize = 10;
 
-/// An instant as epoch seconds, the unit a restJson1 `Timestamp` carries.
-fn epoch_secs_of(instant: SystemTime) -> f64 {
-    instant
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .expect("an instant after the epoch")
-        .as_secs_f64()
+/// The resolution a reported instant is rendered at, in milliseconds per second:
+/// this service reports an epoch-seconds number at millisecond resolution,
+/// dropping the finer remainder its host clock handed over
+/// (`crate::reported_instant_resolution`).
+const REPORTED_MILLIS_PER_SECOND: f64 = 1_000.0;
+
+/// A clock reading in whole milliseconds since the epoch — the resolution a
+/// reported instant names an instant to.
+fn millis_of(instant: SystemTime) -> i64 {
+    i64::try_from(
+        instant
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("an instant after the epoch")
+            .as_millis(),
+    )
+    .expect("a representable instant")
+}
+
+/// A reported epoch-seconds number in whole milliseconds since the epoch: the
+/// service reports a whole number of them, so the nearest one is the value it
+/// reported.
+fn reported_millis(seconds: f64) -> i64 {
+    (seconds * REPORTED_MILLIS_PER_SECOND).round() as i64
 }
 
 /// The epoch seconds a reported `Timestamp` member carries.
@@ -126,12 +143,16 @@ fn assert_effective_at_once(
         "case {case:?}: a change that takes effect at once reports {member}.effectiveDateTime == \
          updateDateTime, got {effective} and {updated}"
     );
-    let low = epoch_secs_of(before);
-    let high = epoch_secs_of(after);
+    // The reported instant is the instant of the call rendered at millisecond
+    // resolution, so the window is compared AT THAT RESOLUTION: a finer
+    // comparison would put the very instant the call recorded outside it.
+    let low = millis_of(before);
+    let high = millis_of(after);
+    let reported = reported_millis(updated);
     assert!(
-        updated >= low && updated <= high,
+        reported >= low && reported <= high,
         "case {case:?}: expected {member}.updateDateTime inside the call's window \
-         [{low}, {high}], got {updated}"
+         [{low}, {high}] (in milliseconds since the epoch), got {updated}"
     );
     updated
 }

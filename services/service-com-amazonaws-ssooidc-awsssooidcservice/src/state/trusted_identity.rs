@@ -211,6 +211,10 @@ pub struct ResolvedAssertion {
     /// The `jti` the assertion carries, when it carries one: the identifier its single use
     /// is recorded under.
     pub assertion_id: Option<String>,
+    /// Whether the application holds the refresh-token grant
+    /// (`PutApplicationGrant(GrantType="refresh_token")`), which is what decides whether
+    /// the exchange hands back a refresh token beside the access token it mints.
+    pub refresh_grant: bool,
     /// The assertion's own `exp` as an instant, which is how long its single-use record has
     /// to be kept: past it the assertion is refused for being outside its window anyway.
     pub expires_at: SystemTime,
@@ -243,6 +247,10 @@ struct AuthorizingApplication {
     authorized_token_issuers: Option<Vec<(String, Vec<String>)>>,
     /// The application's configured access scopes, in their stored order.
     access_scopes: Vec<String>,
+    /// Whether the application has the refresh-token grant configured: a grant of its own,
+    /// read beside the JWT-bearer one because what it governs is whether an exchange at
+    /// this application may hand back a refresh token.
+    refresh_grant: bool,
 }
 
 /// The identity the assertion `assertion` names for the application `client_id`, or the
@@ -373,6 +381,7 @@ pub fn resolve_jwt_bearer_assertion<Eng: Send + Sync + 'static>(
                 trusted_token_issuer_arn: authorizing_issuer.arn.clone(),
             },
             application_scopes: application.access_scopes,
+            refresh_grant: application.refresh_grant,
             assertion_id: token
                 .claim_str(JWT_ID_CLAIM)
                 .map(str::trim)
@@ -465,6 +474,9 @@ fn identity_center_records<Eng: Send + Sync + 'static>(
                 _ => None,
             }),
         access_scopes: record.access_scopes.keys().cloned().collect(),
+        refresh_grant: record
+            .grants
+            .contains_key(identity_center::state::GRANT_TYPE_REFRESH_TOKEN),
     });
 
     Ok((trusted_issuers, application))

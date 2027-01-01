@@ -454,22 +454,29 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                 })
             }
             (_, Some(session)) => {
-                let stored = match self.session(session, now) {
-                    SessionLookup::Found(stored) => stored,
-                    SessionLookup::Expired(_) => {
-                        return Err(SoftwareTokenRefusal::SessionExpired);
+                // WHICH exchange the value belongs to is judged FIRST, as every other
+                // resolution of a presented session judges it
+                // ([`resolve_challenge_session`]): a session this operation's `Session`
+                // does not come from maintains the state of an exchange this call is not
+                // part of, whatever state that session is in, so only once the value is
+                // this request's own do its own states decide.
+                let (stored, state) = match self.session(session, now) {
+                    SessionLookup::Found(stored) => (stored, None),
+                    SessionLookup::Expired(stored) => {
+                        (stored, Some(SoftwareTokenRefusal::SessionExpired))
                     }
-                    SessionLookup::Spent(_) => {
-                        return Err(SoftwareTokenRefusal::SessionAlreadyUsed);
+                    SessionLookup::Spent(stored) => {
+                        (stored, Some(SoftwareTokenRefusal::SessionAlreadyUsed))
                     }
                     SessionLookup::Unknown => {
                         return Err(SoftwareTokenRefusal::SessionUnissued);
                     }
                 };
-                // A session this operation's `Session` does not come from
-                // maintains the state of an exchange this call is not part of.
                 if !accepted.contains(&stored.issued_by) {
                     return Err(SoftwareTokenRefusal::SessionNotForThisRequest);
+                }
+                if let Some(refusal) = state {
+                    return Err(refusal);
                 }
                 // The pool the session was issued in, and the user it was started
                 // for, may both have gone since. The session is still one of THIS

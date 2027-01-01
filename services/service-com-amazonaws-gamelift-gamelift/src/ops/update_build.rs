@@ -158,8 +158,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let mut state = state.lock();
+        // The build files a caller uploaded to a build's storage location are what makes it
+        // `READY`, and they live in another service's store — so the uploads are observed
+        // before the guard is taken, and the changes they owe are materialised by the tick
+        // below, so this update reports the status the build really holds
+        // ([`crate::state::build_uploads`]).
         let now = ::std::time::SystemTime::now();
+        crate::state::settle_build_uploads(&*self.engine, now);
+        let mut state = state.lock();
         state.tick(now);
 
         // "Specify the build ID to update" — by build id or by ARN. An identifier that

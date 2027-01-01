@@ -425,7 +425,8 @@ async fn a_secret_that_is_not_a_login_is_refused_on_every_operation() {
         (
             "a document holding both entries",
             "a-whole-login",
-            json!({"username": MASTER_USER, "password": PASSWORD}).to_string(),
+            json!({"username": MASTER_USER, "password": cloud.held_password(&secret).await})
+                .to_string(),
             None,
         ),
     ];

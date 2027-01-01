@@ -27,22 +27,19 @@
 //! request for a second reason: it quotes the submitted value cut at the member's maximum,
 //! and the framework stores only an ELIDED rendering of a long value on the violation.
 //!
-//! So the operation is served behind [`MemberWordedRefusals`], which reads the request with
-//! the framework's own machinery (`service_common::validation`, over the protocol's
-//! deserializer and `constraints::validate`) and words what that walk found. A request it
-//! does not refuse is handed on untouched: deserialize -> validate -> handle -> serialize,
-//! telemetry and every modelled error stay the generated operation's, and a class this module
-//! states no sentence for — an absent required member, a value outside a `@range`, a value
-//! outside a `@pattern`, a string under a `@length` minimum — keeps the wording the
-//! framework's own walk gives it, because nothing recorded shows this service's words for
-//! those.
+//! So the operation is served behind [`super::worded_refusals::WordedRefusals`], which reads
+//! the request with the framework's own machinery and words what that walk found through the
+//! [`PlaybackConfigurationWords`] below. A request it does not refuse is handed on untouched:
+//! deserialize -> validate -> handle -> serialize, telemetry and every modelled error stay the
+//! generated operation's, and a class this module states no sentence for — an absent required
+//! member, a value outside a `@range`, a value outside a `@pattern`, a string under a
+//! `@length` minimum — keeps the wording the framework's own walk gives it, because nothing
+//! recorded shows this service's words for those.
 
-use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use ::service_common::validation::SubmittedEcho;
-use ::smithy_server_runtime::{
-    BoxFuture, ErasedOperation, Operation, OperationContext, Refused, Service, Violation,
-    ViolationKind,
-};
+use ::smithy_server_runtime::{Refused, Violation, ViolationKind};
+
+use super::worded_refusals::{modelled_member_name, OperationWords};
 
 /// The largest `@length` maximum this operation's input declares on a member whose value one
 /// of these sentences QUOTES: `OpenRtbTemplateString`, which
@@ -78,9 +75,6 @@ const OTHER_MEMBERS_ALLOWANCE: usize = 64 * 1024;
 const MAX_QUOTED_VALUE: usize =
     4 * (LARGEST_QUOTED_DECLARED_LENGTH + 1) + OTHER_MEMBERS_ALLOWANCE;
 
-/// The step into a collection, as the framework spells that position in a violation's path.
-const COLLECTION_STEP: &str = "member";
-
 /// The sentence this write states for a value outside the set a member's enum declares: fixed
 /// text around the member and the accepted values, each single-quoted and separated by a
 /// comma and a space, in the order the enum declares them.
@@ -105,32 +99,6 @@ fn over_length_value(member: &str, max: i64, length: usize, submitted: &str) -> 
         .take(usize::try_from(max).unwrap_or(0))
         .collect();
     format!("{member} length cannot exceed {max}. length: {length}, valueToMaxLength: {kept}")
-}
-
-/// The member a violation's `path` is at, as the MODEL spells it: the last segment that names
-/// a member, with the one letter the framework lowercased restored.
-///
-/// The framework spells a violation's path in lowerCamel and spells the step into a
-/// collection `member`, with a list element contributing its 1-based position
-/// (`aws_smithy_schema_server::constraints::path`), so the member a value arrived at is the
-/// last segment that is neither — and every member of this model is declared in PascalCase,
-/// so the model's own name for it is that segment with its first letter upper-cased again.
-fn modelled_member_name(path: &str) -> String {
-    let named = path
-        .split('.')
-        .rfind(|segment| *segment != COLLECTION_STEP && !is_position(segment))
-        .unwrap_or(path);
-    let mut characters = named.chars();
-    match characters.next() {
-        Some(first) => first.to_uppercase().chain(characters).collect(),
-        None => String::new(),
-    }
-}
-
-/// Whether `segment` is a list ELEMENT's position rather than a member name: the framework
-/// spells one as the element's 1-based index.
-fn is_position(segment: &str) -> bool {
-    !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// How this write words the first violation it has a sentence for, or `None` to leave the
@@ -168,93 +136,18 @@ fn member_refusal(refused: &[(Violation, SubmittedEcho)]) -> Option<Refused> {
     })
 }
 
-/// This layer's answer to `req`, or `None` when the request breaks nothing it words — in
-/// which case the operation behind it is served.
+/// The playback-configuration write's own words, as the layer in front of it states them.
 ///
-/// The protocol is read, used and dropped inside this one function: neither it nor
-/// `&dyn ErasedServiceDefinition` is `Sync`, so holding one across an await would make the
-/// served future non-`Send`.
-fn worded_refusal<O: Operation>(svc: &dyn Service, req: &RtRequest) -> Option<RtResponse> {
-    // The codec the request is SERVED in, resolved the way the framework's own dispatch
-    // resolves it: this service's own `override_protocol` where it replaces the
-    // model-derived one, else the one the definition selects for this request. A layer
-    // reading the request with another codec would find another violation set, or none.
-    let protocol = svc
-        .override_protocol()
-        .unwrap_or_else(|| svc.definition().wire_protocol(req).protocol());
-    let refused = ::service_common::validation::refusing_violations_with_echoes_quoting_up_to::<O>(
-        protocol,
-        req,
-        MAX_QUOTED_VALUE,
-    );
-    let chosen = member_refusal(&refused)?;
-    // The status (400) and the envelope stay the framework's — what this layer chose is the
-    // code and the words. Every member of this operation's input travels in the BODY (the
-    // model binds `PUT /playbackConfiguration` with no `@httpLabel` and no `@httpQuery`), so
-    // there is no second half of the request to place a violation in.
-    let violations = refused.into_iter().map(|(violation, _)| violation).collect();
-    Some(::service_common::front_door::worded_rejection(
-        svc,
-        req,
-        violations,
-        chosen,
-    ))
-}
+/// Every member of this operation's input travels in the BODY (the model binds
+/// `PUT /playbackConfiguration` with no `@httpLabel` and no `@httpQuery`), so there is no
+/// second half of the request to place a violation in.
+pub struct PlaybackConfigurationWords;
 
-/// One modelled operation, served with the members of its request stated in that operation's
-/// own words.
-///
-/// It is an [`Operation`] as well as an [`ErasedOperation`] — every associated item delegated
-/// to the operation behind it — so the layers this service already composes around each of
-/// its operations (`crate::service::body_member_names::MemberNamedBody`, which reads the
-/// operation's own input schema) wrap this one exactly as they wrap an unwrapped operation.
-pub struct MemberWordedRefusals<O> {
-    operation: O,
-}
+impl OperationWords for PlaybackConfigurationWords {
+    const MAX_QUOTED_VALUE: usize = MAX_QUOTED_VALUE;
 
-impl<O> MemberWordedRefusals<O> {
-    /// Serve `operation` with its refused members stated in its own words.
-    pub fn new(operation: O) -> Self {
-        Self { operation }
-    }
-}
-
-impl<O: Operation> Operation for MemberWordedRefusals<O> {
-    type Input = O::Input;
-    type Output = O::Output;
-    type Error = O::Error;
-
-    const NAME: &'static str = O::NAME;
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = O::INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = O::OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = O::SUCCESS_STATUS;
-
-    fn handle(
-        &self,
-        input: Self::Input,
-        ctx: &OperationContext<'_>,
-    ) -> impl ::std::future::Future<Output = Result<Self::Output, Self::Error>> + Send {
-        self.operation.handle(input, ctx)
-    }
-}
-
-impl<O: Operation + ErasedOperation> ErasedOperation for MemberWordedRefusals<O> {
-    fn run<'r>(
-        &'r self,
-        svc: &'r dyn Service,
-        req: &'r RtRequest,
-        ctx: &'r OperationContext<'r>,
-    ) -> BoxFuture<'r, RtResponse> {
-        match worded_refusal::<O>(svc, req) {
-            Some(response) => ::service_common::served_future::answered(response),
-            None => self.operation.run(svc, req, ctx),
-        }
-    }
-
-    /// The wrapped operation's modelled auth schemes: wording a refusal cannot change which
-    /// schemes sign a request.
-    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
-        self.operation.auth_schemes()
+    fn refusal(refused: &[(Violation, SubmittedEcho)]) -> Option<Refused> {
+        member_refusal(refused)
     }
 }
 
@@ -301,37 +194,6 @@ mod tests {
             "case a document-shaped value: expected {expected:?}, got {:?}",
             stated.message
         );
-    }
-
-    /// The member a path names is the model's own spelling of it, at every depth and through
-    /// a collection step.
-    #[test]
-    fn a_path_names_the_member_the_model_declares() {
-        for (case, path, expected) in [
-            ("a top-level member", "insertionMode", "InsertionMode"),
-            (
-                "a member two structures down",
-                "beaconingConfiguration.clientSide.reportingMode",
-                "ReportingMode",
-            ),
-            (
-                "a member one structure down",
-                "yieldOptimizationConfiguration.openRtbTemplate",
-                "OpenRtbTemplate",
-            ),
-            (
-                "an element of a list",
-                "beaconingConfiguration.clientSide.additionalEventTypes.1.member",
-                "AdditionalEventTypes",
-            ),
-            ("no path at all", "", ""),
-        ] {
-            let actual = modelled_member_name(path);
-            assert_eq!(
-                actual, expected,
-                "case {case:?}: expected {expected:?}, got {actual:?}"
-            );
-        }
     }
 
     /// A value outside an enum is stated as the member and the accepted values, in the order

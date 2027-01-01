@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListSchemaVersions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListSchemaVersions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListSchemaVersions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -85,6 +76,17 @@
 //! * `ThrottlingException` (HTTP 429) — The rate exceeds the limit.
 //! * `ValidationException` (HTTP 400) — A validation error occurred when performing the API
 //!   request.
+//!
+//! ## What this operation reports
+//!
+//! The schema versions this service publishes in the collection the `Type` label names
+//! ([`crate::state::schema_versions`]), SCOPED by every filter the request carried: each
+//! reported item matches the `SchemaIdFilter`, `NamespaceFilter`, `VisibilityFilter` and
+//! `SemanticVersionFilter` it sent, with `$latest` selecting the highest version each schema
+//! id is published at. The page is cut at `MaxResults` and the `NextToken` it answers with
+//! resumes exactly where the page stopped.
+//!
+//! Reporting only: nothing here writes, so a later caller sees exactly what this one saw.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -160,20 +162,113 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListSchemaVersions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListSchemaVersionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListSchemaVersions"))
+        // The schema-version catalog is the SERVICE's own published data — no operation of
+        // this surface creates, updates or deletes one — so this handler needs no store:
+        // the engine is bound here only to keep the constructor seam honest.
+        let _ = &self.engine;
+
+        // Every filter SCOPES the collection the `Type` label names, so a reported item
+        // satisfies each one the request carried. The matching rows are gathered before the
+        // page is cut, because the page size and the token apply to what MATCHES rather
+        // than to the catalog.
+        let matching: Vec<&'static crate::state::PublishedSchemaVersion> =
+            crate::state::published_of_type(&input.r#type)
+                .filter(|row| {
+                    input
+                        .schema_id
+                        .as_deref()
+                        .is_none_or(|schema_id| row.schema_id == schema_id)
+                })
+                .filter(|row| {
+                    input
+                        .namespace
+                        .as_deref()
+                        .is_none_or(|namespace| row.namespace == namespace)
+                })
+                .filter(|row| {
+                    input
+                        .visibility
+                        .as_deref()
+                        .is_none_or(|visibility| visibility == row.visibility())
+                })
+                .filter(|row| {
+                    input.semantic_version.as_deref().is_none_or(|version| {
+                        // `$latest` is not a version a row is published at: it names the
+                        // highest version its schema id is published at, so it scopes the
+                        // collection to one row per schema id.
+                        if version == crate::state::LATEST_VERSION_SELECTOR {
+                            crate::state::latest_published(&input.r#type, row.schema_id)
+                                .is_some_and(|latest| {
+                                    latest.semantic_version == row.semantic_version
+                                })
+                        } else {
+                            crate::state::compare_versions(row.semantic_version, version)
+                                == ::std::cmp::Ordering::Equal
+                        }
+                    })
+                })
+                .collect();
+
+        // A `NextToken` is this service's own encoded cursor, so one it cannot have issued
+        // is a client error rather than an empty page — the reading every paged list of
+        // this service gives it. The cursor counts matching rows, so a cursor past the last
+        // one was never handed out.
+        let matched_count = u64::try_from(matching.len()).unwrap_or(u64::MAX);
+        let resume_at = match input.next_token.as_deref() {
+            None => 0usize,
+            Some(token) => {
+                let cursor = crate::state::decode_page_token(token, matched_count).ok_or_else(
+                    || {
+                        ListSchemaVersionsErrorModeled::ValidationException(ValidationException {
+                            message: Some(
+                                "NextToken is not a token this service issued".to_string(),
+                            ),
+                        })
+                    },
+                )?;
+                usize::try_from(cursor).unwrap_or(usize::MAX)
+            }
+        };
+
+        // `MaxResults` is the caller's maximum, never a minimum, so the page size is
+        // clamped to what one response may carry: an absent or oversized `MaxResults`
+        // yields a bounded page plus a `NextToken` rather than the whole collection. A
+        // value outside the modelled range (1..1000) never reaches here — the boundary
+        // validator refuses it with the modelled 400 `ValidationException`.
+        let page_size = input
+            .max_results
+            .map_or(crate::state::SCHEMA_VERSION_PAGE_LIMIT, |max| {
+                usize::try_from(max)
+                    .unwrap_or(1)
+                    .clamp(1, crate::state::SCHEMA_VERSION_PAGE_LIMIT)
+            });
+
+        let items: Vec<SchemaVersionListItem> = matching
+            .iter()
+            .skip(resume_at)
+            .take(page_size)
+            .map(|row| SchemaVersionListItem {
+                schema_id: Some(row.schema_id.to_string()),
+                r#type: Some(row.schema_type.to_string()),
+                description: Some(row.description.to_string()),
+                namespace: Some(row.namespace.to_string()),
+                semantic_version: Some(row.semantic_version.to_string()),
+                visibility: Some(row.visibility().to_string()),
+            })
+            .collect();
+
+        // The token resumes at the row after the last one this page emitted, so the token
+        // chain reports every matching row exactly once. No further row means the page is
+        // the last one and carries no token.
+        let stopped_at = resume_at.saturating_add(items.len());
+        let next_token = (stopped_at < matching.len())
+            .then(|| crate::state::encode_page_token(u64::try_from(stopped_at).unwrap_or(0)));
+
+        Ok(ListSchemaVersionsOutput {
+            items: Some(items),
+            next_token,
+        })
     }
 }

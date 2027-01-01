@@ -87,6 +87,21 @@ pub fn endpoint_service_name(region: &str, service_id: &str) -> String {
     format!("com.amazonaws.vpce.{region}.{service_id}")
 }
 
+/// The idempotency token the create of ONE firewall endpoint carries: the endpoint service's
+/// own id label and the subnet the endpoint sits in, which is the pair that names the ONE
+/// endpoint this firewall has in that subnet — so an ask repeated for one subnet replays
+/// Amazon EC2's own create instead of standing up a second endpoint.
+///
+/// The service NAME is not carried whole: Amazon EC2's `ClientToken` is "up to 64 ASCII
+/// characters" (its "Ensuring idempotency" guide), and the name adds the
+/// `com.amazonaws.vpce.<region>.` prefix on top of the id, which together with a subnet id runs
+/// past that bound. The id label alone identifies the service just as exactly, since it is what
+/// the name is built from ([`endpoint_service_name`]).
+fn endpoint_client_token(service_name: &str, subnet_id: &str) -> String {
+    let service_id = service_name.split('.').next_back().unwrap_or(service_name);
+    format!("{service_id}-{subnet_id}")
+}
+
 /// The error code Amazon EC2 answers a read naming a VPC id no VPC of the account has with
 /// (`InvalidVpcID.NotFound`), which is what says the VPC is not one this account can reach
 /// rather than that the ask failed.
@@ -369,7 +384,7 @@ pub async fn instantiate(
             .vpc_endpoint_type(FIREWALL_ENDPOINT_TYPE)
             .vpc_id(vpc_id)
             .service_name(service_name)
-            .client_token(format!("{service_name}-{subnet_id}"))
+            .client_token(endpoint_client_token(service_name, subnet_id))
             .send(),
     )
     .await;

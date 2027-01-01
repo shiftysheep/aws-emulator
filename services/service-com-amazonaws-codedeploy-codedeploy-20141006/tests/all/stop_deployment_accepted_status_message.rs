@@ -433,9 +433,44 @@ async fn given_function(router: &MultiServiceRouter, name: &str, versions: usize
     }
 
     for version in 1..=versions {
-        // A description per version: "Lambda doesn't publish a version if the function's
-        // configuration and code haven't changed since the last version", and the description
-        // is part of that configuration.
+        // Each version past the first follows a change to the FUNCTION: "Lambda doesn't publish
+        // a version if the function's configuration and code haven't changed since the last
+        // version", and a description the PUBLISH request states overrides only the description
+        // of a version that call publishes. The settle the change needs is waited for on the
+        // function's own report.
+        if version > 1 {
+            let deadline = Instant::now() + DEADLINE;
+            loop {
+                let (_, reported) = lambda(
+                    router,
+                    "GET",
+                    &format!("/2015-03-31/functions/{name}/configuration"),
+                    &Value::Null,
+                )
+                .await;
+                if reported["LastUpdateStatus"].as_str() != Some("InProgress") {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "setup: Lambda never settled the update of {name:?} within {DEADLINE:?}, \
+                     last {reported}"
+                );
+                tokio::time::sleep(POLL).await;
+            }
+            let (status, described) = lambda(
+                router,
+                "PUT",
+                &format!("/2015-03-31/functions/{name}/configuration"),
+                &json!({"Description": format!("version {version}")}),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "setup: UpdateFunctionConfiguration({name:?}) must succeed, got {status} with \
+                 {described}"
+            );
+        }
         let (status, published) = lambda(
             router,
             "POST",

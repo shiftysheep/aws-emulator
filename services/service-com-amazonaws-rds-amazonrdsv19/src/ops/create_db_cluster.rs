@@ -843,6 +843,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // before the cluster is inserted, and a name that resolves to nothing is that
             // resource type's modelled not-found fault: a create AWS would never have
             // accepted must leave no cluster behind for a later call to find.
+            //
+            // The GLOBAL DATABASE a cluster is created INTO is resolved FIRST of them, ahead of
+            // the regional resources the cluster is placed in: a client branching on
+            // `GlobalClusterNotFoundFault` — create the global database, then retry — has to be
+            // told about the global database it named whatever else of the request resolves, and
+            // a request naming one that does not exist cannot be created into any networking.
+            let global_cluster_identifier = match &input.global_cluster_identifier {
+                None => None,
+                Some(named) => {
+                    // "This parameter isn't case-sensitive", and `CreateGlobalCluster` stores
+                    // the identifier "as a lowercase string", so the lookup folds the name the
+                    // way every other lookup of a global database does.
+                    let folded = named.to_ascii_lowercase();
+                    if !store.global_clusters.contains_key(&folded) {
+                        return Err(CreateDBClusterErrorModeled::GlobalClusterNotFoundFault(
+                            GlobalClusterNotFoundFault {
+                                message: Some(
+                                    crate::state::global_cluster_not_found_message(named),
+                                ),
+                            },
+                        )
+                        .into());
+                    }
+                    Some(folded)
+                }
+            };
             let mut named_subnet_group = None;
             if let Some(name) = &named_subnet_group_name {
                 let Some(group) = store.resolve_db_subnet_group(&region, name) else {
@@ -954,26 +980,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )));
                 }
             }
-            // `GlobalClusterIdentifier`: "the global cluster ID of an Aurora cluster that
-            // becomes the primary cluster in the new global database cluster." A global
-            // cluster is account-scoped, so it is looked up by identifier alone — and a
-            // cluster that joins one becomes a member of it, which is what
-            // `DescribeGlobalClusters` reports.
-            let global_cluster_identifier = match &input.global_cluster_identifier {
-                None => None,
-                Some(named) => {
-                    let folded = named.to_ascii_lowercase();
-                    if !store.global_clusters.contains_key(&folded) {
-                        return Err(CreateDBClusterErrorModeled::GlobalClusterNotFoundFault(
-                            GlobalClusterNotFoundFault {
-                                message: Some(format!("GlobalCluster {named} not found.")),
-                            },
-                        )
-                        .into());
-                    }
-                    Some(folded)
-                }
-            };
             // `ReplicationSourceIdentifier`: "the Amazon Resource Name (ARN) of the source
             // DB instance or DB cluster if this DB cluster is created as a read replica."
             // Stored as the ARN of the record it resolves to, so the reference cannot name

@@ -585,8 +585,21 @@ async fn a_replica_region_serves_no_write_of_a_users_own_state() {
         );
     }
 
-    // A READ of the same user IS served there: what the replica Region limits is
-    // the set of calls that create or change a user's state, not every call.
+    // A READ of the same user IS served there, once the replica has been ACTIVATED:
+    // "the replica has been created, but is not accepting requests for end-users"
+    // (`smithy_query(query="doc",shape="UserPoolReplicaType",member="Status")`) until
+    // `UpdateUserPoolReplica` sets `ACTIVE`, and from then on what the replica Region
+    // limits is the set of calls that create or change a user's state, not every call.
+    ok(
+        &router,
+        "UpdateUserPoolReplica",
+        &json!({
+            "UserPoolId": fixture.user_pool_id,
+            "RegionName": REPLICA_REGION,
+            "Status": "ACTIVE",
+        }),
+    )
+    .await;
     let read = ok_in(
         &router,
         REPLICA_REGION,

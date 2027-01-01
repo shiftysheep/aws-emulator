@@ -75,6 +75,10 @@ mod error_shape_locator;
 /// own docs.
 mod required_parameter_routes;
 
+/// This service's answer to the one question other services ask about its resources: whether
+/// the account holds the core network an ARN names. See that module's own docs.
+mod core_network_owner;
+
 use ::service_common::validation_message::aws_validation_refusal_withholding_violations_with;
 use error_detail_member::ServedAnswers;
 use front_door::FrontDoorDefinition;
@@ -134,6 +138,11 @@ impl EmulatedService<::engine::InMemoryEngine> {
         // The one engine every crate that mounts this service names, spelled once so the
         // operation list below reads as it did when this constructor was generic.
         type Eng = ::engine::InMemoryEngine;
+        // This service OWNS the account's core networks, so it records itself as their owner on
+        // the shared engine: a service that merely takes a core network's ARN as an input
+        // resolves that reference against this store rather than against a copy of it
+        // ([`core_network_owner`]).
+        core_network_owner::registering(&engine, crate::state::SERVICE_CODE);
         Self {
             entry: FrontDoorDefinition::new(crate::ServiceDefinition::new(engine)),
             // The listings whose page size this service reads other than as the model's own

@@ -201,10 +201,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.database_name,
             )));
         };
+        // A `FunctionName` this database holds no function under: the catalog states that the
+        // function cannot be found and names nothing of the request in saying so
+        // (`crate::state::messages::FUNCTION_NOT_FOUND`).
         let Some(function) = database.functions.get(&input.function_name) else {
-            return Err(not_found(crate::state::messages::function_not_found(
-                &input.function_name,
-            )));
+            return Err(not_found(
+                crate::state::messages::FUNCTION_NOT_FOUND.to_string(),
+            ));
         };
         Ok(GetUserDefinedFunctionOutput {
             user_defined_function: Some(

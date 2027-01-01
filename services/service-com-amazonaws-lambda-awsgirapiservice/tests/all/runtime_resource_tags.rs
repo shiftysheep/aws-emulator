@@ -17,6 +17,11 @@
 //! ARN this account holds no runtime for, and a value whose runtime name lies outside the
 //! grammar the label's predicate admits, which is refused quoting the expression the service
 //! publishes for that member.
+//!
+//! The three call helpers and the tag-set readers below are `pub(crate)` so the sibling suite
+//! that drives a runtime MINTED through the owning service's own create
+//! ([`crate::runtime_tags_created_with_the_runtime`]) reads the same wire rather than a second
+//! harness that could disagree with this one.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -40,7 +45,7 @@ const TAGS_URI: &str = "/2017-03-31/tags";
 const RUNTIME: &str = "custom-base";
 
 /// The ARN of one customer-managed runtime, as the service that mints one writes it.
-fn runtime_arn(name: &str) -> String {
+pub(crate) fn runtime_arn(name: &str) -> String {
     format!("arn:aws:lambda:{REGION}:{ACCOUNT}:runtime/{name}")
 }
 
@@ -90,7 +95,7 @@ fn label(resource: &str) -> String {
 }
 
 /// `TagResource` on one resource with the tags stated.
-async fn tag_resource(
+pub(crate) async fn tag_resource(
     router: &smithy_server_runtime::MultiServiceRouter,
     resource: &str,
     tags: &Value,
@@ -100,7 +105,7 @@ async fn tag_resource(
 }
 
 /// `ListTags` on one resource.
-async fn list_tags(
+pub(crate) async fn list_tags(
     router: &smithy_server_runtime::MultiServiceRouter,
     resource: &str,
 ) -> Answer {
@@ -109,7 +114,7 @@ async fn list_tags(
 }
 
 /// `UntagResource` on one resource, naming the keys to remove.
-async fn untag_resource(
+pub(crate) async fn untag_resource(
     router: &smithy_server_runtime::MultiServiceRouter,
     resource: &str,
     keys: &[&str],
@@ -124,7 +129,7 @@ async fn untag_resource(
 }
 
 /// The `Tags` map a read reported, as a sorted map.
-fn reported_tags(case: &str, answer: &Answer) -> BTreeMap<String, String> {
+pub(crate) fn reported_tags(case: &str, answer: &Answer) -> BTreeMap<String, String> {
     assert_eq!(
         answer.status,
         200,
@@ -145,7 +150,7 @@ fn reported_tags(case: &str, answer: &Answer) -> BTreeMap<String, String> {
 }
 
 /// The expected tag set, written the way a row states it.
-fn expected(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+pub(crate) fn expected(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
         .iter()
         .map(|(key, value)| ((*key).to_string(), (*value).to_string()))

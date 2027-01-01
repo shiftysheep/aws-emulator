@@ -51,6 +51,10 @@ const READ_PUBLISHES: &[&str] = &["Vendor", "Categories", "Capabilities", "Descr
 /// the two capability documents are compared.
 const READ_ONLY_CAPABILITY: &str = "SupportsResourceRetrieval";
 
+/// The key a create names the role a FEDERATED CATALOG assumes to reach the source under, which
+/// the types published as queryable that way name and no other.
+const FEDERATION_ROLE_KEY: &str = "ROLE_ARN";
+
 /// One row of the first table: two connection types the service reaches the SAME way, and the
 /// publication members their catalog rows differ in.
 struct SameWayPair {
@@ -421,6 +425,14 @@ async fn types_reached_the_same_way_publish_their_own_catalog_values() {
             let own_keys: BTreeSet<String> = own_published_keys(pair.left, member)
                 .union(&own_published_keys(pair.right, member))
                 .cloned()
+                .chain(
+                    // The ROLE a FEDERATED CATALOG assumes to reach the source is named by the
+                    // types published as queryable that way and by no other, so it follows the
+                    // capability the catalog records rather than the way the source is reached:
+                    // it is set aside here for the same reason each connector's own keys are,
+                    // and the suite that reads the federation's own descriptors asserts it.
+                    (member == "ConnectionProperties").then(|| FEDERATION_ROLE_KEY.to_string()),
+                )
                 .collect();
             let shared = |read: &Value| {
                 descriptor_keys(read, member)

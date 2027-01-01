@@ -24,6 +24,14 @@
 //! stating the parameter's requirement
 //! ([`crate::state::asset_identifier_required_refusal`]).
 //!
+//! A `ClientToken` names ONE request ([`crate::state::IdempotentWrites`]): a DIFFERENT request
+//! under a token this catalog has served is refused and leaves the stored attachment as it is,
+//! while a REPLAY of the request the token was served for is answered with that request's own
+//! answer AND applies its write again — the attachment slot is last-wins ("if an attachment with
+//! the same name already exists, it is overwritten") and the record carries nothing stamped per
+//! call, so a replay has exactly the effect the delivery it replays had, even where another
+//! write has landed on that name since.
+//!
 //! The form type arrives under EITHER of the two member names this request is published under
 //! for clients — the `FormTypeIdentifier` the model snapshot binds and the `FormTypeId` the
 //! service's CLI and Python SDK are generated against — read through one accessor
@@ -360,15 +368,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let requested_form_type = Some(form_type_identifier);
 
         // "A unique, case-sensitive identifier that you provide to ensure the idempotency of
-        // the request" (`ClientToken`): the token names ONE request. A REPLAY of that request
-        // — the same asset, the same attachment name, the same form type and the same content
-        // — is answered with the answer the first one was served with and writes nothing at
-        // all, even where another write has landed on that attachment since. A DIFFERENT
-        // request under that token asks for a second attachment under one idempotency
-        // identifier, so what it sent is refused and the stored attachment is left exactly as
-        // it is. Both are decided against the ledger of served tokens
-        // (`crate::state::IdempotentWrites`), as the asset's own put decides them
+        // the request" (`ClientToken`): the token names ONE request, so a second request
+        // carrying a token this catalog has already served is one of two things, decided
+        // against the ledger of served tokens (`crate::state::IdempotentWrites`).
+        //
+        // A DIFFERENT request under that token asks for a second attachment under one
+        // idempotency identifier, so what it sent is refused and the stored attachment is left
+        // exactly as it is, as the asset's own put refuses a reused token
         // (`src/ops/put_asset.rs`).
+        //
+        // A REPLAY — the same asset, the same attachment name, the same form type and the same
+        // content — is answered with the answer the first delivery was served with, and the
+        // write it carries is APPLIED AGAIN: "if an attachment with the same name already
+        // exists, it is overwritten", so the slot holds what the LAST write to land on it sent,
+        // a replay included, and the record a write lands on carries nothing stamped per call
+        // for that re-application to move. A replay therefore has exactly the effect the
+        // delivery it replays had — which is what makes two deliveries of one request
+        // indistinguishable to its caller — rather than leaving an intervening write's content
+        // under a name whose answer reported the replay's own. (The asset's own put, its update
+        // and the form type put each write a record carrying the instant it was last written
+        // at, which the first answer reports and a re-application would move, so there a replay
+        // writes nothing at all.)
         //
         // The request's references are resolved FIRST, so a replay is served only while the
         // write it replays is one this catalog would still serve: a replay naming an asset or
@@ -378,19 +398,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .client_token
             .as_deref()
             .map(|_| crate::state::put_attachment_fingerprint(&input, form_type_identifier));
+        let mut replayed: Option<crate::state::AssetAttachment> = None;
         if let (Some(token), Some(fingerprint)) = (input.client_token.as_deref(), &fingerprint) {
             if let Some(served) = store.client_tokens.served(token) {
                 match (&served.answer, served.request == *fingerprint) {
                     (crate::state::IdempotentAnswer::Attachment(attachment), true) => {
-                        let form_type_id = attachment.form_type_id.clone();
-                        ::tracing::info!(
-                            operation = "PutAttachment",
-                            asset = %input.asset_identifier,
-                            attachment = %input.attachment_name,
-                            "a replayed PutAttachment token submitted the request it was served \
-                             for, so nothing was written"
-                        );
-                        return Ok(attachment_response(&input, form_type_id));
+                        replayed = Some(attachment.as_ref().clone());
                     }
                     _ => {
                         return Err(PutAttachmentErrorModeled::InvalidInputException(
@@ -446,17 +459,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let form_type_id = stored.form_type_id.clone();
+        // The answer a replay is owed is the FIRST delivery's, read off the record that
+        // delivery was served with; every other delivery answers the record it just wrote.
+        let form_type_id = match &replayed {
+            Some(first) => first.form_type_id.clone(),
+            None => stored.form_type_id.clone(),
+        };
         let recorded = stored.clone();
         ::tracing::info!(
             operation = "PutAttachment",
             asset = %input.asset_identifier,
             attachment = %input.attachment_name,
             form_type = form_type_id.as_deref().unwrap_or_default(),
+            replay = replayed.is_some(),
             "attached a form to a Glue asset"
         );
-        // What this token stands for, for the replay of this very request.
-        if let (Some(token), Some(fingerprint)) = (input.client_token.as_deref(), fingerprint) {
+        // What this token stands for, for the replay of this very request — recorded by the
+        // FIRST delivery, so every later one keeps answering what that delivery was served
+        // with.
+        if let (Some(token), Some(fingerprint), None) = (
+            input.client_token.as_deref(),
+            fingerprint,
+            replayed.as_ref(),
+        ) {
             store.client_tokens.record(
                 token,
                 fingerprint,

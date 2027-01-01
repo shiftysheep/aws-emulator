@@ -15,7 +15,10 @@
 //!    `DescribeIamInstanceProfileAssociations`, and on the instance's own projection;
 //! 2. a reference the account's IAM records hold no profile for is reported as the request
 //!    spelled it, with NO id: this service invents no id for a profile IAM has no record
-//!    of.
+//!    of. That is a reference this service cannot judge — an ARN may name a profile of
+//!    another account or another partition — whereas a NAME this account's IAM records hold
+//!    no profile under is refused for that member before anything is attached, which
+//!    `request_context_and_passed_role_authorization` pins.
 //!
 //! Every expected value here is read back from IAM's OWN response to the create, never
 //! written into the table: a profile's id is IAM's to generate, so the test asserts the two
@@ -272,12 +275,6 @@ async fn every_report_of_an_association_names_the_profile_iam_holds() {
             vec![("deep", "/team/app/")],
             Spelling::HeldArn("deep"),
             Expected::Held("deep"),
-        ),
-        (
-            "a name IAM holds no profile under",
-            Vec::new(),
-            Spelling::Name("never-created"),
-            Expected::ArnWithoutId(profile_arn("never-created")),
         ),
         (
             "an ARN of another account",

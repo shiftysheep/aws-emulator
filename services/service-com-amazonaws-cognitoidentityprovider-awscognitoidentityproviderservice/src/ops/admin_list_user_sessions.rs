@@ -198,6 +198,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let user = pool.user(&input.username).ok_or_else(user_not_found)?;
 
+        // A DISABLED user "can no longer sign in" (`AdminDisableUser` in this service's
+        // model), and the sessions an administrator reads here are that user's sign-ins:
+        // the state that bars the user from the directory bars the read of it too, so the
+        // listing is refused for the user's own state rather than served as data. The
+        // refusal is the state's, so it carries the sentence every refusal of a disabled
+        // user of this service carries ([`crate::state::USER_DISABLED`]).
+        if !user.enabled {
+            return Err(user_disabled());
+        }
+
         // The STORED sessions of this user, keyed by what orders them: the stable
         // ascending order the page token indexes into.
         let ordered: ::std::collections::BTreeMap<String, crate::state::UserSession> = guard
@@ -253,6 +263,16 @@ fn user_pool_not_found(user_pool_id: &str) -> AdminListUserSessionsError {
 fn user_not_found() -> AdminListUserSessionsError {
     AdminListUserSessionsErrorModeled::UserNotFoundException(UserNotFoundException {
         message: Some(crate::state::USER_NOT_FOUND_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// This operation's `NotAuthorizedException` for a user an administrator has disabled,
+/// carrying the sentence every refusal of a disabled user of this service carries
+/// ([`crate::state::USER_DISABLED`]) — fixed text naming neither the user nor the pool.
+fn user_disabled() -> AdminListUserSessionsError {
+    AdminListUserSessionsErrorModeled::NotAuthorizedException(NotAuthorizedException {
+        message: Some(crate::state::USER_DISABLED.to_string()),
     })
     .into()
 }

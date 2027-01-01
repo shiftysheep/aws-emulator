@@ -23,28 +23,42 @@
 //! ```
 //!
 //! Everything fixed in it is a constant below. Everything variable comes from the request
-//! and the model: the field key is the top-level input member the body is bound to, one
-//! issue entry per offending member keyed by that member's full dotted path, the value it
-//! carried, and the values the member's target enum declares.
+//! and the model: the field key is the parameter the body is bound to, one issue entry per
+//! offending member keyed by that member's full dotted path, the value it carried, and the
+//! values the member's target enum declares.
 //!
-//! A member of the BODY's OWN shape — one the request carries directly on the member the
-//! body is bound to, rather than inside a structure or a collection nested in it — is named
-//! by a field of its own as well, keyed by its full dotted member path and carrying that
-//! member's issue:
+//! EVERY offending member is named by a field of its own as well, keyed by its full dotted
+//! path from the body's parameter — however deeply the member sits inside the body — and
+//! carrying that member's own issue:
 //!
 //! ```json
 //! {"errors":{"message":"One or more request parameters were not valid",
-//!            "fields":{"<the input member the body is bound to>":{"message":"…","value":…},
-//!                      "<that member>.<the offending member>":{
+//!            "fields":{"<the parameter the body is bound to>":{"message":"…","value":…},
+//!                      "<that parameter>.<the offending member's path>":{
 //!                          "message":"should be one of the following; ['<admitted>']",
 //!                          "value":"<what was sent>"}}}}
 //! ```
 //!
-//! which is the machine-readable half of the refusal: a client reads `errors.fields` to tell
-//! WHICH input member was rejected, and the prose of a message cannot say it. A member
-//! reached through a nested structure gets no such field — the recorded refusal of one
-//! carries the bound member's field alone, describing the offending member inside its issues
-//! text.
+//! which is the machine-readable half of the refusal: a client (and the Amplify Studio
+//! console) reads `errors.fields` to tell WHICH input member was rejected, and the prose of a
+//! message cannot say it — so a member one level deeper has to be locatable there too.
+//!
+//! # The parameter a body is bound to
+//!
+//! A field is keyed by the parameter name the SERVICE reports the payload under, which is
+//! not always the member name the model binds it to on the wire: every create of this
+//! service names its payload `<entity>ToCreate` in both, while every UPDATE binds
+//! `updated<Entity>` on the wire and reports it as `<entity>ToUpdate`
+//! ([`PAYLOAD_PARAMETERS`]). The substitution is on the first segment of every key, so a
+//! field and the issue inside it name one parameter.
+//!
+//! # A member admitting several values
+//!
+//! A member that admits MORE THAN ONE value is matched against the UNION of those values, so
+//! its issue states the union sentence over one nested issue per value, each stating the
+//! one-of sentence over that single value and echoing what was sent, rather than one flat
+//! list of them. A member admitting ONE value is matched against that value itself and
+//! states it flat.
 //!
 //! The rule that PLACES a violation — which half of the request carried the refused value —
 //! the walk that finds the violations, and the per-operation seam that can tell the two
@@ -58,15 +72,18 @@
 //!
 //! # What it answers for, and what it leaves behind the door
 //!
-//! Only a value outside an enum's value set. Every other class the walk reports — an absent
-//! required member, a value outside a declared `@length` / `@range` / `@pattern` bound, a
-//! repeated element — is left to the service behind the door, which states it in the
-//! exception its model declares for an invalid input value, with AWS's constraint-violation
-//! sentence ([`super::EmulatedService::override_refusal`]): nothing recorded shows how this
-//! layer words those classes, and inventing a sentence for them would be a guess. A body
+//! A value outside an enum's value set, and the one business rule the service states ahead of
+//! the constraint document — an entity name submitted empty ([`super::entity_names`]). Every
+//! other class the walk reports — an absent required member, a value outside a declared
+//! `@length` / `@range` / `@pattern` bound, a repeated element — is left to the service
+//! behind the door, which states it in the exception its model declares for an invalid input
+//! value, with AWS's constraint-violation sentence
+//! ([`super::EmulatedService::override_refusal`]): nothing recorded shows how this layer
+//! words those classes, and inventing a sentence for them would be a guess. A body
 //! that breaks a class from each side is left whole to the service, so no refusal is stated
 //! half in one voice and half in the other. A value the request carries OUTSIDE its body is
-//! not a body rejection either, so it stays with the service too, whatever bound it broke.
+//! not a body rejection either, so it stays with the service too, whatever bound it broke —
+//! except on the operations whose door carries a choice of its own ([`table`]).
 //!
 //! # Echoing the member
 //!
@@ -80,14 +97,16 @@
 
 use std::sync::Arc;
 
-use ::service_common::front_door::FrontDoorTable;
+use ::service_common::front_door::{FrontDoor, FrontDoorTable};
 use ::service_common::validation::SubmittedEcho;
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::constraints::{path, Violation, ViolationKind};
 use aws_smithy_types::body::SdkBody;
 use serde_json::{Map, Value};
-use smithy_server_runtime::OperationRoutingTable;
+use smithy_server_runtime::{Operation, OperationRoutingTable};
+
+use super::unapplied_value_bounds::past_the_value_bounds;
 
 /// The member the rejected fields hang under, and the members inside it.
 const ERRORS_MEMBER: &str = "errors";
@@ -104,6 +123,25 @@ const ISSUES_PREFIX: &str = "Could not match the intersection against every type
 /// What one issue states ahead of the values its member admits.
 const ONE_OF_PREFIX: &str = "should be one of the following; ";
 
+/// What one issue states ahead of the items a member admitting SEVERAL values was matched
+/// against.
+const UNION_PREFIX: &str = "Could not match the union against any of the items. Issues: ";
+
+/// The parameter this service reports a payload member under, where it is not the member
+/// name the model binds that payload to on the wire: `(the modelled member, the parameter)`.
+///
+/// Recorded behaviour, over the naming the model itself shows: every CREATE of this service
+/// binds and reports its payload as `<entity>ToCreate`, while every UPDATE binds
+/// `updated<Entity>` and reports `<entity>ToUpdate`
+/// (`smithy_query(query="operation",operation="CreateComponent,UpdateComponent,CreateForm,UpdateForm,CreateTheme,UpdateTheme,StartCodegenJob",model_path="services/service-com-amazonaws-amplifyuibuilder-amplifyuibuilder/smithy-model/com-amazonaws-amplifyuibuilder-amplifyuibuilder.json")`
+/// lists the modelled halves). A payload the two name alike is absent from this table and
+/// keeps the one name.
+const PAYLOAD_PARAMETERS: [(&str, &str); 3] = [
+    ("updatedComponent", "componentToUpdate"),
+    ("updatedForm", "formToUpdate"),
+    ("updatedTheme", "themeToUpdate"),
+];
+
 /// The status this layer refuses a body it will not accept with — a constraint failure is a
 /// 400, as it is in every protocol envelope — and the media type the document is served
 /// under. The charset parameter and the validator this service's front door puts on every
@@ -115,9 +153,9 @@ const JSON_MEDIA_TYPE: &str = "application/json";
 /// The values a member admits, as an issue lists them: each quoted, in the order the model
 /// declares them.
 ///
-/// The recorded refusal carries a one-value set (`['DataStore']`), so the quoting and the
-/// brackets are recorded; the separator between two values is not, and `, ` is this
-/// emulator's reading of that one-element form.
+/// Only ever ONE value: a member admitting several is matched against the UNION of them
+/// ([`union_items`]), so each list a clause carries holds the single value of one union item.
+/// The quoting and the brackets are what the recorded refusal of a one-value set shows.
 fn admitted(allowed: &[String]) -> String {
     let listed: Vec<String> = allowed.iter().map(|value| format!("'{value}'")).collect();
     format!("[{}]", listed.join(", "))
@@ -149,13 +187,71 @@ fn described(violation: &Violation, echo: &SubmittedEcho) -> Option<Value> {
         return None;
     }
     let sent = submitted(violation, echo)?;
-    let mut described = Map::new();
-    described.insert(
-        MESSAGE_MEMBER.to_string(),
-        Value::String(format!("{ONE_OF_PREFIX}{}", admitted(allowed))),
-    );
-    described.insert(VALUE_MEMBER.to_string(), Value::String(sent));
-    Some(Value::Object(described))
+    // A member admitting SEVERAL values is matched against the union of them, so its issue
+    // states that union's items; a member admitting one is matched against that value
+    // itself, and states it.
+    let stated = match allowed.as_slice() {
+        [] | [_] => format!("{ONE_OF_PREFIX}{}", admitted(allowed)),
+        _ => format!(
+            "{UNION_PREFIX}{}",
+            union_items(&violation.path, allowed, &sent)?
+        ),
+    };
+    Some(Value::Object(stated_issue(stated, sent)))
+}
+
+/// The members of ONE issue: what it states about the member it is about, and the value the
+/// caller sent for it.
+fn stated_issue(message: String, sent: String) -> Map<String, Value> {
+    let mut stated = Map::new();
+    stated.insert(MESSAGE_MEMBER.to_string(), Value::String(message));
+    stated.insert(VALUE_MEMBER.to_string(), Value::String(sent));
+    stated
+}
+
+/// The items a member admitting several values was matched against, as its issue lists them:
+/// one nested issue per value, in the order the model declares them, each keyed by the
+/// member's own parameter path, stating the one-of sentence over that SINGLE value and
+/// echoing what was sent.
+///
+/// Serialized compactly, exactly as the outer issue array is ([`document`]), because the
+/// list is carried as TEXT inside the issue's own message.
+fn union_items(path: &str, allowed: &[String], sent: &str) -> Option<String> {
+    let items: Vec<Value> = allowed
+        .iter()
+        .map(|value| {
+            let mut entry = Map::new();
+            entry.insert(
+                parameter_path(path),
+                Value::Object(stated_issue(
+                    format!(
+                        "{ONE_OF_PREFIX}{}",
+                        admitted(::std::slice::from_ref(value))
+                    ),
+                    sent.to_string(),
+                )),
+            );
+            Value::Object(entry)
+        })
+        .collect();
+    serde_json::to_string(&Value::Array(items)).ok()
+}
+
+/// `path` with its first segment stated as the parameter this service reports that payload
+/// under ([`PAYLOAD_PARAMETERS`]); every other segment is the model's own member name.
+fn parameter_path(path: &str) -> String {
+    let (bound, inside) = match path.split_once('.') {
+        Some((bound, inside)) => (bound, Some(inside)),
+        None => (path, None),
+    };
+    let named = PAYLOAD_PARAMETERS
+        .iter()
+        .find(|(modelled, _)| *modelled == bound)
+        .map_or(bound, |(_, parameter)| *parameter);
+    match inside {
+        Some(inside) => format!("{named}.{inside}"),
+        None => named.to_string(),
+    }
 }
 
 /// The input member one violation sits under and the issue entry describing it, or `None`
@@ -166,14 +262,14 @@ fn issue<'v>(violation: &'v Violation, echo: &SubmittedEcho) -> Option<(&'v str,
     // hangs off, which is the field the document names.
     let member = violation.path.split('.').next()?;
     let mut entry = Map::new();
-    entry.insert(violation.path.clone(), described);
+    entry.insert(parameter_path(&violation.path), described);
     Some((member, Value::Object(entry)))
 }
 
 /// Whether `input_schema` binds `member` as the whole request body (`@httpPayload`), in
 /// which case the body IS that member's value. Any other body member is one key of the body
 /// object, which is where [`member_as_sent`] then reads it.
-fn is_the_whole_body(input_schema: &Schema, member: &str) -> bool {
+pub(super) fn is_the_whole_body(input_schema: &Schema, member: &str) -> bool {
     input_schema.members().iter().any(|declared| {
         declared
             .member_name()
@@ -193,45 +289,43 @@ fn member_as_sent(member: &str, req: &RtRequest, input_schema: &Schema) -> Optio
     body.get(member).cloned()
 }
 
-/// The fields a refused body names for the offending members of the BODY's own shape: one
-/// entry per violated member the request carries directly on the member the body is bound
-/// to, keyed by that member's FULL dotted input member path and carrying the member's own
-/// issue ([`described`]) — what it admits, and the value the caller sent for it.
+/// The fields a refused body names for its offending members: one entry per violated member
+/// the body carries, keyed by that member's FULL dotted path from the body's own parameter
+/// ([`parameter_path`]) and carrying the member's own issue ([`described`]) — what it admits,
+/// and the value the caller sent for it.
 ///
 /// Recorded behaviour, and the machine-readable half of the refusal: a client (and the
 /// Amplify Studio console) reads `errors.fields` to tell WHICH input member was rejected,
-/// which the prose of a message cannot say. A member reached THROUGH a nested structure or a
-/// collection inside the body is not named here — the recorded refusal of such a member
-/// carries the field of the member the body is bound to and nothing else, and describes the
-/// offending member inside that field's issues text instead ([`document`]).
+/// which the prose of a message cannot say — so a member nested inside the body is named
+/// here as well, at its whole path, rather than only inside the bound member's issues text.
 fn offending_members(
     refused: &[(Violation, SubmittedEcho)],
     input_schema: &Schema,
 ) -> Map<String, Value> {
     let mut fields = Map::new();
     for (violation, echo) in refused {
-        if !is_a_member_of_the_body(input_schema, &violation.path) {
+        if !is_inside_the_body(input_schema, &violation.path) {
             continue;
         }
         if let Some(described) = described(violation, echo) {
-            fields.insert(violation.path.clone(), described);
+            fields.insert(parameter_path(&violation.path), described);
         }
     }
     fields
 }
 
-/// Whether `violation_path` names a member of the BODY's own shape rather than one reached
-/// through something inside it: the member the body is bound to, then one member name, and
-/// nothing further (`formToCreate.formActionType`, but not
-/// `codegenJobToCreate.renderConfig.react.module`).
-fn is_a_member_of_the_body(input_schema: &Schema, violation_path: &str) -> bool {
+/// Whether `violation_path` names a member the request carries INSIDE the body: the member
+/// the body is bound to, then at least one member name (`formToCreate.formActionType`,
+/// `formToCreate.cta.position`, `codegenJobToCreate.renderConfig.react.module`).
+///
+/// The member the body is bound to is not one of them: it IS the body, and the document
+/// names it by the field the issues hang under rather than by a field about itself.
+fn is_inside_the_body(input_schema: &Schema, violation_path: &str) -> bool {
     let mut segments = violation_path.split('.');
     let Some(bound) = segments.next() else {
         return false;
     };
-    segments.next().is_some()
-        && segments.next().is_none()
-        && is_the_whole_body(input_schema, bound)
+    segments.next().is_some() && is_the_whole_body(input_schema, bound)
 }
 
 /// The document this layer answers for `refused`, or `None` when the refusal is not one it
@@ -272,10 +366,10 @@ fn document(
         if let Some(sent) = member_as_sent(member, req, input_schema) {
             field.insert(VALUE_MEMBER.to_string(), sent);
         }
-        fields.insert(member.to_string(), Value::Object(field));
+        fields.insert(parameter_path(member), Value::Object(field));
     }
-    // Beside the field of the member the body is bound to, each offending member of that
-    // member's OWN shape is named by its full dotted path ([`offending_members`]).
+    // Beside the field of the member the body is bound to, every offending member inside
+    // that member is named by its full dotted path ([`offending_members`]).
     fields.extend(offending_members(refused, input_schema));
     let mut errors = Map::new();
     errors.insert(
@@ -290,14 +384,32 @@ fn document(
 
 /// How this endpoint's layer answers a body it refused
 /// ([`::service_common::front_door::BodyAnswer`]): the status, the JSON media type and the
-/// `errors` document as the whole body — so the answer names no error type and carries no
-/// top-level message. `None` leaves the request to the service behind the door.
+/// document as the whole body. `None` leaves the request to the service behind the door.
+///
+/// Two documents leave through here, because both are answered by a layer AHEAD of the code
+/// that owns this service's modelled errors and neither is a code and a message:
+///
+/// * the service's own entity rule, which refuses an empty entity name with one fixed
+///   sentence under `message` and nothing else ([`super::entity_names`]) — asked FIRST,
+///   because a business refusal with a sentence of its own must not be pre-empted by the
+///   generic minimum-length constraint document; and
+/// * the `errors` document this module states for a body outside the modelled shape, which
+///   names no error type and carries no top-level message at all ([`document`]).
 pub fn answer(
     refused: &[(Violation, SubmittedEcho)],
     req: &RtRequest,
     input_schema: &'static Schema,
 ) -> Option<RtResponse> {
-    let document = document(refused, req, input_schema)?;
+    let document = if super::entity_names::refuses_an_empty_entity_name(refused, input_schema) {
+        let mut stated = Map::new();
+        stated.insert(
+            MESSAGE_MEMBER.to_string(),
+            Value::String(super::entity_names::EMPTY_ENTITY_NAME.to_string()),
+        );
+        Value::Object(stated)
+    } else {
+        document(refused, req, input_schema)?
+    };
     let body = serde_json::to_vec(&document).ok()?;
     let mut response = RtResponse::new(
         StatusCode::try_from(REJECTED_STATUS).expect("the status is a valid constant"),
@@ -321,79 +433,136 @@ pub fn answer(
 /// An operation that binds nothing to its body — a read whose only members are its path
 /// labels — simply never has a body violation to find, which the door reads off its input
 /// schema, so it is served here too and nothing has to decide which operations to list.
+///
+/// THREE operations carry a door of their own, because a refusal of a value their request
+/// carries OUTSIDE the body, or of their tag map, is not this document at all and the choice
+/// belongs to the one operation that raised it — a service-level seam is handed the
+/// violations alone, so two operations breaking the same member name are indistinguishable
+/// to it:
+///
+/// * `GetCodegenJob` resolves its `appId` label to an app before it holds the label to the
+///   published form ([`super::app_resolution`]);
+/// * `TagResource` and `UntagResource` are served by the resource-tagging layer, which
+///   weighs its own tag parameters and reports them under its own names
+///   ([`super::tagging_layer_bounds`]).
+///
+/// Every operation is served BEHIND its door through the layer that admits the modelled
+/// `@length` and `@range` bounds of a value this endpoint does not apply
+/// ([`super::unapplied_value_bounds`]), so a request the door itself refuses is still answered
+/// by the door, ahead of it.
 pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingTable {
     let mut door = FrontDoorTable::answering(answer);
-    door.serve(crate::ops::create_component::CreateComponent::new(
-        Arc::clone(engine),
+    door.serve(past_the_value_bounds(
+        crate::ops::create_component::CreateComponent::new(Arc::clone(engine)),
     ))
-    .serve(crate::ops::create_form::CreateForm::new(Arc::clone(engine)))
-    .serve(crate::ops::create_theme::CreateTheme::new(Arc::clone(
-        engine,
-    )))
-    .serve(crate::ops::delete_component::DeleteComponent::new(
+    .serve(past_the_value_bounds(crate::ops::create_form::CreateForm::new(
         Arc::clone(engine),
-    ))
-    .serve(crate::ops::delete_form::DeleteForm::new(Arc::clone(engine)))
-    .serve(crate::ops::delete_theme::DeleteTheme::new(Arc::clone(
-        engine,
     )))
-    .serve(
+    .serve(past_the_value_bounds(
+        crate::ops::create_theme::CreateTheme::new(Arc::clone(engine)),
+    ))
+    .serve(past_the_value_bounds(
+        crate::ops::delete_component::DeleteComponent::new(Arc::clone(engine)),
+    ))
+    .serve(past_the_value_bounds(crate::ops::delete_form::DeleteForm::new(
+        Arc::clone(engine),
+    )))
+    .serve(past_the_value_bounds(
+        crate::ops::delete_theme::DeleteTheme::new(Arc::clone(engine)),
+    ))
+    .serve(past_the_value_bounds(
         crate::ops::exchange_code_for_token::ExchangeCodeForToken::new(Arc::clone(engine)),
-    )
-    .serve(crate::ops::export_components::ExportComponents::new(
-        Arc::clone(engine),
     ))
-    .serve(crate::ops::export_forms::ExportForms::new(Arc::clone(
-        engine,
-    )))
-    .serve(crate::ops::export_themes::ExportThemes::new(Arc::clone(
-        engine,
-    )))
-    .serve(crate::ops::get_codegen_job::GetCodegenJob::new(Arc::clone(
-        engine,
-    )))
-    .serve(crate::ops::get_component::GetComponent::new(Arc::clone(
-        engine,
-    )))
-    .serve(crate::ops::get_form::GetForm::new(Arc::clone(engine)))
-    .serve(crate::ops::get_metadata::GetMetadata::new(Arc::clone(
-        engine,
-    )))
-    .serve(crate::ops::get_theme::GetTheme::new(Arc::clone(engine)))
-    .serve(crate::ops::list_codegen_jobs::ListCodegenJobs::new(
-        Arc::clone(engine),
+    .serve(past_the_value_bounds(
+        crate::ops::export_components::ExportComponents::new(Arc::clone(engine)),
     ))
-    .serve(crate::ops::list_components::ListComponents::new(
-        Arc::clone(engine),
+    .serve(past_the_value_bounds(
+        crate::ops::export_forms::ExportForms::new(Arc::clone(engine)),
     ))
-    .serve(crate::ops::list_forms::ListForms::new(Arc::clone(engine)))
-    .serve(crate::ops::list_tags_for_resource::ListTagsForResource::new(
-        Arc::clone(engine),
+    .serve(past_the_value_bounds(
+        crate::ops::export_themes::ExportThemes::new(Arc::clone(engine)),
     ))
-    .serve(crate::ops::list_themes::ListThemes::new(Arc::clone(engine)))
-    .serve(crate::ops::put_metadata_flag::PutMetadataFlag::new(
-        Arc::clone(engine),
+    .serve(past_the_value_bounds(
+        crate::ops::get_component::GetComponent::new(Arc::clone(engine)),
     ))
-    .serve(crate::ops::refresh_token::RefreshToken::new(Arc::clone(
-        engine,
+    .serve(past_the_value_bounds(crate::ops::get_form::GetForm::new(
+        Arc::clone(engine),
     )))
-    .serve(crate::ops::start_codegen_job::StartCodegenJob::new(
-        Arc::clone(engine),
+    .serve(past_the_value_bounds(
+        crate::ops::get_metadata::GetMetadata::new(Arc::clone(engine)),
     ))
-    .serve(crate::ops::tag_resource::TagResource::new(Arc::clone(
-        engine,
-    )))
-    .serve(crate::ops::untag_resource::UntagResource::new(Arc::clone(
-        engine,
-    )))
-    .serve(crate::ops::update_component::UpdateComponent::new(
+    .serve(past_the_value_bounds(crate::ops::get_theme::GetTheme::new(
         Arc::clone(engine),
+    )))
+    .serve(past_the_value_bounds(
+        crate::ops::list_codegen_jobs::ListCodegenJobs::new(Arc::clone(engine)),
     ))
-    .serve(crate::ops::update_form::UpdateForm::new(Arc::clone(engine)))
-    .serve(crate::ops::update_theme::UpdateTheme::new(Arc::clone(
-        engine,
-    )));
-    door.finish()
+    .serve(past_the_value_bounds(
+        crate::ops::list_components::ListComponents::new(Arc::clone(engine)),
+    ))
+    .serve(past_the_value_bounds(crate::ops::list_forms::ListForms::new(
+        Arc::clone(engine),
+    )))
+    .serve(past_the_value_bounds(
+        crate::ops::list_tags_for_resource::ListTagsForResource::new(Arc::clone(engine)),
+    ))
+    .serve(past_the_value_bounds(
+        crate::ops::list_themes::ListThemes::new(Arc::clone(engine)),
+    ))
+    .serve(past_the_value_bounds(
+        crate::ops::put_metadata_flag::PutMetadataFlag::new(Arc::clone(engine)),
+    ))
+    .serve(past_the_value_bounds(
+        crate::ops::refresh_token::RefreshToken::new(Arc::clone(engine)),
+    ))
+    .serve(past_the_value_bounds(
+        crate::ops::start_codegen_job::StartCodegenJob::new(Arc::clone(engine)),
+    ))
+    .serve(past_the_value_bounds(
+        crate::ops::update_component::UpdateComponent::new(Arc::clone(engine)),
+    ))
+    .serve(past_the_value_bounds(crate::ops::update_form::UpdateForm::new(
+        Arc::clone(engine),
+    )))
+    .serve(past_the_value_bounds(
+        crate::ops::update_theme::UpdateTheme::new(Arc::clone(engine)),
+    ));
+    let mut table = door.finish();
+    // The three doors that carry a choice of their own, keyed by the same modelled name the
+    // shared table keys an operation by, so a wrapped operation cannot land under a key the
+    // protocol never resolves.
+    table.add_operation(
+        <crate::ops::get_codegen_job::GetCodegenJob<Eng> as Operation>::NAME,
+        Box::new(
+            FrontDoor::answering(
+                past_the_value_bounds(crate::ops::get_codegen_job::GetCodegenJob::new(Arc::clone(
+                    engine,
+                ))),
+                answer,
+            )
+            .answering_uri(super::app_resolution::invalid_app_id),
+        ),
+    );
+    table.add_operation(
+        <crate::ops::tag_resource::TagResource<Eng> as Operation>::NAME,
+        Box::new(FrontDoor::reporting(
+            past_the_value_bounds(crate::ops::tag_resource::TagResource::new(Arc::clone(engine))),
+            super::tagging_layer_bounds::added_tags_report,
+        )),
+    );
+    table.add_operation(
+        <crate::ops::untag_resource::UntagResource<Eng> as Operation>::NAME,
+        Box::new(
+            FrontDoor::answering(
+                past_the_value_bounds(crate::ops::untag_resource::UntagResource::new(Arc::clone(
+                    engine,
+                ))),
+                answer,
+            )
+            .wording_uri(super::tagging_layer_bounds::removed_tag_keys_wording),
+        ),
+    );
+    table
 }
 
 #[cfg(test)]
@@ -472,15 +641,15 @@ mod tests {
             ),
             (
                 "a two-value enum one level deeper",
-                "codegenJobToCreate.renderConfig.react.module",
-                &["es2020", "esnext"],
-                "commonjs",
+                "formToCreate.dataType.dataSourceType",
+                &["DataStore", "Custom"],
+                "Elsewhere",
             ),
             (
                 "a three-value enum",
-                "codegenJobToCreate.renderConfig.react.script",
-                &["jsx", "tsx", "js"],
-                "vue",
+                "formToCreate.labelDecorator",
+                &["required", "optional", "none"],
+                "sometimes",
             ),
             (
                 "another operation's payload member",
@@ -513,10 +682,9 @@ mod tests {
                 Value::String(PARAMETERS_NOT_VALID.to_string()),
                 "case {case:?}: the document must state the fixed sentence, got {document:?}"
             );
-            let quoted: Vec<String> = allowed.iter().map(|value| format!("'{value}'")).collect();
             let expected = serde_json::json!([{
                 path: {
-                    "message": format!("should be one of the following; [{}]", quoted.join(", ")),
+                    "message": expected_message(path, allowed, sent),
                     "value": sent,
                 }
             }]);
@@ -526,6 +694,32 @@ mod tests {
                 "case {case:?}: expected the issues {expected:?}, got {actual:?}"
             );
         }
+    }
+
+    /// What the member at `path` states about itself, spelled out here rather than taken
+    /// from the code under test: the one-of sentence over the SINGLE value it admits, or —
+    /// for a member admitting several — the union sentence over one nested issue per value,
+    /// each over that single value.
+    fn expected_message(path: &str, allowed: &[&str], sent: &str) -> String {
+        if allowed.len() < 2 {
+            let quoted: Vec<String> = allowed.iter().map(|value| format!("'{value}'")).collect();
+            return format!("{ONE_OF_PREFIX}[{}]", quoted.join(", "));
+        }
+        let items: Vec<Value> = allowed
+            .iter()
+            .map(|value| {
+                serde_json::json!({
+                    parameter_path(path): {
+                        "message": format!("{ONE_OF_PREFIX}['{value}']"),
+                        "value": sent,
+                    }
+                })
+            })
+            .collect();
+        format!(
+            "{UNION_PREFIX}{}",
+            serde_json::to_string(&Value::Array(items)).expect("the items are JSON")
+        )
     }
 
     /// Several rejected members: one issue each, grouped under the field they sit under, in
@@ -573,10 +767,17 @@ mod tests {
         let fields = document["errors"][FIELDS_MEMBER]
             .as_object()
             .expect("the fields");
+        let mut named: Vec<&String> = fields.keys().collect();
+        named.sort();
         assert_eq!(
-            fields.len(),
-            1,
-            "both members sit under one field, got {fields:?}"
+            named,
+            vec![
+                &"codegenJobToCreate".to_string(),
+                &"codegenJobToCreate.genericDataSchema.dataSourceType".to_string(),
+                &"codegenJobToCreate.renderConfig.react.module".to_string(),
+            ],
+            "both members sit under the bound member's field and are named by their own \
+             paths beside it, got {fields:?}"
         );
     }
 
@@ -770,31 +971,30 @@ mod tests {
         }
     }
 
-    /// Which violated member gets a field of its OWN: one the request carries directly on
-    /// the member the body is bound to, and no other — the rows differ along the DEPTH of the
-    /// path, which half of the request carries it, and whether the first segment is the bound
-    /// member at all.
+    /// RULE: every violated member the request carries INSIDE the body gets a field of its
+    /// own, and nothing else does — the rows differ along the DEPTH of the path, which half
+    /// of the request carries it, and whether the first segment is the bound member at all.
     #[test]
-    fn only_a_member_of_the_bodys_own_shape_is_named_by_its_path() {
+    fn every_member_inside_the_body_is_named_by_its_path() {
         let schema = input_schema();
         for (case, violated, named) in [
             ("a member of the body's own shape", "codegenJobToCreate.renderConfig", true),
             (
                 "a member of a nested structure",
                 "codegenJobToCreate.renderConfig.react.module",
-                false,
+                true,
             ),
             (
                 "a member reached through a map entry",
                 "codegenJobToCreate.genericDataSchema.models.Note.member.fields",
-                false,
+                true,
             ),
             ("the bound member itself", "codegenJobToCreate", false),
             ("a path label", "appId", false),
             ("a member of something the body is not bound to", "appId.nope", false),
             ("nothing at all", "", false),
         ] {
-            let actual = is_a_member_of_the_body(schema, violated);
+            let actual = is_inside_the_body(schema, violated);
             assert_eq!(
                 actual, named,
                 "case {case:?} ({violated:?}): expected a field of its own = {named}, got \
@@ -803,26 +1003,24 @@ mod tests {
         }
     }
 
-    /// A member of the body's own shape is named by its full dotted path, carrying what it
-    /// admits and what was sent; a member reached through a nested structure is named only
-    /// inside the bound member's issues text, so the document keys stay the bound member's.
+    /// RULE: a member inside the body is named by a field keyed with its full dotted path,
+    /// carrying what it admits and what was sent, at every depth — beside the field of the
+    /// member the body is bound to.
     #[test]
-    fn a_member_of_the_bodys_own_shape_is_a_field_of_its_own() {
-        // (case, the violated path, the values it admits, what was sent, its own field)
-        let rows: [(&str, &str, &[&str], &str, bool); 3] = [
+    fn a_member_inside_the_body_is_a_field_of_its_own() {
+        // (case, the violated path, the values it admits, what was sent)
+        let rows: [(&str, &str, &[&str], &str); 3] = [
             (
                 "a two-value enum on the body itself",
                 "codegenJobToCreate.autoGenerateForms",
                 &["create", "update"],
                 "destroy",
-                true,
             ),
             (
                 "a one-value enum of a nested structure",
                 "codegenJobToCreate.genericDataSchema.dataSourceType",
                 &["DataStore"],
                 "Relational",
-                false,
             ),
             (
                 "an enum reached through a map entry",
@@ -830,39 +1028,148 @@ mod tests {
                  .dataType",
                 &["ID", "String"],
                 "Decimal",
-                false,
             ),
         ];
 
-        for (case, violated, allowed, sent, own) in rows {
+        for (case, violated, allowed, sent) in rows {
             let refused = [out_of_enum(violated, allowed, sent)];
             let document = document_for(&refused, "{}");
             let fields = document["errors"][FIELDS_MEMBER]
                 .as_object()
                 .unwrap_or_else(|| panic!("case {case:?}: expected the fields: {document:?}"));
-            assert_eq!(
+            assert!(
                 fields.contains_key(violated),
-                own,
-                "case {case:?}: expected a field keyed {violated:?} = {own}, got {fields:?}"
+                "case {case:?}: expected a field keyed {violated:?}, got {fields:?}"
             );
-            if own {
-                let quoted: Vec<String> =
-                    allowed.iter().map(|value| format!("'{value}'")).collect();
-                assert_eq!(
-                    fields[violated],
-                    serde_json::json!({
-                        MESSAGE_MEMBER: format!("{ONE_OF_PREFIX}[{}]", quoted.join(", ")),
-                        VALUE_MEMBER: sent,
-                    }),
-                    "case {case:?}: the member's own field must state what it admits and what \
-                     was sent, got {:?}",
-                    fields[violated]
-                );
-            }
-            // The bound member's field is there either way, with the issue inside it.
+            let quoted = expected_message(violated, allowed, sent);
+            assert_eq!(
+                fields[violated],
+                serde_json::json!({
+                    MESSAGE_MEMBER: quoted,
+                    VALUE_MEMBER: sent,
+                }),
+                "case {case:?}: the member's own field must state what it admits and what \
+                 was sent, got {:?}",
+                fields[violated]
+            );
+            // The bound member's field is there too, with the issue inside it.
             assert!(
                 fields.contains_key("codegenJobToCreate"),
                 "case {case:?}: the bound member's field must stand, got {fields:?}"
+            );
+        }
+    }
+
+    /// RULE: a payload is named by the parameter this service reports it under, which for an
+    /// update is `<entity>ToUpdate` rather than the modelled `updated<Entity>`; every other
+    /// segment of a path is the model's own member name.
+    ///
+    /// The rows differ along what the rule generalises over: whether the payload's parameter
+    /// name differs from its modelled member name at all, the depth of the path, and a
+    /// segment of another member that happens to be spelled like a payload's.
+    #[test]
+    fn a_payload_is_keyed_by_the_parameter_the_service_reports_it_under() {
+        // (case, the path as the walk spells it, the path as the document keys it)
+        for (case, walked, keyed) in [
+            ("a create's payload", "formToCreate", "formToCreate"),
+            ("an update's payload", "updatedForm", "formToUpdate"),
+            (
+                "a member inside an update's payload",
+                "updatedForm.labelDecorator",
+                "formToUpdate.labelDecorator",
+            ),
+            (
+                "a member nested inside an update's payload",
+                "updatedComponent.properties.hero.member.value",
+                "componentToUpdate.properties.hero.member.value",
+            ),
+            ("another update's payload", "updatedTheme", "themeToUpdate"),
+            (
+                "a member spelled like a payload, but not the first segment",
+                "codegenJobToCreate.updatedForm",
+                "codegenJobToCreate.updatedForm",
+            ),
+            ("a path label", "appId", "appId"),
+        ] {
+            let actual = parameter_path(walked);
+            assert_eq!(
+                actual, keyed,
+                "case {case:?} ({walked:?}): expected the key {keyed:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: a member admitting SEVERAL values states the union of them — one nested issue
+    /// per value, in the order the model declares them, each over that single value — while a
+    /// member admitting ONE value states that value flat.
+    ///
+    /// The rows differ along what the rule generalises over: the SIZE of the value set (one,
+    /// two, three, seventeen), the depth of the member and whether a collection step precedes
+    /// it, and the operation whose payload carries it.
+    #[test]
+    fn a_member_admitting_several_values_states_the_union_of_them() {
+        // (case, the violated path, the values it admits)
+        let rows: [(&str, &str, &[&str]); 6] = [
+            (
+                // The recorded case.
+                "a two-value enum of a nested structure",
+                "codegenJobToCreate.renderConfig.react.target",
+                &["es2015", "es2020"],
+            ),
+            (
+                "a one-value enum of a nested structure",
+                "codegenJobToCreate.genericDataSchema.dataSourceType",
+                &["DataStore"],
+            ),
+            (
+                "a one-value enum reached through a map entry",
+                "formToCreate.fields.name.member.position.fixed",
+                &["first"],
+            ),
+            (
+                "a three-value enum of another operation's payload",
+                "formToCreate.cta.position",
+                &["top", "bottom", "top_and_bottom"],
+            ),
+            (
+                "a three-value enum on the payload itself",
+                "formToCreate.labelDecorator",
+                &["required", "optional", "none"],
+            ),
+            (
+                "a seventeen-value enum reached through two map entries",
+                "codegenJobToCreate.genericDataSchema.models.Note.member.fields.id.member\
+                 .dataType",
+                &[
+                    "ID", "String", "Int", "Float", "AWSDate", "AWSTime", "AWSDateTime",
+                    "AWSTimestamp", "AWSEmail", "AWSURL", "AWSIPAddress", "Boolean", "AWSJSON",
+                    "AWSPhone", "Enum", "Model", "NonModel",
+                ],
+            ),
+        ];
+
+        for (case, violated, allowed) in rows {
+            let document = document_for(&[out_of_enum(violated, allowed, "elsewhere")], "{}");
+            let field = violated.split('.').next().expect("a field");
+            let stated = issues(&document, field);
+            let expected = serde_json::json!([{
+                violated: {
+                    "message": expected_message(violated, allowed, "elsewhere"),
+                    "value": "elsewhere",
+                }
+            }]);
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected the issues {expected:?}, got {stated:?}"
+            );
+            let union = allowed.len() > 1;
+            let message = stated[0][violated][MESSAGE_MEMBER]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: expected a message: {stated:?}"));
+            assert_eq!(
+                message.starts_with(UNION_PREFIX),
+                union,
+                "case {case:?}: expected the union sentence={union}, got {message:?}"
             );
         }
     }

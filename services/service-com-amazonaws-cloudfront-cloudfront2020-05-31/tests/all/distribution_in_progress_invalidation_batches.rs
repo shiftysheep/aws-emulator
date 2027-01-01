@@ -26,6 +26,16 @@
 //!
 //! The wire harness, the configuration builder and the batch builder are
 //! [`crate::distribution_lifecycle`]'s.
+//!
+//! One recorded read is known to disagree with the rule above and is NOT evidence against it:
+//! `cloudfront-icc-reference-invalidation-settles-completed#task#3` reports 0 batches in progress
+//! immediately after the same fixture's `CreateInvalidation` reported its batch NOT finished, so
+//! at one instant that service says both that the batch is running and that none is. The issue
+//! filed for it (replay key
+//! `cloudfront|GetDistribution|2xx->2xx|$.Distribution.InProgressInvalidationBatches`) was
+//! resolved DECLINED: the difference is that service's own propagation timing for the statistic,
+//! and answering a constant 0 would contradict both the member's documentation and the
+//! `TooManyInvalidationsInProgress` refusal this service drives from the same in-flight batches.
 
 use std::time::Instant;
 

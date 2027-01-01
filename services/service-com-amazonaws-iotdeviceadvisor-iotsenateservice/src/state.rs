@@ -30,6 +30,9 @@ pub mod tag_set;
 // Whether the ROLE a device under test names is one Device Advisor can assume lives in
 // `state/device_role.rs`.
 pub mod device_role;
+// Whether the THING a suite run's primary device is named by is one the plane that owns thing
+// records holds lives in `state/thing_registry.rs`.
+pub mod thing_registry;
 // How long a value this store KEEPS may be, where the service itself does not bound it,
 // lives in `state/occupancy.rs`.
 pub mod occupancy;
@@ -39,7 +42,8 @@ pub use occupancy::{
 };
 
 pub use device_role::{device_role_violation, unassumable_role_message};
-pub use tag_set::{tag_quota_message, tag_violation, TAG_MAP_MEMBER};
+pub use thing_registry::{absent_primary_device_violation, absent_thing_message};
+pub use tag_set::{tag_quota_message, tag_keys_violation, tag_violation, TAG_KEYS_MEMBER, TAG_MAP_MEMBER};
 
 pub use endpoint_addressing::{announced_endpoint, NO_ENDPOINT_MESSAGE};
 pub use root_group::{

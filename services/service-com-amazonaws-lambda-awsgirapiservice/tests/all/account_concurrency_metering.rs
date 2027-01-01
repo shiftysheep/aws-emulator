@@ -442,8 +442,13 @@ async fn given(case: &Case, engine: &Arc<engine::InMemoryEngine>, router: &Multi
         create_function(router, subject.name).await;
         make_activation_due(engine);
         for ordinal in 1..=subject.versions {
-            crate::account_allocated_concurrency::publish_version(router, subject.name, ordinal)
-                .await;
+            crate::account_allocated_concurrency::publish_version(
+                router,
+                engine,
+                subject.name,
+                ordinal,
+            )
+            .await;
         }
         for (alias, version) in subject.aliases {
             create_alias(router, subject.name, alias, version).await;

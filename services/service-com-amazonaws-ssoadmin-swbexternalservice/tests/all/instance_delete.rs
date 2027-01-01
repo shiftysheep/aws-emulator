@@ -286,7 +286,7 @@ async fn deleting_the_instance_runs_the_clock_and_frees_the_quota() {
     )
     .await;
     assert_eq!(
-        status, 403,
+        status, 400,
         "a removed instance is refused AccessDeniedException, got {status} {gone}"
     );
     assert_eq!(
@@ -358,8 +358,8 @@ async fn deleting_an_instance_the_account_does_not_hold_is_refused() {
     for (case, arn) in rows {
         let (status, body) = call(&router, "DeleteInstance", &json!({"InstanceArn": arn})).await;
         assert_eq!(
-            status, 403,
-            "case {case:?}: expected HTTP 403 for {arn}, got {status} {body}"
+            status, 400,
+            "case {case:?}: expected HTTP 400 for {arn}, got {status} {body}"
         );
         assert_eq!(
             error_code(&body),

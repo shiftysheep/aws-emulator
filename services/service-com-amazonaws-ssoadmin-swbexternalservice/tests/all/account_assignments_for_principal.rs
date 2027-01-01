@@ -748,7 +748,7 @@ async fn every_page_size_the_model_admits_walks_the_assignments_once() {
     }
 }
 
-/// Rule 7 — an instance this account holds none of is refused `ResourceNotFoundException`,
+/// Rule 7 — an instance this account holds none of is refused as an authorization outcome,
 /// and the surface stays withdrawn on an ACCOUNT instance.
 #[tokio::test]
 async fn an_unknown_instance_is_not_found_and_an_account_instance_is_refused() {
@@ -795,8 +795,8 @@ async fn an_unknown_instance_is_not_found_and_an_account_instance_is_refused() {
         );
         assert_eq!(
             error_code(&body),
-            "ResourceNotFoundException",
-            "case {case:?}: expected ResourceNotFoundException, got {body}"
+            "AccessDeniedException",
+            "case {case:?}: expected AccessDeniedException, got {body}"
         );
     }
 

@@ -19,9 +19,12 @@
 //!   long-form value no issue of that kind ever produced cannot be decoded and is unreadable,
 //!   while the retired SHORT form carries no identifier to decode and an identifier the service
 //!   DID issue stays readable after its resource is gone;
-//! * an EBS VOLUME id is read by its PRINTED form alone, so every value of that form — a
-//!   long-form identifier above this process's own mint included — is looked up and reported
-//!   absent.
+//! * an EBS VOLUME id is read by its PRINTED form alone where the operation resolving it was
+//!   recorded answering not-found for a hand-written long-form value (the DELETE of one), and
+//!   DECODED where the operation's own recording answers malformed for it (the SNAPSHOT of one,
+//!   `ec2.op-contract-create-snapshot`) — so WHICH reading applies is a fact of the operation,
+//!   recorded with it, while an identifier the service DID issue stays readable after its volume
+//!   is gone either way.
 //!
 //! Each table row is a distinct input along what the rule generalises over: the id KIND, the
 //! OPERATION resolving it (two per kind where two of them act on one named resource), which
@@ -257,11 +260,15 @@ fn first_zone() -> String {
         .clone()
 }
 
-/// RULE over the volume id kind: every value of the PRINTED volume-id form is looked up, so one
-/// the account holds no volume under — in either published width, with an identifier above this
-/// process's own mint, and the id of a volume the account DELETED — is `InvalidVolume.NotFound`
-/// with `The volume '<id>' does not exist.`, whichever operation resolves it; only a value
-/// outside that form is the malformed class, in the sentence the asking operation words it with.
+/// RULE over the volume id kind: every value of the PRINTED volume-id form the DELETE of a
+/// volume resolves is looked up, so one the account holds no volume under — in either published
+/// width, with an identifier above this process's own mint, and the id of a volume the account
+/// DELETED — is `InvalidVolume.NotFound` with `The volume '<id>' does not exist.`; the SNAPSHOT
+/// of a volume decodes that long form first, so a value whose identifier no mint of this service
+/// could have allotted is its malformed class instead, and an identifier inside the run it allots
+/// from, the retired short form and an issued id whose volume is gone stay absent for both. Only
+/// a value outside the printed form is the malformed class for either, in the sentence the
+/// asking operation words it with.
 #[tokio::test]
 async fn the_volume_id_kind_reports_every_readable_id_absent_rather_than_malformed() {
     let (router, _engine) = super::ec2_query::emulator();
@@ -292,12 +299,12 @@ async fn the_volume_id_kind_reports_every_readable_id_absent_rather_than_malform
 
     let absent: Vec<(&str, String)> = vec![
         (
-            "a long-form id of the printed form the mint has not reached",
-            "vol-0123456789abcdef0".to_string(),
+            "a long-form id inside the run the mint allots from",
+            "vol-0000002cf1a700000".to_string(),
         ),
         (
-            "another long-form id of the printed form",
-            "vol-0b40dcc22096bb199".to_string(),
+            "another long-form id inside that run",
+            "vol-0000002cf1a700001".to_string(),
         ),
         (
             "the retired short id form",
@@ -362,6 +369,38 @@ async fn the_volume_id_kind_reports_every_readable_id_absent_rather_than_malform
             &[p("VolumeId", volume_id)],
             "InvalidVolumeID.Malformed",
             &format!("The volume ID '{volume_id}' is malformed"),
+        )
+        .await;
+    }
+
+    // The DECODE the SNAPSHOT of a volume makes on top of that form: a long-form identifier no
+    // mint of this service could have allotted names no volume it could ever have held, so it is
+    // that operation's malformed class — while the DELETE, which was recorded answering
+    // not-found for such a value, still looks it up.
+    let undecodable: [(&str, &str); 2] = [
+        (
+            "a long-form identifier astronomically above the mint's run",
+            "vol-0123456789abcdef0",
+        ),
+        ("another identifier above that run", "vol-0b40dcc22096bb199"),
+    ];
+    for (case, volume_id) in undecodable {
+        assert_refusal(
+            &router,
+            case,
+            "CreateSnapshot",
+            &[p("VolumeId", volume_id)],
+            "InvalidVolumeID.Malformed",
+            &format!("Value ( {volume_id} ) for parameter VOLUME is invalid. "),
+        )
+        .await;
+        assert_refusal(
+            &router,
+            case,
+            "DeleteVolume",
+            &[p("VolumeId", volume_id)],
+            "InvalidVolume.NotFound",
+            &format!("The volume '{volume_id}' does not exist."),
         )
         .await;
     }

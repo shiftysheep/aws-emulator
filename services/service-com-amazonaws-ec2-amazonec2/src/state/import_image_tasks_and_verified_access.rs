@@ -119,26 +119,31 @@ pub fn invalid_import_license_type<E>(license_type: &str) -> Scaffolded<E> {
 /// spelling.
 pub const VM_IMPORT_LICENSE_TYPE_PARAMETER: &str = "license-type";
 
-/// How the `DiskImageFormat` member is named where VM Import/Export refuses it, on the same
-/// terms as [`VM_IMPORT_LICENSE_TYPE_PARAMETER`].
+/// How the disk image format of an IMPORT is named where VM Import/Export refuses it, on the
+/// same terms as [`VM_IMPORT_LICENSE_TYPE_PARAMETER`]: the format of the disk image the request
+/// asked to be imported, whichever member of the request carried it.
 pub const VM_IMPORT_DISK_IMAGE_FORMAT_PARAMETER: &str = "disk-image-format";
 
+/// Refuse a disk image format a VM IMPORT will not read: HTTP 400 [`INVALID_PARAMETER`] in the
+/// sentence that surface words a parameter value it cannot read with
+/// ([`invalid_vm_import_parameter_message`]), the way it words the `license-type` beside it.
+pub fn invalid_import_disk_image_format<E>(format: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_PARAMETER,
+        400,
+        invalid_vm_import_parameter_message(VM_IMPORT_DISK_IMAGE_FORMAT_PARAMETER, format),
+    )
+}
+
 /// Refuse a `DiskImageFormat` outside the modelled `DiskImageFormat` catalog: HTTP 400
-/// [`INVALID_PARAMETER`], in VM Import/Export's own words for a parameter it cannot read
-/// ([`invalid_vm_import_parameter_message`]).
+/// [`INVALID_PARAMETER`] with the sentence this surface words a disk image format it will not
+/// read in ([`invalid_disk_image_format`]).
 ///
 /// The same answer the request boundary gives for that member
 /// ([`member_catalog_refusal`]), so the backstop a handler keeps and the refusal a wire request
 /// actually reaches cannot drift apart.
-pub fn invalid_export_disk_image_format<E>(disk_image_format: &str) -> Scaffolded<E> {
-    Scaffolded::service_error(
-        INVALID_PARAMETER,
-        400,
-        invalid_vm_import_parameter_message(
-            VM_IMPORT_DISK_IMAGE_FORMAT_PARAMETER,
-            disk_image_format,
-        ),
-    )
+pub fn invalid_export_disk_image_format<E>() -> Scaffolded<E> {
+    invalid_disk_image_format(&DISK_IMAGE_FORMATS_AS_WORDED)
 }
 
 /// How VM Import/Export states a value it cannot read as the parameter `parameter`: `Parameter
@@ -154,6 +159,53 @@ pub fn invalid_vm_import_parameter_message(parameter: &str, value: &str) -> Stri
     format!(
         "Parameter {parameter} ({value}) has an invalid format.",
         value = echoed_resource_id(&value.to_uppercase()),
+    )
+}
+
+/// The three disk image formats a bare-disk import and an image export read, in the order the
+/// sentence below lists them.
+///
+/// The formats are the modelled `DiskImageFormat` catalog
+/// (`crate::ops::types::DISK_IMAGE_FORMAT_VALUES`, and the same three
+/// `SnapshotDiskContainer$Format` publishes), and the ORDER is the one the recorded refusal
+/// words them in, which is neither the order codegen sorts the catalog into nor the order the
+/// member's documentation lists them in — so it is written out here and held to the catalog by
+/// this module's own test.
+pub const DISK_IMAGE_FORMATS_AS_WORDED: [&str; 3] = ["VMDK", "VHD", "RAW"];
+
+/// How VM Import/Export states a disk image format it will not read: `The disk image format
+/// provided is invalid. Valid values are [<formats>].`
+///
+/// The sentence says that the format the request provided is not one the call reads and then
+/// lists the formats it DOES read, in LOWER case inside brackets. It echoes nothing of the
+/// request — the value the caller sent is no part of the template — so a caller learns which
+/// formats the call takes rather than only that this one was refused.
+///
+/// `formats` is the set the CALL reads, in the order this surface words them
+/// ([`DISK_IMAGE_FORMATS_AS_WORDED`] for the calls that read a bare disk's three formats), so a
+/// call that reads another set states that set.
+pub fn invalid_disk_image_format_message(formats: &[&str]) -> String {
+    format!(
+        "The disk image format provided is invalid. Valid values are [{}].",
+        formats
+            .iter()
+            .map(|format| format.to_lowercase())
+            .collect::<Vec<String>>()
+            .join(", "),
+    )
+}
+
+/// Refuse a disk image format a VM import or export will not read: HTTP 400
+/// [`INVALID_PARAMETER`] — the code this surface answers for a parameter value it cannot read at
+/// all — with the sentence [`invalid_disk_image_format_message`] words for that class.
+///
+/// The ONE place that refusal is coded and worded, for every call that reads a disk image
+/// format, so the bare-disk import and the export of an image cannot answer one rule two ways.
+pub fn invalid_disk_image_format<E>(formats: &[&str]) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_PARAMETER,
+        400,
+        invalid_disk_image_format_message(formats),
     )
 }
 

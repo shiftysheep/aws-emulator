@@ -147,12 +147,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // Every member this request names is this service's own to judge: see `GetProfile`
         // for why the refusal is the modelled `ValidationException` and not the centralized
-        // walk's. A `nextToken` outside the token alphabet is refused without echoing it,
-        // as a token this listing did not issue is.
+        // walk's. The `name` FILTER selects on a profile's name, so it is held to the rule a
+        // profile name itself is held to ([`crate::state::NAME_FILTER`]); a `nextToken` is
+        // read as the encoded token it is, without echoing it.
         if let Some(refusal) = crate::state::field_refusal(vec![
-            crate::state::NAME_FILTER.violation_in(input.name.as_deref()),
-            crate::state::MAX_RESULTS.violation_in(input.max_results),
-            crate::state::NEXT_TOKEN.violation_in(input.next_token.as_deref()),
+            crate::state::NAME_FILTER.violations_in(input.name.as_deref()),
+            crate::state::MAX_RESULTS.violations_in(input.max_results),
+            crate::state::NEXT_TOKEN.violations_in(input.next_token.as_deref()),
         ]) {
             return Err(ListProfilesErrorModeled::ValidationException(refusal).into());
         }

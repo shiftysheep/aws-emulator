@@ -291,7 +291,7 @@ async fn the_finishing_phases_report_what_the_build_put_where() {
                 buildspec_for("build", &["echo building"])
             ),
             "FAILED",
-            Some("No matching artifact paths found"),
+            Some("no matching artifact paths found"),
             "FAILED",
         ),
     ];

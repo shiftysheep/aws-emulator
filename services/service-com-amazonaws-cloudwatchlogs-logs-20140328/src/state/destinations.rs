@@ -327,6 +327,81 @@ pub(super) fn names_wildcard_principal(principal: Option<&serde_json::Value>) ->
     }
 }
 
+/// The refusal CloudWatch Logs answers a destination access policy that GRANTS to a principal
+/// named by the ARN of an IDENTITY instead of by the ACCOUNT that identity belongs to.
+///
+/// "An IAM policy document that governs which Amazon Web Services ACCOUNTS can create
+/// subscription filters against this destination" (`Destination$accessPolicy`): what the
+/// document grants is another ACCOUNT's claim on this destination, so its principals name
+/// accounts — by the digits of an account id, or by that account's root ARN, the two spellings
+/// of the account itself — and the ARN of a role or a user inside an account names an identity
+/// the grant is not about. The fixed text states that fault and its ONE variable part is the
+/// ARN the document wrote, taken from the request.
+pub fn principal_arn_instead_of_account_message(arn: &str) -> String {
+    format!("Principal section of policy contains ARN instead of account ID: {arn}")
+}
+
+/// The first principal of `document` that names an IDENTITY of an account by its ARN, in the
+/// order the document writes them — the value [`principal_arn_instead_of_account_message`]
+/// names — or `None` for a document every principal of which names an account, a service or
+/// nothing at all.
+///
+/// Read off the statements that GRANT: what this clause is about is who the destination is
+/// shared with, and a `Deny` naming one identity takes a claim away from it rather than
+/// granting one, so it narrows the grant instead of being one.
+///
+/// Asked of the DOCUMENT alone, like every other clause a submitted access policy is judged by
+/// ([`is_access_policy`]), so it is asked before the destination the policy would be attached
+/// to is resolved. A document that is not JSON names no principal: the handler refuses it for
+/// that first.
+pub fn access_policy_identity_arn(document: &str) -> Option<String> {
+    let parsed = ::serde_json::from_str::<::serde_json::Value>(document).ok()?;
+    policy_statements(&parsed)
+        .iter()
+        .filter(|statement| grants(statement))
+        .flat_map(statement_principals)
+        .find(|value| names_an_identity_of_an_account(value))
+}
+
+/// Whether a statement GRANTS what it names: its effect allows, as the IAM policy language
+/// spells one — compared without regard to case, as IAM compares that element.
+fn grants(statement: &::serde_json::Value) -> bool {
+    statement
+        .get("Effect")
+        .and_then(::serde_json::Value::as_str)
+        .is_some_and(|effect| effect.eq_ignore_ascii_case("Allow"))
+}
+
+/// Every value a statement's principal elements name, in the order they are written: an element
+/// carries one value, a list of them, or the map from principal type to either.
+fn statement_principals(statement: &::serde_json::Value) -> Vec<String> {
+    PRINCIPAL_ELEMENTS
+        .into_iter()
+        .filter_map(|element| statement.get(element))
+        .flat_map(|principal| match principal {
+            ::serde_json::Value::Object(by_type) => {
+                by_type.values().flat_map(policy_element_values).collect()
+            }
+            named => policy_element_values(named),
+        })
+        .collect()
+}
+
+/// Whether `value` is the ARN of an identity INSIDE an account — a role, a user, whatever the
+/// account holds — rather than of the account itself, which an ARN names as its `root`.
+///
+/// A value that is no ARN at all names no identity by one: the account id the policy language
+/// takes in its place is read as what it is, and a principal of another kind is refused by the
+/// clause that judges the principal's kind ([`is_access_policy`]).
+fn names_an_identity_of_an_account(value: &str) -> bool {
+    ::service_common::arn::parse(value)
+        .is_some_and(|arn| arn.resource != ACCOUNT_ROOT_RESOURCE)
+}
+
+/// The resource an ARN names the ACCOUNT ITSELF by, as IAM spells the account principal's ARN
+/// (`arn:<partition>:iam::<account-id>:root`).
+const ACCOUNT_ROOT_RESOURCE: &str = "root";
+
 /// The IAM action registering a subscription filter is authorized as: this service's action
 /// namespace (`logs`, its `arnNamespace`) and the operation's own name. It is the action a
 /// destination's access policy has to authorize, since one "is used to authorize claims to

@@ -495,7 +495,12 @@ pub(super) fn stated_clause(violation: &Violation) -> String {
         return grouped;
     }
     let quotes_the_value = !matches!(violation.kind, ViolationKind::MissingRequiredMember)
-        && crate::state::clause_quotes_the_submitted_value(&violation.path);
+        && crate::state::clause_quotes_the_submitted_value(&violation.path)
+        // A value past its member's own `@length` maximum is longer than the refusal echoes,
+        // so the clause stating that maximum names the member and the requirement alone
+        // ([`crate::state::ceiling_clause_withholds_the_submitted_value`]).
+        && !(matches!(violation.kind, ViolationKind::MaxLength(_))
+            && crate::state::ceiling_clause_withholds_the_submitted_value(&violation.path));
     let stated = match &violation.kind {
         ViolationKind::MissingRequiredMember => absent_member_clause(violation),
         ViolationKind::Pattern(pattern) => pattern_clause(violation, pattern, quotes_the_value),

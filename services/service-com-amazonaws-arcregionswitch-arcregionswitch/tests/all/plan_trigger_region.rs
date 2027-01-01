@@ -17,7 +17,7 @@
 //! The `Region` shape's pattern (`^[a-z]{2}-[a-z-]+-\d+$`) says what a Region LOOKS like
 //! and nothing about which Regions a plan covers, so the boundary validator cannot refuse
 //! one the plan does not cover: each such designation is refused with a 400
-//! `IllegalArgumentException` naming the member, and nothing is written. An accepted one
+//! `ValidationException` naming the member, and nothing is written. An accepted one
 //! leaves a plan whose triggers are coherent — the execution each of them would ask for is
 //! one the service serves.
 //!
@@ -335,8 +335,8 @@ async fn create_plan_accepts_only_designated_regions_the_plan_covers() {
         );
         assert_eq!(
             error_code(&body),
-            "IllegalArgumentException",
-            "case {case:?}: expected IllegalArgumentException, got {body}"
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {body}"
         );
         let expected = expected_message(member, region, row.regions);
         assert_eq!(
@@ -445,8 +445,8 @@ async fn update_plan_accepts_only_designated_regions_the_plan_covers() {
         );
         assert_eq!(
             error_code(&body),
-            "IllegalArgumentException",
-            "case {case:?}: expected IllegalArgumentException, got {body}"
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {body}"
         );
         let expected = expected_message(member, region, row.regions);
         assert_eq!(

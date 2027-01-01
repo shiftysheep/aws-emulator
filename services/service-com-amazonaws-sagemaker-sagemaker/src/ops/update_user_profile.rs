@@ -192,8 +192,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // collection, one that does not leaves it as it stands — so an update that changed
         // only the execution role leaves the settings the profile already had. The
         // replacement is stored as the create's is
-        // ([`crate::state::stored_user_profile_settings`]), i.e. exactly as it arrived, so a
-        // reader reports what the last write stated and no member it did not.
+        // ([`crate::state::stored_user_profile_settings`]), so a reader reports what the last
+        // write stated, the member SageMaker resolves for a profile, and no other.
         if let Some(settings) = input.user_settings {
             profile.user_settings = crate::state::stored_user_profile_settings(Some(settings));
         }

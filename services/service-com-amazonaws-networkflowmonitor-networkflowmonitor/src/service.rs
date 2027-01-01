@@ -215,10 +215,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // not an input-constraint failure, and the renderer declines it.
         //
         // A boundary refusal also keeps the framework's SHAPE whole: it closes at the
-        // constraint clause. The framework decides it at the request boundary, so nothing
-        // is surfaced from the plane behind this front door and nothing follows that
-        // clause — unlike the three conditions whose answer IS a surfaced call's own
-        // (`crate::state::surfaced_refusal_message`).
+        // constraint clause, like every refusal of this service closes at its sentence
+        // (`crate::state::refusal_message`). What a client prints after it — the service,
+        // the status and the request id — is that client's own rendering of its exception
+        // and is never serialized here.
         ::service_common::aws_validation_refusal(&as_this_service_states_them(refusal))
     }
 

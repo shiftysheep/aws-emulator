@@ -19,6 +19,7 @@ use crate::ops::types::{
     ReplicationRuleAndOperator, ReplicationRuleFilter, ReplicationRuleNotOperator,
     ReplicationTimeValue, Tag,
 };
+use crate::state::{document_fault, DocumentFault, DocumentSchema};
 
 /// The `<Message>` S3 refuses a replication configuration on a bucket whose versioning is not
 /// enabled with.
@@ -170,6 +171,15 @@ fn duplicate_rule_id(rules: &[ReplicationRule]) -> Option<String> {
         .map(ToString::to_string)
 }
 
+/// The refusal ONE rule of a configuration earns for the rules of the published SCHEMA its
+/// parsed form states, or `None` for a rule the schema admits.
+#[must_use]
+pub fn replication_rule_schema_refusal(
+    rule: &ReplicationRule,
+) -> Option<ReplicationConfigurationRefusal> {
+    rule_refusal(rule).filter(|refusal| refusal.code == super::MALFORMED_XML_CODE)
+}
+
 /// The refusal ONE rule of a configuration earns, or `None` for a rule every rule read here
 /// admits.
 fn rule_refusal(rule: &ReplicationRule) -> Option<ReplicationConfigurationRefusal> {
@@ -231,6 +241,25 @@ fn rule_refusal(rule: &ReplicationRule) -> Option<ReplicationConfigurationRefusa
     // twice over: a document the published schema does not admit, which is what
     // `MalformedXML` reports under that code's own published sentence.
     if rule.prefix.is_some() && rule.filter.is_some() {
+        return Some(ReplicationConfigurationRefusal::malformed_xml());
+    }
+
+    // A filter's conjunction "is used in a Lifecycle Rule Filter to apply a logical AND to two
+    // or more predicates" (`ReplicationRuleAndOperator`'s own documentation), and the key
+    // prefix, each tag of the predicate list and the exclusion are one predicate each — so a
+    // conjunction naming fewer than two of them combines nothing: what it states is what the
+    // filter's own `Prefix` or `Tag` states, which is the member the published schema declares
+    // a filter of one predicate in. That is a document the schema does not admit rather than a
+    // selection S3 cannot carry out, so it answers the schema refusal's own code and fixed
+    // sentence — read through the same count the lifecycle filter's conjunction is judged by
+    // ([`super::MIN_LIFECYCLE_AND_PREDICATES`]), so the two families cannot disagree about what
+    // a conjunction is. Read before anything the selection implies.
+    if rule
+        .filter
+        .as_ref()
+        .and_then(|filter| filter.and.as_ref())
+        .is_some_and(|and| and_predicates(and) < super::MIN_LIFECYCLE_AND_PREDICATES)
+    {
         return Some(ReplicationConfigurationRefusal::malformed_xml());
     }
 
@@ -492,7 +521,17 @@ fn names_a_replica_key(encryption: &EncryptionConfiguration) -> bool {
     names_a_managed_key || uses_the_source_key
 }
 
-/// Whether `filter` selects objects by TAG, wherever the tag travels: the `Tag` a filter
+/// How many PREDICATES a filter's conjunction names: the key prefix it states, each tag of its
+/// predicate list, and the exclusion it names — one predicate each, the three members
+/// `ReplicationRuleAndOperator` declares
+/// (`smithy_query(query="shape",shape="ReplicationRuleAndOperator")`).
+fn and_predicates(and: &ReplicationRuleAndOperator) -> usize {
+    usize::from(and.prefix.is_some())
+        + and.tags.as_ref().map_or(0, Vec::len)
+        + usize::from(and.not.is_some())
+}
+
+/// Whether `filter` names a set of objects by TAG, wherever the tag travels: the `Tag` a filter
 /// names directly, the ones its `And` conjunction carries, and the ones a `Not` exclusion
 /// names — "including within a `Not` or `Or` element"
 /// (`smithy_query(query="doc",shape="DeleteMarkerReplication")`).
@@ -593,147 +632,141 @@ pub fn overlapping_prefixes(rules: &[ReplicationRule]) -> Option<(String, String
     None
 }
 
-/// The refusal the DOCUMENT `document` earns for an element the published schema declares at
-/// most once inside its container being named there TWICE, or `None` for a document that
-/// names each of them once.
+/// The refusal the DOCUMENT `document` earns for its SHAPE, or `None` for one the published
+/// schema admits.
 ///
-/// A codec reading a document binds such a member to the last value it reads, so a container
-/// repeating one parses to exactly what a container naming it once parses to: the repetition
-/// is only visible in the bytes. Judged per CONTAINER, because the schema declares each
-/// element inside the container it may appear in — a `Prefix` inside a `Filter` and another
-/// inside that filter's `And` are two different elements, each named once.
+/// Walked by the one reading of that question this service has
+/// ([`super::document_fault`], over [`REPLICATION_DOCUMENT`]), so the replication document and
+/// every other document of this service cannot drift apart on what "validates" means. What it
+/// covers is what only the BYTES still carry: an element the schema declares NOWHERE in the
+/// container it arrived in — a codec reads an element it does not know by IGNORING it, so a
+/// document that misspells, misnests or invents one parses to a configuration missing whatever
+/// that element was meant to carry — a child the schema declares at most once inside its
+/// container being named there TWICE, which a codec binds to the last value it reads, and bytes
+/// no XML reader can walk at all.
 ///
-/// [`REPEATABLE_REPLICATION_ELEMENTS`] are the elements of this document the schema declares a
-/// LIST of, which may be named as often as the list has entries. The one repetition S3 answers
-/// with a sentence of its OWN is a filter conjunction naming two prefixes
-/// ([`AND_OPERATOR_ONE_PREFIX_MESSAGE`]) — the conjunction is "a container for specifying rule
-/// filters" (`ReplicationRuleFilter$And`) whose `Prefix` is one member and whose `Tags` is the
-/// list, so a second prefix inside it asks for a selection the container cannot express;
-/// every other repetition is a document that does not validate against the published schema.
-///
-/// The WORK this walk does is bounded in all three of its factors, because every one of them
-/// is a caller's to choose: at most [`MAX_REPLICATION_DOCUMENT_ELEMENTS`] elements are read,
-/// nested at most [`MAX_REPLICATION_DOCUMENT_DEPTH`] deep, with at most
-/// [`MAX_REPLICATION_DOCUMENT_SIBLING_NAMES`] distinct child names remembered per container —
-/// so the walk is linear in the elements it reads and each element costs a bounded comparison.
-/// A document past any of the three is past the shape the published schema declares for this
-/// payload, which is what `MalformedXML` reports.
+/// The one repetition S3 answers with a sentence of its OWN is a filter conjunction naming two
+/// prefixes ([`AND_OPERATOR_ONE_PREFIX_MESSAGE`]) — the conjunction is "a container for specifying
+/// rule filters" (`ReplicationRuleFilter$And`) whose `Prefix` is one member and whose `Tags` is
+/// the list, so a second prefix inside it asks for a selection the container cannot express;
+/// every other fault is a document that does not validate against the published schema, which is
+/// what `MalformedXML` reports. The one exception is mapped here, exactly as
+/// [`super::lifecycle_document_rejection`] maps its own.
 ///
 /// Read on the request's own bytes before this service's store is reached, so no caller's
 /// payload is walked while the store's guard is held.
 #[must_use]
 pub fn replication_document_refusal(document: &[u8]) -> Option<ReplicationConfigurationRefusal> {
-    let mut reader = ::quick_xml::Reader::from_reader(document);
-    // One entry per element still open: its own name, and the child names already named
-    // inside it.
-    let mut open: Vec<(String, Vec<String>)> = Vec::new();
-    let mut read = 0usize;
-    loop {
-        let (name, descends) = match reader.read_event() {
-            // Bytes no XML reader can walk are not this rule's business: the document is
-            // judged against the schema by the boundary that parses it.
-            Ok(::quick_xml::events::Event::Eof) | Err(_) => return None,
-            Ok(::quick_xml::events::Event::Start(start)) => (
-                String::from_utf8_lossy(start.local_name().as_ref()).into_owned(),
-                true,
-            ),
-            Ok(::quick_xml::events::Event::Empty(start)) => (
-                String::from_utf8_lossy(start.local_name().as_ref()).into_owned(),
-                false,
-            ),
-            Ok(::quick_xml::events::Event::End(_)) => {
-                open.pop();
-                continue;
-            }
-            Ok(_) => continue,
-        };
-        read += 1;
-        if read > MAX_REPLICATION_DOCUMENT_ELEMENTS || open.len() >= MAX_REPLICATION_DOCUMENT_DEPTH
+    match document_fault(&REPLICATION_DOCUMENT, document)? {
+        DocumentFault::RepeatedChild { container, child }
+            if (container, child) == (AND_OPERATOR_ELEMENT, PREFIX_ELEMENT) =>
         {
-            return Some(ReplicationConfigurationRefusal::malformed_xml());
+            Some(ReplicationConfigurationRefusal::invalid_request(
+                AND_OPERATOR_ONE_PREFIX_MESSAGE,
+            ))
         }
-        match named_twice(&mut open, &name) {
-            SiblingName::PastTheCeiling => {
-                return Some(ReplicationConfigurationRefusal::malformed_xml())
-            }
-            SiblingName::NamedTwice => {
-                let inside_a_conjunction = open
-                    .last()
-                    .is_some_and(|(container, _)| container == AND_OPERATOR_ELEMENT);
-                return Some(match (inside_a_conjunction, name.as_str()) {
-                    (true, PREFIX_ELEMENT) => ReplicationConfigurationRefusal::invalid_request(
-                        AND_OPERATOR_ONE_PREFIX_MESSAGE,
-                    ),
-                    _ => ReplicationConfigurationRefusal::malformed_xml(),
-                });
-            }
-            SiblingName::Noted => {}
-        }
-        if descends {
-            open.push((name, Vec::new()));
-        }
+        _ => Some(ReplicationConfigurationRefusal::malformed_xml()),
     }
 }
 
-/// How many elements one replication configuration document may name, how deeply they may
-/// nest, and how many DISTINCT child names one container of it may have.
+/// The tables below as the one schema a replication configuration document is walked against.
 ///
-/// This emulator's own ceilings on the work ONE call may do, not AWS quotas: every one of the
-/// three is a caller's to choose, and the cost of the walk above is their product. Each is set
-/// well above what the published schema admits — a configuration of the
-/// [`super::MAX_REPLICATION_RULES`] rules S3 allows, each naming every element its rule's
-/// closure declares, stays inside all three — so a document past one of them is past that
-/// schema rather than at a limit a caller would meet.
-pub const MAX_REPLICATION_DOCUMENT_ELEMENTS: usize = 64 * super::MAX_REPLICATION_RULES;
+/// Nothing is REQUIRED here: every child the model marks `@required` inside this payload is one
+/// the request boundary refuses a document for leaving out — with the same code and the same
+/// fixed sentence this walk answers — and the one such member the OPERATION words itself is the
+/// `Rules` a configuration states at least one of, which it refuses naming the element
+/// (`crate::ops::put_bucket_replication`). Nothing is NUMERIC: the figures this document carries
+/// are modelled integers, so the codec binds each from the text itself. A child this schema
+/// declares once states that member once, whatever the occurrences carry
+/// ([`DocumentSchema::repeats_that_agree`]).
+const REPLICATION_DOCUMENT: DocumentSchema = DocumentSchema {
+    elements: DECLARED_REPLICATION_ELEMENTS,
+    required: &[],
+    repeatable: REPEATABLE_REPLICATION_ELEMENTS,
+    numeric: &[],
+    repeats_that_agree: false,
+};
 
-/// See [`MAX_REPLICATION_DOCUMENT_ELEMENTS`] — the schema's own deepest nesting is the eight
-/// containers from `ReplicationConfiguration` down to a `Tag`'s `Key` inside a filter's `Or`.
-pub const MAX_REPLICATION_DOCUMENT_DEPTH: usize = 12;
-
-/// See [`MAX_REPLICATION_DOCUMENT_ELEMENTS`] — the container of this schema declaring the most
-/// members is `ReplicationRule`, with nine.
-pub const MAX_REPLICATION_DOCUMENT_SIBLING_NAMES: usize = 16;
+/// The children each container of a replication configuration document DECLARES — the ROOT
+/// element first, which is the container the payload IS
+/// (`PutBucketReplicationRequest$ReplicationConfiguration` carries `xmlName:
+/// ReplicationConfiguration`), so a body whose root names another container of this API does not
+/// validate either.
+///
+/// Source: the payload's own shape closure
+/// (`smithy_query(query="closure",operation="PutBucketReplication",
+/// model_path="services/service-com-amazonaws-s3-amazons3/smithy-model/com-amazonaws-s3-amazons3.json")`),
+/// each structure's children being its members under the element name restXml spells them with
+/// — their own declared names, except the LISTS of the closure, which carry an `xmlName` and are
+/// `@xmlFlattened`: `ReplicationConfiguration$Rules` is spelled `Rule`, the conjunction's and the
+/// exclusion's `TagSet` `Tag`, and `ReplicationRuleOrOperator$Prefixes` `Prefix`. A member whose
+/// target is a string, a number or an enum is a LEAF, so it declares no child and has no row.
+///
+/// The ORDER a container's children arrive in is no part of this reading: recorded behaviour
+/// SERVES a configuration whose rule states its members in another order, and one whose
+/// destination names the class a replica is stored in after the time control that measures its
+/// replication.
+///
+/// The two containers a `ReplicationTimeValue` arrives in are spelled with their own member names
+/// (`ReplicationTime$Time` and `Metrics$EventThreshold`), which is what the document names them.
+pub const DECLARED_REPLICATION_ELEMENTS: &[(&str, &[&str])] = &[
+    ("ReplicationConfiguration", &["Role", "Rule"]),
+    (
+        "Rule",
+        &[
+            "ID",
+            "Priority",
+            "Prefix",
+            "Filter",
+            "Status",
+            "SourceSelectionCriteria",
+            "ExistingObjectReplication",
+            "Destination",
+            "DeleteMarkerReplication",
+        ],
+    ),
+    ("Filter", &["Prefix", "Tag", "And", "Not"]),
+    ("And", &["Prefix", "Tag", "Not"]),
+    ("Not", &["Prefix", "Tag", "Or"]),
+    ("Or", &["Prefix", "Tag"]),
+    ("Tag", &["Key", "Value"]),
+    (
+        "SourceSelectionCriteria",
+        &["SseKmsEncryptedObjects", "ReplicaModifications"],
+    ),
+    ("SseKmsEncryptedObjects", &["Status"]),
+    ("ReplicaModifications", &["Status"]),
+    ("ExistingObjectReplication", &["Status"]),
+    ("DeleteMarkerReplication", &["Status"]),
+    (
+        "Destination",
+        &[
+            "Bucket",
+            "Account",
+            "StorageClass",
+            "AccessControlTranslation",
+            "EncryptionConfiguration",
+            "ReplicationTime",
+            "Metrics",
+        ],
+    ),
+    ("AccessControlTranslation", &["Owner"]),
+    (
+        "EncryptionConfiguration",
+        &["ReplicaKmsKeyID", "UseSourceMultiRegionKey"],
+    ),
+    ("UseSourceMultiRegionKey", &["Status"]),
+    ("ReplicationTime", &["Status", "Time"]),
+    ("Metrics", &["Status", "EventThreshold"]),
+    ("Time", &["Minutes"]),
+    ("EventThreshold", &["Minutes"]),
+];
 
 /// The elements the one repetition with a sentence of its own is about, spelled as the schema
 /// names each (`ReplicationRuleFilter$And` and `ReplicationRuleAndOperator$Prefix`).
 const AND_OPERATOR_ELEMENT: &str = "And";
 /// See [`AND_OPERATOR_ELEMENT`].
 const PREFIX_ELEMENT: &str = "Prefix";
-
-/// What noting one element's name inside its container said about that container.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SiblingName {
-    /// The container had not named it: it is noted now.
-    Noted,
-    /// The container had already named it — the repetition this walk is about.
-    NamedTwice,
-    /// The container has already named [`MAX_REPLICATION_DOCUMENT_SIBLING_NAMES`] distinct
-    /// children, which is more than any container of the published schema declares.
-    PastTheCeiling,
-}
-
-/// Note `name` as named inside the container it arrived in, reporting what that container had
-/// already said about it — and nothing at all for an element the schema declares a LIST of
-/// there.
-fn named_twice(open: &mut [(String, Vec<String>)], name: &str) -> SiblingName {
-    let Some((container, named)) = open.last_mut() else {
-        return SiblingName::Noted;
-    };
-    if REPEATABLE_REPLICATION_ELEMENTS
-        .iter()
-        .any(|(parent, child)| *parent == container.as_str() && *child == name)
-    {
-        return SiblingName::Noted;
-    }
-    if named.iter().any(|held| held == name) {
-        return SiblingName::NamedTwice;
-    }
-    if named.len() >= MAX_REPLICATION_DOCUMENT_SIBLING_NAMES {
-        return SiblingName::PastTheCeiling;
-    }
-    named.push(name.to_string());
-    SiblingName::Noted
-}
 
 /// The elements of a replication configuration document the schema declares a LIST of, each
 /// with the container it is a list IN, so that container may name it as often as the list has
@@ -742,7 +775,7 @@ fn named_twice(open: &mut [(String, Vec<String>)], name: &str) -> SiblingName {
 /// list of each (`smithy_query(query="shape",shape="ReplicationConfiguration")`,
 /// `smithy_query(query="shape",shape="ReplicationRuleAndOperator")` and
 /// `smithy_query(query="shape",shape="ReplicationRuleOrOperator")`).
-pub const REPEATABLE_REPLICATION_ELEMENTS: [(&str, &str); 4] = [
+pub const REPEATABLE_REPLICATION_ELEMENTS: &[(&str, &str)] = &[
     ("ReplicationConfiguration", "Rule"),
     ("And", "Tag"),
     ("Or", "Tag"),

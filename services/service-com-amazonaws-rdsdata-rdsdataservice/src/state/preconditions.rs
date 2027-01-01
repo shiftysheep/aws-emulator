@@ -284,7 +284,17 @@ pub async fn admit<Eng: Send + Sync + 'static>(
     let credentials =
         retrieve_credentials(ctx, addressed.secret_region, call.secret_arn).await?;
     if let (Some(cluster), Some(credentials)) = (&cluster, &credentials) {
-        cluster.require_login(credentials)?;
+        // WHO the credentials name has to be a user of the cluster, which the control plane's
+        // own record of it settles ...
+        cluster.require_the_user(credentials)?;
+        // ... and the PASSWORD they carry has to be that user's. The cluster's own credential
+        // is held by the control plane and read from where that control plane PUBLISHES it
+        // ([`published_master_credentials`]); where it publishes none, nothing answered the
+        // question and this leg decides nothing, exactly as every other unanswered fact here
+        // leaves the call admitted.
+        if let Some(held) = published_master_credentials(ctx, cluster).await {
+            cluster.require_the_password(credentials, &held)?;
+        }
     }
     if let (Some(cluster), Some(database)) = (&cluster, call.database) {
         cluster.require_database(database, &held)?;
@@ -501,6 +511,14 @@ struct ClusterFacts {
     /// secret has to carry. `None` for a cluster whose record names none, which decides
     /// nothing.
     master_username: Option<String>,
+    /// `MasterUserSecret$SecretArn`: the secret the control plane manages the master user's
+    /// CREDENTIAL in, which is where the password a call presents is authenticated against
+    /// ([`published_master_credentials`]).
+    ///
+    /// `None` for a cluster the control plane publishes no such secret for — one whose master
+    /// password the request that created it supplied, which no AWS API ever answers — and then
+    /// no owner has answered what that password is.
+    master_user_secret: Option<String>,
     /// `DatabaseName`: the database the cluster was created with, which it has from the
     /// moment it exists.
     database_name: Option<String>,
@@ -531,6 +549,7 @@ impl ClusterFacts {
             status: None,
             writer: None,
             master_username: None,
+            master_user_secret: None,
             database_name: None,
             engine: None,
             engine_version: None,
@@ -588,22 +607,60 @@ impl ClusterFacts {
     ///
     /// The Data API authenticates to the database with the secret's credentials, so a
     /// user name the cluster does not have is refused by the ENGINE, and the Data API
-    /// passes that refusal through as `DatabaseErrorException`. The diagnostic is the
-    /// engine's own: the user it tried, the address it came from, whether a password was
-    /// supplied, and the engine's error and SQL state for an authentication failure.
-    fn require_login(&self, credentials: &Credentials) -> Result<(), Refusal> {
+    /// passes that refusal through as `DatabaseErrorException`, in the words of the engine
+    /// the cluster RUNS ([`Self::authentication_failed`]).
+    fn require_the_user(&self, credentials: &Credentials) -> Result<(), Refusal> {
         let Some(master) = &self.master_username else {
             return Ok(());
         };
         if credentials.username == *master {
             return Ok(());
         }
-        Err(Refusal::DatabaseError(format!(
-            "Access denied for user '{}'@'{DATA_API_CLIENT_ADDRESS}' (using password: {}); \
-             Error code: 1045; SQLState: 28000",
-            credentials.username,
-            if credentials.has_password() { "YES" } else { "NO" }
-        )))
+        Err(self.authentication_failed(credentials))
+    }
+
+    /// Refuse credentials whose PASSWORD is not the one the cluster holds for that user.
+    ///
+    /// The database authenticates the user name AND the password the secret carries before it
+    /// opens a connection, so a secret holding the cluster's user with another password is
+    /// refused exactly as one holding another user is: the Data API never reaches a statement,
+    /// a transaction is never opened, and the caller is answered the engine's own
+    /// authentication diagnostic.
+    ///
+    /// `held` is the credential the control plane publishes for the cluster's master user. One
+    /// naming ANOTHER user says nothing about this login, so it decides nothing.
+    fn require_the_password(
+        &self,
+        credentials: &Credentials,
+        held: &Credentials,
+    ) -> Result<(), Refusal> {
+        if held.username != credentials.username || held.password == credentials.password {
+            return Ok(());
+        }
+        Err(self.authentication_failed(credentials))
+    }
+
+    /// How the engine the cluster RUNS words a login it did not authenticate.
+    ///
+    /// The same diagnostic for either half of the credentials, because that is what each
+    /// engine answers: PostgreSQL reports a password that did not authenticate the user and
+    /// nothing about whether the user exists, and the MySQL family reports the account, the
+    /// address the client connected from and whether a password was supplied. Which engine a
+    /// cluster runs is the control plane's own fact, so a cluster it answered no engine for is
+    /// worded by the family this data plane answers for by default
+    /// ([`super::EngineFamily::of_engine`]).
+    fn authentication_failed(&self, credentials: &Credentials) -> Refusal {
+        let message = match super::EngineFamily::of_engine(self.engine.as_deref()) {
+            super::EngineFamily::PostgreSql => {
+                super::postgres::password_authentication_failed(&credentials.username)
+            }
+            super::EngineFamily::MySql => super::mysql::access_denied(
+                &credentials.username,
+                DATA_API_CLIENT_ADDRESS,
+                credentials.has_password(),
+            ),
+        };
+        Refusal::DatabaseError(message)
     }
 
     /// Refuse a `database` the cluster does not have.
@@ -700,6 +757,10 @@ async fn describe_cluster(
             .and_then(::aws_sdk_rds::types::DbClusterMember::db_instance_identifier)
             .map(str::to_string),
         master_username: record.master_username().map(str::to_string),
+        master_user_secret: record
+            .master_user_secret()
+            .and_then(::aws_sdk_rds::types::MasterUserSecret::secret_arn)
+            .map(str::to_string),
         database_name: record.database_name().map(str::to_string),
         engine: record.engine().map(str::to_string),
         engine_version: record.engine_version().map(str::to_string),
@@ -934,6 +995,37 @@ const SECRET_WITHOUT_CREDENTIALS_MESSAGE: &str =
 
 /// The error Secrets Manager answers when it could not open a secret's value.
 const SECRET_DECRYPTION_FAILURE_CODE: &str = "DecryptionFailure";
+
+/// The credential the control plane PUBLISHES for the cluster's master user, and `None`
+/// where it publishes none.
+///
+/// The password of a cluster's login is the control plane's, and the ONE place AWS lets
+/// anything read it is the secret that control plane manages for it
+/// (`DBCluster$MasterUserSecret`): no API answers a master password, so a cluster whose
+/// password the create supplied publishes nothing to authenticate a call against. Read on
+/// every call and never cached, like the call's own secret: a password a rotation has moved
+/// authenticates the very next call and the previous one stops authenticating it.
+///
+/// A failure to read it decides NOTHING — it is the cluster's secret and not the caller's, so
+/// a caller is never refused for it — which is why every answer but a retrieved credential is
+/// `None`.
+async fn published_master_credentials(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    cluster: &ClusterFacts,
+) -> Option<Credentials> {
+    let secret_arn = cluster.master_user_secret.as_deref()?;
+    let region = ::service_common::arn::region_of(secret_arn, SECRET.vendor)?;
+    match retrieve_credentials(ctx, region, secret_arn).await {
+        Ok(credentials) => credentials,
+        Err(_) => {
+            ::tracing::debug!(
+                "the credential the control plane publishes for the cluster's master user \
+                 could not be read, so the password a Data API call presents is unresolved"
+            );
+            None
+        }
+    }
+}
 
 /// Fetch the credentials `secret_arn` names from Secrets Manager.
 ///
@@ -1229,37 +1321,102 @@ mod tests {
         );
     }
 
-    /// RULE: the login the secret carries has to be a user of the cluster, and a login
-    /// the cluster has no user for is refused with the engine's own access-denied
-    /// diagnostic.
+    /// RULE: the credentials the secret carries are authenticated against the cluster's own
+    /// login — the user name against the one the control plane reports, and the password
+    /// against the credential that control plane publishes for that user — and a login that
+    /// is neither is refused with the authentication diagnostic of the engine the cluster
+    /// RUNS.
+    ///
+    /// The rows span what the rule generalises over: which half of the credentials differs
+    /// (the user, the password, neither), how it differs (another value, another case, an
+    /// empty one) and which engine the cluster runs, each wording the refusal its own way.
     #[test]
-    fn a_login_the_cluster_has_no_user_for_is_refused_with_the_engines_diagnostic() {
-        let cluster = ClusterFacts {
+    fn a_login_the_cluster_does_not_authenticate_is_refused_with_the_engines_diagnostic() {
+        /// The credential the control plane publishes for the cluster's master user.
+        const HELD_PASSWORD: &str = "ThePassw0rd!";
+        let facts = |engine: &str| ClusterFacts {
             serves_the_data_api: true,
             status: Some("available".to_string()),
             writer: Some("demo-writer".to_string()),
             master_username: Some("admin".to_string()),
+            master_user_secret: Some(
+                "arn:aws:secretsmanager:us-east-1:000000000000:secret:held-AbCdEf".to_string(),
+            ),
             database_name: Some("demo".to_string()),
-            engine: Some("aurora-postgresql".to_string()),
+            engine: Some(engine.to_string()),
             engine_version: None,
             resource_id: Some("cluster-DEMO".to_string()),
             backtrack_window: None,
         };
-        // (case, the secret's user, the password it carries, the refusal expected)
-        let rows: &[(&str, &str, &str, Option<&str>)] = &[
-            ("the cluster's own user", "admin", "ThePassw0rd!", None),
-            ("the cluster's user with an empty password", "admin", "", None),
+        let held = Credentials {
+            username: "admin".to_string(),
+            password: HELD_PASSWORD.to_string(),
+        };
+        // (case, the engine the cluster runs, the secret's user, the password it carries,
+        //  the refusal expected)
+        let rows: &[(&str, &str, &str, &str, Option<&str>)] = &[
+            (
+                "the cluster's own login",
+                "aurora-postgresql",
+                "admin",
+                HELD_PASSWORD,
+                None,
+            ),
+            (
+                "the cluster's user with another password",
+                "aurora-postgresql",
+                "admin",
+                "An0ther-Pw!",
+                Some("ERROR: password authentication failed for user \"admin\"; SQLState: 28P01"),
+            ),
+            (
+                "the cluster's user with the password in another case",
+                "aurora-postgresql",
+                "admin",
+                "thepassw0rd!",
+                Some("ERROR: password authentication failed for user \"admin\"; SQLState: 28P01"),
+            ),
+            (
+                "the cluster's user with an empty password",
+                "aurora-postgresql",
+                "admin",
+                "",
+                Some("ERROR: password authentication failed for user \"admin\"; SQLState: 28P01"),
+            ),
             (
                 "another user",
+                "aurora-postgresql",
                 "nobody",
-                "ThePassw0rd!",
+                HELD_PASSWORD,
+                Some("ERROR: password authentication failed for user \"nobody\"; SQLState: 28P01"),
+            ),
+            (
+                "the cluster's user in another case",
+                "aurora-postgresql",
+                "ADMIN",
+                HELD_PASSWORD,
+                Some("ERROR: password authentication failed for user \"ADMIN\"; SQLState: 28P01"),
+            ),
+            (
+                "the cluster's own login on a MySQL cluster",
+                "aurora-mysql",
+                "admin",
+                HELD_PASSWORD,
+                None,
+            ),
+            (
+                "the cluster's user with another password on a MySQL cluster",
+                "aurora-mysql",
+                "admin",
+                "An0ther-Pw!",
                 Some(
-                    "Access denied for user 'nobody'@'127.0.0.1' (using password: YES); \
+                    "Access denied for user 'admin'@'127.0.0.1' (using password: YES); \
                      Error code: 1045; SQLState: 28000",
                 ),
             ),
             (
-                "another user with an empty password",
+                "another user with no password at all on a MySQL cluster",
+                "aurora-mysql",
                 "nobody",
                 "",
                 Some(
@@ -1267,22 +1424,16 @@ mod tests {
                      Error code: 1045; SQLState: 28000",
                 ),
             ),
-            (
-                "the cluster's user in another case",
-                "ADMIN",
-                "ThePassw0rd!",
-                Some(
-                    "Access denied for user 'ADMIN'@'127.0.0.1' (using password: YES); \
-                     Error code: 1045; SQLState: 28000",
-                ),
-            ),
         ];
-        for (case, username, password, expected) in rows {
+        for (case, engine, username, password, expected) in rows {
+            let cluster = facts(engine);
+            let presented = Credentials {
+                username: (*username).to_string(),
+                password: (*password).to_string(),
+            };
             let refused = cluster
-                .require_login(&Credentials {
-                    username: (*username).to_string(),
-                    password: (*password).to_string(),
-                })
+                .require_the_user(&presented)
+                .and_then(|()| cluster.require_the_password(&presented, &held))
                 .err()
                 .map(|refusal| refusal.message());
             assert_eq!(
@@ -1296,16 +1447,33 @@ mod tests {
         // admitted rather than refused on a fact the owner does not hold.
         let unknown_user = ClusterFacts {
             master_username: None,
-            ..cluster
+            ..facts("aurora-postgresql")
         };
         assert!(
             unknown_user
-                .require_login(&Credentials {
+                .require_the_user(&Credentials {
                     username: "nobody".to_string(),
-                    password: "ThePassw0rd!".to_string(),
+                    password: HELD_PASSWORD.to_string(),
                 })
                 .is_ok(),
             "case a cluster naming no master user: expected the login admitted"
+        );
+        // And a credential the control plane publishes for ANOTHER user says nothing about
+        // this login either, so it is admitted too.
+        assert!(
+            facts("aurora-postgresql")
+                .require_the_password(
+                    &Credentials {
+                        username: "admin".to_string(),
+                        password: "An0ther-Pw!".to_string(),
+                    },
+                    &Credentials {
+                        username: "someone-else".to_string(),
+                        password: HELD_PASSWORD.to_string(),
+                    },
+                )
+                .is_ok(),
+            "case a credential published for another user: expected the login admitted"
         );
     }
 
@@ -1319,6 +1487,7 @@ mod tests {
             status: Some("available".to_string()),
             writer: None,
             master_username: Some("admin".to_string()),
+            master_user_secret: None,
             database_name: Some("demo".to_string()),
             engine: Some("aurora-postgresql".to_string()),
             engine_version: None,
@@ -1372,6 +1541,7 @@ mod tests {
             status: Some(status.to_string()),
             writer: Some("demo-writer".to_string()),
             master_username: Some("admin".to_string()),
+            master_user_secret: None,
             database_name: Some("demo".to_string()),
             engine: Some("aurora-postgresql".to_string()),
             engine_version: None,
@@ -1453,6 +1623,7 @@ mod tests {
             status: Some("available".to_string()),
             writer: Some("created-writer".to_string()),
             master_username: Some("admin".to_string()),
+            master_user_secret: None,
             database_name: Some("created_with".to_string()),
             engine: Some("aurora-postgresql".to_string()),
             engine_version: None,

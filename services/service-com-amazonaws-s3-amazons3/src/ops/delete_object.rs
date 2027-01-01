@@ -499,6 +499,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObject<Eng>
                 // none of the write-header members a delete cannot name.
                 &crate::service::authorization::ObjectWriteContext {
                     if_match: input.if_match.as_deref(),
+                    // And the VERSION it addresses, which a policy fencing off one version of
+                    // an object is written over.
+                    version_id: input.version_id.as_deref(),
                     ..crate::service::authorization::ObjectWriteContext::default()
                 }
                 .conditions(),

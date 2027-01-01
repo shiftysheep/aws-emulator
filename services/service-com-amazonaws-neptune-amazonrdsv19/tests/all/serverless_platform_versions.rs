@@ -35,6 +35,12 @@ const ACTION: &str = "DescribeServerlessV2PlatformVersions";
 /// The `<Code>` a request this service refuses outside its modelled errors carries.
 const VALIDATION_CODE: &str = "ValidationException";
 
+/// The `<Code>` a page size outside the window its member publishes carries: the Query API's
+/// own client error for a member VALUE outside the domain that member accepts. The sentence
+/// that code carries is asserted over every report of this front door in
+/// [`crate::page_size_refusal_sentence`].
+const PAGE_SIZE_CODE: &str = "InvalidParameterValue";
+
 /// The engine this view of the shared front door serves.
 const ENGINE: &str = "neptune";
 
@@ -382,7 +388,7 @@ async fn the_catalogue_fits_one_page_at_every_documented_bound() {
         let refused = neptune.call(ACTION, &[("MaxRecords", max_records)]).await;
         assert_eq!(
             (refused.status, refused.error_code().as_str()),
-            (400, VALIDATION_CODE),
+            (400, PAGE_SIZE_CODE),
             "case {case:?}: a MaxRecords outside the documented range is refused, got {} \
              with {}",
             refused.status,

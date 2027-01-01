@@ -455,7 +455,7 @@ struct PathRow {
 fn explicit_deny(principal: &str, key: &str) -> String {
     format!(
         "User: {principal} is not authorized to perform: kms:GenerateDataKey on resource: {key} \
-         with an explicit deny in a resource-based policy."
+         with an explicit deny in a resource-based policy"
     )
 }
 

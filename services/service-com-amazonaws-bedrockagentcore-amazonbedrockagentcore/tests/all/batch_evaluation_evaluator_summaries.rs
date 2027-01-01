@@ -164,17 +164,21 @@ async fn listed(router: &MultiServiceRouter, case: &str, id: &str) -> Value {
 /// never the reason a case fails.
 const GENEROUS_DEADLINE: Duration = Duration::from_secs(60);
 
-/// Wait until the job's own run is over — the run gives up its slot on the store as the last
-/// thing it does, so an id no slot is held for has finished recording whatever it found. Waits
-/// for the CONDITION rather than for a span, and nothing a case records afterwards can be
-/// overwritten by a run still going.
+/// Wait until the job's own run is over — the run records the instant it finished on the job as
+/// the last thing it does, so a job carrying that instant has finished recording whatever it
+/// found. Waits for the CONDITION rather than for a span, and nothing a case records afterwards
+/// can be overwritten by a run still going.
 async fn once_the_run_is_over(engine: &engine::InMemoryEngine, case: &str, id: &str) {
     let deadline = Instant::now() + GENEROUS_DEADLINE;
     loop {
         {
             let state = agentcore::state::service_state(engine).expect("the service state");
             let store = state.lock();
-            if !store.batch_evaluation_runs.contains_key(id) {
+            if store
+                .batch_evaluations
+                .get(id)
+                .is_none_or(|job| job.run_finished_at.is_some())
+            {
                 return;
             }
         }

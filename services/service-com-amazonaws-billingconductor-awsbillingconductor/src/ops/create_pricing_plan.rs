@@ -227,9 +227,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // Nothing in this slice deletes a pricing plan, so the store is bounded by
-        // an explicit maximum and a create past it is refused rather than served by
-        // evicting a plan a later caller must still be able to read.
+        // The store is bounded by an explicit maximum and a create past it is refused
+        // rather than served by evicting a plan a later caller must still be able to
+        // read; a caller at the cap makes room with `DeletePricingPlan`.
         if state.pricing_plans.len() >= crate::state::MAX_PRICING_PLANS {
             return Err(CreatePricingPlanErrorModeled::ServiceLimitExceededException(
                 ServiceLimitExceededException {

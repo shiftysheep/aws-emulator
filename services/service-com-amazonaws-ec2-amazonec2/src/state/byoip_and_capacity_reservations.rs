@@ -826,6 +826,14 @@ pub const ASN_ASSOCIATION_STATE_PENDING_ASSOCIATION: &str = "pending-association
 /// The `AsnAssociationState` of an association that is in force.
 pub const ASN_ASSOCIATION_STATE_ASSOCIATED: &str = "associated";
 
+/// The `AsnAssociationState` of an association whose removal has been asked for and is not
+/// finished — the state `DisassociateIpamByoasn` hands one back in.
+///
+/// The range still HOLDS the association while it sits here ([`UNHELD_ASN_ASSOCIATION_STATES`]
+/// leaves this state out): the ASN stops being eligible for advertisement under that range only
+/// once the removal has finished, which is [`ASN_ASSOCIATION_STATE_DISASSOCIATED`].
+pub const ASN_ASSOCIATION_STATE_PENDING_DISASSOCIATION: &str = "pending-disassociation";
+
 /// The `AsnAssociationState` of an association a `DisassociateIpamByoasn` has finished
 /// ending, which is a range-and-ASN pair that holds no association at all.
 pub const ASN_ASSOCIATION_STATE_DISASSOCIATED: &str = "disassociated";
@@ -1237,6 +1245,46 @@ impl ComAmazonawsEc2Amazonec2State {
             PendingStateMove::starting_now(ASN_ASSOCIATION_STATE_ASSOCIATED),
         );
         Ok(association)
+    }
+
+    /// Start ending the association the range `cidr` holds for the ASN `asn`: move it to
+    /// [`ASN_ASSOCIATION_STATE_PENDING_DISASSOCIATION`] and record the move to
+    /// [`ASN_ASSOCIATION_STATE_DISASSOCIATED`] the clock owes it, answering the association as
+    /// the caller is told about it.
+    ///
+    /// The other end of [`Self::begin_asn_association`], and NOT in force here either:
+    /// "disassociates an Autonomous System Number (ASN) from a BYOIP CIDR"
+    /// (`DisassociateIpamByoasn`) is work AWS reports as under way, so the terminal state falls
+    /// due [`TRANSITION_DELAY`] later through [`Self::materialize_due_transitions`] and a caller
+    /// that reads the range immediately still sees the `pending-disassociation` association.
+    ///
+    /// `None`, with NOTHING written, when the range holds no association for that ASN at all.
+    /// Bounded without a ceiling of its own: this only ever rewrites an association the range
+    /// ALREADY holds, so it adds no record and no pending move the pair did not already have a
+    /// slot for — and the one state word it lengthens is charged to the store's byte budget, so
+    /// the budget keeps tracking what the record holds.
+    pub fn begin_asn_disassociation(&mut self, cidr: &str, asn: &str) -> Option<AsnAssociation> {
+        let association = self
+            .byoip_cidrs
+            .get_mut(cidr)?
+            .byoip_cidr
+            .asn_associations
+            .as_mut()?
+            .iter_mut()
+            .find(|held| held.asn.as_deref() == Some(asn))?;
+        let held_bytes = association.state.as_deref().map_or(0, str::len);
+        association.state = Some(ASN_ASSOCIATION_STATE_PENDING_DISASSOCIATION.to_string());
+        let view = association.clone();
+        self.add_stored_bytes(
+            ASN_ASSOCIATION_STATE_PENDING_DISASSOCIATION
+                .len()
+                .saturating_sub(held_bytes),
+        );
+        self.asn_association_moves.insert(
+            (cidr.to_string(), asn.to_string()),
+            PendingStateMove::starting_now(ASN_ASSOCIATION_STATE_DISASSOCIATED),
+        );
+        Some(view)
     }
 }
 

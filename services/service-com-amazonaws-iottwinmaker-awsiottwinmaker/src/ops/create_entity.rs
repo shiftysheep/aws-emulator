@@ -84,6 +84,13 @@
 //!   `GetEntity` reports it as that component's
 //!   `compositeComponents.<name>` with the `componentPath` it was created by.
 //!
+//! A `compositeComponents` entry is what a caller SETS on a composite component,
+//! not what brings one into being: a `CompositeComponentRequest` names no
+//! component type of its own, so declaring a `compositeComponentTypes` entry
+//! inside a component type is what puts a composite component on every component
+//! of that type, and a read reports it whether or not this create said anything
+//! about it (`crate::state::component_composite_components`).
+//!
 //! An `entityId` that is already taken in the workspace is a `ConflictException`.
 //!
 //! A create that would store more components, composite components, properties
@@ -269,6 +276,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             entity_id = input.entity_id.as_deref().unwrap_or("<generated>"),
             "serving a request"
         );
+        // The KEYS of the maps this request carries are held to the sets their key
+        // shapes declare BEFORE any rule of this handler runs, because they are
+        // constraints of the MODEL: the boundary's walk reports every other one but
+        // reads a map's key as a path segment rather than as a constrained leaf
+        // (`crate::service::requested_map_keys`), so this is where a key outside its
+        // set is refused — and no entity is created under a component name the
+        // service could not have minted.
+        if let Some(message) = crate::service::requested_map_keys::requested_map_key_violation(
+            &input,
+            <Self as smithy_server_runtime::Operation>::INPUT_SCHEMA,
+        ) {
+            return Err(validation(message).into());
+        }
+
         // The reserved tag-key namespace is AWS's own: a create may no more put a
         // key under it on the new resource than `TagResource` may add one later,
         // so a request naming one is refused whole and nothing is created.
@@ -547,10 +568,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // no provisioning window to emulate — recorded traffic reads a
             // just-created entity back as ACTIVE.
             state: crate::state::STATE_ACTIVE.to_string(),
-            // No transition is owed: the state above is terminal, so the
-            // instant one would fall due is this call's own. An UPDATE is what
-            // opens a window (`crate::state::Entity::begin_update`).
-            settles_at: now,
             // An entity a CALLER created is not projected from a linked
             // service: only a sync job's own run stamps a source on a record
             // (`crate::state::sitewise_sync`).
@@ -625,9 +642,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// every component a write brings into being, so it is resolved by the caller
 /// before anything is built.
 ///
-/// The record comes back with no composite components: those are addressed by a
-/// path that has to be resolved against the workspace's component types, which
-/// the handler does once the components are in hand.
+/// The record comes back with no composite components STORED on it: a
+/// `compositeComponents` entry is addressed by a path that has to be resolved
+/// against the workspace's component types, which the handler does once the
+/// components are in hand. The composite components the component type DECLARES
+/// need no record — a reader reports them from the declarations
+/// ([`crate::state::component_composite_components`]).
 fn component_record(
     component_name: String,
     component_type_id: String,

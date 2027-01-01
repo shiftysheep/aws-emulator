@@ -42,7 +42,11 @@
 //! ([`super::input_validation::REFUSAL_BODY`]) are reached for an RPC call exactly as they are
 //! for a call in the modelled form.
 
+use std::sync::OnceLock;
+
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
+use aws_smithy_schema_server::rpc::HttpRpcServerProtocol;
+use aws_smithy_schema_server::json::JsonCodec;
 use aws_smithy_schema_server::ProtocolError;
 use smithy_server_runtime::{
     ErasedServiceDefinition, OperationRoutingTable, PreDispatchProtocol, Refused,
@@ -73,6 +77,18 @@ pub(crate) fn names_the_rpc_form(req: &RtRequest) -> bool {
     WireProtocolKind::detect(req) == Some(WireProtocolKind::AwsJson)
 }
 
+/// The codec a request in the RPC form is read and answered with, built ONCE for the process.
+///
+/// A process-wide value rather than one per definition because it holds no request state: the
+/// codec, the media type and the reading of the target header are the form's own. It is also
+/// the one borrow of it that OUTLIVES a request, which a layer serving a request past the
+/// framework's constraint walk needs ([`super::unapplied_dpu_sizes`]) — a protocol borrowed
+/// from the definition cannot be held across a handler's await.
+pub(crate) fn protocol() -> &'static HttpRpcServerProtocol<JsonCodec> {
+    static PROTOCOL: OnceLock<HttpRpcServerProtocol<JsonCodec>> = OnceLock::new();
+    PROTOCOL.get_or_init(aws_smithy_schema_server::AwsJson11)
+}
+
 /// This service's model-derived half, serving a request that names the awsJson RPC form in
 /// that form ([module docs](self)).
 ///
@@ -82,10 +98,11 @@ pub(crate) struct AlsoServingTheRpcForm<D> {
     /// The wrapped definition: identity, the routing table, the declared protocol and every
     /// renderer of the modelled form.
     inner: D,
-    /// The codec a request in the RPC form is read and answered with, built once with the
-    /// definition rather than per request — the vended awsJson `1.1` protocol, whose routing
-    /// key is the operation its target names.
-    protocol: Box<dyn ServerHttpProtocol>,
+    /// The codec a request in the RPC form is read and answered with — the vended awsJson
+    /// `1.1` protocol, whose routing key is the operation its target names. The one
+    /// process-wide value ([`protocol`]), so every layer of this service that reads such a
+    /// request reads it with the same codec.
+    protocol: &'static HttpRpcServerProtocol<JsonCodec>,
 }
 
 impl<D: ErasedServiceDefinition> AlsoServingTheRpcForm<D> {
@@ -93,7 +110,7 @@ impl<D: ErasedServiceDefinition> AlsoServingTheRpcForm<D> {
     pub(crate) fn new(inner: D) -> Self {
         Self {
             inner,
-            protocol: Box::new(aws_smithy_schema_server::AwsJson11()),
+            protocol: protocol(),
         }
     }
 
@@ -102,7 +119,7 @@ impl<D: ErasedServiceDefinition> AlsoServingTheRpcForm<D> {
     /// from two forms.
     fn rpc_form(&self) -> WireProtocol<'_> {
         WireProtocol::new(
-            self.protocol.as_ref(),
+            self.protocol,
             PreDispatchProtocol::Json {
                 content_type: AWS_JSON_1_1_CONTENT_TYPE,
                 // The awsJson family conveys the error shape in the body's `__type`, which is

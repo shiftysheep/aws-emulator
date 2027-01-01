@@ -15,9 +15,8 @@
 //! carries nothing, so the state the readers report is where the call is
 //! observable. A reference the service cannot act on is refused 400
 //! `BadRequestException` naming the member at fault, and a refused reject
-//! changes nothing — except for a `ClusterArn` this endpoint holds no cluster
-//! under, which reaches no grant at all and is refused as unauthorized (the
-//! suites at the end of this file).
+//! changes nothing — while a `ClusterArn` this endpoint holds no cluster
+//! under is reported as the absence it is (the suites at the end of this file).
 //!
 //! Each suite asserts that rule over a TABLE of inputs rather than one request:
 //! the rows differ along what the rule generalises over (authentication type,
@@ -30,7 +29,7 @@ use std::collections::BTreeSet;
 use service_com_amazonaws_kafka_kafka::state::authorization::caller_principal;
 use service_com_amazonaws_kafka_kafka::state::{
     BAD_REQUEST_MESSAGE, CLUSTER_ARN_MEMBER, CLUSTER_ARN_NOT_VALID_MESSAGE,
-    VPC_CONNECTION_ARN_MEMBER, VPC_CONNECTION_AUTHENTICATION_TYPES,
+    RESOURCE_NOT_FOUND_MESSAGE, VPC_CONNECTION_ARN_MEMBER, VPC_CONNECTION_AUTHENTICATION_TYPES,
 };
 
 use crate::kafka_harness::{
@@ -206,6 +205,25 @@ fn assert_bad_parameter(reply: &Reply, case: &str, member: &str, message: &str) 
         reply.at("/invalidParameter").as_str(),
         Some(member),
         "case {case}: expected {member} as the parameter at fault, got {}",
+        reply.body
+    );
+}
+
+/// Assert a reject reported the absence of the cluster it was handed: HTTP 404
+/// `NotFoundException` with this service's one absence sentence, naming the member
+/// that carried the reference and nothing of the request in its text.
+fn assert_reported_absent(reply: &Reply, case: &str) {
+    assert_eq!(
+        (reply.status, reply.error_code(), reply.error_message()),
+        (404, "NotFoundException", RESOURCE_NOT_FOUND_MESSAGE),
+        "case {case}: expected 404 NotFoundException {RESOURCE_NOT_FOUND_MESSAGE:?}, got {} {}",
+        reply.status,
+        reply.body
+    );
+    assert_eq!(
+        reply.at("/invalidParameter").as_str(),
+        Some(CLUSTER_ARN_MEMBER),
+        "case {case}: expected {CLUSTER_ARN_MEMBER} as the parameter at fault, got {}",
         reply.body
     );
 }
@@ -432,7 +450,7 @@ async fn repeating_the_reject_changes_nothing() {
 /// — including a connection made to a DIFFERENT cluster — is refused 400
 /// `BadRequestException` naming the member at fault, and changes no connection; a
 /// `ClusterArn` of no cluster shape is refused the same way, while a cluster ARN
-/// this endpoint holds no cluster under reaches no grant at all.
+/// this endpoint holds no cluster under is reported as the absence it is.
 #[tokio::test]
 async fn reject_refuses_a_reference_it_cannot_act_on() {
     let emulator = Emulator::new();
@@ -450,8 +468,8 @@ async fn reject_refuses_a_reference_it_cannot_act_on() {
     // on: a value of no ARN shape, an ARN of the wrong kind, a well-formed
     // connection ARN naming nothing, and a connection belonging to another
     // cluster. A CLUSTER ARN is not among them: one naming no cluster of this
-    // service, and one naming a cluster the registry does not hold, both reach no
-    // grant, so they are the authorization refusals asserted below.
+    // service reaches no grant, and one this endpoint holds no cluster under is
+    // reported absent, both asserted below.
     let rows: Vec<(&str, String, String, &str, &str)> = vec![
         (
             "a-cluster-arn-that-is-not-an-arn",
@@ -568,14 +586,13 @@ async fn reject_refuses_a_reference_it_cannot_act_on() {
     }
 
     // A well-formed cluster ARN of this account that this endpoint holds no
-    // cluster for: nothing carries a document that could grant a call on that
-    // cluster's multi-VPC connectivity, so the reject reaches no grant and is
-    // refused as unauthorized over the ARN it was handed.
+    // cluster for names no cluster whose connections could be managed, so the
+    // reject reports that absence before it reads the connection reference.
     let ghost = ghost_cluster_arn();
     let unheld = emulator
         .reject_client_vpc_connection(&ghost, &connection)
         .await;
-    assert_access_denied(&unheld, "a-cluster-no-registry-holds", &ghost);
+    assert_reported_absent(&unheld, "a-cluster-no-registry-holds");
     assert_every_reader_reports(
         &emulator,
         REGION,
@@ -588,11 +605,11 @@ async fn reject_refuses_a_reference_it_cannot_act_on() {
 
     // A regional endpoint acts only on its own Region's clusters, so the same
     // live pair is unusable from another Region's endpoint — that endpoint holds no
-    // cluster under the ARN, and therefore no document either.
+    // cluster under the ARN, and reports it absent.
     let elsewhere = emulator
         .reject_client_vpc_connection_in("eu-central-1", &cluster, &connection)
         .await;
-    assert_access_denied(&elsewhere, "another-regions-endpoint", &cluster);
+    assert_reported_absent(&elsewhere, "another-regions-endpoint");
     assert_every_reader_reports(
         &emulator,
         REGION,
@@ -731,17 +748,14 @@ async fn given_a_held_cluster_with_a_live_connection(
     (cluster, connection)
 }
 
-/// RULE: managing one of the client VPC connections made to a cluster is a call on
-/// that cluster's MULTI-VPC private connectivity, and only a document attached to the
-/// TARGET cluster can grant such a call — so a `ClusterArn` this endpoint's Region
-/// holds no cluster under carries no document for the decision to rest on, the call
-/// reaches no grant, and it is refused as unauthorized: HTTP 403
-/// `AccessDeniedException` in AWS's sentence for a request no resource-based policy
-/// allows, naming the calling principal, this operation's IAM action and the cluster
-/// ARN exactly as submitted, with no member reported at fault. The decision is taken
-/// before any other member of the request is read, and it reports nothing about what
-/// this registry holds. An ARN of ANOTHER account reaches no grant for the same
-/// reason and is refused the same way.
+/// RULE: managing one of the client VPC connections made to a cluster names that
+/// cluster as its target, so a `ClusterArn` this endpoint's Region holds no cluster
+/// under names no cluster whose connections could be managed: the call reports that
+/// absence — HTTP 404 `NotFoundException`, this service's one absence sentence, and
+/// the member that carried the reference named at fault — before any other member of
+/// the request is read, and reports nothing about what this registry holds. An ARN of
+/// ANOTHER account is the decision a policy really refuses, and is refused as
+/// unauthorized.
 ///
 /// The rows differ along what the rule generalises over: which Region the ARN names,
 /// which name and id it carries, HOW this endpoint came to hold no cluster under it (a
@@ -749,11 +763,11 @@ async fn given_a_held_cluster_with_a_live_connection(
 /// deleted, and a held cluster's own ARN seen from another Region's endpoint) and what
 /// the `vpcConnectionArn` member carries — a live connection of a cluster this
 /// endpoint does hold, a well-formed connection ARN naming nothing, and a value of no
-/// ARN shape at all — since the decision precedes reading it. The controls at the end
-/// are the cluster this endpoint really holds, whose reject is answered about the
-/// CONNECTION it names and, for a connection it really holds, served.
+/// ARN shape at all — since the target is resolved before it is read. The controls at
+/// the end are the cluster this endpoint really holds, whose reject is answered about
+/// the CONNECTION it names and, for a connection it really holds, served.
 #[tokio::test]
-async fn a_cluster_this_endpoint_holds_no_record_of_reaches_no_grant() {
+async fn a_cluster_this_endpoint_holds_no_record_of_is_reported_absent() {
     let emulator = Emulator::new();
     let (held, live) = given_a_held_cluster_with_a_live_connection(&emulator, "reject-auth-held")
         .await;
@@ -826,8 +840,8 @@ async fn a_cluster_this_endpoint_holds_no_record_of_reaches_no_grant() {
             live.clone(),
         ),
         (
-            // Another ACCOUNT's cluster: nothing of it could carry a document this
-            // caller is named in either.
+            // Another ACCOUNT's cluster: a resource this endpoint can hold no policy
+            // over, which is the one row a policy decision refuses.
             "a-cluster-of-another-account".to_string(),
             REGION,
             arn_of_cluster(REGION, OTHER_ACCOUNT, "foreign", UNISSUED_CLUSTER_IDS[0]),
@@ -852,7 +866,14 @@ async fn a_cluster_this_endpoint_holds_no_record_of_reaches_no_grant() {
         let reply = emulator
             .reject_client_vpc_connection_in(region, cluster, connection)
             .await;
-        assert_access_denied(&reply, case, cluster);
+        // The ACCOUNT row is the one a policy decision refuses; every other row is
+        // a target of the caller's own account this endpoint resolves nothing under,
+        // which is reported as the absence it is.
+        if cluster.contains(OTHER_ACCOUNT) {
+            assert_access_denied(&reply, case, cluster);
+        } else {
+            assert_reported_absent(&reply, case);
+        }
         // Nothing moved: the live connection of the held cluster is still in
         // service, so a refused reject rejects nothing.
         let state = described_state(&emulator, REGION, case, &live).await;
@@ -885,12 +906,12 @@ async fn a_cluster_this_endpoint_holds_no_record_of_reaches_no_grant() {
     );
 }
 
-/// RULE: that refusal carries nothing of the registry's contents — one sentence
-/// about the request's own principal, action and ARN, whatever the registry holds
-/// under a neighbouring name — so neither the cluster this endpoint does hold nor the
-/// connection on it can be read out of it.
+/// RULE: that report carries nothing of the registry's contents — one fixed sentence
+/// about an absent resource, whatever the registry holds under a neighbouring name —
+/// so neither the cluster this endpoint does hold nor the connection on it can be read
+/// out of it.
 #[tokio::test]
-async fn the_unauthorized_target_refusal_discloses_nothing_about_the_registry() {
+async fn the_absent_target_report_discloses_nothing_about_the_registry() {
     let emulator = Emulator::new();
     let (held, live) =
         given_a_held_cluster_with_a_live_connection(&emulator, "reject-auth-secret").await;
@@ -917,7 +938,7 @@ async fn the_unauthorized_target_refusal_discloses_nothing_about_the_registry() 
     let mut shapes: BTreeSet<(u16, String)> = BTreeSet::new();
     for (case, arn) in &rows {
         let reply = emulator.reject_client_vpc_connection(arn, &live).await;
-        assert_access_denied(&reply, case, arn);
+        assert_reported_absent(&reply, case);
         shapes.insert((reply.status, reply.error_code().to_string()));
         let message = reply.error_message().to_string();
         // Nothing of the registry: neither the cluster this endpoint does hold

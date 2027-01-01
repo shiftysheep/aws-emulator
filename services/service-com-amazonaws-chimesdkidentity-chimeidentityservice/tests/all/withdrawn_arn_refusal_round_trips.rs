@@ -306,6 +306,34 @@ async fn created(router: &MultiServiceRouter, case: &str, subject: Subject, id: 
             // deleted by the identity that created it, which is the role Chime SDK
             // Messaging reserves a channel's deletion for.
             let bearer = format!("{instance_arn}/user/caller");
+            // That identity EXISTS, created through Chime SDK Identity: Chime SDK Messaging
+            // records a channel's creator as the channel's own participant, and a participant
+            // has to name an identity the family holds, so the bearer of the create below is
+            // registered through the same hand-off every other row drives.
+            let caller = call(
+                router,
+                "POST",
+                IDENTITY_HOST,
+                "/app-instance-users",
+                Some(&json!({
+                    "AppInstanceArn": instance_arn,
+                    "AppInstanceUserId": "caller",
+                    "Name": "caller",
+                    "ClientRequestToken": format!("tcaller-{id}"),
+                })),
+            )
+            .await;
+            assert_eq!(
+                caller.refusal.status, 201,
+                "case {case:?}: expected CreateAppInstanceUser for the bearer to answer 201, got \
+                 {} {:?}",
+                caller.refusal.status, caller.body
+            );
+            assert_eq!(
+                member(case, &caller.body, "AppInstanceUserArn"),
+                bearer,
+                "case {case:?}: expected the created identity to be the bearer of the create below"
+            );
             let (path, request, answer) = if subject == Subject::ChannelFlow {
                 (
                     "/channel-flows",

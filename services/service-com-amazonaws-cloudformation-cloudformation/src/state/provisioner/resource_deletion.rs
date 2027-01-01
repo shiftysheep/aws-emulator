@@ -1837,6 +1837,18 @@ impl Provisioner {
             Self::MemoryDbGroup(group) => {
                 delete_memorydb_group(ctx, region, group, physical_resource_id).await
             }
+            // The user and the ACL are each addressed by their own name, which is this
+            // resource's physical id. Boxed, as the arms that reach a service through another
+            // of this emulator's own are.
+            Self::MemoryDbAccess(access) => {
+                Box::pin(delete_memorydb_access(
+                    ctx,
+                    region,
+                    access,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // The delete addresses the domain by the name Amazon Connect Customer Profiles
             // keyed it by, which is this resource's physical id.
             Self::CustomerProfilesDomain => {
@@ -2091,6 +2103,17 @@ impl Provisioner {
                 ))
                 .await
             }
+            // `DeleteDocumentClassifier` addresses the classifier by the ARN it is held under,
+            // which is this resource's physical id. Boxed, as the arms that reach a service
+            // through another of this emulator's own are.
+            Self::ComprehendDocumentClassifier => {
+                Box::pin(delete_comprehend_document_classifier(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // Each AWS Glue DataBrew delete addresses its resource by the NAME it was created
             // under, which is the one this resource's physical id carries. Boxed, as the arms
             // that reach a service through another of this emulator's own are.
@@ -2109,6 +2132,19 @@ impl Provisioner {
             // service through another of this emulator's own are.
             Self::ResourceExplorer(kind) => {
                 Box::pin(delete_resource_explorer_resource(ctx, region, kind, resource)).await
+            }
+            // Each AWS License Manager delete addresses its resource by the ARN that service
+            // minted for it — this resource's physical id — with the version it holds the record
+            // at for the two VERSIONED records, which that service's own read reports. Boxed, as
+            // the arms that reach a service through another of this emulator's own are.
+            Self::LicenseManagerResource(kind) => {
+                Box::pin(delete_license_manager_resource(
+                    ctx,
+                    region,
+                    kind,
+                    physical_resource_id,
+                ))
+                .await
             }
         }
     }

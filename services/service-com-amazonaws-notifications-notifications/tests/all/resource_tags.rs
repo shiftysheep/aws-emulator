@@ -16,6 +16,7 @@
 //! `TagValue`'s `@length` 0..256, `TagMap`'s `@length` 0..200).
 
 use serde_json::{json, Map, Value};
+use service_com_amazonaws_notifications_notifications::state::reserved_tag_keys::RESERVED_TAG_KEY_MESSAGE;
 
 // The HTTP harness this suite drives the service through, shared with every
 // other suite in this crate.
@@ -500,4 +501,191 @@ async fn a_write_past_the_modelled_tag_maximum_is_refused_whole() {
             "case overwrite at the bound: expected {key:?} to report {value:?}, got {reported:?}"
         );
     }
+}
+
+/// RULE: the tag map a request SETS is judged before anything is written, and the
+/// resource-tagging layer that judges it answers in its OWN class — HTTP 400 with the wire
+/// code `BadRequestException`, which is the name of no shape this model declares — for each
+/// of the two halves of the key rule: a key in the `aws:` namespace in any letter case takes
+/// the one fixed sentence AWS states about tag keys, and a key outside the 1..128 characters
+/// the rule admits takes that layer's validation report over the member it names the added
+/// tags by. Either way nothing is written: no configuration is created and no stored tag set
+/// changes. A key the rule admits is written like any other.
+///
+/// Catalog source: the modelled `TagKey` pattern `^(?!aws:).{1,128}$`
+/// (`smithy_query(query="shape",shape="TagKey,TagMap")`), whose leading negative lookahead is
+/// the reserved namespace — matched case-insensitively, as AWS's own sentence says — and
+/// whose `{1,128}` is the length the report states.
+#[tokio::test]
+async fn a_tag_key_the_key_rule_refuses_is_refused_by_every_operation_that_sets_tags() {
+    // Rows differ in WHICH half of the key rule the map breaks, in the case of the reserved
+    // prefix, in what follows it, in which bound an over-long or empty key crosses, in where
+    // the offending key sits among the others, and in whether the key only resembles the
+    // namespace.
+    /// One row: what the case is, the tag map it sets, and the sentence the refusal states
+    /// — `None` for a map the rule admits.
+    type KeyRow<'a> = (&'a str, Vec<(&'a str, &'a str)>, Option<String>);
+    let past_the_maximum = "k".repeat(129);
+    let past_the_maximum = past_the_maximum.as_str();
+    let at_the_maximum = "k".repeat(128);
+    let at_the_maximum = at_the_maximum.as_str();
+    let reserved = Some(RESERVED_TAG_KEY_MESSAGE.to_string());
+    let rows: Vec<KeyRow<'_>> = vec![
+        ("the prefix in lower case", vec![("aws:billing", "v")], reserved.clone()),
+        ("the prefix in upper case", vec![("AWS:something", "v")], reserved.clone()),
+        ("the prefix in mixed case", vec![("AwS:Service", "v")], reserved.clone()),
+        ("the prefix alone", vec![("aws:", "v")], reserved.clone()),
+        (
+            "a reserved key beside an ordinary one",
+            vec![("env", "dev"), ("aws:cloudformation:stack-name", "s")],
+            reserved.clone(),
+        ),
+        (
+            "a key one character past the maximum",
+            vec![(past_the_maximum, "v")],
+            Some(key_length_report(&format!("{{{past_the_maximum}=v}}"))),
+        ),
+        (
+            "the empty key, under the minimum",
+            vec![("", "v")],
+            Some(key_length_report("{=v}")),
+        ),
+        (
+            "an over-long key beside an ordinary one",
+            vec![("env", "dev"), (past_the_maximum, "v")],
+            Some(key_length_report(&format!("{{env=dev, {past_the_maximum}=v}}"))),
+        ),
+        ("a key at the maximum", vec![(at_the_maximum, "v")], None),
+        ("a key that merely starts with aws", vec![("awsome", "v")], None),
+        (
+            "a key carrying the prefix later on",
+            vec![("team:aws:owner", "v")],
+            None,
+        ),
+    ];
+
+    for (index, (case, tags, refusal)) in rows.iter().enumerate() {
+        let emulator = Emulator::new();
+        let supplied = pairs(tags);
+
+        // The create path: a key the rule refuses is refused and NO configuration is
+        // created.
+        let name = format!("reserved-{index}");
+        let body = json!({
+            "name": name,
+            "description": "a configuration under test",
+            "tags": tag_object(&supplied),
+        });
+        let (status, response) = emulator
+            .send("POST", "/notification-configurations", Some(body))
+            .await;
+        if let Some(expected) = refusal {
+            assert_eq!(
+                status, 400,
+                "case {case:?}: a create setting such a key answers 400, got {status} {response:?}"
+            );
+            assert_eq!(
+                error_code(&response),
+                "BadRequestException",
+                "case {case:?}: the tagging layer words its own class, got {response:?}"
+            );
+            assert_eq!(
+                response["message"].as_str(),
+                Some(expected.as_str()),
+                "case {case:?}: expected {expected:?}, got {response:?}"
+            );
+            assert!(
+                response["arn"].is_null(),
+                "case {case:?}: a refused create mints no configuration, got {response:?}"
+            );
+            let (_, listed) = emulator.send("GET", "/notification-configurations", None).await;
+            assert_eq!(
+                listed["notificationConfigurations"],
+                json!([]),
+                "case {case:?}: a refused create persists nothing, got {listed:?}"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            status, 201,
+            "case {case:?}: a key the rule admits is created, got {status} {response:?}"
+        );
+        let arn = response["arn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: a create answers an arn, got {response:?}"))
+            .to_string();
+        assert_eq!(
+            emulator.reported_tags(&arn, case).await,
+            sorted(&supplied),
+            "case {case:?}: a key the rule admits is stored as supplied"
+        );
+    }
+
+    // The tag-write path, over the same rows, against a configuration that already holds a
+    // tag set: such a key is refused before the arn is even resolved, and the stored set is
+    // untouched.
+    let emulator = Emulator::new();
+    let stored = pairs(&[("env", "dev")]);
+    let arn = emulator
+        .create_configuration_with_tags("reserved-write", &stored)
+        .await;
+    for (case, tags, refusal) in &rows {
+        let (status, response) = emulator.tag_resource(&arn, &pairs(tags)).await;
+        if let Some(expected) = refusal {
+            assert_eq!(
+                status, 400,
+                "case {case:?}: a tag write setting such a key answers 400, got {status} {response:?}"
+            );
+            assert_eq!(
+                error_code(&response),
+                "BadRequestException",
+                "case {case:?}: the tagging layer words its own class, got {response:?}"
+            );
+            assert_eq!(
+                response["message"].as_str(),
+                Some(expected.as_str()),
+                "case {case:?}: expected {expected:?}, got {response:?}"
+            );
+            assert_eq!(
+                emulator.reported_tags(&arn, case).await,
+                sorted(&stored),
+                "case {case:?}: a refused tag write changes nothing"
+            );
+        } else {
+            assert_eq!(
+                status, TAG_MUTATION_SUCCESS_STATUS,
+                "case {case:?}: a key the rule admits is written, got {status} {response:?}"
+            );
+        }
+    }
+
+    // The refusal is the request's own fact, so it precedes resolving the arn: a key the
+    // rule refuses on an arn no configuration is stored under is still the 400, not the
+    // tagging plane's 404.
+    const UNMINTED: &str = "arn:aws:notifications::123456789012:configuration/abcdefghijklmnopqrstuvwxyz0";
+    let (status, response) = emulator
+        .tag_resource(UNMINTED, &pairs(&[("aws:billing", "v")]))
+        .await;
+    assert_eq!(
+        status, 400,
+        "a reserved key is refused whether or not the arn resolves, got {status} {response:?}"
+    );
+    assert_eq!(
+        response["message"].as_str(),
+        Some(RESERVED_TAG_KEY_MESSAGE),
+        "expected {RESERVED_TAG_KEY_MESSAGE:?}, got {response:?}"
+    );
+}
+
+/// The report the resource-tagging layer states for a tag map carrying a key outside the
+/// length its key rule admits, over the map `quoted` as a clause quotes one
+/// (`{<key>=<value>, …}` in key order). Spelled out here rather than read back out of the
+/// crate, so the test pins the sentence instead of agreeing with it by construction.
+fn key_length_report(quoted: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{quoted}' at 'addedTags' failed to satisfy \
+         constraint: Map keys must satisfy constraint: [Member must have length less than or \
+         equal to 128, Member must have length greater than or equal to 1]"
+    )
 }

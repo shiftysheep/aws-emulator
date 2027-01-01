@@ -161,10 +161,34 @@ const ERROR_TYPE_MEMBER: &str = "errorType";
 const ENVELOPE_STATUS_MEMBER: &str = "Status";
 /// See [`ENVELOPE_STATUS_MEMBER`].
 const ENVELOPE_RESULT_MEMBER: &str = "Result";
-/// The member such an envelope states the error of a FAILED outcome in, whose own members are a
-/// runtime error document's ([`ERROR_MESSAGE_MEMBER`], [`ERROR_TYPE_MEMBER`]) — the same error
-/// object `ExecutionFailedDetails$Error` carries.
+/// The member such an envelope states the error of a FAILED outcome in: the `Error` every read
+/// of the execution reports that failure under, which is an `ErrorObject`
+/// ([`envelope_error`]) — the same error object `ExecutionFailedDetails$Error` carries.
 const ENVELOPE_ERROR_MEMBER: &str = "Error";
+
+/// The members of that error object, as the MODEL names them (`smithy_query(query="shape",
+/// shape="ErrorObject")`: `ErrorMessage`, "a human-readable error message", `ErrorType`, "the
+/// error type", `ErrorData`, "machine-readable error data", and `StackTrace`, "stack trace
+/// information for the error").
+///
+/// An envelope states the execution's outcome in the members every read of it reports that
+/// outcome under, so the error inside it is stated in the model's own member names; a handler
+/// whose error is its RUNTIME's error document states the same facts under that document's
+/// spelling instead ([`ERROR_MESSAGE_MEMBER`], [`ERROR_TYPE_MEMBER`]), so each member is read
+/// under either name ([`envelope_error`]).
+const ERROR_MESSAGE_MODELLED: &str = "ErrorMessage";
+/// See [`ERROR_MESSAGE_MODELLED`].
+const ERROR_TYPE_MODELLED: &str = "ErrorType";
+/// See [`ERROR_MESSAGE_MODELLED`].
+const ERROR_DATA_MODELLED: &str = "ErrorData";
+/// See [`ERROR_MESSAGE_MODELLED`].
+const STACK_TRACE_MODELLED: &str = "StackTrace";
+/// The runtime error-document spelling of [`ERROR_DATA_MODELLED`]; see
+/// [`ERROR_MESSAGE_MEMBER`].
+const ERROR_DATA_MEMBER: &str = "errorData";
+/// The runtime error-document spelling of [`STACK_TRACE_MODELLED`]; see
+/// [`ERROR_MESSAGE_MEMBER`].
+const STACK_TRACE_MEMBER: &str = "stackTrace";
 
 /// What ONE run of a durable execution reported as that execution's outcome: the envelope the
 /// handler answered, read ([`response_envelope`]).
@@ -250,25 +274,57 @@ pub fn response_envelope(payload: &[u8]) -> Option<DurableResponse> {
     let error = document
         .get(ENVELOPE_ERROR_MEMBER)
         .filter(|_| status == super::EXECUTION_STATUS_FAILED)
-        .map(|stated| {
-            let member = |name: &str| {
-                stated
-                    .get(name)
-                    .and_then(::serde_json::Value::as_str)
-                    .map(str::to_string)
-            };
-            ErrorObject {
-                error_message: member(ERROR_MESSAGE_MEMBER)
-                    .or_else(|| stated.as_str().map(str::to_string)),
-                error_type: member(ERROR_TYPE_MEMBER),
-                ..ErrorObject::default()
-            }
-        });
+        .map(envelope_error);
     Some(DurableResponse {
         status: status.to_string(),
         result,
         error,
     })
+}
+
+/// `stated` read as the `ErrorObject` a FAILED outcome carries: EVERY member of that object the
+/// failure stated, which is what a read of the execution reports as its `Error` and what the
+/// `ExecutionFailed` event of its history carries.
+///
+/// The error is the failure's own statement of itself, so none of it is dropped: its type, its
+/// message, the machine-readable data it was raised with and the stack it carries all travel
+/// onto the execution, because `Error` is the only machine-readable statement of why a durable
+/// execution failed — a client that retries selectively branches on `ErrorType` and reads
+/// `ErrorData`.
+///
+/// Each member is read under the MODEL's own name ([`ERROR_MESSAGE_MODELLED`] and the rest) and,
+/// failing that, under the spelling a runtime's error document gives the same fact
+/// ([`ERROR_MESSAGE_MEMBER`] and the rest), so a failure stated as the error object every read
+/// reports and one stated as the document the handler's own runtime writes are read as the one
+/// error they both are. An error stated as plain TEXT carries no members at all, so it is that
+/// failure's message.
+fn envelope_error(stated: &::serde_json::Value) -> ErrorObject {
+    let text = |modelled: &str, document: &str| {
+        stated
+            .get(modelled)
+            .or_else(|| stated.get(document))
+            .and_then(::serde_json::Value::as_str)
+            .map(str::to_string)
+    };
+    ErrorObject {
+        error_message: text(ERROR_MESSAGE_MODELLED, ERROR_MESSAGE_MEMBER)
+            .or_else(|| stated.as_str().map(str::to_string)),
+        error_type: text(ERROR_TYPE_MODELLED, ERROR_TYPE_MEMBER),
+        error_data: text(ERROR_DATA_MODELLED, ERROR_DATA_MEMBER),
+        // `StackTrace` is a list of frames, so what is carried are the frames it states and
+        // nothing a frame is not.
+        stack_trace: stated
+            .get(STACK_TRACE_MODELLED)
+            .or_else(|| stated.get(STACK_TRACE_MEMBER))
+            .and_then(::serde_json::Value::as_array)
+            .map(|frames| {
+                frames
+                    .iter()
+                    .filter_map(::serde_json::Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            }),
+    }
 }
 
 /// The outcome a durable execution is settled on for the run `run`.

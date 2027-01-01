@@ -614,15 +614,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ProvisionedThroughputExceededException" (the operation's own doc): a batch
         // that got no read done at all is that refusal rather than an empty answer.
         if let Some((throttled, throttle)) = throttled_table.filter(|_| processed == 0) {
-            return Err(
-                BatchGetItemErrorModeled::ProvisionedThroughputExceededException(
-                    crate::state::read_throughput_exceeded(
-                        &crate::state::table_arn(&region, &throttled),
-                        throttle,
-                    ),
-                )
-                .into(),
-            );
+            return Err(crate::state::read_throughput_exceeded(
+                &crate::state::table_arn(&region, &throttled),
+                throttle,
+            )
+            .into_error(
+                BatchGetItemErrorModeled::ProvisionedThroughputExceededException,
+                BatchGetItemErrorModeled::ThrottlingException,
+            )
+            .into());
         }
 
         Ok(BatchGetItemOutput {

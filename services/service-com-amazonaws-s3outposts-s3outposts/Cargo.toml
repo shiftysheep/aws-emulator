@@ -25,6 +25,10 @@ tracing = { workspace = true }
 # that service's resource, so the inventory is read from its store in-process rather
 # than copied here.
 service-com-amazonaws-outposts-outpostsolafservice = { workspace = true }
+# The shared validation-message machinery every service that words its own boundary
+# refusal uses: the collecting walk that restores the value a constraint clause quotes
+# and the stated enum value sets a clause lists.
+service-common = { path = "../common" }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

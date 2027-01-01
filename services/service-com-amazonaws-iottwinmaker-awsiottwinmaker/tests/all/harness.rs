@@ -30,6 +30,10 @@ pub(crate) struct Resp {
     pub(crate) status: u16,
     pub(crate) error_type: Option<String>,
     pub(crate) body: Value,
+    /// The body exactly as it was serialized, before anything parsed it — what a
+    /// suite asserting on the RENDERING of a value (rather than on the value)
+    /// reads, since parsing a JSON number loses the digits it was written with.
+    pub(crate) raw_body: String,
 }
 
 impl Resp {
@@ -382,6 +386,7 @@ impl Emulator {
             status,
             error_type,
             body,
+            raw_body: String::from_utf8_lossy(&raw).into_owned(),
         }
     }
 
@@ -945,7 +950,6 @@ pub(crate) async fn seed_entities(emulator: &Emulator, count: usize) -> Vec<Stri
                 creation_date_time: now,
                 update_date_time: now,
                 state: STATE_ACTIVE.to_string(),
-                settles_at: now,
                 // Seeded as a caller's own entity: no sync job projected it.
                 sync_source: None,
             },

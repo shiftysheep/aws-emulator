@@ -93,7 +93,7 @@ pub fn alerts_resource_not_found_message(arn: &str) -> String {
         // A source location's own reads word a miss with the sentence below, so
         // an alerts read of a source-location ARN that holds none words it the
         // same way.
-        Some(("sourceLocation", name)) => source_location_not_found_message(name),
+        Some(("sourceLocation", _)) => SOURCE_LOCATION_NOT_FOUND_MESSAGE.to_string(),
         _ => RESOURCE_NOT_FOUND_MESSAGE.to_string(),
     }
 }

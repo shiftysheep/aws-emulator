@@ -186,6 +186,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             workspace_id = %input.workspace_id,
             "serving a request"
         );
+        // The KEYS of the `tags` map this request carries are held to the set the
+        // `TagKey` shape declares BEFORE any rule of this handler runs, because they
+        // are constraints of the MODEL: the boundary's walk reports every other one but
+        // reads a map's key as a path segment rather than as a constrained leaf
+        // (`crate::service::requested_map_keys`), so this is where a key outside that
+        // set is refused.
+        if let Some(message) = crate::service::requested_map_keys::requested_map_key_violation(
+            &input,
+            <Self as smithy_server_runtime::Operation>::INPUT_SCHEMA,
+        ) {
+            return Err(
+                CreateWorkspaceErrorModeled::ValidationException(ValidationException {
+                    message: Some(crate::state::clamped_message(
+                        message,
+                        crate::state::ERROR_MESSAGE_MAX_CHARS,
+                    )),
+                })
+                .into(),
+            );
+        }
         // The reserved tag-key namespace is AWS's own: a create may no more put a
         // key under it on the new resource than `TagResource` may add one later,
         // so a request naming one is refused whole and nothing is created. The

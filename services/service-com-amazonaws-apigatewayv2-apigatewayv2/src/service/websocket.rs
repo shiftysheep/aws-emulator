@@ -1366,8 +1366,11 @@ pub(crate) type HandshakeRefusal = (u16, ::std::borrow::Cow<'static, str>);
 ///   `execute-api:Invoke` on this route's own `execute-api` ARN, for the principal that
 ///   credential speaks for. The decision is `invoke_withheld`'s, because each addressing of
 ///   this plane reaches the records that answer it its own way
-///   ([`super::invoke::iam_invoke_authorization`]), and a caller IAM does not allow is the
-///   same `403` `{"message":"Forbidden"}` class;
+///   ([`super::invoke::iam_invoke_authorization`]), and a caller IAM does not allow is `403`
+///   carrying the SENTENCE that decision was worded in — the principal that signed, the
+///   action, the route's own resource and which of IAM's rules withheld the grant — rather
+///   than a status reason phrase, which is how an `execute-api` endpoint states an
+///   authorization refusal;
 /// * an authorizer-backed route ([`crate::state::authorizer_type_authorizing`] pairs its
 ///   `AuthorizationType` with an authorizer type)
 ///   whose `AuthorizerId` names no authorizer of this api cannot be served at all — the
@@ -1457,7 +1460,12 @@ where
                             "refusing a WebSocket opening handshake: IAM does not allow its \
                              caller to invoke this AWS_IAM connection request's route"
                         );
-                        Err((FORBIDDEN_STATUS, FORBIDDEN_MESSAGE.into()))
+                        // The client reads the sentence IAM words the refusal in, not a status
+                        // reason phrase: the principal that signed, the action it asked for,
+                        // the route it asked for and which of IAM's rules withheld the grant
+                        // ([`super::invoke::iam_invoke_authorization`]) — every part of it
+                        // from the request and from the records the decision was taken over.
+                        Err((FORBIDDEN_STATUS, withheld.into()))
                     }
                 }
             }

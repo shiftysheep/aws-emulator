@@ -1939,8 +1939,15 @@ enum ColumnType {
     Timestamp,
     /// The same, carrying the zone it is stated in.
     ZonedTimestamp,
-    /// Character data.
-    VarChar,
+    /// Character data, carrying the LENGTH its character type names where that type names
+    /// one — a character literal is a `varchar` of its own length, and a cast may name a
+    /// length of its own — and `None` for the unbounded `varchar`, whose length is the
+    /// maximum that type holds ([`TYPE_VARCHAR`]).
+    VarChar {
+        /// How many characters a value of this column's type holds, or `None` for the
+        /// unbounded character type.
+        length: Option<i32>,
+    },
     /// Binary data.
     VarBinary,
     /// A LIST OF ELEMENTS: the collection type whose values this engine carries as the
@@ -1954,6 +1961,21 @@ enum ColumnType {
 }
 
 impl ColumnType {
+    /// The UNBOUNDED character type: the one a value the run produced is observed as, and the
+    /// one a declaration that names no length is read as. Its reported length is the maximum
+    /// that type holds ([`TYPE_VARCHAR`]).
+    const UNBOUNDED_VARCHAR: Self = Self::VarChar { length: None };
+
+    /// The character type holding exactly `characters`, as a type that NAMES its length is —
+    /// `varchar(13)`, and the type a character literal of thirteen characters has. A length no
+    /// 32-bit integer holds is reported as the unbounded type, which is the only honest answer
+    /// for a length `ColumnInfo$Precision` cannot carry.
+    fn varchar_of(characters: usize) -> Self {
+        Self::VarChar {
+            length: i32::try_from(characters).ok(),
+        }
+    }
+
     /// The type a column DECLARED as `declared` reports, or `None` when the declaration
     /// names none this engine maps — in which case the values decide (see
     /// [`ColumnType::widened`]).
@@ -2003,7 +2025,7 @@ impl ColumnType {
             return Some(Self::Double);
         }
         if declared.contains("char") || declared.contains("clob") || declared.contains("text") {
-            return Some(Self::VarChar);
+            return Some(Self::UNBOUNDED_VARCHAR);
         }
         if declared.contains("blob") || declared.contains("binary") {
             return Some(Self::VarBinary);
@@ -2025,7 +2047,7 @@ impl ColumnType {
                 }
             }
             ValueRef::Real(_) => Self::Double,
-            ValueRef::Text(_) => Self::VarChar,
+            ValueRef::Text(_) => Self::UNBOUNDED_VARCHAR,
             ValueRef::Blob(_) => Self::VarBinary,
         };
         Some(match current {
@@ -2064,7 +2086,7 @@ impl ColumnType {
             // type that holds their text.
             Self::Date | Self::Time | Self::Timestamp | Self::ZonedTimestamp => 7,
             Self::VarBinary => 8,
-            Self::VarChar => 9,
+            Self::VarChar { .. } => 9,
             // A collection's values are carried as the document they were stored as, which
             // character data holds; no value this engine produced is ever OBSERVED as one.
             Self::Array | Self::Map | Self::Row => 10,
@@ -2085,7 +2107,13 @@ impl ColumnType {
             Self::Timestamp => TYPE_TIMESTAMP,
             Self::ZonedTimestamp => TYPE_ZONED_TIMESTAMP,
             Self::Boolean => TYPE_BOOLEAN,
-            Self::VarChar => TYPE_VARCHAR,
+            // The character type reports the LENGTH it names, and the unbounded one the
+            // maximum length that type holds ([`TYPE_VARCHAR`]).
+            Self::VarChar { length } => (
+                TYPE_VARCHAR.0,
+                length.unwrap_or(TYPE_VARCHAR.1),
+                TYPE_VARCHAR.2,
+            ),
             Self::VarBinary => TYPE_VARBINARY,
             Self::Array => TYPE_ARRAY,
             Self::Map => TYPE_MAP,
@@ -2101,7 +2129,7 @@ fn column_metadata(name: &str, column_type: Option<ColumnType>) -> ColumnInfo {
         name,
         column_type.map_or(TYPE_UNKNOWN, ColumnType::named),
         // Only character data compares case-sensitively.
-        column_type == Some(ColumnType::VarChar),
+        matches!(column_type, Some(ColumnType::VarChar { .. })),
     )
 }
 

@@ -228,6 +228,17 @@ impl<Eng: Send + Sync + 'static> ConverseStream<Eng> {
         // (`crate::state::conversation_turns`).
         crate::state::conversation_turns::validate_turn_composition(messages)
             .map_err(validation)?;
+        // Every attachment the conversation passes by REFERENCE is read out of the
+        // object store, the rule `Converse` applies over the same conversation
+        // (`crate::state::s3_content_source`): a located document, image or video is
+        // served from the bytes that location addresses, and a location this account
+        // cannot read is refused before the stream opens.
+        let resolved = crate::state::s3_content_source::resolve_messages(
+            &*self.engine,
+            input.messages.as_ref(),
+        )
+        .map_err(validation)?;
+        let messages = resolved.as_ref().or(input.messages.as_ref());
         // The provider-level parameters this request passes the model BESIDE the ones
         // the Converse API models, against the ranges that provider publishes for them
         // (`crate::state::inference_bounds`): a value outside one is refused before
@@ -251,7 +262,7 @@ impl<Eng: Send + Sync + 'static> ConverseStream<Eng> {
         // for a turn that never ran.
         if let Some(mismatch) = crate::state::media_type::conversation_violation(
             input.system.as_ref(),
-            input.messages.as_ref(),
+            messages,
         ) {
             let frame = frame_event(
                 protocol,
@@ -283,7 +294,7 @@ impl<Eng: Send + Sync + 'static> ConverseStream<Eng> {
             &state,
             &model,
             input.system.as_ref(),
-            input.messages.as_ref(),
+            messages,
             input.tool_config.as_ref(),
             input.inference_config.as_ref(),
         )
@@ -310,7 +321,7 @@ impl<Eng: Send + Sync + 'static> ConverseStream<Eng> {
             let engine = Arc::clone(&self.engine);
             let model = model.clone();
             let system = input.system.clone();
-            let messages = input.messages.clone();
+            let messages = messages.cloned();
             match crate::state::turn_composition::off_worker(move || {
                 crate::state::enforced_guardrail::guard_converse_turn(
                     &*engine,
@@ -346,7 +357,7 @@ impl<Eng: Send + Sync + 'static> ConverseStream<Eng> {
                 .as_ref()
                 .map_or("", |config| config.trace.as_str()),
             input.system.as_ref(),
-            input.messages.as_ref(),
+            messages,
         )
         .map_err(validation)?;
         // The same seam, for the same reason: these policies are synchronous,

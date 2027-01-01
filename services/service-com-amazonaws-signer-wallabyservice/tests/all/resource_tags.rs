@@ -606,11 +606,14 @@ async fn an_unresolvable_resource_arn_is_refused_the_same_way_by_every_tagging_o
             code: ERROR_CODE_BAD_REQUEST,
         },
         ArnRefusalCase {
+            // The ARN format leaves the REGION field omissible, so this one parses —
+            // and names a signing profile of no region, which this endpoint holds
+            // none of, so it is the missing-resource half of the mapping.
             case: "an ARN with no region",
             resource_arn: format!("arn:aws:signer::{ACCOUNT_ID}:/signing-profiles/Tagged_Profile"),
-            status: 400,
-            shape: "BadRequestException",
-            code: ERROR_CODE_BAD_REQUEST,
+            status: 404,
+            shape: "NotFoundException",
+            code: ERROR_CODE_PROFILE_NOT_FOUND,
         },
         ArnRefusalCase {
             case: "a well-formed ARN naming a profile that was never created",

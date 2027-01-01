@@ -312,11 +312,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // WHAT a named managed session policy has to be: "the ARN of the IAM managed policy
         // to use as a session policy" (`PolicyDescriptorType$arn`), the same reading every
-        // operation carrying `PolicyArns` makes of it
-        // (`crate::state::names_a_non_managed_policy`).
-        if crate::state::names_a_non_managed_policy(&named_policy_arns) {
+        // operation carrying `PolicyArns` makes of it, refused in the sentence AWS words for
+        // the class the value falls in (`crate::state::PolicyArnDefect`).
+        if let Some(defect) = crate::state::policy_arn_defect(&named_policy_arns) {
             return Err(crate::scaffolded::Scaffolded::validation_error(
-                crate::state::NOT_A_MANAGED_POLICY_ARN_MESSAGE,
+                defect.message(),
             ));
         }
 

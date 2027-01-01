@@ -1351,10 +1351,12 @@ async fn logout_ends_every_token_of_the_sign_in_session() {
         )
         .await;
         let (status, body) = emulator.refresh(&sign_in).await;
+        // The OIDC endpoint answers an OAuth 2.0 error object — `error` and
+        // `error_description` — and names the modelled shape in the `x-amzn-ErrorType`
+        // header, which that service's own suite pins; what is read here is the object.
         assert_eq!(
             (
                 status,
-                error_code(&body),
                 body["error"].as_str().unwrap_or_default().to_string(),
                 body["error_description"]
                     .as_str()
@@ -1363,7 +1365,6 @@ async fn logout_ends_every_token_of_the_sign_in_session() {
             ),
             (
                 400,
-                "InvalidGrantException".to_string(),
                 "invalid_grant".to_string(),
                 oidc::state::DESCRIPTION_INVALID_REFRESH_TOKEN.to_string()
             ),
@@ -1463,10 +1464,11 @@ async fn logout_ends_a_token_the_exchange_issued_for_the_same_sign_in() {
     let (status, body) = emulator
         .token_exchange(&other_application, &sign_in.access_token)
         .await;
+    // As above: the OIDC endpoint's error object is what a client reads here, the shape
+    // being named in the `x-amzn-ErrorType` header.
     assert_eq!(
         (
             status,
-            error_code(&body),
             body["error"].as_str().unwrap_or_default().to_string(),
             body["error_description"]
                 .as_str()
@@ -1475,7 +1477,6 @@ async fn logout_ends_a_token_the_exchange_issued_for_the_same_sign_in() {
         ),
         (
             400,
-            "InvalidGrantException".to_string(),
             "invalid_grant".to_string(),
             oidc::state::DESCRIPTION_INVALID_SUBJECT_TOKEN.to_string()
         ),
@@ -1785,6 +1786,7 @@ impl Emulator {
                 REGION,
                 Vec::new(),
                 bound_to.clone(),
+                false,
                 SystemTime::now(),
             )
             .access_token

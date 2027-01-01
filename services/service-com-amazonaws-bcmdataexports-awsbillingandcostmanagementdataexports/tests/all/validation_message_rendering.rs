@@ -387,7 +387,264 @@ async fn a_request_inside_every_constraint_is_served() {
     );
 }
 
-/// Table names that miss the catalog in every way a name can.
+/// A clause for a value refused for exceeding its member's `@length` MAXIMUM: the member
+/// path and the bound, with no value half at all — the fault being the size of that value,
+/// which a message saying it is too long does not carry.
+fn withheld_length_clause(path: &str, max: usize) -> String {
+    format!(
+        "Value at '{path}' failed to satisfy constraint: Member must have length less than or equal to {max}"
+    )
+}
+
+/// A clause for a value refused for falling UNDER a `@length` minimum, which states the
+/// value the caller submitted like every other class — the contrast that shows the rule
+/// above is about the ceiling and not about the member or its position.
+fn stated_floor_clause(value: &str, path: &str, min: usize) -> String {
+    clause(
+        value,
+        path,
+        &format!("Member must have length greater than or equal to {min}"),
+    )
+}
+
+/// The over-long values, each distinctive enough that its presence anywhere in a refusal is
+/// unambiguous. The bounds are the model's: `ResourceTagKey` `@length 1..128`,
+/// `ResourceTagValue` `@length 0..256`, `Export$Name` `@length 1..128`,
+/// `Export$Description` `@length 0..1024`, `Arn` `@length 20..2048`
+/// (smithy_query shapes `ResourceTag`, `Export`, `Arn`).
+const TAG_KEY_MAX: usize = 128;
+const TAG_VALUE_MAX: usize = 256;
+const EXPORT_NAME_MAX: usize = 128;
+const DESCRIPTION_MAX: usize = 1024;
+const ARN_MAX: usize = 2048;
+
+/// An ARN one character past `Arn`'s `@length` maximum that still satisfies its `@pattern`,
+/// so the only requirement it breaks is the ceiling.
+fn overlong_arn() -> String {
+    let head = format!(
+        "{}/",
+        ::engine::emulator_arn("bcm-data-exports", "us-east-1", "export")
+    );
+    let tail = ARN_MAX + 1 - head.chars().count();
+    format!("{head}{}", "a".repeat(tail))
+}
+
+/// The refused requests whose value is past a `@length` maximum, for the export `arn`.
+fn over_the_ceiling_rows(arn: &str) -> Vec<Row> {
+    let valid_query = "SELECT identity_line_item_id FROM COST_AND_USAGE_REPORT";
+    let long_key = "z".repeat(TAG_KEY_MAX + 1);
+    let other_long_key = "y".repeat(TAG_KEY_MAX + 1);
+    let long_value = "q".repeat(TAG_VALUE_MAX + 1);
+
+    vec![
+        // The recorded case: a 129-character key as the SECOND of two entries.
+        Row {
+            label: "a tag key one past its ceiling, second of two",
+            operation: "TagResource",
+            body: json!({
+                "ResourceArn": arn,
+                "ResourceTags": [
+                    { "Key": "region-team", "Value": "west" },
+                    { "Key": long_key, "Value": "over" },
+                ],
+            }),
+            clauses: vec![withheld_length_clause(
+                "resourceTags.2.member.key",
+                TAG_KEY_MAX,
+            )],
+        },
+        // The same constraint at another position: the path's index is the only part of the
+        // clause that follows the request.
+        Row {
+            label: "a tag key one past its ceiling, the only entry",
+            operation: "TagResource",
+            body: json!({
+                "ResourceArn": arn,
+                "ResourceTags": [{ "Key": long_key, "Value": "over" }],
+            }),
+            clauses: vec![withheld_length_clause(
+                "resourceTags.1.member.key",
+                TAG_KEY_MAX,
+            )],
+        },
+        Row {
+            label: "two tag keys past their ceiling, first and third of three",
+            operation: "TagResource",
+            body: json!({
+                "ResourceArn": arn,
+                "ResourceTags": [
+                    { "Key": other_long_key, "Value": "over" },
+                    { "Key": "region-team", "Value": "west" },
+                    { "Key": long_key, "Value": "over" },
+                ],
+            }),
+            clauses: vec![
+                withheld_length_clause("resourceTags.1.member.key", TAG_KEY_MAX),
+                withheld_length_clause("resourceTags.3.member.key", TAG_KEY_MAX),
+            ],
+        },
+        // The tag VALUE's own ceiling: a different member, a different bound, one rule.
+        Row {
+            label: "a tag value one past its ceiling",
+            operation: "TagResource",
+            body: json!({
+                "ResourceArn": arn,
+                "ResourceTags": [{ "Key": "region-team", "Value": long_value }],
+            }),
+            clauses: vec![withheld_length_clause(
+                "resourceTags.1.member.value",
+                TAG_VALUE_MAX,
+            )],
+        },
+        // The element of a list of plain strings, on the operation that takes one.
+        Row {
+            label: "an untagged key one past its ceiling",
+            operation: "UntagResource",
+            body: json!({ "ResourceArn": arn, "ResourceTagKeys": [long_key] }),
+            clauses: vec![withheld_length_clause(
+                "resourceTagKeys.1.member",
+                TAG_KEY_MAX,
+            )],
+        },
+        // Members of other operations, at other depths, so the rule is the service's and
+        // not the tag surface's.
+        Row {
+            label: "an export name one past its ceiling",
+            operation: "CreateExport",
+            body: json!({
+                "Export": export_with(&"N".repeat(EXPORT_NAME_MAX + 1), valid_query),
+            }),
+            clauses: vec![withheld_length_clause("export.name", EXPORT_NAME_MAX)],
+        },
+        Row {
+            label: "an export description one past its ceiling",
+            operation: "CreateExport",
+            body: {
+                let mut export = export_with("described_export", valid_query);
+                export["Description"] = json!("d".repeat(DESCRIPTION_MAX + 1));
+                json!({ "Export": export })
+            },
+            clauses: vec![withheld_length_clause(
+                "export.description",
+                DESCRIPTION_MAX,
+            )],
+        },
+        Row {
+            label: "an ARN one past its ceiling, on a read",
+            operation: "GetExport",
+            body: json!({ "ExportArn": overlong_arn() }),
+            clauses: vec![withheld_length_clause("exportArn", ARN_MAX)],
+        },
+    ]
+}
+
+/// The refused requests whose value is UNDER a `@length` minimum — the same members and the
+/// same positions, stated WITH the value the caller submitted.
+fn under_the_floor_rows(arn: &str) -> Vec<Row> {
+    vec![
+        Row {
+            label: "an empty tag key, second of two",
+            operation: "TagResource",
+            body: json!({
+                "ResourceArn": arn,
+                "ResourceTags": [
+                    { "Key": "region-team", "Value": "west" },
+                    { "Key": "", "Value": "under" },
+                ],
+            }),
+            clauses: vec![stated_floor_clause("", "resourceTags.2.member.key", 1)],
+        },
+        Row {
+            label: "an empty untagged key",
+            operation: "UntagResource",
+            body: json!({ "ResourceArn": arn, "ResourceTagKeys": [""] }),
+            clauses: vec![stated_floor_clause("", "resourceTagKeys.1.member", 1)],
+        },
+    ]
+}
+
+/// RULE: a constraint clause of this service echoes the value the request carried at the
+/// member it names, EXCEPT where that value was refused for exceeding the member's `@length`
+/// maximum — the clause then names the member path and the bound alone, because the fault IS
+/// the size of a value the sentence would otherwise have to carry. A COLLECTION over the same
+/// bound is refused for how many elements it holds rather than for the size of one value, so
+/// it keeps the elements the caller sent (the `resourceTags` rows of the table above), and
+/// every other class keeps its value, a `@length` FLOOR at the very same member included.
+///
+/// The rows differ along what the rule generalises over: which member carries the value (a
+/// tag key, a tag value, an export name, a description, an ARN), how deep it sits (a
+/// top-level member, one inside a structure, one inside a list element, an element that is
+/// itself the value), its 1-based position in that list, how many values one request breaks,
+/// and which bound each member declares — never along the identity of a value.
+#[tokio::test]
+async fn a_value_past_its_length_ceiling_is_refused_without_being_echoed() {
+    let client = Client::new();
+    let arn = crate::tagging::untagged_export(&client, "length_ceiling_export").await;
+    client
+        .ok(
+            "TagResource",
+            &json!({
+                "ResourceArn": &arn,
+                "ResourceTags": [{ "Key": "region-team", "Value": "west" }],
+            }),
+        )
+        .await;
+    let before = crate::tagging::listed_tags(&client, "before any refusal", &arn).await;
+
+    for row in over_the_ceiling_rows(&arn)
+        .into_iter()
+        .chain(under_the_floor_rows(&arn))
+    {
+        let case = row.label;
+        let (status, body) = client.call(row.operation, &row.body).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected HTTP 400 ValidationException, got {status} with {body}"
+        );
+        let message = body["Message"]
+            .as_str()
+            .or_else(|| body["message"].as_str())
+            .unwrap_or_else(|| panic!("case {case:?}: the refusal must carry a Message: {body}"))
+            .to_string();
+        let expected = match row.clauses.len() {
+            1 => format!("1 validation error detected: {}", row.clauses[0]),
+            n => format!("{n} validation errors detected: {}", row.clauses.join("; ")),
+        };
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+        // A refused request applies none of its tags.
+        let after = crate::tagging::listed_tags(&client, case, &arn).await;
+        assert_eq!(
+            after, before,
+            "case {case:?}: a refused request must leave the tag set as it was, got {after:?}"
+        );
+    }
+
+    // And the member's own ceiling is where the refusal starts: the same request with a key
+    // AT the bound is served, so nothing above refuses every long value.
+    let at_the_bound = "z".repeat(TAG_KEY_MAX);
+    client
+        .ok(
+            "TagResource",
+            &json!({
+                "ResourceArn": &arn,
+                "ResourceTags": [
+                    { "Key": "region-team", "Value": "west" },
+                    { "Key": &at_the_bound, "Value": "over" },
+                ],
+            }),
+        )
+        .await;
+    let after = crate::tagging::listed_tags(&client, "a key at the bound", &arn).await;
+    assert_eq!(
+        after.get(&at_the_bound).map(String::as_str),
+        Some("over"),
+        "case \"a key at the bound\": a key of exactly {TAG_KEY_MAX} characters must be stored, got {after:?}"
+    );
+}
 fn unknown_table_names() -> Vec<String> {
     let mut names = vec![
         // The recorded case.

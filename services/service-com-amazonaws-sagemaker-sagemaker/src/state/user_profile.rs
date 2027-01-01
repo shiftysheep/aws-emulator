@@ -245,16 +245,18 @@ pub struct UserProfile {
     pub single_sign_on_user_identifier: Option<String>,
     pub single_sign_on_user_value: Option<String>,
     /// The `UserSettings` this profile carries: the collection its CREATE carried — or, once an
-    /// update has replaced it, the one that update sent — stored exactly as it arrived
+    /// update has replaced it, the one that update sent — as the write stores it
     /// ([`stored_user_profile_settings`]), and `None` for a profile no write ever gave settings.
     ///
-    /// Nothing is resolved into it: every member under `UserSettings` is an optional input the
-    /// CALLER states and the model gives it no default, so a reader reports the collection the
-    /// profile was given, omits a member nothing gave it, and reports NO collection at all for
-    /// a profile that carries none — which is how a client tells a profile that overrides its
-    /// domain's defaults from one that inherits them. (A DOMAIN's `DefaultUserSettings` is a
-    /// different member: it is required on that create, and the members SageMaker resolves for
-    /// a domain are resolved there — [`resolved_default_user_settings`].)
+    /// Every member the CALLER states is kept exactly as it arrived, and the one member
+    /// SageMaker resolves for a profile is resolved by that write (`AutoMountHomeEFS`, which a
+    /// profile stating none reports as the domain's own value). A reader reports the collection
+    /// the profile carries, omits a member nothing gave it and resolved nothing for, and reports
+    /// NO collection at all for a profile that carries none — which is how a client tells a
+    /// profile that overrides its domain's defaults from one that inherits them. (A DOMAIN's
+    /// `DefaultUserSettings` is a different member: it is required on that create, and the
+    /// members SageMaker resolves for a domain are resolved there —
+    /// [`resolved_default_user_settings`].)
     pub user_settings: Option<UserSettings>,
     /// The POSIX identity this profile's home directory in the domain's EFS volume is owned
     /// by, i.e. the `HomeEfsFileSystemUid` a reader reports. Allocated once by the create out

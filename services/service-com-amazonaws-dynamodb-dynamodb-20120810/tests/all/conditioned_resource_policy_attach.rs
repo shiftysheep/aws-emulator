@@ -339,7 +339,11 @@ struct DocumentCase {
 #[tokio::test]
 async fn a_document_is_judged_by_its_unconditioned_statements() {
     let router = emulator();
-    create_active_table(&router, "Documents", &[("pk", "HASH", "S")]).await;
+    // The ARN the statements below are written over; each row attaches its document to a
+    // TABLE OF ITS OWN and the ARN is rewritten to that table's, because a document that
+    // denies a policy-management action in every request context is one the service holds the
+    // caller to — the table it is attached to takes no further policy call of that kind, so
+    // rows sharing a table would lock each other out.
     let arn = table_arn("Documents");
     let condition = json!({"StringEquals": {"aws:RequestedRegion": "eu-west-1"}});
     let conditioned_management = deny(
@@ -388,13 +392,19 @@ async fn a_document_is_judged_by_its_unconditioned_statements() {
         },
     ];
 
-    for DocumentCase {
-        case,
-        statements,
-        needs_confirmation,
-    } in cases
+    for (
+        row,
+        DocumentCase {
+            case,
+            statements,
+            needs_confirmation,
+        },
+    ) in cases.into_iter().enumerate()
     {
-        let policy = document(statements);
+        let table = format!("Documents{row}");
+        create_active_table(&router, &table, &[("pk", "HASH", "S")]).await;
+        let arn = table_arn(&table);
+        let policy = document(statements).replace(&table_arn("Documents"), &arn);
         let (status, body) = call(
             &router,
             "PutResourcePolicy",
@@ -459,15 +469,30 @@ async fn a_document_is_judged_by_its_unconditioned_statements() {
                 "case {case}: the reader reports the attach's revision id, got {read}"
             );
         }
-        ok(
+        // The row's document is removed where it does not deny the caller that removal: an
+        // unconditioned management deny is the lockout the confirmation above was for, so the
+        // service holds the caller to it. Each row carries a table of its own, so nothing is
+        // left over either way.
+        let (status, removed) = call(
             &router,
             "DeleteResourcePolicy",
-            json!({"ResourceArn": arn}),
+            &json!({"ResourceArn": arn}),
         )
         .await;
-        // The removal is asynchronous too, so the next row starts from a resource the
-        // reader reports no policy for.
-        wait_for_policy_application(&router, &arn, None).await;
+        if needs_confirmation {
+            assert_eq!(
+                (status, error_code(&removed).as_str()),
+                (400, "AccessDeniedException"),
+                "case {case}: the document the caller confirmed holds it to the removal too, \
+                 got {status} {removed}"
+            );
+        } else {
+            assert_eq!(
+                status, 200,
+                "case {case}: a document that denies no management action is removed, got \
+                 {status} {removed}"
+            );
+        }
     }
 }
 

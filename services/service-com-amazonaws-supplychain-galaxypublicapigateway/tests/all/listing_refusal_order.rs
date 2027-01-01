@@ -5,12 +5,13 @@
 //! emulator's front door uses — so every assertion is about what a real client observes.
 //!
 //! RULE under test: on an instance-scoped call the MODELLED constraints of the request are
-//! held first, then the addressed instance is authorized and whatever container the URI
-//! addresses the resource inside of is looked up, and only then are the rules the HANDLER
-//! itself states about values of the request (a page size below the minimum the service
-//! publishes, a `nextToken` the listing did not issue) asked at all — so a request whose
-//! address names nothing is answered as that address failure, never as a value to correct in
-//! a request that could not have been served either way.
+//! held first — the page size's own minimum among them, whichever listing is asked — then the
+//! addressed instance is authorized and whatever container the URI addresses the resource
+//! inside of is looked up, and only then are the rules the HANDLER itself states about values
+//! of the request asked at all (a `nextToken` the listing did not issue, and the page size's
+//! MAXIMUM on the one listing whose recorded refusals put it after the address). So a request
+//! whose address names nothing is answered as that address failure, never as a value to
+//! correct in a request that could not have been served either way.
 //!
 //! The table spans what the rule generalises over: every instance-scoped listing of this
 //! service (five of them, over three URI shapes — instance-scoped, namespace-scoped and
@@ -19,8 +20,8 @@
 //! `@range(min: 1)` for `DataLakeNamespaceMaxResults`, `DataIntegrationEventMaxResults` and
 //! `DataIntegrationFlowExecutionMaxResults`, each `max: 20`), which part of the address is
 //! unresolvable (the instance, or the container inside an authorized instance), and which
-//! value of the request is the one at fault (a page size under the published minimum, one
-//! over the published maximum, a forged token, or nothing at all).
+//! value of the request is the one at fault (a page size under its member's minimum, one over
+//! its maximum, a forged token, or nothing at all).
 
 use std::sync::Arc;
 
@@ -32,11 +33,11 @@ use smithy_server_runtime::MultiServiceRouter;
 /// The region these cases sign for.
 const REGION: &str = "us-east-1";
 
-/// The page size this service PUBLISHES for every listing, whatever the listing's own
-/// page-size shape states as its minimum (`crate::service::validation`). Written out HERE
-/// rather than read from the crate: the bound a refusal quotes is the requirement, so a drift
-/// in the constant the handler answers from fails this suite instead of travelling with it.
-const PUBLISHED_MIN_MAX_RESULTS: i64 = 1;
+/// The bounds of a page every listing of this service is held to, as each listing's own
+/// page-size shape declares its `@range`: the minimum differs per shape (see [`LISTINGS`]) and
+/// the maximum is twenty for every one of them. Written out HERE rather than read from the
+/// crate: the bound a refusal quotes is the requirement, so a drift in the constant the handler
+/// answers from fails this suite instead of travelling with it.
 const PUBLISHED_MAX_MAX_RESULTS: i64 = 20;
 
 /// The sentence a paginated read refuses a `nextToken` it did not issue with.
@@ -248,38 +249,49 @@ struct Listing {
     operation: &'static str,
     /// The URI of the listing, for an instance whose id is substituted for `{instance}`.
     path: &'static str,
-    /// The minimum the listing's OWN page-size shape declares, which is what the boundary
-    /// walk holds `maxResults` to before any handler runs.
+    /// The minimum the listing's OWN page-size shape declares, which is what a page size
+    /// under it is refused by — before the call's address is resolved, whichever listing it
+    /// is.
     modelled_minimum: i64,
+    /// Whether this listing judges the page size's MAXIMUM only once the call's address has
+    /// resolved, so a page size past it on an unknown instance is answered as the
+    /// authorization failure.
+    judges_the_maximum_after_the_address: bool,
 }
 
 /// Every instance-scoped listing of this service, with the page-size minimum its own shape
-/// declares (from the model's `@range` on each page-size shape).
+/// declares (from the model's `@range` on each page-size shape) and where its maximum is
+/// judged.
 const LISTINGS: &[Listing] = &[
     Listing {
         operation: "ListDataIntegrationFlows",
         path: "/api/data-integration/instance/{instance}/data-integration-flows",
         modelled_minimum: 0,
+        judges_the_maximum_after_the_address: true,
     },
     Listing {
         operation: "ListDataLakeDatasets",
         path: "/api/datalake/instance/{instance}/namespaces/default/datasets",
         modelled_minimum: 0,
+        judges_the_maximum_after_the_address: false,
     },
     Listing {
         operation: "ListDataLakeNamespaces",
         path: "/api/datalake/instance/{instance}/namespaces",
         modelled_minimum: 1,
+        judges_the_maximum_after_the_address: false,
     },
     Listing {
         operation: "ListDataIntegrationEvents",
         path: "/api-data/data-integration/instance/{instance}/data-integration-events",
         modelled_minimum: 1,
+        judges_the_maximum_after_the_address: false,
     },
     Listing {
         operation: "ListDataIntegrationFlowExecutions",
         path: "/api-data/data-integration/instance/{instance}/data-integration-flows/a-flow/executions",
         modelled_minimum: 1,
+        judges_the_maximum_after_the_address: false,
     },
 ];
 
@@ -292,8 +304,8 @@ impl Listing {
 
 /// RULE: a request addressed to an instance this account does not hold is answered as the
 /// authorization failure, whatever this service's OWN rules would have said about the page
-/// size or the token it carries — while a value the MODEL itself constrains is still refused
-/// before the instance is authorized at all.
+/// size or the token it carries — while a value a MODELLED constraint the boundary walk
+/// applies refuses is still refused before the instance is authorized at all.
 #[tokio::test]
 async fn an_unresolvable_instance_outranks_every_rule_a_listing_states_itself() {
     let emulator = Emulator::new();
@@ -301,25 +313,20 @@ async fn an_unresolvable_instance_outranks_every_rule_a_listing_states_itself() 
     for listing in LISTINGS {
         let path = listing.path_for(UNKNOWN_INSTANCE);
 
-        // A page size under the PUBLISHED minimum: a rule the handler states, so it is asked
-        // after the instance is authorized — unless the listing's own shape declares that
-        // minimum too, in which case the boundary walk refuses the value first (step 1).
-        let under = PUBLISHED_MIN_MAX_RESULTS - 1;
+        // A page size BELOW the listing's own modelled minimum: a requirement about the
+        // request, answered before the address is resolved whichever listing is asked.
+        let under = listing.modelled_minimum - 1;
         let case = format!(
             "{}: maxResults={under} on an unknown instance",
             listing.operation
         );
-        let expected = if listing.modelled_minimum > under {
-            Refusal::value(
-                "maxResults",
-                &format!(
-                    "Member must have value greater than or equal to {}",
-                    listing.modelled_minimum
-                ),
-            )
-        } else {
-            Refusal::authorization(&path, UNKNOWN_INSTANCE)
-        };
+        let expected = Refusal::value(
+            "maxResults",
+            &format!(
+                "Member must have value greater than or equal to {}",
+                listing.modelled_minimum
+            ),
+        );
         let (status, body) = emulator.list(&path, &format!("maxResults={under}")).await;
         assert_refused(&case, status, &body, &expected);
 
@@ -334,8 +341,8 @@ async fn an_unresolvable_instance_outranks_every_rule_a_listing_states_itself() 
             &Refusal::authorization(&path, UNKNOWN_INSTANCE),
         );
 
-        // Both at once: whichever of the handler's own rules would have fired, the address
-        // failure is what the caller is told, except where the walk refuses the page size.
+        // Both at once: the page size under the member's minimum is what the caller is told,
+        // the token being the handler's own rule and asked after the address resolves.
         let case = format!(
             "{}: maxResults={under} and a forged token on an unknown instance",
             listing.operation
@@ -345,25 +352,26 @@ async fn an_unresolvable_instance_outranks_every_rule_a_listing_states_itself() 
             .await;
         assert_refused(&case, status, &body, &expected);
 
-        // A page size the MODEL itself refuses: step 1 precedes the authorization, so this
-        // one is answered about the member even for an instance that does not exist.
+        // A page size PAST the maximum: answered about the member by every listing whose
+        // member the boundary walk still judges, and as the address failure by the one whose
+        // page size this service judges after the address resolves.
         let over = PUBLISHED_MAX_MAX_RESULTS + 1;
         let case = format!(
             "{}: maxResults={over} on an unknown instance",
             listing.operation
         );
-        let (status, body) = emulator.list(&path, &format!("maxResults={over}")).await;
-        assert_refused(
-            &case,
-            status,
-            &body,
-            &Refusal::value(
+        let expected = if listing.judges_the_maximum_after_the_address {
+            Refusal::authorization(&path, UNKNOWN_INSTANCE)
+        } else {
+            Refusal::value(
                 "maxResults",
                 &format!(
                     "Member must have value less than or equal to {PUBLISHED_MAX_MAX_RESULTS}"
                 ),
-            ),
-        );
+            )
+        };
+        let (status, body) = emulator.list(&path, &format!("maxResults={over}")).await;
+        assert_refused(&case, status, &body, &expected);
 
         // A page size nothing objects to, and none at all: the authorization failure alone.
         for query in ["", "maxResults=1", "maxResults=20"] {
@@ -392,8 +400,8 @@ async fn an_unresolvable_container_outranks_every_rule_a_listing_states_itself()
     let emulator = Emulator::new();
     let instance = emulator.given_instance("refusal-order-host").await;
 
-    // `ListDataLakeDatasets`, whose page-size shape states no minimum: the namespace's
-    // not-found is what a page size under the published minimum is answered with.
+    // `ListDataLakeDatasets`, whose page-size shape states a minimum of zero: the namespace's
+    // not-found is what a page size the member admits is answered with.
     let datasets =
         format!("/api/datalake/instance/{instance}/namespaces/{UNKNOWN_NAMESPACE}/datasets");
     let namespace_not_found = format!("Namespace {UNKNOWN_NAMESPACE} not exist");
@@ -414,8 +422,8 @@ async fn an_unresolvable_container_outranks_every_rule_a_listing_states_itself()
         );
     }
 
-    // `ListDataIntegrationFlowExecutions`, whose page-size shape states the published minimum
-    // itself: the flow's not-found is what every value the walk admits is answered with.
+    // `ListDataIntegrationFlowExecutions`, whose page-size shape states a minimum of one: the
+    // flow's not-found is what every value the walk admits is answered with.
     let executions = format!(
         "/api-data/data-integration/instance/{instance}/data-integration-flows/{UNKNOWN_FLOW}/executions"
     );
@@ -432,17 +440,17 @@ async fn an_unresolvable_container_outranks_every_rule_a_listing_states_itself()
     }
 }
 
-/// RULE: the published page-size minimum is still enforced — it is only asked LATER. Once the
-/// address resolves, a listing asking for fewer than one page entry is refused with this
-/// service's own constraint wording, and so is a token it did not issue.
+/// RULE: once the address resolves, the rules a listing states about the values of the
+/// request are answered — a page size outside the range its own member declares is refused
+/// with this service's own constraint wording, and so is a token it did not issue, while every
+/// page size that member admits is served.
 #[tokio::test]
 async fn a_resolved_address_is_where_a_listings_own_rules_are_answered() {
     let emulator = Emulator::new();
     let instance = emulator.given_instance("refusal-order-served").await;
 
-    // The two listings whose page-size shape understates the published minimum as zero, so a
-    // request CAN reach the handler's own rule: both URI shapes, instance- and
-    // namespace-scoped.
+    // The two listings whose page-size shape states a minimum of zero, so a page of nothing is
+    // a page they serve: both URI shapes, instance- and namespace-scoped.
     let rows: Vec<(&str, String, &str)> = vec![
         (
             "ListDataIntegrationFlows",
@@ -459,9 +467,9 @@ async fn a_resolved_address_is_where_a_listings_own_rules_are_answered() {
     ];
 
     for (operation, path, items) in rows {
-        let under = PUBLISHED_MIN_MAX_RESULTS - 1;
-        let case = format!("{operation}: maxResults={under} inside a resolved address");
-        let (status, body) = emulator.list(&path, &format!("maxResults={under}")).await;
+        let over = PUBLISHED_MAX_MAX_RESULTS + 1;
+        let case = format!("{operation}: maxResults={over} inside a resolved address");
+        let (status, body) = emulator.list(&path, &format!("maxResults={over}")).await;
         assert_refused(
             &case,
             status,
@@ -469,7 +477,7 @@ async fn a_resolved_address_is_where_a_listings_own_rules_are_answered() {
             &Refusal::value(
                 "maxResults",
                 &format!(
-                    "Member must have value greater than or equal to {PUBLISHED_MIN_MAX_RESULTS}"
+                    "Member must have value less than or equal to {PUBLISHED_MAX_MAX_RESULTS}"
                 ),
             ),
         );
@@ -487,9 +495,9 @@ async fn a_resolved_address_is_where_a_listings_own_rules_are_answered() {
             },
         );
 
-        // A page size inside the published bounds is served, at both of them: the move of the
-        // page-size judgement did not turn a good request into a refusal.
-        for size in [PUBLISHED_MIN_MAX_RESULTS, PUBLISHED_MAX_MAX_RESULTS] {
+        // Every page size the member admits is served, at both of its bounds: a page of
+        // nothing is a page, and the largest page is not refused at the top of the range.
+        for size in [0, PUBLISHED_MAX_MAX_RESULTS] {
             let case = format!("{operation}: maxResults={size} inside a resolved address");
             let (status, body) = emulator.list(&path, &format!("maxResults={size}")).await;
             assert_eq!(

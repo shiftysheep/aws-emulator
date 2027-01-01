@@ -58,6 +58,8 @@
 //!   hub.
 //! * `S3StorageConfig` (HubS3StorageConfig) — The Amazon S3 storage configuration for the
 //!   hub.
+//! * `SecurityConfig` (HubSecurityConfig) — The security configuration for the hub, including
+//!   the customer managed key that encrypts hub content.
 //! * `Tags` (TagList, len 0..50) — Any tags to associate with the hub.
 //!
 //! ## Output
@@ -152,6 +154,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // every write of this service that records a creator reads it. Resolved before the
         // store guard is taken, because the answer comes from the account's own records.
         let created_by = crate::state::caller_user_context(&*self.engine, ctx);
+        // The customer managed key the hub's content is encrypted under, as the service that
+        // HOLDS the key resolves the reference this request declared it with: a read of the
+        // hub reports the key ARN, whichever spelling the create used
+        // (`crate::state::hub_security`). Resolved here, before the store guard is taken,
+        // because the answer comes from that service's own records.
+        let security_config = crate::state::recorded_hub_security_config(
+            &*self.engine,
+            &region,
+            input.security_config.as_ref(),
+        );
 
         let mut store = state.lock();
         // A name already in use is refused, never overwritten: otherwise the caller reads
@@ -195,6 +207,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 display_name: input.hub_display_name,
                 search_keywords: input.hub_search_keywords,
                 s3_storage_config: input.s3_storage_config,
+                security_config,
                 status: crate::state::STATUS_CREATING.to_string(),
                 // Nothing failed: `FailureReason` reports a failed hub-content import,
                 // which a hub this call has just registered cannot have had.

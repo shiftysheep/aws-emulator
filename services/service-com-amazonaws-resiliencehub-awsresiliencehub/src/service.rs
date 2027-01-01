@@ -24,8 +24,9 @@
 //!   correctly. The default returns `None`, so every request resolves through the
 //!   generated routing table. Return `Some(op)` to route one yourself.
 //! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. The default returns `None`, keeping the framework's
-//!   wording. See the inline note on that method for how to reword.
+//!   before any handler ran. EDITED HERE: a value one of the rules this service's request
+//!   schema declares refused is stated as that validator's own bracketed report
+//!   ([`schema_findings`]) rather than in the AWS-wide counted envelope.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -53,6 +54,9 @@ pub mod error_type_locator;
 
 /// What the body of a failure this service answers carries.
 pub mod rest_json_error_body;
+
+/// How a value one of the rules this service's request schema declares refused is stated.
+pub mod schema_findings;
 
 use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 use std::sync::Arc;
@@ -164,14 +168,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // service reword it.
         //
         // This service does not state a constraint violation in the common AWS
-        // framework form that counts the errors and names the member: a value the
-        // model's own regular expression for its member does not admit is reported
-        // as a bracketed constraint report, one entry per violated member, naming
-        // the expression and the value — whichever operation and whichever member
-        // carried it. `crate::state::pattern_constraint_report` is where that
-        // report is built; it answers `None` for every other kind of violation, so
-        // those keep the framework's wording, which is what this service's
-        // handler-side refusals state too.
+        // framework form that counts the errors and names the member: it validates the
+        // request against the operation's modelled input as a SCHEMA and reports what that
+        // validation found as the validator's own bracketed list of findings, one per rule
+        // the request broke — whichever operation and whichever member carried the value.
+        // [`schema_findings`] is where that report is built; it answers `None` for a
+        // refusal it has no finding for, so those keep the framework's wording.
         //
         // The CODE is restated with the message, because a message without its
         // matching code is worse than leaving both alone: this service models
@@ -181,7 +183,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // An authentication refusal is the framework's 403 to word, not ours.
             return None;
         };
-        let message = crate::state::pattern_constraint_report(violations)?;
+        let message = schema_findings::constraint_report(violations)?;
         Some(Refused {
             code: crate::state::VALIDATION_EXCEPTION_CODE.to_string(),
             message,

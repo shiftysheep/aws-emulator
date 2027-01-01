@@ -845,6 +845,70 @@ impl Emulator {
         parsed
     }
 
+    /// Describe `function` as `description` and wait for the update that makes to settle,
+    /// which is what gives a following `PublishVersion` a snapshot of its own to freeze.
+    ///
+    /// "Lambda doesn't publish a version if the function's configuration and code haven't
+    /// changed since the last version", and what that rule compares is the FUNCTION's own code
+    /// and configuration: a description the publish REQUEST states overrides only the
+    /// description of a version that call publishes, so it cannot make an unchanged function
+    /// publishable. "During this time, you can't modify the function", so the window a previous
+    /// change opened is WAITED FOR on the function's own report rather than slept through. Only
+    /// meaningful on an [`Emulator::with_lambda`].
+    pub(crate) async fn lambda_describe_function(
+        &self,
+        case: &str,
+        function: &str,
+        description: &str,
+    ) {
+        self.lambda_describe_function_in(case, DEFAULT_REGION, function, description)
+            .await;
+    }
+
+    /// [`Emulator::lambda_describe_function`] addressed to `region`; see
+    /// [`Emulator::lambda_in`].
+    pub(crate) async fn lambda_describe_function_in(
+        &self,
+        case: &str,
+        region: &str,
+        function: &str,
+        description: &str,
+    ) {
+        /// How long the wait may take before it gives up — generous, because only the
+        /// CONDITION matters.
+        const SETTLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
+        /// How long to wait between two looks at the function.
+        const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(25);
+
+        let uri = format!("/2015-03-31/functions/{function}/configuration");
+        let giving_up = std::time::Instant::now() + SETTLE_DEADLINE;
+        loop {
+            let reported = self
+                .lambda_ok_in(case, region, "GET", &uri, Value::Null, 200)
+                .await;
+            let settled = reported["State"].as_str() == Some("Active")
+                && reported["LastUpdateStatus"].as_str() != Some("InProgress");
+            if settled {
+                break;
+            }
+            assert!(
+                ::std::time::Instant::now() < giving_up,
+                "setup {case:?}: AWS Lambda never reported {function:?} modifiable, last \
+                 {reported:?}"
+            );
+            tokio::time::sleep(LOOK_AGAIN).await;
+        }
+        self.lambda_ok_in(
+            case,
+            region,
+            "PUT",
+            &uri,
+            json!({ "Description": description }),
+            200,
+        )
+        .await;
+    }
+
     /// The version ONE invocation of `alias` on `function` resolves to, as Lambda
     /// reports it on `Invoke$ExecutedVersion` ("the version of the function that
     /// executed. When you invoke a function with an alias, this indicates which

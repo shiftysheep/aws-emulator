@@ -130,9 +130,9 @@ use crate::state::batch_translation::{
     MAX_PARALLEL_DATA_PER_JOB, MAX_STORED_JOBS, MAX_TARGET_LANGUAGES,
 };
 use crate::state::{
-    invalid_parameter_value, is_supported_language, request_region, resource_not_found,
-    service_state, terminology_not_found, unsupported_language_pair, WireRefusal,
-    AUTO_LANGUAGE_CODE, MAX_TERMINOLOGIES_PER_TRANSLATION, TERMINOLOGY_RESOURCE,
+    invalid_parameter_value, is_supported_language, named_key, request_region,
+    resource_not_found, service_state, terminology_not_found, unsupported_language_pair,
+    WireRefusal, AUTO_LANGUAGE_CODE, MAX_TERMINOLOGIES_PER_TRANSLATION, TERMINOLOGY_RESOURCE,
 };
 
 /// The member a refusal names when the job's target languages are what is
@@ -380,6 +380,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             target_language_codes: target_language_codes.clone(),
             terminologies,
             settings: input.settings.clone(),
+            // "The encryption key used to encrypt this object" (`smithy_query
+            // shape=EncryptionKey`): a job whose output location names a
+            // customer managed key writes every one of its objects sealed under
+            // that key.
+            output_encryption_key: named_key(input.output_data_config.encryption_key.as_ref())
+                .map(ToString::to_string),
         };
         // The Amazon S3 client is the workspace's ONE in-process construction
         // of it (`service_common::s3_client`), so this service configures that

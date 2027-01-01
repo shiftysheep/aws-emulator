@@ -2112,10 +2112,12 @@ async fn update_stream_refuses_each_class_its_model_declares() {
     }
 }
 
-/// RULE: the status of the stream record gates this write as it gates every other write
-/// of a stored stream — a record the store holds in any status other than `ACTIVE` is the
-/// modeled `ResourceInUseException` (HTTP 400) with this service's non-active sentence,
-/// and nothing of the record moves, not even for a request quoting its live token.
+/// RULE: the status of the stream record gates this write as it gates every write of a
+/// stored stream whose operation MODELS `ResourceInUseException` — a record the store
+/// holds in any status other than `ACTIVE` is that modeled failure (HTTP 400) with this
+/// service's non-active sentence, and nothing of the record moves, not even for a request
+/// quoting its live token. How far that census reaches is pinned by
+/// `stream_state_gate_scope`.
 ///
 /// The rows are the two non-terminal statuses a stream record carries, and the gate is
 /// read BEFORE the version guard, which is why each row quotes the token the reader

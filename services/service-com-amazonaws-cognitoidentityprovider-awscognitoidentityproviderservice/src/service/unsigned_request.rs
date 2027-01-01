@@ -56,6 +56,14 @@ pub const MISSING_CREDENTIAL_CLASS: &str = "MissingAuthenticationTokenException"
 /// nothing about this account.
 pub const MISSING_CREDENTIAL_MESSAGE: &str = "Missing Authentication Token";
 
+/// The HTTP status AWS answers that class with: a request that presented NO credential is a
+/// malformed REQUEST — the caller left a required presentation off — rather than an identity
+/// this endpoint refuses, so it earns the client-error status this API answers a request it
+/// cannot accept with, not the `403` an authorization denial carries. The class a client
+/// branches on is the same either way; the status is what separates "fix the request /
+/// refresh the credential chain" from "this principal may not do this".
+pub const MISSING_CREDENTIAL_STATUS: u16 = 400;
+
 /// How this endpoint words the authentication refusal of `req`, or `None` when the refusal is
 /// about a credential that WAS presented — an access key id that resolved to nothing, a
 /// signature that did not verify — which keeps the answer the layer below states for it.
@@ -123,7 +131,21 @@ impl<D: ErasedServiceDefinition> ErasedServiceDefinition for MissingCredentialDe
             ProtocolError::Unauthenticated { .. } => missing_credential_refusal(req),
             _ => None,
         };
-        self.inner.refusal_response(error, stated.or(chosen), req)
+        let restated = stated.is_some();
+        let mut response = self.inner.refusal_response(error, stated.or(chosen), req);
+        // The STATUS belongs to the class as well: the layer below renders every
+        // authentication refusal as the one an unaccepted identity earns, and a request that
+        // presented nothing is not one of those ([`MISSING_CREDENTIAL_STATUS`]). Only the
+        // status line is rewritten — the envelope, the class and the sentence stay as the
+        // protocol rendered them.
+        if restated {
+            if let Ok(status) =
+                ::aws_smithy_runtime_api::http::StatusCode::try_from(MISSING_CREDENTIAL_STATUS)
+            {
+                *response.status_mut() = status;
+            }
+        }
+        response
     }
 
     fn wire_protocol(&self, req: &RtRequest) -> WireProtocol<'_> {

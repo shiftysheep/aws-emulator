@@ -14,36 +14,47 @@
 //! (`/_aws/execute-api/{api-id}/{stage}/{resource-path}`, the prefixed path-style addressing
 //! `super::resolve` reads).
 //!
-//! ONE reading of the address this emulator SERVES a stage at, for every artifact that has to
-//! state one: the endpoint the request reached ([`announced_invoke_address`]), and the api's own
-//! `execute-api` host ([`execute_api_host`]) only for a client that addressed one of AWS's own
-//! hosts. An address a caller cannot reach is an artifact that points every client built from it
-//! away from the emulated API, which is why it follows the request. This data plane claims BOTH
-//! addressings — host-style on the api's own `execute-api` host as well as the prefixed
-//! path-style above — so either address reaches the stage.
+//! TWO readings, because an artifact either DESCRIBES the api's endpoint or is RUN against
+//! it:
 //!
-//! WHAT each artifact states of it follows what the artifact's READER does with the value, and
-//! the two forms are [`AnnouncedInvokeAddress`]'s own:
+//! * an artifact that DESCRIBES the endpoint — an exported OpenAPI definition, whose reader is
+//!   a code generator, a spec validator or a re-import — states the api's own DEFAULT
+//!   `execute-api` endpoint ([`default_invoke_address`]), composed from the api id and the
+//!   Region of the call and nothing of the request's own. That is the endpoint AWS documents
+//!   the api at, and its host's leading labels are what a reader recovers the api and the
+//!   Region from; a listener authority in its place describes no api at all. The address is one
+//!   this data plane claims host-style, so a client that resolves the name to this emulator
+//!   reaches the stage at exactly the stated URL;
+//! * an artifact a client RUNS — a generated client SDK, which dials the value with no name
+//!   resolution of its own — is bound to the address this emulator SERVES the stage at for the
+//!   request that asked for it ([`announced_invoke_address`]): the endpoint that request
+//!   reached, with the api named in the PATH behind the reserved prefix, and the api's own
+//!   `execute-api` host ([`execute_api_host`]) for a client that addressed one of AWS's own
+//!   hosts.
 //!
-//! * an artifact whose reader APPENDS the rest of the invoke path to the value — the endpoint a
+//! WHAT each member states of an address follows what the member can hold, and the two forms
+//! are [`AnnouncedInvokeAddress`]'s own:
+//!
+//! * a member whose reader APPENDS the rest of the invoke path to the value — the endpoint a
 //!   generated client SDK is bound to, and the ONE Server Object url of an exported 3.0
 //!   definition, which is "a URL to the target host" with the document's own `{basePath}`
-//!   variable under it — states the whole of it, the path that names the api on that address
+//!   variable under it — carries the whole of it, the path that names the api on that address
 //!   included ([`AnnouncedInvokeAddress::invoke_url`],
 //!   [`AnnouncedInvokeAddress::templated_invoke_url`], which `crate::ops::get_export` composes
 //!   that member with). So a definition identifies the api it describes, and a reader that
 //!   appends one base path to the url reaches this api's stage;
-//! * an artifact whose member carries a bare AUTHORITY and nothing else — an exported 2.0
+//! * a member that carries a bare AUTHORITY and nothing else — an exported 2.0
 //!   definition's `host`, which "MUST be the host only and does not include the scheme nor
-//!   sub-paths", beside that document's own `basePath` — states [`AnnouncedInvokeAddress::host`]
+//!   sub-paths", beside that document's own `basePath` — carries [`AnnouncedInvokeAddress::host`]
 //!   alone, because the member cannot carry a path at all. The invoke path a reader then writes
 //!   under such an address is `/{stage}/{resource-path}`, which this data plane resolves by the
 //!   STAGE the path names on the emulator's own endpoint (`super::resolve`) and host-style on
 //!   the api's own `execute-api` host, where the api travels in the leading label.
 //!
-//! So the two dialects of one export name the same served authority and each carries as much of
+//! So the two dialects of one export name the same authority and each carries as much of
 //! the address under it as its own member can hold; the contents of an exported definition are
 //! recorded behavior, the model documenting only that the payload IS the definition.
+
 
 use super::{EMULATOR_PATH_NAMESPACE, EXECUTE_API_LABEL};
 
@@ -85,6 +96,34 @@ impl AnnouncedInvokeAddress {
     #[must_use]
     pub fn templated_invoke_url(&self, scheme: &str, template: &str) -> String {
         format!("{scheme}://{}{}/{template}", self.host, self.path_prefix)
+    }
+}
+
+/// The DEFAULT invoke address of `api_id` in `region`: the api's OWN
+/// `{api-id}.execute-api.{region}.amazonaws.com` endpoint ([`execute_api_host`]), whose whole
+/// path space is that one api's invoke path — so nothing names the api under it and the
+/// address carries no port.
+///
+/// This is the address an artifact that DESCRIBES the api's endpoint states, whichever
+/// endpoint the request for that artifact arrived on: an exported API definition
+/// (`crate::ops::get_export`) describes "the default
+/// https://{api_id}.execute-api.{region}.amazonaws.com endpoint"
+/// (`RestApi$disableExecuteApiEndpoint`) the api answers at, and a reader of the document —
+/// a code generator, a spec validator, a re-import — recovers the api and the Region from
+/// the host's own leading labels. An address read off the request instead describes a
+/// listener rather than an api: the api id, the Region and the `execute-api` label are
+/// simply absent from it.
+///
+/// The address is one this data plane CLAIMS, host-style, so a client that resolves that
+/// name to this emulator reaches the stage at exactly the URL the document states
+/// (`super::api_id_of_host`). What an artifact a client RUNS is bound to is a different
+/// question — it is the address that client dials with no name resolution of its own, which
+/// is [`announced_invoke_address`].
+#[must_use]
+pub fn default_invoke_address(api_id: &str, region: &str) -> AnnouncedInvokeAddress {
+    AnnouncedInvokeAddress {
+        host: execute_api_host(api_id, region),
+        path_prefix: String::new(),
     }
 }
 
@@ -169,6 +208,69 @@ mod tests {
             .expect("the test request is well formed")
             .into_parts()
             .0
+    }
+
+    /// RULE: an artifact that DESCRIBES the api's endpoint states the api's own default
+    /// `execute-api` endpoint — the api id, the `execute-api` label and the Region as the
+    /// host's leading labels, no port and no path of this emulator's own — whatever endpoint
+    /// the request for that artifact arrived on.
+    #[test]
+    fn a_described_endpoint_is_the_apis_own_execute_api_endpoint() {
+        // The rows span what the reading generalises over: the api id and the Region, over
+        // several widths and spellings of each.
+        let cases: &[(&str, &str, &str)] = &[
+            ("the recorded case", "34uht5n183", "us-west-2"),
+            ("another api in another Region", "a1b2c3d4e5", "eu-central-1"),
+            ("a short id in a numbered Region", "ab", "ap-southeast-4"),
+            ("a numeric id", "0123456789", "us-east-1"),
+        ];
+        // Every endpoint a request for the artifact may have arrived at is irrelevant to it,
+        // which the end-to-end suite drives over the wire
+        // (`tests/all/stage_export_invoke_address.rs`).
+        for (case, api_id, region) in cases {
+            let address = default_invoke_address(api_id, region);
+            assert_eq!(
+                address.path_prefix, "",
+                "case {case:?}: expected no path of this emulator's own under the api's own \
+                 endpoint, got {:?}",
+                address.path_prefix
+            );
+            // The host's LEADING LABELS are the api id, the `execute-api` label and the
+            // Region: that is what a reader of the artifact recovers the api and the Region
+            // from.
+            let labels: Vec<&str> = address.host.split('.').collect();
+            assert_eq!(
+                labels.first().copied(),
+                Some(*api_id),
+                "case {case:?}: expected the api id as the host's first label, got {:?}",
+                address.host
+            );
+            assert_eq!(
+                labels.get(1).copied(),
+                Some(EXECUTE_API_LABEL),
+                "case {case:?}: expected the {EXECUTE_API_LABEL} label second, got {:?}",
+                address.host
+            );
+            assert_eq!(
+                labels.get(2).copied(),
+                Some(*region),
+                "case {case:?}: expected the Region third, got {:?}",
+                address.host
+            );
+            assert!(
+                !address.host.contains(':'),
+                "case {case:?}: expected no port on the api's own endpoint, got {:?}",
+                address.host
+            );
+            // The url an exported 3.0 Server Object carries: the api's own address with
+            // nothing but the document's own base-path variable under it.
+            let templated = address.templated_invoke_url(SCHEME, "{basePath}");
+            assert_eq!(
+                templated,
+                format!("{SCHEME}://{api_id}.{EXECUTE_API_LABEL}.{region}.amazonaws.com/{{basePath}}"),
+                "case {case:?}: expected the api's own templated server URL, got {templated:?}"
+            );
+        }
     }
 
     #[test]

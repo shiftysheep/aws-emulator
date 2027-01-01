@@ -103,10 +103,7 @@ pub fn modified_tunnel_option<E>(
         .or_else(|| held.pre_shared_key.clone());
     if let Some(pre_shared_key) = pre_shared_key.as_deref() {
         if !pre_shared_key_is_well_formed(pre_shared_key) {
-            return Err(invalid_vpn_option_form(
-                "preSharedKey",
-                &pre_shared_key_expectation(),
-            ));
+            return Err(invalid_pre_shared_key());
         }
     }
 

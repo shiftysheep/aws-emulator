@@ -1371,6 +1371,7 @@ fn the_idempotency_store_is_bounded() {
                 format!("CreatePolicy:token-{index:08}"),
                 format!("policy{index}"),
                 1,
+                format!("fingerprint-{index}"),
             );
         }
         assert_eq!(
@@ -1404,6 +1405,7 @@ fn the_idempotency_store_is_bounded() {
             "UpdatePolicy:same-token".to_string(),
             "policy1".to_string(),
             version,
+            "one-request".to_string(),
         );
     }
     assert_eq!(

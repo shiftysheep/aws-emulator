@@ -57,6 +57,14 @@ pub(crate) async fn given_function(emulator: &Emulator, name: &str, versions: us
         "case {name:?}: CreateFunction must succeed, got {status} {body:?}"
     );
     for version in 1..=versions {
+        // "Lambda doesn't publish a version if the function's configuration and code haven't
+        // changed since the last version", and what that compares is the FUNCTION's own code and
+        // configuration — so each version past the first follows a change to the function.
+        if version > 1 {
+            emulator
+                .lambda_describe_function(name, name, &format!("snapshot {version}"))
+                .await;
+        }
         let (status, body) = emulator
             .lambda(
                 "POST",

@@ -66,6 +66,14 @@ const RESOURCE_CPU: &str = "CPU";
 const MEMORY_RAN_OUT: &str = "RESOURCE:MEMORY";
 const CPU_RAN_OUT: &str = "RESOURCE:CPU";
 
+/// `Failure$detail` of a placement a host had no MEMORY for: what ran out, in the terms memory
+/// is measured in — the MiB the task asked of the host and the MiB the host had left of what its
+/// registration reported. Spelled out here rather than imported, so a wrong sentence in the
+/// implementation cannot make a row pass.
+fn memory_shortfall(requested: i64, available: i64) -> String {
+    format!("Insufficient memory available ({requested} requested, {available} available).")
+}
+
 /// The capacity the one launched instance gave the cluster, as the cluster REPORTS it.
 struct Host {
     /// The container-instance ARN `ListContainerInstances` reports, in the long form that
@@ -279,8 +287,12 @@ enum Outcome {
     /// host it goes on.
     Placed { memory: i64, cpu: i64 },
     /// The run is refused on the cluster's one candidate host, short of the resource whose
-    /// structured code this is.
-    Refused(&'static str),
+    /// structured code this is, with the `Failure$detail` that resource's shortfall is stated
+    /// in — and none for a resource Amazon ECS states no further detail about.
+    Refused {
+        reason: &'static str,
+        detail: Option<String>,
+    },
 }
 
 /// One row: the containers a revision declares, and what a run of it earns.
@@ -312,13 +324,19 @@ async fn a_container_sized_run_is_placed_only_on_capacity_the_host_has_left() {
             case: "one container's hard limit past the host's whole memory",
             family: "ctrhard",
             containers: vec![container("app", Some(host.memory + 1), None, 128)],
-            outcome: Outcome::Refused(MEMORY_RAN_OUT),
+            outcome: Outcome::Refused {
+                reason: MEMORY_RAN_OUT,
+                detail: Some(memory_shortfall(host.memory + 1, host.memory)),
+            },
         },
         Row {
             case: "one container's soft limit past the host's whole memory",
             family: "ctrsoft",
             containers: vec![container("app", None, Some(host.memory + 1), 128)],
-            outcome: Outcome::Refused(MEMORY_RAN_OUT),
+            outcome: Outcome::Refused {
+                reason: MEMORY_RAN_OUT,
+                detail: Some(memory_shortfall(host.memory + 1, host.memory)),
+            },
         },
         Row {
             case: "two containers whose hard limits sum past it, each fitting alone",
@@ -327,13 +345,22 @@ async fn a_container_sized_run_is_placed_only_on_capacity_the_host_has_left() {
                 container("app", Some(host.memory / 2 + 64), None, 64),
                 container("sidecar", Some(host.memory / 2 + 64), None, 64),
             ],
-            outcome: Outcome::Refused(MEMORY_RAN_OUT),
+            outcome: Outcome::Refused {
+                reason: MEMORY_RAN_OUT,
+                detail: Some(memory_shortfall(
+                    2 * (host.memory / 2 + 64),
+                    host.memory,
+                )),
+            },
         },
         Row {
             case: "one container asking more CPU units than the host registered",
             family: "ctrcpu",
             containers: vec![container("app", Some(128), None, host.cpu + 1024)],
-            outcome: Outcome::Refused(CPU_RAN_OUT),
+            outcome: Outcome::Refused {
+                reason: CPU_RAN_OUT,
+                detail: None,
+            },
         },
         Row {
             case: "a container whose soft limit fits though its hard limit does not",
@@ -374,12 +401,12 @@ async fn a_container_sized_run_is_placed_only_on_capacity_the_host_has_left() {
     // size rather than for what the row states.
     let (places_memory, places_cpu) =
         rows.iter()
-            .fold((0_i64, 0_i64), |(memory, cpu), row| match row.outcome {
+            .fold((0_i64, 0_i64), |(memory, cpu), row| match &row.outcome {
                 Outcome::Placed {
                     memory: wanted,
                     cpu: units,
                 } => (memory + wanted, cpu + units),
-                Outcome::Refused(_) => (memory, cpu),
+                Outcome::Refused { .. } => (memory, cpu),
             });
     assert!(
         host.memory >= places_memory && host.cpu >= places_cpu,
@@ -396,8 +423,8 @@ async fn a_container_sized_run_is_placed_only_on_capacity_the_host_has_left() {
         let tasks = list(&answered, "tasks", case);
         let failures = list(&answered, "failures", case);
 
-        match row.outcome {
-            Outcome::Refused(reason) => {
+        match &row.outcome {
+            Outcome::Refused { reason, detail } => {
                 // 200 with nothing placed: the run was a placement request the cluster could
                 // not satisfy, not a failed call.
                 assert_eq!(
@@ -418,9 +445,18 @@ async fn a_container_sized_run_is_placed_only_on_capacity_the_host_has_left() {
                     .unwrap_or_else(|| panic!("case {case:?}: the list holds one failure"));
                 assert_eq!(
                     failure["reason"].as_str(),
-                    Some(reason),
+                    Some(*reason),
                     "case {case:?}: expected the structured code {reason} of the resource that \
                      ran out, got {failure}"
+                );
+                // `Failure$detail` is "the details of the failure": what ran out, in the terms
+                // that resource is measured in — the MiB the task asked of the host and the MiB
+                // the host had left of what its registration reported.
+                assert_eq!(
+                    failure["detail"].as_str(),
+                    detail.as_deref(),
+                    "case {case:?}: expected the detail {detail:?} beside the reason, got \
+                     {failure}"
                 );
                 assert_eq!(
                     failure["arn"].as_str(),

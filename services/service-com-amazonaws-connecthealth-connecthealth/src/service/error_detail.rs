@@ -260,6 +260,19 @@ pub fn dataset_not_found_message(dataset_id: &str) -> String {
 /// door answers for the one member it judges itself.
 pub const REQUEST_VALIDATION_FAILED_MESSAGE: &str = "Request validation failed";
 
+/// The detail text of the `ValidationException` answered when the clinical text a medical
+/// coding job is started with measures past the ceiling the service enforces on it
+/// ([`crate::state::MAX_MEDICAL_CODING_TEXT_CHARS`]).
+///
+/// RECORDED behaviour: the sentence states the LIMIT and nothing else. The fixed text is
+/// `Text field exceeds maximum length of ` and ` characters`; the only value between them is
+/// the limit this service enforced, which is a number it compared rather than anything read
+/// off the request — the text itself is `@sensitive` and its length is a measurement of it,
+/// so neither reaches the refusal.
+pub fn text_over_limit_message(limit: usize) -> String {
+    format!("Text field exceeds maximum length of {limit} characters")
+}
+
 /// The word the patient-insights runtime endpoint names a KIND of insights job by, derived
 /// from the modelled `insightsType` the request carried.
 ///

@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! WHERE a Step Functions `Task` state's Amazon SQS integration call is ADDRESSED when the
-//! `QueueUrl` it names its target by carries no Region of its own — driven across Step
+//! `QueueUrl` it names its target by is one THIS EMULATOR minted — driven across Step
 //! Functions, IAM and Amazon SQS, mounted on ONE engine exactly as `core/router/src/lib.rs`
 //! mounts them, and borrowing the wiring `sfn_task_target_authorization` already owns.
 //!
 //! RULE: a request that addresses its target by a url names the queue that url's
-//! `/<accountId>/<QueueName>` path carries, in the Region its authority names, and the
-//! access request the call is subject to is over THAT queue's ARN; a url whose authority
-//! names no Region — which is every url this emulator mints for a client, since one endpoint
-//! here answers for every Region — addresses the queue of that name this emulator holds,
-//! preferring the caller's own Region where it holds one.
+//! `/<accountId>/<QueueName>` path carries, and the access request the call is subject to is
+//! over THAT queue's ARN; WHICH Region's queue of that name it is, is decided by the queues
+//! this emulator holds — preferring the caller's own Region where it holds one — because one
+//! endpoint here answers for every Region.
 //!
 //! So a `Task` state handed the url its client was given reaches the queue that url names
 //! whichever Region created it, the grant the role needs is the one on the ARN
@@ -20,8 +19,8 @@
 //! The tables span what the rule generalises over: the REGION the queue was created in (the
 //! execution's own and four others, from four continents), the integration FAMILY the `Task`
 //! names the send through and the member SPELLING each family writes, whether the caller's
-//! own Region holds a queue of the name as well (the one case where one url string names two
-//! queues), and — for the authorization half — which ARN the role's one grant names.
+//! own Region holds a queue of the name as well (the one case where two queues answer to one
+//! url form), and — for the authorization half — which ARN the role's one grant names.
 
 use std::time::{Duration, Instant};
 
@@ -192,18 +191,27 @@ impl Family {
     }
 }
 
-/// A url this emulator minted for a client carries no Region: it is an address of this
-/// process, which answers for every Region, so nothing of the Region can be read off it.
-fn names_no_region(url: &str, case: &str) {
+/// A url this emulator minted for a client leads back to THIS process: its host is Amazon
+/// SQS's service host for the queue's own Region written in the zone the address the create
+/// reached resolves in, carrying that address's port — never a host AWS publishes an endpoint
+/// at, which no client here could dial.
+fn addresses_this_emulator(url: &str, region: &str, case: &str) {
+    let root = format!("https://sqs.{region}.{EMULATOR_ZONE}:{EMULATOR_PORT}/");
     assert!(
-        url.starts_with(&format!("https://{EMULATOR_HOST}/")),
-        "case {case:?}: expected a url on the endpoint the create reached, got {url:?}"
+        url.starts_with(&root),
+        "case {case:?}: expected a url under {root:?}, got {url:?}"
     );
     assert!(
         !url.contains("amazonaws.com"),
-        "case {case:?}: expected a url naming no regional endpoint, got {url:?}"
+        "case {case:?}: expected a url naming no endpoint of AWS's own, got {url:?}"
     );
 }
+
+/// The zone the address this emulator is reached at resolves in — RFC 6761 reserves it for
+/// the loopback interface — and the port it is reached at, which is what a url it reports
+/// carries beside the service and the Region.
+const EMULATOR_ZONE: &str = "localhost";
+const EMULATOR_PORT: &str = "9297";
 
 /// A role whose one grant beyond its log writes is `sqs:SendMessage` on `resource`.
 async fn sending_role(
@@ -260,7 +268,7 @@ async fn a_send_by_a_region_less_url_reaches_the_queue_that_url_names() {
     for (index, (case, queue_region, family)) in rows.into_iter().enumerate() {
         let name = format!("by-url-{index}");
         let (url, arn) = queue_in(&router, queue_region, &name).await;
-        names_no_region(&url, case);
+        addresses_this_emulator(&url, queue_region, case);
         assert_eq!(
             arn,
             queue_arn(queue_region, &name),
@@ -303,12 +311,14 @@ async fn a_region_less_url_is_served_by_the_callers_own_region_when_it_holds_the
     let name = "held-in-both";
     let (near_url, near_arn) = queue_in(&router, REGION, name).await;
     let (far_url, far_arn) = queue_in(&router, "eu-central-1", name).await;
-    names_no_region(&near_url, case);
-    // The point of the row: both queues are addressed by one identical string, so nothing
-    // of the url tells them apart.
+    addresses_this_emulator(&near_url, REGION, case);
+    // The point of the row: the two queues differ only in the Region their urls name, and
+    // WHICH of them a url addresses here is decided by the account's own queues rather than
+    // by that Region.
     assert_eq!(
-        near_url, far_url,
-        "case {case:?}: expected one url to address both queues of the name"
+        near_url.replace(REGION, "<region>"),
+        far_url.replace("eu-central-1", "<region>"),
+        "case {case:?}: expected one url form for both queues of the name"
     );
 
     let role_arn = role(
@@ -398,7 +408,7 @@ async fn a_region_less_sends_access_request_is_over_the_far_queues_own_arn() {
     for (index, (case, queue_region, grant, allowed)) in rows.into_iter().enumerate() {
         let name = format!("authorized-by-url-{index}");
         let (url, far_arn) = queue_in(&router, queue_region, &name).await;
-        names_no_region(&url, case);
+        addresses_this_emulator(&url, queue_region, case);
         let statements = match grant {
             Grant::FarQueue => vec![logs_only(), allow("sqs:SendMessage", &far_arn)],
             Grant::NearName => vec![

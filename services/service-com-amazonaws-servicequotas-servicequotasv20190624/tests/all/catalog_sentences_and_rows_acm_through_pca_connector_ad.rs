@@ -188,8 +188,8 @@ const ROWS: &[PublishedRow] = &[
          virtual resources.",
     ),
     // payment-cryptography — a catalog this emulator served no row for: the COMBINED symmetric
-    // data-plane rate, metered by that plane's own call-count series rather than by one
-    // operation's, beside the key and alias planes counted at one allowance.
+    // and asymmetric data-plane rates, each metered by its own plane's call-count series rather
+    // than by one operation's, beside the key and alias planes counted at one allowance.
     published_row(
         "payment-cryptography",
         "L-B90266F0",
@@ -201,38 +201,71 @@ const ROWS: &[PublishedRow] = &[
         PAYMENT_CRYPTOGRAPHY_USAGE,
         "CryptographicOperationsSymmetric",
     )),
-    published_row("payment-cryptography", "L-23280857", "Keys", 2000.0),
-    published_row("payment-cryptography", "L-10DEBB19", "Aliases", 2000.0),
+    published_row(
+        "payment-cryptography",
+        "L-BBE04029",
+        "Combined rate of data plane requests (asymmetric)",
+        20.0,
+    )
+    .period(1, "SECOND")
+    .metered(call_count(
+        PAYMENT_CRYPTOGRAPHY_USAGE,
+        "CryptographicOperationsAsymmetric",
+    )),
+    published_row("payment-cryptography", "L-23280857", "Keys", 2000.0).describe(
+        "The maximum number of keys you can have in this account in the current Region, \
+         excluding deleted keys.",
+    ),
+    published_row("payment-cryptography", "L-10DEBB19", "Aliases", 2000.0).describe(
+        "The maximum number of aliases you can have in this account in the current Region.",
+    ),
     // pca-connector-ad — the second catalog this emulator served no row for: per-API rates
-    // published over a one-second window with no usage series at all.
+    // published over a one-second window with no usage series at all, each described by the
+    // sentence this connector words its whole rate class with.
     published_row(
         "pca-connector-ad",
         "L-046630BB",
         "Rate of GetTemplate requests",
         50.0,
     )
-    .period(1, "SECOND"),
+    .period(1, "SECOND")
+    .describe(
+        "The maximum number of GetTemplate requests that you can perform in this account in the \
+         current region per second.",
+    ),
     published_row(
         "pca-connector-ad",
         "L-64E52FB9",
         "Rate of UntagResource requests",
         50.0,
     )
-    .period(1, "SECOND"),
+    .period(1, "SECOND")
+    .describe(
+        "The maximum number of UntagResource requests that you can perform in this account in \
+         the current region per second.",
+    ),
     published_row(
         "pca-connector-ad",
         "L-EE597D84",
         "Rate of ListTagsForResource requests",
         50.0,
     )
-    .period(1, "SECOND"),
+    .period(1, "SECOND")
+    .describe(
+        "The maximum number of ListTagsForResource requests that you can perform in this account \
+         in the current region per second.",
+    ),
     published_row(
         "pca-connector-ad",
         "L-F6A7C5A2",
         "Rate of GetConnector requests",
         50.0,
     )
-    .period(1, "SECOND"),
+    .period(1, "SECOND")
+    .describe(
+        "The maximum number of GetConnector requests that you can perform in this account in the \
+         current region per second.",
+    ),
 ];
 
 /// RULE: each of these codes answers the quota published UNDER IT, with every member AWS

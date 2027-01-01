@@ -21,6 +21,13 @@
 //! handling of `from` (`constrain` clamps a field to the range its other fields allow,
 //! `reject` throws a `RangeError`), the order date arithmetic applies its units in (years,
 //! then months, then weeks and days), and the ISO 8601 forms each type is written in.
+//!
+//! A refusal is part of that API too, so each one here is WORDED as the runtime words it: a
+//! fixed reason sentence under the prefix the engine puts in front of every Temporal refusal,
+//! naming the field that is out of range and never the value that was refused, and telling a
+//! field read off TEXT apart from a field the caller handed over — which is what lets a
+//! handler tell an unreadable date string apart from a date naming a day its month does not
+//! have.
 
 /// The first Node release line whose build defines `Temporal` as a global, by the major
 /// version a `Runtime` identifier states.
@@ -95,6 +102,27 @@ pub(super) const TEMPORAL_SOURCE: &str = r##"
         return new RangeError(message);
     }
 
+    // A refusal the Temporal implementation itself raises: the runtime words every one of them
+    // as the reason sentence of the implementation behind the API, under the one prefix the
+    // engine puts in front of it, and the value that was refused appears in none of them.
+    function temporalError(reason) {
+        return rangeError('Temporal error: ' + reason);
+    }
+
+    // The refusal a FIELD the caller handed over gets when it falls outside the range its
+    // sibling fields allow, which is what `overflow: 'reject'` asks for: the field is named and
+    // the range it fell outside of is not spelled out.
+    function fieldRangeError(name) {
+        return temporalError(name + ' value is not in a valid range.');
+    }
+
+    // ... and the refusal the same field gets when it was READ OFF TEXT: a written value whose
+    // field is outside its range is refused while that text is being read, which is a refusal
+    // of the parsed field and not of the text's form.
+    function parsedRangeError(name) {
+        return temporalError('Parsed ' + name + ' value not in a valid range.');
+    }
+
     function typeError(message) {
         return new TypeError(message);
     }
@@ -134,11 +162,10 @@ pub(super) const TEMPORAL_SOURCE: &str = r##"
     function dateFields(year, month, day, overflow) {
         if (overflow === 'reject') {
             if (month < 1 || month > 12) {
-                throw rangeError('month must be between 1 and 12, got ' + String(month));
+                throw fieldRangeError('month');
             }
             if (day < 1 || day > daysInMonth(year, month)) {
-                throw rangeError('day must be between 1 and '
-                    + String(daysInMonth(year, month)) + ', got ' + String(day));
+                throw fieldRangeError('day');
             }
             return { year: year, month: month, day: day };
         }
@@ -161,8 +188,7 @@ pub(super) const TEMPORAL_SOURCE: &str = r##"
             var value = bounds[index][1];
             var highest = bounds[index][2];
             if (overflow === 'reject' && (value < 0 || value > highest)) {
-                throw rangeError(name + ' must be between 0 and ' + String(highest)
-                    + ', got ' + String(value));
+                throw fieldRangeError(name);
             }
             held[name] = clamped(value, 0, highest);
         }
@@ -195,10 +221,16 @@ pub(super) const TEMPORAL_SOURCE: &str = r##"
         var year = Number(held[1]);
         var month = Number(held[2]);
         var day = Number(held[3]);
-        // A date WRITTEN out states its own fields, so one naming a day the month does not
-        // have is not a date at all, whatever overflow was asked for.
-        if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
-            throw rangeError('cannot parse: ' + text);
+        // A date WRITTEN out states its own fields, so one naming a month the year does not have
+        // or a day the month does not have is refused whatever overflow was asked for — and it
+        // is refused as the FIELD that is out of range rather than as text that could not be
+        // read, because the text was read: the day of 30 February is a day the calendar does not
+        // have, not a date written in some form this reader does not know.
+        if (month < 1 || month > 12) {
+            throw parsedRangeError('month');
+        }
+        if (day < 1 || day > daysInMonth(year, month)) {
+            throw parsedRangeError('day');
         }
         return { year: year, month: month, day: day };
     }
@@ -212,8 +244,16 @@ pub(super) const TEMPORAL_SOURCE: &str = r##"
         var hour = Number(held[1]);
         var minute = held[2] === undefined ? 0 : Number(held[2]);
         var second = held[3] === undefined ? 0 : Number(held[3]);
-        if (hour > 23 || minute > 59 || second > 59) {
-            throw rangeError('cannot parse: ' + text);
+        // As with a written date: a time whose form was read and whose field is outside the
+        // clock's range is refused as that field, not as unreadable text.
+        if (hour > 23) {
+            throw parsedRangeError('hour');
+        }
+        if (minute > 59) {
+            throw parsedRangeError('minute');
+        }
+        if (second > 59) {
+            throw parsedRangeError('second');
         }
         return {
             hour: hour,

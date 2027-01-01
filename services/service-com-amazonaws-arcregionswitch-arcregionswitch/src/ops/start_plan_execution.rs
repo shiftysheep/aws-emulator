@@ -290,9 +290,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     if record.fingerprint != fingerprint {
                         return Err(StartPlanExecutionErrorModeled::ConflictException(
                             ConflictException {
+                                // AWS's sentence for the idempotency conflict, as it words
+                                // it: the member's own name, the rejected token in single
+                                // quotes, and the terminating period. The only variable
+                                // part is the `clientToken` the request carried.
                                 message: format!(
-                                    "The client token {token} was already used with different \
-                                     request parameters"
+                                    "The clientToken '{token}' was already used with \
+                                     different request parameters."
                                 ),
                                 resource_id: Some(key.1),
                                 resource_type: Some("PlanExecution".to_string()),

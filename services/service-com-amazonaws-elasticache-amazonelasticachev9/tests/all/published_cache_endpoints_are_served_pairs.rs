@@ -302,13 +302,12 @@ async fn every_published_cache_endpoint_is_an_address_this_emulator_serves_at_th
                      {address:?}",
                     row.case
                 );
-                // The PORT: the one the socket serving that endpoint was assigned, which is the
-                // port a client dials, since no socket of this process is bound on a port a
-                // request named.
+                // The PORT: the one that cache's engine accepts connections on, which every
+                // endpoint of the cache carries and which a client dials.
                 assert!(
                     port.parse::<u16>().is_ok_and(|port| port > 0),
-                    "case {:?}: {endpoint} must carry the port the socket serving it answers on, \
-                     got {port:?}",
+                    "case {:?}: {endpoint} must carry the port the cache's engine accepts \
+                     connections on, got {port:?}",
                     row.case
                 );
                 // And the pair answers: a client dialling exactly what it was handed reaches a
@@ -323,10 +322,10 @@ async fn every_published_cache_endpoint_is_an_address_this_emulator_serves_at_th
                     row.case
                 );
                 dialled += 1;
-                // Two caches of the account are never reached at one pair: each is served by a
-                // socket of its own, so the PAIR is what tells the endpoints of two caches apart.
-                // One cache publishing the same pair through two reads of the same endpoint is the
-                // point of the projection.
+                // Two caches of the account are never reached at one pair: each endpoint is
+                // published at an address of its own, so the PAIR is what tells the endpoints of
+                // two caches apart. One cache publishing the same pair through two reads of the
+                // same endpoint is the point of the projection.
                 let owner = across.entry(format!("{address}:{port}")).or_insert(row.id);
                 assert_eq!(
                     *owner, row.id,

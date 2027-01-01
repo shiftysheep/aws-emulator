@@ -84,37 +84,24 @@ pub fn decode_namespaced_list_page_token(
 /// enumerates — an applications list or a protocols list.
 ///
 /// It carries what the rules in this module need of such a record: which
-/// namespace of its collection the record belongs to, and the ARN it is stored
-/// under. The stored flag is what tells a Firewall Manager MANAGED list from a
-/// customer one, the same split [`namespaced_list_in_namespace`] resolves a
-/// single id in, so the page walk reads the namespace off the record exactly as
-/// a reader of one list does; the ARN is the key the record's entry in the
-/// ARN-keyed tag index is held by, which is what a delete has to drop with it.
+/// namespace of its collection the record belongs to. The stored flag is what
+/// tells a Firewall Manager MANAGED list from a customer one, the same split
+/// [`namespaced_list_in_namespace`] resolves a single id in, so the page walk
+/// reads the namespace off the record exactly as a reader of one list does.
 pub trait NamespacedListRecord {
     /// Whether this list is a Firewall Manager MANAGED (default) list.
     fn default_list(&self) -> bool;
-
-    /// The ARN this list is stored under.
-    fn list_arn(&self) -> &str;
 }
 
 impl NamespacedListRecord for AppsListRecord {
     fn default_list(&self) -> bool {
         self.default_list
     }
-
-    fn list_arn(&self) -> &str {
-        &self.list_arn
-    }
 }
 
 impl NamespacedListRecord for ProtocolsListRecord {
     fn default_list(&self) -> bool {
         self.default_list
-    }
-
-    fn list_arn(&self) -> &str {
-        &self.list_arn
     }
 }
 
@@ -139,8 +126,8 @@ pub fn namespaced_list_in_namespace<'store, Record: NamespacedListRecord>(
 }
 
 /// Remove the CUSTOMER list `list_id` names out of the collection `collection`
-/// selects in `store`, dropping its entry in the ARN-keyed tag index with it, and
-/// answer whether there was such a list — `false` leaves the store untouched.
+/// selects in `store`, taking the tags the record carries with it, and answer
+/// whether there was such a list — `false` leaves the store untouched.
 ///
 /// The ONE copy of the customer-delete rule every list collection's delete
 /// follows, so no two of them can disagree about what a customer may remove or
@@ -156,14 +143,12 @@ pub fn delete_customer_namespaced_list<Record: NamespacedListRecord>(
     list_id: &str,
 ) -> bool {
     let lists = collection(store);
-    let Some(arn) = namespaced_list_in_namespace(lists, list_id, false)
-        .map(|record| record.list_arn().to_string())
-    else {
+    if namespaced_list_in_namespace(lists, list_id, false).is_none() {
         return false;
-    };
+    }
+    // The record owns the list's tags, so removing it is what takes them: this
+    // store keeps no second copy of them to drop beside it.
     lists.remove(list_id);
-    // The record is gone, so the single index writer drops its entry.
-    store.refresh_tag_index(&arn);
     true
 }
 

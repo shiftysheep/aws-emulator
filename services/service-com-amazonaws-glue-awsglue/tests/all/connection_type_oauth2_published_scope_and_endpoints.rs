@@ -84,7 +84,8 @@ const CONNECTION_CREATION: &str = "CONNECTION_CREATION";
 const BODY: &str = "BODY";
 
 /// One connection type whose scopes this table reads: the access its own entry records for its
-/// token, which is the value the descriptor takes when a create states none.
+/// token, which is the value the descriptor takes when a create states none, and what that
+/// entry publishes about the member itself.
 struct ScopeRow {
     /// What the row is about.
     case: &'static str,
@@ -92,7 +93,23 @@ struct ScopeRow {
     connection_type: &'static str,
     /// The scopes that connector's own entry records, or `None` where it records none.
     scope: Option<&'static str>,
+    /// The label that entry publishes the member under: the member's own name unless the row
+    /// records the label the catalog gives the OAuth scopes.
+    display_name: &'static str,
+    /// Who supplies the value, as that entry publishes it: recorded per connector, which is why
+    /// a row publishing an access still states the access the CALLER may ask for instead.
+    supplied_by: &'static str,
 }
+
+/// The label the catalog publishes those scopes under for a connector whose row records one:
+/// the scopes of an OAuth2 authorization, named as the catalog names them.
+const RECORDED_OAUTH_SCOPES_DISPLAY_NAME: &str = "OAuth Scopes";
+
+/// The caller, who writes the value.
+const USER_INPUT: &str = "USER_INPUT";
+
+/// The service, which fills the value into the exchange for the caller to read.
+const READ_ONLY: &str = "READ_ONLY";
 
 /// One row per shape of recorded scope: a provider that separates its scopes with commas, one
 /// that separates them with spaces, one whose scopes are a single word, a table catalog whose
@@ -106,21 +123,31 @@ const SCOPE_ROWS: &[ScopeRow] = &[
             "openid,read_organizations,additional_info.projectedProductContext,\
              additional_info.job_function",
         ),
+        display_name: OAUTH_SCOPES_DISPLAY_NAME,
+        supplied_by: READ_ONLY,
     },
     ScopeRow {
         case: "a platform whose provider separates its scopes with spaces",
         connection_type: "ZENDESK",
         scope: Some("read write"),
+        display_name: OAUTH_SCOPES_DISPLAY_NAME,
+        supplied_by: READ_ONLY,
     },
     ScopeRow {
         case: "a sales platform whose access is one word",
         connection_type: "PIPEDRIVE",
         scope: Some("base"),
+        display_name: OAUTH_SCOPES_DISPLAY_NAME,
+        supplied_by: READ_ONLY,
     },
     ScopeRow {
         case: "a table catalog whose exchange authorizes the client application",
         connection_type: "DATABRICKSICEBERGRESTCATALOG",
         scope: Some("all-apis"),
+        // This row records the label and states the access as the CALLER's to ask for, over
+        // the access it publishes as the value a create that states none is served with.
+        display_name: RECORDED_OAUTH_SCOPES_DISPLAY_NAME,
+        supplied_by: USER_INPUT,
     },
     ScopeRow {
         case: "a connector the catalog publishes by the protocol it speaks",
@@ -129,25 +156,29 @@ const SCOPE_ROWS: &[ScopeRow] = &[
             "offline_access accounting.settings.read accounting.contacts.read \
              accounting.transactions.read accounting.reports.read",
         ),
+        display_name: OAUTH_SCOPES_DISPLAY_NAME,
+        supplied_by: READ_ONLY,
     },
     ScopeRow {
         case: "a platform whose entry records no scopes",
         connection_type: "ZOOM",
         scope: None,
+        display_name: OAUTH_SCOPES_DISPLAY_NAME,
+        supplied_by: USER_INPUT,
     },
     ScopeRow {
         case: "a catalog server whose entry records no scopes",
         connection_type: "ICEBERGRESTCATALOG",
         scope: None,
+        display_name: RECORDED_OAUTH_SCOPES_DISPLAY_NAME,
+        supplied_by: USER_INPUT,
     },
 ];
 
 /// The scopes of an OAuth2 connection type are published as the catalog publishes that member —
-/// one account of what a scope is, one label and travelling in the body of the exchange that
-/// asks for it — with the access the connection type's own entry records as the value it takes
-/// when a create states none. A type whose entry PUBLISHES that access supplies it itself and
-/// the caller reads it; one whose entry records none is authorized for the access the caller
-/// states, so for such a type the value is the caller's.
+/// one account of what a scope is, travelling in the body of the exchange that asks for it, under
+/// the label and as the kind of value that connector's own entry records — with the access the
+/// connection type's own entry records as the value it takes when a create states none.
 #[tokio::test]
 async fn the_scopes_of_an_oauth2_type_are_published_as_the_catalog_publishes_the_member() {
     let router = emulator();
@@ -156,16 +187,12 @@ async fn the_scopes_of_an_oauth2_type_are_published_as_the_catalog_publishes_the
         let case = row.case;
         let read = describe(&router, row.connection_type).await;
         let scope = &read["AuthenticationConfiguration"]["OAuth2Properties"]["Scope"];
-        // Who supplies the value follows whether this entry publishes the access its token is
-        // asked for.
-        let supplied_by = if row.scope.is_some() {
-            "READ_ONLY"
-        } else {
-            "USER_INPUT"
-        };
+        // Who supplies the value and the label it is published under are what that entry
+        // records for the member.
+        let supplied_by = row.supplied_by;
         assert_eq!(
             scope.get("DisplayName").and_then(Value::as_str),
-            Some(OAUTH_SCOPES_DISPLAY_NAME),
+            Some(row.display_name),
             "case {case:?}: expected the label the catalog publishes the scopes under, got {scope}"
         );
         assert_eq!(

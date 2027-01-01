@@ -14,7 +14,8 @@
 //! lowercase `message` member of the answered body, the one an SDK reads an error's text out of
 //! first (botocore fills `Error.Message` from `body.get("message", body.get("Message", ""))`),
 //! so a client is told the sentence and nothing wrapping it. The modelled `Message` beside it
-//! states that same sentence, so the two members cannot tell a client two different things.
+//! reports the catalog's own document stating that same sentence, so the two members cannot
+//! tell a client two different things.
 //!
 //! The sibling suites `asset_surface_refusal_sentences` and `catalog_entity_refusal_envelope`
 //! assert the rule across the OPERATIONS of that surface, each over ONE plainly absent
@@ -31,7 +32,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    call, carried_catalog_answer, constraint_message, emulator, error_code, error_message, ok,
+    call, carried_catalog_answer, carried_catalog_document, constraint_message, emulator,
+    error_code, ok, stated_message,
 };
 
 /// The class every refusal below is answered under, the one the two reads model for an
@@ -148,11 +150,13 @@ async fn assert_miss_states_its_sentence(
         "case {case:?}: expected a message of {} characters, got {reported:?}",
         sentence.len()
     );
-    // The modelled member states the same one sentence, so the two members cannot disagree.
+    // The modelled member reports the catalog's own document stating that same one sentence, so
+    // the two members cannot disagree.
+    let stated = carried_catalog_document(Some(sentence));
     assert_eq!(
-        error_message(&body),
-        sentence,
-        "case {case:?}: the modelled Message must state the same sentence {sentence:?}, \
+        stated_message(&body),
+        stated,
+        "case {case:?}: the modelled Message must report the document {stated:?}, \
          got {body}"
     );
 }

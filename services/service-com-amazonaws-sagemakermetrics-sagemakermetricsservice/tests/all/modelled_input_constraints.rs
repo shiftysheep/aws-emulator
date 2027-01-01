@@ -10,15 +10,17 @@
 //! `@pattern ^[a-z0-9](-*[a-z0-9]){0,119}$`, the "must be entirely lowercase" rule its
 //! documentation states) says about the value, and only a request that states NO name is
 //! refused whole with HTTP 400 `ValidationException` and the sentence `Invalid resource.`,
-//! ingesting nothing; and ONE DATA POINT whose own values lie outside what its modelled
-//! shape declares (`MetricName` `@length 1..255 @pattern ^.+$`, `Step` `@range min 0`)
-//! failed validation, so it is reported at its own index inside a 200 with the modelled code
-//! `VALIDATION_ERROR`, stores nothing, and leaves every sibling point of the same batch
-//! ingested.
+//! ingesting nothing; and the constraints ONE DATA POINT's own members declare
+//! (`MetricName` `@length 1..255 @pattern ^.+$`, `Step` `@range min 0`) refuse no point
+//! either: a point breaking one is ingested as sent and reads back at the coordinate it
+//! states, while a point this store cannot hold at all (one addressing no series, or naming
+//! something wider than the store's own key cap) is reported at its own index inside a 200
+//! with the modelled code `VALIDATION_ERROR`, storing nothing and leaving every sibling
+//! point of the same batch ingested.
 //!
 //! Every bound and expression a row is built from is the model's own, as
 //! `smithy_query(query="shape",shape="ExperimentEntityName,MetricName,Step,RawMetricData")`
-//! reports it; each is exercised AT the published bound and one past it.
+//! reports it; each is exercised AT the published bound and past it.
 //!
 //! The suite drives the real wire path (`MultiServiceRouter::dispatch` with a restJson1
 //! request), reads every ingested point back through `BatchGetMetrics`, and inspects the
@@ -381,17 +383,19 @@ enum Fate {
     Refused(&'static str),
 }
 
-/// RULE: one data point whose own values lie outside the constraints `RawMetricData`
-/// declares for them failed validation, so it is reported at its own index inside a 200
-/// with the modelled `VALIDATION_ERROR` code and stores nothing, while every sibling point
-/// of the same batch is ingested.
+/// RULE: the constraints `RawMetricData` declares for one data point's own values refuse no
+/// point of this partial-success batch \u2014 the point is ingested as sent and reads back at the
+/// coordinate it states \u2014 while a point that states no series to store its value under, or
+/// names something wider than this store holds, is reported at its own index inside a 200
+/// with the modelled `VALIDATION_ERROR` code and stores nothing, leaving every sibling point
+/// of the same batch ingested.
 ///
 /// The rows differ along which member carries the value (`MetricName`, `Step`), along the
-/// bound it is held to (a length at the modelled maximum of 255 characters and one past it,
-/// a range at the modelled minimum of 0 and one below it, each also far past the bound) and
-/// along what a member states at all \u2014 a `Step` the request omits states no value to judge,
-/// and a name of blanks is a name the modelled expression finds, so it is ingested like any
-/// other key while a name carrying no character at all is outside that expression.
+/// bound the model declares for it (a length at the modelled maximum of 255 characters and
+/// past it, a range at the modelled minimum of 0 and below it, each also far from the bound)
+/// and along what a member states at all \u2014 a `Step` the request omits states no value, a name
+/// of blanks is a key like any other, and a name carrying no character at all addresses no
+/// series.
 #[tokio::test]
 async fn a_data_point_outside_its_modelled_constraints_is_reported_at_its_own_index() {
     let (router, engine) = emulator_with_engine();
@@ -403,10 +407,12 @@ async fn a_data_point_outside_its_modelled_constraints_is_reported_at_its_own_in
     // and one character past it, and a step at that minimum and one below it.
     let at_max_length = "m".repeat(255);
     let past_max_length = "m".repeat(256);
-    // Far past the modelled maximum, and past the store's own name cap as well: the
-    // modelled bound is judged in front of the store, so this is a validation fault rather
-    // than a resource one.
-    let far_past_max_length = "m".repeat(4_097);
+    // Another name past that maximum, so the row carrying BOTH a long name and a step below
+    // the modelled minimum reads back a series of its own.
+    let past_max_length_too = "p".repeat(256);
+    // Past the STORE's own name cap, which is the one bound a name is still held to: the
+    // store cannot key a series by it, so that point is reported at its own index.
+    let past_the_store_cap = "m".repeat(4_097);
 
     // (case, the `MetricName` the point states, the `Step` it states, its fate)
     let cases: Vec<(&str, &str, Option<i32>, Fate)> = vec![
@@ -435,11 +441,11 @@ async fn a_data_point_outside_its_modelled_constraints_is_reported_at_its_own_in
             "a name one character past the modelled maximum length",
             &past_max_length,
             Some(4),
-            Fate::Refused("VALIDATION_ERROR"),
+            Fate::Ingested,
         ),
         (
-            "a name far past the modelled maximum length",
-            &far_past_max_length,
+            "a name past the store's own name cap",
+            &past_the_store_cap,
             Some(5),
             Fate::Refused("VALIDATION_ERROR"),
         ),
@@ -447,19 +453,19 @@ async fn a_data_point_outside_its_modelled_constraints_is_reported_at_its_own_in
             "one step below the modelled minimum",
             "negative-step",
             Some(-1),
-            Fate::Refused("VALIDATION_ERROR"),
+            Fate::Ingested,
         ),
         (
             "the most negative step the member's width holds",
             "most-negative-step",
             Some(i32::MIN),
-            Fate::Refused("VALIDATION_ERROR"),
+            Fate::Ingested,
         ),
         (
             "a name past the modelled length AND a step below the minimum",
-            &past_max_length,
+            &past_max_length_too,
             Some(-7),
-            Fate::Refused("VALIDATION_ERROR"),
+            Fate::Ingested,
         ),
         // `^.+$` is a run of one or more characters that are not line breaks, so a name of
         // blanks is a value every modelled constraint admits and a name carrying no
@@ -501,8 +507,7 @@ async fn a_data_point_outside_its_modelled_constraints_is_reported_at_its_own_in
             Fate::Ingested => {
                 assert!(
                     errors.is_empty(),
-                    "case {case:?}: a point within every modelled constraint is ingested, \
-                     got {errors:?}"
+                    "case {case:?}: a point this store can hold is ingested, got {errors:?}"
                 );
                 assert!(
                     store_holds_series(&engine, component, metric_name),

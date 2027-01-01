@@ -48,13 +48,20 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
 /// How this service's responses are written: the timestamp form a modelled body carries,
 /// and the framing an answer that carries no content states.
 pub mod iso8601_timestamps;
+
+/// This front door's AUDIT leg, in `service/management_events.rs`: every call this service
+/// serves — served and refused alike — is a management event of Amazon MQ, recorded in the
+/// account's event history where CloudTrail's `LookupEvents` reads it and published from that
+/// record onto the account's default event bus. It is wired in where the entry is built
+/// below, so every request that resolves a modelled operation is served through it.
+pub mod management_events;
 
 /// The log groups a broker read lists beside its modelled logs summary, which this
 /// model declares no member for.
@@ -66,7 +73,12 @@ pub mod broker_log_groups;
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated entry, behind the AUDIT wrapper: identity, protocol and every
+    /// framework-level error renderer are the generated ones untouched, and the routing table
+    /// is the audited one, whose keys are the same modelled operation names
+    /// ([`management_events`]) — so every layer that resolves an operation for a request
+    /// reaches the audited operation.
+    entry: management_events::AuditedDefinition<crate::ServiceDefinition<Eng>>,
     /// This service's wire protocol, built ONCE here because
     /// [`Service::override_protocol`] hands back a borrow of it.
     protocol: iso8601_timestamps::Iso8601TimestampRestJson,
@@ -78,7 +90,13 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            // Every modelled operation is served through this service's own management-event
+            // recorder (see [`management_events`]), so each call it serves is recorded in the
+            // account's event history and published from that record onto the default bus.
+            entry: management_events::AuditedDefinition::new(
+                crate::ServiceDefinition::new(Arc::clone(&engine)),
+                management_events::audited_table(&engine),
+            ),
             protocol: iso8601_timestamps::Iso8601TimestampRestJson::new(),
         }
     }

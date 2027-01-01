@@ -64,6 +64,9 @@ pub struct MintedTable {
     pub encryption: Option<TableEncryption>,
     /// The on-demand capacity ceilings in force for it.
     pub on_demand_throughput: OnDemandCeilings,
+    /// The settings-replication mode it is created with, or `None` for a create that named
+    /// none.
+    pub settings_replication_mode: Option<String>,
 }
 
 /// The stored table `minted` describes: the decisions it carries, and the state every new
@@ -94,6 +97,7 @@ pub fn mint_table(minted: MintedTable) -> Table {
         stream,
         encryption,
         on_demand_throughput,
+        settings_replication_mode,
     } = minted;
     Table {
         arn: table_arn(&region, &name),
@@ -167,6 +171,7 @@ pub fn mint_table(minted: MintedTable) -> Table {
         // ...and no multi-Region consistency configuration either: both members that state
         // one belong to `UpdateTable`, which is what establishes the group they configure.
         multi_region_consistency: None,
+        settings_replication_mode,
         witnesses: Vec::new(),
         encryption,
         on_demand_throughput,

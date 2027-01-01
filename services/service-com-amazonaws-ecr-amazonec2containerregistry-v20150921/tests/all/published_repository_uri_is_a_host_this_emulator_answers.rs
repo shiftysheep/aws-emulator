@@ -4,13 +4,12 @@
 //! or a host somebody else's resolver answers.
 //!
 //! The rule under test: **the authority every `Repository`-shaped response publishes ahead of the
-//! repository's name names the registry HOLDING it in the layout AWS publishes a registry host in,
-//! over an ADDRESS THIS EMULATOR is reached at — the zone and port of the socket
-//! serving that registry, or, for
+//! repository's name is an ADDRESS THIS EMULATOR is reached at — the `host:port` of the socket
+//! serving the registry HOLDING it, or, for
 //! an emulator that was given no listener at all, the endpoint the caller reached it on —
-//! and never a host AWS's own resolvers answer, because a client that does what the member
-//! documents opens a connection to the value it was handed and only an address of this process
-//! answers.**
+//! and never a host AWS's own resolvers answer and never a name composed under a zone, because a
+//! client that does what the member documents opens a connection to the value it was handed and
+//! only an address of this process answers.**
 //!
 //! ```text
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
@@ -21,12 +20,13 @@
 //! (`AuthorizationData$proxyEndpoint`: "The Amazon ECR registry URL format is
 //! `https://aws_account_id.dkr.ecr.region.amazonaws.com`"), a host the client's resolver answers
 //! with the hosts serving the registry API it then pushes to and pulls from. What carries over is
-//! both halves of that: the LABELS, which say which account's and which Region's registry holds the
-//! repository, and the ZONE, which is what a client resolves — so here those labels stand over an
-//! address of this process. A resolver on the machine this emulator runs on answers AWS's
+//! that the value RESOLVES for its holder and the registry answers there: the holder's own resolver
+//! answers the names a zone reserves and not labels prefixed to them, so what is published is an
+//! address of this process and the registry's own documented name is served beside it. A resolver
+//! on the machine this emulator runs on answers AWS's
 //! own zone with genuine Amazon ECR — the next push would leave the emulated environment carrying
 //! the credential its `docker login` was issued with — so that zone is never published. WHICH
-//! registry holds the repository is reported beside the value too, by
+//! registry holds the repository is reported beside the value, by
 //! `Repository$registryId` and `Repository$repositoryArn`, and by the registry the address serves.
 //!
 //! What this suite adds to its siblings — which assert a client DIALS the value
@@ -36,8 +36,8 @@
 //! (`crate::published_authority_resolves_to_the_registry_serving_it`) — is the NEGATIVE half: the
 //! published authority is asserted NOT to sit in a zone of AWS's own and NOT to be the host the
 //! caller itself addressed, across every address this emulator may be reached at, including an
-//! emulator served at no address of its own; and the socket's own bare address is asserted to
-//! be SERVED beside the name it publishes.
+//! emulator served at no address of its own; and the registry's own documented name is asserted to
+//! be SERVED beside the address it publishes.
 //!
 //! The rows differ along what the rule generalises over: the address this emulator is SERVED at
 //! (two ports of the loopback interface, the loopback zone's own name, this service's own
@@ -188,8 +188,7 @@ async fn every_published_repository_uri_carries_a_host_this_emulator_is_reached_
 }
 
 /// RULE: an emulator served at NO address of its own — the router a host process embeds and
-/// drives in process, which reports the unserved base for itself — still publishes the holding
-/// registry's own documented host over a `host:port`
+/// drives in process, which reports the unserved base for itself — still publishes a `host:port`
 /// of the interface the core binds its listeners on, and never the unserved name nor the host of
 /// AWS's own the caller addressed: the socket opened for the registry is the address a client of
 /// that process reaches it at.
@@ -222,17 +221,17 @@ async fn an_emulator_served_at_no_address_publishes_its_registry_over_the_socket
             "case {case:?}: expected the repository's own name as the path of {uri:?}, got \
              {path:?}"
         );
-        let named = ecr::state::registry_host_parts(&authority).unwrap_or_else(|| {
-            panic!(
-                "case {case:?}: expected the registry host layout of the registry holding the \
-                 repository, got {authority:?}"
-            )
-        });
-        assert_eq!(
-            (named.registry_id, named.region),
-            (ecr::state::registry_id(), region),
-            "case {case:?}: expected the labels of {authority:?} to name this account's registry \
-             in {region:?}, got {named:?}"
+        assert!(
+            ecr::state::registry_host_parts(&authority).is_none(),
+            "case {case:?}: expected the address serving the registry rather than its host layout \
+             prefixed to a zone, got {authority:?}"
+        );
+        assert!(
+            service_common::data_plane_addressing::names_the_loopback_interface(
+                service_common::data_plane_addressing::host_only(&authority)
+            ),
+            "case {case:?}: expected an address of the interface the core binds its listeners on, \
+             got {authority:?}"
         );
         assert_ne!(
             authority, reached,
@@ -243,9 +242,9 @@ async fn an_emulator_served_at_no_address_publishes_its_registry_over_the_socket
     }
 }
 
-/// RULE: the socket's own bare `host:port` is SERVED beside the name a repository is PUBLISHED
-/// at — a client pointed at that spelling by hand reaches the same registry API — while the value
-/// a client is HANDED names the registry holding it, over the zone and port of that same socket.
+/// RULE: the registry's own documented NAME is SERVED beside the `host:port` a repository is
+/// PUBLISHED at — a client pointed at that spelling by hand reaches the same registry API — while
+/// the value a client is HANDED is the address of the socket serving the registry holding it.
 #[tokio::test]
 async fn the_sockets_own_address_is_served_beside_the_name_it_publishes() {
     let (router, engine) = emulator_served_at_with_engine("https://127.0.0.1:9297");
@@ -262,29 +261,29 @@ async fn the_sockets_own_address_is_served_beside_the_name_it_publishes() {
         let uri = text(&case, &created, "/repository/repositoryUri");
         let (published, _path) = dialled_repository_uri(&case, &uri);
 
-        // The socket serving that registry, as the core reports it: the published value stands
-        // over its port.
+        // The socket serving that registry, as the core reports it: the published value IS that
+        // address.
         let socket = registry_socket_address(&engine, region);
         assert_eq!(
-            service_common::data_plane_addressing::addressed_port(Some(&published)),
-            service_common::data_plane_addressing::addressed_port(Some(&socket)),
-            "case {case:?}: expected the port of the socket serving this registry to be \
+            published, socket,
+            "case {case:?}: expected the address of the socket serving this registry to be \
              published, got {published:?} against {socket:?}"
         );
 
         // The name that registry is addressed under on AWS, written over this socket's zone
         // and port: the owning account's registry id, the fixed `dkr` and `ecr` labels and the
         // Region, over the zone RFC 6761 reserves for the loopback interface the core binds its
-        // listeners on. Composed here rather than imported, so a name the service publishes under
-        // another spelling fails this row. It is what is PUBLISHED, and the socket's own bare
-        // address is served beside it for a client pointed at that spelling by hand.
+        // listeners on. Composed here rather than imported, so a name the service serves under
+        // another spelling fails this row. It is SERVED beside the published address, for a client
+        // pointed at that spelling by hand.
         let port = service_common::data_plane_addressing::addressed_port(Some(&published))
             .unwrap_or_else(|| panic!("case {case:?}: expected a port in {published:?}"));
         let name = format!("{REGISTRY_ID}.dkr.ecr.{region}.localhost:{port}");
         assert_eq!(
-            published, name,
+            crate::wire::registry_socket_name(&engine, region),
+            name,
             "case {case:?}: expected the registry's own name over the socket serving it to be \
-             published, got {published:?}"
+             served beside {published:?}"
         );
 
         // Both spellings reach this registry's own registry API from inside this process: the

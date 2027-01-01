@@ -64,14 +64,17 @@
 //! plane is published as an address this emulator serves: one of the core's own
 //! listeners ([`::emulator_server::Listeners::tcp_plaintext`], bound on the emulator's
 //! interface — loopback by default — with the core owning the socket, the connection
-//! caps and their lifetime), opened once per stream and plane, spoken HTTP/1.1 on
-//! ([`super::data_plane_serving`]) and reported as `http://host:port`.
+//! caps and their lifetime), opened once per stream and plane and spoken HTTP/1.1 on
+//! ([`super::data_plane_serving`]).
 //!
-//! The SCHEME is part of being dialable rather than a decoration: the announced origin
-//! has to be one the client that just made the control call reaches with no extra trust
-//! material, and the only certificate such a client has been given is the emulator's own
-//! front-door one — see [`super::data_plane_serving`] for why a plane is therefore
-//! served in the clear.
+//! The SCHEME is part of being dialable rather than a decoration, and it is
+//! [`DATA_PLANE_SCHEME`] — the one scheme every address of this process is dialled over
+//! ([`::service_common::data_plane_addressing::ANNOUNCED_SCHEME`]), which is also the only
+//! scheme AWS announces a data endpoint under. The announced address answers a handshake
+//! for it under the core's own certificate, the one a client that reached the control
+//! plane already accepts, and answers a request made in the clear at the same address too,
+//! because which of the two a client opened with is read in band
+//! ([`super::data_plane_serving`]).
 //!
 //! The two planes differ by PORT, which is what keeps them distinct from each other and
 //! from the control-plane address while all three stay reachable; the particular port is
@@ -174,7 +177,7 @@ pub fn service_host(region: &str) -> String {
 /// endpoint handed out — and every stream one was announced for — which is the whole life
 /// of the store.
 pub struct DataPlaneEndpoint {
-    /// `http://host:port`, the whole value `GetDataEndpoint` reports for this plane.
+    /// `https://host:port`, the whole value `GetDataEndpoint` reports for this plane.
     base_url: String,
     /// `host:port` alone: the authority a request to this plane ARRIVES on, which is
     /// what [`published_plane`] reads a request's address against.
@@ -262,10 +265,15 @@ pub async fn ensure_data_endpoint<Eng: Send + Sync + 'static>(
         return None;
     }
 
-    let listener = super::shared_engine(engine)?
-        .listeners()
+    let listeners = super::shared_engine(engine)?.listeners();
+    // The core's own TLS server, lent to the plaintext socket below so the scheme the
+    // announced origin is published under is terminated by the core, under the one
+    // certificate every listener of this process presents, rather than by anything here.
+    let upgrader = listeners.tls_upgrader().ok();
+    let listener = listeners
         .tcp_plaintext(super::data_plane_serving::DataPlaneFrontDoor::new(
             emulator.clone(),
+            upgrader,
         ))
         .await
         .ok()?;
@@ -290,10 +298,12 @@ pub async fn ensure_data_endpoint<Eng: Send + Sync + 'static>(
     Some(base_url)
 }
 
-/// The scheme an announced data endpoint is published under: the one the transport its
-/// listener speaks names, so the value is an origin the calling client dials as it stands
-/// (see [`super::data_plane_serving`]).
-pub const DATA_PLANE_SCHEME: &str = "http";
+/// The scheme an announced data endpoint is published under: the one scheme every address
+/// of this process is dialled over
+/// ([`::service_common::data_plane_addressing::ANNOUNCED_SCHEME`], the tree's one reading of
+/// that question), which is the scheme AWS announces a data endpoint under and the scheme
+/// the announced address answers a handshake for (see [`super::data_plane_serving`]).
+pub const DATA_PLANE_SCHEME: &str = ::service_common::data_plane_addressing::ANNOUNCED_SCHEME;
 
 /// How many announced endpoints one store holds open at once.
 ///

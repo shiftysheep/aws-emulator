@@ -149,6 +149,12 @@ async fn every_instance_a_fleet_launches_carries_the_fleet_id_system_tag() {
                 "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId",
                 &template_id,
             ),
+            // "You must specify a value, otherwise the request fails"
+            // (`FleetLaunchTemplateSpecificationRequest$Version`).
+            param(
+                "LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version",
+                "$Default",
+            ),
             param("Type", FLEET_TYPE_INSTANT),
             param(
                 "TargetCapacitySpecification.TotalTargetCapacity",

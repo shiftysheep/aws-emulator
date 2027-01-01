@@ -1,198 +1,104 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a `MetricName` that STATES a value is held to — the one reading of that member's
-//! modelled constraints this service takes, wherever it judges one.
+//! What a `MetricName` is held to — the one reading of that member this service takes,
+//! wherever one of its values is judged.
 //!
 //! # The rule
 //!
 //! The member carries `@length 1..255` and `@pattern ^.+$`
-//! (`smithy_query(query="shape",shape="MetricName")`), and BOTH of this service's operations
+//! (`smithy_query(query="shape",shape="MetricName")`), and both of this service's operations
 //! take it off the framework's centralized constraint walk (`skip_validation` in
-//! `crate::ops::types`), because a value outside those bounds is reported INSIDE a 200 — at
-//! the offending data point's own index for an ingest, and in the answer to the one query
-//! that carried it for a read — rather than refusing the whole call from the boundary. A
-//! member taken off that walk is judged HERE instead: a requirement the boundary declares and
-//! no layer applies is a requirement the model states for nothing, so a value AWS refuses as
-//! invalid input would be answered as a successful selection of nothing.
+//! `crate::ops::types`), because neither of them refuses a call for what one item of a
+//! partial-success batch carries.
 //!
-//! Both handlers therefore ask this module, and the bound, the expression and the reading of
-//! each are stated ONCE: a name one operation refuses and the other admits is the same value
-//! answered two ways.
+//! Where those bounds are judged instead is NOWHERE, and that is this service's recorded
+//! wire rather than an omission: a point whose name is longer than the member's modelled
+//! maximum, and one whose name carries a line break, are both INGESTED, and the series each
+//! stored is then served to a query carrying that same name. So the name a data point or a
+//! query states is an opaque series KEY, and the one thing a key is held to is being a key
+//! at all ([`names_a_series`]): text with no character at all addresses no series, while
+//! every other name — of whatever characters, however many of them, made of nothing but
+//! blanks included — is the key its point is stored under and its query selects on, as sent.
 //!
-//! An INGESTED point's name is judged here whatever text it carries: a name these constraints
-//! admit — one made of blanks included, which the modelled expression finds — is the opaque
-//! series key the point is stored under, and a name they do not admit is that point's own
-//! validation failure. So no value of that member is answered as anything other than what
-//! these constraints say about it.
+//! A name's SIZE is therefore bounded by what the store itself holds
+//! ([`crate::state::MAX_NAME_BYTES`], which is wider than the member's modelled maximum) and
+//! by nothing else, so no point this service accepted is stored where no query can address
+//! it.
 //!
-//! A QUERY's own name is where text that states NO VALUE is not judged against them
-//! ([`super::member_text::states_no_value`]): such a query asked for no series rather than
-//! breaking a bound, so it selects nothing like any other query that asks for nothing, and
-//! that text never reaches a constraint.
+//! The two sides read that one fact from here, so a name one of them answers for and the
+//! other does not is the same value answered two ways:
+//!
+//! * an INGESTED point's name decides whether the point has a series to belong to at all
+//!   (`crate::ops::batch_put_metrics`): a point that states none is reported at its own
+//!   index and stores nothing.
+//! * a QUERY's own name decides which series it selects, and selecting nothing is not a
+//!   failure (`crate::ops::batch_get_metrics`): a query that states no name — text with no
+//!   non-blank character among it ([`super::member_text::states_no_value`]) — asked for no
+//!   series rather than breaking a bound, so it selects nothing like any other query that
+//!   asks for nothing.
 
-/// `MetricName`'s modelled `@length` maximum, in CHARACTERS (a Smithy `@length` over a
-/// string counts characters), as `smithy_query(query="shape",shape="MetricName")` reports
-/// it.
-pub(crate) const MAX_LENGTH: usize = 255;
-
-/// The expression the model constrains the member with: `MetricName`'s `@pattern`, as
-/// `smithy_query(query="shape",shape="MetricName")` reports it, copied character for
-/// character so a value of that member is judged by the requirement it has to satisfy.
-pub(crate) const PATTERN: &str = "^.+$";
-
-/// WHICH of the member's modelled constraints a value breaks, for a layer that states more
-/// about one than that it was broken.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Violation {
-    /// Past [`MAX_LENGTH`] characters.
-    Length,
-    /// Outside [`PATTERN`].
-    Pattern,
-}
-
-impl Violation {
-    /// The sentence a layer that reports a MESSAGE states for this violation: the member,
-    /// and the requirement its value has to satisfy, in the clause vocabulary this workspace
-    /// states a modelled bound and a modelled expression in — the expression rendered by the
-    /// one statement of that rendering (`service_common::validation::unanchored`), so an
-    /// anchored whole-value expression is quoted here the way every other refusal of this
-    /// tree quotes it.
-    ///
-    /// All of it is the MODEL's own text: the bound and the expression are this module's
-    /// constants, so the sentence cannot drift from what was judged, and nothing of the
-    /// request — no submitted value, its length, or the position it arrived at — is quoted
-    /// back.
-    pub(crate) fn message(self) -> String {
-        match self {
-            Self::Length => {
-                format!("MetricName must have length less than or equal to {MAX_LENGTH}")
-            }
-            Self::Pattern => format!(
-                "MetricName must satisfy regular expression pattern: {}",
-                ::service_common::validation::unanchored(PATTERN)
-            ),
-        }
-    }
-}
-
-/// Which modelled constraint of `MetricName` `name` breaks, or `None` for a value they both
-/// admit.
+/// Whether `name` addresses a metric series: text carrying at least one character.
 ///
-/// Both halves are read the way the framework's own constraint walk reads them, so a value
-/// this admits is one that walk would have admitted while the traits were on the member: a
-/// `@length` over a string counts CHARACTERS, and a `@pattern` is a FIND over the value,
-/// judged by the workspace's one statement of that question
-/// (`service_common::unapplied_patterns::modelled_pattern_admits`). The length is answered
-/// first, so the sentence a layer states names the bound a value past it breaks however many
-/// characters it carries.
-pub(crate) fn violation(name: &str) -> Option<Violation> {
-    if name.chars().count() > MAX_LENGTH {
-        return Some(Violation::Length);
-    }
-    (!::service_common::unapplied_patterns::modelled_pattern_admits(PATTERN, name))
-        .then_some(Violation::Pattern)
-}
-
-/// Whether `name` is a value every modelled constraint of `MetricName` admits.
-pub(crate) fn admits(name: &str) -> bool {
-    violation(name).is_none()
+/// The ONE requirement a value of this member has to satisfy (see the module header): the
+/// bounds the member models judge no value of it on either of this service's paths, so a
+/// name past the modelled maximum, or carrying a character its modelled expression would not
+/// find, addresses its series like any other name.
+pub(crate) fn names_a_series(name: &str) -> bool {
+    !name.is_empty()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// RULE: a `MetricName` is admitted exactly when it carries at most the modelled maximum
-    /// of characters and the modelled expression finds it; the violation a value breaks is
-    /// the one the sentence it earns names.
+    /// RULE: a `MetricName` addresses a series exactly when it carries a character, whatever
+    /// that character is and however many of them there are.
     ///
-    /// The rows differ along what the two constraints generalise over: the number of
-    /// characters (at the published maximum, one past it and far past it, in single-byte and
-    /// in multi-byte characters alike, since the bound counts characters rather than bytes)
-    /// and the characters themselves (the one class `^.+$` does not admit of a value that has
-    /// any, a line break, at each position it can sit at).
+    /// The rows differ along what the modelled constraints would have generalised over — the
+    /// number of characters (at the member's published maximum of 255, one past it and far
+    /// past it, in single-byte and in multi-byte characters alike, since a Smithy `@length`
+    /// over a string counts characters) and the characters themselves (a line break, which is
+    /// the one class the member's published expression `^.+$` would not find in a value, at
+    /// each position it can sit at) — because a name is held to neither of them.
     #[test]
-    fn a_metric_name_is_admitted_by_the_characters_it_carries_and_how_many() {
-        let at_max = "n".repeat(MAX_LENGTH);
-        let past_max = "n".repeat(MAX_LENGTH + 1);
+    fn a_name_addresses_a_series_when_it_carries_a_character() {
+        // The member's modelled `@length` maximum, as
+        // `smithy_query(query="shape",shape="MetricName")` reports it: a name is exercised
+        // at it and past it, and both address a series.
+        const MODELLED_MAX_LENGTH: usize = 255;
+        let at_max = "n".repeat(MODELLED_MAX_LENGTH);
+        let past_max = "n".repeat(MODELLED_MAX_LENGTH + 1);
         let far_past_max = "n".repeat(4_097);
-        // A `@length` over a string counts characters, so a multi-byte name of the same
-        // character count is admitted and one character past it is not.
-        let wide_at_max = "\u{640d}".repeat(MAX_LENGTH);
-        let wide_past_max = "\u{640d}".repeat(MAX_LENGTH + 1);
+        let wide_at_max = "\u{640d}".repeat(MODELLED_MAX_LENGTH);
+        let wide_past_max = "\u{640d}".repeat(MODELLED_MAX_LENGTH + 1);
 
-        // (case, the name, the constraint it breaks)
-        let rows: Vec<(&str, &str, Option<Violation>)> = vec![
-            ("a word", "loss", None),
-            ("one character", "x", None),
-            ("blanks around a word", "  val-loss  ", None),
-            ("one blank", " ", None),
-            ("characters outside ASCII", "\u{640d}\u{5931}-loss", None),
-            ("at the modelled maximum length", &at_max, None),
-            ("a multi-byte name at that maximum", &wide_at_max, None),
-            (
-                "one character past the modelled maximum length",
-                &past_max,
-                Some(Violation::Length),
-            ),
-            (
-                "a multi-byte name one character past it",
-                &wide_past_max,
-                Some(Violation::Length),
-            ),
-            (
-                "far past the modelled maximum length",
-                &far_past_max,
-                Some(Violation::Length),
-            ),
-            // `^.+$` is anchored at both ends over a run of characters none of which is a
-            // line break, so a name carrying one is outside it wherever it sits.
-            ("a line break inside a name", "loss\nrate", Some(Violation::Pattern)),
-            ("a line break at the end", "loss\n", Some(Violation::Pattern)),
-            ("a line break at the start", "\nloss", Some(Violation::Pattern)),
-            (
-                "a carriage return and a line break",
-                "loss\r\nrate",
-                Some(Violation::Pattern),
-            ),
-            // A value with no character at all is outside the expression too; which layer
-            // reads it as stating no value is the caller's reading, not this module's.
-            ("nothing at all", "", Some(Violation::Pattern)),
+        // (case, the name, whether it addresses a series)
+        let rows: Vec<(&str, &str, bool)> = vec![
+            ("a word", "loss", true),
+            ("one character", "x", true),
+            ("blanks around a word", "  val-loss  ", true),
+            ("one blank", " ", true),
+            ("characters outside ASCII", "\u{640d}\u{5931}-loss", true),
+            ("at the modelled maximum length", &at_max, true),
+            ("a multi-byte name at that maximum", &wide_at_max, true),
+            ("one character past the modelled maximum length", &past_max, true),
+            ("a multi-byte name one character past it", &wide_past_max, true),
+            ("far past the modelled maximum length", &far_past_max, true),
+            ("a line break inside a name", "loss\nrate", true),
+            ("a line break at the end", "loss\n", true),
+            ("a line break at the start", "\nloss", true),
+            ("a carriage return and a line break", "loss\r\nrate", true),
+            // Text with no character at all addresses no series; which layer reads it as
+            // stating no value is the caller's reading, not this module's.
+            ("nothing at all", "", false),
         ];
 
         for (case, name, expected) in &rows {
-            let actual = violation(name);
+            let actual = names_a_series(name);
             assert_eq!(
                 actual, *expected,
-                "case {case:?}: expected the violation {expected:?}, got {actual:?}"
-            );
-            assert_eq!(
-                admits(name),
-                expected.is_none(),
-                "case {case:?}: expected admits == {}, got {}",
-                expected.is_none(),
-                admits(name)
+                "case {case:?}: expected names_a_series == {expected}, got {actual}"
             );
         }
-    }
-
-    /// RULE: the sentence a violation states names the member and the requirement the value
-    /// has to satisfy, built from the model's own bound and expression — the expression
-    /// without the anchors a whole-value pattern wraps it in, as every refusal of this tree
-    /// quotes one.
-    #[test]
-    fn each_violation_states_the_requirement_the_value_has_to_satisfy() {
-        assert_eq!(
-            Violation::Length.message(),
-            "MetricName must have length less than or equal to 255",
-            "case \"length\": got {:?}",
-            Violation::Length.message()
-        );
-        assert_eq!(
-            Violation::Pattern.message(),
-            "MetricName must satisfy regular expression pattern: .+",
-            "case \"pattern\": got {:?}",
-            Violation::Pattern.message()
-        );
     }
 }

@@ -1,23 +1,33 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! One wording for every input constraint this service enforces in a handler, over HTTP.
+//! Which wording each input constraint this service enforces in a handler is refused with,
+//! over HTTP.
 //!
 //! A few of this service's documented input rules cannot be stated in the model — "both of
 //! these members or neither", "this member is only supported for one value of that one", a
 //! window measured from the time of the request, a member required for one value of a sibling,
-//! a page bound whose model declares only its maximum — so the handler enforces them itself.
-//! Whichever side refuses a request, the client reads ONE form of `ValidationException`
-//! message: the `N validation error(s) detected:` envelope over a `Value at '<memberPath>'
-//! failed to satisfy constraint: <requirement>` clause that names the member the request must
-//! fix, in the lower-camel spelling the boundary validator uses, and nothing of the rejected
-//! value.
+//! a page bound whose model declares only its maximum — so the handler enforces them itself,
+//! and a refusal carries one of two wordings.
 //!
-//! The rows span what the rule generalises over: which OPERATION refuses (the create, the
+//! A rule that is a requirement on ONE member's VALUE reads exactly like a violation of a
+//! constraint the model declares, whichever side of the service refused it: the
+//! `N validation error(s) detected:` envelope over a `Value at '<memberPath>' failed to satisfy
+//! constraint: <requirement>` clause that names the member the request must fix, in the
+//! lower-camel spelling the boundary validator uses, and nothing of the rejected value.
+//!
+//! A rule the SERVICE publishes a sentence of its own for states that sentence instead — the
+//! wire member, the bound in the unit the rule publishes it in and the type it is keyed to, as
+//! fixed text — and carries none of the envelope, so a client that routes a member-constraint
+//! violation differently from an API rule can tell the two apart. `ExpiresAt`'s lifetime window
+//! and its exclusion on the type that never expires are both of those; the sweep of that window
+//! is `expires_at_lifetime_window`.
+//!
+//! The rows span what the rules generalise over: which OPERATION refuses (the create, the
 //! status read, a paginated list), which KIND of rule fires (a conditionally required member,
 //! a member only one sibling value supports, a lifetime window, an ordered pair of instants, a
 //! page bound), whether the member is a top-level one or nested inside a union, and the VALUE
 //! and magnitude that violated it — plus a control row refused by the boundary validator
-//! itself, which is the wording all of them have to match.
+//! itself, which is the wording the clause rows have to match.
 
 use std::sync::Arc;
 
@@ -186,8 +196,64 @@ fn member_path_of(message: &str) -> Option<&str> {
     after.split_once('\'').map(|(path, _)| path)
 }
 
-/// One refused row: the request, the member the refusal must name and the requirement it must
-/// state, plus the caller input the message must not echo.
+/// The sentence a BREAKPOINT lifetime under the published floor is refused with, with the floor
+/// stated in the unit `ExpiresAt`'s own doc publishes it in.
+fn below_the_floor() -> String {
+    format!(
+        "expiresAt must be at least {} minutes in the future for {BREAKPOINT} type.",
+        BREAKPOINT_MIN_EXPIRY.as_secs() / 60
+    )
+}
+
+/// The sentence a BREAKPOINT lifetime over the published ceiling is refused with.
+fn above_the_ceiling() -> String {
+    format!(
+        "expiresAt must be at most {} hours in the future for {BREAKPOINT} type.",
+        BREAKPOINT_MAX_EXPIRY.as_secs() / 3_600
+    )
+}
+
+/// The fragments the aggregated constraint envelope is built from, which a rule that publishes a
+/// sentence of its own carries none of.
+const ENVELOPE_FRAGMENTS: [&str; 3] = [
+    "validation error",
+    "Value at '",
+    "failed to satisfy constraint",
+];
+
+/// The message a refusal must carry: either the clause under the envelope, naming the member
+/// and the requirement it violated, or the whole sentence the rule publishes for itself.
+enum Expected {
+    Clause {
+        member_path: &'static str,
+        requirement: String,
+    },
+    Sentence(String),
+}
+
+impl Expected {
+    /// The clause form, for a rule that is a requirement on one member's value.
+    fn clause(member_path: &'static str, requirement: String) -> Self {
+        Self::Clause {
+            member_path,
+            requirement,
+        }
+    }
+
+    /// The whole message this form must render.
+    fn message(&self) -> String {
+        match self {
+            Self::Clause {
+                member_path,
+                requirement,
+            } => one_clause(member_path, requirement),
+            Self::Sentence(sentence) => sentence.clone(),
+        }
+    }
+}
+
+/// One refused row: the request, the message the refusal must carry, plus the caller input the
+/// message must not echo.
 struct Refused {
     label: String,
     uri: &'static str,
@@ -195,8 +261,7 @@ struct Refused {
     /// `ExpiresAt`, as a number of seconds after the TIME OF THE REQUEST, for a row about the
     /// lifetime rule. Rendered by [`body_at_call_time`] rather than stored in `body`.
     expires_in: Option<i64>,
-    member_path: &'static str,
-    requirement: String,
+    expected: Expected,
     rejected: Vec<String>,
 }
 
@@ -267,12 +332,6 @@ async fn stored_configuration(router: &MultiServiceRouter) -> String {
 /// The refused rows, over every input constraint this crate enforces in a handler.
 fn refused_rows(now: i64, hash: &str) -> Vec<Refused> {
     let status = status_body(json!({ "LocationHash": hash }));
-    // `ExpiresAt`'s published window for BREAKPOINT ("must be between 5 min and 24 hours"),
-    // taken from the crate's own constants so the bound the message states and the bound it is
-    // measured against cannot differ. Each bound is probed one second OUTSIDE it, as a number of
-    // seconds after the time of the request: the lifetime is measured from the instant the create
-    // is served, so the instant is read where the request goes out ([`body_at_call_time`]) and a
-    // row exactly on the bound would still race with the fraction of a second that takes.
     let floor = BREAKPOINT_MIN_EXPIRY.as_secs() as i64;
     let ceiling = BREAKPOINT_MAX_EXPIRY.as_secs() as i64;
     vec![
@@ -281,8 +340,10 @@ fn refused_rows(now: i64, hash: &str) -> Vec<Refused> {
             uri: GET_STATUS,
             body: with_members(&status, json!({ "StartTime": now - 60 })),
             expires_in: None,
-            member_path: "endTime",
-            requirement: "Member must not be null when startTime is provided".to_string(),
+            expected: Expected::clause(
+                "endTime",
+                "Member must not be null when startTime is provided".to_string(),
+            ),
             rejected: vec![(now - 60).to_string()],
         },
         Refused {
@@ -290,8 +351,10 @@ fn refused_rows(now: i64, hash: &str) -> Vec<Refused> {
             uri: GET_STATUS,
             body: with_members(&status, json!({ "StartTime": now - 7 * 24 * 3_600 })),
             expires_in: None,
-            member_path: "endTime",
-            requirement: "Member must not be null when startTime is provided".to_string(),
+            expected: Expected::clause(
+                "endTime",
+                "Member must not be null when startTime is provided".to_string(),
+            ),
             rejected: vec![(now - 7 * 24 * 3_600).to_string()],
         },
         Refused {
@@ -299,8 +362,10 @@ fn refused_rows(now: i64, hash: &str) -> Vec<Refused> {
             uri: GET_STATUS,
             body: with_members(&status, json!({ "EndTime": now })),
             expires_in: None,
-            member_path: "startTime",
-            requirement: "Member must not be null when endTime is provided".to_string(),
+            expected: Expected::clause(
+                "startTime",
+                "Member must not be null when endTime is provided".to_string(),
+            ),
             rejected: vec![now.to_string()],
         },
         Refused {
@@ -308,8 +373,10 @@ fn refused_rows(now: i64, hash: &str) -> Vec<Refused> {
             uri: GET_STATUS,
             body: with_members(&status, json!({ "EndTime": 0 })),
             expires_in: None,
-            member_path: "startTime",
-            requirement: "Member must not be null when endTime is provided".to_string(),
+            expected: Expected::clause(
+                "startTime",
+                "Member must not be null when endTime is provided".to_string(),
+            ),
             rejected: Vec::new(),
         },
         Refused {
@@ -317,9 +384,11 @@ fn refused_rows(now: i64, hash: &str) -> Vec<Refused> {
             uri: GET_STATUS,
             body: with_members(&status, json!({ "StartTime": now, "EndTime": now - 60 })),
             expires_in: None,
-            member_path: "endTime",
-            requirement: "Member must have value greater than or equal to the value of startTime"
-                .to_string(),
+            expected: Expected::clause(
+                "endTime",
+                "Member must have value greater than or equal to the value of startTime"
+                    .to_string(),
+            ),
             rejected: vec![now.to_string(), (now - 60).to_string()],
         },
         Refused {
@@ -330,9 +399,11 @@ fn refused_rows(now: i64, hash: &str) -> Vec<Refused> {
                 json!({ "StartTime": now, "EndTime": now - 24 * 3_600 }),
             ),
             expires_in: None,
-            member_path: "endTime",
-            requirement: "Member must have value greater than or equal to the value of startTime"
-                .to_string(),
+            expected: Expected::clause(
+                "endTime",
+                "Member must have value greater than or equal to the value of startTime"
+                    .to_string(),
+            ),
             rejected: vec![(now - 24 * 3_600).to_string()],
         },
         Refused {
@@ -343,9 +414,11 @@ fn refused_rows(now: i64, hash: &str) -> Vec<Refused> {
                 json!({ "StartTime": now as f64 + 0.5, "EndTime": now }),
             ),
             expires_in: None,
-            member_path: "endTime",
-            requirement: "Member must have value greater than or equal to the value of startTime"
-                .to_string(),
+            expected: Expected::clause(
+                "endTime",
+                "Member must have value greater than or equal to the value of startTime"
+                    .to_string(),
+            ),
             rejected: vec![now.to_string()],
         },
         Refused {
@@ -355,8 +428,10 @@ fn refused_rows(now: i64, hash: &str) -> Vec<Refused> {
                 "CodeLocation": { "Language": JAVA, "FilePath": "src/Cart.java" },
             })),
             expires_in: None,
-            member_path: "locationIdentifier.codeLocation.className",
-            requirement: format!("Member must not be null for a {JAVA} code location"),
+            expected: Expected::clause(
+                "locationIdentifier.codeLocation.className",
+                format!("Member must not be null for a {JAVA} code location"),
+            ),
             rejected: vec!["src/Cart.java".to_string()],
         },
         Refused {
@@ -367,19 +442,26 @@ fn refused_rows(now: i64, hash: &str) -> Vec<Refused> {
                 json!({ "Language": JAVA, "FilePath": "src/Cart.java" }),
             ),
             expires_in: None,
-            member_path: "location.codeLocation.className",
-            requirement: format!("Member must not be null for a {JAVA} code location"),
+            expected: Expected::clause(
+                "location.codeLocation.className",
+                format!("Member must not be null for a {JAVA} code location"),
+            ),
             rejected: vec!["src/Cart.java".to_string()],
         },
+        // The two rules the service publishes a sentence of its own for, stated instead of the
+        // envelope: the bound is taken from the crate's own constants, in the unit `ExpiresAt`'s
+        // doc publishes the window in ("must be between 5 min and 24 hours"), so the bound the
+        // message states and the bound the service measures against cannot differ. The lifetime
+        // is measured from the instant the create is served, so each `ExpiresAt` is rendered
+        // against a clock read where the request goes out ([`body_at_call_time`]).
         Refused {
             label: "create, an ExpiresAt on a PROBE configuration".to_string(),
             uri: CREATE,
             body: create_body(PROBE, java_location(10)),
             expires_in: Some(3_600),
-            member_path: "expiresAt",
-            requirement: format!(
-                "Member must be null for a {PROBE} instrumentation configuration"
-            ),
+            expected: Expected::Sentence(format!(
+                "expiresAt is not supported for {PROBE} instrumentation type."
+            )),
             rejected: Vec::new(),
         },
         Refused {
@@ -387,11 +469,7 @@ fn refused_rows(now: i64, hash: &str) -> Vec<Refused> {
             uri: CREATE,
             body: create_body(BREAKPOINT, java_location(11)),
             expires_in: Some(floor - 1),
-            member_path: "expiresAt",
-            requirement: format!(
-                "Member must have value greater than or equal to {floor} seconds after the time \
-                 of the request"
-            ),
+            expected: Expected::Sentence(below_the_floor()),
             rejected: Vec::new(),
         },
         Refused {
@@ -399,11 +477,7 @@ fn refused_rows(now: i64, hash: &str) -> Vec<Refused> {
             uri: CREATE,
             body: create_body(BREAKPOINT, java_location(12)),
             expires_in: Some(-1),
-            member_path: "expiresAt",
-            requirement: format!(
-                "Member must have value greater than or equal to {floor} seconds after the time \
-                 of the request"
-            ),
+            expected: Expected::Sentence(below_the_floor()),
             rejected: Vec::new(),
         },
         Refused {
@@ -411,11 +485,7 @@ fn refused_rows(now: i64, hash: &str) -> Vec<Refused> {
             uri: CREATE,
             body: create_body(BREAKPOINT, java_location(13)),
             expires_in: Some(ceiling + REQUEST_MARGIN_SECONDS),
-            member_path: "expiresAt",
-            requirement: format!(
-                "Member must have value less than or equal to {ceiling} seconds after the time \
-                 of the request"
-            ),
+            expected: Expected::Sentence(above_the_ceiling()),
             rejected: Vec::new(),
         },
         Refused {
@@ -423,16 +493,12 @@ fn refused_rows(now: i64, hash: &str) -> Vec<Refused> {
             uri: CREATE,
             body: create_body(BREAKPOINT, java_location(14)),
             expires_in: Some(365 * 24 * 3_600),
-            member_path: "expiresAt",
-            requirement: format!(
-                "Member must have value less than or equal to {ceiling} seconds after the time \
-                 of the request"
-            ),
+            expected: Expected::Sentence(above_the_ceiling()),
             rejected: Vec::new(),
         },
         // The page bound of a list whose model declares only its maximum: the same class of
-        // handler-enforced rule, already worded by the builder, and the wording the rows above
-        // have to read like.
+        // handler-enforced rule, already worded by the builder, and the wording the clause rows
+        // above have to read like.
         Refused {
             label: "list service states, a page bound under the minimum".to_string(),
             uri: LIST_SERVICE_STATES,
@@ -442,8 +508,10 @@ fn refused_rows(now: i64, hash: &str) -> Vec<Refused> {
                 "MaxResults": 0,
             }),
             expires_in: None,
-            member_path: "maxResults",
-            requirement: "Member must have value greater than or equal to 1".to_string(),
+            expected: Expected::clause(
+                "maxResults",
+                "Member must have value greater than or equal to 1".to_string(),
+            ),
             rejected: Vec::new(),
         },
         // The control row: a constraint the model DOES state, refused by the boundary
@@ -458,9 +526,9 @@ fn refused_rows(now: i64, hash: &str) -> Vec<Refused> {
                 json!({ "Service": "s".repeat(SERVICE_NAME_MAX + 1) }),
             ),
             expires_in: None,
-            member_path: "service",
-            requirement: format!(
-                "Member must have length less than or equal to {SERVICE_NAME_MAX}"
+            expected: Expected::clause(
+                "service",
+                format!("Member must have length less than or equal to {SERVICE_NAME_MAX}"),
             ),
             rejected: Vec::new(),
         },
@@ -470,6 +538,10 @@ fn refused_rows(now: i64, hash: &str) -> Vec<Refused> {
 /// The served rows: requests on the admitted side of each rule above.
 fn served_rows(now: i64, hash: &str) -> Vec<Served> {
     let status = status_body(json!({ "LocationHash": hash }));
+    // `ExpiresAt`'s published window for BREAKPOINT ("must be between 5 min and 24 hours"),
+    // taken from the crate's own constants so the bound a row probes and the bound the service
+    // measures against cannot differ. The lifetime is measured from the instant the create is
+    // served, so the instant is read where the request goes out ([`body_at_call_time`]).
     let floor = BREAKPOINT_MIN_EXPIRY.as_secs() as i64;
     let ceiling = BREAKPOINT_MAX_EXPIRY.as_secs() as i64;
     vec![
@@ -518,9 +590,10 @@ fn served_rows(now: i64, hash: &str) -> Vec<Served> {
     ]
 }
 
-/// Every input constraint this service enforces in a handler is refused with the one
-/// `ValidationException` wording the boundary validator uses: the envelope, the clause, the
-/// member path and the requirement — and nothing of the rejected value.
+/// Every input constraint this service enforces in a handler is refused with the wording its
+/// kind of rule carries — the envelope over the clause that names the member and the
+/// requirement, or the sentence the rule publishes for itself — and with nothing of the
+/// rejected value.
 #[tokio::test]
 async fn every_handler_enforced_constraint_states_its_member_and_requirement() {
     let router = router();
@@ -543,10 +616,19 @@ async fn every_handler_enforced_constraint_states_its_member_and_requirement() {
         let message = answer["message"].as_str().unwrap_or_default();
         assert_eq!(
             message,
-            one_clause(case.member_path, &case.requirement),
-            "case {label:?}: expected the one envelope and clause this service words a \
-             constraint violation with, got {message:?}"
+            case.expected.message(),
+            "case {label:?}: expected the wording this kind of rule is refused with, got \
+             {message:?}"
         );
+        if matches!(case.expected, Expected::Sentence(_)) {
+            for fragment in ENVELOPE_FRAGMENTS {
+                assert!(
+                    !message.contains(fragment),
+                    "case {label:?}: expected a plain sentence, but it carries {fragment:?}: \
+                     {message:?}"
+                );
+            }
+        }
         for rejected in &rejected_values(&case, &sent) {
             assert!(
                 !message.contains(rejected),
@@ -567,9 +649,10 @@ async fn every_handler_enforced_constraint_states_its_member_and_requirement() {
     }
 }
 
-/// The member path every refusal names is spelled the way the boundary validator spells one
-/// for this service: lower camel case, a `.` between the steps of a nested member, and no
+/// The member path every refusal that names one spells it the way the boundary validator spells
+/// one for this service: lower camel case, a `.` between the steps of a nested member, and no
 /// other separator — so a client reads one spelling of one member whichever side refused it.
+/// A rule that publishes a sentence of its own names no member PATH, so it is not among them.
 #[tokio::test]
 async fn every_refusal_spells_its_member_path_the_one_way() {
     let router = router();
@@ -577,6 +660,9 @@ async fn every_refusal_spells_its_member_path_the_one_way() {
     let now = now_seconds();
 
     for case in refused_rows(now, &hash) {
+        if matches!(case.expected, Expected::Sentence(_)) {
+            continue;
+        }
         let label = &case.label;
         let sent = body_at_call_time(&case.body, case.expires_in);
         let (_, answer) = call(&router, case.uri, &sent).await;

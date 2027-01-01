@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHOSE HOST a published `Repository$repositoryUri` carries: the registry holding the repository,
-//! over one of the hosts THIS PROCESS is reached at, by the workspace's own reading of that
-//! question.
+//! WHOSE HOST a published `Repository$repositoryUri` carries: one of the hosts THIS PROCESS is
+//! reached at, by the workspace's own reading of that question.
 //!
-//! The rule under test: **the authority a repository is published at carries the registry host
-//! layout AWS publishes (`<registryId>.dkr.ecr.<region>.<zone>`) for the registry HOLDING it, over
-//! a zone this emulator ANSWERS ON — the zone RFC 6761 reserves for the interface the core binds
-//! its listeners on, under which a resolver answers every name with that interface — with the port
-//! of the socket serving that registry, and the path after
+//! The rule under test: **the authority a repository is published at is an address this emulator
+//! ANSWERS ON — the interface the core binds its listeners on, with the port of the socket serving
+//! the registry HOLDING the repository and nothing prefixed to that host — and the path after
 //! the first `/` is exactly the repository's own name. The zone AWS serves its own registries in
 //! is never published.**
 //!
@@ -17,17 +14,15 @@
 //! ```
 //!
 //! `Repository$repositoryUri` is "The URI for the repository. You can use this URI for container
-//! image `push` and `pull` operations": the value is both read and dialled. Its LABELS say which
-//! account's and which Region's registry holds the repository — what a client authenticating with
-//! an ECR authorization token, or naming the reference in a task definition another service
-//! resolves as ECR, reads — and the ZONE under them is what a client's resolver answers: RFC 6761
-//! reserves `localhost` AND every name below it for the loopback interface, which is the interface
-//! the core binds on, so `<registryId>.dkr.ecr.<region>.localhost` both names the registry and
-//! resolves to this process. A host in the zone AWS
-//! serves its own registries in does not: it resolves at genuine Amazon ECR, which would send the
-//! next push out of the emulated environment carrying the credential its `docker login` was
-//! issued with. WHICH registry
-//! holds the repository is reported beside the value too, by `Repository$registryId` and the
+//! image `push` and `pull` operations": the value is DIALLED, and the host it carries is resolved
+//! by the holder's OWN resolver, which answers the names a zone reserves and not labels somebody
+//! prefixed to them — so what is published is the serving address itself, and the registry host
+//! layout AWS publishes is served beside it for a client pointed at that spelling by hand. A host
+//! in the zone AWS
+//! serves its own registries in is published least of all: it resolves at genuine Amazon ECR, which
+//! would send the next push out of the emulated environment carrying the credential its
+//! `docker login` was issued with. WHICH registry
+//! holds the repository is reported beside the value, by `Repository$registryId` and the
 //! Region of `Repository$repositoryArn`.
 //!
 //! What this suite adds to its siblings — which assert the value is reported from the registry's
@@ -112,14 +107,14 @@ async fn every_published_repository_uri_carries_a_host_this_process_answers_on()
                      got {path:?}"
                 );
 
-                // The host test itself: the registry's own labels over the zone of the interface
-                // this process binds its listeners on, carrying the port it answers on.
+                // The host test itself: an address of the interface this process binds its
+                // listeners on, carrying the port it answers on.
                 let host = service_common::data_plane_addressing::host_only(&authority);
                 assert!(
                     service_common::data_plane_addressing::names_the_loopback_interface(host)
                         && service_common::data_plane_addressing::addressed_port(Some(&authority))
                             .is_some_and(|port| (1..=i32::from(u16::MAX)).contains(&port)),
-                    "case {case:?}: expected a zone resolving to the interface this emulator binds \
+                    "case {case:?}: expected an address of the interface this emulator binds \
                      its listeners on, and the port it answers on, in {uri:?}, got {authority:?}"
                 );
                 assert_eq!(
@@ -131,17 +126,19 @@ async fn every_published_repository_uri_carries_a_host_this_process_answers_on()
                      {uri:?}, got {authority:?}"
                 );
 
-                // ...and it carries the registry host layout AWS publishes for the registry
-                // holding it, so a client reads the owning account and the Region off the value it
-                // dials. Spelled out
+                // ...and nothing is prefixed to that host: the registry host layout AWS publishes
+                // is SERVED beside the address rather than published in its place, because a
+                // client off this process resolves what it is handed through its own resolver,
+                // which answers the names a zone reserves and not labels prepended to them.
+                // Spelled out
                 // here rather than read through this service's own reader, so a value spelling
                 // those labels differently fails this row even where that reader were taught to
                 // accept it.
                 let aws_layout = format!("{REGISTRY_ID}.dkr.ecr.{region}.");
                 assert!(
-                    host.starts_with(&aws_layout),
-                    "case {case:?}: expected the registry host layout {aws_layout:?} of the \
-                     registry holding the repository, got {uri:?}"
+                    !host.starts_with(&aws_layout),
+                    "case {case:?}: expected the serving address rather than {aws_layout:?} \
+                     prefixed to a zone, got {uri:?}"
                 );
 
                 // WHICH registry holds the repository is reported beside the address.

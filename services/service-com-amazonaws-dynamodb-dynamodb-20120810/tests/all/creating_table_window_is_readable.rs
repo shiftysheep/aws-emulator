@@ -1,40 +1,42 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a client READS while a table is still being created, and the sentence each call
+//! What a client MEETS while a table is still being created, and the sentence each call
 //! gated on a settled table is refused with inside that window.
 //!
-//! The rule pinned here:
+//! The rules pinned here:
 //!
-//! > a table's status is the one the clock holds when the request arrives, so `DescribeTable`
-//! > reports a table `CREATING` for as long as the clock owes it its `CREATING` -> `ACTIVE`
-//! > transition ("DynamoDB immediately returns a response with a TableStatus of CREATING.
-//! > After the table is created, DynamoDB sets the TableStatus to ACTIVE. You can use the
-//! > DescribeTable action to check the table status" — the `CreateTable` doc) and reports a
-//! > table `DELETING` until its removal falls due ("the specified table is in the DELETING
-//! > state until DynamoDB completes the deletion" — the `DeleteTable` doc). That window is
-//! > the contract: every call that CHANGES the table is refused inside it, with the error
-//! > ITS OWN model declares and the whole sentence AWS words for that refusal.
+//! > 1. the creating window is in force from the call that opens it — "DynamoDB immediately
+//! >    returns a response with a TableStatus of CREATING" (the `CreateTable` doc) — and
+//! >    every call that CHANGES the table is refused inside it, with the error ITS OWN model
+//! >    declares and the whole sentence AWS words for that refusal; the same holds at the
+//! >    other end of the lifecycle, where a second `DeleteTable` conflicts with the delete
+//! >    already accepted ("the specified table is in the DELETING state until DynamoDB
+//! >    completes the deletion" — the `DeleteTable` doc);
+//! > 2. the operation a client POLLS to learn the transition has finished answers once it
+//! >    has fallen due: the first `DescribeTable` after the sequence above reports the table
+//! >    `ACTIVE`, and the first one after an accepted delete reports the
+//! >    `ResourceNotFoundException` a completed delete is observed by, since `TableStatus`
+//! >    has no terminal deleted value.
 //!
 //! What this adds to the suites beside it:
 //! `tests/all/transient_table_status_is_reported_as_it_stands.rs` pins the status the call
 //! that OPENS each transition reports, and
 //! `tests/all/transient_table_status_gates_the_control_plane.rs` which error CODE each gated
-//! call answers; what is asserted here is that the window is READABLE through the operation a
-//! client polls — without which none of those refusals is reachable at all — together with
-//! the MESSAGE each of them carries.
+//! call answers; what is asserted here is the MESSAGE each of them carries, and that the
+//! reader a waiter polls converges on the terminal state in one answer.
 //!
 //! Rules are asserted over a SET of inputs: the shape of the table (on-demand with one
 //! partition key, provisioned with a sort key and a global secondary index) crossed with
 //! every gated call, and over both transient statuses. Nothing here reads a clock or sleeps
-//! for a span: a sequence is asserted on only when the READER still reports the window it
-//! was made in, and the terminal state is reached by a bounded poll. Every request goes over
-//! the wire through the same `MultiServiceRouter` the emulator's front doors use.
+//! for a span: a sequence is asserted on only when every gated call of it was REFUSED, which
+//! is what says the window still held when they were answered, and a host that settled the
+//! table around them drives the row again instead. Every request goes over the wire through
+//! the same `MultiServiceRouter` the emulator's front doors use.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok,
-                      table_when_gone};
+use crate::emulator::{call, emulator, error_code, message, ok};
 
 /// How many fresh tables a row is driven over before the suite calls the race against the
 /// clock lost: the window is short, and a host loaded enough to settle it between the create
@@ -135,20 +137,10 @@ fn refusals_while_creating(name: &str) -> Vec<(&'static str, &'static str, Strin
 /// model declares for the creating window, and the status and body it actually answered.
 type Answered = (&'static str, &'static str, String, u16, Value);
 
-/// The `TableStatus` `DescribeTable` reports for `name`, which must resolve: "You can use
-/// the DescribeTable action to check the table status", so a table an accepted create
-/// registered is never missing.
-async fn reported_status(router: &MultiServiceRouter, case: &str, name: &str) -> String {
-    let (status, body) = call(router, "DescribeTable", json!({"TableName": name})).await;
-    assert_eq!(
-        status, 200,
-        "case {case}: DescribeTable must resolve the table the create accepted, got {status} \
-         with {body}"
-    );
-    body["Table"]["TableStatus"]
-        .as_str()
-        .unwrap_or("<no TableStatus>")
-        .to_string()
+/// The answer `DescribeTable` gives for `name` — the poll a client's waiter sends, which
+/// answers once the transition the clock owes the table has fallen due.
+async fn polled(router: &MultiServiceRouter, name: &str) -> (u16, Value) {
+    call(router, "DescribeTable", json!({"TableName": name})).await
 }
 
 #[tokio::test]
@@ -169,13 +161,9 @@ async fn every_call_gated_on_a_settled_table_is_refused_inside_the_creating_wind
                 "case {case}: the create must report the table CREATING, got {created}"
             );
 
-            // The window is READABLE: this is the call a client polls, and it reports the
-            // status the clock holds rather than one it waited out.
-            let opened = reported_status(&router, case, &name).await;
-            if opened != "CREATING" {
-                continue;
-            }
-
+            // The window the sequence below is answered in is the one the create opened: no
+            // clock is read and no reader is polled for it, because polling the reader is
+            // itself what waits the window out.
             let mut collected: Vec<Answered> = Vec::new();
             for (operation, code, sentence) in refusals_while_creating(&name) {
                 let (status, body) =
@@ -183,19 +171,20 @@ async fn every_call_gated_on_a_settled_table_is_refused_inside_the_creating_wind
                 collected.push((operation, code, sentence, status, body));
             }
 
-            // The whole sequence above was answered inside the window exactly when the
-            // reader STILL reports it: no clock is read to decide that, so a host that
-            // settled the table around the calls drives the row again instead.
-            if reported_status(&router, case, &name).await != "CREATING" {
+            // The whole sequence was answered inside the window exactly when every one of
+            // its calls was REFUSED: a settled table serves them, so a host that settled the
+            // creation around them drives the row again instead of asserting on it.
+            if collected.iter().any(|(_, _, _, status, _)| *status == 200) {
                 continue;
             }
             // ...and the window ends: the clock settles the creation on its own, which the
-            // bounded poll a client's waiter runs observes.
-            let settled = describe_when_active(&router, case, &name).await;
+            // first poll of a client's waiter is answered once it has.
+            let (status, settled) = polled(&router, &name).await;
             assert_eq!(
-                settled["TableStatus"],
-                json!("ACTIVE"),
-                "case {case}: the clock must settle the creation, got {settled}"
+                (status, settled["Table"]["TableStatus"].clone()),
+                (200, json!("ACTIVE")),
+                "case {case}: the first poll after the window must report the creation \
+                 settled, got {status} with {settled}"
             );
             answered = Some(collected);
             table_name = name;
@@ -220,11 +209,12 @@ async fn every_call_gated_on_a_settled_table_is_refused_inside_the_creating_wind
 }
 
 #[tokio::test]
-async fn the_reader_reports_a_table_deleting_until_its_removal_falls_due() {
-    // The other end of the lifecycle, over the same shapes: an accepted delete leaves the
-    // table reported `DELETING` — which is what makes the second delete's own in-use
-    // refusal reachable — and the removal is observed by polling until the table is gone,
-    // since `TableStatus` has no terminal deleted value.
+async fn an_accepted_delete_conflicts_with_a_second_one_and_then_frees_the_name() {
+    // The other end of the lifecycle, over the same shapes: an accepted delete reports the
+    // table `DELETING` and holds the table against a second delete — which is what makes that
+    // in-use refusal reachable — and the removal is observed through the reader, which
+    // answers the not-found a completed delete is seen as, since `TableStatus` has no
+    // terminal deleted value.
     for (position, shape) in shapes().into_iter().enumerate() {
         let case = shape.case;
         let router = emulator();
@@ -232,7 +222,13 @@ async fn the_reader_reports_a_table_deleting_until_its_removal_falls_due() {
         let mut body = shape.create.clone();
         body["TableName"] = json!(&name);
         ok(&router, "CreateTable", body).await;
-        describe_when_active(&router, case, &name).await;
+        let (status, settled) = polled(&router, &name).await;
+        assert_eq!(
+            (status, settled["Table"]["TableStatus"].clone()),
+            (200, json!("ACTIVE")),
+            "case {case}: the first poll after the create must report the table settled, got \
+             {status} with {settled}"
+        );
 
         let accepted = ok(&router, "DeleteTable", json!({"TableName": &name})).await;
         assert_eq!(
@@ -240,17 +236,10 @@ async fn the_reader_reports_a_table_deleting_until_its_removal_falls_due() {
             json!("DELETING"),
             "case {case}: the accepted delete must report the table DELETING, got {accepted}"
         );
-        let reported = reported_status(&router, case, &name).await;
         let (status, refused) = call(&router, "DeleteTable", json!({"TableName": &name})).await;
         assert_eq!(
+            (status, error_code(&refused), message(&refused)),
             (
-                reported.as_str(),
-                status,
-                error_code(&refused),
-                message(&refused)
-            ),
-            (
-                "DELETING",
                 400,
                 "ResourceInUseException".to_string(),
                 format!(
@@ -258,20 +247,22 @@ async fn the_reader_reports_a_table_deleting_until_its_removal_falls_due() {
                      deleted: {name}"
                 ),
             ),
-            "case {case}: the reader must report the table DELETING and a second delete must \
-             conflict, got {reported} and {status} with {refused}"
+            "case {case}: a second delete must conflict with the one already accepted, got \
+             {status} with {refused}"
         );
 
-        // ...and the removal completes on its own: the teardown waiter's poll ends on the
-        // not-found a completed delete is observed by.
-        let gone = table_when_gone(&router, case, &name).await;
+        // ...and the removal completes on its own: the teardown waiter's poll is answered
+        // with the not-found a completed delete is observed by.
+        let (status, gone) = polled(&router, &name).await;
         assert_eq!(
-            (error_code(&gone), message(&gone)),
+            (status, error_code(&gone), message(&gone)),
             (
+                400,
                 "ResourceNotFoundException".to_string(),
                 format!("Requested resource not found: Table: {name} not found"),
             ),
-            "case {case}: the completed delete must be observed as the not-found, got {gone}"
+            "case {case}: the completed delete must be observed as the not-found, got \
+             {status} with {gone}"
         );
     }
 }

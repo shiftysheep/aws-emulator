@@ -85,10 +85,15 @@
 //! three control planes, which is why their models share its endpoint prefix.
 
 pub mod api_version;
+pub mod apply_method_case;
 pub mod authentication_refusal;
 pub mod authorization;
 pub mod management_events;
 pub mod missing_parameter;
+/// The identifier a request OFFERS for the global database it creates, joins or renames onto,
+/// held to the rule the API publishes for one ahead of the model's own wider constraints, so the
+/// sentence this front door words that class with is the one the caller reads.
+pub mod offered_global_cluster_identifiers;
 /// The AWS-owned STATIC DOCUMENTS served beside this service's API — the published IP-range
 /// document and the published RDS CA truststore. Neither names an operation of this model, so
 /// both are claimed by [`Service::can_handle`] and answered by
@@ -105,6 +110,7 @@ pub mod unresolved_reference;
 pub mod validator_enforced_members;
 
 use api_version::UnsupportedApiVersionOperation;
+use apply_method_case::ApplyMethodCaseQuery;
 use query_error_envelope::{RdsDefinition, RequestIdEnvelopeOperation};
 use service_common::query_boolean_values::QueryBooleanValues;
 use smithy_server_runtime::{
@@ -240,8 +246,9 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     envelope: RequestIdEnvelopeOperation<Eng>,
     /// The protocol this service reads a request with: the framework's `awsQuery`, reading a
     /// boolean member's text in the lexical space the Query wire carries one in
-    /// (`service_common::query_boolean_values`). Held in a field for the same reason.
-    protocol: QueryBooleanValues,
+    /// (`service_common::query_boolean_values`) and the apply method a parameter change asks
+    /// for as the method it names ([`apply_method_case`]). Held in a field for the same reason.
+    protocol: ApplyMethodCaseQuery,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -274,7 +281,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
             ),
             entry: RdsDefinition::new(engine),
             unsupported_api_version: UnsupportedApiVersionOperation,
-            protocol: QueryBooleanValues::aws_query(XML_NAMESPACE),
+            protocol: ApplyMethodCaseQuery::over(QueryBooleanValues::aws_query(XML_NAMESPACE)),
         }
     }
 }
@@ -388,13 +395,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn override_protocol(&self) -> Option<&dyn ServerHttpProtocol> {
-        // The one reading of a request this service does not take from the framework's own
-        // `awsQuery` codec: the TEXT of a boolean member, whose lexical space on this wire is
-        // `true`, `false`, `1` and `0`, where that codec takes the two words alone and
-        // reports its own parser diagnostic for anything else. The rule is the PROTOCOL's and
+        // The two readings of a request this service does not take from the framework's own
+        // `awsQuery` codec. One is the TEXT of a boolean member, whose lexical space on this
+        // wire is `true`, `false`, `1` and `0`, where that codec takes the two words alone and
+        // reports its own parser diagnostic for anything else; the rule is the PROTOCOL's and
         // is shared by every service behind this Query front door, so it lives in
-        // `service_common::query_boolean_values`; everything else about the protocol —
-        // routing, the response envelope, the error envelope, the namespace — is the
+        // `service_common::query_boolean_values`. The other is the apply method a parameter
+        // change asks for, read as the method it NAMES whichever letter case it is spelled in
+        // ([`apply_method_case`]), so such a request is answered by the rule that method is
+        // about rather than refused as a value outside the set. Everything else about the
+        // protocol — routing, the response envelope, the error envelope, the namespace — is the
         // framework's unchanged.
         Some(&self.protocol)
     }

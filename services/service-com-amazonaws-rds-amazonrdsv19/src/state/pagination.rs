@@ -59,7 +59,7 @@ pub fn invalid_marker_message() -> String {
 
 /// The refusal the PARAMETER reports — the ones whose paginated items are a parameter list
 /// (`DescribeDBParameters`, `DescribeDBClusterParameters` and the two engine-default
-/// reports) — answer a `Marker` they cannot place with.
+/// reports) — answer a `Marker` this front door's codec could not have produced with.
 ///
 /// Those reports word it with one variable part: the token the REQUEST carried, echoed
 /// verbatim so a caller looping over a group's parameters can see which of the markers it
@@ -122,15 +122,29 @@ pub fn paginate<T>(
     paginate_refusing_with(records, marker, page_size, |_| invalid_marker_message())
 }
 
-/// [`paginate`], for the PARAMETER reports: the page is cut the same way, and a token this
-/// codec could not have produced is refused with those reports' own wording
-/// ([`invalid_parameter_marker_message`]), which echoes the token the request carried.
+/// [`paginate_in_key_order`], for the PARAMETER reports — the ones whose paginated items are
+/// a parameter list (`DescribeDBParameters`, `DescribeDBClusterParameters` and the two
+/// engine-default reports), which serve their rows in ascending `ParameterName` order.
+///
+/// A `Marker` names a POSITION in that order, so the page resumes at the first parameter whose
+/// name sits BEYOND the key the token carries — a key no row of the report holds included,
+/// which still names the stretch of the order after it. RECORDED behaviour: the parameter
+/// reports resume from a token whose key is not a parameter name at all (the recorded
+/// `DescribeDBParameters` page that resumes from a single-letter key and opens at the first
+/// parameter after it), where a token this front door's codec could not have produced AT ALL
+/// is refused, naming the token the request carried
+/// ([`invalid_parameter_marker_message`]) — it names no position in any order.
 pub fn paginate_parameters<T>(
     records: Vec<(String, T)>,
     marker: Option<&str>,
     page_size: usize,
 ) -> Result<Page<T>, String> {
-    paginate_refusing_with(records, marker, page_size, invalid_parameter_marker_message)
+    paginate_in_key_order_refusing_with(
+        records,
+        marker,
+        page_size,
+        invalid_parameter_marker_message,
+    )
 }
 
 /// [`paginate`] for a report whose own order IS the order of its keys, where a `Marker` names
@@ -152,10 +166,21 @@ pub fn paginate_in_key_order<T>(
     marker: Option<&str>,
     page_size: usize,
 ) -> Result<Page<T>, String> {
+    paginate_in_key_order_refusing_with(records, marker, page_size, |_| invalid_marker_message())
+}
+
+/// The page cut both key-order paginators share: `refuse` is the rejecting report's own
+/// invalid-marker sentence, which is the only thing that differs between them.
+fn paginate_in_key_order_refusing_with<T>(
+    records: Vec<(String, T)>,
+    marker: Option<&str>,
+    page_size: usize,
+    refuse: fn(&str) -> String,
+) -> Result<Page<T>, String> {
     let start = match marker {
         None => 0,
         Some(marker) => {
-            let key = decode_marker(marker).ok_or_else(invalid_marker_message)?;
+            let key = decode_marker(marker).ok_or_else(|| refuse(marker))?;
             records.partition_point(|(held, _)| *held <= key)
         }
     };

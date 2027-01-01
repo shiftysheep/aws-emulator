@@ -822,24 +822,31 @@ fn output_cases() -> Vec<OutputCase> {
             ]),
         },
         OutputCase {
-            // A type with no return-value catalogue entry, which no owning service here
-            // provisions: `Ref` answers the physical name — the name the template declared
-            // — and `Fn::GetAtt Arn` answers the resource's ARN under CloudFormation's
-            // uniform naming (the type's service segment as the ARN namespace, its type
-            // segment as the resource path), rather than leaving a declared output of a
-            // CREATE_COMPLETE stack valueless. The two MemoryDB types here are both in that
-            // position; their sibling GROUP types are catalogued and provisioned now, for
-            // the one-word `parametergroup`/`subnetgroup` paths their own service writes, so
-            // those are exercised against that service in
+            // A type with no return-value catalogue entry: `Ref` answers the physical name —
+            // the name the template declared — and `Fn::GetAtt Arn` answers the resource's ARN
+            // under CloudFormation's uniform naming (the type's service segment as the ARN
+            // namespace, its type segment as the resource path), rather than leaving a declared
+            // output of a CREATE_COMPLETE stack valueless. `AWS::MemoryDB::Cluster` is in that
+            // position; its sibling GROUP types are catalogued and provisioned, for the
+            // one-word `parametergroup`/`subnetgroup` paths their own service writes, so those
+            // are exercised against that service in
             // `core/router/tests/all/cloudformation_provisions_memorydb_groups.rs`. (The
             // EventBridge Scheduler types this row used to be written with went the same
             // way, into
             // `core/router/tests/all/cloudformation_provisions_scheduler_schedules.rs`.)
+            //
+            // The USER beside it is PROVISIONED — Amazon MemoryDB's own `CreateUser` makes it
+            // ([`state::provisioner::memorydb_access`]) — so the declaration carries the
+            // members that call requires; what the row reads off it is still the uncatalogued
+            // reading of its `Ref`, which is the name the template stated.
             case: "an uncatalogued type: Ref is its physical name, GetAtt Arn its arn",
             stack_name: "uncatalogued",
             template: r#"{"Resources":{
                    "G":{"Type":"AWS::MemoryDB::User",
-                     "Properties":{"UserName":"probe-user"}},
+                     "Properties":{"UserName":"probe-user",
+                       "AccessString":"on ~* &* +@all",
+                       "AuthenticationMode":{"Type":"password",
+                         "Passwords":["a-probe-password"]}}},
                    "S":{"Type":"AWS::MemoryDB::Cluster","Properties":{"ClusterName":"probe-cluster",
                      "ACLName":{"Ref":"G"}}}},
                  "Outputs":{"UserName":{"Value":{"Ref":"G"}},

@@ -4,15 +4,28 @@
 //! API surface, end to end over the `awsJson1_1` wire.
 //!
 //! The rule under test: an `InstanceArn` that resolves to no instance of this account is
-//! one condition, so every operation that resolves one states it with the service's single
-//! detail text for that condition — the text naming the ARN the request sent — whichever
-//! operation a client called. WHICH error shape carries it is each operation's own
-//! modelled business (`ResourceNotFoundException` where the operation declares one,
-//! otherwise the `AccessDeniedException` every operation of this service declares, which
-//! `smithy_query(query="operation",operation="DescribeInstance,AddRegion,ListRegions,ListApplications,ListTrustedTokenIssuers,CreateTrustedTokenIssuer")`
-//! shows for those, and which `unknown_instance_channel.rs` asserts row by row); the TEXT
-//! is one. A client that branches on the detail text — the only
-//! member these error shapes carry — therefore reads one ARN the same way everywhere.
+//! ONE condition per surface, so every operation of a surface states it with that surface's
+//! single detail text, whichever operation a client called.
+//!
+//! * The INSTANCE's own surface — the instance read and delete, and the Region, application,
+//!   trusted-token-issuer and tag operations — reports a MISSING RESOURCE, with the text
+//!   naming the ARN the request sent. WHICH error shape carries it is each operation's own
+//!   modelled business
+//!   (`ResourceNotFoundException` where the operation declares one, otherwise the
+//!   `AccessDeniedException` every operation of this service declares, which
+//!   `smithy_query(query="operation",operation="DescribeInstance,AddRegion,ListRegions,ListApplications,ListTrustedTokenIssuers,CreateTrustedTokenIssuer")`
+//!   shows for those, and which `unknown_instance_channel.rs` asserts row by row); the TEXT
+//!   is one.
+//! * The permission-set / account-assignment / ABAC surface, and the instance UPDATE,
+//!   authorize the call against the
+//!   instance before they look anything up, so an ARN nothing answers for is refused as an
+//!   AUTHORIZATION outcome: `AccessDeniedException` naming the caller's principal and the
+//!   `sso:` action, with the resource clause for the actions AWS evaluates against a
+//!   resource. `permission_set_surface_resolution.rs` drives that half across the whole
+//!   surface; the rows here pin the sentence itself.
+//!
+//! A client that branches on the detail text — the only member these error shapes carry —
+//! therefore reads one ARN the same way everywhere on one surface.
 //!
 //! The table spans what the rule generalises over: EVERY operation of this service that
 //! resolves an `InstanceArn` (the permission-set / account-assignment / ABAC surface
@@ -77,10 +90,6 @@ fn instance_arn_calls(instance_arn: &str) -> Vec<Call> {
         ("DescribeInstance", json!({"InstanceArn": instance_arn})),
         ("DeleteInstance", json!({"InstanceArn": instance_arn})),
         (
-            "UpdateInstance",
-            json!({"InstanceArn": instance_arn, "Name": "Renamed"}),
-        ),
-        (
             "AddRegion",
             json!({"InstanceArn": instance_arn, "RegionName": "us-west-2"}),
         ),
@@ -109,37 +118,6 @@ fn instance_arn_calls(instance_arn: &str) -> Vec<Call> {
                 "PrincipalId": PRINCIPAL_ID,
                 "PrincipalType": "USER",
             }),
-        ),
-        (
-            "ListAccountAssignmentsForPrincipal",
-            json!({
-                "InstanceArn": instance_arn,
-                "PrincipalId": PRINCIPAL_ID,
-                "PrincipalType": "GROUP",
-            }),
-        ),
-        (
-            "ListPermissionSetsProvisionedToAccount",
-            json!({"InstanceArn": instance_arn, "AccountId": ACCOUNT_ID}),
-        ),
-        (
-            "ProvisionPermissionSet",
-            json!({
-                "InstanceArn": instance_arn,
-                "PermissionSetArn": UNKNOWN_PERMISSION_SET_ARN,
-                "TargetType": "ALL_PROVISIONED_ACCOUNTS",
-            }),
-        ),
-        (
-            "DescribePermissionSetProvisioningStatus",
-            json!({
-                "InstanceArn": instance_arn,
-                "ProvisionPermissionSetRequestId": UNISSUED_REQUEST_ID,
-            }),
-        ),
-        (
-            "ListPermissionSetProvisioningStatus",
-            json!({"InstanceArn": instance_arn}),
         ),
         (
             "CreateTrustedTokenIssuer",
@@ -194,21 +172,86 @@ fn instance_arn_calls(instance_arn: &str) -> Vec<Call> {
         .collect()
 }
 
+/// The operations of the permission-set / account-assignment surface whose request names
+/// an `InstanceArn` and that `account_instance_restriction::surface_calls` does not
+/// tabulate: the provisioning family and the two principal-scoped enumerations.
+///
+/// They resolve the instance through the same shared resolution as the rest of that
+/// surface, so an ARN nothing answers for is the AUTHORIZATION refusal here too.
+fn provisioning_surface_calls(instance_arn: &str) -> Vec<Call> {
+    let rows: Vec<(&'static str, Value)> = vec![
+        (
+            "ListAccountAssignmentsForPrincipal",
+            json!({
+                "InstanceArn": instance_arn,
+                "PrincipalId": PRINCIPAL_ID,
+                "PrincipalType": "GROUP",
+            }),
+        ),
+        (
+            "ListPermissionSetsProvisionedToAccount",
+            json!({"InstanceArn": instance_arn, "AccountId": ACCOUNT_ID}),
+        ),
+        (
+            "ProvisionPermissionSet",
+            json!({
+                "InstanceArn": instance_arn,
+                "PermissionSetArn": UNKNOWN_PERMISSION_SET_ARN,
+                "TargetType": "ALL_PROVISIONED_ACCOUNTS",
+            }),
+        ),
+        (
+            "DescribePermissionSetProvisioningStatus",
+            json!({
+                "InstanceArn": instance_arn,
+                "ProvisionPermissionSetRequestId": UNISSUED_REQUEST_ID,
+            }),
+        ),
+        (
+            "ListPermissionSetProvisioningStatus",
+            json!({"InstanceArn": instance_arn}),
+        ),
+    ];
+    rows.into_iter()
+        .map(|(operation, body)| Call {
+            label: format!("{operation} on {instance_arn}"),
+            operation,
+            body,
+        })
+        .collect()
+}
+
+/// Every call authorized against the instance before anything is looked up: the
+/// permission-set / account-assignment / ABAC surface
+/// `account_instance_restriction.rs` tabulates, the rows above, and the instance UPDATE,
+/// which authorizes the call against the instance it would write.
+///
+/// One variant of that table is enough here: the rule is about the INSTANCE, and that suite
+/// already crosses the surface with every other input. `VARIANTS` is never empty.
+fn authorized_surface_calls(instance_arn: &str) -> Vec<Call> {
+    let variant = &VARIANTS[0];
+    let mut calls: Vec<Call> = surface_calls(instance_arn, variant)
+        .into_iter()
+        .map(|surface_call| Call {
+            label: format!("{} on {instance_arn}", surface_call.operation),
+            operation: surface_call.operation,
+            body: surface_call.body,
+        })
+        .collect();
+    calls.extend(provisioning_surface_calls(instance_arn));
+    calls.push(Call {
+        label: format!("UpdateInstance on {instance_arn}"),
+        operation: "UpdateInstance",
+        body: json!({"InstanceArn": instance_arn, "Name": "Renamed"}),
+    });
+    calls
+}
+
 /// The same table, with the permission-set / account-assignment / ABAC surface added: one
 /// row per operation of this service that resolves an `InstanceArn`.
 fn every_call(instance_arn: &str) -> Vec<Call> {
     let mut calls = instance_arn_calls(instance_arn);
-    // One variant of the surface table is enough here: the rule is about the INSTANCE, and
-    // `account_instance_restriction.rs` already crosses that surface with every other
-    // input. `VARIANTS` is never empty.
-    let variant = &VARIANTS[0];
-    calls.extend(surface_calls(instance_arn, variant).into_iter().map(
-        |surface_call| Call {
-            label: format!("{} on {instance_arn}", surface_call.operation),
-            operation: surface_call.operation,
-            body: surface_call.body,
-        },
-    ));
+    calls.extend(authorized_surface_calls(instance_arn));
     calls
 }
 
@@ -250,14 +293,48 @@ async fn refusal_text(router: &MultiServiceRouter, case: &Call) -> String {
     text
 }
 
-/// THE RULE: for one unknown `InstanceArn`, every operation that resolves it answers with
-/// the SAME detail text — so the text cannot depend on the operation or on the channel it
-/// answers on — and that text names the ARN the request sent.
+/// The `sso:` actions whose authorization refusal AWS words with the RESOURCE clause.
+///
+/// SOURCE: this service's recorded refusals of an unresolvable `InstanceArn` — the long
+/// form carries ", on resource: <arn> because …" and the short form names the caller and the
+/// action alone. Every other action of the surface takes the short form.
+const ACTIONS_REFUSED_ON_THE_RESOURCE: [&str; 8] = [
+    "AttachManagedPolicyToPermissionSet",
+    "CreateAccountAssignment",
+    "DeleteInlinePolicyFromPermissionSet",
+    "DescribePermissionSet",
+    "DetachManagedPolicyFromPermissionSet",
+    "ListAccountsForProvisionedPermissionSet",
+    "ListManagedPoliciesInPermissionSet",
+    "UpdateInstance",
+];
+
+/// The sentence AWS refuses `operation` with for an `InstanceArn` nothing answers for,
+/// written out here rather than read from the crate, so a wording that drifted fails.
+fn expected_authorization_refusal(operation: &str, instance_arn: &str) -> String {
+    let principal = ::service_common::caller_principal::ambient_user_arn();
+    if ACTIONS_REFUSED_ON_THE_RESOURCE.contains(&operation) {
+        format!(
+            "User: {principal} is not authorized to perform: sso:{operation} on resource: \
+             {instance_arn} because the resource does not exist in this Region, no \
+             resource-based policies allow access, or a resource-based policy explicitly \
+             denies access because no resource-based policy allows the sso:{operation} \
+             action"
+        )
+    } else {
+        format!("User: {principal} is not authorized to perform: sso:{operation}")
+    }
+}
+
+/// THE RULE on the instance's own surface: for one unknown `InstanceArn`, every operation
+/// that reports it as a missing resource answers with the SAME detail text — so the text
+/// cannot depend on the operation or on the channel it answers on — and that text names the
+/// ARN the request sent.
 #[tokio::test]
 async fn one_unknown_instance_arn_reads_the_same_whichever_operation_is_called() {
     for instance_arn in UNKNOWN_INSTANCE_ARNS {
         let router = router();
-        let cases = every_call(instance_arn);
+        let cases = instance_arn_calls(instance_arn);
         let mut agreed: Option<(String, String)> = None;
 
         for case in &cases {
@@ -283,6 +360,46 @@ async fn one_unknown_instance_arn_reads_the_same_whichever_operation_is_called()
             agreed.is_some(),
             "case {instance_arn:?}: the table must drive at least one operation"
         );
+    }
+}
+
+/// THE RULE on the permission-set / account-assignment / ABAC surface: the call is
+/// authorized against the instance first, so an `InstanceArn` nothing answers for earns the
+/// AUTHORIZATION sentence of the action the operation is authorized by — the caller's
+/// principal and `sso:<Action>`, with the resource clause for the actions AWS evaluates
+/// against a resource.
+#[tokio::test]
+async fn an_unknown_instance_is_an_authorization_refusal_across_the_surface() {
+    for instance_arn in UNKNOWN_INSTANCE_ARNS {
+        let router = router();
+        let cases = authorized_surface_calls(instance_arn);
+        assert!(
+            cases.len() >= 29,
+            "case {instance_arn:?}: the table must cover the whole surface, got {} calls",
+            cases.len()
+        );
+        for case in &cases {
+            let (status, body) = call(&router, case.operation, &case.body).await;
+            assert_eq!(
+                status, 400,
+                "case {:?}: the refusal is HTTP 400 on this awsJson1_1 surface, got \
+                 {status} {body}",
+                case.label
+            );
+            assert_eq!(
+                error_code(&body),
+                "AccessDeniedException",
+                "case {:?}: expected AccessDeniedException, got {body}",
+                case.label
+            );
+            let text = message(&body);
+            let expected = expected_authorization_refusal(case.operation, instance_arn);
+            assert_eq!(
+                text, expected,
+                "case {:?}: expected {expected:?}, got {text:?}",
+                case.label
+            );
+        }
     }
 }
 

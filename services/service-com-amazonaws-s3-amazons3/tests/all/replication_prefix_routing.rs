@@ -86,7 +86,11 @@ async fn versioned_bucket(router: &MultiServiceRouter, name: &str) {
 /// "When you add the Filter element in the configuration, you must also add the following
 /// elements: DeleteMarkerReplication, Status, and Priority" (`PutBucketReplication`'s own
 /// documentation), so every rule here names all three.
-fn prefix_rule(id: &str, priority: i32, prefix: &str, destination: &str) -> String {
+///
+/// `pub(crate)`, like the three readers below it: the suite that states what a destination no
+/// covering rule names holds ([`super::replication_stray_copy_absence`]) writes its rules and
+/// reads its objects through these rather than spelling a second copy of them.
+pub(crate) fn prefix_rule(id: &str, priority: i32, prefix: &str, destination: &str) -> String {
     format!(
         "<Rule><ID>{id}</ID><Priority>{priority}</Priority>\
          <Filter><Prefix>{prefix}</Prefix></Filter><Status>Enabled</Status>\
@@ -117,17 +121,17 @@ async fn put_object(router: &MultiServiceRouter, bucket: &str, key: &str, body: 
 }
 
 /// `GET /<bucket>/<key>` — `GetObject`, of the current version.
-async fn get_object(router: &MultiServiceRouter, bucket: &str, key: &str) -> Answer {
+pub(crate) async fn get_object(router: &MultiServiceRouter, bucket: &str, key: &str) -> Answer {
     send(router, "GET", &format!("/{bucket}/{key}"), &[], "").await
 }
 
 /// `HEAD /<bucket>/<key>` — `HeadObject`, which is how a client watches a replication.
-async fn head_object(router: &MultiServiceRouter, bucket: &str, key: &str) -> Answer {
+pub(crate) async fn head_object(router: &MultiServiceRouter, bucket: &str, key: &str) -> Answer {
     send(router, "HEAD", &format!("/{bucket}/{key}"), &[], "").await
 }
 
 /// The keys `ListObjectsV2` reports for `bucket`.
-async fn listed_keys(router: &MultiServiceRouter, bucket: &str) -> Vec<String> {
+pub(crate) async fn listed_keys(router: &MultiServiceRouter, bucket: &str) -> Vec<String> {
     let listing = send(router, "GET", &format!("/{bucket}?list-type=2"), &[], "").await;
     assert_eq!(
         listing.status,
@@ -349,10 +353,7 @@ async fn each_prefix_filtered_rule_routes_only_its_own_keys_whatever_the_priorit
             );
 
             // And in NO other destination: neither readable nor listable there.
-            let other = match destination == EAST {
-                true => WEST,
-                false => EAST,
-            };
+            let other = if destination == EAST { WEST } else { EAST };
             let absent = get_object(&router, other, key).await;
             assert_eq!(
                 absent.status,

@@ -228,40 +228,44 @@ impl Answer {
             .to_string()
     }
 
-    /// The SENTENCE a refusal words: its `message` up to the envelope that may close it.
+    /// The SENTENCE a refusal words: the whole of its `message`.
     ///
-    /// A refusal this service decides itself carries the sentence and nothing after it; one it
-    /// SURFACES from the plane behind its front door closes with that call's envelope (the
-    /// service that answered, the status, the id of this very request and the attempts it
-    /// took), which is what [`answered_call`] spells and what
-    /// `error_message_rules`/`surfaced_refusal_envelope` assert whole. What a suite asserting
-    /// how one CONDITION is worded compares is the sentence, so this reports it either way; the
-    /// id of the request also travels in the header, read as [`Answer::request_id`].
+    /// Every refusal of this service carries its sentence and nothing after it, so the whole
+    /// `message` IS the sentence; a suite comparing how one condition is worded compares this.
+    /// The parenthetical a Java client prints after the sentence (the service it called, the
+    /// status, the request id, the attempts) is that client's own rendering and is never part
+    /// of the body — [`crate::surfaced_refusal_envelope`] is the suite that spans
+    /// that — so this reports it too rather than hiding it. The id of the request travels in
+    /// the header, read as [`Answer::request_id`].
     pub fn sentence(&self) -> String {
-        let message = self.text("message");
-        match message.split_once(ANSWERED_CALL_OPENS) {
-            Some((sentence, _)) => sentence.to_string(),
-            None => message,
-        }
+        self.text("message")
     }
 }
 
-/// Where the envelope of a surfaced refusal starts inside a `message`: the literal the
-/// envelope opens with, including the space that separates it from the sentence it follows.
-pub const ANSWERED_CALL_OPENS: &str = " (Service: ";
-
-/// The envelope a refusal this service SURFACES closes with, for an answer carrying `status`
-/// and naming its request by `request_id`.
+/// The literals a Java SDK's own exception rendering is recognised by, which no `message` this
+/// service serializes may contain: the opener of the parenthetical naming the call, each label
+/// inside it, and the attempt count a client appends after it.
 ///
-/// The service it names is this API's own `sdkId`
-/// (`smithy_query(query="service_info")`: `NetworkFlowMonitor`), and the attempt count is 1: a
-/// refusal of the caller's own input is not retried, so the call that came back refused was the
-/// first and only one.
-pub fn answered_call(status: u16, request_id: &str) -> String {
-    format!(
-        " (Service: NetworkFlowMonitor, Status Code: {status}, Request ID: {request_id}) \
-         (SDK Attempt Count: 1)"
-    )
+/// A suite asserting that an answer's words are the service's sentence alone checks `message`
+/// against these ([`assert_no_client_envelope`]).
+pub const CLIENT_ENVELOPE_MARKERS: [&str; 5] = [
+    " (Service: ",
+    "Status Code: ",
+    "Request ID: ",
+    "SDK Attempt Count",
+    "NetworkFlowMonitor,",
+];
+
+/// Assert `message` carries none of the client's own exception rendering
+/// ([`CLIENT_ENVELOPE_MARKERS`]).
+pub fn assert_no_client_envelope(case: &str, message: &str) {
+    for marker in CLIENT_ENVELOPE_MARKERS {
+        assert!(
+            !message.contains(marker),
+            "case {case:?}: {marker:?} is a client's own exception rendering, which the wire \
+             message must not carry, got {message:?}"
+        );
+    }
 }
 
 impl Emulator {

@@ -1166,6 +1166,11 @@ pub fn resolve_groups(
 /// The log groups `selected` names, and nothing else — what a SQL statement's `FROM` clause
 /// resolves to, because that clause IS where such a statement names the log groups it reads.
 ///
+/// A TAG FILTER among the selectors selects AMONG them rather than naming groups of its own: a
+/// filter is a condition on a log group, so the groups answered are the ones the other selectors
+/// name that satisfy EVERY filter — and, for a selection that writes nothing but filters, the
+/// account's own log groups that satisfy them.
+///
 /// WHAT BOUNDS IT, given that the selectors come from a caller's query string and this runs
 /// with the store locked: a query reads at most [`super::MAX_QUERY_LOG_GROUPS`] log groups, so
 /// the resolution stops once it has that many; the names already resolved are held in a SET,
@@ -1179,6 +1184,11 @@ pub fn selected_groups(
 ) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     let mut resolved: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    // Whether anything but a tag filter selects at all: a selection of filters alone is a
+    // condition over the account's own log groups.
+    let names_groups = selected
+        .iter()
+        .any(|selector| !matches!(selector, GroupSelector::Tagged { .. }));
     for selector in selected {
         if names.len() >= super::MAX_QUERY_LOG_GROUPS || !budget.tick() {
             break;
@@ -1202,8 +1212,30 @@ pub fn selected_groups(
                     }
                 }
             }
+            // A filter selects among the groups the other selectors name, so it adds none.
+            GroupSelector::Tagged { .. } if names_groups => {}
+            GroupSelector::Tagged { .. } => {
+                for name in store.log_groups.keys() {
+                    if names.len() >= super::MAX_QUERY_LOG_GROUPS || !budget.tick() {
+                        break;
+                    }
+                    if resolved.insert(name.clone()) {
+                        names.push(name.clone());
+                    }
+                }
+            }
         }
     }
+    names.retain(|name| {
+        store.log_groups.get(name).is_some_and(|group| {
+            selected.iter().all(|selector| match selector {
+                GroupSelector::Tagged { key, terms } => {
+                    super::tag_selection::tags_match(&group.tags, key, terms)
+                }
+                _ => true,
+            })
+        })
+    });
     names
 }
 
@@ -1216,15 +1248,33 @@ pub enum GroupSelector {
     /// Every log group whose name starts with this, which is what `logGroups(namePrefix:
     /// [...])` selects.
     NamePrefix(String),
+    /// Every log group carrying a TAG this filter selects, which is what the tag filter inside
+    /// a `SOURCE` command selects — "In LogsQL, the SOURCE command also supports filtering by
+    /// log group tags" (`StartQuery`).
+    ///
+    /// It SELECTS AMONG the groups the command's other selectors name rather than naming groups
+    /// of its own ([`selected_groups`]): a filter is a condition on a log group, so a command
+    /// that writes one beside a name prefix selects the groups under that prefix carrying the
+    /// tag, and one that writes nothing else selects the account's groups carrying it.
+    Tagged {
+        /// The tag key the filter selects on.
+        key: String,
+        /// The values to match under that key, read the way every tag filter of this service
+        /// is ([`crate::state::tag_selection`]). Empty for a filter naming none, which selects
+        /// on the key alone.
+        terms: Vec<String>,
+    },
 }
 
 /// Read a source selector's text as the log groups it names.
 ///
 /// The forms are the ones the `SOURCE` command takes: a list of log groups named directly,
-/// and `logGroups(namePrefix: ["…"], …)`, which "can select log groups based on log group
-/// name prefix, account ID, and log class" — the prefixes select, and a key this service does
-/// not resolve against state (an account id, a log class) selects nothing of its own and is
-/// skipped rather than making the query unrunnable.
+/// `logGroups(namePrefix: ["…"], …)`, which "can select log groups based on log group name
+/// prefix, account ID, and log class" — the prefixes select, and a key this service does not
+/// resolve against state (an account id, a log class) selects nothing of its own and is skipped
+/// rather than making the query unrunnable — and the TAG FILTER beside it
+/// ([`read_tag_filters`]), the command's third documented way of selecting them ("In LogsQL,
+/// the SOURCE command also supports filtering by log group tags").
 ///
 /// Either form may be written QUOTED, which is how the pipelined languages write an identifier
 /// that carries anything (a back-quoted `logGroups(logGroupIdentifier: ['…'])`): the quoting is
@@ -1236,7 +1286,9 @@ pub enum GroupSelector {
 /// [`MAX_GROUP_SELECTORS`] — a query reads at most [`super::MAX_QUERY_LOG_GROUPS`] log groups,
 /// so no further selector could add one it may read.
 pub fn read_group_selectors(text: &str) -> Vec<GroupSelector> {
-    let mut selectors: Vec<GroupSelector> = Vec::new();
+    // The tag filters come off the text FIRST: a filter's own list is written in a syntax of its
+    // own — JSON objects — and nothing inside it names a log group or a selector key.
+    let (text, mut selectors) = read_tag_filters(text.trim());
     let mut rest = text.trim();
     // `logGroups(...)`: the keys inside the brackets select, so the bracketed text is read
     // key by key and everything outside it is read as a name list.
@@ -1288,6 +1340,137 @@ pub fn read_group_selectors(text: &str) -> Vec<GroupSelector> {
     }
     selectors
 }
+
+/// The TAG FILTERS a source selector's text writes, and that text with each of them taken out of
+/// it — so what is left is read for the log groups it names and the keys it selects by, with
+/// nothing of a filter's own syntax in it.
+///
+/// A filter is written as the selector's own name over a LIST of tag filters, each naming the
+/// key it selects on and the values to match under it: `logGroupTags([{"key": "env", "values":
+/// ["prod*"]}])`. The list is JSON, so it is read by `serde_json` rather than scanned here
+/// ([`read_tag_filter_list`]), and the list may stand after a `(`, a `:` or an `=`, which is how
+/// the command writes a selector's operand either way.
+pub(crate) fn read_tag_filters(text: &str) -> (String, Vec<GroupSelector>) {
+    let mut kept = String::new();
+    let mut filters: Vec<GroupSelector> = Vec::new();
+    let mut rest = text;
+    while let Some(at) = find_selector_name(rest, LOG_GROUP_TAGS_SELECTOR) {
+        let (before, named) = rest.split_at(at);
+        let after_name = &named[LOG_GROUP_TAGS_SELECTOR.len()..];
+        // The list the filter selects by, between the brackets that hold it — and nothing
+        // between the selector's name and that list but the punctuation an operand is written
+        // after.
+        let Some(open) = after_name.find('[') else {
+            break;
+        };
+        if !after_name[..open]
+            .chars()
+            .all(|character| character.is_whitespace() || matches!(character, '(' | ':' | '='))
+        {
+            kept.push_str(before);
+            kept.push_str(&named[..LOG_GROUP_TAGS_SELECTOR.len()]);
+            rest = after_name;
+            continue;
+        }
+        let Some(close) = after_name[open..].rfind(']').map(|end| open + end) else {
+            break;
+        };
+        filters.extend(
+            read_tag_filter_list(&after_name[open..=close])
+                .into_iter()
+                .take(MAX_GROUP_SELECTORS.saturating_sub(filters.len())),
+        );
+        kept.push_str(before);
+        // What follows the list is the rest of the selector's text, with the bracket that
+        // closes the call it may be written as taken off with it.
+        rest = after_name[close + 1..].trim_start();
+        rest = rest.strip_prefix(')').unwrap_or(rest);
+    }
+    kept.push_str(rest);
+    (kept, filters)
+}
+
+/// Where `name` stands in `text` as a SELECTOR'S NAME — however the query cased it, and with no
+/// word character before it, so a longer name that ends with it is no occurrence of it.
+///
+/// The comparison is made against the text AS WRITTEN, one character at a time, so an offset this
+/// answers is an offset into that text: a lowercased copy is no map of it, lowercasing not being
+/// length-preserving.
+fn find_selector_name(text: &str, name: &str) -> Option<usize> {
+    let mut at = 0usize;
+    while at + name.len() <= text.len() {
+        if let Some(candidate) = text.get(at..at + name.len()) {
+            let preceded = text[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|character| character.is_alphanumeric() || character == '_');
+            if candidate.eq_ignore_ascii_case(name) && !preceded {
+                return Some(at);
+            }
+        }
+        // On to the next character of the text, which is where the next occurrence could open.
+        at += text[at..].chars().next().map_or(1, char::len_utf8);
+    }
+    None
+}
+
+/// The tag filters one bracketed list writes, each as the selector it is.
+///
+/// The list is JSON: a list of objects, each naming the tag KEY it selects on and the values to
+/// match under it — written as a list (`"values": ["prod*"]`) or as the one value it is
+/// (`"value": "prod*"`). An entry naming no key selects nothing, and text that is no such list
+/// writes no filter at all.
+fn read_tag_filter_list(text: &str) -> Vec<GroupSelector> {
+    let Ok(::serde_json::Value::Array(entries)) = ::serde_json::from_str(text) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let object = entry.as_object()?;
+            let key = member_of(object, &TAG_FILTER_KEY_MEMBERS)?
+                .as_str()?
+                .trim()
+                .to_string();
+            if key.is_empty() {
+                return None;
+            }
+            let terms = match member_of(object, &TAG_FILTER_VALUE_MEMBERS) {
+                Some(::serde_json::Value::String(value)) => vec![value.clone()],
+                Some(::serde_json::Value::Array(values)) => values
+                    .iter()
+                    .filter_map(|value| value.as_str().map(ToString::to_string))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            Some(GroupSelector::Tagged { key, terms })
+        })
+        .collect()
+}
+
+/// The first member of `object` named by any of `names`, matched however the filter cased it.
+fn member_of<'a>(
+    object: &'a ::serde_json::Map<String, ::serde_json::Value>,
+    names: &[&str],
+) -> Option<&'a ::serde_json::Value> {
+    object.iter().find_map(|(member, value)| {
+        names
+            .iter()
+            .any(|name| member.eq_ignore_ascii_case(name))
+            .then_some(value)
+    })
+}
+
+/// The member one tag filter names the tag KEY it selects on in, as `TagFilter$key` names it.
+const TAG_FILTER_KEY_MEMBERS: [&str; 1] = ["key"];
+
+/// The members it names the values to match under that key in: the list `TagFilter$values`
+/// names them in, and the singular a filter naming ONE value writes it under.
+const TAG_FILTER_VALUE_MEMBERS: [&str; 2] = ["values", "value"];
+
+/// The selector a `SOURCE` command filters log groups by their tags with, lowercased the way a
+/// selector's name is matched.
+const LOG_GROUP_TAGS_SELECTOR: &str = "loggrouptags";
 
 /// THE EMULATOR'S OWN CEILING on how many source selectors are read out of ONE query string:
 /// each one is resolved against every log group this account holds

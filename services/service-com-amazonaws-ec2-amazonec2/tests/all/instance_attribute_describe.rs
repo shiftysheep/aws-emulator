@@ -835,17 +835,18 @@ async fn refuses_the_ids_it_cannot_resolve_and_answers_the_dry_run_probe() {
     // The FORMS a value that is no instance id takes — an id of another kind,
     // non-hexadecimal digits, too few digits, too many, uppercase digits and free text — are
     // all refused at the PARAMETER layer, naming the parameter and the form it expected,
-    // there being nothing to look up; a well-formed id the account holds no instance for is
-    // the not-found half.
+    // there being nothing to look up; so is a LONG-form id whose obfuscated identifier this
+    // service never drew, which that layer cannot decode back to any instance. A readable id
+    // the account holds no instance for is the not-found half.
     let mut rows: Vec<Refusal> = vec![
         Refusal {
-            case: "a well-formed id the account holds no instance for",
-            instance_id: "i-0000000000000beef".to_string(),
+            case: "a readable id the account holds no instance for",
+            instance_id: "i-1a2b3c4d".to_string(),
             attribute: "instanceType",
             extra: Vec::new(),
             status: 400,
             code: "InvalidInstanceID.NotFound",
-            message: "The instance ID 'i-0000000000000beef' does not exist".to_string(),
+            message: "The instance ID 'i-1a2b3c4d' does not exist".to_string(),
         },
         Refusal {
             case: "a dry run of a request that would have succeeded",
@@ -858,12 +859,12 @@ async fn refuses_the_ids_it_cannot_resolve_and_answers_the_dry_run_probe() {
         },
         Refusal {
             case: "a dry run of a request that would have been refused",
-            instance_id: "i-0000000000000beef".to_string(),
+            instance_id: "i-1a2b3c4d".to_string(),
             attribute: "instanceType",
             extra: vec![p("DryRun", "true")],
             status: 400,
             code: "InvalidInstanceID.NotFound",
-            message: "The instance ID 'i-0000000000000beef' does not exist".to_string(),
+            message: "The instance ID 'i-1a2b3c4d' does not exist".to_string(),
         },
     ];
     for malformed in [
@@ -872,6 +873,10 @@ async fn refuses_the_ids_it_cannot_resolve_and_answers_the_dry_run_probe() {
         "i-0123456",
         "i-0123456789ABCDEF0",
         "not-an-instance",
+        // Long-form values of the printed form whose identifier no instance of this account
+        // was ever drawn: there is nothing for the parameter layer to decode.
+        "i-0000000000000beef",
+        "i-0000000000000000f",
     ] {
         rows.push(Refusal {
             case: "a value that is not an instance id at all",

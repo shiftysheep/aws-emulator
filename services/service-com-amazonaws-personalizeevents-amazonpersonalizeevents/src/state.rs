@@ -1106,10 +1106,12 @@ impl ComAmazonawsPersonalizeeventsAmazonpersonalizeeventsState {
     /// with its streams intact — registering is idempotent, so seeding twice never
     /// discards what was ingested.
     ///
-    /// This is the ONLY way a tracker comes into existence: no modelled operation
-    /// creates one, because a `trackingId` is minted by `CreateEventTracker` in the
-    /// Personalize control plane. Answers `None` when the tracker is not known and the
-    /// store already holds [`MAX_EVENT_TRACKERS`] of them.
+    /// This is the ONLY way a tracker comes into existence here: no operation of THIS
+    /// service creates one, because a `trackingId` is minted by `CreateEventTracker` in
+    /// the Personalize control plane — which calls this seam over the shared engine when
+    /// it mints one, and [`Self::forget_event_tracker`] from `DeleteEventTracker` when the
+    /// tracker is gone. Answers `None` when the tracker is not known and the store already
+    /// holds [`MAX_EVENT_TRACKERS`] of them.
     pub fn register_event_tracker(
         &mut self,
         tracking_id: &str,

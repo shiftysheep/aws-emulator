@@ -55,9 +55,10 @@ const CLUSTER: &str = "agentupdates";
 /// launch needs.
 const IMAGE_ID: &str = "ami-0123456789abcdef0";
 
-/// The agent release this emulator publishes as the update target
-/// (`state::LATEST_CONTAINER_AGENT_VERSION`): what an accepted update brings a host to.
-const PUBLISHED_AGENT_RELEASE: &str = "1.108.3";
+/// The agent release AWS recommends, which is the release the published ECS-optimized AMI
+/// catalogue ships (`state::LATEST_CONTAINER_AGENT_VERSION`): what an accepted update brings a
+/// host to.
+const PUBLISHED_AGENT_RELEASE: &str = "1.95.0";
 
 /// `NoUpdateAvailableException`'s wire message: fixed text in full, with no variable part.
 const NO_UPDATE_AVAILABLE: &str = "There is no update available for your container agent.";
@@ -213,7 +214,8 @@ async fn a_launched_host_reports_its_agent_and_every_resource_it_holds() {
     let instance = describe(&router, &arn, None, case).await;
 
     // Every member of `VersionInfo` is reported, and the release is not the one an update
-    // would bring the host to: the image it booted ships an earlier agent.
+    // would bring the host to: the catalogue publishes no agent facts about the image it
+    // booted, so it is not a host AWS keeps current.
     for member in ["agentVersion", "agentHash", "dockerVersion"] {
         assert!(
             instance["versionInfo"][member]
@@ -225,7 +227,7 @@ async fn a_launched_host_reports_its_agent_and_every_resource_it_holds() {
     assert_ne!(
         instance["versionInfo"]["agentVersion"].as_str(),
         Some(PUBLISHED_AGENT_RELEASE),
-        "case {case:?}: expected the image's own agent release, got {instance}"
+        "case {case:?}: expected a release behind the recommended one, got {instance}"
     );
 
     // The resources the agent registered, under the documented names. The rows differ along

@@ -8,7 +8,8 @@
 //! Two rules are asserted here.
 //!
 //! 1. **An attribute that exists only to DESIGNATE what a queue is carries the one value
-//!    that designates it; a request supplying any other value names an attribute the
+//!    that designates it — in any case, the value set being the boolean itself — and a
+//!    request supplying any other value names an attribute the
 //!    service does not have, and is refused with `InvalidAttributeName` at HTTP 400 and the
 //!    sentence `Unknown Attribute <name>.` before anything is written.** `FifoQueue`
 //!    "designates a queue as FIFO" and no attribute designates a standard queue — "if you
@@ -27,9 +28,10 @@
 //!    rule.
 //!
 //! The rows span what each rule generalises over rather than one example: for rule 1 every
-//! FORM a non-designating value takes (the opposite boolean, the designating word in
-//! another case, a numeric spelling, a padded one, no text at all, a word outside the
-//! attribute's vocabulary), each beside the designating value that must be accepted; for
+//! FORM a non-designating value takes (the opposite boolean in either case, a numeric
+//! spelling, a padded one, no text at all, a word outside the
+//! attribute's vocabulary), each beside every CASE of the designating value, which must be
+//! accepted; for
 //! rule 2 the FIFO attribute sets a create may carry (the designator alone, with the other
 //! FIFO-only attributes, with the default supplied explicitly, with the opposite supplied),
 //! each read back through both forms of `GetQueueAttributes` and after a later
@@ -53,8 +55,16 @@ const NO_SUCH_QUEUE: (u16, &str) = (400, "QueueDoesNotExist");
 /// model_path="services/service-com-amazonaws-sqs-amazonsqs/smithy-model/com-amazonaws-sqs-amazonsqs.json")`.
 const FIFO_QUEUE: &str = "FifoQueue";
 
-/// The one value that designates a queue as FIFO.
+/// The one value that designates a queue as FIFO, in the spelling a read reports it in.
 const DESIGNATES: &str = "true";
+
+/// Every spelling of that value a request may write it in: the value set of the attribute is
+/// the boolean itself, so the word is read without regard to case.
+const DESIGNATING_VALUES: &[(&str, &str)] = &[
+    ("the designating word", "true"),
+    ("the designating word upper-cased", "TRUE"),
+    ("the designating word capitalised", "True"),
+];
 
 /// The FIFO-only attribute every FIFO queue carries, from the same enum.
 const CONTENT_BASED_DEDUPLICATION: &str = "ContentBasedDeduplication";
@@ -81,8 +91,6 @@ fn message_of(body: &Value) -> String {
 /// client supplies one in.
 const NON_DESIGNATING_VALUES: &[(&str, &str)] = &[
     ("the opposite boolean", "false"),
-    ("the designating word upper-cased", "TRUE"),
-    ("the designating word capitalised", "True"),
     ("the opposite boolean upper-cased", "FALSE"),
     ("a numeric spelling", "1"),
     ("the opposite numeric spelling", "0"),
@@ -131,32 +139,37 @@ async fn the_fifo_designator_takes_only_the_value_that_designates_and_creates_no
         );
     }
 
-    // The control: the designating value, on the name a FIFO queue must carry, is accepted
-    // and the queue it designates resolves and reports itself as FIFO.
-    let url = create_ok(
-        &router,
-        "designator-accepted.fifo",
-        &json!({ FIFO_QUEUE.to_string(): DESIGNATES }),
-    )
-    .await;
-    let resolved = ok(
-        &router,
-        "GetQueueUrl",
-        json!({"QueueName": "designator-accepted.fifo"}),
-    )
-    .await;
-    assert_eq!(
-        resolved["QueueUrl"].as_str(),
-        Some(expected_url("designator-accepted.fifo").as_str()),
-        "case the designating value: expected the created queue to resolve, got {resolved}"
-    );
-    let reported = all_attributes(&router, &url).await;
-    assert_eq!(
-        reported.get(FIFO_QUEUE).map(String::as_str),
-        Some(DESIGNATES),
-        "case the designating value: expected the queue to report itself as FIFO, got \
-         {reported:?}"
-    );
+    // The control: the designating value, however it is spelled, on the name a FIFO queue
+    // must carry, is accepted and the queue it designates resolves and reports itself as
+    // FIFO — in the one spelling a read reports.
+    for (case, value) in DESIGNATING_VALUES {
+        let name = format!("designator-accepted-{}.fifo", value.to_lowercase());
+        let url = create_ok(
+            &router,
+            &name,
+            &json!({ FIFO_QUEUE.to_string(): value.to_string() }),
+        )
+        .await;
+        let resolved = ok(&router, "GetQueueUrl", json!({ "QueueName": &name })).await;
+        assert_eq!(
+            resolved["QueueUrl"].as_str(),
+            Some(expected_url(&name).as_str()),
+            "case {case} ({value:?}): expected the created queue to resolve, got {resolved}"
+        );
+        let reported = all_attributes(&router, &url).await;
+        assert_eq!(
+            reported.get(FIFO_QUEUE).map(String::as_str),
+            Some(DESIGNATES),
+            "case {case} ({value:?}): expected the queue to report itself as FIFO, got \
+             {reported:?}"
+        );
+        assert_eq!(
+            reported.get(CONTENT_BASED_DEDUPLICATION).map(String::as_str),
+            Some(NOT_CONTENT_BASED),
+            "case {case} ({value:?}): expected the FIFO-only default to be materialised, got \
+             {reported:?}"
+        );
+    }
 }
 
 /// One row of the FIFO-default table: what the create supplies, and what the queue must

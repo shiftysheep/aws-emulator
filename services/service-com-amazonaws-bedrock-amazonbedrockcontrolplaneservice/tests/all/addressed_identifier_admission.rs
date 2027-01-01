@@ -26,6 +26,12 @@
 //! `[a-zA-Z0-9-:.]+` there. The sentences are RECORDED behaviour
 //! (`simparity-wire-aws-v1`), stated once each in `crate::state`.
 //!
+//! WHICH of two refusals such a read answers with follows from how far it got: a value this
+//! service could not read as an identifier at all draws the family's own sentence, while a
+//! value it READ whose resource id is past a bound the MODEL declares for that id keeps the
+//! constraint envelope that bound is worded in, stated at the member the id was read INTO
+//! (`guardrailId`, which no request spells and every guardrail response reports).
+//!
 //! # What the tables below generalise over
 //!
 //! One row per independent input along the axes the rule spans: the resource FAMILY (a
@@ -59,6 +65,21 @@ const ARN_INVALID_FOR_SERVICE_REGION: &str = "The provided ARN is invalid for th
 /// (`smithy_query(query="shape",shape="GuardrailId")`): the longest a guardrail id may be,
 /// whatever spelling of the identifier carries it.
 const GUARDRAIL_ID_MAX_LENGTH: usize = 64;
+
+/// The longest value this control plane reads as an identifier at all
+/// (`crate::state::ARN_READ_MAX_LENGTH`), written out here so the recorded extent is pinned by
+/// this suite independently of the constant that produces it.
+const ARN_READ_MAX_LENGTH: usize = 1600;
+
+/// The whole `$.message` the refusal of a guardrail id past the bound `GuardrailId` declares
+/// states: the constraint envelope that MODELLED bound is worded in, reported at the
+/// `guardrailId` this service read the id into and quoting the id it read there.
+fn guardrail_id_clause(id: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{id}' at 'guardrailId' failed to satisfy \
+         constraint: Member must have length less than or equal to {GUARDRAIL_ID_MAX_LENGTH}"
+    )
+}
 
 /// Assert `reply` is the 400 `ValidationException` this rule demands, carrying `sentence`.
 fn assert_refused(case: &str, reply: &Reply, sentence: &str) {
@@ -98,6 +119,12 @@ fn guardrail_arn(id: &str) -> String {
 /// RULE, the guardrail family: every operation that addresses a guardrail by its
 /// `guardrailIdentifier` reads the id out of it first, and an id past the bound `GuardrailId`
 /// declares names no guardrail this service could hold.
+///
+/// WHICH refusal such a value draws follows from how far that read got: a value longer than the
+/// longest identifier this control plane reads is one it could not read at all and draws the
+/// family's own sentence, while a value it READ whose guardrail id is past the modelled bound
+/// keeps the constraint envelope that bound is worded in — stated at the `guardrailId` the id
+/// was read into and quoting the id read there, which is the member AWS reports it at.
 #[tokio::test]
 async fn a_guardrail_identifier_carrying_no_guardrail_id_is_refused_before_the_lookup() {
     let emu = emulator();
@@ -105,81 +132,106 @@ async fn a_guardrail_identifier_carrying_no_guardrail_id_is_refused_before_the_l
     // rather than for an empty store.
     let live = emu.create_named("live-guardrail").await;
 
-    // (case, the identifier the request carries, whether this service can read it)
-    let rows: Vec<(&str, String, bool)> = vec![
-        ("a minted bare id", live.clone(), true),
-        ("the minted guardrail's own ARN", guardrail_arn(&live), true),
+    /// What a row's identifier must be answered with.
+    enum Expect {
+        /// The identifier is one this service reads: the request reaches the store.
+        Read,
+        /// The constraint envelope the modelled bound on a guardrail id is worded in, over the
+        /// id this service read out of the identifier.
+        IdPastItsBound(String),
+        /// This service's own sentence for an identifier it could not read at all.
+        Sentence,
+    }
+
+    // (case, the identifier the request carries, the answer the rule demands)
+    let rows: Vec<(&str, String, Expect)> = vec![
+        ("a minted bare id", live.clone(), Expect::Read),
+        (
+            "the minted guardrail's own ARN",
+            guardrail_arn(&live),
+            Expect::Read,
+        ),
         (
             "a bare id nothing minted",
             "zzzzzzzzzzzz".to_string(),
-            true,
+            Expect::Read,
         ),
         (
             "a bare id at the bound GuardrailId declares",
             "a".repeat(GUARDRAIL_ID_MAX_LENGTH),
-            true,
+            Expect::Read,
         ),
         (
             "an ARN whose id is at that bound",
             guardrail_arn(&"a".repeat(GUARDRAIL_ID_MAX_LENGTH)),
-            true,
+            Expect::Read,
         ),
         (
             "a bare id one character past that bound",
             "a".repeat(GUARDRAIL_ID_MAX_LENGTH + 1),
-            false,
+            Expect::IdPastItsBound("a".repeat(GUARDRAIL_ID_MAX_LENGTH + 1)),
         ),
         (
             "an ARN whose id is one character past it",
             guardrail_arn(&"a".repeat(GUARDRAIL_ID_MAX_LENGTH + 1)),
-            false,
+            Expect::IdPastItsBound("a".repeat(GUARDRAIL_ID_MAX_LENGTH + 1)),
+        ),
+        (
+            "a bare id at the extent this service reads an identifier to",
+            "h".repeat(ARN_READ_MAX_LENGTH),
+            Expect::IdPastItsBound("h".repeat(ARN_READ_MAX_LENGTH)),
+        ),
+        (
+            "a bare id one character past that extent",
+            "h".repeat(ARN_READ_MAX_LENGTH + 1),
+            Expect::Sentence,
         ),
         (
             "a bare id filling the member's own length bound",
             "h3".repeat(1024),
-            false,
+            Expect::Sentence,
         ),
     ];
 
-    for (case, identifier, readable) in rows {
+    for (case, identifier, expect) in rows {
         let read = emu.get(&identifier, None).await;
-        if readable {
-            assert!(
-                read.status == 200 || read.status == 404,
-                "case {case:?}: a readable identifier reaches the store, got {} {:?}",
-                read.status,
-                read.body
-            );
-        } else {
-            assert_refused(case, &read, PROVIDED_ARN_INVALID);
-            // The same read is taken by every other operation that addresses a guardrail by
-            // this member, over three more methods and two more URI shapes.
-            assert_refused(case, &emu.delete(&identifier, None).await, PROVIDED_ARN_INVALID);
-            assert_refused(
-                case,
-                &emu.delete(&identifier, Some("1")).await,
-                PROVIDED_ARN_INVALID,
-            );
-            assert_refused(
-                case,
-                &emu.create_version(&identifier, json!({})).await,
-                PROVIDED_ARN_INVALID,
-            );
-            assert_refused(
-                case,
-                &emu
-                    .update(
-                        &identifier,
-                        json!({
-                            "name": "renamed-by-the-admission-suite",
-                            "blockedInputMessaging": "blocked in",
-                            "blockedOutputsMessaging": "blocked out",
-                        }),
-                    )
-                    .await,
-                PROVIDED_ARN_INVALID,
-            );
-        }
+        let refusal = match &expect {
+            Expect::Read => {
+                assert!(
+                    read.status == 200 || read.status == 404,
+                    "case {case:?}: a readable identifier reaches the store, got {} {:?}",
+                    read.status,
+                    read.body
+                );
+                continue;
+            }
+            Expect::IdPastItsBound(id) => guardrail_id_clause(id),
+            Expect::Sentence => PROVIDED_ARN_INVALID.to_string(),
+        };
+        assert_refused(case, &read, &refusal);
+        // The same read is taken by every other operation that addresses a guardrail by
+        // this member, over three more methods and two more URI shapes.
+        assert_refused(case, &emu.delete(&identifier, None).await, &refusal);
+        assert_refused(case, &emu.delete(&identifier, Some("1")).await, &refusal);
+        assert_refused(
+            case,
+            &emu.create_version(&identifier, json!({})).await,
+            &refusal,
+        );
+        assert_refused(
+            case,
+            &emu
+                .update(
+                    &identifier,
+                    json!({
+                        "name": "renamed-by-the-admission-suite",
+                        "blockedInputMessaging": "blocked in",
+                        "blockedOutputsMessaging": "blocked out",
+                    }),
+                )
+                .await,
+            &refusal,
+        );
     }
 
     // The guardrail that is there still reads back, so the rows above were refused for the

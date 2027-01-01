@@ -544,15 +544,28 @@ const SCHEDULED_ACTION_NAME_PATTERN: &str =
 const AMAZON_RESOURCE_NAME_PATTERN: &str =
     r"^arn:.+:application-autoscaling:.+:[0-9]+:scalable-target\/[a-zA-Z0-9-]+$";
 
-/// The expression a refusal quotes for a declared `@pattern`: the declared one without the
-/// `^` and `$` the model wraps it in to turn Smithy's find into a whole-value match. Computed
-/// from the declared expression rather than spelled out, so the row states the RULE.
+/// The expression a refusal quotes for a declared `@pattern`.
+///
+/// For nearly every member of this service that is the declared expression without the `^` and
+/// `$` the model wraps it in to turn Smithy's find into a whole-value match. The ARN grammar
+/// the tagging family's `ResourceARN` targets is published as the model DECLARES it, anchors
+/// included: it is a whole-value grammar rather than a character class, and the recorded
+/// refusal of an ARN outside it quotes the pair. Computed from the declared expression rather
+/// than spelled out, so the row states the RULE.
 fn published(declared: &str) -> String {
     assert!(
         declared.starts_with('^') && declared.ends_with('$'),
         "case {declared:?}: expected the model to declare a whole-value expression"
     );
+    if quotes_the_declared_pair(declared) {
+        return declared.to_string();
+    }
     declared[1..declared.len() - 1].to_string()
+}
+
+/// Whether a clause about a member targeting `declared` quotes the model's `^`/`$` pair.
+fn quotes_the_declared_pair(declared: &str) -> bool {
+    declared == AMAZON_RESOURCE_NAME_PATTERN
 }
 
 /// One request carrying a value outside a `@pattern` its member declares: the operation, the
@@ -619,6 +632,40 @@ const PATTERN_ROWS: &[PatternRow] = &[
         value: "arn:aws:application-autoscaling:us-east-1:000000000000:scalable-target/an_id",
         request: |value| json!({"ResourceARN": value, "TagKeys": ["owner"]}),
     },
+    // A scaling policy's and a scheduled action's own ARNs: sub-resources of a scalable target
+    // that the grammar admits none of, since it names the `application-autoscaling` service
+    // and the `scalable-target` resource type and nothing else. One row per operation of the
+    // tagging family, so each is held to the same expression.
+    PatternRow {
+        case: "a scaling policy's ARN at the tag read",
+        operation: "ListTagsForResource",
+        path: "resourceARN",
+        declared: AMAZON_RESOURCE_NAME_PATTERN,
+        value: "arn:aws:autoscaling:us-east-1:000000000000:scalingPolicy:\
+                00000000-0000-0000-0000-000000000000:resource/dynamodb/table/orders:\
+                policyName/tracker",
+        request: |value| json!({"ResourceARN": value}),
+    },
+    PatternRow {
+        case: "a scheduled action's ARN at the tag write",
+        operation: "TagResource",
+        path: "resourceARN",
+        declared: AMAZON_RESOURCE_NAME_PATTERN,
+        value: "arn:aws:autoscaling:us-east-1:000000000000:scheduledAction:\
+                00000000-0000-0000-0000-000000000000:resource/dynamodb/table/orders:\
+                scheduledActionName/nightly",
+        request: |value| json!({"ResourceARN": value, "Tags": {"owner": "orders-team"}}),
+    },
+    PatternRow {
+        case: "a scheduled action's ARN at the tag removal",
+        operation: "UntagResource",
+        path: "resourceARN",
+        declared: AMAZON_RESOURCE_NAME_PATTERN,
+        value: "arn:aws:autoscaling:us-east-1:000000000000:scheduledAction:\
+                00000000-0000-0000-0000-000000000000:resource/dynamodb/table/orders:\
+                scheduledActionName/nightly",
+        request: |value| json!({"ResourceARN": value, "TagKeys": ["owner"]}),
+    },
 ];
 
 #[tokio::test]
@@ -663,10 +710,12 @@ async fn a_value_outside_a_modelled_pattern_quotes_the_expression_the_service_pu
             message, expected,
             "case {case:?}: expected {expected:?}, got {message:?}"
         );
-        assert!(
-            !message.contains("pattern: ^") && !message.ends_with('$'),
-            "case {case:?}: expected the quoted expression to carry neither anchor, got \
-             {message:?}"
+        let pair = quotes_the_declared_pair(row.declared);
+        assert_eq!(
+            message.contains("pattern: ^") && message.ends_with('$'),
+            pair,
+            "case {case:?}: expected the quoted expression to carry the model's anchors: \
+             {pair}, got {message:?}"
         );
     }
 

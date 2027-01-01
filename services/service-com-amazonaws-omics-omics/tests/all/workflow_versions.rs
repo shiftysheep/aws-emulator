@@ -304,22 +304,23 @@ fn version_cases() -> Vec<VersionCase> {
             // may be reported for it.
             absent: vec!["digest", "description", "accelerators"],
         },
+        // The definition arriving as an ARCHIVE alone: the archive's own bytes are the
+        // definition's content, so the digest a client computes over what it uploaded is what
+        // is reported, and there is no URI to report.
         VersionCase {
             case: "ver_4",
             request: json!({
                 "definitionZip": aws_smithy_types::base64::encode(other_zip),
-                "definitionUri": "s3://omics-emulator-bucket/ver-4.zip",
                 "engine": WORKFLOW_ENGINES[2],
             }),
             expected: json!({
                 "type": "PRIVATE",
-                "definition": "s3://omics-emulator-bucket/ver-4.zip",
                 "digest": expected_digest(other_zip),
                 "engine": WORKFLOW_ENGINES[2],
                 "storageType": "DYNAMIC",
                 "tags": {},
             }),
-            absent: vec!["main", "storageCapacity"],
+            absent: vec!["main", "storageCapacity", "definition"],
         },
         VersionCase {
             case: "5",

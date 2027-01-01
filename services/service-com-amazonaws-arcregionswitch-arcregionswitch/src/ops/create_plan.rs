@@ -8,9 +8,7 @@
 //! come from the record — nothing in the response is echoed straight from the request.
 //!
 //! A plan's two Regions have to be two DIFFERENT Regions (the model constrains only their
-//! count), so a request naming one Region twice is refused with a 400
-//! `IllegalArgumentException` — the shape this service models for a request carrying an
-//! invalid argument — and nothing is stored — see
+//! count), so a request naming one Region twice is refused — and nothing is stored — see
 //! [`crate::state::region_pair_violation`], the one reading of that rule. Those two
 //! Regions are also the WHOLE set the plan covers, so a Region the plan's configuration
 //! designates outside them — `primaryRegion`, a trigger's `targetRegion` or a workflow's
@@ -18,6 +16,13 @@
 //! [`crate::state::uncovered_plan_region_violation`], which reads
 //! [`crate::state::uncovered_region_violation`] for each of those members, the one
 //! reading of THAT rule, which `StartPlanExecution` reads for its `targetRegion` too.
+//!
+//! This operation's model declares no error shape for a request carrying an invalid
+//! argument, so each of those refusals is answered the way this service answers a request
+//! its validation will not act on: HTTP 400 under the error code `ValidationException`
+//! ([`crate::scaffolded::Scaffolded::validation`]). The modelled
+//! `IllegalArgumentException` is answered only by the operations whose own model declares
+//! it.
 //!
 //! ## Reaching this service's state
 //!
@@ -87,22 +92,20 @@ use super::types::*;
 // `CreatePlanError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-arcregionswitch-arcregionswitch.json");
 
-// The operation's MODELED errors. `CreatePlan` itself declares none, so three shapes the
+// The operation's MODELED errors. `CreatePlan` itself declares none, so two shapes the
 // SERVICE models (and other operations declare) are widened in through `extra_errors`:
-// `InternalServerException`, for an unreachable shared store,
+// `InternalServerException`, for an unreachable shared store, and
 // `IllegalStateException` — "the current state of the resource doesn't allow the
-// operation to proceed" — for a store already holding `crate::state::MAX_PLANS` plans,
-// and `IllegalArgumentException` — "the request processing has an invalid argument" —
-// for every refusal of an invalid argument this handler makes: a Region pair that names
-// one Region twice, a Region the plan does not cover, a tag key outside its modelled
-// length and more tags than `crate::state::MAX_TAGS_PER_PLAN`.
+// operation to proceed" — for a store already holding `crate::state::MAX_PLANS` plans.
+// A request carrying an invalid argument is NOT one of them: this operation's model
+// declares no shape for that, so those refusals go out under the validation code — see
+// the module docs above.
 #[smithy_macros::operation_error(
     "com.amazonaws.arcregionswitch#CreatePlan",
-    extra_errors = ["IllegalArgumentException", "IllegalStateException", "InternalServerException"]
+    extra_errors = ["IllegalStateException", "InternalServerException"]
 )]
 #[derive(Debug)]
 pub enum CreatePlanErrorModeled {
-    IllegalArgumentException(IllegalArgumentException),
     IllegalStateException(IllegalStateException),
     InternalServerException(InternalServerException),
 }
@@ -190,13 +193,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `@length(2, 2)`, already refused at the boundary) but not their distinctness,
         // so nothing before this handler refuses a pair that names one Region twice —
         // and such a plan describes no switch at all. An invalid argument of the request,
-        // so it carries this service's modelled `IllegalArgumentException` (HTTP 400) like
-        // every other argument this handler refuses, with nothing stored.
+        // so it carries the validation code (HTTP 400) like every other argument this
+        // handler refuses, with nothing stored.
         if let Some(violation) = crate::state::region_pair_violation(&input.regions) {
-            return Err(CreatePlanErrorModeled::IllegalArgumentException(
-                IllegalArgumentException { message: violation },
-            )
-            .into());
+            return Err(CreatePlanError::validation(violation));
         }
 
         // The same incoherence one member further on: `regions` is the WHOLE set of
@@ -215,10 +215,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.workflows,
             &input.regions,
         ) {
-            return Err(CreatePlanErrorModeled::IllegalArgumentException(
-                IllegalArgumentException { message: violation },
-            )
-            .into());
+            return Err(CreatePlanError::validation(violation));
         }
 
         // A plan carries at most the documented maximum of tags however they arrive, so
@@ -231,23 +228,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(rejection) =
             crate::state::tag_keys_rejection("tags", requested_tags.keys().map(String::as_str))
         {
-            return Err(CreatePlanErrorModeled::IllegalArgumentException(
-                IllegalArgumentException { message: rejection },
-            )
-            .into());
+            return Err(CreatePlanError::validation(rejection));
         }
         if requested_tags.len() > crate::state::MAX_TAGS_PER_PLAN {
-            return Err(CreatePlanErrorModeled::IllegalArgumentException(
-                IllegalArgumentException {
-                    message: format!(
-                        "tags: a Region switch resource carries a maximum of {} tags; \
-                         this request carries {}",
-                        crate::state::MAX_TAGS_PER_PLAN,
-                        requested_tags.len()
-                    ),
-                },
-            )
-            .into());
+            return Err(CreatePlanError::validation(format!(
+                "tags: a Region switch resource carries a maximum of {} tags; \
+                 this request carries {}",
+                crate::state::MAX_TAGS_PER_PLAN,
+                requested_tags.len()
+            )));
         }
 
         // The ARN suffix comes from the store's monotonic seed, so two plans that share a

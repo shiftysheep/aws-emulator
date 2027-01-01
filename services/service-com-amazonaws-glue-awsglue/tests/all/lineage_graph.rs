@@ -726,19 +726,6 @@ async fn a_payload_that_is_no_open_lineage_event_is_refused() {
             MISSING_FIELDS,
         ),
         (
-            "a run state outside the vocabulary",
-            json!({
-                "eventTime": "2024-05-06T07:08:09Z",
-                "eventType": "FINISHED",
-                "producer": PRODUCER,
-                "schemaURL": SCHEMA_URL,
-                "run": { "runId": "r" },
-                "job": { "name": "j" },
-            })
-            .to_string(),
-            MISSING_FIELDS,
-        ),
-        (
             "a dataset event naming nothing",
             json!({
                 "eventTime": "2024-05-06T07:08:09Z",
@@ -846,6 +833,128 @@ async fn an_identifier_that_reaches_no_node_is_refused() {
             error_message(&body),
             "",
             "case {case:?}: expected the miss to carry the error class and no text, got {body}"
+        );
+    }
+}
+
+/// An event whose `eventType` states a value outside the run-state vocabulary is refused
+/// naming THAT member and listing the values it admits, rather than with the one sentence a
+/// payload that is no event document at all is refused with — and contributes nothing.
+///
+/// The refused rows differ along how the stated value misses the vocabulary: a word of another
+/// vocabulary, a prefix and an extension of a legal value, the empty value, a value of another
+/// JSON type, and a dataset event stating one. The accepted rows are the vocabulary itself,
+/// written out from the OpenLineage run-event schema (`eventType`:
+/// `START | RUNNING | COMPLETE | ABORT | FAIL | OTHER`; the Glue model carries the posted event
+/// as one opaque `LineageEvent` string and enumerates none of it).
+#[tokio::test]
+async fn an_event_type_outside_the_vocabulary_is_refused_naming_the_member() {
+    let router = emulator();
+    // The sentence AWS refuses a value outside that vocabulary with: the member and the
+    // values it admits.
+    const INVALID_EVENT_TYPE: &str =
+        "Invalid eventType; must be one of START, RUNNING, COMPLETE, ABORT, FAIL, OTHER";
+    const PRODUCER: &str = "https://github.com/OpenLineage/OpenLineage";
+    const SCHEMA_URL: &str = "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent";
+    // A complete run event but for the `eventType`, which is whatever the row states.
+    let event_with = |event_type: Value, run_id: &str| {
+        json!({
+            "eventTime": "2024-05-06T07:08:09Z",
+            "eventType": event_type,
+            "producer": PRODUCER,
+            "schemaURL": SCHEMA_URL,
+            "run": { "runId": run_id },
+            "job": { "namespace": "etl.ns", "name": "vocabulary-job" },
+            "inputs": datasets(&[("s3.ns", "vocabulary-input")]),
+            "outputs": datasets(&[]),
+        })
+        .to_string()
+    };
+    let refused = [
+        ("a word of another vocabulary", json!("FINISHED")),
+        ("a state of another run engine", json!("SUCCEEDED")),
+        ("a prefix of a legal value", json!("COMPLET")),
+        ("an extension of a legal value", json!("COMPLETED")),
+        ("the empty value", json!("")),
+        ("a value padded with spaces", json!(" COMPLETE ")),
+        ("a value of another JSON type", json!(7)),
+        ("a value that is an object", json!({ "state": "COMPLETE" })),
+    ];
+    for (case, event_type) in refused {
+        let payload = event_with(event_type, "vocabulary-run");
+        let (status, body) = call(&router, "PostLineageEvent", &json!({ "Event": payload })).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the modelled client refusal, got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidInputException",
+            "case {case:?}: expected the error Glue models for an input it cannot read, got {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            INVALID_EVENT_TYPE,
+            "case {case:?}: expected the refusal to name the member and its values, got {body}"
+        );
+    }
+    // A DATASET event stating one is judged by the same requirement: the member is the member
+    // wherever it is stated.
+    let dataset_payload = json!({
+        "eventTime": "2024-05-06T07:08:09Z",
+        "eventType": "FINISHED",
+        "producer": PRODUCER,
+        "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/DatasetEvent",
+        "dataset": { "namespace": "s3.ns", "name": "vocabulary-dataset" },
+    })
+    .to_string();
+    let (status, body) = call(
+        &router,
+        "PostLineageEvent",
+        &json!({ "Event": dataset_payload }),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "a dataset event stating a value outside the vocabulary: expected the modelled client \
+         refusal, got {status} {body}"
+    );
+    assert_eq!(
+        error_message(&body),
+        INVALID_EVENT_TYPE,
+        "a dataset event stating a value outside the vocabulary: expected the refusal to name \
+         the member and its values, got {body}"
+    );
+    // Nothing a refusal named reached the graph.
+    for identifier in [
+        "etl.ns.vocabulary-job",
+        "vocabulary-run",
+        "s3.ns/vocabulary-input",
+        "s3.ns/vocabulary-dataset",
+    ] {
+        let (status, body) = call(
+            &router,
+            "GetLineageNode",
+            &json!({ "Identifier": identifier }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "expected a refused event to have contributed no node for {identifier:?}, got \
+             {status} {body}"
+        );
+    }
+    // Every value the vocabulary admits is served, so the refusal above is the boundary of the
+    // set rather than a check that rejects run states at large.
+    for (row, accepted) in ["START", "RUNNING", "COMPLETE", "ABORT", "FAIL", "OTHER"]
+        .into_iter()
+        .enumerate()
+    {
+        let payload = event_with(json!(accepted), &format!("served-run-{row}"));
+        let (status, body) = call(&router, "PostLineageEvent", &json!({ "Event": payload })).await;
+        assert_eq!(
+            status, 200,
+            "case {accepted:?}: expected the posted event to be served, got {status} {body}"
         );
     }
 }

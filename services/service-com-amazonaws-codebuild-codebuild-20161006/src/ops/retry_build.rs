@@ -234,15 +234,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The retried build is read through `settled_build`, so the record this
             // retry is derived from is the one the clock already owes — a build whose
             // span has elapsed is reported, and copied, as finished.
-            let Some((retried, retried_artifacts, retried_secondary_artifacts)) = guard
+            let Some(retried) = guard
                 .settled_build(&build_id, now)
-                .map(|stored| {
-                    (
-                        stored.build.clone(),
-                        stored.artifacts.clone(),
-                        stored.secondary_artifacts.clone(),
-                    )
-                })
+                .map(|stored| stored.build.clone())
             else {
                 return Err(RetryBuildErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
@@ -323,141 +317,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
 
-            let build_number = guard.allocate_build_number(&project_name);
-            let id = format!(
-                "{project_name}:{}",
-                crate::state::build_uuid(&project_name, build_number, now)
-            );
-            let arn = crate::state::build_arn(&region, &id);
-            // "The number of times that the build has been retried. The initial build
-            // will have an auto-retry number of 0" — so a retry of a build that has been
-            // retried `n` times is the (n + 1)th.
-            let retry_number = retried
-                .auto_retry_config
-                .as_ref()
-                .and_then(|config| config.auto_retry_number)
-                .unwrap_or(0)
-                .saturating_add(1);
-            // The limit governs how many retries CodeBuild makes on its own; it is
-            // carried forward, and a caller's explicit RetryBuild is not counted against
-            // it, because the caller is the one asking.
-            let auto_retry_limit = retried
-                .auto_retry_config
-                .as_ref()
-                .and_then(|config| config.auto_retry_limit);
-            // "The build ARN of the build that triggered the current auto-retry build."
-            let previous_auto_retry = retried
-                .arn
-                .clone()
-                .or_else(|| Some(crate::state::build_arn(&region, &build_id)));
-
-            // Every other member comes from the retried build's own record — the
-            // settings it resolved when it was started, which is what "restarts a build"
-            // runs again — never from this request, which carries no settings at all.
-            //
-            // The delivery of its output is one of those settings, and the retry is its OWN
-            // build: it runs under the retried build's log configuration and writes the
-            // stream its own id names (`crate::state::build_logs_location`).
-            let retried_logs_config = retried.logs.as_ref().map(|logs| LogsConfig {
-                cloud_watch_logs: logs.cloud_watch_logs.clone(),
-                s3_logs: logs.s3_logs.clone(),
-            });
-            // The environment the retry was STARTED with, which is the retried build's own
-            // configuration as that build holds it — the member CodeBuild adds to a
-            // provisioned environment (`customEntrypoint`) included, because a retry's own
-            // recorded answer carries it: what the retry restarts is that build's
-            // environment, not a freshly resolved one (`crate::state::build_queue` is what
-            // sets the member in the first place).
-            let environment = retried.environment.clone();
-            // The destinations the retry RUNS WITH, as its own record reports them: the
-            // same configured destinations the retried build was started with, projected
-            // onto THIS build's id — the location a destination resolves carries the run's
-            // own id, and nothing of the retry has been uploaded yet
-            // (`crate::state::build_artifacts_of`).
-            let artifacts = retried_artifacts
-                .clone()
-                .map(|artifacts| crate::state::build_artifacts_of(artifacts, &id));
-            let secondary_artifacts = retried.secondary_artifacts.as_ref().map(|_| {
-                retried_secondary_artifacts
-                    .iter()
-                    .cloned()
-                    .map(|artifacts| crate::state::build_artifacts_of(artifacts, &id))
-                    .collect()
-            });
-            let build = Build {
-                id: Some(id.clone()),
-                arn: Some(arn.clone()),
-                build_number: Some(build_number),
-                start_time: Some(crate::state::datetime(now)),
-                end_time: None,
-                current_phase: Some("QUEUED".to_string()),
-                build_status: Some("IN_PROGRESS".to_string()),
-                environment,
-                artifacts,
-                secondary_artifacts,
-                // Nothing clones a repository here, so the retry has no resolved
-                // revision of its own yet.
-                resolved_source_version: None,
-                phases: Some(crate::state::in_progress_phases(now)),
-                logs: Some(crate::state::build_logs_location(
-                    &region,
-                    &project_name,
-                    &id,
-                    retried_logs_config.as_ref(),
-                )),
-                build_complete: false,
-                initiator: Some(initiator),
-                // Allocated when a build container joins the project's VPC; no container
-                // is provisioned here.
-                network_interface: None,
-                // Exported by a buildspec's `env/exported-variables` while it runs, and
-                // reports and artifacts are produced by a running build.
-                exported_environment_variables: None,
-                report_arns: None,
-                // A retry is its own build: it is not a member of the batch the retried
-                // build may have belonged to (`RetryBuildBatch` retries a batch).
-                build_batch_arn: None,
-                auto_retry_config: Some(AutoRetryConfig {
-                    auto_retry_limit,
-                    auto_retry_number: Some(retry_number),
-                    next_auto_retry: None,
-                    previous_auto_retry,
-                }),
-                ..retried
+            // The build this retry RUNS: a new build of the retried build's project,
+            // carrying the settings that build resolved and linked to it in both directions
+            // — the one record a retry mints, whether a caller asked for it or CodeBuild
+            // made it itself under the project's auto-retry limit
+            // (`crate::state::mint_retry_build`). "Restarts a build": this one was started
+            // by whoever called THIS operation, so the initiator is the caller's.
+            let Some(build) = guard.mint_retry_build(&build_id, &region, now, Some(initiator))
+            else {
+                return Err(RetryBuildErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(format!(
+                            "Build cannot be found: {}",
+                            crate::state::build_arn(&region, &build_id)
+                        )),
+                    },
+                )
+                .into());
             };
-
-            // The retried build keeps everything else it reported and gains the forward
-            // half of the link: "the build ARN of the auto-retried build triggered by
-            // the current build".
-            guard.link_next_auto_retry(&build_id, arn);
-            guard.insert_build(
-                id.clone(),
-                crate::state::StoredBuild {
-                    build: build.clone(),
-                    start_millis: now,
-                    // A retry is a build of its own, so its environment is
-                    // provisioned before any command of it runs, exactly as the
-                    // build a `StartBuild` mints is
-                    // (`crate::ops::start_build`): the transition out of the queue
-                    // falls due a provisioning span after the retry
-                    // (`crate::state::BUILD_SETTLE_MILLIS`), so the read that
-                    // follows reports the retried build IN_PROGRESS.
-                    settle_due_millis: now + crate::state::BUILD_SETTLE_MILLIS,
-                    // A retry "restarts a build", so it uploads to the destinations the
-                    // build it retries was started with, exactly as it runs that build's
-                    // source and specification again.
-                    artifacts: retried_artifacts,
-                    secondary_artifacts: retried_secondary_artifacts,
-                    run_claimed: false,
-                    on_fleet_machine: false,
-                    executing: None,
-                },
-            );
             if let Some(key) = token_key {
                 guard.record_retry_build_token(
                     key,
                     crate::state::StartBuildToken {
-                        build_id: id,
+                        build_id: build.id.clone().unwrap_or_default(),
                         request_fingerprint: fingerprint,
                         issued_millis: now,
                     },

@@ -110,14 +110,10 @@ pub const REASON_FIELD_VALIDATION_FAILED: &str = VALIDATION_EXCEPTION_REASON_VAL
 pub const PROBLEM_RESOURCE_NOT_FOUND: &str = "RESOURCE_NOT_FOUND";
 
 /// The `SemanticError::problem` of a request naming a flag the cached configuration
-/// profile does not configure; see [`PROBLEM_RESOURCE_NOT_FOUND`].
+/// profile does not configure — which includes every flag key of a configuration whose
+/// content is not a flag document, since such a configuration configures no flag under any
+/// key; see [`PROBLEM_RESOURCE_NOT_FOUND`].
 pub const PROBLEM_FLAG_NOT_FOUND: &str = "FLAG_NOT_FOUND";
-
-/// The `SemanticError::problem` of a flag read of a configuration that cannot hold flags
-/// at all — a different failure from [`PROBLEM_FLAG_NOT_FOUND`], which is a profile that
-/// holds flags and none under the key asked for. `problem` is "An UPPER_SNAKE code for
-/// what was wrong" and an open string, so the set is not closed by the model.
-pub const PROBLEM_FLAG_UNREADABLE: &str = "FLAG_UNREADABLE";
 
 /// The input member a flag refusal is about.
 const FLAG_MEMBER: &str = "flag";
@@ -145,9 +141,12 @@ pub fn unserved_configuration(resource: &str, message: &str) -> ValidationExcept
     }
 }
 
-/// The modelled `ValidationException` (HTTP 400) for a flag a cached configuration that
-/// DOES hold flags does not configure. A configuration that holds no flag document at all
-/// is [`flag_unreadable`] instead.
+/// The modelled `ValidationException` (HTTP 400) for a flag the cached configuration does
+/// not configure — the ONE refusal a flag read that cannot be answered gets, whether the
+/// configuration holds a flag document that configures no flag under the key asked for or
+/// holds no flag document at all: such a configuration holds no flag under ANY key, which is
+/// exactly the flag not being found, so neither case can be worded differently from the
+/// other.
 ///
 /// A SEMANTIC failure rather than one of the request's form: the key is a flag key the
 /// model admits and the configuration simply configures no flag under it, so the message
@@ -162,31 +161,6 @@ pub fn no_such_flag(configuration: &str, flag: &str) -> ValidationException {
         reason: REASON_FIELD_VALIDATION_FAILED.to_string(),
         errors: Some(vec![ValidationError::semanticError(SemanticError {
             problem: PROBLEM_FLAG_NOT_FOUND.to_string(),
-            item: Some(FLAG_MEMBER.to_string()),
-            value: Some(flag.to_string()),
-        })]),
-    }
-}
-
-/// The modelled `ValidationException` (HTTP 400) for a flag read of a configuration whose
-/// content is not a flag document at all, whatever that content happens to hold.
-///
-/// A different failure from [`no_such_flag`], and the one a client has to act on
-/// differently: a profile that holds no flags under the key asked for is put right by
-/// fixing the key or configuring the flag, while a profile that cannot hold flags is put
-/// right by deploying one of a configuration type that can — which is why the message
-/// names that remediation. Fixed text with the flag key and the configuration profile
-/// taken from the request, and the failure travels in `errors` as
-/// [`PROBLEM_FLAG_UNREADABLE`].
-pub fn flag_unreadable(configuration: &str, flag: &str) -> ValidationException {
-    ValidationException {
-        message: format!(
-            "unable to read flag '{flag}' from configuration '{configuration}'; use a \
-             configuration type that supports flags (e.g. AWS.AppConfig.FeatureFlags)"
-        ),
-        reason: REASON_FIELD_VALIDATION_FAILED.to_string(),
-        errors: Some(vec![ValidationError::semanticError(SemanticError {
-            problem: PROBLEM_FLAG_UNREADABLE.to_string(),
             item: Some(FLAG_MEMBER.to_string()),
             value: Some(flag.to_string()),
         })]),

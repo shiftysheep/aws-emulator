@@ -621,12 +621,10 @@ fn mapped_payload<'i>(
 /// a mapped one does: a header name is compared case-insensitively, as a header name is, and a
 /// query-string name as it is written.
 fn overridden(mapped: &mut MappedRequest, overrides: &mapping_template::Overrides) {
-    for (name, value) in &overrides.header {
-        mapped
-            .headers
-            .retain(|(carried, _)| !carried.eq_ignore_ascii_case(name));
-        mapped.headers.push((name.clone(), value.clone()));
-    }
+    // The HEADER half is the tree's one reading of it
+    // ([`mapping_template::Overrides::apply_to_headers`]), because an `AWS` integration states
+    // the headers it carries to the service the same way.
+    overrides.apply_to_headers(&mut mapped.headers);
     for (name, value) in &overrides.querystring {
         mapped.querystring.retain(|(carried, _)| carried != name);
         mapped.querystring.push((name.clone(), value.clone()));

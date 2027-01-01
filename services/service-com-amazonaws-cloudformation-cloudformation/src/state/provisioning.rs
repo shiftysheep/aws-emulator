@@ -332,6 +332,13 @@ mod autoscaling_scaling_policy;
 /// control its origins reach a private bucket with: created in Amazon CloudFront itself
 /// ([`cloudfront_resources`]).
 mod cloudfront_resources;
+/// The two types a stack deploys CODE SIGNING with — the AWS Signer signing profile and the AWS
+/// Lambda code signing configuration that trusts its versions: created in the services that own
+/// them ([`code_signing`]). Visible to the rest of this service's state because each type's own
+/// schema facts live here beside the arm that provisions it — the values AWS assigns, the ones a
+/// resource cannot take a new value for, and the publisher list whose items the provider's model
+/// validation holds to the ARN spelling.
+pub(in crate::state) mod code_signing;
 mod cognito_identity_pool;
 /// The three Amazon Cognito user-pool types a stack declares — the user pool, the app client
 /// that signs in against it and the identity provider it federates with: visible to the rest
@@ -1358,6 +1365,23 @@ pub struct Materialised {
     /// CloudFormation itself refused — cannot be part-changed and is not here: there is
     /// nothing in any service to put back for it.
     pub part_changed: BTreeSet<String>,
+    /// The resources the owning service does not HOLD: the logical ids whose configuration
+    /// change it refused in the not-found class ([`HANDLER_ERROR_NOT_FOUND`]) and whose own read
+    /// then answered that it no longer holds the resource ([`ActualConfiguration::Gone`]).
+    ///
+    /// There is no resource under that identifier for any call of the change to have altered, so
+    /// the resource is not part-changed, and no call in the other direction can alter one either:
+    /// the ROLLBACK of this deployment asks that service for nothing about it and re-declares
+    /// nothing there — the record already states the configuration in force before the deployment
+    /// ([`carry_forward`]) — and reports the resource back the way it was, under the identity it
+    /// still carries
+    /// ([`super::outstanding_revert::OwedRollback::absent_from_owning_service`] carries them to
+    /// the rollback that reports it).
+    ///
+    /// A resource that service DOES hold is not here however its change was refused: whatever
+    /// that refusal was about, the resource is there to be put back, and the rollback declares
+    /// its previous configuration again like any other.
+    pub absent_from_owning_service: BTreeSet<String>,
     /// The resources whose REPLACEMENT the owning service refused: the logical ids whose create
     /// this walk issued for a resource the stack already had and that service would not make.
     ///
@@ -2636,10 +2660,11 @@ pub struct Deleted {
     /// the refusal has already been reported on each of them, so a pass that asks about the
     /// resources an unfinished removal held back asks about none of these a second time.
     pub refused: Vec<String>,
-    /// The refused resources whose refusal says something ELSE still holds them
-    /// ([`HELD_BY_ANOTHER_RESOURCE`]) — the only refusals a teardown RE-ASKS, because the
-    /// resource holding one of them can itself be on its way out.
-    pub held_by_another: Vec<String>,
+    /// The refused resources whose refusal a teardown RE-ASKS ([`re_asked_delete`]): something
+    /// ELSE still holds them and that holder can itself be on its way out, or the owning
+    /// service is still finishing an operation on the resource and finishes it on its own
+    /// clock.
+    pub re_askable: Vec<String>,
 }
 
 /// The error codes an owning service answers a delete with when something ELSE still holds the
@@ -2675,9 +2700,10 @@ pub struct Deleted {
 ///   the service that placed them, the capacity provider over that group — so the cluster is
 ///   let go of once they are gone.
 ///
-/// Each of those is about something ELSE holding the resource, which is the one class a
-/// teardown re-asks; a refusal about the resource's OWN state keeps its own code and is
-/// reported as it stands.
+/// Each of those is about something ELSE holding the resource, which is one of the two classes
+/// a teardown re-asks ([`re_asked_delete`]); a refusal about the resource's OWN state keeps its
+/// own code and is reported as it stands unless that state is one the owning service is itself
+/// leaving ([`BUSY_FINISHING_ITS_OWN_OPERATION`]).
 pub const HELD_BY_ANOTHER_RESOURCE: &[&str] = &[
     "DependencyViolation",
     "ConflictException",
@@ -2687,6 +2713,33 @@ pub const HELD_BY_ANOTHER_RESOURCE: &[&str] = &[
     "ClusterContainsServicesException",
     "ClusterContainsCapacityProviderException",
 ];
+
+/// The error codes an owning service answers a delete with while it is still FINISHING an
+/// operation on THAT resource — a transient state it leaves on its own clock, as against a
+/// state only another call could leave.
+///
+/// Such a refusal names no verdict about the delete: the resource is simply not accepting a
+/// mutation at this instant, and the service says so and says to wait — "the specified cluster
+/// is in a busy state. Cluster attachments must be in UPDATE_COMPLETE or UPDATE_FAILED state
+/// before they can be updated. Wait and try again." is how Amazon ECS words it
+/// (`UpdateInProgressException`, which `PutClusterCapacityProviders`, `DeleteCluster`,
+/// `DeleteCapacityProvider` and `UpdateClusterSettings` all model), and a cluster whose
+/// capacity-provider configuration a client changed moments before the stack came down is in
+/// exactly that state. So the delete is asked AGAIN until the service has finished, for the
+/// same reason a delete refused because another resource still holds it is: `DELETE_FAILED` is
+/// the status of a resource the owning service would not delete, not of one it had not got
+/// round to yet.
+pub const BUSY_FINISHING_ITS_OWN_OPERATION: &[&str] = &["UpdateInProgressException"];
+
+/// Whether a delete an owning service refused with `code` is one a teardown ASKS AGAIN: the two
+/// classes above, and nothing else.
+///
+/// The ONE reading of that question, so the walk that classifies a refusal
+/// ([`teardown_walk::delete_pass`]) and the re-ask that acts on it cannot drift.
+#[must_use]
+pub fn re_asked_delete(code: &str) -> bool {
+    HELD_BY_ANOTHER_RESOURCE.contains(&code) || BUSY_FINISHING_ITS_OWN_OPERATION.contains(&code)
+}
 
 /// What a teardown does with a resource the service that owns it REFUSES to delete.
 ///
@@ -2750,10 +2803,11 @@ pub enum OnRefusal {
 /// deleted is still there.
 ///
 /// A resource an owning service REFUSES because something that is ITSELF being released still
-/// holds it ([`HELD_BY_ANOTHER_RESOURCE`]) is asked about again, up to [`DELETE_ATTEMPTS`]
-/// times: a deletion waits for a release in flight instead of reporting a resource it could
-/// have deleted as one it could not. A refusal about the resource's OWN state is reported as
-/// it is.
+/// holds it ([`HELD_BY_ANOTHER_RESOURCE`]), or because the service is still finishing an
+/// operation on that very resource ([`BUSY_FINISHING_ITS_OWN_OPERATION`]), is asked about
+/// again, up to [`DELETE_ATTEMPTS`] times: a deletion waits for a release or an update in
+/// flight instead of reporting a resource it could have deleted as one it could not. Any other
+/// refusal about the resource's OWN state is reported as it is.
 pub async fn delete(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -2766,7 +2820,7 @@ pub async fn delete(
         resources,
         walk,
         DELETE_ATTEMPTS,
-        teardown_walk::Reask::WhileAnotherResourceHoldsIt,
+        teardown_walk::Reask::WhileTheServiceHasNotLetGo,
     )
     .await
 }

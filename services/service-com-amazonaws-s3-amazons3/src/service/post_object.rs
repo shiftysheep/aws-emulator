@@ -191,6 +191,11 @@ impl Form {
 
     /// Every `x-amz-meta-*` field, as the metadata map the stored object carries: the name
     /// with that prefix removed beside its value.
+    ///
+    /// The value is read for the TEXT it states where the write this form becomes reads its own
+    /// pairs ([`crate::state::stored_user_metadata`]), which is the one place every write of this
+    /// service settles that — "you provide this optional information as a name-value pair when you
+    /// send a PUT or POST Object request" (`PutObjectRequest$Metadata`) is one channel, not two.
     fn metadata(&self) -> ::std::collections::HashMap<String, String> {
         self.fields
             .iter()

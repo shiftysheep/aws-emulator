@@ -1149,7 +1149,7 @@ async fn retry_build_batch_restarts_a_failed_batch_build_in_place() {
                    commands:\n              \
                      - echo base\n    \
            - identifier: leaf\n      \
-             depends-on:\n        \
+             depend-on:\n        \
                - base\n      \
              buildspec: |\n        \
                version: 0.2\n        \
@@ -1437,7 +1437,7 @@ async fn retry_build_batch_refuses_a_batch_build_it_cannot_restart() {
     for (index, (identifier, parent)) in chained.iter().enumerate() {
         chain_spec.push_str(&format!("    - identifier: {identifier}\n"));
         if index > 0 {
-            chain_spec.push_str(&format!("      depends-on:\n        - {parent}\n"));
+            chain_spec.push_str(&format!("      depend-on:\n        - {parent}\n"));
         }
     }
     chain_spec.push_str("phases:\n  build:\n    commands:\n      - false\n");
@@ -1463,7 +1463,6 @@ async fn retry_build_batch_refuses_a_batch_build_it_cannot_restart() {
         create_project(&router, &project, batch_project_with(&buildspec)).await;
         let started = start_build_batch(&router, json!({"projectName": project})).await;
         let id = started["id"].as_str().expect("a batch id").to_string();
-        let arn = started["arn"].as_str().expect("a batch ARN").to_string();
 
         if target != Target::StillRunning {
             let settled = settled_build_batch(&router, &id).await;
@@ -1494,13 +1493,12 @@ async fn retry_build_batch_refuses_a_batch_build_it_cannot_restart() {
             _ => id.clone(),
         };
         let (expected_error, expected_message) = match target {
-            Target::StillRunning => (
+            // "Only batch builds that have failed can be retried": a batch still running and
+            // one that succeeded are both refused in the SAME fixed sentence, which names
+            // neither the batch nor the state it is in.
+            Target::StillRunning | Target::Succeeded => (
                 "InvalidInputException",
-                format!("Cannot retry BuildBatch {arn}, as it is still in progress"),
-            ),
-            Target::Succeeded => (
-                "InvalidInputException",
-                format!("Cannot retry BuildBatch {arn}, as it did not fail"),
+                state::ONLY_A_FAILED_BUILD_BATCH_MESSAGE.to_string(),
             ),
             Target::Unknown | Target::Deleted => (
                 "ResourceNotFoundException",

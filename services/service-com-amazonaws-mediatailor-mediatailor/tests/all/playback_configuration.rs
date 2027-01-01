@@ -82,11 +82,15 @@ impl Reply {
     }
 }
 
-/// The sentence a playback-configuration route answers a name the account holds
+/// The sentence the playback-configuration READ answers a name the account holds
 /// no configuration under with: fixed text around the `Name` the request
-/// addressed.
+/// addressed and the account it was looked for in. The log-configuration WRITE
+/// words its own miss differently (`crate::state` states both sentences).
 fn configuration_not_found_message(name: &str) -> String {
-    format!("PlaybackConfiguration {name} not found")
+    format!(
+        "configuration {name} not found for awsAccountId: {}",
+        ::engine::EMULATOR_ACCOUNT_ID
+    )
 }
 
 /// The host this suite's requests carry by default: this service's own regional API host,

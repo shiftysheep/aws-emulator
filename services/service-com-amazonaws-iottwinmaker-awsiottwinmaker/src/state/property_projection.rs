@@ -46,8 +46,9 @@ pub struct PropertyProjection {
 /// The definition is the component's own where it declared one, else the one it
 /// inherits from the component type it instantiates
 /// ([`Workspace::effective_property_definition`]), marked `isInherited`
-/// whenever the type it instantiates or a type that type extends declares the
-/// property ([`Workspace::property_definition_is_inherited`]); the value is the
+/// whenever a type the instantiated type EXTENDS declares the property — never
+/// for one that type declares itself
+/// ([`Workspace::property_definition_is_inherited`]); the value is the
 /// one that definition resolves ([`latest_property_value`]); and the flag is
 /// that value's ([`all_property_values_returned`]).
 pub fn property_projection(

@@ -7,10 +7,18 @@
 //! operation="GetPolicy,DeletePolicy")`), and both ids are `@httpLabel` members, so a
 //! refusal has two resources it could name.
 //!
-//! The rule under test, one sentence: a policy route is addressed to the POLICY — the engine
-//! id in the path only routes the lookup to the engine that evaluates it — so every one of
-//! them reports the `policyId` the path carried whenever that pair resolves no policy,
-//! whether or not the engine resolves.
+//! The rule under test, one sentence: a route that acts ON the policy resolves the engine
+//! that CONTAINS it first, so a `policyEngineId` this account holds no engine under is the
+//! modelled 404 naming that ENGINE, and the `policyId` is named only once the engine is
+//! there and carries no policy of that id.
+//!
+//! The one exception is the METADATA-ONLY projection: it "does not require access to the
+//! customer's KMS key" and is "suitable for resource discovery, inventory, and integration
+//! scenarios where only metadata is needed"
+//! (`smithy_query(query="doc",shape="ListPolicySummaries")`), so it reports on the summary
+//! row it was asked about rather than resolving the engine — which is why a summary LISTING
+//! of an engine this account does not hold is an empty page rather than a refusal, and why
+//! the summary read of one policy keeps naming that policy.
 //!
 //! The rows differ along what the rule generalises over: which route asked (both reads of
 //! the pair and the delete), which half of the pair is absent (the engine, the policy,
@@ -112,8 +120,8 @@ fn cedar_definition(action: &str) -> Value {
 }
 
 /// The sentence the plane words a missing policy engine in; the only variable part is the
-/// id the path carried. Reported by the routes addressed to the ENGINE itself, which this
-/// suite's control read uses.
+/// id the path carried. Reported by the routes addressed to the ENGINE itself and by every
+/// route that acts on a policy THROUGH it.
 fn engine_not_found(policy_engine_id: &str) -> String {
     format!("Policy engine with ID {policy_engine_id} not found")
 }
@@ -145,6 +153,16 @@ enum Route {
 }
 
 impl Route {
+    /// Whether this route resolves the engine that contains the policy. The two routes
+    /// that act on the policy itself do; the metadata-only summary read reports on the row
+    /// it was asked about instead.
+    fn resolves_the_engine(self) -> bool {
+        match self {
+            Self::Get | Self::Delete => true,
+            Self::GetSummary => false,
+        }
+    }
+
     fn method(self) -> &'static str {
         match self {
             Self::Get | Self::GetSummary => "GET",
@@ -164,11 +182,12 @@ impl Route {
     }
 }
 
-/// Every route, over every way the pair fails to resolve, reports the modelled 404 naming the
-/// POLICY it was addressed to — while a read of the ENGINE itself still names the engine, so
-/// the two resources stay distinguishable.
+/// Every route that acts on the policy reports the modelled 404 naming the ENGINE while that
+/// engine is the gap, and the POLICY once the engine is there — while the metadata-only
+/// summary read names the policy it was asked about either way, so the two resources stay
+/// distinguishable.
 #[tokio::test]
-async fn a_policy_route_names_the_policy_it_was_addressed_to() {
+async fn a_policy_route_names_the_resource_it_resolves() {
     // Ids `ResourceId` admits that no resource of the account carries, so every refusal is
     // the handler's own lookup rather than the boundary constraint walk.
     let unknown_ids: [&str; 3] = [
@@ -244,7 +263,13 @@ async fn a_policy_route_names_the_policy_it_was_addressed_to() {
                     None,
                 )
                 .await;
-                let expected = policy_not_found(&policy_id);
+                let expected = if route.resolves_the_engine()
+                    && matches!(absent, Absent::Engine | Absent::Both)
+                {
+                    engine_not_found(&engine_id)
+                } else {
+                    policy_not_found(&policy_id)
+                };
                 assert_eq!(
                     (
                         refused.status,

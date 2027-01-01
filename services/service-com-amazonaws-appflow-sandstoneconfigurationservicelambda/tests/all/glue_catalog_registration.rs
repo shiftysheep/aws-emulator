@@ -81,10 +81,23 @@ impl Answer {
 /// Amazon AppFlow, Amazon S3 and the Glue Data Catalog on one shared engine.
 struct Emulator {
     router: MultiServiceRouter,
+    /// Whether the Data Catalog is mounted beside them at all.
+    catalog: bool,
 }
 
 impl Emulator {
     fn new() -> Self {
+        Self::mounting(true)
+    }
+
+    /// The same emulator with NO Data Catalog mounted at all: the endpoint a registration is made
+    /// over answers nothing for the catalog, which is the position a run is in when the catalog
+    /// cannot be reached.
+    fn without_a_catalog() -> Self {
+        Self::mounting(false)
+    }
+
+    fn mounting(catalog: bool) -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // Signature verification is the front door's concern, not this suite's: the credential
@@ -98,10 +111,12 @@ impl Emulator {
         router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
             Arc::clone(&engine),
         ));
-        router.register_service(service_com_amazonaws_glue_awsglue::EmulatedService::new(
-            engine,
-        ));
-        Self { router }
+        if catalog {
+            router.register_service(service_com_amazonaws_glue_awsglue::EmulatedService::new(
+                engine,
+            ));
+        }
+        Self { router, catalog }
     }
 
     async fn send(
@@ -233,7 +248,7 @@ impl Emulator {
             )
             .await;
         assert!(
-            database.is_ok(),
+            database.is_ok() || !self.catalog,
             "stand up the catalog database: expected CreateDatabase to succeed, got {} {:?}",
             database.status,
             database.json()
@@ -597,10 +612,10 @@ async fn a_cataloging_run_registers_the_tables_its_output_stands_at() {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        let flow_segment: String = flow_name.chars().filter(|c| *c != '-').collect();
+        let flow_segment = flow_name.replace('-', "_");
         let run_segment: String = execution_id.chars().filter(|c| *c != '-').collect();
         let schema_version_table = format!("{TABLE_PREFIX}_appflow_{flow_segment}_sv1");
-        let per_run = format!("{TABLE_PREFIX}_appflow_{flow_segment}_{run_segment}");
+        let per_run = format!("{TABLE_PREFIX}_appflow_{flow_segment}_sv1_{run_segment}");
 
         // Every registration the run reported was made, and each one is reported as successful.
         let reported = registered_tables(&record);
@@ -725,7 +740,7 @@ async fn a_mapping_change_registers_the_next_schema_versions_table() {
         created.json()
     );
     let first = emulator.run_to_completion("the first version", flow_name).await;
-    let flow_segment: String = flow_name.chars().filter(|c| *c != '-').collect();
+    let flow_segment = flow_name.replace('-', "_");
     assert!(
         registered_tables(&first).contains(&format!("{TABLE_PREFIX}_appflow_{flow_segment}_sv1")),
         "expected the first run to register the first version's table, got {:?}",
@@ -733,7 +748,7 @@ async fn a_mapping_change_registers_the_next_schema_versions_table() {
     );
     let latest: Vec<String> = registered_tables(&first)
         .into_iter()
-        .filter(|table| table.contains("_latest_"))
+        .filter(|table| table.ends_with("_latest"))
         .collect();
     assert_eq!(
         latest.len(),
@@ -797,5 +812,187 @@ async fn a_mapping_change_registers_the_next_schema_versions_table() {
             location, expected,
             "case {table:?}: expected the table to stand at {expected:?}, got {location:?}"
         );
+    }
+}
+
+/// One row of the registration-outcome table: the case, whether the Data Catalog is mounted at
+/// all, the path hierarchy the destination declares, and the buckets and flow the row drives.
+struct OutcomeRow {
+    case: &'static str,
+    /// Whether the catalog this flow names can be reached at all.
+    reachable_catalog: bool,
+    hierarchy: &'static [&'static str],
+    buckets: (&'static str, &'static str),
+    flow_name: &'static str,
+}
+
+/// RULE: a run of a cataloging flow always reaches a terminal `executionStatus` and reports one
+/// `metadataCatalogDetail` per table it registered — named `<tablePrefix>_appflow_<flow name
+/// normalised to a Hive-compatible identifier>` followed by the schema version it ran under, by
+/// the flow's creation epoch and `latest`, and (where the path separates the runs) by that version
+/// and the run's own identifier without its hyphens — whose `tableRegistrationOutput` reports
+/// `Successful` with one resource when the catalog took the table and `Error` with the reason when
+/// the catalog could not be reached at all.
+///
+/// The rows differ along whether the catalog answers and along whether the destination path
+/// separates the runs, which is what decides how many tables a run registers; the flow is named
+/// with hyphens in every row, since the normalisation is part of what is asserted.
+#[tokio::test]
+async fn a_cataloging_run_settles_and_reports_every_registration_it_attempted() {
+    let rows = [
+        OutcomeRow {
+            case: "a reachable catalog, the schema version alone",
+            reachable_catalog: true,
+            hierarchy: &["SCHEMA_VERSION"],
+            buckets: ("outcome-held-in", "outcome-held-out"),
+            flow_name: "outcome-held-flow",
+        },
+        OutcomeRow {
+            case: "a reachable catalog, the path separating the runs",
+            reachable_catalog: true,
+            hierarchy: &["SCHEMA_VERSION", "EXECUTION_ID"],
+            buckets: ("outcome-runs-in", "outcome-runs-out"),
+            flow_name: "outcome-runs-flow",
+        },
+        OutcomeRow {
+            case: "a catalog that cannot be reached, the schema version alone",
+            reachable_catalog: false,
+            hierarchy: &["SCHEMA_VERSION"],
+            buckets: ("outcome-absent-in", "outcome-absent-out"),
+            flow_name: "outcome-absent-flow",
+        },
+        OutcomeRow {
+            case: "a catalog that cannot be reached, the path separating the runs",
+            reachable_catalog: false,
+            hierarchy: &["SCHEMA_VERSION", "EXECUTION_ID"],
+            buckets: ("outcome-absent-runs-in", "outcome-absent-runs-out"),
+            flow_name: "outcome-absent-runs-flow",
+        },
+    ];
+
+    for row in rows {
+        let case = row.case;
+        let emulator = if row.reachable_catalog {
+            Emulator::new()
+        } else {
+            Emulator::without_a_catalog()
+        };
+        emulator
+            .stand_up(&[row.buckets.0, row.buckets.1])
+            .await;
+        let created = emulator
+            .appflow(
+                "/create-flow",
+                &cataloging_flow(row.flow_name, row.buckets, Some(row.hierarchy)),
+            )
+            .await;
+        assert!(
+            created.is_ok(),
+            "case {case:?}: expected CreateFlow to succeed, got {} {:?}",
+            created.status,
+            created.json()
+        );
+        // The instant the newest-version table is named after, as the flow itself reports it.
+        let described = emulator
+            .appflow("/describe-flow", &json!({ "flowName": row.flow_name }))
+            .await;
+        assert!(
+            described.is_ok(),
+            "case {case:?}: expected DescribeFlow to succeed, got {} {:?}",
+            described.status,
+            described.json()
+        );
+        let created_epoch = described
+            .json()
+            .get("createdAt")
+            .and_then(Value::as_f64)
+            .unwrap_or_default() as u64;
+
+        // The run REACHES a terminal status whether or not its catalog can be reached, and it is
+        // the transfer it performed either way.
+        let record = emulator.run_to_completion(case, row.flow_name).await;
+        assert_eq!(
+            record.get("executionStatus").and_then(Value::as_str),
+            Some("Successful"),
+            "case {case:?}: expected the transfer to succeed, got {record:?}"
+        );
+        assert_eq!(
+            record
+                .get("executionResult")
+                .and_then(|result| result.get("recordsProcessed"))
+                .and_then(Value::as_i64),
+            Some(2),
+            "case {case:?}: expected the run to report the records it moved, got {record:?}"
+        );
+
+        // And it reports EVERY registration it attempted, under the names the rule gives them.
+        let execution_id = record
+            .get("executionId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let flow_segment = row.flow_name.replace('-', "_");
+        let run_segment: String = execution_id.chars().filter(|one| *one != '-').collect();
+        let mut expected = vec![
+            format!("{TABLE_PREFIX}_appflow_{flow_segment}_sv1"),
+            format!("{TABLE_PREFIX}_appflow_{flow_segment}_{created_epoch}_latest"),
+        ];
+        if row.hierarchy.contains(&"EXECUTION_ID") {
+            expected.push(format!(
+                "{TABLE_PREFIX}_appflow_{flow_segment}_sv1_{run_segment}"
+            ));
+        }
+        let reported = registered_tables(&record);
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected the run to report {expected:?}, got {reported:?}"
+        );
+        for detail in record
+            .get("metadataCatalogDetails")
+            .and_then(Value::as_array)
+            .unwrap_or(&Vec::new())
+        {
+            let output = detail
+                .get("tableRegistrationOutput")
+                .cloned()
+                .unwrap_or(Value::Null);
+            let status = output.get("status").and_then(Value::as_str);
+            let result = output.get("result").and_then(Value::as_str);
+            let message = output.get("message").and_then(Value::as_str);
+            assert_eq!(
+                detail.get("catalogType").and_then(Value::as_str),
+                Some("GLUE"),
+                "case {case:?}: expected a GLUE registration, got {detail:?}"
+            );
+            if row.reachable_catalog {
+                assert_eq!(
+                    (status, result, message),
+                    (Some("Successful"), Some("1"), None),
+                    "case {case:?}: expected the catalog to have taken the table, got {detail:?}"
+                );
+            } else {
+                assert_eq!(
+                    (status, result),
+                    (Some("Error"), None),
+                    "case {case:?}: expected a failed registration, got {detail:?}"
+                );
+                assert!(
+                    message.is_some_and(|message| !message.is_empty()),
+                    "case {case:?}: expected the registration to say why it failed, got {detail:?}"
+                );
+            }
+        }
+
+        // A reachable catalog really holds every table the run reported, under those names.
+        if row.reachable_catalog {
+            let held = emulator.catalog_tables().await;
+            for table in &reported {
+                assert!(
+                    held.contains_key(table),
+                    "case {case:?}: expected the catalog to hold {table:?}, got {:?}",
+                    held.keys().collect::<Vec<&String>>()
+                );
+            }
+        }
     }
 }

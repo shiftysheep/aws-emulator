@@ -89,7 +89,10 @@ use crate::state::parallel_data::{
     materialise_due_statuses, parallel_data_arn, read_input_file, store_auxiliary_report,
     too_many_records, MAX_RECORDS, MAX_STORED_PARALLEL_DATA,
 };
-use crate::state::{request_region, service_state, too_many_tags, MAX_TAGS_PER_RESOURCE};
+use crate::state::{
+    named_key, request_region, service_state, take_key_grant, too_many_tags,
+    unable_to_create_grant, MAX_TAGS_PER_RESOURCE,
+};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -226,6 +229,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The resource's data is sealed under the key the request named, and
+        // this service may only encrypt under that key once KMS has authorized
+        // it to: the grant is taken BEFORE anything is stored, so a key KMS will
+        // not grant on leaves no resource behind
+        // (`crate::state::customer_key`).
+        let mut key_grant = None;
+        if let Some(key) = named_key(input.encryption_key.as_ref()) {
+            let arn = parallel_data_arn(&region, &input.name);
+            match take_key_grant(ctx, &region, key, &input.name, &arn).await {
+                Ok(taken) => key_grant = taken,
+                Err(cause) => {
+                    ::tracing::info!(
+                        kms_key = ?key,
+                        cause = %cause,
+                        "no grant could be taken on the key this create names, so no parallel \
+                         data resource was created"
+                    );
+                    return Err(
+                        CreateParallelDataErrorModeled::InvalidParameterValueException(
+                            unable_to_create_grant(key),
+                        )
+                        .into(),
+                    );
+                }
+            }
+        }
+
         // The object the declaration names is read BEFORE anything is stored:
         // an `S3Uri` this account's object store serves nothing at is this
         // call's own refusal, so no resource is created for a file that is not
@@ -274,12 +304,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_ref()
             .map(|parsed| parsed.warnings.clone())
             .unwrap_or_default();
+        let sealing_key =
+            named_key(input.encryption_key.as_ref()).map(ToString::to_string);
         let record = imported_record(
             &region,
             &input.name,
             input.description,
             &input.parallel_data_config,
             input.encryption_key,
+            key_grant,
             &input.client_token,
             input.tags.unwrap_or_default(),
             now,
@@ -292,8 +325,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .insert(record.name.clone(), record);
 
         // The file the resource's auxiliary location names is a real object of
-        // this account's object store, which the import is what puts there.
-        store_auxiliary_report(ctx, &region, &reported.0, &warnings).await;
+        // this account's object store, which the import is what puts there —
+        // sealed under the key the request named for this resource.
+        store_auxiliary_report(
+            ctx,
+            &region,
+            &reported.0,
+            &warnings,
+            sealing_key.as_deref(),
+        )
+        .await;
 
         Ok(CreateParallelDataOutput {
             name: Some(reported.0),

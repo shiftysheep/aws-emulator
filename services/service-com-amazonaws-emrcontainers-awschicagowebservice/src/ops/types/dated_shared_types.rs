@@ -13,6 +13,13 @@
 //! them, so they are declared here rather than in `shared_types`, which is rendered from
 //! the model and rewritten — hand edits and all — by the next model update.
 //!
+//! Each of these five shapes is ALSO rendered into `shared_types`, with the derive's
+//! format-less schema. `types/mod.rs` re-exports the declarations below EXPLICITLY, which
+//! takes precedence over the glob re-export each module arrives through, so `types::JobRun`
+//! and its siblings name the declarations here and the rendered twin is reachable only as
+//! `shared_types::JobRun`, which nothing names. That is what lets `shared_types` be
+//! re-rendered from the model without this module having to be moved or deleted again.
+//!
 //! Member set, order, wire names and requiredness of each shape come from
 //! `smithy_query(query="shape", shape="com.amazonaws.emrcontainers#<Shape>",
 //! model_path="services/service-com-amazonaws-emrcontainers-awschicagowebservice/smithy-model/com-amazonaws-emrcontainers-awschicagowebservice.json")`,

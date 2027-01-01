@@ -15,10 +15,11 @@
 //! the Amazon Web Services managed key names no key a caller can act on, so nothing
 //! stands between its reads and its value.
 //!
-//! Pointing a secret at another key moves the versions the service's own staging
-//! labels reach to that key, re-encrypting each under it, so the key they came from
-//! is no longer needed to read them while a deprecated version keeps the key its own
-//! data key was wrapped by.
+//! Pointing a secret at another key re-points the SECRET: the versions it already holds
+//! stay sealed under the key each was written with, so the key a version was written
+//! under goes on deciding every read of that version, and only the versions written from
+//! the change onwards are held under the new key (the tables in
+//! [`crate::secret_key_change_keeps_each_versions_key`] span that rule).
 //!
 //! The rows span what the rule generalises over rather than one recorded request:
 //! the FORM the secret names its key in (key ARN, bare key id, alias name, alias
@@ -723,20 +724,16 @@ async fn a_secret_on_the_service_managed_key_needs_no_customer_key() {
 }
 
 #[tokio::test]
-async fn a_key_change_moves_the_staged_versions_to_the_new_key() {
-    // "The ARN, key ID, or alias of the KMS key that Secrets Manager uses to
-    // encrypt new secret versions as well as any existing versions with the
-    // staging labels AWSCURRENT, AWSPENDING, or AWSPREVIOUS."
-    // (`UpdateSecretRequest$KmsKeyId`, this service's Smithy model.) So pointing a
-    // secret at another key re-encrypts the versions those labels reach, and the
-    // key they came from is no longer needed to read them; a DEPRECATED version
-    // carries none of those labels, so it keeps opening under the key its own data
-    // key was wrapped by.
+async fn a_key_change_holds_the_next_version_under_the_new_key() {
+    // A key change decides the key every version stored FROM THEN ON is encrypted
+    // under, and leaves the versions already stored exactly as they are: each stays
+    // sealed under the key it was written with, and that key goes on deciding its
+    // read.
     //
-    // The rows span the key the update names — another customer managed key, and
-    // the Amazon Web Services managed key, which the empty string names — and
-    // whether the same call also stores a value, since the key change is what
-    // moves the versions either way.
+    // The rows span the key the update names — another customer managed key, and the
+    // Amazon Web Services managed key, which the empty string names — and whether the
+    // same call also stores a value, since the key change itself is the same either
+    // way.
     for (form, names_a_customer_key) in [
         ("another customer managed key", true),
         ("the Amazon Web Services managed key", false),
@@ -816,34 +813,38 @@ async fn a_key_change_moves_the_staged_versions_to_the_new_key() {
                  AWSPENDING",
                 "case {case:?}: expected the staging-label sentence, got {message:?}"
             );
-            // The secret is on the named key, so its current version is held as
-            // that key holds a value: sealed under a customer managed key, and as
-            // sent on the key no caller can act on.
+            // A value STORED by that same call is stored under the key it named, so
+            // it is held as that key holds a value: sealed under a customer managed
+            // key, and as sent on the key no caller can act on. Without a value of
+            // its own the call stored nothing, and the version `AWSCURRENT` still
+            // names is the one the first key sealed.
+            let current_is_sealed = if carries_a_value {
+                names_a_customer_key
+            } else {
+                true
+            };
             assert_eq!(
                 emulator.current_version_is_sealed(&name, &case),
-                names_a_customer_key,
-                "case {case:?}: expected the current version to be sealed only under a customer \
-                 managed key"
+                current_is_sealed,
+                "case {case:?}: expected the current version to be sealed only where a customer \
+                 managed key wrote it"
             );
 
-            // With the FIRST key disabled, every version the labels reached is
-            // still readable: the change moved them off that key.
+            // With the key the secret was pointed AT disabled, every version stored
+            // BEFORE the change still reads back: none of them moved onto it.
             emulator
-                .kms_ok("DisableKey", &json!({"KeyId": first_key.clone()}), &case)
+                .kms_ok("DisableKey", &json!({"KeyId": second_key.clone()}), &case)
                 .await;
-            let expected_current = if carries_a_value { &written } else { &current };
-            expected_current.assert_round_trip(
-                &emulator
-                    .sm_ok("GetSecretValue", &json!({"SecretId": name.clone()}), &case)
-                    .await,
-                &case,
-            );
-            for (labelled, value) in [(&current_id, &current), (&previous_id, &previous)] {
+            for (stored, value) in [
+                (&deprecated_id, &deprecated),
+                (&previous_id, &previous),
+                (&current_id, &current),
+            ] {
                 value.assert_round_trip(
                     &emulator
                         .sm_ok(
                             "GetSecretValue",
-                            &json!({"SecretId": name.clone(), "VersionId": labelled.clone()}),
+                            &json!({"SecretId": name.clone(), "VersionId": stored.clone()}),
                             &case,
                         )
                         .await,
@@ -851,60 +852,69 @@ async fn a_key_change_moves_the_staged_versions_to_the_new_key() {
                 );
             }
 
-            // The deprecated version carried none of those labels, so it was left
-            // under the key it was sealed with and that key's state refuses it.
-            let (code, message) = emulator
-                .sm_err(
-                    "GetSecretValue",
-                    &json!({"SecretId": name.clone(), "VersionId": deprecated_id.clone()}),
-                    &case,
-                )
-                .await;
-            assert_eq!(
-                code, "DecryptionFailure",
-                "case {case:?}: expected the version the change left under the disabled key to \
-                 be refused, got {code} with {message:?}"
-            );
-            assert_relays_kms(
-                &message,
-                DECRYPTION_SENTENCE,
-                "DisabledException",
-                "is disabled.",
-                &case,
-            );
-            assert!(
-                message.contains(&first_key),
-                "case {case:?}: expected the relayed refusal to name the key {first_key}, got \
-                 {message:?}"
-            );
-
-            // And the key the versions moved TO is now the one their reads depend
-            // on — while a secret moved to the managed key names no key a caller
-            // can act on, so nothing stands between its reads and its value.
+            // With the first key disabled instead, those same versions are refused:
+            // that key is the one that holds them, whatever key the secret names now.
             emulator
-                .kms_ok("DisableKey", &json!({"KeyId": second_key.clone()}), &case)
+                .kms_ok("EnableKey", &json!({"KeyId": second_key.clone()}), &case)
                 .await;
-            if names_a_customer_key {
+            emulator
+                .kms_ok("DisableKey", &json!({"KeyId": first_key.clone()}), &case)
+                .await;
+            for stored in [&deprecated_id, &previous_id, &current_id] {
                 let (code, message) = emulator
-                    .sm_err("GetSecretValue", &json!({"SecretId": name.clone()}), &case)
+                    .sm_err(
+                        "GetSecretValue",
+                        &json!({"SecretId": name.clone(), "VersionId": stored.clone()}),
+                        &case,
+                    )
                     .await;
                 assert_eq!(
                     code, "DecryptionFailure",
-                    "case {case:?}: expected the read to depend on the new key, got {code} with \
-                     {message:?}"
+                    "case {case:?}: expected the version {stored} to stay under the key it was \
+                     written with, got {code} with {message:?}"
+                );
+                assert_relays_kms(
+                    &message,
+                    DECRYPTION_SENTENCE,
+                    "DisabledException",
+                    "is disabled.",
+                    &case,
                 );
                 assert!(
-                    message.contains(&second_key),
-                    "case {case:?}: expected the relayed refusal to name the new key \
-                     {second_key}, got {message:?}"
+                    message.contains(&first_key),
+                    "case {case:?}: expected the relayed refusal to name the key {first_key}, \
+                     got {message:?}"
                 );
-            } else {
-                expected_current.assert_round_trip(
+            }
+
+            // And the value this call STORED, where it stored one, is the one held
+            // under the key it named — so that key's state decides it and the first
+            // key's does not.
+            if carries_a_value {
+                written.assert_round_trip(
                     &emulator
                         .sm_ok("GetSecretValue", &json!({"SecretId": name.clone()}), &case)
                         .await,
                     &case,
                 );
+                if names_a_customer_key {
+                    emulator
+                        .kms_ok("DisableKey", &json!({"KeyId": second_key.clone()}), &case)
+                        .await;
+                    let (code, message) = emulator
+                        .sm_err("GetSecretValue", &json!({"SecretId": name.clone()}), &case)
+                        .await;
+                    assert_eq!(
+                        code, "DecryptionFailure",
+                        "case {case:?}: expected the stored value to depend on the key it was \
+                         written under, got {code} with {message:?}"
+                    );
+                    assert!(
+                        message.contains(&second_key),
+                        "case {case:?}: expected the relayed refusal to name the new key \
+                         {second_key}, got {message:?}"
+                    );
+                }
             }
         }
     }

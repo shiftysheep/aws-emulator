@@ -85,6 +85,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::service::authorization as authz;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -155,6 +157,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // THE AUTHORIZATION GATE, taken before anything is read: a read of one task names no
+        // resource of its own, so IAM decides it on the resource-less form.
+        authz::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            authz::ANY_RESOURCE,
+            authz::RequestContext::default(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::access_denied)?;
         // No gate on the identifier's spelling: the boundary has already refused every
         // value the model's `TaskId` pattern does not admit, and whether the service
         // holds a task under the value it does admit is a question for the store.

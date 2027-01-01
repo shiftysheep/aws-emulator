@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListEventConfigurations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListEventConfigurations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Lists the resources of one resource type that have at least one event topic ENABLED,
+//! as `UpdateResourceEventConfiguration` left them. Implemented here — this is the ONLY
+//! file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListEventConfigurations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! An event configuration belongs to the resource that publishes the topics, so this walks
+//! the stored resources of the requested type, keeps the ones whose stored configuration
+//! holds an enabled status, and reports for each the same configuration
+//! `GetResourceEventConfiguration` reports for it — the list is a projection of that one
+//! record, never a second copy of it. A resource nobody configured, one whose statuses are
+//! all disabled, and one a delete removed are therefore all absent.
 //!
 //! ## Shape of an operation
 //!
@@ -151,20 +152,122 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListEventConfigurations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListEventConfigurationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListEventConfigurations"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListEventConfigurationsError::from(
+                ListEventConfigurationsErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("the iotwireless store is unavailable".to_string()),
+                    },
+                ),
+            )
+        })?;
+
+        // An empty `nextToken` query parameter is "no token", the same as omitting it;
+        // a non-empty one must be a token this service minted.
+        let resume_after = match input.next_token.as_deref().filter(|t| !t.is_empty()) {
+            None => None,
+            Some(token) => match crate::state::decode_page_token(token) {
+                Some(key) => Some(key),
+                None => {
+                    return Err(ListEventConfigurationsErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(
+                                "NextToken is not a token this service issued".to_string(),
+                            ),
+                        },
+                    )
+                    .into());
+                }
+            },
+        };
+
+        // A pure read: the store is only looked at, so a later caller sees exactly what
+        // this one did. `ResourceType` is a modelled enum, so a value outside it is already
+        // refused before this handler runs, and `MaxResults` is modelled with a default of
+        // 0 and a range of 0..250, where 0 is "no caller-supplied page size".
+        let store = state.lock();
+        // Both record maps are `BTreeMap`s, so each walk is in one stable id order — which
+        // is what lets the shared paginator's resume key name an exact position, and what
+        // makes a resource a delete removed simply absent from the walk.
+        let (page, next_token) = match input.resource_type.as_str() {
+            "WirelessDevice" => crate::state::page_of(
+                store
+                    .wireless_devices
+                    .values()
+                    .filter(|device| device.event_configuration.has_enabled_topic()),
+                resume_after.as_deref(),
+                input.max_results,
+                |device| device.id.as_str(),
+                |device| {
+                    event_configuration_item(
+                        "WirelessDeviceId",
+                        &device.id,
+                        crate::state::EventConfigurationResource::WirelessDevice,
+                        &device.event_configuration,
+                    )
+                },
+            ),
+            "WirelessGateway" => crate::state::page_of(
+                store
+                    .wireless_gateways
+                    .values()
+                    .filter(|gateway| gateway.event_configuration.has_enabled_topic()),
+                resume_after.as_deref(),
+                input.max_results,
+                |gateway| gateway.id.as_str(),
+                |gateway| {
+                    event_configuration_item(
+                        "WirelessGatewayId",
+                        &gateway.id,
+                        crate::state::EventConfigurationResource::WirelessGateway,
+                        &gateway.event_configuration,
+                    )
+                },
+            ),
+            // `SidewalkAccount` addresses a partner account, and nothing associates one yet
+            // (`AssociateAwsAccountWithPartnerAccount` is still scaffolded), so the account
+            // holds no such resource and the page is empty — as it is for any resource type
+            // a later model adds whose records this store does not hold.
+            _ => (Vec::new(), None),
+        };
+
+        Ok(ListEventConfigurationsOutput {
+            next_token,
+            event_configurations_list: Some(page),
+        })
+    }
+}
+
+/// One list entry for a stored resource: the identifier this API addresses that KIND of
+/// resource by, and the event configuration the record holds.
+///
+/// The configuration is rendered exactly as `GetResourceEventConfiguration` renders it —
+/// the resource's disabled default with the stored statuses overlaid — so the list entry
+/// and that reader report one record rather than two views that can drift apart.
+///
+/// `PartnerType` qualifies a partner-account identifier only (the model documents it as the
+/// partner type of the resource when the identifier type is `PartnerAccountId`), so a
+/// device's or a gateway's entry carries none.
+fn event_configuration_item(
+    identifier_type: &str,
+    identifier: &str,
+    resource: crate::state::EventConfigurationResource,
+    stored: &crate::state::ResourceEventConfiguration,
+) -> EventConfigurationItem {
+    let mut reported = resource.disabled_event_configuration();
+    reported.overlay(stored);
+    EventConfigurationItem {
+        identifier: Some(identifier.to_string()),
+        identifier_type: Some(identifier_type.to_string()),
+        partner_type: None,
+        events: Some(EventNotificationItemConfigurations {
+            device_registration_state: reported.device_registration_state,
+            proximity: reported.proximity,
+            join: reported.join,
+            connection_status: reported.connection_status,
+            message_delivery_status: reported.message_delivery_status,
+        }),
     }
 }

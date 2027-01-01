@@ -22,9 +22,10 @@ aws-smithy-types = { workspace = true }
 tokio = { workspace = true, features = ["sync", "time"] }
 bytes = { workspace = true }
 http = { workspace = true }
-# Speaks HTTP/1.1 on the raw connection the core hands an announced data plane, which is
-# what makes the announced origin one a stock client dials
-# (`src/state/data_plane_serving.rs`). `hyper-util` carries the tokio IO and timer
+# Speaks HTTP/1.1 on the connection the core hands an announced data plane, under the
+# encryption that connection negotiated in band — which is what makes the announced origin
+# one the client handed it dials as announced (`src/state/data_plane_serving.rs`).
+# `hyper-util` carries the tokio IO and timer
 # adapters for it, `http-body-util` the bounded body reader and the one-shot body.
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
@@ -32,10 +33,12 @@ http-body-util = "0.1"
 serde_json = { workspace = true }
 tracing = { workspace = true }
 # `service-common` carries the workspace's ONE AWS wording of a constraint-violation
-# refusal, which `service.rs` states this service's error code over, and
-# `data_plane_addressing::listener_authority`, the one reading of the `host:port` a URL
-# addresses one of the emulator's own listeners by — which is what a published data
-# endpoint carries (`src/state/data_endpoint.rs`).
+# refusal, which `service.rs` states this service's error code over;
+# `data_plane_addressing`, the one reading of the `host:port` a URL addresses one of the
+# emulator's own listeners by and of the scheme such an address is announced under — which
+# is what a published data endpoint carries (`src/state/data_endpoint.rs`); and
+# `in_band_tls`, the one reading of which half of an announced address a connection opened
+# on (`src/state/data_plane_serving.rs`).
 service-common = { path = "../common" }
 # The signaling channels' own DATA plane, which that service's crate owns: a channel this
 # control plane creates has to exist in the registry `GetIceServerConfig` and

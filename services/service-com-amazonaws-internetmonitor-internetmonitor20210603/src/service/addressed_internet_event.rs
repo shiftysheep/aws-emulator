@@ -9,24 +9,28 @@
 //! DOES admit is a well-formed address, so what follows is a lookup rather than a refusal:
 //! an event the feed does not hold is reported as not found by the handler itself.
 
-use ::aws_smithy_schema_server::constraints::{validate, Violation};
+use ::aws_smithy_schema_server::constraints::{validate, ViolationKind};
 
-use super::addressed_resource::AddressedIdentifier;
+use super::addressed_resource::{AddressedIdentifier, PathSegment};
 
 /// The first two path segments of the modelled URI that addresses one internet event by id
 /// (`/v20210603/InternetEvents/{EventId}`, from `GetInternetEvent`'s `http.uri`).
-const INTERNET_EVENT_PATH: [&str; 2] = ["v20210603", "InternetEvents"];
+const INTERNET_EVENT_PATH: [PathSegment; 2] = [
+    PathSegment::Literal("v20210603"),
+    PathSegment::Literal("InternetEvents"),
+];
 
 /// The validation path of the `EventId` member, as the framework's constraint walk spells
 /// one: the lowerCamel of the Smithy member name.
 const EVENT_ID_PATH: &str = "eventId";
 
-/// Every constraint the model declares on an internet event's id that `event_id` fails.
+/// Whether `event_id` carries a character no internet event's id can.
 ///
 /// Read off the model rather than restated here: `EventId` targets `InternetEventId`
 /// (`@pattern ^[a-zA-Z0-9-]+$`, `@length 1..255`), whose generated member schema the
-/// framework's own constraint walk is what checks.
-fn internet_event_id_violations(event_id: &str) -> Vec<Violation> {
+/// framework's own constraint walk is what checks. Only the PATTERN makes an id
+/// unaddressable, for the reason [`super::addressed_monitor`] records.
+fn unaddressable_internet_event_id(event_id: &str) -> bool {
     let addressed = crate::ops::types::GetInternetEventInput {
         event_id: event_id.to_string(),
     };
@@ -34,13 +38,21 @@ fn internet_event_id_violations(event_id: &str) -> Vec<Violation> {
         &addressed,
         crate::ops::types::GET_INTERNET_EVENT_INPUT_SCHEMA,
     )
+    .iter()
+    .any(|violation| {
+        violation.path == EVENT_ID_PATH && matches!(violation.kind, ViolationKind::Pattern(_))
+    })
 }
 
 /// The internet event's half of [`super::addressed_resource::RULES`].
 pub const RULE: AddressedIdentifier = AddressedIdentifier {
     prefix: &INTERNET_EVENT_PATH,
+    // The one URI that addresses an internet event ends at its id: no deeper path names an
+    // operation of this model at all.
+    addressed_deeper: false,
     member_path: EVENT_ID_PATH,
-    violations: internet_event_id_violations,
+    unaddressable: unaddressable_internet_event_id,
+    code: super::addressed_resource::VALIDATION_EXCEPTION,
     message: crate::state::INVALID_INTERNET_EVENT_ID_MESSAGE,
 };
 
@@ -56,7 +68,7 @@ mod tests {
     /// here.
     #[test]
     fn only_a_character_outside_the_pattern_makes_an_id_unaddressable() {
-        for (case, event_id, refused) in [
+        for (case, event_id, unaddressable) in [
             ("lower-case letters", "event", false),
             ("digits", "20210603", false),
             ("every admitted class", "AWS-Event-9", false),
@@ -76,11 +88,10 @@ mod tests {
             ("a colon", "event:9", true),
             ("a non-ASCII letter", "évent", true),
         ] {
-            let violations = super::super::addressed_resource::unaddressable(&RULE, event_id);
+            let refused = super::super::addressed_resource::unaddressable(&RULE, event_id);
             assert_eq!(
-                !violations.is_empty(),
-                refused,
-                "case {case:?}: expected unaddressable={refused}, got {violations:?}"
+                refused, unaddressable,
+                "case {case:?}: expected unaddressable={unaddressable}, got {refused}"
             );
         }
     }

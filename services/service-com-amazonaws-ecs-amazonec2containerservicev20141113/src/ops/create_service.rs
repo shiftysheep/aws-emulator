@@ -1330,11 +1330,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::unassociated_gateway_connector_refusal`]).
         if let Some(message) = guard.unassociated_gateway_connector_refusal(
             &cluster_arn,
+            input.cluster.as_deref(),
             input.gateway_connectors.as_deref().unwrap_or_default(),
         ) {
             return Err(CreateServiceErrorModeled::InvalidParameterException(
                 InvalidParameterException {
-                    message: Some(message.to_string()),
+                    message: Some(message),
                 },
             )
             .into());

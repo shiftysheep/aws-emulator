@@ -34,7 +34,8 @@ use crate::resource_tag_addition::tag_in;
 use crate::resource_tag_removal::{tag_map, tagged_resources, tags_of, untag_in, uri_label, Tagged};
 use service_com_amazonaws_guardduty_guarddutyapiservice::service::refusals::INVALID_RESOURCE_ARN_MESSAGE;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    IP_SET_DELETED, TAGGED_SUB_RESOURCE_SEGMENTS, THREAT_INTEL_SET_DELETED,
+    ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, IP_SET_DELETED, TAGGED_SUB_RESOURCE_SEGMENTS,
+    THREAT_INTEL_SET_DELETED,
 };
 
 /// The Region every request in this suite is signed for.
@@ -90,14 +91,14 @@ struct Class {
     /// Whether the tag REPORT still resolves it while the store HOLDS the record. The
     /// tagging seam reports the tags of a record the store retains, which is every
     /// class whose delete does not take the record away — so it is reported for the
-    /// uploaded lists, whose own reads report the deleted record too, and for nothing
-    /// else.
+    /// three set families, whose own reads report the deleted record too, and for
+    /// nothing else.
     tags_still_reported: bool,
 }
 
-/// Every class a tagging ARN names. A filter, a publishing destination, the two
-/// ENTITY SETS and the detector itself leave nothing readable behind: their delete
-/// takes the resource off the read surface. The uploaded lists retain a readable
+/// Every class a tagging ARN names. A filter, a publishing destination and the
+/// detector itself leave nothing readable behind: their delete takes the resource off
+/// the read surface. The uploaded lists and the two entity sets retain a readable
 /// record, reporting the status their removal is in.
 const CLASSES: [Class; 7] = [
     Class {
@@ -133,17 +134,23 @@ const CLASSES: [Class; 7] = [
     Class {
         case: "a trusted entity set",
         segment: "trustedentityset",
-        // Deleting an entity set takes it away at once: nothing is retained, so its own
-        // read refuses the id as a resource the service does not hold, and the report
-        // of its tags resolves nothing either.
-        own_read: OwnRead::Refused(404),
-        tags_still_reported: false,
+        // An accepted entity-set delete RETAINS the record for its bounded span,
+        // reporting `DELETE_PENDING` and then the terminal `DELETED`, so its own read
+        // and the report of its tags both still resolve it.
+        own_read: OwnRead::Reported {
+            accepted: ENTITY_SET_DELETE_PENDING,
+            terminal: ENTITY_SET_DELETED,
+        },
+        tags_still_reported: true,
     },
     Class {
         case: "a threat entity set",
         segment: "threatentityset",
-        own_read: OwnRead::Refused(404),
-        tags_still_reported: false,
+        own_read: OwnRead::Reported {
+            accepted: ENTITY_SET_DELETE_PENDING,
+            terminal: ENTITY_SET_DELETED,
+        },
+        tags_still_reported: true,
     },
     Class {
         case: "a publishing destination",

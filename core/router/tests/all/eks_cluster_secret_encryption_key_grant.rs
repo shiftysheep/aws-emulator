@@ -7,9 +7,11 @@
 //! RULE: **a cluster whose `encryptionConfig` names a KMS key has its Kubernetes Secrets
 //! written and read under a key the caller owns, and Amazon EKS may use such a key only
 //! with an authorization KMS itself holds — so a call that leaves the cluster encrypted
-//! TAKES one grant on the key KMS resolves that reference to, for this service in the
-//! cluster's own Region, permitting the key operations the control plane performs for it
-//! ([`GRANT_OPERATIONS`]) and made on behalf of that one cluster (`SourceArn`);
+//! TAKES one grant on the key KMS resolves that reference to, for this service's regional
+//! service principal, NAMED for the cluster (`eks-grant-` then the cluster's own name),
+//! permitting the key operations the control plane performs for it
+//! ([`GRANT_OPERATIONS`]) and made on behalf of that one cluster (`SourceArn`), under the
+//! encryption context those operations carry ([`ENCRYPTION_CONTEXT_KEY`]);
 //! `kms:ListGrants` on the key then reports it, which is how a key owner finds it, and a
 //! cluster that is gone holds none. A cluster created with no `encryptionConfig` takes
 //! none at all.**
@@ -43,6 +45,16 @@ const KMS_TARGET_PREFIX: &str = "TrentService";
 /// metadata, as `GrantOperation` names those operations
 /// (`smithy_query(query="shape",shape="GrantOperation",model_path="services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json")`).
 const GRANT_OPERATIONS: [&str; 3] = ["Encrypt", "Decrypt", "DescribeKey"];
+
+/// The fixed prefix of the `Name` Amazon EKS gives the grant it takes for a cluster,
+/// spelled out here rather than imported so a wrong prefix in the implementation fails
+/// this suite.
+const GRANT_NAME_PREFIX: &str = "eks-grant-";
+
+/// The encryption-context key the cryptographic operations a cluster's control plane
+/// performs on its secrets carry, and which the grant is constrained by. In AWS's own
+/// `aws:` tag namespace, so no caller can produce it.
+const ENCRYPTION_CONTEXT_KEY: &str = "aws:eks:context";
 
 /// How long a poll keeps looking before it gives up. Generous on purpose: it only bounds a
 /// wait that would otherwise never end, so neither a slow nor a loaded host decides the
@@ -243,13 +255,10 @@ fn operations_of(grant: &Value) -> BTreeSet<String> {
         .collect()
 }
 
-/// The principal a grant taken for an Amazon EKS cluster is held by: the role Amazon EKS
-/// authenticates as in the account, which IAM files under the path reserved for a
-/// service-linked role.
+/// The principal a grant taken for an Amazon EKS cluster is held by: the service principal
+/// this service's control plane reaches AWS KMS as in the cluster's own Region.
 fn eks_principal() -> String {
-    "arn:aws:iam::000000000000:role/aws-service-role/eks.amazonaws.com/\
-     AWSServiceRoleForAmazonEKS"
-        .to_string()
+    format!("eks.{REGION}.amazonaws.com")
 }
 
 /// RULE: a cluster created with an `encryptionConfig` naming a key of the account's holds
@@ -306,6 +315,12 @@ async fn an_encrypted_cluster_takes_and_retires_its_grant_on_the_key() {
             Some(json!([{ "provider": { "keyArn": alias } }])),
             true,
         ),
+        (
+            "a cluster name of mixed case with underscores and digits",
+            "Grant_Mixed_99",
+            Some(json!([{ "provider": { "keyArn": key_arn.clone() } }])),
+            true,
+        ),
         ("no encryptionConfig at all", "grant-unencrypted", None, false),
     ];
 
@@ -354,9 +369,21 @@ async fn an_encrypted_cluster_takes_and_retires_its_grant_on_the_key() {
             "case {case:?}: the grant is on the key the reference resolved to, got {grant}"
         );
         assert_eq!(
+            member(grant, "Name"),
+            format!("{GRANT_NAME_PREFIX}{cluster}"),
+            "case {case:?}: the grant is named for the cluster it was taken for, got {grant}"
+        );
+        assert_eq!(
+            grant["Constraints"]["EncryptionContextEquals"],
+            json!({ ENCRYPTION_CONTEXT_KEY: cluster_arn.clone() }),
+            "case {case:?}: the grant is confined to the context the control plane's \
+             operations on this cluster's secrets carry, got {grant}"
+        );
+        assert_eq!(
             member(grant, "GranteePrincipal"),
             eks_principal(),
-            "case {case:?}: the grantee is the role Amazon EKS acts as, got {grant}"
+            "case {case:?}: the grantee is the service principal Amazon EKS reaches the key \
+             as, got {grant}"
         );
         assert_eq!(
             member(grant, "RetiringPrincipal"),
@@ -490,6 +517,19 @@ async fn associating_an_encryption_configuration_takes_the_clusters_grant() {
         held[0]["Constraints"]["SourceArn"],
         json!(cluster_arn.clone()),
         "case {case:?}: the grant is made on behalf of this cluster, got {}",
+        held[0]
+    );
+    assert_eq!(
+        member(&held[0], "Name"),
+        format!("{GRANT_NAME_PREFIX}{cluster}"),
+        "case {case:?}: the grant is named for the cluster it was taken for, got {}",
+        held[0]
+    );
+    assert_eq!(
+        held[0]["Constraints"]["EncryptionContextEquals"],
+        json!({ ENCRYPTION_CONTEXT_KEY: cluster_arn.clone() }),
+        "case {case:?}: the grant is confined to the context the control plane's operations \
+         on this cluster's secrets carry, got {}",
         held[0]
     );
     assert_eq!(

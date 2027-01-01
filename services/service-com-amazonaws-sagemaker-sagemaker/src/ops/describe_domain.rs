@@ -250,7 +250,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             kms_key_id: domain.kms_key_id.clone(),
             app_security_group_management: domain.app_security_group_management.clone(),
             home_efs_file_system_creation: Some(domain.home_efs_file_system_creation.clone()),
-            tag_propagation: Some(domain.tag_propagation.clone()),
+            // Reported only once a write supplied it: the member is neither required nor
+            // defaulted in the model, so a domain the service holds no setting for answers
+            // without it rather than with a value nobody chose.
+            tag_propagation: domain.tag_propagation.clone(),
             default_space_settings: domain.default_space_settings.clone(),
         };
         // Beside the modelled `AppNetworkAccessType` above, the service reports the ACCESS

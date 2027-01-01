@@ -34,6 +34,11 @@
 //! `Evaluate` decides a unit's span data by (`crate::ops::evaluate`). It is the one thing a
 //! session can be measured by when nothing was stated to expect of it.
 //!
+//! WHO IS RATED HERE. A batch evaluation rates the sessions it read out of its log groups, and an
+//! on-demand `Evaluate` rates the unit a request submitted the spans of: both are the same
+//! measurement over the same reading of a span ([`rate_recorded`]), so one unit's score does not
+//! depend on which surface asked for it.
+//!
 //! The terms of both sides are the ONE free-text tokeniser of this workspace
 //! (`service_common::document_text_search::query_terms`), the same one this service's memory
 //! search ranks records with, so a comparison here is case- and punctuation-insensitive exactly
@@ -51,7 +56,7 @@ use ::serde_json::Value;
 
 use crate::ops::types::{EvaluationContent, EvaluationMetadata, GroundTruthSource};
 
-use super::recorded_span_content;
+use super::{recorded_span_content, RecordedSpanContent};
 
 /// The label a session every measured expectation held for is rated under.
 pub const SCORE_LABEL_PASS: &str = "pass";
@@ -110,8 +115,29 @@ pub fn ground_truth_for<'a>(
 
 /// Rate one session: what its `spans` record, measured against the `ground_truth` the start
 /// supplied for it; see this module's header for the measures.
+///
+/// A span is read for what it recorded by the one reading of this crate
+/// ([`recorded_span_content`]), and the measurement itself is over THAT reading
+/// ([`rate_recorded`]) — so a caller that has already read its spans rates them by the same
+/// measures without reading them a second way.
 #[must_use]
 pub fn rate_session(spans: &[Value], ground_truth: Option<&GroundTruthSource>) -> SessionRating {
+    let recorded: Vec<RecordedSpanContent> = spans.iter().map(recorded_span_content).collect();
+    rate_recorded(&recorded, ground_truth)
+}
+
+/// Rate one unit of evaluation from what its spans RECORDED, measured against the `ground_truth`
+/// stated for it; see this module's header for the measures.
+///
+/// This is the measurement itself, over the content a span records rather than over the record it
+/// arrived as: a batch evaluation reads that content out of a log group and an on-demand
+/// evaluation out of the request, and both are rated here, so one unit cannot be scored two ways
+/// depending on which surface asked.
+#[must_use]
+pub fn rate_recorded(
+    spans: &[RecordedSpanContent],
+    ground_truth: Option<&GroundTruthSource>,
+) -> SessionRating {
     let measures = match ground_truth {
         Some(GroundTruthSource::Inline(stated)) => {
             let mut measured: Vec<(f64, String)> = Vec::new();
@@ -177,27 +203,27 @@ pub fn label_for(value: f64) -> &'static str {
 /// The tool calls a session's spans record, in the order the spans state them: the trajectory
 /// the session really took.
 #[must_use]
-pub fn recorded_tool_calls(spans: &[Value]) -> Vec<String> {
+pub fn recorded_tool_calls(spans: &[RecordedSpanContent]) -> Vec<String> {
     spans
         .iter()
-        .filter_map(|span| recorded_span_content(span).tool)
+        .filter_map(|span| span.tool.clone())
         .collect()
 }
 
 /// The text a session's spans record it ANSWERING with, all of it, as one text to match terms
 /// in.
 #[must_use]
-pub fn recorded_answer(spans: &[Value]) -> String {
+pub fn recorded_answer(spans: &[RecordedSpanContent]) -> String {
     spans
         .iter()
-        .filter_map(|span| recorded_span_content(span).response)
+        .filter_map(|span| span.response.clone())
         .collect::<Vec<String>>()
         .join(" ")
 }
 
 /// The share of the expected tool calls the session made at the same position of its own
 /// sequence, with the sentence saying so.
-fn trajectory_measure(spans: &[Value], expected: &[String]) -> (f64, String) {
+fn trajectory_measure(spans: &[RecordedSpanContent], expected: &[String]) -> (f64, String) {
     let took = recorded_tool_calls(spans);
     let in_order = expected
         .iter()
@@ -218,7 +244,10 @@ fn trajectory_measure(spans: &[Value], expected: &[String]) -> (f64, String) {
 
 /// The share of each expected answer's terms the session's recorded answer carries, averaged
 /// over the turns that state one.
-fn expected_response_measure(spans: &[Value], expected: &[&EvaluationContent]) -> (f64, String) {
+fn expected_response_measure(
+    spans: &[RecordedSpanContent],
+    expected: &[&EvaluationContent],
+) -> (f64, String) {
     let answered = answer_terms(spans);
     let shares: Vec<f64> = expected
         .iter()
@@ -238,7 +267,10 @@ fn expected_response_measure(spans: &[Value], expected: &[&EvaluationContent]) -
 
 /// The share of the assertions the session's recorded answer satisfies, an assertion being
 /// satisfied when the answer carries every term it names.
-fn assertion_measure(spans: &[Value], assertions: &[EvaluationContent]) -> (f64, String) {
+fn assertion_measure(
+    spans: &[RecordedSpanContent],
+    assertions: &[EvaluationContent],
+) -> (f64, String) {
     let answered = answer_terms(spans);
     let satisfied = assertions
         .iter()
@@ -257,14 +289,17 @@ fn assertion_measure(spans: &[Value], assertions: &[EvaluationContent]) -> (f64,
 
 /// The share of a session's spans that record what happened inside them — an input, an answer or
 /// a tool call — which is what a session with no ground truth stated for it is measured by.
-fn span_data_measure(spans: &[Value]) -> (f64, String) {
+fn span_data_measure(spans: &[RecordedSpanContent]) -> (f64, String) {
     if spans.is_empty() {
         return (
             0.0,
             "The session's spans record nothing that could be measured.".to_string(),
         );
     }
-    let recording = spans.iter().filter(|span| records_content(span)).count();
+    let recording = spans
+        .iter()
+        .filter(|span| span.records_anything())
+        .count();
     let value = recording as f64 / spans.len() as f64;
     (
         value,
@@ -276,14 +311,8 @@ fn span_data_measure(spans: &[Value]) -> (f64, String) {
     )
 }
 
-/// Whether one span records what happened inside it: the input it was given, the answer it
-/// produced or the tool it called ([`recorded_span_content`]).
-fn records_content(span: &Value) -> bool {
-    recorded_span_content(span).records_anything()
-}
-
 /// The distinct terms a session's recorded answer carries.
-fn answer_terms(spans: &[Value]) -> HashSet<String> {
+fn answer_terms(spans: &[RecordedSpanContent]) -> HashSet<String> {
     ::service_common::document_text_search::query_terms(&recorded_answer(spans))
         .into_iter()
         .collect()

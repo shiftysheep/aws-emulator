@@ -34,14 +34,16 @@
 //! * the PAYMENTS surface's listings — `ValidationException` with
 //!   [`PAYMENT_PAGE_TOKEN_MESSAGE`];
 //! * the RECOMMENDATION surface's listing — `ValidationException` with
-//!   [`RECOMMENDATION_PAGE_TOKEN_MESSAGE`].
+//!   [`RECOMMENDATION_PAGE_TOKEN_MESSAGE`];
+//! * the TOOLS surface's session listings (browsers, code interpreters) —
+//!   `ValidationException` with [`TOOLS_SESSION_PAGE_TOKEN_MESSAGE`];
+//! * the memory container's EXTRACTION JOB listing — `ValidationException` with
+//!   [`EXTRACTION_JOB_PAGE_TOKEN_MESSAGE`].
 //!
 //! An operation whose model declares no `InvalidInputException` cannot answer one, so the
 //! class is the one its own model carries; the sentence is the one its surface publishes.
-//! The TOOLS surface's session listings (browsers, code interpreters) publish none of their
-//! own and model `ValidationException` alone, so they refuse as the plane whose listings
-//! they are — with [`EVENT_PAGE_TOKEN_MESSAGE`], the `ValidationException` sentence of this
-//! service's own data-plane listings.
+//! Two surfaces may word a refusal ALIKE and still be two surfaces: the sentence belongs to
+//! the surface that publishes it, so none of them is derived from another's.
 
 /// The sentence the memory container's ACTORS and SESSIONS listings refuse an unusable
 /// `nextToken` with, carried by the `InvalidInputException` both of them model.
@@ -68,6 +70,25 @@ pub const EVALUATION_PAGE_TOKEN_MESSAGE: &str =
 /// a precondition of its data layer rather than naming the member.
 pub const PAYMENT_PAGE_TOKEN_MESSAGE: &str =
     "The request failed a data-layer precondition. Please check your input parameters.";
+
+/// The sentence the TOOLS surface's session listings — `ListBrowserSessions` and
+/// `ListCodeInterpreterSessions` — refuse an unusable `nextToken` with, carried by the
+/// `ValidationException` both of them model (the only class either declares for a refused
+/// value).
+///
+/// Fixed text about pagination and nothing else: no part of the request is echoed, so a
+/// token this listing never issued and one it issued for another selection are the same
+/// answer to the caller.
+pub const TOOLS_SESSION_PAGE_TOKEN_MESSAGE: &str = "Next token for pagination is invalid";
+
+/// The sentence the memory container's EXTRACTION JOB listing refuses an unusable
+/// `nextToken` with, carried by the `ValidationException` it models.
+///
+/// It reads like the sentence the container's ACTORS and SESSIONS listings publish
+/// ([`MEMORY_INDEX_PAGE_TOKEN_MESSAGE`]) and is not the same thing: that one travels on the
+/// `InvalidInputException` those listings model, which this listing does not declare at all,
+/// and neither sentence is composed from the other.
+pub const EXTRACTION_JOB_PAGE_TOKEN_MESSAGE: &str = "Invalid next token";
 
 /// The sentence the RECOMMENDATION surface's listing refuses an unusable `nextToken` with,
 /// carried by the `ValidationException` it models — the only class it declares for a refused

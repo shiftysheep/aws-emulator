@@ -121,7 +121,7 @@ async fn every_published_extension_can_be_bound_to_a_profile() {
         let (default_policy, running) = default_version_binding(&router, id).await;
         assert_eq!(
             entry["versionPolicy"], default_policy,
-            "case {id:?}: an entry that states no policy is given none, got {entry}"
+            "case {id:?}: an entry that states no policy is given the service's own, got {entry}"
         );
         assert_eq!(
             entry["resolvedVersion"],

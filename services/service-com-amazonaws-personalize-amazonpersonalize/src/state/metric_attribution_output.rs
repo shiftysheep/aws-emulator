@@ -7,11 +7,11 @@
 //! through while the call is served, and a configuration the owning services answer cannot be
 //! written through is refused with the modelled `InvalidInputException` and persists nothing —
 //! the role has to be one Amazon Personalize can act as, the destination a bucket the object
-//! store holds whose own policy, weighed together with the permissions in force on that role,
-//! admits Amazon S3's write of the objects under the path it names, and a destination naming a
-//! KMS key has to name one KMS resolves. Only what an owning service ANSWERED refuses a
-//! submission: a role this emulator's IAM holds nothing under establishes nothing, so such a
-//! submission is served.
+//! store holds whose objects that ROLE's own permissions allow Amazon S3's write of, with the
+//! bucket's own policy weighed beside them so an explicit `Deny` from either refuses, and a
+//! destination naming a KMS key has to name one KMS resolves. Only what an owning service
+//! ANSWERED refuses a submission: a role this emulator's IAM holds nothing under establishes
+//! nothing, so such a submission is served.
 //!
 //! Every case drives the production `MultiServiceRouter` with four services mounted on ONE
 //! shared engine — the Personalize control plane (awsJson1_1), Amazon S3, IAM and KMS — so what
@@ -354,7 +354,9 @@ const OUTPUT_CASES: &[OutputCase] = &[
         write_only_bucket_policy: false,
         bucket_exists: true,
         kms_key: None,
-        refused_with: None,
+        // The reports are written AS the role, so the role's OWN permissions have to allow the
+        // write: a bucket policy admitting the service principal does not stand in for them.
+        refused_with: Some(NO_ACCESS),
     },
     OutputCase {
         case: "the bucket admits the write alone and withholds the listing",

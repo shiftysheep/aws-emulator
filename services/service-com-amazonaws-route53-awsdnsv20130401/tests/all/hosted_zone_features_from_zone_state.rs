@@ -40,7 +40,7 @@
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
-    ACCELERATED_RECOVERY_DISABLED, CHANGE_GUARDRAIL_ENABLED, PUBLIC_DNS_FALLBACK_DISABLED,
+    CHANGE_GUARDRAIL_ENABLED, PUBLIC_DNS_FALLBACK_DISABLED,
 };
 
 use crate::hosted_zone_change_guardrails::{assert_set, update_guardrails};
@@ -160,7 +160,8 @@ async fn create_row(router: &MultiServiceRouter, row: &ZoneRow, reference: &str)
 
 /// Assert the ONE `Features` container a single-zone reply carries reports what a zone nothing
 /// has established a feature on has: for a private zone the fallback status such a zone's
-/// feature is in, off, and no accelerated-recovery status, which is a public zone's feature;
+/// feature is in, off, and for either kind of zone no accelerated-recovery status, which a zone
+/// comes to have only once a features request has configured it;
 /// for a public one the members such a zone has and no fallback status.
 fn assert_unconfigured_container(case: &str, reader: &str, reply: &Reply, private: bool) {
     let container = features_of(case, reply, 1)[0];
@@ -175,10 +176,9 @@ fn assert_unconfigured_container(case: &str, reader: &str, reply: &Reply, privat
     let accelerated = element_text(container, "AcceleratedRecoveryStatus");
     assert_eq!(
         accelerated.as_deref(),
-        (!private).then_some(ACCELERATED_RECOVERY_DISABLED),
-        "case {case:?} read by {reader}: a public zone no features update has configured \
-         reports its accelerated recovery off, and a private zone reports no status of that \
-         feature, got {accelerated:?} in {container:?}"
+        None,
+        "case {case:?} read by {reader}: a zone no features update has configured \
+         reports no accelerated-recovery status at all, got {accelerated:?} in {container:?}"
     );
 }
 

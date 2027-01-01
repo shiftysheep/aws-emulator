@@ -370,15 +370,26 @@ impl Sources<'_> {
     fn response_value(&mut self, expression: &str) -> Option<String> {
         let (source, rest) = split_part(expression);
         match source {
-            // A header is named case-insensitively (RFC 9110 §5.1).
+            // A header is named case-insensitively (RFC 9110 §5.1), and a field the answer
+            // carries on SEVERAL lines is one field value: its lines are read joined by the
+            // separator that carries them as one ("a recipient MAY combine multiple field
+            // lines within the same field section into one field line … separated by a
+            // comma", RFC 9110 §5.3) — the same reading every other field of this data plane
+            // is stated in (`crate::service::data_plane::joined_field`), so a mapping of a
+            // repeated header maps the whole value the client would read and not its first
+            // line alone.
             HEADER_SOURCE => {
                 let name = rest?.to_ascii_lowercase();
-                self.answered
+                let lines: Vec<&str> = self
+                    .answered
                     .as_ref()?
                     .headers
                     .iter()
-                    .find(|(held, _)| held.eq_ignore_ascii_case(&name))
-                    .map(|(_, value)| value.clone())
+                    .filter(|(held, _)| held.eq_ignore_ascii_case(&name))
+                    .map(|(_, value)| value.as_str())
+                    .collect();
+                (!lines.is_empty())
+                    .then(|| lines.join(crate::service::data_plane::FIELD_LIST_SEPARATOR))
             }
             BODY_SOURCE => match rest {
                 None => std::str::from_utf8(self.answered.as_ref()?.body)
@@ -782,14 +793,21 @@ mod tests {
         let headers = [
             ("content-type".to_string(), "application/json".to_string()),
             ("x-from-backend".to_string(), "yes".to_string()),
+            // One field the answer carries on SEVERAL lines, which is one field value.
+            ("x-from-fn".to_string(), "red".to_string()),
+            ("x-from-fn".to_string(), "blue".to_string()),
         ];
         let body = br#"{"origin":"lambda","detail":{"note":"deliberate"},"count":3}"#;
         // Rows span the response sources and the forms that name nothing: a header under
-        // either casing, the whole body, a member, a nested member, a non-string member, and
-        // the parts no answer carries.
+        // either casing, a header the answer carries on several lines, the whole body, a
+        // member, a nested member, a non-string member, and the parts no answer carries.
         let rows: &[(&str, Option<&str>)] = &[
             ("$response.header.x-from-backend", Some("yes")),
             ("$response.header.X-From-Backend", Some("yes")),
+            // A field carried on several lines reads as those lines joined by the separator
+            // that carries them as one (RFC 9110 §5.3), not as its first line alone.
+            ("$response.header.x-from-fn", Some("red,blue")),
+            ("$response.header.X-FROM-FN", Some("red,blue")),
             ("$response.header.x-absent", None),
             (
                 "$response.body",

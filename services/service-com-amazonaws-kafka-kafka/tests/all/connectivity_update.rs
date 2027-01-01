@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::authorization::caller_principal;
+use service_com_amazonaws_kafka_kafka::state::{CLUSTER_ARN_MEMBER, RESOURCE_NOT_FOUND_MESSAGE};
 
 use crate::cluster_lifecycle::BOOTSTRAP_MEMBERS;
 use crate::kafka_harness::{
@@ -658,16 +659,16 @@ async fn update_connectivity_refuses_what_it_cannot_apply() {
             ),
             REGION,
             json!({ "currentVersion": version, "connectivityInfo": connectivity }),
-            403,
-            "AccessDeniedException",
+            404,
+            "NotFoundException",
         ),
         (
             "another-region",
             arn.clone(),
             "us-east-1",
             json!({ "currentVersion": version, "connectivityInfo": connectivity }),
-            403,
-            "AccessDeniedException",
+            404,
+            "NotFoundException",
         ),
         (
             "stale-version",
@@ -730,9 +731,10 @@ async fn update_connectivity_refuses_what_it_cannot_apply() {
         }
     }
 
-    // A cluster this endpoint's Region holds no record of carries no document for a
-    // call over this surface to rest on, so the refusal names the action and the ARN
-    // exactly as submitted and nothing of what the registry holds.
+    // A cluster of the caller's own account this endpoint's Region holds no record of
+    // is reported as the absence it is: the service's one absence sentence, with the
+    // member that carried the reference named at fault and nothing of the request in
+    // the text.
     let absent_arn = format!(
         "arn:aws:kafka:{REGION}:{ACCOUNT}:cluster/absent/11111111-2222-4333-8444-555555555555-1"
     );
@@ -745,27 +747,20 @@ async fn update_connectivity_refuses_what_it_cannot_apply() {
     .await;
     assert_eq!(
         absent.body["message"].as_str(),
-        Some(
-            format!(
-                "User: {} is not authorized to perform: kafka:UpdateConnectivity on resource: \
-                 {absent_arn} because no resource-based policy allows the \
-                 kafka:UpdateConnectivity action",
-                caller_principal()
-            )
-            .as_str()
-        ),
-        "case absent-cluster: expected the authorization refusal's wording, got {}",
+        Some(RESOURCE_NOT_FOUND_MESSAGE),
+        "case absent-cluster: expected the service's absence sentence, got {}",
         absent.body
     );
     assert_eq!(
-        absent.body["invalidParameter"],
-        Value::Null,
-        "case absent-cluster: an authorization refusal names no parameter at fault, got {}",
+        absent.body["invalidParameter"].as_str(),
+        Some(CLUSTER_ARN_MEMBER),
+        "case absent-cluster: expected the refusal to name {CLUSTER_ARN_MEMBER} at fault, got {}",
         absent.body
     );
 
     // The same ARN in an account this emulator does not serve names a resource it can
-    // hold neither a record nor a policy of, so THAT target reaches no grant either.
+    // hold no policy over, which is a decision a policy really refuses, so THAT target
+    // reaches no grant.
     let foreign_arn = absent_arn.replace(ACCOUNT, "999999999999");
     let foreign = update_in(
         &emulator,

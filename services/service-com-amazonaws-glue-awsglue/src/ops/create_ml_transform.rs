@@ -35,6 +35,14 @@
 //! `InvalidInputException` after the schema and before the store is read, and no transform
 //! is registered.
 //!
+//! The customer KMS key the encryption settings name is RESOLVED through KMS before any of
+//! that, and read as a session of that same `Role`
+//! ([`crate::state::ml_user_data_key_refusal`]): an identifier KMS resolves to no key earns the
+//! modelled `InvalidInputException` worded [`crate::state::ML_USER_DATA_KEY_UNRESOLVED`], and a
+//! key the role may not read earns the modelled `AccessDeniedException` carrying the key
+//! service's own answer — so no transform is ever registered under a key that does not exist or
+//! that its own task runs could not open.
+//!
 //! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -287,6 +295,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // "Machine learning transforms can access user data encrypted in Amazon S3 using KMS"
+        // (`TransformEncryption`), so a create naming a key is naming one every task run of this
+        // transform would encrypt and decrypt its data with: each key the encryption settings
+        // name — the user-data key the request states, and the keys of the security configuration
+        // it names for the task runs — is RESOLVED through KMS, and read as a session of the
+        // transform's own `Role`, before anything else about the request is judged, ahead of the
+        // schema the input record tables resolve to, so a create naming a key nothing holds is
+        // told about the key and no transform is registered under one that does not exist or that
+        // its own task runs could not open
+        // ([`crate::state::transform_encryption_key_refusal`]).
+        //
+        // Boxed: the lookup's own state machine — the KMS calls, the key-policy reads and the IAM
+        // records — is large, and holding it inside this handler's would put another copy of it
+        // in every binary that links this crate.
+        let region = crate::state::request_region(ctx.parts());
+        match Box::pin(crate::state::transform_encryption_key_refusal(
+            ctx,
+            &*self.engine,
+            &region,
+            &input.role,
+            input.transform_encryption.as_ref(),
+        ))
+        .await
+        {
+            // The identifier resolves to no key this transform could be encrypted under, which
+            // is a defective input rather than an authorization answer.
+            Some(crate::state::TransformKeyRefusal::Unresolved) => {
+                return Err(CreateMLTransformErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(
+                            crate::state::ML_USER_DATA_KEY_UNRESOLVED.to_string(),
+                        ),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            }
+            // The key is there and the records in force withhold the read of it from the
+            // transform's role: the key service's own answer, relayed whole.
+            Some(crate::state::TransformKeyRefusal::NotAuthorized(message)) => {
+                return Err(CreateMLTransformErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+            None => {}
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // This operation models a server fault, so an unreachable store is reported as
             // that rather than as a client error the caller could act on.
@@ -313,7 +371,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The guard is scoped so the store is not held across the role question below.
         if input.parameters.transform_type == crate::state::TRANSFORM_TYPE_FIND_MATCHES {
             let too_narrow = state.lock().ml_transform_schema_is_too_narrow(
-                &crate::state::request_region(ctx.parts()),
+                &region,
                 &input.input_record_tables,
             );
             if too_narrow {
@@ -338,7 +396,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (see [`crate::state::glue_role_is_unassumable`]), and only what IAM ANSWERED is
         // refused, so an emulator with no IAM to ask refuses nothing. Awaited before the
         // store is locked.
-        let region = crate::state::request_region(ctx.parts());
+        //
         // Boxed: the IAM question's own state machine is large, and holding it inside this
         // handler's would put another copy of it in every binary that links this crate.
         if Box::pin(crate::state::glue_role_is_unassumable(ctx, &region, &input.role)).await {

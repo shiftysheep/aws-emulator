@@ -10,10 +10,11 @@
 //! its status and the instants it started and (once it has one) ended, the input payload the
 //! call that started it carried, and the function's `DurableConfig`.
 //!
-//! `Result` and `Error` are withheld: a result is reported "only when the execution status
-//! is SUCCEEDED" and an error only for an execution that ended in one, and this emulator
-//! has no in-process runtime that can run a deployment package, so no execution here has
-//! produced either. Nothing is invented for work nothing ran.
+//! `Result` and `Error` are the execution's OUTCOME: a result is reported "only when the
+//! execution status is SUCCEEDED" and an error only for an execution that ended in one, so each
+//! is reported exactly when the stored record holds it — the result the RUN of the function
+//! produced and the error the execution ENDED with ([`crate::state::durable_run`]). Nothing is
+//! invented for work nothing ran.
 //!
 //! ## Shape of an operation
 //!

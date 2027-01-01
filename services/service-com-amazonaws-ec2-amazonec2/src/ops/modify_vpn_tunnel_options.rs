@@ -3,7 +3,9 @@
 //! @op ModifyVpnTunnelOptions
 //! IMPLEMENTED: modifies the tunnel of the named Site-to-Site VPN connection that the given
 //! outside IP address names — applying exactly the tunnel-option members the request carries,
-//! leaving every member it omits as the tunnel is already running it, holding the resulting
+//! leaving every member it omits as the tunnel is already running it, moving that tunnel's
+//! pre-shared key to the place `PreSharedKeyStorage` names (the connection's own tunnel options,
+//! or the Secrets Manager secret it reports as `PreSharedKeyArn`), holding the resulting
 //! tunnel to every bound its members publish, and rebuilding the customer gateway
 //! configuration document out of it; it reports the connection as it was stored, which is what
 //! `DescribeVpnConnections` then reports.
@@ -147,9 +149,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries request
-        // metadata, which this operation reads nothing from.
-        let _ = ctx;
+        // The engine is reachable from `&self` (constructor-injected); `ctx` carries the request
+        // metadata this operation reads the signed Region out of, which is the Region a key
+        // secret of this connection is held in.
         use crate::state;
 
         // Both id members are modelled `@required` AND `@clientOptional`, so an EMPTY value
@@ -171,21 +173,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "Specifies the storage mode for the pre-shared key (PSK). Valid values are
-        // `Standard` (stored in Site-to-Site VPN service) or `SecretsManager` (stored in
-        // Amazon Web Services Secrets Manager)" (`PreSharedKeyStorage`). The keys this service
-        // holds are on the connection's own tunnel options, which IS the `Standard` mode; it
-        // holds no Secrets Manager secret to name in `VpnConnection$PreSharedKeyArn`, so a
-        // request asking for the other mode is refused rather than answered with a tunnel
-        // whose key is not where it asked for it — the refusal `CreateVpnConnection` answers.
-        if let Some(storage) = input.pre_shared_key_storage.as_deref() {
-            if storage != state::PRE_SHARED_KEY_STORAGE_STANDARD {
-                return Err(state::invalid_vpn_option_value(
-                    "preSharedKeyStorage",
-                    &storage,
-                    state::PRE_SHARED_KEY_STORAGE_STANDARD,
-                ));
-            }
-        }
+        // `Standard` (stored in Site-to-Site VPN service) or `SecretsManager` (stored in Amazon
+        // Web Services Secrets Manager)" (`PreSharedKeyStorage`): the member names one of two
+        // PLACES this tunnel's key is kept, and a value outside that catalog names neither
+        // ([`state::requested_pre_shared_key_storage`]). A request that names no mode asks for
+        // no move: the key stays in the place it is already in.
+        let requested_storage =
+            state::requested_pre_shared_key_storage(input.pre_shared_key_storage.as_deref())?
+                .map(str::to_string);
+        // The Region the key secret of a `SecretsManager` connection is held in: a secret is
+        // identified within one Region, and the one this request was signed for is the Region
+        // the connection it belongs to lives in.
+        let region = state::request_region(ctx.parts());
 
         // "Checks whether you have the required permissions for the action, WITHOUT ACTUALLY
         // MAKING THE REQUEST, and provides an error response" (`DryRun`): a question about the
@@ -245,7 +244,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .and_then(|options| options.tunnel_inside_ip_version.as_deref())
             == Some(state::TUNNEL_INSIDE_IP_VERSION_IPV6);
         let refund = state::vpn_tunnel_payload_bytes(held);
-        let modified = state::modified_tunnel_option(held, &input.tunnel_options, ipv6_tunnels)?;
+        let mut modified =
+            state::modified_tunnel_option(held, &input.tunnel_options, ipv6_tunnels)?;
+
+        // WHERE this tunnel's key is kept, and where this request leaves it. The keys of a
+        // connection whose storage mode is `SecretsManager` live in that connection's own
+        // secret, one field per tunnel keyed by the tunnel's outside IP address, so which
+        // tunnels are in that mode is read from the secret itself rather than from a second
+        // record of it ([`state::tunnel_keys_in_secret`]). A request that names no mode asks
+        // for no move, so the tunnel's own current place is what it keeps.
+        let held_secret_arn = store.vpn_connection_pre_shared_key_arn(&input.vpn_connection_id);
+        let mut secret_keys = match held_secret_arn.as_deref() {
+            Some(secret_arn) => state::tunnel_keys_in_secret(&*self.engine, &region, secret_arn),
+            None => ::std::collections::BTreeMap::new(),
+        };
+        let storage = requested_storage.unwrap_or_else(|| {
+            if secret_keys.contains_key(&input.vpn_tunnel_outside_ip_address) {
+                state::PRE_SHARED_KEY_STORAGE_SECRETS_MANAGER.to_string()
+            } else {
+                state::PRE_SHARED_KEY_STORAGE_STANDARD.to_string()
+            }
+        });
+        // The key the tunnel will authenticate with: the one the merge above left it — the
+        // request's own where it named one — else the one its place currently holds, which for
+        // a tunnel in `SecretsManager` storage is the secret's field rather than any member of
+        // the connection.
+        let pre_shared_key = modified.pre_shared_key.clone().or_else(|| {
+            secret_keys
+                .get(&input.vpn_tunnel_outside_ip_address)
+                .cloned()
+        });
+        if storage == state::PRE_SHARED_KEY_STORAGE_SECRETS_MANAGER {
+            // Stored in Secrets Manager, so reported by no member of the connection: a key is
+            // in ONE place at a time.
+            modified.pre_shared_key = None;
+            if let Some(key) = pre_shared_key.clone() {
+                secret_keys.insert(input.vpn_tunnel_outside_ip_address.clone(), key);
+            }
+        } else {
+            modified.pre_shared_key = pre_shared_key.clone();
+            secret_keys.remove(&input.vpn_tunnel_outside_ip_address);
+        }
         let charge = state::vpn_tunnel_payload_bytes(&modified);
 
         // "Any specified CIDR blocks must be unique across all VPN connections that use the
@@ -291,14 +330,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // replaced. A replacement leaves every member of the connection a caller can read as
         // it is — the tunnel keeps the outside address it is named by, and its telemetry
         // already reports the IPSec session down — so there is nothing for the flag to record.
-        let Some(record) = store.put_modified_vpn_tunnel(&input.vpn_connection_id, modified)
-        else {
+        if store
+            .put_modified_vpn_tunnel(&input.vpn_connection_id, modified)
+            .is_none()
+        {
+            return Err(state::internal_error(
+                "the VPN tunnel just modified could not be read back",
+            ));
+        }
+
+        // And the other side of that write: the keys of this connection that Secrets Manager
+        // holds. A connection with a key to store has that secret hold exactly the tunnels in
+        // `SecretsManager` storage and reports it as `VpnConnection$PreSharedKeyArn`; one whose
+        // last such tunnel has gone back to `Standard` storage has no keys left for a secret to
+        // store, so the secret goes and the member names nothing
+        // ([`state::release_pre_shared_key_secret`]).
+        let secret_arn = if secret_keys.is_empty() {
+            if let Some(secret_arn) = held_secret_arn.as_deref() {
+                state::release_pre_shared_key_secret(&*self.engine, &region, secret_arn);
+            }
+            None
+        } else {
+            state::store_tunnel_keys_in_secret(
+                &*self.engine,
+                &region,
+                &input.vpn_connection_id,
+                &secret_keys,
+            )
+        };
+        store.set_vpn_connection_pre_shared_key_arn(&input.vpn_connection_id, secret_arn);
+
+        // The answer is the record as it was stored, so `ModifyVpnTunnelOptions` and
+        // `DescribeVpnConnections` cannot drift apart.
+        let Some(record) = store.vpn_connection(&input.vpn_connection_id) else {
             return Err(state::internal_error(
                 "the VPN tunnel just modified could not be read back",
             ));
         };
-        // The answer is the record as it was stored, so `ModifyVpnTunnelOptions` and
-        // `DescribeVpnConnections` cannot drift apart.
         Ok(ModifyVpnTunnelOptionsOutput {
             vpn_connection: Some(record.view.clone()),
         })

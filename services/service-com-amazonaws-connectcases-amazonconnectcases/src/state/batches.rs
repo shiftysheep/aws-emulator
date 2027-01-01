@@ -28,7 +28,12 @@ pub const BATCH_CASE_NOT_FOUND_CODE: &str = "CASE_NOT_FOUND";
 /// case of the domain. Fixed text with no variable part: the entry already
 /// carries the identifier that failed in its own required `caseIdentifier`
 /// member, which is where a client reads it from.
-pub const BATCH_CASE_NOT_FOUND_MESSAGE: &str = "No case exists with the specified case ID.";
+///
+/// The sentence is the one the service returns for that class, not the model's
+/// gloss of the error CODE — the `failedItems`/`failedCases` documentation
+/// explains `CASE_NOT_FOUND` in prose of its own, which is a description of the
+/// code rather than the text an entry carries.
+pub const BATCH_CASE_NOT_FOUND_MESSAGE: &str = "The case could not be found";
 
 /// The per-entry error code a batch reports for an entry refused because
 /// another operation holds the case: "CONFLICT - Another operation is in
@@ -358,16 +363,19 @@ pub fn unknown_field_name(name: &str) -> ValidationException {
     }
 }
 
-/// The modelled 400 for a batch association whose content is not a comment:
-/// "This operation supports only the Comment related item type" and "the
-/// content isn't comment content" fails the whole request
+/// The modelled 400 for a request whose `content` names a related-item type the
+/// operation does not serve: "This operation supports only the Comment related
+/// item type" and "the content isn't comment content" fails the whole request
 /// (`smithy_query(query="doc", shape="BatchCreateRelatedItem")`).
-pub fn content_is_not_a_comment(item_type: &str) -> ValidationException {
+///
+/// The one variable part is the union member the request SET, quoted as the
+/// request spelled it ([`related_item_content_member`]): the refusal is about the
+/// type the caller asked for, and naming it is what tells the caller which part
+/// of the payload the API never accepts — rather than suggesting the content is
+/// merely unbatchable.
+pub fn related_item_type_not_supported(member: &str) -> ValidationException {
     ValidationException {
-        message: format!(
-            "content carries {item_type} content; only Comment content can be associated with \
-             several cases in one request."
-        ),
+        message: format!("The related item type '{member}' is not supported by this API."),
     }
 }
 

@@ -155,17 +155,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        // The one constraint class of `ProvisionedProductProperties` no walk ahead of a
-        // handler reports: a KEY outside the set `PropertyKey` declares, which that walk
-        // treats as a path segment rather than as a constrained leaf, so it is applied here
-        // before anything is read or written — in the one place this service words that
-        // clause (`crate::service::property_map`). Every other constraint of this map — its
-        // own `@length`, and the `@length` its value shape declares — is refused before this
+        // The two constraint classes of `ProvisionedProductProperties` no walk ahead of a
+        // handler reports, in the one place this service words them
+        // (`crate::service::property_map`), applied before anything is read or written: a KEY
+        // outside the set `PropertyKey` declares, which that walk treats as a path segment
+        // rather than as a constrained leaf, and a VALUE that names no AWS resource, which the
+        // model constrains by LENGTH alone. Every modelled constraint of this map — its own
+        // `@length`, and the `@length` its value shape declares — is refused before this
         // handler runs.
         if let Some(refusal) =
             crate::service::property_map::property_key_refusal(&input.provisioned_product_properties)
         {
             return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
+        if let Some(refusal) = crate::service::property_map::property_value_refusal(
+            &input.provisioned_product_properties,
+        ) {
+            return Err(invalid_parameters(refusal));
         }
 
         let state = crate::state::service_state(&*self.engine)
@@ -176,56 +182,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A provisioned product whose termination the clock has settled stopped existing at
         // that instant, so those entries are dropped before anything is resolved.
         state.forget_terminated_provisioned_products(now);
-
-        // `IdempotencyToken` is `@idempotencyToken`: "the idempotency token that uniquely
-        // identifies the provisioning product update request", so a repeat of THIS request
-        // answers the record it already opened rather than setting the properties a second
-        // time, while the same token spent on other parameters identifies a different
-        // request and is refused as a bad parameter
-        // (`crate::state::TOKEN_PARAMETER_MISMATCH`).
-        let fingerprint = crate::state::request_fingerprint(&[
-            ("ProvisionedProductId", &input.provisioned_product_id),
-            (
-                "ProvisionedProductProperties",
-                &crate::state::rendered_map(
-                    input
-                        .provisioned_product_properties
-                        .iter()
-                        .map(|(key, value)| (key.as_str(), value.as_str())),
-                ),
-            ),
-            (
-                "AcceptLanguage",
-                input.accept_language.as_deref().unwrap_or_default(),
-            ),
-        ]);
-        match state.replayed_provisioned_product_properties(
-            &input.idempotency_token,
-            &fingerprint,
-            now,
-        ) {
-            crate::state::TokenedCreate::Replayed(record) => {
-                let record_id = record.id.clone();
-                let provisioned_product_id = record.provisioned_product_id.clone();
-                let status = record.status(now).to_string();
-                let properties = state
-                    .provisioned_product(&provisioned_product_id, now)
-                    .map(|provisioned| provisioned.properties.clone())
-                    .unwrap_or_default();
-                return Ok(answered(
-                    provisioned_product_id,
-                    properties,
-                    record_id,
-                    status,
-                ));
-            }
-            crate::state::TokenedCreate::Mismatched => {
-                return Err(invalid_parameters(
-                    crate::state::TOKEN_PARAMETER_MISMATCH.to_string(),
-                ))
-            }
-            crate::state::TokenedCreate::Fresh => {}
-        }
 
         // The provisioned product the properties are set on, addressed by id alone. One that
         // resolves to nothing — never provisioned, or terminated — is refused as the modelled
@@ -246,6 +202,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // `IdempotencyToken` is `@idempotencyToken`, and THIS operation requires it to be
+        // UNUSED for the provisioned product the request names: a token already spent on a
+        // property update of that provisioned product is refused whatever the repeat carries,
+        // and opens no second record (`crate::state::PROPERTIES_TOKEN_ALREADY_SPENT`), rather
+        // than answering the record it opened the first time.
+        if state.provisioned_product_properties_token_spent(
+            &input.idempotency_token,
+            &input.provisioned_product_id,
+            now,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::PROPERTIES_TOKEN_ALREADY_SPENT,
+            ));
+        }
+
         // What the record of this update carries about the provisioned product it is about,
         // read before the store is written to. The modelled `ProvisionedProductProperties`
         // bounds — the map's 1..100 and each value's 0..1024 — are already enforced by the
@@ -265,13 +236,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let deployment = provisioned.deployment();
         let record = crate::state::Record {
             id: state.next_record_id(),
-            // "Requests updates to the properties of the specified provisioned product": the
-            // operation this record is the record of changes that provisioned product, which
-            // is the modelled type for a request that modifies one
-            // (`smithy_query query="doc" shape="RecordDetail" member="RecordType"`:
+            // "Requests updates to the properties of the specified provisioned product": this
+            // operation deploys nothing and changes what Service Catalog itself holds about
+            // the provisioned product, so the record of it carries the type named after this
+            // operation rather than the one a re-provisioning of the stack carries
+            // (`crate::state::RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT_PROPERTIES`, which the
+            // member's own documentation does not list:
+            // `smithy_query query="doc" shape="RecordDetail" member="RecordType"`:
             // PROVISION_PRODUCT | UPDATE_PROVISIONED_PRODUCT |
             // TERMINATE_PROVISIONED_PRODUCT).
-            record_type: crate::state::RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT.to_string(),
+            record_type: crate::state::RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT_PROPERTIES
+                .to_string(),
             provisioned_product_id: provisioned_product_id.clone(),
             provisioned_product_name,
             provisioned_product_type,
@@ -321,7 +296,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state.remember_provisioned_product_properties_token(
             input.idempotency_token,
             record_id.clone(),
-            fingerprint,
         );
 
         Ok(answered(
@@ -352,8 +326,8 @@ fn answered(
     }
 }
 
-/// This operation's refusal of a parameter it cannot act on — an idempotency token already
-/// spent on a request with other parameters.
+/// This operation's refusal of a parameter it cannot act on — a property value naming no AWS
+/// resource.
 fn invalid_parameters(message: String) -> UpdateProvisionedProductPropertiesError {
     UpdateProvisionedProductPropertiesErrorModeled::InvalidParametersException(
         InvalidParametersException {

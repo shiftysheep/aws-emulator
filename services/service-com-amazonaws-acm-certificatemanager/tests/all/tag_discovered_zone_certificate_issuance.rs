@@ -132,6 +132,45 @@ pub(crate) fn elements<'a>(body: &'a str, tag: &str) -> Vec<&'a str> {
     found
 }
 
+/// Every `<tag …>…</tag>` block of `body`, in document order — the counterpart of
+/// [`elements`] for an element whose OWN tag may carry attributes, which is how an awsQuery
+/// serializer writes a structure or list member (`<Certificates xmlns="…">`).
+///
+/// A tag is this element's only where the NAME ends — at the tag's closing bracket, a `/`, or
+/// whitespace before an attribute — so `<CertificateArn>` is not `<Certificates>`, and each
+/// block runs from its tag's own closing bracket to its closing tag.
+pub(crate) fn blocks_of<'a>(body: &'a str, tag: &str) -> Vec<&'a str> {
+    let (open, close) = (format!("<{tag}"), format!("</{tag}>"));
+    let mut found = Vec::new();
+    let mut rest = body;
+    while let Some(at) = rest.find(&open) {
+        let after = &rest[at + open.len()..];
+        match after.chars().next() {
+            Some(next) if next == '>' || next == '/' || next.is_whitespace() => {
+                let Some((_, inner)) = after.split_once('>') else {
+                    break;
+                };
+                let Some((block, tail)) = inner.split_once(close.as_str()) else {
+                    break;
+                };
+                found.push(block);
+                rest = tail;
+            }
+            _ => rest = after,
+        }
+    }
+    found
+}
+
+/// Each `<member>` block of an awsQuery answer's LIST, in document order.
+///
+/// The serializer writes the FIRST member of a list with the service's namespace attribute
+/// (`<member xmlns="…">`) and the rest bare, so a block starts after its tag's own closing
+/// bracket and ends at its closing tag. [`blocks_of`] reads the list the members are in.
+pub(crate) fn members_of(xml: &str) -> Vec<&str> {
+    blocks_of(xml, "member")
+}
+
 /// The text inside the FIRST `<tag>…</tag>` element of `body`, or `None` when it carries
 /// none.
 fn element<'a>(body: &'a str, tag: &str) -> Option<&'a str> {

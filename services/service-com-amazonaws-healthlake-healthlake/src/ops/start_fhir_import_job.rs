@@ -250,72 +250,84 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let run = crate::state::read_import_input(ctx, &region, &input.input_data_config).await;
 
-        let mut store = state.lock();
-        store.settle_lifecycle();
-        store.settle_import_jobs();
-        // The same three decisions again, because the store is only this handler's
-        // for the span of a lock: a repeat under the same token, a data store
-        // deleted, or a store filled, while the input was being read is answered
-        // exactly as it would have been before the read — nothing has been
-        // persisted yet.
-        if let Some(answered) = replayed(&store, &input, &fingerprint)? {
-            return Ok(answered);
-        }
-        gate_datastore(&store, &input.datastore_id)?;
-        refuse_a_full_store(&store)?;
+        // The record this start persists, decided and written under the store lock —
+        // taken and dropped inside this block, so the publication that follows reaches
+        // EventBridge with no lock of this service held.
+        let output = {
+            let mut store = state.lock();
+            store.settle_lifecycle();
+            store.settle_import_jobs();
+            // The same three decisions again, because the store is only this handler's
+            // for the span of a lock: a repeat under the same token, a data store
+            // deleted, or a store filled, while the input was being read is answered
+            // exactly as it would have been before the read — nothing has been
+            // persisted yet.
+            if let Some(answered) = replayed(&store, &input, &fingerprint)? {
+                return Ok(answered);
+            }
+            gate_datastore(&store, &input.datastore_id)?;
+            refuse_a_full_store(&store)?;
 
-        let now = ::std::time::SystemTime::now();
-        // The resources the run read are DELIVERED into the data store now, so
-        // what the job reports as imported is what the data store holds; the
-        // status that delivery warrants is what the clock owes the job.
-        let outcome = store.deliver_import_run(&input.datastore_id, run, now);
-        let id = store.next_import_job_id(now);
-        // The job writes its results into a folder of its OWN under the supplied
-        // output location, named for the data store and for this job, so the
-        // location the record holds — the one both read paths report — is
-        // derived HERE, where the job's id is minted, and never re-derived per
-        // read.
-        let output_data_config = crate::state::import_job_output_location(
-            input.job_output_data_config,
-            &input.datastore_id,
-            &id,
-        );
-        let job = crate::state::ImportJob {
-            id: id.clone(),
-            datastore_id: input.datastore_id,
-            name: input.job_name,
-            // A job AWS answers in a non-terminal status owes the clock one
-            // transition. The due instant is stored on the record and
-            // materialised by whichever call reads it next; nothing sleeps.
-            status: crate::state::JobStatus::Submitted,
-            pending: Some((
-                ::std::time::Instant::now() + crate::state::IMPORT_JOB_RUN,
-                outcome.status,
-                outcome.message,
-            )),
-            submitted_at: crate::state::recorded_instant(now),
-            ended_at: None,
-            input_data_config: input.input_data_config,
-            output_data_config: Some(output_data_config),
-            data_access_role_arn: Some(input.data_access_role_arn),
-            // The `Message` travels WITH the status it explains, so a job still
-            // `SUBMITTED` cannot report why it ended.
-            message: None,
-            // The progress report is of the work the run ALREADY did, so it is
-            // reported from the instant the job exists rather than withheld
-            // until the status settles.
-            progress_report: Some(outcome.report),
-            validation_level: input.validation_level,
-            client_token: input.client_token,
-            request_fingerprint: fingerprint,
-        };
+            let now = ::std::time::SystemTime::now();
+            // The resources the run read are DELIVERED into the data store now, so
+            // what the job reports as imported is what the data store holds; the
+            // status that delivery warrants is what the clock owes the job.
+            let outcome = store.deliver_import_run(&input.datastore_id, run, now);
+            let id = store.next_import_job_id(now);
+            // The job writes its results into a folder of its OWN under the supplied
+            // output location, named for the data store and for this job, so the
+            // location the record holds — the one both read paths report — is
+            // derived HERE, where the job's id is minted, and never re-derived per
+            // read.
+            let output_data_config = crate::state::import_job_output_location(
+                input.job_output_data_config,
+                &input.datastore_id,
+                &id,
+            );
+            let job = crate::state::ImportJob {
+                id: id.clone(),
+                datastore_id: input.datastore_id,
+                name: input.job_name,
+                // A job AWS answers in a non-terminal status owes the clock one
+                // transition. The due instant is stored on the record and
+                // materialised by whichever call reads it next; nothing sleeps.
+                status: crate::state::JobStatus::Submitted,
+                pending: Some((
+                    ::std::time::Instant::now() + crate::state::IMPORT_JOB_RUN,
+                    outcome.status,
+                    outcome.message,
+                )),
+                submitted_at: crate::state::recorded_instant(now),
+                ended_at: None,
+                input_data_config: input.input_data_config,
+                output_data_config: Some(output_data_config),
+                data_access_role_arn: Some(input.data_access_role_arn),
+                // The `Message` travels WITH the status it explains, so a job still
+                // `SUBMITTED` cannot report why it ended.
+                message: None,
+                // The progress report is of the work the run ALREADY did, so it is
+                // reported from the instant the job exists rather than withheld
+                // until the status settles.
+                progress_report: Some(outcome.report),
+                validation_level: input.validation_level,
+                client_token: input.client_token,
+                request_fingerprint: fingerprint,
+            };
 
-        let output = StartFHIRImportJobOutput {
-            job_id: job.id.clone(),
-            job_status: job.status.as_wire().to_string(),
-            datastore_id: Some(job.datastore_id.clone()),
+            let output = StartFHIRImportJobOutput {
+                job_id: job.id.clone(),
+                job_status: job.status.as_wire().to_string(),
+                datastore_id: Some(job.datastore_id.clone()),
+            };
+            store.import_jobs.insert(id.clone(), job);
+            // The status this call answers with is published as the job entering
+            // it, and the terminal one the clock still owes is published by the
+            // pump `publish_service_events` starts — the same rule the export job
+            // follows.
+            store.queue_import_job_event(&id, now);
+            output
         };
-        store.import_jobs.insert(id, job);
+        crate::state::publish_service_events(ctx, &self.engine).await;
         Ok(output)
     }
 }

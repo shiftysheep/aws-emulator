@@ -38,9 +38,9 @@ use super::*;
 /// row, with the name that service's "Using service-linked roles for <service>" page
 /// publishes, in its sorted place — never to let the create invent a name for it.
 ///
-/// This is also the catalog of the roles the OWNING SERVICE keeps provisioned in
-/// the account ([`service_provisioned_role`]), which is why it lives beside the
-/// state rather than in one handler: the create and the read resolve one table.
+/// This is also the catalog the roles AWS creates WITH the account are built from
+/// ([`account_creation_role`]), which is why it lives beside the state rather than in one
+/// handler: the create and that bootstrap resolve one table.
 ///
 /// Source: the "Using service-linked roles for <service>" page of each service's own
 /// user guide, which names the role that service creates; AWS's "Amazon Web Services
@@ -540,7 +540,7 @@ pub fn custom_suffix_not_allowed_message(service_principal: &str) -> String {
 /// (`CreateRole$RoleName`), so a request spelling the name in any case addresses the
 /// same role, and the row carries the canonical spelling a read reports. The position
 /// comes back with it because it is what identifies the row to
-/// [`service_provisioned_role_id`].
+/// [`account_creation_role_id`].
 pub fn published_service_linked_role(
     role_name: &str,
 ) -> Option<(usize, &'static str, &'static str)> {

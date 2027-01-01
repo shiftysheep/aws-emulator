@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The lifetime a create may ask a dynamic instrumentation configuration to be kept for, over
-//! HTTP: which lifetimes are STORED, which are refused, and the one `ValidationException`
-//! wording every refusal of them carries.
+//! HTTP: which lifetimes are STORED, which are refused, and the sentence every refusal of them
+//! carries.
 //!
 //! `ExpiresAt`'s own documentation states the rule
 //! (`smithy_query(query="doc",shape="CreateInstrumentationConfigurationRequest",member="ExpiresAt")`):
@@ -10,11 +10,12 @@
 //! PROBE: not supported. PROBE configurations are permanent and persist until explicitly
 //! deleted." Neither half can be stated in the model — a window measured from the time of the
 //! request, and a member only one value of a sibling supports — so the create enforces both
-//! itself, and a request outside them is refused with 400 through the ONE form this service
-//! words a constraint violation in: the `N validation error(s) detected:` envelope over a
-//! `Value at '<memberPath>' failed to satisfy constraint: <requirement>` clause that names the
-//! member in the lower-camel spelling the boundary validator uses, states the bound it
-//! violated, and carries nothing of the rejected instant.
+//! itself, and a request outside them is refused with 400 and a `ValidationException` that
+//! states the RULE: the wire member name, the side of the window the request fell outside, the
+//! bound in the units the rule publishes it in and the instrumentation type the rule is keyed
+//! to, all of it fixed text and none of it taken from the request. The aggregated
+//! `N validation error(s) detected:` envelope is reserved for a violation of a constraint the
+//! MODEL declares, which is the last test's control.
 //!
 //! The rows SWEEP the lifetime a request asks for rather than naming the boundary alone: an
 //! instant a year behind the request, the instant of the request itself, each published bound
@@ -23,9 +24,7 @@
 //! (`smithy_query(query="shape",shape="InstrumentationType")`), and with the member omitted.
 //! Each row states which side of the rule it falls on, so the table pins which lifetimes are
 //! served as well as how a refusal reads, and every stored lifetime is read back through
-//! `GetInstrumentationConfiguration`. The last test's control is a constraint the model DOES
-//! state, refused by the boundary validator before the handler runs: the wording every refusal
-//! above has to match.
+//! `GetInstrumentationConfiguration`.
 
 use std::sync::Arc;
 
@@ -67,9 +66,14 @@ const ENVIRONMENT: &str = "eks:cluster-prod/namespace";
 /// over that maximum violates exactly one constraint).
 const SERVICE_NAME_MAX: usize = 255;
 
-/// The member path a refusal of the lifetime rule names, in the lower-camel spelling this
-/// service's `ValidationException` messages state a member with.
+/// The WIRE name of the expiry member, which every refusal of the lifetime rule opens with, in
+/// the lower-camel spelling this service's `ValidationException` messages state a member with.
 const EXPIRES_AT_PATH: &str = "expiresAt";
+
+/// The seconds in the units `ExpiresAt`'s doc publishes each bound of the window in: the floor
+/// as minutes ("5 min"), the ceiling as hours ("24 hours").
+const SECONDS_PER_MINUTE: i64 = 60;
+const SECONDS_PER_HOUR: i64 = 60 * SECONDS_PER_MINUTE;
 
 /// The member path the control row's refusal names.
 const SERVICE_PATH: &str = "service";
@@ -215,8 +219,8 @@ struct Row {
     /// `ExpiresAt`, as a number of seconds after the time of the request; `None` omits the
     /// member.
     expires_in: Option<i64>,
-    /// The requirement the refusal must state, or `None` for a lifetime the create serves.
-    requirement: Option<String>,
+    /// The whole sentence the refusal must carry, or `None` for a lifetime the create serves.
+    refusal: Option<String>,
 }
 
 /// The lifetime window `ExpiresAt` publishes for a BREAKPOINT configuration, taken from the
@@ -229,28 +233,29 @@ fn window() -> (i64, i64) {
     )
 }
 
-/// The requirement a lifetime shorter than the published floor violates.
+/// The sentence a lifetime shorter than the published floor is refused with: the rule, with the
+/// floor stated in the unit its own documentation publishes it in.
 fn below_floor() -> Option<String> {
     let (floor, _) = window();
     Some(format!(
-        "Member must have value greater than or equal to {floor} seconds after the time of the \
-         request"
+        "{EXPIRES_AT_PATH} must be at least {} minutes in the future for {BREAKPOINT} type.",
+        floor / SECONDS_PER_MINUTE
     ))
 }
 
-/// The requirement a lifetime longer than the published ceiling violates.
+/// The sentence a lifetime longer than the published ceiling is refused with.
 fn above_ceiling() -> Option<String> {
     let (_, ceiling) = window();
     Some(format!(
-        "Member must have value less than or equal to {ceiling} seconds after the time of the \
-         request"
+        "{EXPIRES_AT_PATH} must be at most {} hours in the future for {BREAKPOINT} type.",
+        ceiling / SECONDS_PER_HOUR
     ))
 }
 
-/// The requirement an expiry on a configuration type that does not expire violates.
+/// The sentence an expiry on a configuration type that does not expire is refused with.
 fn unsupported(instrumentation_type: &str) -> Option<String> {
     Some(format!(
-        "Member must be null for a {instrumentation_type} instrumentation configuration"
+        "{EXPIRES_AT_PATH} is not supported for {instrumentation_type} instrumentation type."
     ))
 }
 
@@ -263,134 +268,133 @@ fn rows() -> Vec<Row> {
             label: "breakpoint, an instant a year behind the request",
             instrumentation_type: BREAKPOINT,
             expires_in: Some(-365 * 24 * 3_600),
-            requirement: below_floor(),
+            refusal: below_floor(),
         },
         Row {
             label: "breakpoint, an instant a minute behind the request",
             instrumentation_type: BREAKPOINT,
             expires_in: Some(-60),
-            requirement: below_floor(),
+            refusal: below_floor(),
         },
         Row {
             label: "breakpoint, the instant of the request itself",
             instrumentation_type: BREAKPOINT,
             expires_in: Some(0),
-            requirement: below_floor(),
+            refusal: below_floor(),
         },
         Row {
             label: "breakpoint, a minute under the floor",
             instrumentation_type: BREAKPOINT,
             expires_in: Some(floor - 60),
-            requirement: below_floor(),
+            refusal: below_floor(),
         },
         Row {
             label: "breakpoint, one second under the floor",
             instrumentation_type: BREAKPOINT,
             expires_in: Some(floor - 1),
-            requirement: below_floor(),
+            refusal: below_floor(),
         },
         Row {
             label: "breakpoint, just inside the floor",
             instrumentation_type: BREAKPOINT,
             expires_in: Some(floor + SERVED_MARGIN_SECONDS),
-            requirement: None,
+            refusal: None,
         },
         Row {
             label: "breakpoint, a minute inside the floor",
             instrumentation_type: BREAKPOINT,
             expires_in: Some(floor + 60),
-            requirement: None,
+            refusal: None,
         },
         Row {
             label: "breakpoint, the middle of the window",
             instrumentation_type: BREAKPOINT,
             expires_in: Some(ceiling / 2),
-            requirement: None,
+            refusal: None,
         },
         Row {
             label: "breakpoint, a minute inside the ceiling",
             instrumentation_type: BREAKPOINT,
             expires_in: Some(ceiling - 60),
-            requirement: None,
+            refusal: None,
         },
         Row {
             label: "breakpoint, one second inside the ceiling",
             instrumentation_type: BREAKPOINT,
             expires_in: Some(ceiling - 1),
-            requirement: None,
+            refusal: None,
         },
         Row {
             label: "breakpoint, no expiry at all, which takes the documented default",
             instrumentation_type: BREAKPOINT,
             expires_in: None,
-            requirement: None,
+            refusal: None,
         },
         Row {
             label: "breakpoint, just past the ceiling",
             instrumentation_type: BREAKPOINT,
             expires_in: Some(ceiling + SERVED_MARGIN_SECONDS),
-            requirement: above_ceiling(),
+            refusal: above_ceiling(),
         },
         Row {
             label: "breakpoint, a minute over the ceiling",
             instrumentation_type: BREAKPOINT,
             expires_in: Some(ceiling + 60),
-            requirement: above_ceiling(),
+            refusal: above_ceiling(),
         },
         Row {
             label: "breakpoint, a week ahead of the request",
             instrumentation_type: BREAKPOINT,
             expires_in: Some(7 * 24 * 3_600),
-            requirement: above_ceiling(),
+            refusal: above_ceiling(),
         },
         Row {
             label: "breakpoint, a century ahead of the request",
             instrumentation_type: BREAKPOINT,
             expires_in: Some(100 * 365 * 24 * 3_600),
-            requirement: above_ceiling(),
+            refusal: above_ceiling(),
         },
         Row {
             label: "probe, an instant behind the request",
             instrumentation_type: PROBE,
             expires_in: Some(-60),
-            requirement: unsupported(PROBE),
+            refusal: unsupported(PROBE),
         },
         Row {
             label: "probe, the instant of the request itself",
             instrumentation_type: PROBE,
             expires_in: Some(0),
-            requirement: unsupported(PROBE),
+            refusal: unsupported(PROBE),
         },
         Row {
             label: "probe, a lifetime inside the breakpoint window",
             instrumentation_type: PROBE,
             expires_in: Some(floor + 1),
-            requirement: unsupported(PROBE),
+            refusal: unsupported(PROBE),
         },
         Row {
             label: "probe, the breakpoint ceiling",
             instrumentation_type: PROBE,
             expires_in: Some(ceiling),
-            requirement: unsupported(PROBE),
+            refusal: unsupported(PROBE),
         },
         Row {
             label: "probe, a week ahead of the request",
             instrumentation_type: PROBE,
             expires_in: Some(7 * 24 * 3_600),
-            requirement: unsupported(PROBE),
+            refusal: unsupported(PROBE),
         },
         Row {
             label: "probe, no expiry at all",
             instrumentation_type: PROBE,
             expires_in: None,
-            requirement: None,
+            refusal: None,
         },
     ]
 }
 
-/// Every swept lifetime is either stored as the request named it or refused with the member
-/// path and the bound it violated, in the one wording this service words a constraint
-/// violation in — and a stored one is the lifetime a later read reports.
+/// Every swept lifetime is either stored as the request named it or refused with the sentence
+/// the rule it fell outside publishes — and a stored one is the lifetime a later read reports.
 #[tokio::test]
 async fn every_requested_lifetime_is_served_or_refused_by_the_documented_window() {
     let router = router();
@@ -403,7 +407,7 @@ async fn every_requested_lifetime_is_served_or_refused_by_the_documented_window(
         let body = create_body(row.instrumentation_type, 1_000 + index as i64, expires_at);
         let (status, answer) = create(&router, &body).await;
 
-        let Some(requirement) = row.requirement.as_deref() else {
+        let Some(refusal) = row.refusal.as_deref() else {
             assert_eq!(
                 status, 200,
                 "case {label:?}: expected the lifetime to be served, got {status} with {answer:?}"
@@ -471,10 +475,8 @@ async fn every_requested_lifetime_is_served_or_refused_by_the_documented_window(
         );
         let message = answer["message"].as_str().unwrap_or_default();
         assert_eq!(
-            message,
-            one_clause(EXPIRES_AT_PATH, requirement),
-            "case {label:?}: expected the one envelope and clause this service words a \
-             constraint violation with, got {message:?}"
+            message, refusal,
+            "case {label:?}: expected the sentence the rule publishes, got {message:?}"
         );
         if let Some(rejected) = expires_at {
             assert!(
@@ -486,12 +488,13 @@ async fn every_requested_lifetime_is_served_or_refused_by_the_documented_window(
     }
 }
 
-/// A refusal of the lifetime rule reads exactly like a refusal of a constraint the MODEL states
-/// on the same operation: one envelope, one clause, one lower-camel member path and the
-/// requirement it violated — so a client that parses the message to learn which member to fix
-/// reads the same two facts whichever side of the service refused its request.
+/// A refusal of the lifetime rule states the RULE as its own sentence, while a constraint the
+/// MODEL declares on the same operation is reported in the aggregated constraint envelope — so
+/// a client that routes a member-constraint violation differently from an API rule can still
+/// tell the two apart, and one that surfaces the refusal shows the window the expiry must fall
+/// in.
 #[tokio::test]
-async fn a_handler_enforced_lifetime_reads_like_a_modelled_constraint_of_the_same_operation() {
+async fn the_lifetime_rule_states_itself_where_a_modelled_constraint_states_the_envelope() {
     let router = router();
     let (floor, _) = window();
 
@@ -514,8 +517,14 @@ async fn a_handler_enforced_lifetime_reads_like_a_modelled_constraint_of_the_sam
         "the modelled constraint: expected the service's one constraint wording, got \
          {modelled_message:?}"
     );
+    assert!(
+        clause_parts(modelled_message).is_some(),
+        "the modelled constraint: expected one clause under the envelope, got \
+         {modelled_message:?}"
+    );
 
-    // The handler-enforced one, on the same operation and in the same request shape.
+    // The handler-enforced rule, on the same operation and in the same request shape: the same
+    // status and the same error code, and a message that is the rule rather than a clause.
     let handler = create_body(BREAKPOINT, 2_001, Some(now_seconds() + floor - 1));
     let (handler_status, handler_answer) = create(&router, &handler).await;
     assert_eq!(
@@ -533,25 +542,21 @@ async fn a_handler_enforced_lifetime_reads_like_a_modelled_constraint_of_the_sam
     );
 
     let handler_message = handler_answer["message"].as_str().unwrap_or_default();
-    for (side, message) in [
-        ("the modelled constraint", modelled_message),
-        ("the lifetime rule", handler_message),
+    assert_eq!(
+        Some(handler_message.to_string()),
+        below_floor(),
+        "the lifetime rule: expected the sentence the rule publishes, got {handler_message:?}"
+    );
+    for fragment in [
+        "validation error",
+        "Value at '",
+        "failed to satisfy constraint",
+        "Member must ",
     ] {
-        let (member_path, requirement) = clause_parts(message).unwrap_or_else(|| {
-            panic!("{side}: expected one clause under the envelope, got {message:?}")
-        });
         assert!(
-            member_path
-                .split('.')
-                .all(|step| step.starts_with(|first: char| first.is_ascii_lowercase())
-                    && step.chars().all(|character| character.is_ascii_alphanumeric())),
-            "{side}: expected a lower-camel member path with '.' between its steps, got \
-             {member_path:?}"
-        );
-        assert!(
-            requirement.starts_with("Member must "),
-            "{side}: expected the clause to state the requirement the member violated, got \
-             {requirement:?}"
+            !handler_message.contains(fragment),
+            "the lifetime rule: expected a plain sentence, but it carries {fragment:?}: \
+             {handler_message:?}"
         );
     }
 }

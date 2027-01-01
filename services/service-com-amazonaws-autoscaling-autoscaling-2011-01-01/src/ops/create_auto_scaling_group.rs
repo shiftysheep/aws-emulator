@@ -439,6 +439,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::group_tags::reserved_tag_key_message(key),
             ));
         }
+        // A tag the group is created with names the kind of resource it is on
+        // (`Tag$ResourceType`, "the only supported value is auto-scaling-group"), so a tag
+        // naming another kind is a tag of a resource this create does not make: refused on the
+        // request, as the two tag-writing operations refuse one, so neither the tag nor the
+        // group is stored.
+        if let Some(refused) = input
+            .tags
+            .iter()
+            .flatten()
+            .filter_map(|tag| tag.resource_type.as_deref())
+            .find(|resource_type| *resource_type != crate::state::group_tags::GROUP_RESOURCE_TYPE)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::group_tags::invalid_tag_resource_type_message(refused),
+            ));
+        }
         if let Some(lifetime) = input.max_instance_lifetime {
             if !crate::state::is_valid_max_instance_lifetime(lifetime) {
                 return Err(crate::scaffolded::Scaffolded::validation_error(format!(
@@ -459,6 +475,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if !crate::state::is_valid_health_check_type(health_check_type) {
                 return Err(crate::scaffolded::Scaffolded::validation_error(
                     crate::state::invalid_health_check_type_message(),
+                ));
+            }
+            if crate::state::names_the_default_health_check_beside_another(health_check_type) {
+                return Err(crate::scaffolded::Scaffolded::validation_error(
+                    crate::state::default_health_check_beside_another_message(),
                 ));
             }
         }
@@ -672,125 +693,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let region = crate::state::request_region(ctx.parts());
-        // The Availability Zones the group would place instances in: a zone exists in exactly
-        // one Region, so a zone this Region does not have is a placement no instance could be
-        // launched into. Resolved against Amazon EC2's own catalog for the signed Region,
-        // before this service's store is locked, so a group that could never launch anything
-        // is refused instead of stored.
-        if let Some(refusal) = crate::state::group_configuration::unknown_availability_zone_error(
-            &region,
-            input.availability_zones.as_deref(),
-            input.availability_zone_ids.as_deref(),
-        ) {
-            return Err(refusal);
-        }
-        // A group is associated with target groups of its OWN Region and account that
-        // Elastic Load Balancing v2 really HOLDS, and that take Amazon EC2 INSTANCES as their
-        // targets: the association is what registers the group's instances as targets, so an
-        // ARN of another Region, one that resolves to no target group at all, and one whose
-        // target group takes a different kind of target altogether, each name nothing the
-        // group could ever register an instance in. Refused on the input — through the SAME
-        // resolution the attach of the same member is held to
-        // ([`crate::state::elbv2_targets::attach_refusal`]) — so the create stores no
-        // attachment that can take no registration. The identifier of an `elbv2` traffic
-        // source carries the same association, so it is resolved the same way.
-        let associated: Vec<&str> = input
-            .target_group_ar_ns
-            .iter()
-            .flatten()
-            .map(String::as_str)
-            .chain(
-                input
-                    .traffic_sources
-                    .iter()
-                    .flatten()
-                    .filter(|source| {
-                        crate::state::elbv2_targets::names_a_target_group(
-                            source.r#type.as_deref(),
-                            &source.identifier,
-                        )
-                    })
-                    .map(|source| source.identifier.as_str()),
-            )
-            .collect();
-        if let Some(refusal) = crate::state::elbv2_targets::attach_refusal(
-            &*self.engine,
-            &region,
-            associated.iter().copied(),
-        ) {
-            return Err(crate::scaffolded::Scaffolded::validation_error(refusal));
-        }
-        // A group is associated with Classic Load Balancers of its OWN Region that Elastic
-        // Load Balancing really HOLDS: `LoadBalancerNames` is "a list of Classic Load
-        // Balancers associated with this Auto Scaling group", and the association is what
-        // registers the group's instances with each of them — so a name that service holds no
-        // load balancer under is an association no instance of the group could ever be
-        // registered through. Resolved against that service's own store for the signed Region,
-        // through the SAME resolution the attach of this very member is held to
-        // ([`crate::state::elb_classic_instances::first_unresolvable_load_balancer`]), and
-        // taken on the INPUT before this service's store is locked — so the refusal is
-        // whole, and a create naming one leaves no group behind at all.
-        if crate::state::elb_classic_instances::first_unresolvable_load_balancer(
-            &*self.engine,
-            &region,
-            input
-                .load_balancer_names
-                .iter()
-                .flatten()
-                .map(String::as_str),
-        )
-        .is_some()
-        {
-            return Err(crate::scaffolded::Scaffolded::validation_error(
-                crate::state::elb_classic_instances::UNRESOLVABLE_LOAD_BALANCERS_MESSAGE
-                    .to_string(),
-            ));
-        }
-        // The zones the group places instances in. `VPCZoneIdentifier` is "a
-        // comma-separated list of subnet IDs for a virtual private cloud (VPC) where
-        // instances in the Auto Scaling group can be created", and a subnet is in
-        // exactly one Availability Zone, so a group that names only subnets still has
-        // zones: the zones of those subnets, which the account's Amazon EC2 store holds
-        // and this service reads rather than asks the caller for. Resolved BEFORE this
-        // service's own store is locked, so only one store is ever held at a time.
-        let mut availability_zones = input.availability_zones.clone().unwrap_or_default();
-        // A request that states the placement by zone ID states the SAME zones: the two
-        // members are two spellings of one placement, so the names are resolved here and
-        // every read of the group reports both ([`crate::state::availability_zone_ids`]).
-        if availability_zones.is_empty() {
-            availability_zones = crate::state::zone_names_of(
-                &region,
-                input.availability_zone_ids.as_deref().unwrap_or_default(),
-            );
-        }
-        if availability_zones.is_empty() {
-            let subnets = input.vpc_zone_identifier.as_deref().unwrap_or_default();
-            match crate::state::ec2_subnets::zones_of(&*self.engine, &region, subnets) {
-                crate::state::ec2_subnets::ZoneResolution::Zones(zones) if !zones.is_empty() => {
-                    availability_zones = zones;
-                }
-                // Neither member named anything to place an instance in.
-                crate::state::ec2_subnets::ZoneResolution::Zones(_) => {
-                    return Err(crate::state::ec2_subnets::no_placement_error());
-                }
-                // A subnet the account cannot launch into has no zone to derive.
-                crate::state::ec2_subnets::ZoneResolution::UnknownSubnet(subnet_id) => {
-                    return Err(crate::state::ec2_subnets::unknown_subnet_error(&subnet_id));
-                }
-            }
-        } else if let Some(refusal) = crate::state::ec2_subnets::subnet_zone_mismatch_error(
-            &*self.engine,
-            &region,
-            &availability_zones,
-            input.vpc_zone_identifier.as_deref(),
-        ) {
-            // A request that states BOTH has to state them consistently: "the subnets that
-            // you specify must reside in those Availability Zones".
-            return Err(refusal);
-        }
-        // The group's zones, in both spellings, whichever the request wrote.
-        let availability_zone_ids = crate::state::zone_ids_of(&availability_zones);
-
         // The launch template the group would launch from is Amazon EC2's resource, resolved
         // against the account's own Amazon EC2 store before anything is stored: a
         // specification naming a template nothing holds names one the group could never
@@ -993,6 +895,159 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refusal);
         }
 
+        // The last half of the launch source left to resolve: a group launches from a launch
+        // configuration the account holds. None can be created (`CreateLaunchConfiguration`
+        // is refused with `UnsupportedOperation`), so naming one is refused the same way any
+        // unknown name is: from the store, not from a constant. Resolved HERE, with the
+        // template reads above and before the PLACEMENT the request states is weighed and
+        // before the name is checked for being taken, because the launch source a request
+        // names is resolved first — a request naming a launch source that resolves to nothing
+        // is told about the launch source, whatever else it states. The store is taken for
+        // this one read and released again, so only one store is held at a time while the
+        // placement below is resolved against the account's own Amazon EC2 subnets.
+        let absent_launch_configuration = input.launch_configuration_name.as_deref().and_then(|configuration| {
+            (!state.lock().launch_configurations.contains_key(configuration))
+                .then(|| configuration.to_string())
+        });
+        if let Some(configuration) = absent_launch_configuration {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::absent_launch_configuration_message(&configuration),
+            ));
+        }
+
+        // Every ASSOCIATION and every PLACEMENT the request states is weighed only once the
+        // launch source has resolved: a request naming a launch source that resolves to
+        // nothing is told about that reference whatever else it carries, which is the order
+        // the recorded refusal of a request wrong in two ways states — the same order the
+        // group's NAME is weighed in.
+        //
+        // The Availability Zones the group would place instances in: a zone exists in exactly
+        // one Region, so a zone this Region does not have is a placement no instance could be
+        // launched into. Resolved against Amazon EC2's own catalog for the signed Region,
+        // before this service's store is locked, so a group that could never launch anything
+        // is refused instead of stored.
+        if let Some(refusal) = crate::state::group_configuration::unknown_availability_zone_error(
+            &region,
+            input.availability_zones.as_deref(),
+            input.availability_zone_ids.as_deref(),
+        ) {
+            return Err(refusal);
+        }
+        // A group is associated with target groups of its OWN Region and account that
+        // Elastic Load Balancing v2 really HOLDS, and that take Amazon EC2 INSTANCES as their
+        // targets: the association is what registers the group's instances as targets, so an
+        // ARN of another Region, one that resolves to no target group at all, and one whose
+        // target group takes a different kind of target altogether, each name nothing the
+        // group could ever register an instance in. Refused on the input — through the SAME
+        // resolution the attach of the same member is held to
+        // ([`crate::state::elbv2_targets::attach_refusal`]) — so the create stores no
+        // attachment that can take no registration. The identifier of an `elbv2` traffic
+        // source carries the same association, so it is resolved the same way.
+        let associated: Vec<&str> = input
+            .target_group_ar_ns
+            .iter()
+            .flatten()
+            .map(String::as_str)
+            .chain(
+                input
+                    .traffic_sources
+                    .iter()
+                    .flatten()
+                    .filter(|source| {
+                        crate::state::elbv2_targets::names_a_target_group(
+                            source.r#type.as_deref(),
+                            &source.identifier,
+                        )
+                    })
+                    .map(|source| source.identifier.as_str()),
+            )
+            .collect();
+        if let Some(refusal) = crate::state::elbv2_targets::attach_refusal(
+            &*self.engine,
+            &region,
+            associated.iter().copied(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(refusal));
+        }
+        // A group is associated with Classic Load Balancers of its OWN Region that Elastic
+        // Load Balancing really HOLDS: `LoadBalancerNames` is "a list of Classic Load
+        // Balancers associated with this Auto Scaling group", and the association is what
+        // registers the group's instances with each of them — so a name that service holds no
+        // load balancer under is an association no instance of the group could ever be
+        // registered through. Resolved against that service's own store for the signed Region,
+        // through the SAME resolution the attach of this very member is held to
+        // ([`crate::state::elb_classic_instances::first_unresolvable_load_balancer`]), and
+        // taken on the INPUT before this service's store is locked — so the refusal is
+        // whole, and a create naming one leaves no group behind at all.
+        if crate::state::elb_classic_instances::first_unresolvable_load_balancer(
+            &*self.engine,
+            &region,
+            input
+                .load_balancer_names
+                .iter()
+                .flatten()
+                .map(String::as_str),
+        )
+        .is_some()
+        {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::elb_classic_instances::UNRESOLVABLE_LOAD_BALANCERS_MESSAGE
+                    .to_string(),
+            ));
+        }
+
+        // The zones the group places instances in. `VPCZoneIdentifier` is "a
+        // comma-separated list of subnet IDs for a virtual private cloud (VPC) where
+        // instances in the Auto Scaling group can be created", and a subnet is in
+        // exactly one Availability Zone, so a group that names only subnets still has
+        // zones: the zones of those subnets, which the account's Amazon EC2 store holds
+        // and this service reads rather than asks the caller for. Resolved BEFORE this
+        // service's own store is locked, so only one store is ever held at a time.
+        //
+        // And AFTER every reference the launch source names is resolved: the PLACEMENT a
+        // request states is weighed once what the group would launch is known to exist, so a
+        // request naming a launch source that resolves to nothing is told about that
+        // reference whatever its placement states — the same order the group's NAME is
+        // weighed in, and the one the recorded refusal of a request wrong in both ways
+        // states.
+        let mut availability_zones = input.availability_zones.clone().unwrap_or_default();
+        // A request that states the placement by zone ID states the SAME zones: the two
+        // members are two spellings of one placement, so the names are resolved here and
+        // every read of the group reports both ([`crate::state::availability_zone_ids`]).
+        if availability_zones.is_empty() {
+            availability_zones = crate::state::zone_names_of(
+                &region,
+                input.availability_zone_ids.as_deref().unwrap_or_default(),
+            );
+        }
+        if availability_zones.is_empty() {
+            let subnets = input.vpc_zone_identifier.as_deref().unwrap_or_default();
+            match crate::state::ec2_subnets::zones_of(&*self.engine, &region, subnets) {
+                crate::state::ec2_subnets::ZoneResolution::Zones(zones) if !zones.is_empty() => {
+                    availability_zones = zones;
+                }
+                // Neither member named anything to place an instance in.
+                crate::state::ec2_subnets::ZoneResolution::Zones(_) => {
+                    return Err(crate::state::ec2_subnets::no_placement_error());
+                }
+                // A subnet the account cannot launch into has no zone to derive.
+                crate::state::ec2_subnets::ZoneResolution::UnknownSubnet(subnet_id) => {
+                    return Err(crate::state::ec2_subnets::unknown_subnet_error(&subnet_id));
+                }
+            }
+        } else if let Some(refusal) = crate::state::ec2_subnets::subnet_zone_mismatch_error(
+            &*self.engine,
+            &region,
+            &availability_zones,
+            input.vpc_zone_identifier.as_deref(),
+        ) {
+            // A request that states BOTH has to state them consistently: "the subnets that
+            // you specify must reside in those Availability Zones".
+            return Err(refusal);
+        }
+        // The group's zones, in both spellings, whichever the request wrote.
+        let availability_zone_ids = crate::state::zone_ids_of(&availability_zones);
+
         // A specification states the launch template by id or by name; the group reports
         // BOTH, because this service resolves the template against the account's own Amazon
         // EC2 launch templates when the group is created. Resolved here, before this
@@ -1013,22 +1068,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut state = state.lock();
         state.materialize_due(&*self.engine, now);
-
-        // The last half of the launch source left to resolve: a group launches from a launch
-        // configuration the account holds. None can be created (`CreateLaunchConfiguration`
-        // is refused with `UnsupportedOperation`), so naming one is refused the same way any
-        // unknown name is: from the store, not from a constant. Resolved HERE, with the two
-        // reads above and before the name is weighed, because the launch source a request
-        // names is resolved before the group's name is checked for being taken — a request
-        // naming a launch source that resolves to nothing is told about the launch source,
-        // whatever its name states.
-        if let Some(configuration) = input.launch_configuration_name.as_deref() {
-            if !state.launch_configurations.contains_key(configuration) {
-                return Err(crate::scaffolded::Scaffolded::validation_error(
-                    crate::state::absent_launch_configuration_message(configuration),
-                ));
-            }
-        }
 
         if state.groups.contains_key(&name) {
             return Err(CreateAutoScalingGroupErrorModeled::AlreadyExistsFault(
@@ -1104,6 +1143,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .map(|source| source.identifier.clone()),
             )
             .collect();
+        // Whether this group falls back to the account's DEFAULT service-linked role, read
+        // before the request is consumed: that role is an IAM resource, so a group that runs
+        // under it has it established in IAM once this store's lock is released
+        // (`crate::state::service_linked_role`).
+        let runs_under_the_default_role = input.service_linked_role_arn.is_none();
         let group = crate::state::StoredGroup {
             name: name.clone(),
             arn,
@@ -1252,6 +1296,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that report them are published as they fall due, with no further call from
         // anybody. The store's lock is released first: the pump takes it itself.
         drop(state);
+        // "Amazon EC2 Auto Scaling uses a service-linked role named AWSServiceRoleForAutoScaling,
+        // which it creates if it does not exist"
+        // (`CreateAutoScalingGroupType$ServiceLinkedRoleARN`): the role a group runs under by
+        // default is established where IAM holds the account's roles, so the ARN this group
+        // reports is a role IAM answers a read of.
+        if runs_under_the_default_role {
+            crate::state::service_linked_role::ensure_default_role(&*self.engine);
+        }
         crate::state::record_zonal_shift_registration(&*self.engine, &registration);
         // Those instances are targets of the target groups the group was created attached
         // to: "instances are registered as targets in a target group, and traffic is routed

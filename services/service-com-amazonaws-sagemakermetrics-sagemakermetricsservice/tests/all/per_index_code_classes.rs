@@ -4,20 +4,20 @@
 //! over the whole class of faults a point can carry.
 //!
 //! RULE: the code a point is reported with names the CLASS of its fault, as the model
-//! documents each code (`smithy_query(query="shape",shape="BatchPutMetricsError")`): a value
-//! outside a constraint its member MODELS — a `MetricName` outside the constraints its member
-//! models, a `Step` below the modelled minimum, or a name longer than this store holds — is
-//! "The metric data failed validation.", so it is `VALIDATION_ERROR`; "The maximum amount of
-//! metrics per resource is exceeded." is `METRIC_LIMIT_EXCEEDED` and reports an AMOUNT of
-//! metrics held past a cap, not the size of a name; and "An internal error occured." is
-//! `INTERNAL_ERROR`, which is what INGESTING a point fails with when nothing it carries
-//! breaks a modelled constraint and there is still no measurement to store — a `Value` that
-//! is not a number, the member being a plain double no constraint of which such a value
-//! breaks.
+//! documents each code (`smithy_query(query="shape",shape="BatchPutMetricsError")`): data
+//! this service cannot STORE — a point that addresses no series, or a name longer than this
+//! store holds — is "The metric data failed validation.", so it is `VALIDATION_ERROR`; "The
+//! maximum amount of metrics per resource is exceeded." is `METRIC_LIMIT_EXCEEDED` and
+//! reports an AMOUNT of metrics held past a cap, not the size of a name; and "An internal
+//! error occured." is `INTERNAL_ERROR`, which is what INGESTING a point fails with when there
+//! is no measurement to store — a `Value` that is not a number, the member being a plain
+//! double no constraint of which such a value breaks.
 //!
-//! A value every modelled constraint admits is not a fault at all: it is the opaque series
-//! key the point is stored under and read back by, a name made of nothing but blanks
-//! included, since `MetricName`'s modelled `@pattern ^.+$` finds one.
+//! What the constraints a point's members MODEL say about its values faults nothing: a
+//! `MetricName` past the modelled `@length` maximum or carrying a character its modelled
+//! `@pattern` would not find, and a `Step` below the modelled `@range` minimum, are the
+//! opaque key and the iteration the point is stored under and read back by — a name made of
+//! nothing but blanks included.
 //!
 //! The suite drives the real wire path (`MultiServiceRouter::dispatch` with a restJson1
 //! request), reads an ingested point back through `BatchGetMetrics`, and inspects the shared
@@ -216,28 +216,34 @@ async fn read_series(
         .collect()
 }
 
-/// RULE: a point carrying a value outside a constraint its member MODELS earns the code the
-/// model documents as "The metric data failed validation.", and a point that breaks no
-/// modelled constraint yet states no measurement to store earns the one documented as "An
-/// internal error occured." — each at its own index and storing nothing, while a point every
-/// modelled constraint admits and that IS a measurement is ingested under the name as sent.
+/// RULE: a point this service cannot STORE earns the code the model documents as "The metric
+/// data failed validation.", and a point that states no measurement to store earns the one
+/// documented as "An internal error occured." — each at its own index and storing nothing,
+/// while a point this store can hold and that IS a measurement is ingested under the name as
+/// sent, whatever the constraints its members model say about its values.
 ///
 /// The rows span the classes of data a point can be faulted for — which member carries the
-/// value (`MetricName`, `Step`, `Value`), the bound or expression it is held to
+/// value (`MetricName`, `Step`, `Value`), the bound or expression the model declares for it
 /// (`@length 1..255` and `@pattern ^.+$` on the name, `@range min 0` on the step, as
-/// `smithy_query(query="shape",shape="RawMetricData")` reports them), and what the point
-/// states at all (a `Value` stated as the quoted spelling this codec reads a float from, and
-/// a point stating no `Value`), and whether a point carries a fault of each class at once —
-/// so the code is pinned to the class of the fault rather than to one spelling of it.
+/// `smithy_query(query="shape",shape="RawMetricData")` reports them, none of which faults a
+/// point), and what the point states at all (a `Value` stated as the quoted spelling this
+/// codec reads a float from, and a point stating no `Value`), and whether a point carries a
+/// fault of each class at once — so the code is pinned to the class of the fault rather than
+/// to one spelling of it.
 #[tokio::test]
 async fn metric_data_at_fault_earns_the_modelled_code_of_its_class() {
     let (router, engine) = emulator_with_engine();
     let component = "tc-code-classes";
 
     // `MetricName` is `@length 1..255` counted in CHARACTERS, so the bound is exercised at
-    // the published maximum and one character past it.
+    // the published maximum and past it — and neither is a fault.
     let at_max_length = "n".repeat(255);
     let past_max_length = "n".repeat(256);
+    // Another name past that maximum, for the row whose point states no measurement: a row
+    // that stores nothing must not be checked against a series an earlier row wrote.
+    let long_valueless_name = "q".repeat(256);
+    // Past the store's own name cap, which is the one bound a name is still held to.
+    let past_the_store_cap = "n".repeat(MAX_NAME_BYTES + 1);
 
     // (case, the name the point states, the point itself, its fate)
     let rows: Vec<(&str, &str, Value, Fate)> = vec![
@@ -248,8 +254,8 @@ async fn metric_data_at_fault_earns_the_modelled_code_of_its_class() {
             point(&at_max_length, 0, 2.5),
             Fate::Ingested(2.5),
         ),
-        // `^.+$` finds a run of characters none of which is a line break, blanks among
-        // them, so a name of blanks is a value every modelled constraint admits.
+        // A key is any text with a character in it, so a name of blanks — and one carrying a
+        // line break — is the series key its point is stored under.
         (
             "a name of nothing but blanks",
             "   ",
@@ -269,22 +275,28 @@ async fn metric_data_at_fault_earns_the_modelled_code_of_its_class() {
             Fate::Reported(VALIDATION_ERROR),
         ),
         (
+            "a name past the store's own name cap",
+            &past_the_store_cap,
+            point(&past_the_store_cap, 0, 5.0),
+            Fate::Reported(VALIDATION_ERROR),
+        ),
+        (
             "a name one character past the modelled maximum length",
             &past_max_length,
             point(&past_max_length, 0, 5.5),
-            Fate::Reported(VALIDATION_ERROR),
+            Fate::Ingested(5.5),
         ),
         (
             "a name carrying a line break, which the modelled expression does not find",
             "loss\nrate",
             point("loss\nrate", 0, 6.5),
-            Fate::Reported(VALIDATION_ERROR),
+            Fate::Ingested(6.5),
         ),
         (
             "a step below the modelled minimum",
             "negative-step",
             point("negative-step", -1, 7.5),
-            Fate::Reported(VALIDATION_ERROR),
+            Fate::Ingested(7.5),
         ),
         // `Value` is a plain double: a value that is not a number breaks no constraint the
         // member models, so the point is admitted as far as ingestion and fails there.
@@ -300,18 +312,32 @@ async fn metric_data_at_fault_earns_the_modelled_code_of_its_class() {
             json!({"MetricName": "valueless", "Timestamp": T0, "Step": 0}),
             Fate::Reported(INTERNAL_ERROR),
         ),
-        // Both at once: a modelled constraint is broken, so that is the class reported —
-        // ingestion is never reached for a point the modelled constraints already refuse.
+        // Both at once: nothing about the name keeps the point from being stored, so what is
+        // reported is the fault that remains — there is no measurement to store.
         (
             "a value that is not a number under a name past the modelled maximum length",
-            &past_max_length,
+            &long_valueless_name,
             json!({
-                "MetricName": past_max_length,
+                "MetricName": long_valueless_name,
                 "Timestamp": T0,
                 "Step": 0,
                 "Value": "NaN",
             }),
-            Fate::Reported(VALIDATION_ERROR),
+            Fate::Reported(INTERNAL_ERROR),
+        ),
+        // A point the store cannot key a series for AND that states no measurement: whether
+        // there is a measurement to store is asked before the store is reached, so the
+        // ingestion class is the one reported.
+        (
+            "a value that is not a number under a name past the store's cap",
+            &past_the_store_cap,
+            json!({
+                "MetricName": past_the_store_cap,
+                "Timestamp": T0,
+                "Step": 0,
+                "Value": "NaN",
+            }),
+            Fate::Reported(INTERNAL_ERROR),
         ),
     ];
 
@@ -332,8 +358,7 @@ async fn metric_data_at_fault_earns_the_modelled_code_of_its_class() {
             Fate::Ingested(value) => {
                 assert!(
                     errors.is_empty(),
-                    "case {case:?}: a point every modelled constraint admits is ingested, \
-                     got {errors:?}"
+                    "case {case:?}: a point this store can hold is ingested, got {errors:?}"
                 );
                 let held = stored_values(&engine, component, metric_name);
                 assert_eq!(

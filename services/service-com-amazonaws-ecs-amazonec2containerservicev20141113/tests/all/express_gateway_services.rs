@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
-    count, create_cluster, list, ok, poll_until, refusal, service, string, ACCOUNT,
+    answered, count, create_cluster, list, ok, poll_until, refusal, service, string, ACCOUNT,
     SIGNED_REGION,
 };
 
@@ -57,6 +57,37 @@ const SERVICE_NOT_FOUND: &str = "Service not found";
 /// request named.
 fn resource_not_found(reference: &str) -> String {
     format!("Resource not found: {reference}")
+}
+
+/// The three Express operations that address a service by `serviceArn` alone, each with the
+/// request and the refusal it answers a reference that resolves to NO service with: the
+/// describe as a resource that was not found, the delete as a service that was not found,
+/// and the update as the identifier it could not resolve. A service that was never created
+/// and one whose delete has run its course earn the same three answers, so both tables below
+/// are this one.
+fn unresolvable_service_rows(
+    reference: &str,
+) -> [(&'static str, Value, &'static str, String); 3] {
+    [
+        (
+            "DescribeExpressGatewayService",
+            json!({ "serviceArn": reference }),
+            "ResourceNotFoundException",
+            SERVICE_NOT_FOUND.to_string(),
+        ),
+        (
+            "DeleteExpressGatewayService",
+            json!({ "serviceArn": reference }),
+            "ServiceNotFoundException",
+            SERVICE_NOT_FOUND.to_string(),
+        ),
+        (
+            "UpdateExpressGatewayService",
+            json!({ "serviceArn": reference, "cpu": "512" }),
+            "InvalidParameterException",
+            resource_not_found(reference),
+        ),
+    ]
 }
 
 /// The documented defaults the create applies, from the `CreateExpressGatewayService`
@@ -587,30 +618,11 @@ async fn a_service_the_cluster_does_not_hold_is_reported_not_found() {
     create_cluster(&router, "express-present", case).await;
     let absent = express_arn("express-present", "never-created");
 
-    // Each operation reports a service that is not there in ITS OWN recorded terms: the
-    // delete as a service that was not found, the describe as a resource that was not
-    // found, and the update as the identifier it could not resolve.
-    let rows: [(&str, Value, &str, String); 3] = [
-        (
-            "DescribeExpressGatewayService",
-            json!({ "serviceArn": absent.clone() }),
-            "ResourceNotFoundException",
-            SERVICE_NOT_FOUND.to_string(),
-        ),
-        (
-            "DeleteExpressGatewayService",
-            json!({ "serviceArn": absent.clone() }),
-            "ServiceNotFoundException",
-            SERVICE_NOT_FOUND.to_string(),
-        ),
-        (
-            "UpdateExpressGatewayService",
-            json!({ "serviceArn": absent.clone(), "cpu": "512" }),
-            "InvalidParameterException",
-            resource_not_found(&absent),
-        ),
-    ];
-    for (operation, request, expected_code, expected_message) in rows {
+    // Each operation reports a service that is not there in ITS OWN recorded terms
+    // ([`unresolvable_service_rows`]).
+    for (operation, request, expected_code, expected_message) in
+        unresolvable_service_rows(&absent)
+    {
         let (code, message) = refusal(&router, operation, request, operation).await;
         assert_eq!(
             (code.as_str(), message.as_str()),
@@ -913,7 +925,7 @@ async fn an_update_rolls_out_a_new_revision_and_keeps_what_it_does_not_name() {
 }
 
 #[tokio::test]
-async fn deleting_an_express_service_drains_it_and_the_clock_settles_it_inactive() {
+async fn deleting_an_express_service_drains_it_and_the_clock_removes_it() {
     let case = "delete-then-describe";
     let router = service();
     create_cluster(&router, "express-delete", case).await;
@@ -978,28 +990,44 @@ async fn deleting_an_express_service_drains_it_and_the_clock_settles_it_inactive
          {code:?}: {message:?}"
     );
 
-    // "After all tasks stop, the service and infrastructure are permanently removed." The
-    // record is KEPT at the terminal `INACTIVE`, exactly as the record of a service deleted
-    // through `DeleteService` is, so the caller waiting for the delete to finish reads it.
-    // Where the drain ends is the CLOCK's, so this waits for the status rather than for a span.
-    let drained = poll_until(
+    // "After all tasks stop, the service and infrastructure are permanently removed": once
+    // the drain has run its course the `serviceArn` resolves to nothing, so every operation
+    // that addresses the service by it reports it missing in ITS OWN terms — the same answers
+    // a service that was NEVER created earns. Where the drain ends is the CLOCK's, so this
+    // waits for the condition rather than for a span.
+    let gone = poll_until(
         "after-the-drain",
-        "the drained service to reach INACTIVE",
-        || describe_express(&router, &arn, false, "after-the-drain"),
-        |service| service["status"]["statusCode"] == json!("INACTIVE"),
+        "the drained service to stop resolving",
+        || async {
+            let (status, body) = answered(
+                &router,
+                "DescribeExpressGatewayService",
+                json!({ "serviceArn": arn.clone() }),
+            )
+            .await;
+            json!({ "status": status, "body": body })
+        },
+        |reading| reading["status"] == json!(400),
     )
     .await;
-    assert_eq!(
-        status_code(&drained, case),
-        "INACTIVE",
-        "case \"after-the-drain\": expected the drained service to reach INACTIVE, got {drained}"
+    assert!(
+        gone["body"]["__type"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("ResourceNotFoundException"),
+        "case \"after-the-drain\": expected the removed service to be reported not found, got \
+         {gone}"
     );
-    assert_eq!(
-        drained["activeConfigurations"],
-        json!([]),
-        "case \"after-the-drain\": expected a drained service to hold no active configuration, \
-         got {drained}"
-    );
+    for (operation, request, expected_code, expected_message) in unresolvable_service_rows(&arn) {
+        let case = format!("after-the-drain, {operation}");
+        let (code, message) = refusal(&router, operation, request, &case).await;
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            (expected_code, expected_message.as_str()),
+            "case {case:?}: expected the removed service to be reported missing, got {code:?}: \
+             {message:?}"
+        );
+    }
 
     // And the name it held is free again.
     let recreated = create_express(&router, request, "recreate").await;

@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateFileCache
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateFileCache`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateFileCache::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mints an Amazon File Cache resource, persists it in [`crate::state`] and answers with the
+//! stored record projected onto the modelled `FileCacheCreating` shape. The record starts in
+//! `CREATING` with the clock owing it a transition to `AVAILABLE`, which is what AWS
+//! documents: "The CreateFileCache call returns while the cache's lifecycle state is still
+//! CREATING."
+//!
+//! Guards run BEFORE anything is allocated, so a request AWS refuses outright stores nothing
+//! here either: the cache configuration must be stated (`MissingFileCacheConfiguration`), the
+//! placement must name exactly one subnet and that subnet must be one the account HAS in the
+//! signed Region (`InvalidNetworkSettings`, naming the offending id in `InvalidSubnetId`).
+//! Subnets are Amazon EC2's resources, so that guard asks EC2 what the account has
+//! (`crate::state::resolve_requested_subnets`) rather than deciding it here, and the VPC the
+//! cache reports is the one EC2 put those subnets in.
+//!
+//! The ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -133,6 +140,19 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use std::collections::BTreeMap;
+use std::time::SystemTime;
+
+use crate::state::{
+    file_cache_arn, file_cache_count_limit_message, file_cache_dns_name,
+    file_cache_needs_a_subnet_message, file_cache_storage_capacity_is_valid,
+    invalid_file_cache_storage_capacity_message, missing_file_cache_configuration_message,
+    one_subnet_per_file_cache_message, resolve_requested_subnets,
+    stored_file_cache_lustre_configuration, CreatedByToken, FileCacheRecord,
+    FILE_CACHE_LIFECYCLE_CREATING, PendingTransition, SERVICE_LIMIT_FILE_CACHE_COUNT,
+    TransitionTarget, MAX_FILE_CACHES,
+};
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -207,18 +227,259 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateFileCache` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateFileCacheErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateFileCache"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CreateFileCacheErrorModeled::InternalServerError(
+                InternalServerError {
+                    message: Some("the FSx file-cache store is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        // "The configuration for the Amazon File Cache resource being created"
+        // (`CreateFileCache$LustreConfiguration`): the cache's deployment type, its
+        // per-unit storage throughput and its metadata capacity are stated there and
+        // reported back on every read of the cache, so a create that states none describes no
+        // cache at all — which is the modelled `MissingFileCacheConfiguration` ("A cache
+        // configuration is required for this operation"). LUSTRE is the only modelled
+        // `FileCacheType`, so it is the only configuration there is to state.
+        let Some(requested_configuration) = input.lustre_configuration.as_ref() else {
+            return Err(CreateFileCacheErrorModeled::MissingFileCacheConfiguration(
+                MissingFileCacheConfiguration {
+                    message: Some(missing_file_cache_configuration_message()),
+                },
+            )
+            .into());
+        };
+
+        // The modelled `SubnetIds` list declares `length min 0`, so an EMPTY list satisfies
+        // the boundary validator and reaches here, but a cache has to be reachable from a
+        // subnet; and AWS admits exactly one: "You can specify only one subnet ID in a call
+        // to the CreateFileCache operation."
+        if input.subnet_ids.is_empty() {
+            return Err(invalid_network_settings(file_cache_needs_a_subnet_message()));
+        }
+        if input.subnet_ids.len() > 1 {
+            return Err(invalid_network_settings(one_subnet_per_file_cache_message()));
+        }
+
+        // "Valid values are 1200 GiB, 2400 GiB, and increments of 2400 GiB"
+        // (`CreateFileCache$StorageCapacity`): the modelled `range 0..2147483647` admits far
+        // more than a cache can be created with, so a capacity outside that set is refused
+        // with the modelled catch-all client error rather than stored.
+        if !file_cache_storage_capacity_is_valid(input.storage_capacity) {
+            return Err(CreateFileCacheErrorModeled::BadRequest(BadRequest {
+                message: Some(invalid_file_cache_storage_capacity_message(
+                    input.storage_capacity,
+                )),
+            })
+            .into());
+        }
+
+        // Every ARN and DNS name is built for the region the caller signed for.
+        let region = crate::state::request_region(&ctx.parts().headers);
+
+        // A cache lives in the subnet the request names, so that identifier has to name a
+        // subnet the account HAS in that Region before anything is allocated: one that names
+        // nothing is `InvalidNetworkSettings`, carrying the offending id in `InvalidSubnetId`.
+        // The resolution asks the service that OWNS subnets, so a subnet the client minted
+        // with `ec2:CreateSubnet` is one a cache can be placed in, and it yields the VPC the
+        // cache reports.
+        let named_subnet_ids: Vec<&str> =
+            input.subnet_ids.iter().map(String::as_str).collect();
+        let resolved_subnets = match resolve_requested_subnets(ctx, &region, &named_subnet_ids)
+            .await
+        {
+            Ok(resolved) => resolved,
+            Err(invalid) => return Err(subnet_does_not_exist(&invalid)),
+        };
+
+        // A data repository association of a cache is a resource of the data-repository slice
+        // beside this one, and nothing in this emulator links one to a cache yet: there is no
+        // association for `DescribeDataRepositoryAssociations` to report and none for the
+        // created cache to name. So a create that asks for associations is answered "not
+        // written yet" rather than accepted with the member silently dropped — a 200 reporting
+        // a cache linked to nothing is indistinguishable from one AWS linked.
+        if input
+            .data_repository_associations
+            .as_ref()
+            .is_some_and(|associations| !associations.is_empty())
+        {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "CreateFileCache with DataRepositoryAssociations",
+            ));
+        }
+
+        let requested_tags: BTreeMap<String, String> = input
+            .tags
+            .iter()
+            .flatten()
+            .map(|tag| (tag.key.clone(), tag.value.clone()))
+            .collect();
+        let fingerprint = create_parameter_fingerprint(&input, &requested_tags);
+
+        let mut store = state.lock();
+        store.settle_due_transitions();
+
+        // `@idempotencyToken`, as AWS documents it for this operation: "If a cache with the
+        // specified client request token exists and the parameters match, CreateFileCache
+        // returns the description of the existing cache. If a cache with the specified client
+        // request token exists and the parameters don't match, this call returns
+        // IncompatibleParameterError." A request carrying no token replays nothing.
+        if let Some(token) = input.client_request_token.as_deref() {
+            if let Some(previous) = store.file_cache_tokens.get(token).cloned() {
+                match store.file_caches.get(&previous.resource_id) {
+                    Some(_) if previous.fingerprint != fingerprint => {
+                        return Err(
+                            CreateFileCacheErrorModeled::IncompatibleParameterError(
+                                IncompatibleParameterError {
+                                    parameter: "ClientRequestToken".to_string(),
+                                    message: Some(format!(
+                                        "the client request token {token} was already used to \
+                                         create {} with different parameters",
+                                        previous.resource_id
+                                    )),
+                                },
+                            )
+                            .into(),
+                        );
+                    }
+                    Some(record) => {
+                        return Ok(CreateFileCacheOutput {
+                            file_cache: Some(record.to_file_cache_creating()),
+                        });
+                    }
+                    // The cache that token created is gone, so the token replays nothing:
+                    // drop it and create a new cache below.
+                    None => store.file_cache_tokens.forget(token),
+                }
+            }
+        }
+
+        // The record store is bounded. Checked here, before an id is minted, and enforced
+        // again by `insert_file_cache` below, which is the one write path.
+        if store.file_caches.len() >= MAX_FILE_CACHES {
+            return Err(file_cache_count_limit_exceeded());
+        }
+
+        let file_cache_id = store.mint_file_cache_id();
+        let record = FileCacheRecord {
+            owner_id: ::emulator_server::emulator_account_id().to_string(),
+            creation_time: SystemTime::now(),
+            file_cache_type: input.file_cache_type.clone(),
+            file_cache_type_version: input.file_cache_type_version.clone(),
+            lifecycle: FILE_CACHE_LIFECYCLE_CREATING.to_string(),
+            storage_capacity: input.storage_capacity,
+            // The VPC the resolved subnets sit in, so `FileCache$VpcId` reports the network
+            // the cache was actually placed in. A resolved subnet whose owner reports no VPC
+            // of its own places the cache in none that can be named.
+            vpc_id: resolved_subnets
+                .first()
+                .map(|subnet| subnet.vpc_id.clone())
+                .filter(|vpc_id| !vpc_id.is_empty()),
+            subnet_ids: input.subnet_ids.clone(),
+            security_group_ids: input.security_group_ids.clone().unwrap_or_default(),
+            network_interface_ids: Vec::new(),
+            dns_name: file_cache_dns_name(&file_cache_id, &region),
+            kms_key_id: input.kms_key_id.clone(),
+            resource_arn: file_cache_arn(&region, &file_cache_id),
+            tags: requested_tags,
+            // "This value defaults to false"
+            // (`CreateFileCache$CopyTagsToDataRepositoryAssociations`).
+            copy_tags_to_data_repository_associations: input
+                .copy_tags_to_data_repository_associations
+                .unwrap_or(false),
+            lustre_configuration: stored_file_cache_lustre_configuration(requested_configuration),
+            file_cache_id: file_cache_id.clone(),
+            pending: Some(PendingTransition::due_now_plus_span(
+                TransitionTarget::Available,
+            )),
+        };
+
+        // The response is the STORED record, so it can never disagree with what the next
+        // `DescribeFileCaches` returns.
+        let file_cache = record.to_file_cache_creating();
+        if store.insert_file_cache(record).is_err() {
+            return Err(file_cache_count_limit_exceeded());
+        }
+        if let Some(token) = input.client_request_token.clone() {
+            store.file_cache_tokens.remember(
+                token,
+                CreatedByToken {
+                    resource_id: file_cache_id,
+                    fingerprint,
+                },
+            );
+        }
+
+        Ok(CreateFileCacheOutput {
+            file_cache: Some(file_cache),
+        })
     }
+}
+
+/// The modelled refusal for a placement this service cannot accept: `InvalidNetworkSettings`
+/// (client, HTTP 400, "One or more network settings specified in the request are invalid"),
+/// carrying the sentence the caller has to fix the request from. No `InvalidSubnetId`: the
+/// refusals worded through this one are about the LIST the request named rather than about
+/// one identifier in it.
+fn invalid_network_settings(message: String) -> CreateFileCacheError {
+    CreateFileCacheErrorModeled::InvalidNetworkSettings(InvalidNetworkSettings {
+        message: Some(message),
+        ..Default::default()
+    })
+    .into()
+}
+
+/// The modelled refusal for a request naming a subnet the account does not have:
+/// `InvalidNetworkSettings` (client, HTTP 400) carrying the offending identifier in
+/// `InvalidSubnetId` ("The subnet ID that is either invalid or not part of the VPC
+/// specified") and a `Message` built from it, so the caller learns WHICH id was wrong.
+fn subnet_does_not_exist(subnet_id: &str) -> CreateFileCacheError {
+    CreateFileCacheErrorModeled::InvalidNetworkSettings(InvalidNetworkSettings {
+        message: Some(format!("The subnet ID '{subnet_id}' does not exist")),
+        invalid_subnet_id: Some(subnet_id.to_string()),
+        ..Default::default()
+    })
+    .into()
+}
+
+/// The modelled refusal for a create that would take the account past [`MAX_FILE_CACHES`]:
+/// `ServiceLimitExceeded` naming the `FILE_CACHE_COUNT` limit, worded once beside the bound
+/// itself ([`file_cache_count_limit_message`]).
+fn file_cache_count_limit_exceeded() -> CreateFileCacheError {
+    CreateFileCacheErrorModeled::ServiceLimitExceeded(ServiceLimitExceeded {
+        limit: SERVICE_LIMIT_FILE_CACHE_COUNT.to_string(),
+        message: Some(file_cache_count_limit_message()),
+    })
+    .into()
+}
+
+/// A FIXED-SIZE digest of the parameters one create call states, for the
+/// `@idempotencyToken` comparison: a replay carrying the same token but different parameters
+/// is `IncompatibleParameterError`, and a digest is what makes remembering one token cost a
+/// bounded amount of memory however large the request was.
+///
+/// Every member that decides what the cache IS takes part; the token itself does not, because
+/// it is the key the digest is remembered under. `Tags` arrive already sorted (a
+/// `BTreeMap`), so the same tag set in a different order compares equal.
+fn create_parameter_fingerprint(
+    input: &CreateFileCacheInput,
+    tags: &BTreeMap<String, String>,
+) -> String {
+    let rendered = format!(
+        "{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        input.file_cache_type,
+        input.file_cache_type_version,
+        input.storage_capacity,
+        input.subnet_ids,
+        input.security_group_ids,
+        input.kms_key_id,
+        input.copy_tags_to_data_repository_associations,
+        input.lustre_configuration,
+        tags,
+    );
+    ::hex::encode(<::sha2::Sha256 as ::sha2::Digest>::digest(
+        rendered.as_bytes(),
+    ))
 }

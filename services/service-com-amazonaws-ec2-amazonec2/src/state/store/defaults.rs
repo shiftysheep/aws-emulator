@@ -430,6 +430,8 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             ipam_prefix_list_resolver_delete_complete_at: BTreeMap::new(),
             ipam_prefix_list_resolver_client_tokens: HashMap::new(),
             ipam_prefix_list_resolver_versions: BTreeMap::new(),
+            // A fresh account holds no resolver, so no version of one has snapshotted a CIDR.
+            ipam_prefix_list_resolver_version_entries: BTreeMap::new(),
             ipam_prefix_list_resolver_targets: BTreeMap::new(),
             ipam_prefix_list_resolver_target_create_complete_at: BTreeMap::new(),
             ipam_prefix_list_resolver_target_modify_complete_at: BTreeMap::new(),
@@ -437,6 +439,8 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             ipam_prefix_list_resolver_target_client_tokens: HashMap::new(),
             ipam_internet_registry_associations: BTreeMap::new(),
             ipam_internet_registry_association_client_tokens: HashMap::new(),
+            // Nor has anything enabled one, so no token names an enable of one either.
+            ipam_internet_registry_association_enable_client_tokens: HashMap::new(),
             ipam_routing_policy_registration_deltas: BTreeMap::new(),
             ipam_routing_policy_registration_delta_client_tokens: HashMap::new(),
             vpc_block_public_access_exclusions: BTreeMap::new(),

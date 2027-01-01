@@ -113,6 +113,47 @@ pub const TRUSTED_ACCESS_PROGRAM_IDENTIFIER_PATTERN: &str =
 pub const TRUSTED_ACCESS_PROGRAM_IDENTIFIER_INVALID: &str =
     "Invalid trusted access program identifier.";
 
+/// `ProjectIdentifier`'s `@pattern`, as the model declares it
+/// (`smithy_query(query="shape",shape="ProjectIdentifier")`): the `projectIdentifier` of every
+/// operation that addresses a project. Admits the project's ARN and the bare project id
+/// beside it.
+pub const PROJECT_IDENTIFIER_PATTERN: &str =
+    "^([a-zA-Z0-9_-]+|arn:aws(-[^:]+)?:bedrock:[0-9a-z-]{1,20}:[0-9]{12}:project/[a-zA-Z0-9_-]+)$";
+
+/// `ModelIdentifier`'s `@pattern`, as the model declares it
+/// (`smithy_query(query="shape",shape="ModelIdentifier")`): the `modelIdentifier` of the
+/// custom model operations. Admits a `custom-model` ARN, a `foundation-model` ARN and a bare
+/// model name beside them.
+pub const MODEL_IDENTIFIER_PATTERN: &str = "^arn:aws(-[^:]+)?:bedrock:[a-z0-9-]{1,20}:(([0-9]{12}:custom-model/((imported)|([a-z0-9-]{1,63}[.]{1}[a-z0-9-]{1,63}))(([:][a-z0-9-]{1,63}){0,2})?/[a-z0-9]{12})|(:foundation-model/([a-z0-9-]{1,63}[.]{1}[a-z0-9-]{1,63}([.]?[a-z0-9-]{1,63})([:][a-z0-9-]{1,63}){0,2})))|(([a-z0-9-]{1,63}[.]{1}[a-z0-9-]{1,63}([.]?[a-z0-9-]{1,63})([:][a-z0-9-]{1,63}){0,2}))|(([0-9a-zA-Z][_-]?)+)$";
+
+/// `BaseModelIdentifier`'s `@pattern`, as the model declares it
+/// (`smithy_query(query="shape",shape="BaseModelIdentifier")`): the `baseModelIdentifier` a
+/// customization job names the model it trains from by. The same two ARN forms
+/// [`MODEL_IDENTIFIER_PATTERN`] admits, with a bare model name beside them.
+pub const BASE_MODEL_IDENTIFIER_PATTERN: &str = "^(arn:aws(-[^:]+)?:bedrock:[a-z0-9-]{1,20}:(([0-9]{12}:custom-model/([a-z0-9-]{1,63}[.]{1}[a-z0-9-]{1,63}([.]?[a-z0-9-]{1,63})([:][a-z0-9-]{1,63}){0,2})/[a-z0-9]{12})|(:foundation-model/[a-z0-9-]{1,63}[.]{1}[a-z0-9-]{1,63}([:][a-z0-9-]{1,63}){0,2})))|([a-z0-9-]{1,63}[.]{1}[a-z0-9-]{1,63}([.]?[a-z0-9-]{1,63})([:][a-z0-9-]{1,63}){0,2})|(([0-9a-zA-Z][_-]?)+)$";
+
+/// Whether `value` is an ARN this service reads as naming ONE MODEL: a `custom-model` or a
+/// `foundation-model` ARN ([`BASE_MODEL_RESOURCES`], the two ARN forms the model-identifying
+/// members admit) carrying a model id behind its resource type.
+///
+/// The FAMILY's own reading, for the reason
+/// [`SelfReadIdentifier::reads_another_endpoint`] is one: a model is named by an ARN of either
+/// of two resource types, which one `resource_type` cannot say. What the id behind the type
+/// SPELLS — its characters, its length and the version suffix behind it — is the member's own
+/// expression, which the modelled walk states its own clause for, so it is not read here.
+#[must_use]
+pub fn model_arn_reads_as_a_model(value: &str) -> bool {
+    ::service_common::arn::parse_of(value, ARN_NAMESPACE).is_some_and(|arn| {
+        BASE_MODEL_RESOURCES.contains(&arn.resource_type())
+            && !arn
+                .resource
+                .split(['/', ':'])
+                .nth(1)
+                .unwrap_or_default()
+                .is_empty()
+    })
+}
+
 /// WHICH values an entry's sentence covers, beside the operations that answer it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefusedValues {
@@ -161,6 +202,18 @@ pub struct SelfReadIdentifier {
     /// not read, the other an ARN it read and will not serve because the resource it names
     /// lives at another endpoint. RECORDED per family, like the sentence beside it.
     pub not_served: Option<&'static str>,
+    /// The fixed sentence a refused value SPELLED as an ARN ([`super::spelled_as_an_arn`])
+    /// states instead, for a family whose refusals word the two apart; `None` for one whose
+    /// refusals are recorded stating [`Self::sentence`] however the value is spelled.
+    ///
+    /// The two say different things to a caller: one reports an ARN this service could not use,
+    /// the other an identifier of that resource it could not read — and a family that admits a
+    /// bare identifier beside the ARN is handed both kinds of value. RECORDED per family, like
+    /// the sentence beside it: the corpus records the DELETE of a custom model answering the
+    /// model-identifier sentence for a value that is no ARN and
+    /// [`super::PROVIDED_ARN_INVALID`] for one spelled as an ARN that names no model, over one
+    /// member and one operation.
+    pub arn_sentence: Option<&'static str>,
     /// How this family reads a value as its own ARN naming an endpoint this service does not
     /// serve — taking the value and the region the request addresses — beside the sentence
     /// such a value states ([`Self::not_served`]).
@@ -240,16 +293,19 @@ impl SelfReadIdentifier {
     ///
     /// [`Self::not_served`] where this family READ the value as its own ARN naming an endpoint
     /// this service does not serve ([`Self::reads_another_endpoint`]) — whatever the member's
-    /// expression then made of what the ARN spells — and [`Self::sentence`] for every other
-    /// value the member's form refused: a value this service did not read as one of the
-    /// family's ARNs at all has no endpoint in it to place.
+    /// expression then made of what the ARN spells — then [`Self::arn_sentence`] where the value
+    /// is SPELLED as an ARN ([`super::spelled_as_an_arn`]), for a family that words an ARN it
+    /// could not use apart from an identifier it could not read, and [`Self::sentence`] for
+    /// every other value the member's form refused: a value this service did not read as one of
+    /// the family's ARNs at all has no endpoint in it to place.
     #[must_use]
     pub fn sentence_for(&self, value: &str, region: Option<&str>) -> &'static str {
         let elsewhere = region
             .zip(self.reads_another_endpoint)
             .is_some_and(|(region, reads)| reads(value, region));
-        match self.not_served {
-            Some(not_served) if elsewhere => not_served,
+        match (self.not_served, self.arn_sentence) {
+            (Some(not_served), _) if elsewhere => not_served,
+            (_, Some(arn_sentence)) if spelled_as_an_arn(value) => arn_sentence,
             _ => self.sentence,
         }
     }
@@ -336,6 +392,7 @@ pub const SELF_READ_IDENTIFIER_SHAPES: &[SelfReadIdentifier] = &[
         resource_type: AUTOMATED_REASONING_POLICY_RESOURCE_TYPE,
         sentence: PROVIDED_ARN_INVALID,
         not_served: Some(ARN_INVALID_FOR_SERVICE_REGION),
+        arn_sentence: None,
         reads_another_endpoint: Some(policy_arn_names_another_endpoint),
         reads_the_resource: Some(policy_arn_reads_as_a_policy_revision),
         operations: &["ExportAutomatedReasoningPolicyVersion"],
@@ -359,6 +416,7 @@ pub const SELF_READ_IDENTIFIER_SHAPES: &[SelfReadIdentifier] = &[
         resource_type: AUTOMATED_REASONING_POLICY_RESOURCE_TYPE,
         sentence: PROVIDED_ARN_INVALID,
         not_served: None,
+        arn_sentence: None,
         reads_another_endpoint: None,
         reads_the_resource: Some(policy_arn_reads_as_a_policy_revision),
         operations: &[],
@@ -374,6 +432,7 @@ pub const SELF_READ_IDENTIFIER_SHAPES: &[SelfReadIdentifier] = &[
         resource_type: MODEL_INVOCATION_JOB_RESOURCE_TYPE,
         sentence: JOB_ARN_INVALID,
         not_served: None,
+        arn_sentence: None,
         reads_another_endpoint: None,
         reads_the_resource: None,
         operations: &[],
@@ -398,6 +457,7 @@ pub const SELF_READ_IDENTIFIER_SHAPES: &[SelfReadIdentifier] = &[
         resource_type: CUSTOM_MODEL_DEPLOYMENT_RESOURCE_TYPE,
         sentence: CUSTOM_MODEL_DEPLOYMENT_IDENTIFIER_INVALID,
         not_served: Some(ARN_INVALID_FOR_SERVICE_REGION),
+        arn_sentence: None,
         reads_another_endpoint: Some(arn_region_field_names_another_region),
         reads_the_resource: None,
         operations: &["GetCustomModelDeployment", "DeleteCustomModelDeployment"],
@@ -409,12 +469,119 @@ pub const SELF_READ_IDENTIFIER_SHAPES: &[SelfReadIdentifier] = &[
         resource_type: TRUSTED_ACCESS_PROGRAM_RESOURCE_TYPE,
         sentence: TRUSTED_ACCESS_PROGRAM_IDENTIFIER_INVALID,
         not_served: None,
+        arn_sentence: None,
         reads_another_endpoint: None,
         reads_the_resource: None,
         operations: &[],
         refused: RefusedValues::OutsideTheMembersForm,
     },
+    // `ProjectIdentifier`. The corpus records the ARCHIVE of a project answering this service's
+    // own ARN sentence ([`super::PROVIDED_ARN_INVALID`]) for a `projectIdentifier` outside the
+    // member's own `@length` — so that read runs ahead of the modelled walk, exactly as the
+    // other families' do. The member admits the project's ARN beside the bare id, so what it
+    // covers is a value this service does not read as the ARN OF A PROJECT: an ARN that names
+    // one, whose id the member's form then refused, keeps the clause the model's own constraint
+    // words.
+    //
+    // ONLY that operation: the corpus records the project data-retention storage put stating
+    // the modelled constraint envelope for its own members (`super::super::service::validation`
+    // catalogues it as such), so which layer is in front of an operation is a property of THAT
+    // operation here as it is for the policy family.
+    SelfReadIdentifier {
+        pattern: PROJECT_IDENTIFIER_PATTERN,
+        resource_type: PROJECT_RESOURCE_TYPE,
+        sentence: PROVIDED_ARN_INVALID,
+        not_served: None,
+        // The project family states ONE sentence however the value is spelled: the sentence it
+        // answers an identifier it could not read with already reports the ARN, so there is no
+        // second wording to pick between.
+        arn_sentence: None,
+        reads_another_endpoint: None,
+        reads_the_resource: None,
+        operations: &["ArchiveProject"],
+        refused: RefusedValues::NoArnOfItsResourceType,
+    },
+    // `ModelIdentifier`. The corpus records the DELETE of a custom model answering TWO sentences
+    // for a `modelIdentifier` its member's form refuses, and which one follows from whether the
+    // value is SPELLED as an ARN: a value that is not draws the sentence its own
+    // handler answers for an identifier it could not read
+    // ([`super::INVALID_MODEL_IDENTIFIER_MESSAGE`], recorded for a `modelIdentifier` outside the
+    // member's own `@length`), and a value spelled as an ARN that names no model draws
+    // the ARN sentence ([`super::PROVIDED_ARN_INVALID`]) — so the layer that refuses such a
+    // value, the modelled walk ahead of the handler or the handler itself, does not change the
+    // words. The member admits two ARN forms and a bare model name, so what it covers is a value
+    // this service does not read as the ARN of a model at all
+    // ([`model_arn_reads_as_a_model`]): an ARN that names one, whose id the member's form then
+    // refused, keeps the clause the model's own constraint words.
+    SelfReadIdentifier {
+        pattern: MODEL_IDENTIFIER_PATTERN,
+        resource_type: CUSTOM_MODEL_RESOURCE_TYPE,
+        sentence: INVALID_MODEL_IDENTIFIER_MESSAGE,
+        not_served: None,
+        arn_sentence: Some(PROVIDED_ARN_INVALID),
+        reads_another_endpoint: None,
+        reads_the_resource: Some(model_arn_reads_as_a_model),
+        operations: &["DeleteCustomModel"],
+        refused: RefusedValues::NoArnOfItsResourceType,
+    },
+    // `BaseModelIdentifier`, the same family read at the member a CUSTOMIZATION job names the
+    // model it trains from by: the corpus records that create answering the model-identifier
+    // sentence for a `baseModelIdentifier` outside the member's own `@length`, which is the
+    // sentence its own handler answers for a base model it could not read. One family, one
+    // rule, so the ARN half the delete is recorded wording is read here too.
+    SelfReadIdentifier {
+        pattern: BASE_MODEL_IDENTIFIER_PATTERN,
+        resource_type: CUSTOM_MODEL_RESOURCE_TYPE,
+        sentence: INVALID_MODEL_IDENTIFIER_MESSAGE,
+        not_served: None,
+        arn_sentence: Some(PROVIDED_ARN_INVALID),
+        reads_another_endpoint: None,
+        reads_the_resource: Some(model_arn_reads_as_a_model),
+        operations: &["CreateModelCustomizationJob"],
+        refused: RefusedValues::NoArnOfItsResourceType,
+    },
 ];
+
+/// The members this service reads a submitted ARN off that the model constrains by NO
+/// EXPRESSION AT ALL, keyed by the operation whose refusals the corpus records this service's
+/// own ARN sentence for and the member path carrying it.
+///
+/// The other half of [`SELF_READ_IDENTIFIER_SHAPES`], keyed differently because there is
+/// nothing else to key it by: `ResourcePolicyResourceArn` declares a `@length` and no
+/// `@pattern` (`smithy_query(query="operation",operation="GetResourcePolicy")`), so the whole
+/// form the model declares for it is that bound and the documented "Amazon Resource Name (ARN)
+/// of the resource" the member carries — which is the same reading
+/// `crate::service`'s `carries_an_arn` takes of such a member. Every value the member's form
+/// refuses is therefore one past that bound, and this service reads the ARN ahead of it: the
+/// corpus records the READ of a resource policy answering [`super::PROVIDED_ARN_INVALID`] for a
+/// `resourceArn` past the member's own `@length`.
+///
+/// Keyed by the OPERATION for the reason the entries above are: one of several layers that read
+/// a submitted ARN is in front of each operation, and which one is a property of that
+/// operation. An operation not listed here keeps the refusal the model's own constraint words.
+///
+/// What the entry covers is a value this service could NOT read as an ARN at all
+/// ([`read_as_an_arn`]): the corpus records the read of a resource policy answering the member's
+/// own length clause for an ARN it READ that is merely past that bound, and this sentence for a
+/// value of another spelling — so what it reports is that the value is no ARN it can use, and
+/// what the model's own bound reports is an ARN that is too long.
+pub const SELF_READ_ARN_MEMBERS: &[(&str, &str)] = &[("GetResourcePolicy", "resourceArn")];
+
+/// The sentence `operation` answers for `value`, submitted to its member `member_path`, where
+/// that member carries an ARN this service reads itself and the model constrains it by no
+/// expression ([`SELF_READ_ARN_MEMBERS`]).
+#[must_use]
+pub fn unreadable_arn_member(
+    operation: Option<&str>,
+    member_path: &str,
+    value: &str,
+) -> Option<&'static str> {
+    let operation = operation?;
+    let catalogued = SELF_READ_ARN_MEMBERS
+        .iter()
+        .any(|(named, member)| *named == operation && *member == member_path);
+    (catalogued && !read_as_an_arn(value)).then_some(PROVIDED_ARN_INVALID)
+}
 
 /// The entry `pattern` is the key of, if this service reads the identifier of that shape
 /// itself.

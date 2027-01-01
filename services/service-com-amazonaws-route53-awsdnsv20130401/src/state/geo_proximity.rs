@@ -148,22 +148,15 @@ pub fn region_place(region: &str) -> Option<Place> {
 /// publish no coordinates of their own, and a zone of a Region sits far nearer that Region than
 /// any other.
 ///
-/// The longest Region name the group's own name begins with wins, so a group of a Region whose
-/// name extends another's (`us-east-1` beside `us-east-2`) is placed at its own.
+/// WHICH Region a group's name names is the one structural reading of such a name
+/// ([`crate::state::routing_locations::local_zone_group_region`], which is also what says
+/// whether a change names a group at all), so it is asked there and consumed here: a group of a
+/// Region this table holds no point for is placed nowhere, like every other unplaceable Region.
 #[must_use]
 pub fn local_zone_group_place(group: &str) -> Option<Place> {
-    REGION_LOCATIONS
-        .iter()
-        .filter(|(name, _, _)| {
-            group.len() > name.len()
-                && group.is_char_boundary(name.len())
-                && group[..name.len()].eq_ignore_ascii_case(name)
-        })
-        .max_by_key(|(name, _, _)| name.len())
-        .map(|(_, latitude, longitude)| Place {
-            latitude: *latitude,
-            longitude: *longitude,
-        })
+    region_place(crate::state::routing_locations::local_zone_group_region(
+        group,
+    )?)
 }
 
 /// The place `record`'s own geoproximity location states, and `None` for a record set that

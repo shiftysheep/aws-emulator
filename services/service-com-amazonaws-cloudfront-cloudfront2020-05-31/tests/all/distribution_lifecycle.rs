@@ -347,8 +347,8 @@ pub(crate) fn is_published_edge_address(domain: &str) -> bool {
 /// `SocketAddr` is exactly the set of values a client can dial without resolving a name (an
 /// IPv6 literal included, which carries brackets).
 ///
-/// It is also what a CONNECTION GROUP publishes as its `RoutingEndpoint`, the address a
-/// tenant's own record is pointed at and its viewers then reach the group at
+/// WHERE a connection group's tenants are served is such an address too, but the group
+/// PUBLISHES no address at all: `RoutingEndpoint` carries the DNS name assigned to the group
 /// ([`crate::published_routing_endpoint`] owns that member's rule).
 ///
 /// `pub(crate)` so every suite that reads a published edge address holds it to the one rule.

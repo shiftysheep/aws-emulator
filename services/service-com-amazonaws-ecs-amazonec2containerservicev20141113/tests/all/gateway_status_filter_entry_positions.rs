@@ -7,12 +7,12 @@
 //! that listing's own enum (`smithy_query(query="operation",operation="ListGateways,\
 //! ListGatewayRoutes,ListGatewayClusterAssociations")`):
 //!
-//! > **A `status` filter names the set of statuses to report, and each VALUE it names is held to
-//! > the listing's own enum.** An entry that is no member of it names no status the resource is
-//! > ever in, so the filter states a set the listing cannot read and is refused with
-//! > `ClientException` (HTTP 400) and `Invalid status filter value: <the first entry it could not
-//! > read as one>` — wherever that entry sits and whatever else the filter carries, a published
-//! > status of the resource beside it included.
+//! > **A `status` filter names the set of statuses to report, and the member admits exactly as
+//! > many entries as the resource has statuses to be in.** Every entry it admits has to name a
+//! > status the resource can be in: one that does not is refused with `ClientException` (HTTP 400)
+//! > and `Invalid status filter value: <the first such entry>` — wherever that entry sits in the
+//! > filter and whatever travels beside it. Entries past that count are not read, so a filter
+//! > whose admitted entries are all published is served.
 //!
 //! Every row below is driven against each of the three listings, so the rule is read back on the
 //! gateway, the gateway-route and the gateway-cluster association filters alike
@@ -23,10 +23,10 @@
 //! entry outside the enum sits (alone, ahead of the other entries, after them, between two of
 //! them, and twice over), WHAT FORM it takes (a status of a SIBLING listing's enum, a published
 //! status in the wrong case, a truncation, and a value that is no status of this API), and
-//! whether a status the resource can be in travels beside it.
+//! whether a status the resource can be in travels beside it — which does not rescue it.
 //! [`crate::list_status_filter_sets`] spans the other half of the same rule — that the filter
-//! names a SET, so repetition and length do not decide what it selects — and this suite is about
-//! the POSITION the judged entry holds, which that one holds fixed.
+//! names a SET, so repetition does not decide what it selects — and this suite is about the
+//! POSITION the judged entry holds, which that one holds fixed.
 //!
 //! Every case goes through the shared wire harness in [`crate::ecs_wire`], the same front door a
 //! client uses, so nothing reaches into the state struct.
@@ -159,14 +159,17 @@ async fn a_filter_naming_no_status_of_its_own_enum_is_refused_for_its_first_such
 }
 
 #[tokio::test]
-async fn an_entry_outside_the_enum_is_refused_wherever_a_published_status_travels_beside_it() {
+async fn an_entry_outside_the_enum_is_refused_even_where_a_published_status_travels_beside_it() {
     let case = "entries outside the enum beside a published status";
     let router = gateway_environment(case).await;
 
     for listing in &LISTINGS {
-        // The status the resource is in, and a published status it is not in: neither saves a
-        // filter that also names a status the listing never reports, so each row is refused for
-        // the FIRST entry outside the enum — wherever in the filter it sits.
+        // The status the resource is in, and a published status it is not in: neither rescues an
+        // entry the listing cannot read, so every row below whose unreadable entry sits among the
+        // entries the member admits is REFUSED, naming the first of them — wherever in the filter
+        // it sits. Only the last row's unreadable entries sit past the count the member admits
+        // (one entry per status the resource can be in), so they are not read at all and the page
+        // is served.
         let held = listing.held;
         let other = listing
             .published
@@ -175,8 +178,8 @@ async fn an_entry_outside_the_enum_is_refused_wherever_a_published_status_travel
             .find(|status| *status != held)
             .expect("every one of these enums publishes more than one status");
         let lower_cased = held.to_lowercase();
-        // (the shape, the filter the row sends, the entry the refusal must name)
-        let rows: [(&str, Vec<&str>, &str); 6] = [
+        // (the shape, the filter the row sends, the entry the refusal names)
+        let refused: [(&str, Vec<&str>, &str); 5] = [
             (
                 "an entry outside the enum behind the status the resource is in",
                 vec![held, NO_STATUS_OF_THIS_API],
@@ -207,20 +210,9 @@ async fn an_entry_outside_the_enum_is_refused_wherever_a_published_status_travel
                 vec![NO_STATUS_OF_THIS_API, other, listing.siblings_own],
                 NO_STATUS_OF_THIS_API,
             ),
-            (
-                "every published status with entries outside the enum behind them, past the \
-                 modelled ceiling",
-                listing
-                    .published
-                    .iter()
-                    .copied()
-                    .chain([listing.siblings_own, NO_STATUS_OF_THIS_API])
-                    .collect(),
-                listing.siblings_own,
-            ),
         ];
 
-        for (shape, statuses, named) in rows {
+        for (shape, statuses, named) in refused {
             let row = format!("{}: {shape}", listing.operation);
             let (code, message) = refusal(&router, listing.operation, filter(&statuses), &row).await;
             assert_eq!(
@@ -233,6 +225,34 @@ async fn an_entry_outside_the_enum_is_refused_wherever_a_published_status_travel
                  got {code} with {message:?}"
             );
         }
+
+        // Every published status fills the entries the member admits, so what follows them is not
+        // read and the page is served, filtered by the statuses the listing read.
+        let only_past_the_count: Vec<&str> = listing
+            .published
+            .iter()
+            .copied()
+            .chain([listing.siblings_own, NO_STATUS_OF_THIS_API])
+            .collect();
+        let row = format!(
+            "{}: every published status with entries outside the enum behind them, past the \
+             admitted count",
+            listing.operation
+        );
+        assert_eq!(
+            selected(
+                &router,
+                listing.operation,
+                listing.member,
+                filter(&only_past_the_count),
+                &row,
+            )
+            .await,
+            listing.held_count,
+            "case {row:?}: expected the filter {only_past_the_count:?} to be served and to select \
+             {} resource(s)",
+            listing.held_count
+        );
     }
 }
 

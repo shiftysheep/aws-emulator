@@ -70,6 +70,18 @@ fn throttle_description_of_call(call: &str, in_a_burst: bool) -> String {
     format!("The maximum number of {call} calls per second per account/per region{burst}")
 }
 
+/// The sentence this service publishes for a plane it measures as a SIZE rather than counting:
+/// the largest the thing the quota bounds may be, in the unit the row is measured in.
+///
+/// `bounded` is the thing whose size the quota bounds, as a sentence names it, and `unit` the
+/// unit the row's own `Unit` member measures it in, in the lower case a sentence states it in.
+/// The two size planes of this catalog are published with no sentence among the data available
+/// here, so they carry this one class wording around their own plane and unit and are replaced
+/// the moment their own sentences can be sourced (see the module header of [`super`]).
+fn measured_plane_description(bounded: &str, unit: &str) -> String {
+    format!("The maximum size of {bounded}, in {unit}")
+}
+
 /// One Amazon CloudWatch Logs API THROTTLE-LIMIT quota: `<api> throttle limit in transactions
 /// per second`, the most calls of that one operation the service serves per second.
 ///
@@ -207,5 +219,45 @@ pub(in crate::state) fn logs_quotas() -> Vec<QuotaRow> {
             "DisassociateSourceFromS3TableIntegration",
             true,
         )),
+        // The sustained rate of the log-group UNTAG, over the one-second window and metered by
+        // that operation's own call count, at the limit the recorded listing states for its
+        // code.
+        logs_throttle_limit("UntagLogGroup", THROTTLE_TRANSACTIONS_PER_SECOND).code("L-EEEC3365"),
+        // The two SIZE planes of a log-event write: the batch one request may carry and the
+        // single event in it. Neither is a throttled call, so each publishes no window and no
+        // usage series, and this service MEASURES them rather than counting them — the batch in
+        // megabytes and the event in kilobytes, which is why their `Unit` members differ from
+        // every other row of this catalog. AWS publishes both as hard limits (SOURCE for the
+        // adjustability and for both figures: the "CloudWatch Logs quotas" page of the Amazon
+        // CloudWatch Logs User Guide, whose `PutLogEvents` rows publish a batch size of 1 MB
+        // and an event size that cannot be changed, and the recorded listing of this code for
+        // the names, the units and the limits). Their sentences are not among the data
+        // available here, so each carries this catalog's measured-plane wording around its own
+        // plane and unit ([`measured_plane_description`]).
+        quota("Batch size", 1.0)
+            .code("L-29A639F6")
+            .unit("Megabytes")
+            .fixed()
+            .describe(&measured_plane_description(
+                "a batch of log events in one request",
+                "megabytes",
+            )),
+        quota("Event size", 1024.0)
+            .code("L-91470774")
+            .unit("Kilobytes")
+            .fixed()
+            .describe(&measured_plane_description("one log event", "kilobytes")),
+        // The Live Tail sessions that may run AT ONCE, the sibling of the log groups one such
+        // session may scan above: a counted plane of the account rather than a throttled call,
+        // so it publishes no window and no series either, at the name and limit the recorded
+        // listing states for its code. Its own sentence is not among the data available here,
+        // so it carries the wording of that sibling — this catalog's counted-plane phrase with
+        // NO closing stop — around the plane its own name states.
+        quota("Live Tail concurrent sessions limit", 15.0)
+            .code("L-D6990B80")
+            .fixed()
+            .describe(&maximum_number_phrase(
+                "Live Tail sessions that can run concurrently",
+            )),
     ]
 }

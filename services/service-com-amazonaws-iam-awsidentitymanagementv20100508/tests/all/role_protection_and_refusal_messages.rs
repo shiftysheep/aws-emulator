@@ -261,11 +261,11 @@ async fn adding_a_second_role_to_an_instance_profile_names_the_instance_sessions
     }
 }
 
-/// RULE 3: the service-linked-role protection is about the ROLE, not about which record
-/// resolved it — so every operation of this service that protects a service-linked role
-/// refuses one addressed to a role a SERVICE keeps provisioned under its published name
-/// with 400 `UnmodifiableEntity` and IAM's protected-role sentence, and the role is still
-/// reported afterwards.
+/// RULE 3: the service-linked-role protection follows the role's PATH — so every
+/// operation of this service that protects a service-linked role refuses one addressed to
+/// a role its service provisioned under the name AWS publishes with 400
+/// `UnmodifiableEntity` and IAM's protected-role sentence, and the role is still reported
+/// afterwards.
 ///
 /// The rows span the operations that carry the protection and the published role names:
 /// a service's plain role, one whose AWS-assigned label differs from its principal's, and
@@ -274,15 +274,30 @@ async fn adding_a_second_role_to_an_instance_profile_names_the_instance_sessions
 /// `tests/all/service_provisioned_roles.rs` pins against the services' own "Using
 /// service-linked roles" pages.
 #[tokio::test]
-async fn changing_a_role_a_service_keeps_provisioned_is_refused_as_unmodifiable() {
+async fn changing_a_service_linked_role_is_refused_as_unmodifiable() {
     let published = [
-        "AWSServiceRoleForECS",
-        "AWSServiceRoleForComputeOptimizer",
-        "AWSServiceRoleForApplicationAutoScaling_DynamoDBTable",
+        ("ecs.amazonaws.com", "AWSServiceRoleForECS"),
+        (
+            "compute-optimizer.amazonaws.com",
+            "AWSServiceRoleForComputeOptimizer",
+        ),
+        (
+            "dynamodb.application-autoscaling.amazonaws.com",
+            "AWSServiceRoleForApplicationAutoScaling_DynamoDBTable",
+        ),
     ];
 
-    for role_name in published {
+    for (principal, role_name) in published {
         let router = router();
+        // The role exists once its service provisions it, which is what the protection
+        // then covers.
+        ok(
+            &router,
+            role_name,
+            "CreateServiceLinkedRole",
+            &[("AWSServiceName", principal)],
+        )
+        .await;
         let policy_arn = {
             let body = ok(
                 &router,
@@ -377,9 +392,9 @@ async fn changing_a_role_a_service_keeps_provisioned_is_refused_as_unmodifiable(
             );
         }
 
-        // The role the service keeps provisioned is still reported, under the
-        // service-linked path — which is what shows every refusal above came from the
-        // protection rather than from the name resolving to nothing.
+        // The role is still reported, under the service-linked path — which is what shows
+        // every refusal above came from the protection rather than from the name resolving
+        // to nothing.
         let body = ok(&router, role_name, "GetRole", &[("RoleName", role_name)]).await;
         let path = element(&body, "Path");
         assert!(
@@ -394,19 +409,20 @@ async fn changing_a_role_a_service_keeps_provisioned_is_refused_as_unmodifiable(
     }
 }
 
-/// RULE: a name NEITHER the account holds NOR a service keeps provisioned is still
-/// "a resource entity that does not exist" on every one of those operations — the
-/// protection above adds no role.
+/// RULE: a name the account holds NO role under is still "a resource entity that does not
+/// exist" on every one of those operations — the protection above adds no role.
 ///
 /// The rows span names close to a published one but outside the catalog: the prefix with
 /// nothing after it, a published name one character short and one character long, and a
-/// plain name nothing created.
+/// plain name nothing created — beside a name the catalog DOES publish that no service has
+/// provisioned a role under in this account, which exists no more than the others.
 #[tokio::test]
 async fn changing_a_role_nothing_holds_is_still_not_found() {
     let router = router();
     let absent = [
         "AWSServiceRoleFor",
         "AWSServiceRoleForEC",
+        "AWSServiceRoleForECS",
         "AWSServiceRoleForECSs",
         "absent-role",
     ];

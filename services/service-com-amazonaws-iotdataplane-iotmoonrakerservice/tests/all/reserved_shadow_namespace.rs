@@ -19,6 +19,11 @@
 //! like it (a different case, a longer name sharing its prefix, a plural), and reserved
 //! names of other shapes. A reserved name that holds no document is a not-found and not
 //! a name refusal, which is what keeps the two conditions distinguishable.
+//!
+//! The character that opens that namespace is legal only there: the modelled `shadowName`
+//! pattern admits it anywhere in a name, but it is no part of an ordinary shadow name, so a
+//! name carrying it away from its front is refused the same way and with the same sentence —
+//! the last case below, over the same three operations.
 
 use serde_json::{json, Value};
 
@@ -43,6 +48,22 @@ const UNSERVED_RESERVED_NAMES: &[&str] = &[
     "$aws-fleet-telemetry",
     "$",
 ];
+
+/// Shadow names carrying the reserved character away from their FRONT. Each is inside the
+/// modelled `shadowName` bounds (length 1..64, pattern `^[$a-zA-Z0-9:_-]+$`,
+/// `smithy_query(query="shape",shape="ShadowName")`), which admits `$` as an ordinary
+/// character, so each reaches the handler and the namespace rule is what refuses it.
+const NAMES_CARRYING_THE_RESERVED_CHARACTER: &[&str] = &[
+    "fleet$a",
+    "sensor$",
+    "a$b$c",
+    "$package$extra",
+    "telemetry:1_edge-9$probe",
+];
+
+/// Ordinary shadow names, which carry the reserved character nowhere: the rule refuses a name
+/// for the character it carries, not for the rest of the character set the model admits.
+const ORDINARY_SHADOW_NAMES: &[&str] = &["sensor", "a", "fleet:1_edge-9", "A-B_c:2"];
 
 /// A shadow document a device reports.
 fn reported(state: Value) -> Vec<u8> {
@@ -250,5 +271,75 @@ async fn a_reserved_name_the_service_serves_nothing_under_is_still_refused() {
                 String::from_utf8_lossy(&answer.body)
             );
         }
+    }
+}
+
+/// RULE: the reserved character opens the reserved namespace and is no part of an ordinary
+/// shadow name, so a name carrying it anywhere but at its front names no shadow this service
+/// addresses either: every path that addresses a shadow refuses it `InvalidRequestException`
+/// (400) with the same "Invalid shadow name : <name>" sentence, naming the shadow the request
+/// addressed — and the refusal comes before the store is consulted, so it is the answer whether
+/// or not that thing has any shadow at all. The rows span where in the name the character sits
+/// (the end, the middle, more than once, after the served reserved name), the operation that
+/// addresses the shadow, and ordinary names of the same character set, which are addressed.
+#[tokio::test]
+async fn a_shadow_name_carrying_the_reserved_character_away_from_its_front_is_refused() {
+    let harness = Harness::new();
+    let thing = "charset-thing";
+    // A thing with a classic shadow, so no row below is answered for a thing nothing was ever
+    // written for.
+    harness.update(thing, None, reported(json!({ "a": 1 }))).await;
+
+    for name in NAMES_CARRYING_THE_RESERVED_CHARACTER {
+        let expected = format!("Invalid shadow name : {name}");
+        for (operation, answer) in [
+            (
+                "UpdateThingShadow",
+                harness
+                    .update(thing, Some(name), reported(json!({ "a": 1 })))
+                    .await,
+            ),
+            ("GetThingShadow", harness.get_shadow(thing, Some(name)).await),
+            (
+                "DeleteThingShadow",
+                harness.delete_shadow(thing, Some(name)).await,
+            ),
+        ] {
+            assert_eq!(
+                (answer.status, answer.error_code().as_str()),
+                (400, "InvalidRequestException"),
+                "case {name:?}/{operation}: expected the client-input refusal, got {} {}",
+                answer.status,
+                String::from_utf8_lossy(&answer.body)
+            );
+            assert_eq!(
+                answer.json().get("message").and_then(Value::as_str),
+                Some(expected.as_str()),
+                "case {name:?}/{operation}: expected message {expected:?}, got {}",
+                String::from_utf8_lossy(&answer.body)
+            );
+        }
+    }
+
+    // A name of the same character set that carries the reserved character nowhere is
+    // addressed: it round-trips through the ordinary shadow operations.
+    for name in ORDINARY_SHADOW_NAMES {
+        let written = harness
+            .update(thing, Some(name), reported(json!({ "ok": true })))
+            .await;
+        assert_eq!(
+            written.status,
+            200,
+            "case {name:?}: an ordinary shadow name must be written, got {} {}",
+            written.status,
+            String::from_utf8_lossy(&written.body)
+        );
+        let read = harness.get_shadow(thing, Some(name)).await;
+        assert_eq!(
+            reported_state(&read),
+            json!({ "ok": true }),
+            "case {name:?}: the read must report what was written, got {}",
+            String::from_utf8_lossy(&read.body)
+        );
     }
 }

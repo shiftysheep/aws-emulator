@@ -7,19 +7,14 @@
 //! Two rules, one question — what a caller is told about a resource that is not
 //! there — asserted over tables rather than over one request:
 //!
-//! 1. A call on a cluster of the caller's OWN account rests on that caller's own
-//!    identity-based documents, which are in force whether or not the cluster exists,
-//!    so a cluster ARN this endpoint resolves nothing under is reported as the
-//!    absence it is — whichever part of the cluster the call acts on. The calls this
-//!    does not cover are the two over the surface clients CONNECT TO a cluster over —
-//!    its configuration (`UpdateConnectivity`) and the management of a client
-//!    connection made over its multi-VPC private half
-//!    (`RejectClientVpcConnection`): the grant for those can rest on a
-//!    document attached to the target cluster, which a cluster this endpoint holds no
-//!    record of carries none of, so they reach no grant and are refused by the IAM
-//!    layer (HTTP 403, `AccessDeniedException`, the sentence naming the calling
-//!    principal, the action and the ARN as submitted, closing on the clause for a
-//!    decision no resource-based policy allowed).
+//! 1. A call on a cluster of the caller's OWN account is answered out of the
+//!    registry, so a cluster ARN this endpoint resolves nothing under is reported as
+//!    the absence it is — whichever part of the cluster the call acts on, the surface
+//!    clients CONNECT TO it over included: its configuration (`UpdateConnectivity`)
+//!    and the management of a client connection made over its multi-VPC private half
+//!    (`RejectClientVpcConnection`) answer an absent target exactly as the cluster's
+//!    own reader and every other mutation of it do, a document attached to a cluster
+//!    being able to widen a grant only on a cluster that exists.
 //! 2. That report is ONE answer for every resource family of this service whose
 //!    reader models it: HTTP 404 `NotFoundException` whose message states the
 //!    service's single fixed sentence, with the input
@@ -43,7 +38,6 @@
 //! Region and the ACCOUNT the ARN names.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_kafka_kafka::state::authorization::caller_principal;
 
 use crate::kafka_harness::{
     pct, poll_until_active, poll_until_deleted, ClusterRequest, Emulator, Reply, REGION,
@@ -64,10 +58,6 @@ const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
 /// `invalidParameter` alone.
 const REPLICATOR_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
 
-/// The status and wire code an authorization refusal carries.
-const ACCESS_DENIED_STATUS: u16 = 403;
-const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
-
 /// The account this emulator serves, and one it does not — the rows naming the
 /// second reference a resource this endpoint could hold nothing of either way.
 const OWN_ACCOUNT: &str = "000000000000";
@@ -83,17 +73,6 @@ const VERSION_TOKEN: &str = "K3AEGXETSR30VB";
 /// The identifier form Amazon MSK assigns a resource: a UUID, then the ordinal of
 /// the resource within the registry.
 const ISSUED_IDENTIFIER: &str = "11111111-2222-4333-8444-555555555555-1";
-
-/// The whole sentence AWS refuses a request no RESOURCE-based policy allows with:
-/// fixed text around the calling principal, the action asked for and the resource
-/// the decision was taken over.
-fn no_resource_policy_message(action: &str, resource: &str) -> String {
-    format!(
-        "User: {} is not authorized to perform: {action} on resource: {resource} \
-         because no resource-based policy allows the {action} action",
-        caller_principal()
-    )
-}
 
 /// A well-formed ARN of this service naming `resource_type`/`name`/`identifier` in
 /// `region` and `account` — the form this service mints, for a resource it never
@@ -126,36 +105,18 @@ fn assert_reported_absent(reply: &Reply, case: &str, member: &str, reference: &s
     );
 }
 
-/// Assert `reply` refused the call over `target` as unauthorized, in the sentence
-/// for a decision no resource-based policy allowed.
-fn assert_reaches_no_grant(reply: &Reply, case: &str, action: &str, target: &str) {
-    let expected = no_resource_policy_message(action, target);
-    assert_eq!(
-        (reply.status, reply.error_code(), reply.error_message()),
-        (ACCESS_DENIED_STATUS, ACCESS_DENIED_CODE, expected.as_str()),
-        "case {case:?}: expected {ACCESS_DENIED_STATUS} {ACCESS_DENIED_CODE} {expected:?}, \
-         got {} {}",
-        reply.status,
-        reply.body
-    );
-}
-
 /// One cluster-scoped call: the operation, how the model binds it under the cluster
-/// path label, the body it carries, and whether the grant for it can rest on a
-/// document attached to the TARGET cluster — the surface such a document is attached
-/// for being the one clients connect to the cluster over — so that an unresolvable
-/// target reaches no grant instead of being reported absent.
+/// path label, and the body it carries.
 struct ClusterCall {
     operation: &'static str,
     method: &'static str,
     suffix: &'static str,
     body: Option<Value>,
-    granted_only_by_the_targets_own_document: bool,
 }
 
 /// The calls rule 1 is driven over: the configuration of the surface clients connect
-/// to a cluster over and the mutations and reads of every other part of a cluster,
-/// against the management of a connection made over that surface's multi-VPC half.
+/// to a cluster over and the management of a connection made over that surface's
+/// multi-VPC half, beside the mutations and reads of every other part of a cluster.
 fn cluster_calls() -> Vec<ClusterCall> {
     vec![
         ClusterCall {
@@ -166,11 +127,6 @@ fn cluster_calls() -> Vec<ClusterCall> {
                 "currentVersion": VERSION_TOKEN,
                 "connectivityInfo": { "publicAccess": { "type": "DISABLED" } },
             })),
-            // It reconfigures the surface clients CONNECT TO the cluster over, its
-            // multi-VPC private half included — the surface a cluster's own
-            // resource-based policy is attached for — so the document that can grant
-            // it lives ON the target cluster, which an absent target carries none of.
-            granted_only_by_the_targets_own_document: true,
         },
         ClusterCall {
             operation: "RejectClientVpcConnection",
@@ -185,21 +141,18 @@ fn cluster_calls() -> Vec<ClusterCall> {
                     "ghost/vpc-0a1b2c3d",
                 ),
             })),
-            granted_only_by_the_targets_own_document: true,
         },
         ClusterCall {
             operation: "DescribeCluster",
             method: "GET",
             suffix: "",
             body: None,
-            granted_only_by_the_targets_own_document: false,
         },
         ClusterCall {
             operation: "UpdateStorage",
             method: "PUT",
             suffix: "/storage",
             body: Some(json!({ "currentVersion": VERSION_TOKEN, "volumeSizeGB": 200 })),
-            granted_only_by_the_targets_own_document: false,
         },
         ClusterCall {
             operation: "UpdateBrokerType",
@@ -209,25 +162,20 @@ fn cluster_calls() -> Vec<ClusterCall> {
                 "currentVersion": VERSION_TOKEN,
                 "targetInstanceType": "kafka.m5.xlarge",
             })),
-            granted_only_by_the_targets_own_document: false,
         },
         ClusterCall {
             operation: "ListClusterOperations",
             method: "GET",
             suffix: "/operations",
             body: None,
-            granted_only_by_the_targets_own_document: false,
         },
     ]
 }
 
-/// RULE 1: for one and the same absent target, the reported absence is the answer for
-/// every call that rests on the caller's own documents — the cluster's connectivity
-/// among them — and no grant is reached only by the call whose grant could come solely
-/// from a document attached to that cluster and whose model declares no not-found
-/// refusal.
+/// RULE 1: for one and the same absent target, the reported absence is the answer
+/// every cluster-scoped call gives — the cluster's connectivity surface among them.
 #[tokio::test]
-async fn the_refusal_for_an_absent_cluster_follows_what_could_grant_the_call() {
+async fn the_refusal_for_an_absent_cluster_is_the_absence_on_every_surface() {
     let emulator = Emulator::new();
     // A cluster this endpoint really holds, so the rows are answers about the
     // target they name rather than about a service refusing everything, and so the
@@ -304,16 +252,7 @@ async fn the_refusal_for_an_absent_cluster_follows_what_could_grant_the_call() {
                     call.body.clone(),
                 )
                 .await;
-            if call.granted_only_by_the_targets_own_document {
-                assert_reaches_no_grant(
-                    &reply,
-                    &case,
-                    &format!("kafka:{}", call.operation),
-                    target,
-                );
-            } else {
-                assert_reported_absent(&reply, &case, "clusterArn", target, RESOURCE_NOT_FOUND);
-            }
+            assert_reported_absent(&reply, &case, "clusterArn", target, RESOURCE_NOT_FOUND);
         }
     }
 }

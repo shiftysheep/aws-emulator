@@ -4,19 +4,25 @@
 //! front door.
 //!
 //! RULE under test: **a `NextToken` is opaque and carries its own position, so a read
-//! resumes only from a token it ISSUED: any other value — however exactly it is shaped like
-//! a position, and including a token another read or another endpoint issued — is refused
-//! with HTTP 400 `InvalidNextToken`, never served as a page, and each read words that
-//! refusal its own way: the reads that serve parameter VALUES name the refused value in
-//! the class's one sentence (`The following token is invalid: <the value sent>.`) while the
-//! metadata describe states the class alone.** A read that honoured a value of the right
+//! resumes only from a token it ISSUED, and only for the QUERY it issued it under: any other
+//! value — however exactly it is shaped like a position — is refused with HTTP 400
+//! `InvalidNextToken`, never served as a page. What the refusal SAYS follows from where the
+//! value came from: a value no page of this endpoint ever carried is each read's own wording
+//! (the reads that serve parameter VALUES name the refused value in the class's one sentence,
+//! `The following token is invalid: <the value sent>.`, while the metadata describe states the
+//! class alone), and a cursor that DID come from a page — of another read, or of this one under
+//! other query conditions — is refused for the query it does not fit.**
+//! A read that honoured a value of the right
 //! shape would hand a client that corrupted or reused a token the first page of a scan it
 //! was paging past, which is how a paginator loops or double-processes instead of failing
 //! fast; one that states nothing leaves a client unable to tell WHICH cursor was refused.
 //!
-//! The two wordings are the ones this plane's refusals are recorded carrying
+//! The wordings are the ones this plane's refusals are recorded carrying
 //! (`crate::state::parameter_pagination::unissued_next_token_message`,
-//! `crate::state::UNISSUED_NEXT_TOKEN`).
+//! `crate::state::UNISSUED_NEXT_TOKEN`,
+//! `crate::state::parameter_pagination::INCOMPATIBLE_QUERY_CONDITIONS`,
+//! `crate::state::parameter_pagination::INCONSISTENT_QUERY_CONDITION`). Which QUERY a cursor
+//! belongs to is `tests/all/parameter_pagination_is_bound_to_its_query.rs`'s subject.
 //!
 //! The table's rows differ along what the rule generalises over: the READ that is paged
 //! (the hierarchy read, the metadata describe, the version history), the FORM of the value
@@ -59,6 +65,17 @@ fn names_the_token(token: &str) -> Option<String> {
 fn states_no_message(_token: &str) -> Option<String> {
     None
 }
+
+/// The case whose value is a cursor ANOTHER read of this endpoint minted, which is refused
+/// for the query it does not fit rather than as a value no page carried.
+const ANOTHER_READS_CURSOR: &str = "a token another read of this endpoint issued";
+
+/// What such a cursor is refused with: fixed text, with nothing of the caller's value in it.
+const INCOMPATIBLE: &str = "NextToken is incompatible with the provided query conditions.";
+
+/// What a cursor of THIS read minted under other query conditions is refused with.
+const INCONSISTENT: &str = "Query condition is inconsistent with the one that generated this \
+     token or the records no longer exist.";
 
 /// The paginated reads of Parameter Store. Source: each operation's `paginated` trait
 /// (`smithy_query(query="operation",
@@ -187,7 +204,7 @@ async fn a_token_this_read_did_not_issue_is_refused() {
                 "abcdef".to_string(),
             ),
             ("a token of this read with a character changed".to_string(), tampered),
-            ("a token another read of this endpoint issued".to_string(), foreign_read),
+            (ANOTHER_READS_CURSOR.to_string(), foreign_read),
             ("a token another endpoint issued".to_string(), elsewhere),
         ];
 
@@ -202,18 +219,25 @@ async fn a_token_this_read_did_not_issue_is_refused() {
                 read.case,
                 read.operation
             );
-            // What the refusal SAYS is this read's own: the value reads name the token the
-            // caller sent, the metadata describe carries no message member at all.
+            // What the refusal SAYS follows from where the value came from: a cursor another
+            // read minted is refused for the query conditions it does not fit, whichever read
+            // was offered it, while a value no page of this endpoint carried is worded this
+            // read's own way — the value reads name the token the caller sent, the metadata
+            // describe carries no message member at all.
+            let states = if case == ANOTHER_READS_CURSOR {
+                Some(INCOMPATIBLE.to_string())
+            } else {
+                (read.message)(&token)
+            };
             assert_eq!(
                 refused
                     .get("Message")
                     .and_then(Value::as_str)
                     .map(str::to_string),
-                (read.message)(&token),
-                "case {:?} / {case:?}: expected {} to state {:?}, got {refused}",
+                states,
+                "case {:?} / {case:?}: expected {} to state {states:?}, got {refused}",
                 read.case,
                 read.operation,
-                (read.message)(&token)
             );
             // A modelled error of this service renders its member as `Message`, so the
             // lower-cased member of the front door's own envelope is in no such body.
@@ -284,10 +308,10 @@ async fn a_value_read_names_the_token_it_refuses() {
         }
     }
 
-    // The same sentence states a token of the version history's OWN making that names a
-    // version THIS parameter's history never served: the history of the three-version
-    // parameter hands out a cursor at version 2, and the single-version parameter could
-    // have issued no page continuing after it.
+    // A cursor of the version history's OWN making that names ANOTHER parameter's history is
+    // a cursor of this read under other query conditions: the history of the three-version
+    // parameter hands out a cursor at version 2, and offering it to the single-version
+    // parameter asks this read to resume a query it was never planned for.
     let (status, page) = call(
         &router,
         "GetParameterHistory",
@@ -309,12 +333,15 @@ async fn a_value_read_names_the_token_it_refuses() {
         &json!({ "Name": single_version, "NextToken": past_the_end }),
     )
     .await;
-    let expected = format!("The following token is invalid: {past_the_end}.");
     assert_eq!(
         (status, error_code(&refused), error_message(&refused)),
-        (400, "InvalidNextToken".to_string(), expected.clone()),
-        "case \"a cursor past this parameter's newest version\": expected 400 \
-         InvalidNextToken {expected:?}, got {status} {refused}"
+        (
+            400,
+            "InvalidNextToken".to_string(),
+            INCONSISTENT.to_string()
+        ),
+        "case \"a cursor of another parameter's history\": expected 400 InvalidNextToken \
+         {INCONSISTENT:?}, got {status} {refused}"
     );
 }
 

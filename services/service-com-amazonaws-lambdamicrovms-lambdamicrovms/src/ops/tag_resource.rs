@@ -16,6 +16,12 @@
 //! `ResourceConflictException` is therefore unused here: there is no window in which
 //! this operation has to refuse a resource it can still read.
 //!
+//! The constraints `Tags`'s own KEY shape declares are applied BEFORE the `Resource` ARN is
+//! resolved against anything ([`crate::service::map_key_constraints`]): the request boundary's
+//! validating walk never reaches a map's keys, and a request whose tag map is outside what the
+//! model admits can never succeed whatever this account holds — so it is refused for its own
+//! parameter rather than told the resource is missing.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -174,6 +180,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The constraints `Tags`'s KEY shape declares are the one class the request boundary
+        // does not reach (`crate::service::map_key_constraints`), so they are applied HERE —
+        // and FIRST, before the `Resource` ARN is resolved against anything. A request whose
+        // own tag map is outside what the model admits can never succeed, whatever this
+        // account holds, so answering such a caller the modelled not-found would send it
+        // recreating the resource instead of fixing the tag it sent.
+        if let Some(message) = crate::service::map_key_constraints::TAGS.refusal(&input.tags) {
+            return Err(TagResourceErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    r#type: None,
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(TagResourceErrorModeled::ServiceException(ServiceException {
                 r#type: None,

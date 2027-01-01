@@ -20,11 +20,12 @@
 //!    `Name`. It holds wherever a response carries either member — the create, the update,
 //!    the full read and the summary a listing reports.
 //!
-//! 3. **A URL a response hands a caller to fetch later is query-signed on the endpoint this
-//!    emulator is SERVED at.** `EstimateTemplateCost` answers the address of the estimate it
-//!    saved, so the rows drive several bases through one request path: an address that named
-//!    a fixed host would pass against only one of them, and a client following it would
-//!    leave the emulated environment.
+//! 3. **The estimate URL `EstimateTemplateCost` answers is the calculator's own, whatever
+//!    endpoint the emulator is served at.** The address names a page of the public pricing
+//!    calculator rather than a resource of this emulator, so the rows drive several served
+//!    bases through one request path: an address built from the endpoint in flight would
+//!    change with the base, and a client splitting the member on the estimate page's fragment
+//!    would find nothing.
 //!
 //! 4. **`Warnings` is a structure carrying its `UnrecognizedResourceTypes` list.** A call
 //!    that asked for unrecognized types to be treated as warnings is answered the structure
@@ -371,11 +372,11 @@ fn assert_iso8601_instant(case: &str, body: &str, member_name: &str) {
 /// The fixed text the service words a CONCLUDED generation's `StatusReason` with, as the
 /// recording carries it: the wording is a requirement of the member, so it is stated here as
 /// the expectation rather than read back out of the constant the implementation reports.
-const GENERATION_CONCLUDED: &str = "All resources complete";
+const GENERATION_CONCLUDED: &str = "Template complete";
 
-/// The bases the estimate's URL is read on: the unserved default, a loopback address with a
-/// port, a bracketed IPv6 address, and a named host — every form the emulator can be reached
-/// at.
+/// The bases the emulator is served at while the estimate is taken: the unserved default, a
+/// loopback address with a port, a bracketed IPv6 address, and a named host — every form the
+/// emulator can be reached at, none of which the answered URL may depend on.
 const SERVED_BASES: &[&str] = &[
     UNSERVED_URL_BASE,
     "https://127.0.0.1:9297",
@@ -393,27 +394,10 @@ fn router_served_at(base: &str) -> MultiServiceRouter {
     router
 }
 
-/// The DECODED value of one query parameter of `url`, or `None` where the URL carries none
-/// under that name.
-///
-/// A signed URL carries the signing fields beside the parameter the handler named, in the
-/// canonical order the signature is computed over, so the value is read by NAME rather than by
-/// position — through `form_urlencoded`, the parser behind the `url` crate, which this crate's
-/// tests already build a form body with, so nothing here hand-rolls percent-coding.
-///
-/// Shared with `estimate_template_cost.rs`, which reads the same URL's estimate id, so the two
-/// suites cannot disagree about how a published URL is taken apart.
-pub(crate) fn query_value(url: &str, name: &str) -> Option<String> {
-    let query = url.split_once('?')?.1;
-    form_urlencoded::parse(query.as_bytes())
-        .find(|(key, _)| key == name)
-        .map(|(_, value)| value.into_owned())
-}
-
 #[tokio::test]
-async fn the_estimate_url_is_published_on_the_endpoint_the_emulator_is_served_at() {
-    // Two templates, so the rows vary what is estimated as well as where the estimate is
-    // read: the address is the emulator's whatever the template declares.
+async fn the_estimate_url_is_the_calculators_whatever_endpoint_the_emulator_is_served_at() {
+    // Two templates, so the rows vary what is estimated as well as where the emulator is
+    // served: the address is the calculator's whatever the template declares.
     let templates = [
         (
             "one resource",
@@ -448,28 +432,13 @@ async fn the_estimate_url_is_published_on_the_endpoint_the_emulator_is_served_at
             );
             let url = xml_text(&body, "Url")
                 .unwrap_or_else(|| panic!("case {case:?}: expected a Url, got {body}"));
-            let expected_prefix = format!("{base}/estimate?");
+            // The base the emulator is served at is nowhere in the answer: the whole URL but
+            // the estimate's own id is the calculator's fixed form.
+            crate::estimate_template_cost::assert_calculator_url(&case, &url);
             assert!(
-                url.starts_with(&expected_prefix),
-                "case {case:?}: expected a URL under {expected_prefix:?}, got {url:?}"
-            );
-            // A URL a caller FETCHES later is query-signed, so following it reaches this
-            // emulator rather than being refused unauthenticated at its door.
-            assert!(
-                url.contains("X-Amz-Signature="),
-                "case {case:?}: expected a query-signed URL, got {url:?}"
-            );
-            let estimate = query_value(&url, "id")
-                .unwrap_or_else(|| panic!("case {case:?}: expected an id query, got {url:?}"));
-            let digits = estimate.strip_prefix("cloudformation/").unwrap_or_else(|| {
-                panic!("case {case:?}: expected the estimate id's producer segment, got {estimate:?}")
-            });
-            assert!(
-                digits.len() == 40
-                    && digits
-                        .chars()
-                        .all(|digit| digit.is_ascii_hexdigit() && !digit.is_ascii_uppercase()),
-                "case {case:?}: expected the estimate's own hexadecimal id, got {estimate:?}"
+                !url.contains(base.trim_start_matches("https://")),
+                "case {case:?}: expected an address the emulator's own base is not in, got \
+                 {url:?}"
             );
         }
     }

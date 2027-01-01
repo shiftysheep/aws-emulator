@@ -949,10 +949,10 @@ struct RefusalCase {
     code: &'static str,
 }
 
-/// The rule, on the failing side: an ARN that is not a signaling-channel ARN is the
-/// caller's mistake (`InvalidArgumentException`, 400), a well-formed ARN no channel
-/// carries is a missing resource (`ResourceNotFoundException`, 404), and a client the
-/// channel does not admit is `InvalidClientException` (400).
+/// The rule, on the failing side: an ARN that is not a Kinesis Video resource ARN is the
+/// caller's mistake (`InvalidArgumentException`, 400), a well-formed ARN whose channel name
+/// no channel carries is a missing resource (`ResourceNotFoundException`, 404), and a client
+/// the channel does not admit is `InvalidClientException` (400).
 #[tokio::test]
 async fn get_ice_server_config_refuses_what_the_registry_cannot_serve() {
     const REGISTERED: &str =
@@ -1003,10 +1003,13 @@ async fn get_ice_server_config_refuses_what_the_registry_cannot_serve() {
             code: "InvalidArgumentException",
         },
         RefusalCase {
+            // The resource-type word is not a segment this data plane resolves a channel by
+            // (`crate::channel_resolution_by_name` spans that rule), so such an ARN is read
+            // for its channel NAME — and no channel of that name exists.
             case: "a Kinesis Video ARN for a resource that is not a signaling channel",
             body: r#"{"ChannelARN":"arn:aws:kinesisvideo:us-east-1:123456789012:stream/demo-stream/1700000000"}"#,
-            status: 400,
-            code: "InvalidArgumentException",
+            status: 404,
+            code: "ResourceNotFoundException",
         },
         RefusalCase {
             case: "no ChannelARN at all",
@@ -1238,10 +1241,12 @@ async fn send_alexa_offer_to_master_refuses_what_it_cannot_deliver() {
             code: "InvalidArgumentException",
         },
         RefusalCase {
+            // As on the viewer route: the resource-type word is not a segment a channel is
+            // resolved by, so this ARN names the channel `demo-stream`, which nobody created.
             case: "a Kinesis Video ARN for a resource that is not a signaling channel",
             body: r#"{"ChannelARN":"arn:aws:kinesisvideo:us-east-1:123456789012:stream/demo-stream/1","SenderClientId":"alexa-1","MessagePayload":"eA=="}"#,
-            status: 400,
-            code: "InvalidArgumentException",
+            status: 404,
+            code: "ResourceNotFoundException",
         },
         RefusalCase {
             case: "no SenderClientId",
@@ -1375,12 +1380,12 @@ async fn send_alexa_offer_to_master_answers_with_no_answer_when_no_master_does()
 
 /// How this data plane WORDS a `ChannelARN` it cannot serve, on both routes.
 ///
-/// The rule: a well-formed ARN for a channel that does not exist is 404
-/// `ResourceNotFoundException` `"<channelName> channel does not exist !"` — the channel
-/// NAME out of the request's ARN and nothing else of it — and a value that is not a
-/// signaling-channel ARN is 400 `InvalidArgumentException` `"Invalid Channel ARN !"`, fixed
-/// text with no request value in it, whether the request boundary refuses it against the
-/// modelled `@pattern` or the handler refuses it after parsing.
+/// The rule: a well-formed ARN whose channel-NAME segment names no channel this registry
+/// holds is 404 `ResourceNotFoundException` `"<channelName> channel does not exist !"` — the
+/// channel NAME out of the request's ARN and nothing else of it — and a value that is not a
+/// Kinesis Video resource ARN at all is 400 `InvalidArgumentException` `"Invalid Channel ARN
+/// !"`, fixed text with no request value in it, whether the request boundary refuses it
+/// against the modelled `@pattern` or the handler refuses it after parsing.
 ///
 /// The rows span both operations, several channel names, a channel that was deleted, both
 /// refusal paths for a malformed value, and ARN forms whose region, account, partition and
@@ -1431,14 +1436,15 @@ async fn channel_resolution_refusals_are_worded_as_the_service_words_them() {
             "was-here channel does not exist !".to_string(),
         ),
         (
-            // Inside the modelled `@pattern`, so the boundary admits it and the handler
-            // refuses it: a Kinesis Video ARN that is not a signaling channel's.
+            // Inside the modelled `@pattern`, and the resource-type word is not a segment a
+            // channel is resolved by (`crate::channel_resolution_by_name`), so this ARN names
+            // the channel its NAME segment names — one nobody created.
             "an ARN of another Kinesis Video resource type",
             "arn:aws:kinesisvideo:us-east-1:123456789012:stream/demo-stream/1700000000"
                 .to_string(),
-            400,
-            "InvalidArgumentException",
-            "Invalid Channel ARN !".to_string(),
+            404,
+            "ResourceNotFoundException",
+            "demo-stream channel does not exist !".to_string(),
         ),
         (
             // Inside every modelled BOUND, and the modelled `@pattern` is not applied to a

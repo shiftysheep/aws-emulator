@@ -246,7 +246,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             }
         })?;
-        let Some(execution) = record.durable_executions.get_mut(&name) else {
+        if !record.durable_executions.contains_key(&name) {
             return Err(StopDurableExecutionErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     r#type: None,
@@ -256,12 +256,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
-        };
+        }
+        // Which function record holds the execution, so the stop can reach the children its
+        // chained invocations started ([`crate::state::stop_durable_execution_chain`]).
+        let function_key = record.config.name.clone();
 
         // "The timestamp when the execution was stopped": the instant the execution
         // ended, which is this call's for the execution it stopped and the earlier one
-        // for an execution that had already ended.
-        let stopped = execution.stop(input.error, now);
+        // for an execution that had already ended. "Any in-progress operations are
+        // terminated", so the chained invocations this execution was waiting on are cut off
+        // and the child executions they started are stopped with it, for the same reason and
+        // at the same instant.
+        let stopped = crate::state::stop_durable_execution_chain(
+            &mut store,
+            &function_key,
+            &name,
+            input.error,
+            &region,
+            now,
+        );
         drop(store);
         // The stop is a status the execution MOVED INTO, so the account's default event bus
         // is owed one event reporting it: it is recorded with no store guard held, and the

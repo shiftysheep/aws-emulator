@@ -319,14 +319,16 @@ fn a_cluster_network_is_admitted_on_what_ec2_reports_for_it() {
                     "case {case:?}: expected 400 {INVALID_PARAMETER}, got {answer:?}"
                 );
                 let message = answer.message();
-                assert!(
-                    message.starts_with(&format!("The subnet ID '{doomed}' does not exist")),
-                    "case {case:?}: the refusal must name the subnet that does not exist, \
-                     got {message:?}"
+                assert_eq!(
+                    message,
+                    format!("The subnet ID '{doomed}' does not exist"),
+                    "case {case:?}: the refusal must be EKS's own sentence naming the subnet \
+                     that does not exist, got {message:?}"
                 );
                 assert!(
-                    message.contains(EC2_NOT_FOUND_CODE),
-                    "case {case:?}: the refusal must carry the answer EC2 gave, got {message:?}"
+                    !message.contains(EC2_NOT_FOUND_CODE),
+                    "case {case:?}: the refusal must carry no inner-call diagnostic, \
+                     got {message:?}"
                 );
                 assert_ne!(
                     message, TWO_AZS,

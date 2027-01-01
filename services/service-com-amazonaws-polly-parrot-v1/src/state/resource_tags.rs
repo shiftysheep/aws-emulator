@@ -71,6 +71,16 @@ pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
 /// lexicon.
 pub const TAGGED_RESOURCE_TYPES: [&str; 1] = [RESOURCE_TYPE_LEXICON];
 
+/// Every resource type of this service that HOLDS tags, whoever set them: the lexicon and
+/// the custom voice.
+///
+/// Wider than [`TAGGED_RESOURCE_TYPES`], which is the set the three tagging operations read
+/// an ARN as, and for a different question: what a resource's tags ANSWER, rather than which
+/// ARN those operations address. The authorization gate asks the wider question, because
+/// `aws:ResourceTag/<key>` is answered from the tags a resource holds whichever operation
+/// addresses it ([`crate::service::authorization`]).
+pub const TAGGABLE_RESOURCE_TYPES: [&str; 2] = [RESOURCE_TYPE_LEXICON, RESOURCE_TYPE_VOICE];
+
 /// How the model spells the member every tagging operation carries the ARN in, which is
 /// the name its refusal states and the name the modelled `fields` list carries.
 pub const RESOURCE_ARN_MEMBER: &str = "ResourceArn";
@@ -105,12 +115,27 @@ pub fn addressed_resource(
     arn: &str,
     region: &str,
 ) -> Result<AddressedResource, UnaddressableResourceArn> {
+    addressed_resource_of_type(arn, region, &TAGGED_RESOURCE_TYPES)
+}
+
+/// The same reading, over the resource types `types` rather than the ones the tagging
+/// operations address.
+///
+/// The ONE reading of an ARN of this service, so a caller asking about a wider set of
+/// resource types ([`TAGGABLE_RESOURCE_TYPES`]) reads the account, the Region, the vendor
+/// and the id by the same rules the tagging operations do.
+pub fn addressed_resource_of_type(
+    arn: &str,
+    region: &str,
+    types: &[&'static str],
+) -> Result<AddressedResource, UnaddressableResourceArn> {
     let parsed = ::service_common::arn::parse(arn).ok_or(UnaddressableResourceArn::Malformed)?;
     if parsed.vendor != ARN_VENDOR {
         return Err(UnaddressableResourceArn::Malformed);
     }
-    let resource_type = TAGGED_RESOURCE_TYPES
-        .into_iter()
+    let resource_type = types
+        .iter()
+        .copied()
         .find(|tagged| *tagged == parsed.resource_type())
         .ok_or(UnaddressableResourceArn::Malformed)?;
     // Every ARN this service mints writes the resource as `<type>/<id>`, so the id is

@@ -13,19 +13,20 @@
 //!    same attribute class — a number outside a published range, text of the wrong form —
 //!    carries the sentence alone.** The clause is the only thing that tells those classes apart
 //!    on the wire, since all of them share the code, the status and the leading sentence.
-//! 2. **A request carrying several faulty attributes is refused for the SAME one whichever ORDER
-//!    it wrote them in**, on the create and on the write to a queue that already exists alike, and
-//!    a refused write leaves the queue exactly as it was. Which one it is follows the CLASS of each
-//!    fault: a value outside a published value set, then (on a write) text no value of the
-//!    attribute's form could be read in, then a value read and found ABOVE the largest its
-//!    attribute takes standing in one band with a name the call does not have — the two settled
-//!    between the attribute names themselves — then (on a create) that unreadable text, then a
-//!    value read and found BELOW the smallest, and last the one change no queue admits; and within
-//!    one class the attribute the model lists first.
-//! 3. **Two classes stand at the ends of that order**: a value the attribute's published value
-//!    set does not hold is answered ahead of every other entry, and the one change no queue
-//!    admits (the queue-type designator on a queue that carries it) after all of them — wherever
-//!    in the map either was written.
+//! 2. **A request carrying several faulty attributes is refused for ONE of them, and which one
+//!    follows the WALK the call makes over the map**: a value outside a published value set is
+//!    answered ahead of every other entry and the one change no queue admits after all of them,
+//!    and between those ends a CREATE walks the attributes in a FIXED order — a number above the
+//!    largest its attribute takes, then text no number of that attribute's form could be read in,
+//!    then a name the call does not have, then the forms it read no value in at all, then a number
+//!    below the smallest — so a create answers the same attribute whichever ORDER its keys were
+//!    written in, with the attribute whose name comes first inside one step of the walk.
+//! 3. **A WRITE to a queue that already exists walks the entries in the order the REQUEST wrote
+//!    them**, so the same pair written the other way round is answered for the other attribute;
+//!    only the steps that stand apart from that walk — an attribute of the FIFO kind of queue, a
+//!    number below the smallest its attribute takes, the dead-letter policy document, and the
+//!    queue-type designator — are answered by the walk rather than by the sequence. A refused
+//!    write leaves the queue exactly as it was.
 //!
 //! The tables span what each rule generalises over rather than one example: every attribute
 //! that publishes a value set and several values outside each, every value-fault class beside
@@ -272,11 +273,35 @@ const UNREADABLE_FLAG: Entry = Entry {
     code: INVALID_ATTRIBUTE_VALUE,
     message: refused_value,
 };
+/// The same fault on a flag EVERY queue carries, beside [`UNREADABLE_FLAG`], which "applies only
+/// to FIFO (first-in-first-out) queues".
+const UNREADABLE_MANAGED_FLAG: Entry = Entry {
+    name: "SqsManagedSseEnabled",
+    value: "maybe",
+    code: INVALID_ATTRIBUTE_VALUE,
+    message: refused_value,
+};
 const UNREADABLE_DOCUMENT: Entry = Entry {
     name: "Policy",
     value: "not-json",
     code: INVALID_ATTRIBUTE_VALUE,
     message: refused_value,
+};
+/// The two documents whose own documentation defines the value MEMBER BY MEMBER, so each states
+/// the form its document takes in the `Reason:` clause: the DEAD-LETTER policy, which names the
+/// queue a link would be made to, and the permission document, which names the queues a link may
+/// be made from.
+const UNREADABLE_DEAD_LETTER_DOCUMENT: Entry = Entry {
+    name: "RedrivePolicy",
+    value: "not-json",
+    code: INVALID_ATTRIBUTE_VALUE,
+    message: dead_letter_document_form,
+};
+const UNREADABLE_PERMISSION_DOCUMENT: Entry = Entry {
+    name: "RedriveAllowPolicy",
+    value: "not-json",
+    code: INVALID_ATTRIBUTE_VALUE,
+    message: permission_document_form,
 };
 /// Values that WERE read and then fell outside a bound the attribute publishes.
 const OUT_OF_RANGE_WAIT: Entry = Entry {
@@ -309,53 +334,116 @@ fn unknown_name(name: &str) -> String {
     format!("Unknown Attribute {name}.")
 }
 
+/// The sentence a value no DEAD-LETTER policy document could be read in carries, and the one the
+/// permission document carries for the same fault \u{2014} each as that attribute states its document's
+/// form, written out here rather than imported.
+fn dead_letter_document_form(attribute: &str) -> String {
+    format!("Invalid value for the parameter {attribute}. Reason: Redrive policy is not a valid JSON map.")
+}
+
+fn permission_document_form(attribute: &str) -> String {
+    format!(
+        "Invalid value for the parameter {attribute}. Reason: Amazon SQS can't create the redrive \
+         allow policy, as it\u{2019}s in an unsupported format."
+    )
+}
+
 /// The rule the queue-type designator's refusal states on a queue that carries it: the kind is
 /// settled when the queue is made.
 fn unchangeable_queue_type(attribute: &str) -> String {
     format!("Invalid value for the parameter {attribute}. Reason: Modifying queue type is not supported.")
 }
 
-/// Rule 2's rows for the WRITE: pairs of faults, each spanning two of the classes a request can
-/// carry, with the attribute a write is refused for — the earlier CLASS of the two, and within one
-/// band the attribute whose NAME comes first. The answer is the same whichever order the request
-/// wrote the pair in.
-const WRITTEN_PAIRS: &[(Entry, Entry, &str)] = &[
-    // The unrecognised name stands in the band of a value above the largest its attribute takes,
-    // and comes before it by name ...
-    (UNKNOWN_BOGUS, OUT_OF_RANGE_WAIT, UNKNOWN_BOGUS.name),
-    // ... but a write judges text it could not read at all ahead of that band ...
-    (UNKNOWN_BOGUS, UNREADABLE_NUMBER, UNREADABLE_NUMBER.name),
-    (UNREADABLE_DOCUMENT, OUT_OF_RANGE_DELAY, UNREADABLE_DOCUMENT.name),
-    (UNREADABLE_NUMBER, OUT_OF_RANGE_DELAY, UNREADABLE_NUMBER.name),
-    (UNREADABLE_FLAG, OUT_OF_RANGE_RETENTION, UNREADABLE_FLAG.name),
-    // ... and a value below the smallest its attribute takes after it.
+/// Rule 3's rows for the WRITE: pairs of faults, each spanning two of the steps a request can
+/// carry, with the attribute a write is refused for when the row's FIRST entry is written first
+/// and when it is written second. A pair whose two faults fall in the SAME step of the walk is
+/// answered for whichever of them the request wrote first, so the two orders answer differently; a
+/// pair spanning two steps is answered for the earlier step in both orders.
+const WRITTEN_PAIRS: &[(Entry, Entry, WrittenAnswer)] = &[
+    // One step: the sequence decides, so the two orders answer differently.
+    (UNKNOWN_BOGUS, OUT_OF_RANGE_WAIT, WrittenAnswer::WhicheverIsFirst),
+    (UNKNOWN_BOGUS, UNREADABLE_NUMBER, WrittenAnswer::WhicheverIsFirst),
+    (
+        UNREADABLE_DOCUMENT,
+        OUT_OF_RANGE_DELAY,
+        WrittenAnswer::WhicheverIsFirst,
+    ),
+    (
+        UNREADABLE_NUMBER,
+        OUT_OF_RANGE_DELAY,
+        WrittenAnswer::WhicheverIsFirst,
+    ),
+    // A value read and found BELOW the smallest its attribute takes stands in a later step than
+    // text no value could be read in and than a name the call does not have, so it is answered in
+    // neither order ...
+    (
+        UNREADABLE_FLAG,
+        OUT_OF_RANGE_RETENTION,
+        WrittenAnswer::Always(UNREADABLE_FLAG.name),
+    ),
     (
         UNKNOWN_REPORTED_ONLY,
         OUT_OF_RANGE_RETENTION,
-        UNKNOWN_REPORTED_ONLY.name,
+        WrittenAnswer::Always(UNKNOWN_REPORTED_ONLY.name),
+    ),
+    // ... and an attribute that applies only to the FIFO kind of queue stands in a later step than
+    // the attributes every queue carries, however early the request wrote it.
+    (
+        UNREADABLE_FLAG,
+        UNREADABLE_MANAGED_FLAG,
+        WrittenAnswer::Always(UNREADABLE_MANAGED_FLAG.name),
+    ),
+    (
+        UNREADABLE_FLAG,
+        OUT_OF_RANGE_WAIT,
+        WrittenAnswer::Always(OUT_OF_RANGE_WAIT.name),
+    ),
+    // The dead-letter policy's document is judged where the dead-letter LINK is judged, after every
+    // entry judged on its own text — the permission document included.
+    (
+        UNREADABLE_DEAD_LETTER_DOCUMENT,
+        UNREADABLE_PERMISSION_DOCUMENT,
+        WrittenAnswer::Always(UNREADABLE_PERMISSION_DOCUMENT.name),
+    ),
+    (
+        UNREADABLE_DEAD_LETTER_DOCUMENT,
+        UNREADABLE_DOCUMENT,
+        WrittenAnswer::Always(UNREADABLE_DOCUMENT.name),
     ),
 ];
 
-/// Rule 2 on the WRITE path: a write to a queue that already exists is refused for the attribute
-/// the rule names, with that entry's own status, code and sentence, whichever order the request
-/// wrote the pair in — and a refused write changes nothing about the queue.
+/// What a row expects of the two orders it is driven in.
+enum WrittenAnswer {
+    /// Both entries stand in ONE step of the walk, so the entry written FIRST is answered.
+    WhicheverIsFirst,
+    /// The two stand in different steps, so the same attribute is answered in either order.
+    Always(&'static str),
+}
+
+/// Rule 3 on the WRITE path: a write to a queue that already exists is refused for the attribute
+/// the walk names, with that entry's own status, code and sentence — the entry the request wrote
+/// first where both stand in one step of the walk, and the earlier step's entry where they do not —
+/// and a refused write changes nothing about the queue.
 #[tokio::test]
-async fn a_write_answers_the_same_attribute_in_either_key_order() {
-    for (row, (left, right, answered)) in WRITTEN_PAIRS.iter().enumerate() {
-        let expected = [left, right]
-            .into_iter()
-            .find(|entry| entry.name == *answered)
-            .expect("the answered attribute is one of the pair");
+async fn a_write_answers_the_attribute_its_walk_over_the_map_reaches_first() {
+    for (row, (left, right, answer)) in WRITTEN_PAIRS.iter().enumerate() {
         let router = emulator();
         let url = create_ok(&router, &format!("written-{row}.fifo"), &fifo_attributes(&[])).await;
         let before = all_attributes(&router, &url).await;
         for (first, second) in [(left, right), (right, left)] {
+            let expected = match answer {
+                WrittenAnswer::WhicheverIsFirst => first,
+                WrittenAnswer::Always(name) => [left, right]
+                    .into_iter()
+                    .find(|entry| entry.name == *name)
+                    .expect("the answered attribute is one of the pair"),
+            };
             let (status, parsed) = set_in_order(&router, &url, &[first, second]).await;
             assert_eq!(
                 (status, error_code(&parsed).as_str(), message_of(&parsed)),
                 expected.refusal(),
-                "case SetQueueAttributes {}={} before {}={}: expected {} whichever order the pair \
-                 was written in, got {status} with {parsed}",
+                "case SetQueueAttributes {}={} before {}={}: expected {}, got {status} with \
+                 {parsed}",
                 first.name,
                 first.value,
                 second.name,
@@ -425,37 +513,38 @@ async fn a_write_answers_an_unsupported_value_first_and_the_queue_type_last() {
     }
 }
 
-/// Rule 2's rows for the CREATE: the same pairs supplied to a create, with the attribute THAT call
-/// is refused for. The two calls part company over one pair of classes — a create answers the
-/// value it READ and found above the largest its attribute takes ahead of text it could not read,
-/// a write the other way round — and agree everywhere else.
+/// Rule 2's rows for the CREATE: pairs of faults spanning the steps of the create's own walk, with
+/// the attribute THAT call is refused for in EITHER key order — a value read and found above the
+/// largest its attribute takes, then text no number of the attribute's form could be read in, then
+/// a name the call does not have, then the forms it read no value in at all, then a value below the
+/// smallest, with the attribute whose name comes first inside one step.
 const CREATED_PAIRS: &[(Entry, Entry, &str)] = &[
-    // A name the call does not have is judged ahead of text no value of that attribute could be
-    // read from ...
-    (UNKNOWN_BOGUS, UNREADABLE_NUMBER, UNKNOWN_BOGUS.name),
+    // A number above the largest its attribute takes is judged ahead of every other step ...
+    (UNKNOWN_BOGUS, OUT_OF_RANGE_WAIT, OUT_OF_RANGE_WAIT.name),
+    (UNREADABLE_DOCUMENT, OUT_OF_RANGE_DELAY, OUT_OF_RANGE_DELAY.name),
+    (UNREADABLE_NUMBER, OUT_OF_RANGE_DELAY, OUT_OF_RANGE_DELAY.name),
+    // ... then text no number of that attribute's form could be read in, ahead of a name the call
+    // does not have ...
+    (UNKNOWN_BOGUS, UNREADABLE_NUMBER, UNREADABLE_NUMBER.name),
+    // ... which is itself ahead of the forms the create read no value in at all ...
     (UNKNOWN_BOGUS, UNREADABLE_DOCUMENT, UNKNOWN_BOGUS.name),
-    // ... stands in the band of a value above the largest its attribute takes, where the names
-    // settle it ...
-    (UNKNOWN_BOGUS, OUT_OF_RANGE_WAIT, UNKNOWN_BOGUS.name),
-    // ... and ahead of a value below the smallest.
+    (UNKNOWN_BOGUS, UNREADABLE_FLAG, UNKNOWN_BOGUS.name),
+    // ... and ahead of a value below the smallest its attribute takes.
     (
         UNKNOWN_REPORTED_ONLY,
         OUT_OF_RANGE_RETENTION,
         UNKNOWN_REPORTED_ONLY.name,
     ),
-    // A value above the largest, ahead of a document that is no document, which is where the
-    // create and the write part company.
-    (UNREADABLE_DOCUMENT, OUT_OF_RANGE_DELAY, OUT_OF_RANGE_DELAY.name),
     // Text that could not be read, ahead of a value below the smallest.
     (UNREADABLE_FLAG, OUT_OF_RANGE_RETENTION, UNREADABLE_FLAG.name),
-    // Two faults of ONE class: the attribute the model lists first — the delay ahead of the
+    // Two faults of ONE step: the attribute whose name comes first — the delay ahead of the
     // receive wait.
     (
         OUT_OF_RANGE_DELAY,
         OUT_OF_RANGE_WAIT,
         OUT_OF_RANGE_DELAY.name,
     ),
-    // And a value outside a published value set ahead of every other class.
+    // And a value outside a published value set ahead of every other step.
     (UNSUPPORTED_SCOPE, UNREADABLE_DOCUMENT, UNSUPPORTED_SCOPE.name),
     (UNSUPPORTED_SCOPE, OUT_OF_RANGE_DELAY, UNSUPPORTED_SCOPE.name),
 ];
@@ -501,17 +590,16 @@ const FIFO_DESIGNATOR: Entry = Entry {
     message: refused_value,
 };
 
-/// Rule 2 over a map of THREE faults: every one of the six orders the request can write them in
-/// draws the SAME refusal — the attribute the rule names for that call — so a caller re-ordering
-/// its own map never changes the answer.
+/// Rule 2 over a map of THREE faults on the CREATE: every one of the six orders the request can
+/// write them in draws the SAME refusal — the attribute the create's walk reaches first — so a
+/// caller re-ordering its own map never changes the answer.
 #[tokio::test]
-async fn three_faults_answer_the_same_attribute_in_every_key_order() {
-    // (the three entries, the attribute a WRITE answers, the attribute a CREATE answers)
-    let rows: &[([&Entry; 3], &str, &str)] = &[
+async fn three_faults_answer_the_same_attribute_in_every_create_key_order() {
+    // (the three entries, the attribute the create answers)
+    let rows: &[([&Entry; 3], &str)] = &[
         (
             [&UNKNOWN_BOGUS, &UNREADABLE_FLAG, &OUT_OF_RANGE_DELAY],
-            UNREADABLE_FLAG.name,
-            UNKNOWN_BOGUS.name,
+            OUT_OF_RANGE_DELAY.name,
         ),
         (
             [
@@ -519,26 +607,15 @@ async fn three_faults_answer_the_same_attribute_in_every_key_order() {
                 &OUT_OF_RANGE_RETENTION,
                 &UNKNOWN_REPORTED_ONLY,
             ],
-            UNREADABLE_DOCUMENT.name,
             UNKNOWN_REPORTED_ONLY.name,
         ),
         (
             [&UNREADABLE_NUMBER, &OUT_OF_RANGE_WAIT, &UNKNOWN_BOGUS],
-            UNREADABLE_NUMBER.name,
-            UNKNOWN_BOGUS.name,
+            OUT_OF_RANGE_WAIT.name,
         ),
     ];
-    // The six orders of three entries.
-    const ORDERS: &[[usize; 3]] = &[
-        [0, 1, 2],
-        [0, 2, 1],
-        [1, 0, 2],
-        [1, 2, 0],
-        [2, 0, 1],
-        [2, 1, 0],
-    ];
 
-    for (row, (entries, written_answer, created_answer)) in rows.iter().enumerate() {
+    for (row, (entries, created_answer)) in rows.iter().enumerate() {
         let answered = |name: &str| {
             entries
                 .iter()
@@ -546,24 +623,14 @@ async fn three_faults_answer_the_same_attribute_in_every_key_order() {
                 .expect("the answered attribute is one of the three")
                 .refusal()
         };
-        let router = emulator();
-        let url = create_ok(&router, &format!("orders-{row}.fifo"), &fifo_attributes(&[])).await;
         for (index, order) in ORDERS.iter().enumerate() {
+            let router = emulator();
             let map: Vec<&Entry> = order.iter().map(|place| entries[*place]).collect();
             let names = map
                 .iter()
                 .map(|entry| entry.name)
                 .collect::<Vec<_>>()
                 .join(",");
-
-            let (status, parsed) = set_in_order(&router, &url, &map).await;
-            assert_eq!(
-                (status, error_code(&parsed).as_str(), message_of(&parsed)),
-                answered(written_answer),
-                "case SetQueueAttributes {names}: expected {written_answer} in every key order, \
-                 got {status} with {parsed}"
-            );
-
             let mut created_map = vec![&FIFO_DESIGNATOR];
             created_map.extend(map.iter().copied());
             let (status, parsed) = create_in_order(
@@ -581,6 +648,43 @@ async fn three_faults_answer_the_same_attribute_in_every_key_order() {
         }
     }
 }
+
+/// Rule 3 over a map of THREE faults that all stand in ONE step of the WRITE's walk — a name the
+/// call does not have, text no number could be read in and a number above the largest its attribute
+/// takes: each of the six orders is answered for the entry THAT order wrote first.
+#[tokio::test]
+async fn three_faults_of_one_step_answer_the_entry_a_write_reaches_first() {
+    let entries: [&Entry; 3] = [&UNKNOWN_BOGUS, &UNREADABLE_NUMBER, &OUT_OF_RANGE_DELAY];
+    let router = emulator();
+    let url = create_ok(&router, "written-orders.fifo", &fifo_attributes(&[])).await;
+    for order in ORDERS {
+        let map: Vec<&Entry> = order.iter().map(|place| entries[*place]).collect();
+        let names = map
+            .iter()
+            .map(|entry| entry.name)
+            .collect::<Vec<_>>()
+            .join(",");
+        let expected = map[0];
+        let (status, parsed) = set_in_order(&router, &url, &map).await;
+        assert_eq!(
+            (status, error_code(&parsed).as_str(), message_of(&parsed)),
+            expected.refusal(),
+            "case SetQueueAttributes {names}: expected {}, the entry written first, got {status} \
+             with {parsed}",
+            expected.name
+        );
+    }
+}
+
+/// The six orders of three entries.
+const ORDERS: &[[usize; 3]] = &[
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+];
 
 /// `SetQueueAttributes` for `url` whose `Attributes` map is written in exactly the order `entries`
 /// gives, through the shared raw-body poster ([`super::support::set_attributes_in_order`]).

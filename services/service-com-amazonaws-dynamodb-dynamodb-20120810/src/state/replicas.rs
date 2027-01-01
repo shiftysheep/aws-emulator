@@ -1399,6 +1399,10 @@ impl Table {
             // ([`ComAmazonawsDynamodbDynamodb20120810State::apply_consistency_configuration`]),
             // which reaches this table once it is in the group.
             multi_region_consistency: None,
+            // The group's settings-replication mode is the SOURCE table's: a replica joins
+            // the group this table is the first regional table of, so it carries the mode
+            // that table carries.
+            settings_replication_mode: self.settings_replication_mode.clone(),
             witnesses: Vec::new(),
             // Encryption is settled per regional table: the replica's own key is the one
             // its `Create` action named, as KMS resolved it ([`resolve_replica_keys`]), in

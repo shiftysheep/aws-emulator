@@ -540,18 +540,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "Unique, case-sensitive identifier that you provide to ensure the idempotency of
-        // the request" (`$ClientToken`). The model puts no `@length` on it and the store
-        // keeps it for the process's lifetime, so the bound this crate holds every client
-        // token to is enforced here.
-        if input
-            .client_token
-            .as_ref()
-            .is_some_and(|token| token.chars().count() > state::MAX_CLIENT_TOKEN_CHARS)
-        {
-            return Err(state::invalid_parameter_value(format!(
-                "clientToken accepts at most {max} characters",
-                max = state::MAX_CLIENT_TOKEN_CHARS,
-            )));
+        // the request" (`$ClientToken`), which the API's own "Ensuring idempotency" guide
+        // bounds at 64 ASCII characters ([`state::MAX_CLIENT_TOKEN_CHARS`]). The model puts no
+        // `@length` on it and the store keeps it for the process's lifetime, so the bound is
+        // enforced here — in the sentence THIS operation is recorded answering for a token
+        // outside it, which is the one clause EC2's request-parameter layer words for a value
+        // outside the form its parameter takes
+        // ([`state::invalid_parameter_format`]): the token the request sent, the parameter's
+        // own path, and the fixed `has an invalid format`.
+        if let Some(token) = input.client_token.as_deref() {
+            if token.chars().count() > state::MAX_CLIENT_TOKEN_CHARS {
+                return Err(state::invalid_parameter_format(
+                    &state::parameter_path(CLIENT_TOKEN_MEMBER),
+                    &state::echoed_resource_id(token),
+                ));
+            }
         }
 
         // "The tags to apply to the flow logs" (`$TagSpecifications`) — the shared reader
@@ -879,6 +882,11 @@ fn store_admits_flow_logs(
 /// The member a request names the destination options with (`$DestinationOptions`), as a
 /// refusal that names the member spells it — the request's own spelling.
 const DESTINATION_OPTIONS_MEMBER: &str = "DestinationOptions";
+
+/// The member a request carries its idempotency token under (`$ClientToken`), as the
+/// request-parameter layer paths it: the member's own wire name, which that layer lower-cases
+/// the initial of ([`state::parameter_path`]).
+const CLIENT_TOKEN_MEMBER: &str = "ClientToken";
 
 /// The name the request-parameter layer paths the `ResourceIds` list by: the WIRE name the
 /// request sends its entries under (`ResourceId.N`), which is what that layer reads.

@@ -50,6 +50,34 @@ pub const CORE_NETWORK_ENDPOINT_DNS_IP_RESOURCE: &str = "core-network-endpoint-d
 /// The member a refusal about a request's IP address entries attributes itself to.
 const IP_ADDRESSES_MEMBER: &str = "ipAddresses";
 
+/// The member carrying the core network an endpoint attaches to.
+pub const CORE_NETWORK_ARN_MEMBER: &str = "coreNetworkArn";
+
+/// Whether `arn` names NO core network of this account — the one answer that refuses a
+/// request naming one ([`core_network_not_found`]).
+///
+/// A core network is ANOTHER service's resource, so the question is put to the service that
+/// owns core networks on this engine, which answers it off its own live store
+/// (`::service_common::core_networks`). Where no service on this engine owns core networks
+/// there is nothing to resolve the reference against, so the reference is kept as supplied
+/// and the request goes on — the position this service was in before any owner existed.
+pub fn core_network_absent<Eng: Send + Sync + 'static>(engine: &Eng, arn: &str) -> bool {
+    ::service_common::core_networks::CoreNetworkRegister::of(engine)
+        .is_some_and(|register| register.names_no_core_network(arn))
+}
+
+/// The sentence refusing a `coreNetworkArn` that names no core network, with the ARN the
+/// request supplied stated verbatim.
+///
+/// Answered as the modelled `ValidationException`'s HTTP 400 carrying this SENTENCE ALONE
+/// (`crate::scaffolded::Scaffolded::validation`), which is the body a recorded refusal of this
+/// class carries: the member's own value is already named in the sentence, so the shape's
+/// `reason` and `fieldList` — which this service does state for a field it refuses on its FORM
+/// ([`super::unusable_resource_reference`]) — are not part of this one.
+pub fn core_network_not_found(arn: &str) -> String {
+    format!("[GR-ERR11000] Core network not found for ARN: {arn}.")
+}
+
 /// The member a refusal about an update's IP address changes attributes itself to.
 const UPDATE_IP_ADDRESSES_MEMBER: &str = "updateIpAddresses";
 

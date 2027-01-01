@@ -620,6 +620,17 @@ const SIGKILL_NUMBER: i32 = 9;
 /// [`EXIT_SIGNAL_BASE`] plus [`SIGKILL_NUMBER`].
 pub const OUT_OF_MEMORY_KILL_STATUS: i32 = EXIT_SIGNAL_BASE + SIGKILL_NUMBER;
 
+/// The status a container ends with when the runtime KILLED it for not exiting on the
+/// termination signal: the agent sends that signal, and where the container does not "exit
+/// normally on its own" inside the window `ContainerDefinition$stopTimeout` gives it, the runtime
+/// kills it — a `SIGKILL` no handler of the program can intercept, so the status is
+/// [`EXIT_SIGNAL_BASE`] plus [`SIGKILL_NUMBER`], the same status every other kill of a container
+/// carries ([`OUT_OF_MEMORY_KILL_STATUS`]).
+///
+/// It is what tells a container that honoured the signal from one that could not: the status of
+/// the signal ITSELF ([`SIGTERM_NUMBER`]) is the status of a container that exited ON it.
+pub const STOP_TIMEOUT_KILL_STATUS: i32 = EXIT_SIGNAL_BASE + SIGKILL_NUMBER;
+
 /// `Container$reason` of a container the runtime killed for going past its memory limit, in
 /// the container runtime's own words for that kill — the same sentence the agent reports for
 /// one (`SubmitContainerStateChange`'s `reason`), beside the exit status above. Fixed text
@@ -1450,6 +1461,20 @@ pub struct ContainerShell {
     declined_command: Option<String>,
     /// Whether the termination signal has arrived and its handler has not run yet.
     pending_term: bool,
+    /// Whether the termination signal arrived while the program was inside a wait of a
+    /// FOREGROUND COMMAND of its own, so the program had not finished what it was running when
+    /// the signal reached the container ([`ContainerShell::run_sleep`]). A shell waiting on a
+    /// foreground command does not take the signal until that command ends, so such a program
+    /// does not exit on the signal at all — which is what the runtime's kill ends instead
+    /// ([`STOP_TIMEOUT_KILL_STATUS`]). A program that is itself what the signal reaches — a
+    /// server holding the container up, a session between commands — takes it and ends ON it.
+    pub(super) signalled_in_wait: bool,
+    /// Whether the program asked for the termination signal to be IGNORED and so goes on
+    /// running after it arrives: it exits on the signal no more than one still inside a wait
+    /// does, so the runtime kills it ([`STOP_TIMEOUT_KILL_STATUS`]) where it was inside a
+    /// foreground command of its own at the time and reached no end before the kill window
+    /// passed.
+    ignored_term: bool,
     /// Whether the termination handler is running, so the checkpoint inside it does not
     /// deliver the same signal to itself again.
     delivering_term: bool,
@@ -1670,6 +1695,8 @@ impl ContainerShell {
             unperformed: false,
             declined_command: None,
             pending_term: false,
+            signalled_in_wait: false,
+            ignored_term: false,
             delivering_term: false,
             output,
             pending_line: String::new(),
@@ -1993,6 +2020,15 @@ impl ContainerShell {
             // detail saying why is what the container reports beside it
             // ([`Self::run_detail`]).
             return ContainerOutcome::Exited(OUT_OF_MEMORY_KILL_STATUS);
+        }
+        // A program that asked for the termination signal to be IGNORED and was still inside a
+        // foreground command of its own when it arrived reached no end of its own: it was running
+        // when the window to exit on the signal passed, so the runtime killed it
+        // ([`STOP_TIMEOUT_KILL_STATUS`]). A program that DID reach an end — its own `exit`, or the
+        // status of the last command it ran once the wait was over — ended before that window
+        // did, and that status is the container's.
+        if self.ignored_term && self.signalled_in_wait && self.exit_status.is_none() {
+            return ContainerOutcome::Exited(STOP_TIMEOUT_KILL_STATUS);
         }
         if self.abandoned || self.unperformed {
             ContainerOutcome::Abandoned
@@ -2653,7 +2689,10 @@ impl ContainerShell {
             }
             self.pending_term = false;
             match self.trap_action() {
-                Some(action) if action.is_empty() => {}
+                // "trap '' TERM" is the program asking for the signal to be IGNORED, so it goes
+                // on running: nothing of it exits on the signal, and the runtime's kill is what
+                // ends the container.
+                Some(action) if action.is_empty() => self.ignored_term = true,
                 Some(action) => {
                     self.delivering_term = true;
                     // The handler runs with the latch clear: its own `exit` is what ends
@@ -2662,7 +2701,17 @@ impl ContainerShell {
                     self.delivering_term = false;
                 }
                 None => {
-                    self.exit_status = Some(EXIT_SIGNAL_BASE + SIGTERM_NUMBER);
+                    // A program with no handler for the signal ends ON it — "the exit status
+                    // shall be 128 plus the signal number" — but only if it was in a position to
+                    // take it: one that was inside a WAIT of its own had not finished the
+                    // command it was running, and a shell does not take the signal while a
+                    // foreground command is outstanding, so the container is KILLED past its
+                    // stop timeout instead ([`STOP_TIMEOUT_KILL_STATUS`]).
+                    self.exit_status = Some(if self.signalled_in_wait {
+                        STOP_TIMEOUT_KILL_STATUS
+                    } else {
+                        EXIT_SIGNAL_BASE + SIGTERM_NUMBER
+                    });
                 }
             }
         })
@@ -4459,6 +4508,10 @@ impl ContainerShell {
             }
         };
         if self.wait_for(waiting).await {
+            // The signal arrived while this command was still outstanding: the shell was
+            // waiting on it, so nothing of the program took the signal
+            // ([`ContainerShell::signalled_in_wait`]).
+            self.signalled_in_wait = true;
             // "If sleep receives a signal, it shall exit with a status greater than zero"
             // — the status a signal gives a command.
             return EXIT_SIGNAL_BASE + SIGTERM_NUMBER;

@@ -54,16 +54,38 @@ const UPPER_CUSTOM_ARN: &str = "arn:aws:billing::000000000000:billingview/zeta-s
 /// them.
 const PREFERENCE_KEYS: [&str; 2] = ["shared/rule/a", "shared/rule/b"];
 
+/// The feature a filtered walk pages, the one whose preferences belong to a
+/// single credit: `filters` narrows the keys of a feature whose keys belong to
+/// an individual resource, so a filtered sequence is a sequence of ONE credit's
+/// keys (`state::feature_supports_filters`).
+const CREDIT_FEATURE: &str = "CREDIT_PREFERENCE_OPTIONS";
+
+/// The two keys that feature holds, both naming the one credit the world below
+/// seeds, in the order the walk reports them.
+const CREDIT_KEYS: [&str; 2] = ["credit/1/sharing", "credit/1/status"];
+
+/// The value a filter of that feature carries: the credit those keys belong to
+/// (`state::selected_credit`).
+const CREDIT_FILTER_VALUE: &str = "credit/1";
+
 /// The world both reads page over: two preference keys under each of two
-/// features, and two further billing views beside the account's `PRIMARY` one.
+/// features, two keys of one credit under the feature a filter narrows, and two
+/// further billing views beside the account's `PRIMARY` one.
 async fn world() -> MultiServiceRouter {
     let (router, engine) = emulator_with_engine();
     plant_source_views(
         &engine,
         &[LOWER_CUSTOM_ARN.to_string(), UPPER_CUSTOM_ARN.to_string()],
     );
-    for feature in ["RI_SHARING", "CREDIT_SHARING"] {
-        let keys: Vec<Value> = PREFERENCE_KEYS
+    // A `credit/{creditId}/{option}` key names a credit the family holds, so that
+    // credit goes in the store exactly as the credit suites put it there.
+    crate::billing_feature_access::seed_credit(&engine);
+    for (feature, keys) in [
+        ("RI_SHARING", PREFERENCE_KEYS),
+        ("CREDIT_SHARING", PREFERENCE_KEYS),
+        (CREDIT_FEATURE, CREDIT_KEYS),
+    ] {
+        let keys: Vec<Value> = keys
             .iter()
             .map(|key| json!({ "key": key, "value": "ENABLED" }))
             .collect();
@@ -142,9 +164,13 @@ struct OtherSequenceRow {
 }
 
 fn other_sequence_rows() -> Vec<OtherSequenceRow> {
+    // The filter rows page the feature a filter may narrow at all, and name the
+    // credit whose two keys that feature holds, so the filtered walk has two
+    // entries of its own.
+    let unfiltered = json!({ "features": [CREDIT_FEATURE] });
     let filtered = json!({
-        "features": ["RI_SHARING"],
-        "filters": [{ "name": "PREFERENCE_KEY", "value": PREFERENCE_KEYS }],
+        "features": [CREDIT_FEATURE],
+        "filters": [{ "name": "PREFERENCE_KEY", "value": [CREDIT_FILTER_VALUE] }],
     });
     vec![
         OtherSequenceRow {
@@ -157,7 +183,7 @@ fn other_sequence_rows() -> Vec<OtherSequenceRow> {
         OtherSequenceRow {
             case: "the preference walk, replayed with a filter added",
             operation: "GetBillingPreferences",
-            minting: json!({ "features": ["RI_SHARING"] }),
+            minting: unfiltered.clone(),
             replaying: filtered.clone(),
             names: "set of filters",
         },
@@ -165,7 +191,7 @@ fn other_sequence_rows() -> Vec<OtherSequenceRow> {
             case: "the preference walk, replayed with its filter dropped",
             operation: "GetBillingPreferences",
             minting: filtered,
-            replaying: json!({ "features": ["RI_SHARING"] }),
+            replaying: unfiltered,
             names: "set of filters",
         },
         OtherSequenceRow {

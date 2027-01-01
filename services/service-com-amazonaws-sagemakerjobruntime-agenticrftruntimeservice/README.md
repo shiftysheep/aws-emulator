@@ -230,12 +230,16 @@ already holds, and a reward submission for a trajectory whose
 scores are already recorded. The recorded behavior settles which of the two client
 classes the model declares for exactly these two operations carries such a refusal: the
 `400 ValidationException`, for both of them at once
-(`state::admit_lifecycle_transition` decides the class, and
+(`state::admit_lifecycle_call` decides the class, and
 `state::RefusedTransition` carries the sentence). Both operations are `@idempotent` and
-bind a `@idempotencyToken` `ClientToken`, which is RECORDED with the transition it took;
-it does not exempt a later call from the predicate, so a call repeating it — the same
-seal, or the same scores — still asks for a transition already taken and is refused with
-that sentence, exactly as a later call carrying any other identifier is. A seal
+bind a `@idempotencyToken` `ClientToken`, which is RECORDED with the transition it took
+and read back on the next call: a call carrying the identifier a transition is recorded
+with and asking for exactly the effect it had — the same seal, or the same scores — is the
+RETRY of that call and is answered with the success it was answered, writing nothing
+(`state::repeats_recorded_identifier`, `state::LifecycleCall::Replay`), which is what the
+identifier is bound for; a call carrying no identifier, carrying another one, or carrying
+the recorded one for another effect asks for a transition already taken and is refused with
+that sentence. A seal
 that would make a trajectory the platform already FAILED eligible for reward submission
 again is answered by naming that termination instead
 (`state::platform_termination_message`, chosen between the two by

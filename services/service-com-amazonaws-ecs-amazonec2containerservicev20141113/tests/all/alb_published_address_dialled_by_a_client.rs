@@ -84,7 +84,10 @@ const PORT: i64 = 80;
 /// The path the group's health check asks for, which this container DOES answer: what the rows
 /// are about is the address a client dials, so the registration reaches the verdict that lets the
 /// load balancer send it requests rather than the fail-open one.
-const HEALTH_CHECK_PATH: &str = "/health";
+///
+/// `pub(crate)` for the reason [`front_door`] is: a suite that builds its front door here has to
+/// write a document at the path those checks ask for.
+pub(crate) const HEALTH_CHECK_PATH: &str = "/health";
 
 /// The documents the container's own program writes into that directory, each at the path a row
 /// asks for.
@@ -194,7 +197,11 @@ async fn network(router: &MultiServiceRouter, case: &str, label: &str) -> Networ
 /// The `ip` target group, the load balancer in front of it and the listener that forwards to it,
 /// as the group's ARN, the address the load balancer PUBLISHED and the listener's own ARN — the
 /// listener being what a later call points at ANOTHER group of the same load balancer.
-async fn front_door(
+///
+/// `pub(crate)`: the sibling suite that holds a LIVE service to the revisions it may be moved onto
+/// needs the same front door — a checked `ip` group with a load balancer forwarding to it — and a
+/// second copy of this build is how the two would come to front their services differently.
+pub(crate) async fn front_door(
     router: &MultiServiceRouter,
     network: &Network,
     label: &str,
@@ -456,9 +463,11 @@ async fn emptied(router: &MultiServiceRouter, case: &str, group: &str, service_n
 
 /// One answer read off a connection to the published address: the status line's code and the
 /// whole answer as it came off the wire.
-struct Answered {
-    status: u16,
-    raw: String,
+///
+/// `pub(crate)` for the reason [`dialled`] is.
+pub(crate) struct Answered {
+    pub(crate) status: u16,
+    pub(crate) raw: String,
 }
 
 impl Answered {
@@ -487,7 +496,12 @@ impl Answered {
 /// through the same module ([`::service_common::data_plane_addressing::addressed_port`]), and the
 /// connection is opened on the loopback interface the core binds its listeners on — the one
 /// interface a test in this process shares with them.
-async fn dialled(case: &str, published: &str, request_target: &str) -> Answered {
+///
+/// `pub(crate)`: the sibling suite that asks whether a service behind a load balancer is still
+/// SERVING across a refused update asks it the way a client does, by dialling the published
+/// address — and a second copy of this exchange is how the two would come to call different
+/// answers an answer.
+pub(crate) async fn dialled(case: &str, published: &str, request_target: &str) -> Answered {
     assert!(
         ::service_common::data_plane_addressing::authority_names_a_bound_socket(published),
         "case {case:?}: expected an authority a client reaches without resolving a name of this \

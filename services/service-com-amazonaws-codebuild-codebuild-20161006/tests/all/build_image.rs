@@ -231,7 +231,7 @@ async fn the_images_files_are_not_the_builds_output() {
     let destination = json!({"artifacts": {"type": "S3", "location": "image-artifacts"}});
     /// CodeBuild's client error for declared artifact paths that matched nothing the build
     /// produced.
-    const MATCHED_NOTHING: &str = "No matching artifact paths found";
+    const MATCHED_NOTHING: &str = "no matching artifact paths found";
     // (case, the commands the build's buildspec runs, whether `**/*` matched anything the
     // build produced)
     let rows: [(&str, &str, bool); 2] = [

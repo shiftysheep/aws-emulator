@@ -156,9 +156,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = (ctx, &self.engine);
 
         // This report's `MaxRecords` carries bounds of its own, wider than the record
-        // reports' — "Default: 20", "Constraints: Minimum 1, maximum 200".
+        // reports' — "Default: 20", "Constraints: Minimum 1, maximum 200". A value outside
+        // that window is a member VALUE outside the domain that member accepts, which this
+        // control plane answers `InvalidParameterValue` for.
         let page_size = st::resolve_platform_version_max_records(input.max_records)
-            .map_err(Scaffolded::validation)?;
+            .map_err(Scaffolded::invalid_parameter_value)?;
 
         // `Filters`: "This parameter isn't currently supported", so this report supports no
         // filter name at all and a request carrying one is refused — in the sentence this

@@ -56,9 +56,8 @@ const LONG_ID_HEX_DIGITS: usize = 17;
 ///
 /// Keyed by the id's prefix — everything before the hexadecimal part — so a prefix that
 /// EXTENDS another (`tgw-attach` beside `tgw`) is its own entry and never read as the
-/// shorter one. A kind whose ARN does not carry this account or is addressed by NAME rather
-/// than by id (an AMI, a key pair, a placement group) is deliberately absent: its ARN
-/// cannot be built from the id alone.
+/// shorter one. A kind that is addressed by NAME rather than by id (an AMI, a key pair, a
+/// placement group) is deliberately absent: its ARN cannot be built from the id alone.
 pub const RESOURCE_TYPE_BY_ID_PREFIX: &[(&str, &str)] = &[
     ("acl", "network-acl"),
     ("cr", "capacity-reservation"),
@@ -84,6 +83,35 @@ pub const RESOURCE_TYPE_BY_ID_PREFIX: &[(&str, &str)] = &[
     ("vpce-svc", "vpc-endpoint-service"),
 ];
 
+/// The resource TYPES whose published ARN carries NO account section: "Resource types defined
+/// by Amazon EC2" (IAM Service Authorization Reference) spells an image
+/// `arn:${Partition}:ec2:${Region}::image/${ImageId}` and a snapshot
+/// `arn:${Partition}:ec2:${Region}::snapshot/${SnapshotId}`, both with that section empty,
+/// because either resource may belong to another account and still be addressed here.
+///
+/// Every other type this reading carries spells the account, which is what
+/// [`::engine::emulator_arn`] builds. Read by [`resource_arn`], the one place this crate turns
+/// a resource id into the ARN IAM judges an action against.
+pub const ACCOUNT_LESS_RESOURCE_TYPES: &[&str] = &["image", "snapshot"];
+
+/// The ARN of the `resource_type` resource `resource_id` names in `region`, as that resource
+/// type's published ARN template spells it ([`ACCOUNT_LESS_RESOURCE_TYPES`]).
+///
+/// The ONE place this crate builds the ARN of an EC2 resource for an authorization decision, so
+/// the ARN a refusal states, the ARN a grant is matched against and the ARN an ARN-typed
+/// condition key carries are one spelling.
+#[must_use]
+pub fn resource_arn(region: &str, resource_type: &str, resource_id: &str) -> String {
+    let resource = format!("{resource_type}/{resource_id}");
+    match ACCOUNT_LESS_RESOURCE_TYPES.contains(&resource_type) {
+        true => format!(
+            "arn:aws:{}:{region}::{resource}",
+            super::authorization::ACTION_PREFIX
+        ),
+        false => ::engine::emulator_arn(super::authorization::ACTION_PREFIX, region, &resource),
+    }
+}
+
 /// The ARNs of the resources `request` addresses, in the order its parameters carry them
 /// and with each ARN named once.
 ///
@@ -101,7 +129,7 @@ pub fn addressed_by(request: &RtRequest, region: &str) -> Vec<String> {
         let Some(resource_type) = resource_type_of(&value) else {
             continue;
         };
-        let arn = ::engine::emulator_arn("ec2", region, &format!("{resource_type}/{value}"));
+        let arn = resource_arn(region, resource_type, &value);
         if seen.insert(arn.clone()) {
             arns.push(arn);
         }
@@ -233,5 +261,51 @@ mod tests {
             ],
             "case \"a percent-encoded tag write\": expected both ids, got {addressed:?}"
         );
+    }
+
+    /// RULE: a resource's ARN carries the account section its resource type's published
+    /// template carries — an image and a snapshot carry none — so a grant written over such a
+    /// resource is matched against the ARN AWS publishes for it.
+    ///
+    /// The rows span the two forms: the types whose template leaves the account empty, and the
+    /// types that spell it.
+    #[test]
+    fn an_arn_carries_the_account_its_resource_types_template_carries() {
+        let region = "eu-central-1";
+        // (the resource type, the id, the ARN its template spells)
+        let rows: &[(&str, &str, String)] = &[
+            (
+                "snapshot",
+                "snap-0123456789abcdef0",
+                format!("arn:aws:ec2:{region}::snapshot/snap-0123456789abcdef0"),
+            ),
+            (
+                "image",
+                "ami-0123456789abcdef0",
+                format!("arn:aws:ec2:{region}::image/ami-0123456789abcdef0"),
+            ),
+            (
+                "instance",
+                "i-0123456789abcdef0",
+                ::engine::emulator_arn("ec2", region, "instance/i-0123456789abcdef0"),
+            ),
+            (
+                "volume",
+                "vol-1a2b3c4d",
+                ::engine::emulator_arn("ec2", region, "volume/vol-1a2b3c4d"),
+            ),
+            (
+                "subnet",
+                "subnet-0123456789abcdef0",
+                ::engine::emulator_arn("ec2", region, "subnet/subnet-0123456789abcdef0"),
+            ),
+        ];
+        for (resource_type, resource_id, expected) in rows {
+            let built = resource_arn(region, resource_type, resource_id);
+            assert_eq!(
+                &built, expected,
+                "case {resource_type:?}: expected {expected:?}, got {built:?}"
+            );
+        }
     }
 }

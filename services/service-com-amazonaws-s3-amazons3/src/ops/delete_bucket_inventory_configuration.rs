@@ -203,9 +203,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Everything this delete needs is in its deserialized input: the expected owner and
-        // the id travel as members, not as raw headers.
-        let _ = ctx;
+        // The expected owner and the id travel as deserialized members; what the context is
+        // read for is the request's own query string, where the id the call addresses the
+        // configuration by is stated — and a value stated twice over is read there rather
+        // than in the one value a deserialized member can hold.
 
         // "The account ID of the expected bucket owner. If the account ID that you provide
         // does not match the actual owner of the bucket, the request fails with the HTTP
@@ -241,25 +242,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // A value outside the rule every bucket configuration id shares
-        // ([`crate::state::configuration_id_fault`]) is not an id at all, so it addresses no
-        // configuration this bucket could ever have carried: refused against the id itself,
-        // ahead of the per-id removal below, by the one reading every delete of an id-addressed
-        // configuration shares ([`crate::service::configuration_id::removal_refusal`]). This
-        // family judges the WHOLE of that rule before it looks anything up — an id spelled
-        // outside the published character class included (recorded behaviour, which the
-        // analytics and metrics deletes look up instead).
-        if let Some(refusal) = crate::service::configuration_id::removal_refusal(
+        // WHICH configuration the request addresses, and the refusal a value that is no id at
+        // all earns instead of one: the reading every delete of an id-addressed configuration
+        // shares ([`crate::service::configuration_id::addressed_id`]). This family takes a
+        // request that states the id MORE THAN ONCE to name no one configuration (recorded
+        // behaviour, which the analytics and metrics deletes resolve instead), and a value that
+        // could be no id — none stated, or one past the published bound — is refused against the
+        // id itself, ahead of the per-id removal below.
+        let id = crate::service::configuration_id::addressed_id(
+            ctx.parts().uri.query().unwrap_or_default(),
             &input.id,
-            crate::service::configuration_id::SpelledId::RefusedAgainstTheId,
-        ) {
-            return Err(refusal);
-        }
+            crate::service::configuration_id::RepeatedId::NamesNoConfiguration,
+        )?;
 
         // A bucket carrying no configuration under that id has nothing to delete, which is
         // the `NoSuchConfiguration` the read side of this same configuration answers; a
         // delete that removed nothing must not report the modelled 204.
-        if !bucket.delete_inventory_configuration(&input.id) {
+        if !bucket.delete_inventory_configuration(&id) {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::NO_SUCH_CONFIGURATION_CODE,
                 crate::state::NO_SUCH_CONFIGURATION_STATUS,

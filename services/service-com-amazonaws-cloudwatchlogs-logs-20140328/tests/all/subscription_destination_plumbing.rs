@@ -561,13 +561,6 @@ async fn an_access_policy_that_authorizes_every_principal_is_refused() {
             )])),
         ),
         (
-            "one named role",
-            policy(json!([statement(
-                json!({"AWS": role_arn("LogSender")}),
-                None,
-            )])),
-        ),
-        (
             "the wildcard narrowed to an organization",
             policy(json!([statement(
                 json!({"AWS": "*"}),
@@ -613,6 +606,38 @@ async fn an_access_policy_that_authorizes_every_principal_is_refused() {
             "case {case:?}: the attached policy round-trips verbatim, got {reported:?}"
         );
     }
+
+    // What the destination carries once those documents have been attached, so the refusal
+    // below is shown to have attached nothing.
+    let attached = reported_policy(&logs, destination_name).await;
+
+    // A grant naming one IDENTITY of an account by its ARN is NOT a grant to an account: what
+    // this policy authorizes is another ACCOUNT's claim on the destination, so the put is
+    // refused with the ARN the document wrote and attaches nothing.
+    let sender_role = role_arn("LogSender");
+    let says =
+        format!("Principal section of policy contains ARN instead of account ID: {sender_role}");
+    let (code, message) = logs
+        .refusal(
+            PUT_POLICY,
+            &json!({
+                "destinationName": destination_name,
+                "accessPolicy": policy(json!([statement(json!({"AWS": sender_role}), None)])),
+            }),
+        )
+        .await;
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        (INVALID_PARAMETER, says.as_str()),
+        "case \"a grant to one role of another account\": expected ({INVALID_PARAMETER}, \
+         {says:?}), got ({code}, {message:?})"
+    );
+    let reported = reported_policy(&logs, destination_name).await;
+    assert_eq!(
+        reported, attached,
+        "case \"a grant to one role of another account\": a refused put leaves the attached \
+         policy in place, got {reported:?}"
+    );
 }
 
 /// The per-group quota counts the filters a log group HOLDS: every count up to the quota is

@@ -498,24 +498,30 @@ async fn an_unknown_instance_or_permission_set_is_not_found() {
     let permission_set_arn = create_permission_set(&router, &instance_arn, "Known").await;
     let reference = json!({"Name": "AnyPolicy", "Path": "/"});
 
+    // Each row names its expected wire code: an unresolvable instance is the authorization
+    // decision the surface takes before any lookup, a permission set the instance does not
+    // hold is the not-found.
     let rows = [
         (
             "an instance ARN nothing is held under",
             UNKNOWN_INSTANCE_ARN.to_string(),
             permission_set_arn.clone(),
+            "AccessDeniedException",
         ),
         (
             "a permission-set ARN nothing is held under",
             instance_arn.clone(),
             UNKNOWN_PERMISSION_SET_ARN.to_string(),
+            "ResourceNotFoundException",
         ),
         (
             "a known permission set under an unknown instance",
             UNKNOWN_INSTANCE_ARN.to_string(),
             permission_set_arn.clone(),
+            "AccessDeniedException",
         ),
     ];
-    for (label, instance, permission_set) in rows {
+    for (label, instance, permission_set, expected) in rows {
         for operation in [
             "AttachCustomerManagedPolicyReferenceToPermissionSet",
             "DetachCustomerManagedPolicyReferenceFromPermissionSet",
@@ -536,8 +542,8 @@ async fn an_unknown_instance_or_permission_set_is_not_found() {
             );
             assert_eq!(
                 error_code(&body),
-                "ResourceNotFoundException",
-                "case {label:?}: {operation} expected ResourceNotFoundException, got {body}"
+                expected,
+                "case {label:?}: {operation} expected {expected}, got {body}"
             );
         }
         let (status, body) = list(&router, &instance, &permission_set, None, None).await;
@@ -547,8 +553,8 @@ async fn an_unknown_instance_or_permission_set_is_not_found() {
         );
         assert_eq!(
             error_code(&body),
-            "ResourceNotFoundException",
-            "case {label:?}: list expected ResourceNotFoundException, got {body}"
+            expected,
+            "case {label:?}: list expected {expected}, got {body}"
         );
     }
 }

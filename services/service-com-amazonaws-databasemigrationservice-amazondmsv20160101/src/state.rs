@@ -56,6 +56,10 @@ pub mod data_providers;
 /// `DescribeEndpointSettings` reports, read off the model's own settings structures.
 pub mod endpoint_setting_catalog;
 
+/// How DMS reads the VALUE of an endpoint setting whose set of values the model publishes, and
+/// what it answers for a value outside that set.
+pub mod endpoint_setting_values;
+
 /// The EFFECTIVE engine settings an endpoint runs with — the ones a request supplied with
 /// every default DMS applies filled in — and the `ExtraConnectionAttributes` string DMS
 /// publishes them as.
@@ -168,10 +172,18 @@ pub use effective_endpoint_settings::{
 };
 pub use endpoint_setting_catalog::{
     endpoint_setting_catalog, endpoint_setting_page_size, endpoint_settings_schema,
-    EndpointSettingRecord, EngineSettingsFamily, APPLICABILITY_BOTH, APPLICABILITY_SOURCE_ONLY,
+    published_setting_value_set, settings_structure_read_as, EndpointSettingRecord,
+    EngineSettingsFamily, APPLICABILITY_BOTH, APPLICABILITY_SOURCE_ONLY,
     APPLICABILITY_TARGET_ONLY, SERVERLESS_DATA_PROVIDER, SERVERLESS_MIGRATION_PROJECT,
     SERVERLESS_NOT_SUPPORTED, SERVERLESS_REPLICATION_CONFIG, SETTING_TYPE_BOOLEAN,
     SETTING_TYPE_ENUM, SETTING_TYPE_INTEGER, SETTING_TYPE_STRING,
+};
+pub use endpoint_setting_values::{
+    admitted_attribute_value, admitted_setting_value, as_the_wire_reads_it,
+    authentication_method_read_at, check_setting_value, endpoint_setting_value_message,
+    is_credential_setting, names_one_thing, refused_setting_value, AuthenticationMethodRead,
+    RefusedSettingValue, AUTHENTICATION_METHOD_SETTING, CREDENTIAL_SETTINGS,
+    INVALID_AUTHENTICATION_METHOD_MESSAGE, INVALID_CREDENTIAL_SETTINGS_MESSAGE,
 };
 pub use endpoint_types::{
     endpoint_type_catalog, matches_endpoint_type_filters, EndpointEngine,
@@ -1105,6 +1117,21 @@ macro_rules! with_default_authentication_method {
     }};
 }
 
+/// Report the extra archived log destinations an Oracle endpoint reads its redo from: the ids
+/// the request named, and the EMPTY list for an endpoint that names none.
+///
+/// "This setting is useful in a switchover when you use an Oracle Data Guard database as a
+/// source" (`OracleSettings$ExtraArchivedLogDestIds`): the destinations an endpoint reads from
+/// are a LIST a reader iterates, so an endpoint reading from none reports the empty list rather
+/// than leaving the member absent — the same reading that reports the authentication method of
+/// an endpoint created without one ([`DEFAULT_AUTHENTICATION_METHOD`]).
+fn with_archived_log_destinations(mut settings: OracleSettings) -> OracleSettings {
+    if settings.extra_archived_log_dest_ids.is_none() {
+        settings.extra_archived_log_dest_ids = Some(Vec::new());
+    }
+    settings
+}
+
 /// One endpoint.
 #[derive(Debug, Clone)]
 pub struct EndpointRecord {
@@ -1232,8 +1259,11 @@ impl EndpointRecord {
                 ));
             }
             "oracle" => {
-                endpoint.oracle_settings = Some(with_default_authentication_method!(
-                    with_connection_parameters!(self, settings.oracle.clone().unwrap_or_default())
+                endpoint.oracle_settings = Some(with_archived_log_destinations(
+                    with_default_authentication_method!(with_connection_parameters!(
+                        self,
+                        settings.oracle.clone().unwrap_or_default()
+                    )),
                 ));
             }
             "sqlserver" | "azuredb" | "azure-sql-managed-instance" => {

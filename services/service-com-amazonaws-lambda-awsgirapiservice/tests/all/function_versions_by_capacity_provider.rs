@@ -322,7 +322,11 @@ fn reporting_functions() -> Vec<FunctionRow> {
 }
 
 /// Create `row`'s function and publish its versions.
-async fn create_function(router: &MultiServiceRouter, row: &FunctionRow) {
+async fn create_function(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    row: &FunctionRow,
+) {
     let package: Vec<u8> = (0..64u16)
         .map(|byte| u8::try_from(byte % 251).unwrap_or(0))
         .collect();
@@ -350,14 +354,34 @@ async fn create_function(router: &MultiServiceRouter, row: &FunctionRow) {
         created.status,
         created.text()
     );
-    // Each publish states a description of its own, so it freezes a configuration that
-    // has changed since the last version and gets a number of its own.
+    // "Lambda doesn't publish a version if the function's configuration and code haven't
+    // changed since the last version", and what the rule compares is the FUNCTION's own code
+    // and configuration — a description the publish request states is not a change to it — so
+    // each version past the first comes from a change followed by a publish.
     for version in 2..=row.versions {
+        crate::function_lifecycle::make_update_due(engine);
+        let described = call(
+            router,
+            "PUT",
+            &format!("{FUNCTIONS_URI}/{}/configuration", row.name),
+            &json!({ "Description": format!("snapshot {version}") }),
+        )
+        .await;
+        assert_eq!(
+            described.status,
+            200,
+            "case function {:?} version {version}: expected 200 from \
+             UpdateFunctionConfiguration, got {} {}",
+            row.name,
+            described.status,
+            described.text()
+        );
+        crate::function_lifecycle::make_update_due(engine);
         let published = call(
             router,
             "POST",
             &format!("{FUNCTIONS_URI}/{}/versions", row.name),
-            &json!({ "Description": format!("snapshot {version}") }),
+            &Value::Null,
         )
         .await;
         assert_eq!(
@@ -372,12 +396,16 @@ async fn create_function(router: &MultiServiceRouter, row: &FunctionRow) {
 }
 
 /// Create every function of `rows` and the three capacity providers they name.
-async fn create_all(router: &MultiServiceRouter, rows: &[FunctionRow]) {
+async fn create_all(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    rows: &[FunctionRow],
+) {
     for provider in [FLEET_A, FLEET_B, FLEET_IDLE] {
         create_provider(router, provider).await;
     }
     for row in rows {
-        create_function(router, row).await;
+        create_function(router, engine, row).await;
     }
 }
 
@@ -404,6 +432,22 @@ fn make_activation_due(engine: &Arc<engine::InMemoryEngine>) {
     let past = SystemTime::now() - Duration::from_secs(1);
     for function in store.functions.values_mut() {
         function.active_due = past;
+    }
+}
+
+/// Put every stored function back in the window the create leaves open, the one a row of the
+/// lifecycle table reads as "freshly created".
+///
+/// The setup has to publish each row's versions, and publishing needs a function the creation
+/// has already settled ("During this time, you can't invoke or modify the function"), so the
+/// window is re-armed once the versions are there rather than before them.
+fn make_creation_pending(engine: &Arc<engine::InMemoryEngine>) {
+    let state = engine.state::<ComAmazonawsLambdaAwsgirapiserviceState>();
+    let mut store = state.lock();
+    let ahead = SystemTime::now() + Duration::from_secs(600);
+    for function in store.functions.values_mut() {
+        function.state = STATE_PENDING.to_string();
+        function.active_due = ahead;
     }
 }
 
@@ -479,8 +523,11 @@ async fn listing_reports_every_published_version_configured_on_the_provider() {
         create_provider(&router, provider).await;
     }
     for row in &rows {
-        create_function(&router, row).await;
+        create_function(&router, &engine, row).await;
     }
+    // Every row's versions are published now, so the creation window the first stage reads is
+    // re-armed: the publishes themselves need a function the creation has settled.
+    make_creation_pending(&engine);
 
     // Each row of this table is one lifecycle stage: a freshly created function is
     // `Pending`, and the same versions report `Active` once the clock has made that
@@ -581,7 +628,7 @@ async fn listing_pages_over_every_version_on_the_provider() {
     let router = router_on(&engine);
 
     let rows = reporting_functions();
-    create_all(&router, &rows).await;
+    create_all(&router, &engine, &rows).await;
     make_activation_due(&engine);
     let expected = expected_arns(&rows, FLEET_A);
     let total = expected.len();
@@ -711,7 +758,7 @@ async fn listing_refuses_a_page_size_outside_the_modelled_range() {
     let router = router_on(&engine);
 
     let rows = reporting_functions();
-    create_all(&router, &rows).await;
+    create_all(&router, &engine, &rows).await;
     make_activation_due(&engine);
     let expected = expected_arns(&rows, FLEET_A);
 
@@ -775,7 +822,7 @@ async fn a_capacity_provider_that_does_not_exist_is_refused() {
     let router = router_on(&engine);
 
     let rows = reporting_functions();
-    create_all(&router, &rows).await;
+    create_all(&router, &engine, &rows).await;
     make_activation_due(&engine);
 
     // The rows differ in which documented `CapacityProviderName` form named nothing, and
@@ -865,7 +912,7 @@ async fn a_marker_this_listing_never_issued_is_refused_naming_the_value() {
     let router = router_on(&engine);
 
     let rows = reporting_functions();
-    create_all(&router, &rows).await;
+    create_all(&router, &engine, &rows).await;
     make_activation_due(&engine);
 
     let unissued = [

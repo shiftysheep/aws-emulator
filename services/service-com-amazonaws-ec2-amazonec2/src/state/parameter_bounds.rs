@@ -1781,6 +1781,14 @@ pub const LOCKED_SNAPSHOT_PAGE_SIZE_MEMBER: &str = "pageSize";
 /// CLI spells that member in, which is the one AWS's sentence for this read states.
 pub const STORE_IMAGE_TASK_PAGE_SIZE_PARAMETER: &str = "max-results";
 
+/// The parameter the AMI STORE TASK read names its AMI ID SELECTION by in the refusal of the pair
+/// that selection cannot be sent with: the wire query name of the member the request carried —
+/// `DescribeStoreImageTasksRequest$ImageIds` reaches the wire as `ImageId.N`
+/// (`smithy_query(query="shape",shape="DescribeStoreImageTasksRequest")` reports the member's
+/// `xmlName` as `ImageId`) — hyphenated the way that sentence spells a parameter, which is the
+/// SINGULAR this read's sentence states rather than the plural member name.
+pub const STORE_IMAGE_TASK_IMAGE_IDS_PARAMETER: &str = "image-id";
+
 /// The `(minimum, maximum)` page size the AMI STORE TASK read publishes: the `@range` of
 /// `DescribeStoreImageTasksRequestMaxResults`
 /// (`smithy_query(query="operation",operation="DescribeStoreImageTasks")`), which its own refusal

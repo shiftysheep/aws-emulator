@@ -59,9 +59,9 @@ use service_com_amazonaws_s3_amazons3::state::{
     EVENT_THRESHOLD_REQUIRED_MESSAGE, EVENT_THRESHOLD_WITHOUT_REPLICATION_TIME_MESSAGE,
     FOREIGN_DESTINATION_OWNER_MESSAGE, INVALID_ARGUMENT_CODE, INVALID_DESTINATION_ACCOUNT_MESSAGE,
     INVALID_EVENT_THRESHOLD_MINUTES_MESSAGE, INVALID_REQUEST_CODE, INVALID_TIME_MINUTES_MESSAGE,
-    MALFORMED_XML_CODE, MALFORMED_XML_MESSAGE, MAX_REPLICATION_DOCUMENT_DEPTH,
-    MAX_REPLICATION_DOCUMENT_SIBLING_NAMES, MAX_RULE_ID_CHARS, METRICS_STATUS_MUST_MATCH_MESSAGE,
-    MISSING_REPLICA_KEY_MESSAGE, NON_ASCII_RULE_ID_MESSAGE, REPLICATION_TIME_AND_METRICS_MESSAGE,
+    MALFORMED_XML_CODE, MALFORMED_XML_MESSAGE, MAX_RULE_ID_CHARS,
+    METRICS_STATUS_MUST_MATCH_MESSAGE, MISSING_REPLICA_KEY_MESSAGE, NON_ASCII_RULE_ID_MESSAGE,
+    REPLICATION_TIME_AND_METRICS_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -831,23 +831,24 @@ async fn criteria_carrying_only_replica_modifications_read_back_member_for_membe
     }
 }
 
-/// RULE: the walk over the document is bounded in every factor a caller chooses — how deeply
-/// its elements nest and how many distinct children one container of it has — and a document
-/// past one of those ceilings is past the shape the published schema declares for this payload,
-/// which does not validate.
+/// RULE: a document naming an element the published schema declares NOWHERE in the container it
+/// arrived in does not validate, however FEW of them it carries, however deeply it nests them and
+/// wherever in the container they sit.
 ///
-/// The rows are read at each ceiling and one step past it, so the bound is pinned rather than
-/// assumed: a document the schema admits is still stored.
+/// The rows span what the rule generalises over — the DEPTH such elements nest to and the NUMBER
+/// one container names — because neither is what the verdict turns on: each row is refused for
+/// the first name the schema does not declare. A configuration the schema DOES admit is stored by
+/// this suite's round-trip test, so the rows are not passing for refusing everything.
 #[tokio::test]
-async fn a_document_past_the_bounds_of_the_walk_does_not_validate() {
+async fn a_document_naming_an_undeclared_element_does_not_validate() {
     let router = router();
     versioned_bucket(&router, DESTINATION).await;
     let bucket = "replication-rules-document-bounds";
     versioned_bucket(&router, bucket).await;
 
-    // The elements the ceilings are read over are ones the published schema does not declare,
-    // which the codec reads by ignoring — so what each row varies is the DOCUMENT's shape and
-    // nothing the configuration says.
+    // The elements the rows are read over are ones the published schema declares nowhere, which
+    // is what the walk refuses the document for — so what each row varies is the DOCUMENT's shape
+    // and nothing the configuration says.
     let nested = |depth: usize| -> String {
         let mut body = String::new();
         for level in 0..depth {
@@ -862,35 +863,15 @@ async fn a_document_past_the_bounds_of_the_walk_does_not_validate() {
         (0..count).map(|index| format!("<s{index}/>")).collect()
     };
 
-    // (case, the elements beside the rule, whether the document validates)
-    let rows: [(&str, String, bool); 4] = [
-        (
-            "elements nested exactly as deep as the walk admits",
-            // The rule itself is one level down, so the deepest the row may nest is the
-            // ceiling less the root and that level.
-            nested(MAX_REPLICATION_DOCUMENT_DEPTH - 2),
-            true,
-        ),
-        (
-            "elements nested one level past the walk",
-            nested(MAX_REPLICATION_DOCUMENT_DEPTH + 1),
-            false,
-        ),
-        (
-            "a container naming as many distinct children as the walk admits",
-            // The root already names `Role` and the `Rule`, so the row adds the rest of the
-            // ceiling.
-            siblings(MAX_REPLICATION_DOCUMENT_SIBLING_NAMES - 2),
-            true,
-        ),
-        (
-            "a container naming one distinct child more",
-            siblings(MAX_REPLICATION_DOCUMENT_SIBLING_NAMES + 1),
-            false,
-        ),
+    // (case, the elements beside the rule)
+    let rows: [(&str, String); 4] = [
+        ("one element of its own", nested(1)),
+        ("elements nested as deep as the schema's own containers go", nested(8)),
+        ("elements nested far past them", nested(64)),
+        ("a container naming many such children", siblings(32)),
     ];
 
-    for (case, extra, validates) in rows {
+    for (case, extra) in rows {
         let rule = Rule::identified("bounded").xml();
         let payload = format!(
             "<ReplicationConfiguration><Role>{ROLE}</Role>{rule}{extra}\
@@ -904,15 +885,6 @@ async fn a_document_past_the_bounds_of_the_walk_does_not_validate() {
             &payload,
         )
         .await;
-        if validates {
-            assert_eq!(
-                answer.status, 200,
-                "case {case:?}: expected the put to answer 200, got {} with {:?}",
-                answer.status,
-                text(&answer)
-            );
-            continue;
-        }
         assert_eq!(
             answer.status, 400,
             "case {case:?}: expected the put to answer 400, got {} with {:?}",

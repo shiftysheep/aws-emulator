@@ -2620,6 +2620,15 @@ pub(super) enum Provisioner {
     /// own answer. Which group it is travels with the variant
     /// ([`memorydb_groups::Group`]).
     MemoryDbGroup(memorydb_groups::Group),
+    /// `AWS::MemoryDB::User` and `AWS::MemoryDB::ACL`: the access-control pair an Amazon
+    /// MemoryDB cluster's credentials are issued through, which that service's own
+    /// `CreateUser`/`CreateACL` make under the name the template states, `UpdateUser`/
+    /// `UpdateACL` reconfigure and the matching `Delete…` removes. The name IS the handle
+    /// every call on one takes, so it is the physical id the naming rules already compute for
+    /// the type; the ARN and the status each type publishes are the ones that service
+    /// reported, read off its own answers. Which of the two it is travels with the variant
+    /// ([`memorydb_access::Access`]).
+    MemoryDbAccess(memorydb_access::Access),
     /// `AWS::Events::EventBus`: an Amazon EventBridge event bus, which `CreateEventBus`
     /// creates under the name the template states and `DeleteEventBus` deletes. The name is
     /// the identifier every EventBridge call on a bus takes, so it is the physical id the
@@ -3059,6 +3068,15 @@ pub(super) enum Provisioner {
     /// reports for it. Which of the two the declaration is travels with the variant, the two
     /// sharing one set of arms ([`translate_resources::Resource`]).
     TranslateResource(translate_resources::Resource),
+    /// `AWS::Comprehend::DocumentClassifier`: the custom document classifier
+    /// [`comprehend_document_classifier`] trains in Amazon Comprehend itself, made by that
+    /// service's own `CreateDocumentClassifier`, read back by `DescribeDocumentClassifier` and
+    /// removed by `DeleteDocumentClassifier`. That service mints no identifier for one — the
+    /// create takes the NAME, and the version name, the declaration states — so what the stack
+    /// publishes for one is the ARN that create answered, which every later call on the
+    /// classifier takes. Its creation is held open until that service reports the model trained,
+    /// and its deletion until that service no longer holds it.
+    ComprehendDocumentClassifier,
     /// One of the three `AWS::ResourceExplorer2::*` types [`resource_explorer`] creates in
     /// Amazon Web Services Resource Explorer: the Region's INDEX, which `CreateIndex` turns the
     /// service on with and `UpdateIndexType` promotes, one VIEW of that index, which
@@ -3069,6 +3087,17 @@ pub(super) enum Provisioner {
     /// is the default for. Which of the three the declaration is travels with the variant, the
     /// three sharing one set of arms ([`resource_explorer::Resource`]).
     ResourceExplorer(resource_explorer::Resource),
+    /// One of the three `AWS::LicenseManager::*` types [`license_manager`] creates in AWS
+    /// License Manager: the license CONFIGURATION, which `CreateLicenseConfiguration` makes and
+    /// `UpdateLicenseConfiguration` changes, the LICENSE itself, which `CreateLicense` issues,
+    /// and the GRANT that shares one license's entitlements with another principal, which
+    /// `CreateGrant` makes. That service MINTS all three identities — a
+    /// `LicenseConfigurationArn`, a `LicenseArn` and a `GrantArn`, each what the type's `Ref`
+    /// returns and the handle every later call on the resource takes — and the two versioned
+    /// records publish the version it holds them at beside it. Which of the three the
+    /// declaration is travels with the variant, the three sharing one set of arms
+    /// ([`license_manager::Resource`]).
+    LicenseManagerResource(license_manager::Resource),
 }
 
 // ---------------------------------------------------------------------------
@@ -3806,6 +3835,13 @@ pub(in crate::state) mod redshift_cluster_snapshots;
 /// configuration is declared with, created in the service that owns them so a client's own
 /// read of that service resolves the names and ARNs the stack publishes.
 pub(super) mod memorydb_groups;
+/// The Amazon MemoryDB ACCESS CONTROL arms: the user an `AWS::MemoryDB::User` declares and
+/// the ACL an `AWS::MemoryDB::ACL` declares, created in the service that owns them so a
+/// client's own `DescribeUsers`/`DescribeACLs` resolves the names and ARNs the stack
+/// publishes. Visible to the rest of this service's state because the two types' own NAMES
+/// live here, beside the arms that provision them, and the naming rules key their entries for
+/// them by those names.
+pub(in crate::state) mod memorydb_access;
 /// The AWS CodePipeline WEBHOOK arms, beside the pipeline and custom-action-type arms the
 /// same owning service has in [`application_services`]: a webhook is a resource of its own in
 /// that API, created by `PutWebhook` and reported by `ListWebhooks`, so its create, delete
@@ -3881,6 +3917,7 @@ use bedrock_agentcore_estate::*;
 use bedrock_agentcore_gateways::*;
 use codepipeline_webhooks::*;
 use memorydb_groups::*;
+use memorydb_access::*;
 use elasticache_caches::*;
 use elasticache_serverless_caches::*;
 use elasticache_replication_groups::*;
@@ -4325,6 +4362,20 @@ use transcribe_resources::{
     transcribe_ready_attributes, transcribe_resource_readiness, update_transcribe_resource,
 };
 
+/// The Amazon Comprehend custom DOCUMENT CLASSIFIER — the model an
+/// `AWS::Comprehend::DocumentClassifier` declares — whose arms are
+/// [`comprehend_document_classifier`]'s. Visible to the rest of this service's state because the
+/// type's own NAME, the ARN form of a classifier and the attribute it publishes live there,
+/// beside the arms that provision it, and the catalogue of declarable types, the return-value
+/// catalogue, the identity catalogue and the replacement catalogue key their entries for it by
+/// those names.
+pub(in crate::state) mod comprehend_document_classifier;
+use comprehend_document_classifier::{
+    comprehend_document_classifier_readiness, comprehend_document_classifier_removal,
+    create_comprehend_document_classifier, delete_comprehend_document_classifier,
+    describe_comprehend_document_classifier,
+};
+
 /// The Amazon Translate family — the parallel data resource and the custom terminology a
 /// template declares — whose arms are [`translate_resources`]'s. Visible to the rest of this
 /// service's state because both types' own NAMES live there, beside the arms that provision
@@ -4348,6 +4399,18 @@ use resource_explorer::{
     describe_resource_explorer_resource, resource_explorer_readiness,
     resource_explorer_ready_attributes, retag_resource_explorer_resource,
     update_resource_explorer_resource,
+};
+
+/// The AWS License Manager family — the license configuration, the license and the grant a
+/// template declares — whose arms are [`license_manager`]'s. Visible to the rest of this
+/// service's state because all three types' own NAMES live there, beside the arms that
+/// provision them, and the catalogue of declarable types, the return-value catalogue, the
+/// naming rules and the replacement rules key their entries for them by those names.
+pub(in crate::state) mod license_manager;
+use license_manager::{
+    create_license_manager_resource, delete_license_manager_resource,
+    describe_license_manager_resource, retag_license_manager_resource,
+    update_license_manager_resource,
 };
 
 /// The AWS End User Messaging SMS and Voice family — the configuration set, the opt-out
@@ -4561,6 +4624,10 @@ use budgets::*;
 /// the same service this catalogue's `AWS::CloudWatch::*` arms write to, so the signing name
 /// and the target prefix are read in ONE place and the two cannot drift apart.
 pub(in crate::state) use data_and_storage::{CLOUDWATCH_SIGNING_NAME, CLOUDWATCH_TARGET_PREFIX};
+/// The DASHBOARD provider's own put, visible for the same reason the names beside it are: the
+/// SDK diagnostic that provider's refusal is quoted in is keyed by the call it named
+/// ([`super::provisioning::sdk_diagnostics`]).
+pub(in crate::state) use data_and_storage::PUT_DASHBOARD;
 /// Amazon Data Firehose's own signing name, visible to the rest of this service's state for
 /// the same reason Amazon Kinesis Data Streams' below is: the SDK diagnostic a provider of its
 /// one type quotes is keyed by it ([`super::provisioning::sdk_diagnostics`]).

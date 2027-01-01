@@ -127,7 +127,7 @@ fn rows(key_id: &str) -> Vec<Row> {
         },
         Row {
             // ONE member breaking two requirements: the minimum the model declares, and the
-            // class the front door holds the name to. The bound comes first at this member.
+            // class the front door holds the name to. The class comes first at this member.
             case: "an empty name, outside the published class and the declared minimum",
             operation: "UpdateCustomKeyStore",
             request: json!({"CustomKeyStoreId": STORE_ID, "NewCustomKeyStoreName": ""}),
@@ -135,12 +135,12 @@ fn rows(key_id: &str) -> Vec<Row> {
                 clause(
                     Some(""),
                     "newCustomKeyStoreName",
-                    "Member must have length greater than or equal to 1",
+                    "Member must satisfy regular expression pattern: [ -~]+",
                 ),
                 clause(
                     Some(""),
                     "newCustomKeyStoreName",
-                    "Member must satisfy regular expression pattern: [ -~]+",
+                    "Member must have length greater than or equal to 1",
                 ),
             ],
         },
@@ -243,7 +243,7 @@ fn rows(key_id: &str) -> Vec<Row> {
         },
         Row {
             // An expression published WITHOUT the whole-value pair, with the member's own
-            // minimum ahead of it.
+            // minimum BEHIND it.
             case: "a cluster id outside its expression and below its minimum",
             operation: "UpdateCustomKeyStore",
             request: json!({"CustomKeyStoreId": STORE_ID, "CloudHsmClusterId": "cluster-0189"}),
@@ -251,13 +251,13 @@ fn rows(key_id: &str) -> Vec<Row> {
                 clause(
                     Some("cluster-0189"),
                     "cloudHsmClusterId",
-                    "Member must have length greater than or equal to 19",
+                    "Member must satisfy regular expression pattern: \
+                     cluster-[2-7a-zA-Z]{11,16}",
                 ),
                 clause(
                     Some("cluster-0189"),
                     "cloudHsmClusterId",
-                    "Member must satisfy regular expression pattern: \
-                     cluster-[2-7a-zA-Z]{11,16}",
+                    "Member must have length greater than or equal to 19",
                 ),
             ],
         },
@@ -265,7 +265,7 @@ fn rows(key_id: &str) -> Vec<Row> {
             // The SAME member at the operation that creates a store, carrying every other
             // member such a create needs — each inside its own shape's bounds, from the one
             // CloudHSM-create fixture this crate's suites share — so the clauses the row
-            // earns are the cluster id's own: the bound leads here too, with the expression
+            // earns are the cluster id's own: the expression leads here too, with the floor
             // behind it.
             case: "a created store's cluster id outside its expression and below its minimum",
             operation: "CreateCustomKeyStore",
@@ -277,19 +277,19 @@ fn rows(key_id: &str) -> Vec<Row> {
                 clause(
                     Some(&short_cluster),
                     "cloudHsmClusterId",
-                    "Member must have length greater than or equal to 19",
+                    "Member must satisfy regular expression pattern: \
+                     cluster-[2-7a-zA-Z]{11,16}",
                 ),
                 clause(
                     Some(&short_cluster),
                     "cloudHsmClusterId",
-                    "Member must satisfy regular expression pattern: \
-                     cluster-[2-7a-zA-Z]{11,16}",
+                    "Member must have length greater than or equal to 19",
                 ),
             ],
         },
         Row {
-            // ... and the CEILING of that same member falls ahead of the expression as well,
-            // which is what shows the order is the member's and not the bound's.
+            // ... and the CEILING of that same member falls AHEAD of the expression, which is
+            // what shows the order is the member's own and reads each bound its own way.
             case: "a created store's cluster id outside its expression and past its maximum",
             operation: "CreateCustomKeyStore",
             request: super::create_custom_key_store::cloud_hsm_request(

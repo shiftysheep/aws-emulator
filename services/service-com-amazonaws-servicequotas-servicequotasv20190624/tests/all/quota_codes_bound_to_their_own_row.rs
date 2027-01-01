@@ -246,23 +246,16 @@ fn rows() -> Vec<PublishedRow> {
 /// quota that exists in AWS look nonexistent.
 const MOVED_ONTO: &[(&str, &str, &str)] = &[
     ("sns", "L-9A72FF33", "GetSMSAttributes Transactions per Second"),
-    (
-        "sns",
-        "L-6635B4C9",
-        "PutDataProtectionPolicy Transactions per Second",
-    ),
-    (
-        "sns",
-        "L-9D5EC8F7",
-        "PublishBatch Transactions per Second",
-    ),
-    ("sns", "L-BCD4AAF3", "FIFO Topics per Account"),
+    ("sns", "L-CC5551AD", "Message Attributes per Message"),
 ];
 
 /// The quota NAMES these catalogs publish under NO code: the planes the bindings above
 /// displaced for which no code was vacated and no source available here states one. Minting a
 /// code would publish a quota under an identity AWS never assigned it.
 const UNPUBLISHED: &[(&str, &str)] = &[
+    ("sns", "PublishBatch Transactions per Second"),
+    ("sns", "PutDataProtectionPolicy Transactions per Second"),
+    ("sns", "FIFO Topics per Account"),
     ("timestream", "Batch load tasks per account"),
     ("timestream", "Memory store retention"),
     ("timestream", "ListTagsForResource request rate"),

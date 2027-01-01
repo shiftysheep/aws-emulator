@@ -98,6 +98,12 @@ impl Owner {
             Self::LambdaResourceGrant(kind) => {
                 lambda_resource_grants::create(ctx, region, kind, resource).await
             }
+            // A signing profile and a code signing configuration are each taggable: each
+            // create takes a tag MAP, so each carries the tags CloudFormation gives the
+            // resource beside its own ([`code_signing::create`]).
+            Self::CodeSigning(kind) => {
+                code_signing::create(ctx, region, kind, resource, propagated).await
+            }
             Self::LogsResource(kind) => {
                 logs_resources::create(ctx, region, kind, resource, propagated).await
             }
@@ -574,6 +580,9 @@ impl Owner {
             Self::LambdaPermission => Ok(Readiness::Ready),
             Self::LambdaUrl => Ok(lambda_url::readiness()),
             Self::LambdaResourceGrant(_) => Ok(lambda_resource_grants::readiness()),
+            // Neither a signing profile nor a code signing configuration has a transient state
+            // to settle out of ([`code_signing::readiness`]).
+            Self::CodeSigning(_) => Ok(code_signing::readiness()),
             // A log group, a stream and a metric filter are each in force the moment the
             // call that made them answers, and an authorizer exists in the status its
             // declaration asked for.
@@ -909,6 +918,10 @@ impl Owner {
             | Self::LambdaResourceGrant(_)
             | Self::LambdaUrl
             | Self::LambdaVersion => Ok(BTreeMap::new()),
+            // A signing profile's version and version ARN, and a code signing configuration's id
+            // and ARN, are the ones their own creates answered with, so a resource this owner
+            // created has every attribute it publishes already.
+            Self::CodeSigning(_) => Ok(BTreeMap::new()),
             // A table's `Arn` and `StreamArn` are the ones its own `CreateTable` answered
             // with, and a global table's `TableId` beside them, so there is nothing left to
             // read once either resource is up.
@@ -1210,6 +1223,10 @@ impl Owner {
             // `RemoveLayerVersionPermission` and `DeleteResourcePolicy` take their documents
             // away the same way, so there is nothing to wait for on any of them.
             Self::LambdaUrl | Self::LambdaResourceGrant(_) => Ok(Removal::Gone),
+            // `CancelSigningProfile` takes the profile out of service as it answers and
+            // `DeleteCodeSigningConfig` takes the configuration away, so there is nothing to wait
+            // for on either ([`code_signing::removal`]).
+            Self::CodeSigning(_) => Ok(code_signing::removal()),
             // `DeleteFunctionEventInvokeConfig` takes the configuration away as it answers,
             // so there is nothing to wait for either.
             Self::LambdaEventInvokeConfig => Ok(Removal::Gone),
@@ -1567,6 +1584,12 @@ impl Owner {
             // ([`lambda_resource_grants::update`]).
             Self::LambdaResourceGrant(kind) => {
                 lambda_resource_grants::update(ctx, region, kind, resource, declared).await
+            }
+            // `UpdateCodeSigningConfig` takes every input member of its type, so a changed
+            // declaration is applied to the configuration the stack created; a signing profile
+            // cannot be changed at all ([`code_signing::update`]).
+            Self::CodeSigning(kind) => {
+                code_signing::update(ctx, region, kind, resource, declared).await
             }
             Self::LogsResource(kind) => {
                 logs_resources::update(ctx, region, kind, resource, declared).await
@@ -1983,6 +2006,10 @@ impl Owner {
             | Self::LambdaResourceGrant(_)
             | Self::LambdaUrl
             | Self::LambdaVersion => Ok(()),
+            // The tags of a signing profile and of a code signing configuration that already
+            // exist are reconciled by no arm here yet ([`Provisioner::retag`]'s own default), so
+            // nothing is asked about them.
+            Self::CodeSigning(_) => Ok(()),
             // Neither a log stream nor a metric filter is taggable at all — and CloudWatch
             // Logs tags no resource policy — while the tags of a log GROUP that already exists
             // are reconciled through that service's own `TagResource` and `UntagResource`
@@ -2400,6 +2427,10 @@ impl Owner {
             Self::LambdaResourceGrant(kind) => {
                 lambda_resource_grants::delete(ctx, region, kind, resource).await
             }
+            // Neither AWS Signer nor AWS Lambda takes a snapshot of one of these on the way out:
+            // there is no such call, so a `Snapshot` deletion policy on either type takes the
+            // resource away with no snapshot invented for it.
+            Self::CodeSigning(kind) => code_signing::delete(ctx, region, kind, resource).await,
             // Neither CloudWatch Logs nor AWS IoT takes a snapshot of one of these on the way
             // out: there is no such call for a log group, a stream, a metric filter or an
             // authorizer, so a `Snapshot` deletion policy on one of them deletes the resource
@@ -2756,6 +2787,9 @@ impl Owner {
             Self::LambdaLayerVersion
             | Self::LambdaPermission
             | Self::LambdaResourceGrant(_) => return Ok(ActualConfiguration::Unchecked),
+            Self::CodeSigning(kind) => {
+                code_signing::actual_configuration(ctx, region, kind, resource).await?
+            }
             Self::LambdaUrl => lambda_url::actual_configuration(ctx, region, resource).await?,
             Self::LogsResource(kind) => {
                 logs_resources::actual_configuration(ctx, region, kind, resource).await?
@@ -3044,6 +3078,10 @@ impl Owner {
             | Self::LambdaResourceGrant(_)
             | Self::LambdaUrl
             | Self::LambdaVersion => message.to_string(),
+            // The two code-signing providers report their owning service's own message as it
+            // came, for the reason the providers above do: each type's wording is its provider's
+            // own, and no recorded reason shows the plugin's wording on either.
+            Self::CodeSigning(_) => message.to_string(),
             // Amazon DynamoDB's does the same, for the table and the global table alike.
             Self::DynamodbTable | Self::DynamodbGlobalTable => message.to_string(),
             // AWS IoT's does the same. Amazon CloudWatch Logs's providers word the plugin's
@@ -3358,6 +3396,24 @@ impl Owner {
             Self::ApiGatewayRestApi(kind) => {
                 apigateway_rest_api::handler_error_class(kind, code, classified)
             }
+            // The CUSTOMER GATEWAY's provider maps none of Amazon EC2's own refusals of a
+            // parameter value that service cannot read — a `BgpAsn` that is no
+            // autonomous-system number is one — so the plugin reports it under its class for a
+            // service that failed, whatever the code itself reads like. Recorded behaviour,
+            // read from the reason of the failed resource of a stack declaring such a gateway
+            // (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+            // `cloudformation__ec2.deploy-ec2-customer-gateway-invalid-bgp-asn-rejected`, whose
+            // reason closes `HandlerErrorCode: GeneralServiceException`), and decided — as
+            // everywhere here — by the CODE that service answered rather than by its message,
+            // so every refusal it answers under that code is reported this way whichever
+            // property earned it. Its refusals carrying another code keep the class their own
+            // codes fall in, and the other types of this module are not named here: which class
+            // a refusal is filed under is the TYPE's provider's own.
+            Self::Ec2NetworkPlumbing(ec2_network_plumbing::Kind::CustomerGateway)
+                if code == ec2_network_plumbing::EC2_INVALID_PARAMETER_VALUE =>
+            {
+                super::HANDLER_ERROR_SERVICE_FAILED
+            }
             // A MOUNT TARGET's provider reports the one-mount-target-per-Availability-Zone
             // refusal as a resource that ALREADY EXISTS: a zone that already holds this file
             // system's mount target is the place the declaration asks for one, and that is a
@@ -3449,6 +3505,11 @@ pub(in crate::state) enum Owner {
     /// version's policy, and the whole resource-based policy of the resource a declaration
     /// names. Which of them it is travels with the owner, as it does for the types above.
     LambdaResourceGrant(lambda_resource_grants::Kind),
+    /// One of the two types a stack deploys CODE SIGNING with ([`code_signing`]): the AWS Signer
+    /// signing profile a package is signed under, and the AWS Lambda code signing configuration
+    /// that trusts its versions. Which of them it is travels with the owner, as it does for the
+    /// types above.
+    CodeSigning(code_signing::Kind),
     /// `AWS::Lambda::Version`, whose arms are [`lambda_version`]'s.
     LambdaVersion,
     /// One of the three Amazon CloudWatch Logs types [`logs_resources`] creates: the log
@@ -3726,6 +3787,9 @@ pub(in crate::state) fn owner_for(resource_type: &str) -> Option<Owner> {
     }
     if let Some(kind) = lambda_resource_grants::kind_of(resource_type) {
         return Some(Owner::LambdaResourceGrant(kind));
+    }
+    if let Some(kind) = code_signing::kind_of(resource_type) {
+        return Some(Owner::CodeSigning(kind));
     }
     if resource_type == lambda_version::LAMBDA_VERSION {
         return Some(Owner::LambdaVersion);

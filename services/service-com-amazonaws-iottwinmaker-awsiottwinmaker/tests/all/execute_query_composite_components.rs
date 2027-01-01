@@ -358,9 +358,11 @@ async fn a_composite_components_component_type_labels_its_entity() {
             vec!["oneLevel", "secondComponent", "twoLevels", "updatedComposite"],
         ),
         (
+            // Every component of `RIG_TYPE` has one: its declarations put a
+            // composite component of this type on each of them.
             "a composite component's type that itself holds a composite component",
             DEEP_TYPE,
-            vec!["twoLevels"],
+            vec!["oneLevel", "secondComponent", "twoLevels", "updatedComposite"],
         ),
         (
             "a top-level component's type, held by several entities",

@@ -126,6 +126,9 @@ mod translate;
 /// and the Region's default-view association — carried in a file of their own for the same
 /// reason.
 mod resource_explorer;
+/// The three AWS License Manager rows — the license configuration, the license and the grant —
+/// carried in a file of their own for the same reason.
+mod license_manager;
 /// The per-type TABLE itself — the one `match` the rows above are reached from — carried in a
 /// file of its own for the same reason, and re-exported so this module stays the one path every
 /// caller of it uses.

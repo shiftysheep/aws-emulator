@@ -59,6 +59,13 @@
 //! breaks at once ([`text_reason`]). A property no row of any of them names is left where that
 //! value is read, as the rest of this stage's partiality is.
 //!
+//! A text constraint is stated about one INSTANCE of the validated document, and the location the
+//! validator names is that instance's own JSON POINTER ([`TextProperty::path`]): the property
+//! itself for a constraint on a property of the type, a member path for one on a value nested
+//! inside a structure the type declares, and the pointer of the ITEM — its index included — for a
+//! schema that constrains the items of a list ([`TextProperty::broken_clauses`]). The question is
+//! the same one in every position; only the pointer differs.
+//!
 //! A published SET is stated by a type's schema in one of two shapes, and which one it is decides
 //! what the validator SAYS about a value outside it: as a constraint on the property itself
 //! ([`ENUMERATED_PROPERTIES`], reported as that one failed keyword), or as one SUBSCHEMA of a
@@ -792,6 +799,26 @@ pub(super) const BOUNDED_PROPERTIES: &[BoundedProperty] = &[
         minimum: Some(0.0),
         maximum: Some(900.0),
     },
+    // `AWS::EC2::PrefixList$MaxEntries` is "the maximum number of entries for the prefix list",
+    // and the type's schema states its lower bound as the `minimum` keyword: a prefix list holds
+    // at least one entry, so a declaration asking for fewer names no list Amazon EC2 could ever
+    // hold. The member carries no range in that service's own model at all
+    // (`smithy_query(query="operation",operation="CreateManagedPrefixList",
+    // model_path="services/service-com-amazonaws-ec2-amazonec2/smithy-model/\
+    // com-amazonaws-ec2-amazonec2.json")` declares it a required `Integer` with no `@range` and
+    // the operation no modelled errors), so the bound is the TYPE's, which is what makes it this
+    // stage's: the list's own resource fails with the schema validator's sentence naming the
+    // keyword the number broke, before `CreateManagedPrefixList` is called at all, rather than
+    // carrying that service's parameter refusal.
+    //
+    // No `maximum`: the schema states none, the most entries a list may hold being an account
+    // quota rather than a fact of the type.
+    BoundedProperty {
+        resource_type: super::ec2_network_plumbing::EC2_PREFIX_LIST,
+        property: "MaxEntries",
+        minimum: Some(1.0),
+        maximum: None,
+    },
 ];
 
 /// One property whose admitted TEXT its type's schema states: the LENGTH a value is held
@@ -805,8 +832,14 @@ pub(super) const BOUNDED_PROPERTIES: &[BoundedProperty] = &[
 pub(super) struct TextProperty {
     /// The resource type the property belongs to, as a template declares it.
     pub(super) resource_type: &'static str,
-    /// The property's name, as a template spells it.
-    pub(super) property: &'static str,
+    /// The POINTER from the property document's root down to the instance the constraint is
+    /// about, as a template spells each segment: one segment for a property of the type itself,
+    /// and one per member for a value nested inside a structure it declares.
+    ///
+    /// Where the instance it reaches is a LIST, the constraint is the schema's on that list's
+    /// ITEMS, and each item is judged at its own pointer beneath this one
+    /// ([`Self::broken_clauses`]).
+    pub(super) path: &'static [&'static str],
     /// The schema's `minLength`, the fewest characters the property admits.
     pub(super) min_length: Option<usize>,
     /// The schema's `maxLength`, the most it admits.
@@ -836,7 +869,33 @@ impl TextProperty {
     /// everything here is not — and so is an expression no engine of this tree reads, which
     /// admits every value ([`::service_common::unapplied_patterns::modelled_pattern_admits`],
     /// the one evaluation of a published expression this tree holds).
+    /// A LIST is the schema's constraint on its ITEMS, so the FIRST item outside what the row
+    /// admits is the one reported — as the first PROPERTY outside its row's constraints is
+    /// ([`text_outside_published_constraints`]) — and its clauses name the item's own pointer,
+    /// the index included, which is what tells a client WHICH entry of a declared list the
+    /// validator refused.
     fn broken_clauses(&self, declared: &Value) -> Vec<String> {
+        if let Value::Array(items) = declared {
+            return items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    self.clauses_at(&format!("{}/{index}", self.location()), item)
+                })
+                .find(|clauses| !clauses.is_empty())
+                .unwrap_or_default();
+        }
+        self.clauses_at(&self.location(), declared)
+    }
+
+    /// The pointer body of the instance this row constrains: the path's segments joined as a JSON
+    /// pointer writes them ([`keyword_clause`] puts the document's root in front).
+    fn location(&self) -> String {
+        self.path.join("/")
+    }
+
+    /// Every clause the validator words about ONE instance, at the pointer `location`.
+    fn clauses_at(&self, location: &str, declared: &Value) -> Vec<String> {
         let Some(value) = declared.as_str() else {
             return Vec::new();
         };
@@ -844,16 +903,16 @@ impl TextProperty {
         let length = value.chars().count();
         let mut clauses = Vec::new();
         if self.min_length.is_some_and(|minimum| length < minimum) {
-            clauses.push(keyword_clause(self.property, MIN_LENGTH_KEYWORD));
+            clauses.push(keyword_clause(location, MIN_LENGTH_KEYWORD));
         }
         if self.max_length.is_some_and(|maximum| length > maximum) {
-            clauses.push(keyword_clause(self.property, MAX_LENGTH_KEYWORD));
+            clauses.push(keyword_clause(location, MAX_LENGTH_KEYWORD));
         }
         let outside_the_spelling = self.pattern.is_some_and(|pattern| {
             !::service_common::unapplied_patterns::modelled_pattern_admits(pattern, value)
         });
         if outside_the_spelling {
-            clauses.push(keyword_clause(self.property, PATTERN_KEYWORD));
+            clauses.push(keyword_clause(location, PATTERN_KEYWORD));
         }
         clauses
     }
@@ -886,12 +945,39 @@ pub(super) const TEXT_PROPERTIES: &[TextProperty] = &[
     // API's own parameter refusal.
     TextProperty {
         resource_type: crate::state::template::ECR_REPOSITORY,
-        property: "RepositoryName",
+        path: &["RepositoryName"],
         min_length: Some(2),
         max_length: Some(256),
         pattern: Some(ECR_REPOSITORY_NAME_PATTERN),
     },
+    // `AWS::Lambda::CodeSigningConfig$AllowedPublishers.SigningProfileVersionArns` is the set of
+    // signing profile VERSIONS the configuration trusts a package signed by, and the schema
+    // constrains each ITEM of that list to the ARN spelling
+    // ([`SIGNING_PROFILE_VERSION_ARN_PATTERN`]) and length AWS Lambda publishes for the member it
+    // is passed to. A value outside them names no signing profile version that service could
+    // ever resolve — so the configuration would enforce its policy against a publisher that
+    // cannot exist — and it is THIS stage that judges it: the stack is admitted and the
+    // configuration's own resource is what fails, with the schema validator's sentence naming the
+    // keyword the item broke at the item's own pointer.
+    TextProperty {
+        resource_type: crate::state::provisioning::code_signing::LAMBDA_CODE_SIGNING_CONFIG,
+        path: &[
+            crate::state::provisioning::code_signing::ALLOWED_PUBLISHERS_PROPERTY,
+            crate::state::provisioning::code_signing::SIGNING_PROFILE_VERSION_ARNS_MEMBER,
+        ],
+        min_length: None,
+        max_length: Some(10_000),
+        pattern: Some(SIGNING_PROFILE_VERSION_ARN_PATTERN),
+    },
 ];
+
+/// The spelling a signing profile version ARN is admitted in, which the type's schema states as
+/// the item `pattern` of its publisher list and AWS Lambda publishes as the same expression on the
+/// member the property is passed to (`smithy_query(query="shape",
+/// shape="SigningProfileVersionArns")` — the list's member targets `Arn`, `@length(min: 0, max:
+/// 10000)` with this `@pattern`).
+const SIGNING_PROFILE_VERSION_ARN_PATTERN: &str =
+    r"^arn:(aws[a-zA-Z0-9-]*):([a-zA-Z0-9\-])+:((eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\d{1})?:(\d{12})?:(.*)$";
 
 /// The error code a model-validation failure carries: the provider refused the REQUEST it was
 /// handed, which is the class CloudFormation reports such a failure under
@@ -986,12 +1072,22 @@ fn text_outside_published_constraints(
         .iter()
         .filter(|row| row.resource_type == resource_type)
         .map(|row| {
-            properties
-                .get(row.property)
+            declared_at(properties, row.path)
                 .map(|declared| row.broken_clauses(declared))
                 .unwrap_or_default()
         })
         .find(|clauses| !clauses.is_empty())
+}
+
+/// The instance one row's pointer reaches in the validated document, or `None` where the document
+/// carries nothing at that path — a value that is not there is the required-property question
+/// above, not this one.
+fn declared_at<'a>(properties: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    let mut reached = properties;
+    for segment in path {
+        reached = reached.get(segment)?;
+    }
+    Some(reached)
 }
 
 /// The first property of `resource_type` whose declared value is outside the set its schema
@@ -1186,10 +1282,11 @@ pub(super) fn constraint_reason(property: &str, keyword: &str) -> String {
     diagnostic(&[keyword_clause(property, keyword)])
 }
 
-/// ONE clause of such a diagnostic: the location of the property and the keyword its value
-/// failed.
-fn keyword_clause(property: &str, keyword: &str) -> String {
-    format!("{ROOT}/{property}: failed validation constraint for keyword [{keyword}]")
+/// ONE clause of such a diagnostic: the location of the instance the constraint is about —
+/// its JSON pointer under the document's root, which for a property of the type itself is that
+/// property's own name — and the keyword its value failed.
+fn keyword_clause(location: &str, keyword: &str) -> String {
+    format!("{ROOT}/{location}: failed validation constraint for keyword [{keyword}]")
 }
 
 /// The validator's own envelope around the clauses of one diagnostic, which it writes one to a
@@ -1938,20 +2035,25 @@ mod tests {
                 row.min_length.is_some() || row.max_length.is_some() || row.pattern.is_some(),
                 "case {:?}: expected the row to state a constraint for {:?}",
                 row.resource_type,
-                row.property
+                row.path
+            );
+            assert!(
+                !row.path.is_empty(),
+                "case {:?}: expected the row to name the instance it constrains, got no path",
+                row.resource_type
             );
             if let (Some(minimum), Some(maximum)) = (row.min_length, row.max_length) {
                 assert!(
                     minimum <= maximum,
                     "case {:?}: expected {minimum} <= {maximum} for {:?}",
                     row.resource_type,
-                    row.property
+                    row.path
                 );
             }
             let rows = TEXT_PROPERTIES
                 .iter()
                 .filter(|other| {
-                    other.resource_type == row.resource_type && other.property == row.property
+                    other.resource_type == row.resource_type && other.path == row.path
                 })
                 .count();
             assert_eq!(

@@ -310,9 +310,10 @@ fn resolved_queue(
              Amazon SQS call",
         ));
     }
-    // The three places an `AWS` integration carries the fields of a query api's request, in
+    // The places an `AWS` integration carries the fields of a query api's request, in
     // the order a later one overrides an earlier ([`query_form`]).
-    let parameters = query_form::carried_parameters(integration, call, fixed)?;
+    let query_form::CarriedRequest { parameters, stated } =
+        query_form::carried_parameters(integration, call, fixed)?;
 
     let action = named_action
         .or_else(|| parameters.get(ACTION_PARAMETER).cloned())
@@ -361,7 +362,7 @@ fn resolved_queue(
         parameters,
         // The serialization this call asks the api to answer in: the configuration's where it
         // maps one, and the ask the call itself states where it does not.
-        accept: query_form::asked_serialization(integration, call),
+        accept: query_form::asked_serialization(integration, call, &stated),
     })
 }
 

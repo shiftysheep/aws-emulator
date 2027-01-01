@@ -90,14 +90,39 @@ fn predefined_load_configuration() -> Value {
     }]})
 }
 
-/// A load metric named on its own, as an AVERAGE metric: the hourly load is then the mean
-/// of that hour's observations rather than their sum.
+/// A load metric aggregated with the AVERAGE statistic: the hourly load is then the mean of
+/// that hour's observations rather than their sum.
+///
+/// Named as a query of the caller's own over the SAME `AWS/ECS` series the predefined load
+/// metrics read, because every predefined metric type the load slot publishes is a summed total
+/// — a predefined metric type belongs to the quantity it measures, so an averaged series is a
+/// load metric only as a customized one.
 fn predefined_average_load_configuration() -> Value {
     json!({"MetricSpecifications": [{
         "TargetValue": 40.0,
-        "PredefinedLoadMetricSpecification": {"PredefinedMetricType": "ECSServiceAverageCPUUtilization"},
         "PredefinedScalingMetricSpecification": {"PredefinedMetricType": "ECSServiceAverageCPUUtilization"},
+        "CustomizedLoadMetricSpecification": {"MetricDataQueries": [{
+            "Id": "load",
+            "MetricStat": {
+                "Metric": {
+                    "Namespace": "AWS/ECS",
+                    "MetricName": "CPUUtilization",
+                    "Dimensions": ecs_dimensions(),
+                },
+                "Stat": "Average",
+            },
+        }]},
     }]})
+}
+
+/// [`ECS_DIMENSIONS`] as a metric query carries them.
+fn ecs_dimensions() -> Value {
+    Value::Array(
+        ECS_DIMENSIONS
+            .iter()
+            .map(|(name, value)| json!({"Name": name, "Value": value}))
+            .collect(),
+    )
 }
 
 /// A customized load metric: a series of the caller's own choosing, aggregated with the
@@ -180,7 +205,7 @@ const FORECAST_TABLE: &[ForecastRow] = &[
         expected_capacity: 4.0,
     },
     ForecastRow {
-        case: "a predefined AVERAGE load metric, two observations an hour",
+        case: "a load metric aggregated with the AVERAGE statistic, two observations an hour",
         configuration: predefined_average_load_configuration,
         series: ("AWS/ECS", "CPUUtilization", ECS_DIMENSIONS),
         values_per_hour: &[30.0, 50.0],

@@ -473,8 +473,8 @@ fn two_names_reading_one_view_each_read_it() {
     );
 }
 
-/// A query of `owner`, recorded the way `StartTelemetryQuery` records one: the scan this
-/// store's datastores answer, and the status that finished run holds.
+/// A query of `owner`, recorded the way a run of `StartTelemetryQuery`'s submission leaves one:
+/// the scan this store's datastores answer, and the status that finished run settled in.
 fn submitted_query(store: &State, seq: u64, owner: &str) -> StoredTelemetryQuery {
     let query_string = format!("SELECT * FROM {DEFAULT_DATASTORE} {WINDOW}");
     let scan = store
@@ -494,6 +494,7 @@ fn submitted_query(store: &State, seq: u64, owner: &str) -> StoredTelemetryQuery
         bytes_scanned: scan.bytes_scanned,
         records_scanned: scan.records_scanned,
         records_matched: scan.records_matched,
+        cancellation: RunCancellation::default(),
     }
 }
 
@@ -597,6 +598,165 @@ fn the_store_keeps_its_bound_by_dropping_the_oldest_query() {
             .telemetry_query("mine", "00000000-0000-4000-8000-000000000001")
             .is_none(),
         "the record dropped is the oldest one"
+    );
+}
+
+/// A query of `owner` as the submission records one: the run is still in flight, so the record
+/// carries no result set and holds the signal that stops that run.
+fn running_query(seq: u64, owner: &str) -> StoredTelemetryQuery {
+    StoredTelemetryQuery {
+        seq,
+        query_id: format!("00000000-0000-4000-8000-{seq:012}"),
+        session_id: "session".to_string(),
+        owner: owner.to_string(),
+        query_string: format!("SELECT * FROM {DEFAULT_DATASTORE} {WINDOW}"),
+        submitted_at: ::aws_smithy_types::DateTime::from_secs(1_767_225_600),
+        status: QUERY_STATUS_RUNNING.to_string(),
+        columns: Vec::new(),
+        rows: Vec::new(),
+        bytes_scanned: 0.0,
+        records_scanned: 0,
+        records_matched: 0,
+        cancellation: RunCancellation::default(),
+    }
+}
+
+/// What one run answered, as the run of a statement that projected `rows` rows would.
+fn produced(status: &str, rows: usize) -> TelemetryScan {
+    TelemetryScan {
+        status: status.to_string(),
+        columns: vec!["n".to_string()],
+        rows: (0..rows)
+            .map(|value| HashMap::from([("n".to_string(), value.to_string())]))
+            .collect(),
+        bytes_scanned: 12.0,
+        records_scanned: 3,
+        records_matched: i64::try_from(rows).unwrap_or(i64::MAX),
+    }
+}
+
+#[test]
+fn a_stop_cancels_a_run_in_flight_and_leaves_a_record_that_is_already_terminal_alone() {
+    // Rows differ along the status the record already holds and WHO asks, because that is what
+    // decides whether a stop is the call that ends the run: only a run in flight is one there is
+    // anything to end, only the caller that submitted the query may end it, and a stop is a
+    // success either way (`@idempotent`).
+    for (case, held, owner, expected) in [
+        ("a run still in flight", QUERY_STATUS_RUNNING, "mine", Some(true)),
+        ("a run that already completed", QUERY_STATUS_COMPLETE, "mine", Some(false)),
+        ("a run that already failed", QUERY_STATUS_FAILED, "mine", Some(false)),
+        ("a query already cancelled", QUERY_STATUS_CANCELLED, "mine", Some(false)),
+        ("another caller's running query", QUERY_STATUS_RUNNING, "theirs", None),
+    ] {
+        let mut store = State::default();
+        let mut recorded = running_query(1, "mine");
+        recorded.status = held.to_string();
+        // A record of a run that is over carries what that run produced.
+        if held == QUERY_STATUS_COMPLETE {
+            let scan = produced(QUERY_STATUS_COMPLETE, 2);
+            recorded.columns = scan.columns;
+            recorded.rows = scan.rows;
+        }
+        let signal = ::std::sync::Arc::clone(&recorded.cancellation);
+        let rows_before = recorded.rows.clone();
+        store.insert_telemetry_query(recorded);
+
+        let answered = store.cancel_telemetry_query(owner, "00000000-0000-4000-8000-000000000001");
+        assert_eq!(
+            answered, expected,
+            "case {case:?}: expected {expected:?}, got {answered:?}"
+        );
+
+        let after = store
+            .telemetry_query("mine", "00000000-0000-4000-8000-000000000001")
+            .expect("the record the caller submitted")
+            .clone();
+        let (expected_status, expected_rows) = if answered == Some(true) {
+            // The stop reached the run: the record is the terminal status of a query its caller
+            // ended, with no result set at all.
+            (QUERY_STATUS_CANCELLED, Vec::new())
+        } else {
+            (held, rows_before)
+        };
+        assert_eq!(
+            (after.status.as_str(), after.rows.clone()),
+            (expected_status, expected_rows.clone()),
+            "case {case:?}: expected {expected_status:?} with {expected_rows:?}, got {after:?}"
+        );
+        // The engine is told to stop exactly when the stop was the call that ended the run.
+        let told_to_stop = signal.load(Ordering::SeqCst);
+        assert_eq!(
+            told_to_stop,
+            answered == Some(true),
+            "case {case:?}: expected the run told to stop {}, got {told_to_stop}",
+            answered == Some(true)
+        );
+    }
+}
+
+#[test]
+fn what_a_run_produced_is_recorded_only_while_its_record_is_still_waiting_for_it() {
+    // Rows differ along the status the record holds when the run comes back, because a terminal
+    // status is final: the run's own outcome is recorded while the record is still waiting for
+    // it, and never over the status something else already settled it in.
+    for (case, held, scan, expected_status, expected_rows) in [
+        (
+            "a run that answered while its record waited",
+            QUERY_STATUS_RUNNING,
+            produced(QUERY_STATUS_COMPLETE, 2),
+            QUERY_STATUS_COMPLETE,
+            2,
+        ),
+        (
+            "a run that produced no result while its record waited",
+            QUERY_STATUS_RUNNING,
+            TelemetryScan::unfinished(),
+            QUERY_STATUS_FAILED,
+            0,
+        ),
+        (
+            "a run the caller cancelled before it came back",
+            QUERY_STATUS_CANCELLED,
+            produced(QUERY_STATUS_COMPLETE, 2),
+            QUERY_STATUS_CANCELLED,
+            0,
+        ),
+        (
+            "a run the caller cancelled that then failed",
+            QUERY_STATUS_CANCELLED,
+            TelemetryScan::unfinished(),
+            QUERY_STATUS_CANCELLED,
+            0,
+        ),
+    ] {
+        let mut store = State::default();
+        let mut recorded = running_query(1, "mine");
+        recorded.status = held.to_string();
+        store.insert_telemetry_query(recorded);
+
+        store.settle_telemetry_query("00000000-0000-4000-8000-000000000001", scan);
+
+        let after = store
+            .telemetry_query("mine", "00000000-0000-4000-8000-000000000001")
+            .expect("the record the caller submitted");
+        assert_eq!(
+            (after.status.as_str(), after.rows.len()),
+            (expected_status, expected_rows),
+            "case {case:?}: expected {expected_status:?} with {expected_rows} rows, got {after:?}"
+        );
+    }
+
+    // A record the store no longer holds has nothing left to record a run on, and nothing of the
+    // run is written anywhere else.
+    let mut store = State::default();
+    store.settle_telemetry_query(
+        "00000000-0000-4000-8000-000000000001",
+        produced(QUERY_STATUS_COMPLETE, 2),
+    );
+    assert!(
+        store.telemetry_queries.is_empty(),
+        "a run of a record the store dropped records nothing, got {:?}",
+        store.telemetry_queries
     );
 }
 

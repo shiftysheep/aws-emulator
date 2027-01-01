@@ -4,9 +4,10 @@
 //! IMPLEMENTED: reports ONE stored version of one hub content — the version the request
 //! names, or the greatest the hub holds when it names none — replaying the document the
 //! import stored, the dependencies that document declares and the metadata beside them,
-//! and materialising the `Available` transition the clock already owed the import. A hub
-//! or a content version this account holds none of is refused with the modelled
-//! `ResourceNotFound`. This is the ONLY file to touch for this operation.
+//! projected to what `IncludedData` asks for, and materialising the `Available` transition
+//! the clock already owed the import. A hub or a content version this account holds none of
+//! is refused with the modelled `ResourceNotFound`. This is the ONLY file to touch for this
+//! operation.
 //!
 //! ## Shape of an operation
 //!
@@ -56,6 +57,12 @@
 //!   Notebook) **required** — The type of content in the hub.
 //! * `HubContentVersion` (HubContentVersion, len 5..14, pattern ^\d{1,4}.\d{1,4}.\d{1,4}$) —
 //!   The version of the content to describe.
+//! * `IncludedData` (IncludedData, one of: AllData | MetadataOnly) — The hub content data to
+//!   include in the response. `AllData` returns the full hub content, including the full
+//!   `HubContentDocument` and `HubContentMarkdown`, and is the default. `MetadataOnly`
+//!   returns a `HubContentDocument` that holds only the document fields that a customer
+//!   managed key doesn't protect, and no `HubContentMarkdown`; for hub content encrypted
+//!   with a customer managed key it also returns no `HubContentDependencies`.
 //! * `HubName` (HubNameOrArn, pattern
 //!   ^(arn:[a-z0-9-\.]{1,63}:sagemaker:\w+(?:-\w+)+:(\d{12}|aws):hub\/)?[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}$)
 //!   **required** — The name of the hub that contains the content to describe.
@@ -114,6 +121,52 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+/// `IncludedData`'s member that asks for the full content (smithy_query
+/// shape="IncludedData": `AllData | MetadataOnly`). It is also what SageMaker returns when
+/// the request names no value, so this handler needs no separate default.
+const INCLUDED_DATA_ALL_DATA: &str = "AllData";
+
+/// The `HubContentType` member whose document carries content of its own inline, and so the
+/// one whose metadata projection keeps more than the top-level `Metadata`:
+/// "for JsonDoc content, SageMaker returns `SubType`, `ArtifactType`, and `Metadata`, and
+/// doesn't return `JsonContent`" (`DescribeHubContentResponse$HubContentDocument`).
+const HUB_CONTENT_TYPE_JSON_DOC: &str = "JsonDoc";
+
+/// The document fields `IncludedData: MetadataOnly` keeps for `JsonDoc` content, and the
+/// ones it keeps for every other content type ("for other content types, SageMaker returns
+/// at most the top-level `Metadata` object",
+/// `DescribeHubContentResponse$HubContentDocument`).
+const METADATA_ONLY_JSON_DOC_FIELDS: &[&str] = &["SubType", "ArtifactType", "Metadata"];
+const METADATA_ONLY_FIELDS: &[&str] = &["Metadata"];
+
+/// The stored `document` of a content of `content_type`, projected to the fields
+/// `IncludedData: MetadataOnly` answers with — the fields a customer managed key does not
+/// protect — so a document carrying none of them answers with the empty JSON object
+/// (`HubContentDocument` "can be an empty JSON object").
+///
+/// Reads the stored document and stores nothing, so one caller asking for metadata only
+/// changes nothing a later caller asking for all of it sees. A document that is not a JSON
+/// object at all cannot be told apart field by field, so it projects to the empty one
+/// rather than being answered whole.
+fn metadata_only_document(document: &str, content_type: &str) -> String {
+    let kept: &[&str] = if content_type == HUB_CONTENT_TYPE_JSON_DOC {
+        METADATA_ONLY_JSON_DOC_FIELDS
+    } else {
+        METADATA_ONLY_FIELDS
+    };
+    let mut projected = ::serde_json::Map::new();
+    if let Ok(::serde_json::Value::Object(full)) =
+        ::serde_json::from_str::<::serde_json::Value>(document)
+    {
+        for field in kept {
+            if let Some(value) = full.get(*field) {
+                projected.insert((*field).to_string(), value.clone());
+            }
+        }
+    }
+    ::serde_json::Value::Object(projected).to_string()
+}
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -201,10 +254,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // instant report the same status.
         let settled = store.settle_hub_contents(::std::time::SystemTime::now());
 
-        let hub_arn = store
+        // The hub's ARN, and whether its content is encrypted under a customer managed key
+        // — which is what the hub's own `SecurityConfig` records, and what decides whether a
+        // metadata-only read can report the dependencies the document declares.
+        let (hub_arn, encrypted_with_customer_key) = store
             .hubs
             .get(&hub_name)
-            .map(|hub| hub.arn.clone())
+            .map(|hub| (hub.arn.clone(), hub.security_config.is_some()))
             .ok_or_else(|| {
                 DescribeHubContentErrorModeled::ResourceNotFound(ResourceNotFound {
                     message: Some(crate::state::hub_not_found(&hub_name)),
@@ -243,6 +299,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The public source a reference points at, at the version it resolved to —
         // rendered before the record is taken apart below.
         let referenced_source = crate::state::referenced_public_content_arn(&content);
+
+        // What `IncludedData` asks for. The locations the stored document declares are
+        // reported only when it declares any: a content whose document names no dependency
+        // has none to report.
+        let declared_dependencies =
+            (!content.dependencies.is_empty()).then(|| content.dependencies.clone());
+        let (document, markdown, dependencies) = match input.included_data.as_deref() {
+            // "If you don't specify a value, SageMaker returns AllData" — so absent and
+            // `AllData` both answer with the content as stored.
+            None | Some(INCLUDED_DATA_ALL_DATA) => (
+                content.document.clone(),
+                content.markdown.clone(),
+                declared_dependencies,
+            ),
+            // `MetadataOnly` — and, failing closed, any value the boundary validator could
+            // not have passed, since `IncludedData` is a modelled enum: the document holds
+            // only the fields the key does not protect, no markdown is reported, and the
+            // dependencies are withheld for content a customer managed key protects, which
+            // is the one case reading them would need the key.
+            Some(_) => (
+                metadata_only_document(&content.document, &content.content_type),
+                None,
+                if encrypted_with_customer_key {
+                    None
+                } else {
+                    declared_dependencies
+                },
+            ),
+        };
         let output = DescribeHubContentOutput {
             hub_content_name: content.name,
             hub_content_arn: content.arn,
@@ -255,16 +340,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             hub_arn,
             hub_content_display_name: content.display_name,
             hub_content_description: content.description,
-            hub_content_markdown: content.markdown,
-            hub_content_document: content.document,
+            hub_content_markdown: markdown,
+            hub_content_document: document,
             sage_maker_public_hub_content_arn: referenced_source,
             reference_min_version: content.reference_min_version,
             support_status: content.support_status,
             hub_content_search_keywords: content.search_keywords,
-            // The locations the stored document declares, reported only when it declares
-            // any: a content whose document names no dependency has none to report.
-            hub_content_dependencies: (!content.dependencies.is_empty())
-                .then_some(content.dependencies),
+            hub_content_dependencies: dependencies,
             hub_content_status: content.status,
             // `FailureReason` is "the failure reason if importing hub content failed": a
             // version this account holds was imported, so there is no failure to report.

@@ -2365,3 +2365,174 @@ fn a_token_is_minted_for_every_boundary_with_items_behind_it_and_no_other() {
          refused"
     );
 }
+
+/// Every SKU a `GetProducts` query selects, paged to the end.
+async fn selected_skus(
+    router: &::smithy_server_runtime::MultiServiceRouter,
+    service_code: &str,
+    filters: &[Value],
+) -> BTreeSet<String> {
+    all_offer_documents(
+        router,
+        &json!({ "ServiceCode": service_code, "Filters": filters }),
+    )
+    .await
+    .iter()
+    .map(product_sku)
+    .collect()
+}
+
+/// A `TERM_MATCH` filter on one field.
+fn matching(field: &str, value: &str) -> Value {
+    json!({ "Type": "TERM_MATCH", "Field": field, "Value": value })
+}
+
+#[tokio::test]
+async fn a_service_publishes_a_product_in_every_family_it_bills_under() {
+    let router = router();
+
+    // RULE: a service's catalog publishes a product under each product family its offer file
+    // bills a priced dimension under — a service billing one dimension publishes one family,
+    // one billing several (Amazon SNS charges for the API requests that publish a message AND
+    // for the notifications it then delivers) publishes a product in each — so a filter on any
+    // family the service publishes selects that service's products rather than nothing.
+    //
+    // Rows: a service priced in depth along several dimensions, one priced along one, and a
+    // service of the generic catalog billing more than one dimension.
+    let rows: &[(&str, &[&str])] = &[
+        ("AmazonEC2", &["Compute Instance", "Storage", "Dedicated Host"]),
+        ("AmazonS3", &["Storage"]),
+        ("AmazonSNS", &["API Request", "Message Delivery"]),
+    ];
+
+    for (service_code, expected_families) in rows.iter().copied() {
+        let published = all_attribute_values(
+            &router,
+            &json!({ "ServiceCode": service_code, "AttributeName": "productFamily" }),
+        )
+        .await;
+        for family in expected_families {
+            assert!(
+                published.contains(&(*family).to_string()),
+                "case {service_code}/{family}: the service must publish that family, got \
+                 {published:?}"
+            );
+            let selected = selected_skus(&router, service_code, &[matching(
+                "productFamily",
+                family,
+            )])
+            .await;
+            assert!(
+                !selected.is_empty(),
+                "case {service_code}/{family}: a filter on a published family must select \
+                 products"
+            );
+        }
+        // Every family the service publishes selects something, not only the ones named
+        // above, and the vocabulary is exactly the families its products carry.
+        for family in &published {
+            let selected = selected_skus(&router, service_code, &[matching("productFamily", family)])
+                .await;
+            assert!(
+                !selected.is_empty(),
+                "case {service_code}/{family}: every published family must select products"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn filters_select_the_intersection_of_what_each_selects_alone() {
+    let router = router();
+
+    // RULE: `Filters` are "the constraints that you want all returned products to match"
+    // (`smithy_query(query="shape", shape="Filter")`), so a query carrying several of them
+    // selects exactly the products in EVERY one of their single-filter result sets — the
+    // intersection — whichever fields they constrain.
+    //
+    // Rows: the case, the service, and two filters that each select a set neither contains —
+    // a document dimension against a product attribute, on a service priced in depth and on
+    // one of the generic catalog, and each of the two families a multi-dimension service
+    // bills under.
+    let rows: &[(&str, &str, Value, Value)] = &[
+        (
+            "a family against a Region on a service priced in depth",
+            "AmazonEC2",
+            matching("productFamily", "Compute Instance"),
+            matching("regionCode", "us-east-1"),
+        ),
+        (
+            "an attribute against a Region",
+            "AmazonS3",
+            matching("storageClass", "General Purpose"),
+            matching("regionCode", "us-east-1"),
+        ),
+        (
+            "the delivery family against a Region",
+            "AmazonSNS",
+            matching("productFamily", "Message Delivery"),
+            matching("regionCode", "us-east-1"),
+        ),
+        (
+            "the request family against a Region",
+            "AmazonSNS",
+            matching("productFamily", "API Request"),
+            matching("regionCode", "us-east-1"),
+        ),
+    ];
+
+    for (case, service_code, first, second) in rows.iter().cloned() {
+        let only_first = selected_skus(&router, service_code, std::slice::from_ref(&first)).await;
+        let only_second =
+            selected_skus(&router, service_code, std::slice::from_ref(&second)).await;
+        let both = selected_skus(&router, service_code, &[first.clone(), second.clone()]).await;
+        assert!(
+            !only_first.is_empty() && !only_second.is_empty(),
+            "case {case}: each filter alone must select products, got {} and {}",
+            only_first.len(),
+            only_second.len()
+        );
+        let intersection: BTreeSet<String> = only_first.intersection(&only_second).cloned().collect();
+        assert_eq!(
+            both, intersection,
+            "case {case}: expected the intersection of the two selections, got {} SKUs \
+             against {}",
+            both.len(),
+            intersection.len()
+        );
+        assert!(
+            !both.is_empty() && both.len() < only_first.len() && both.len() < only_second.len(),
+            "case {case}: expected a non-empty selection strictly narrower than either, got \
+             {} against {} and {}",
+            both.len(),
+            only_first.len(),
+            only_second.len()
+        );
+        // The order the conditions are written in is not part of the selection: a
+        // conjunction says the same thing either way round.
+        let reversed = selected_skus(&router, service_code, &[second, first]).await;
+        assert_eq!(
+            reversed, both,
+            "case {case}: expected the same selection whichever order the filters are in"
+        );
+    }
+
+    // Two conditions on one field that cannot both hold select nothing — the same rule at its
+    // other end, where the intersection is empty.
+    for (service_code, field, first, second) in [
+        ("AmazonSNS", "regionCode", "us-east-1", "eu-west-1"),
+        ("AmazonEC2", "productFamily", "Compute Instance", "Storage"),
+    ] {
+        let contradictory = selected_skus(
+            &router,
+            service_code,
+            &[matching(field, first), matching(field, second)],
+        )
+        .await;
+        assert!(
+            contradictory.is_empty(),
+            "case {service_code}/{field}={first} and {second}: expected no product to match \
+             both, got {contradictory:?}"
+        );
+    }
+}

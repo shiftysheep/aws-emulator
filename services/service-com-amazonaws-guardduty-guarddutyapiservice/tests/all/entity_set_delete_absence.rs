@@ -19,8 +19,9 @@
 //!
 //! * an id no create ever minted;
 //! * an id a create minted under ANOTHER detector, in this Region or in another;
-//! * an id whose set a delete has taken away, for the READ a confirm-delete poll
-//!   makes and for the DELETE a cleanup loop repeats alike;
+//! * an id whose delete has been ACCEPTED, for the DELETE a cleanup loop repeats —
+//!   the set is one the detector holds no more, while the record kept to report the
+//!   deletion is what its own read answers with until the clock retires it;
 //! * an id whose set was deleted and then REPLACED by a new create, where the
 //!   replacement answers on its own id and the deleted one stays out of the
 //!   collection.
@@ -38,7 +39,7 @@ use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, call_in, enabled_detector, new_router, Router};
 use crate::entity_set_id_refusal_classes::assert_entity_set_id_constraint_violation;
-use crate::set_delete_terminality::assert_entity_set_absent;
+use crate::set_delete_terminality::{assert_entity_set_absent, assert_entity_set_reports_deletion};
 
 /// The Region the detector every case works against is created in.
 const REGION: &str = "us-east-1";
@@ -214,9 +215,11 @@ impl Family {
         assert_entity_set_absent(&format!("{case}: delete"), status, &body, set_id);
     }
 
-    /// Assert `set_id` names a set this detector no longer HOLDS: the read and the
-    /// delete a cleanup loop repeats are both refused the absence, because the delete
-    /// took the set away rather than leaving a record behind to report.
+    /// Assert `set_id` names a set this detector no longer HOLDS: the delete a cleanup
+    /// loop repeats is refused the absence, because the set is one the detector holds
+    /// no more, while its own read reports the DELETION — the record kept to report it,
+    /// or the absence once the clock has retired that record — and never a set in
+    /// service.
     async fn assert_no_longer_held(
         &self,
         router: &Router,
@@ -224,8 +227,14 @@ impl Family {
         set_id: &str,
         case: &str,
     ) {
-        self.assert_absent_to_both(router, detector_id, set_id, case)
-            .await;
+        let (status, body) = self.delete_in(router, REGION, detector_id, set_id).await;
+        assert_entity_set_absent(&format!("{case}: delete"), status, &body, set_id);
+        let (status, body) = self.get_in(router, REGION, detector_id, set_id).await;
+        if status == 200 {
+            assert_entity_set_reports_deletion(&format!("{case}: read"), status, &body);
+        } else {
+            assert_entity_set_absent(&format!("{case}: read"), status, &body, set_id);
+        }
     }
 }
 

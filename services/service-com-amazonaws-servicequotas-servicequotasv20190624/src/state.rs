@@ -1757,6 +1757,12 @@ impl ComAmazonawsServicequotasServicequotasv20190624State {
     /// `usage` is the account's consumption as [`usage::measure`] read it out of the
     /// services that own the resources: the report analyses the account, so a quota's
     /// numerator comes from there and never from this service's own state.
+    ///
+    /// A record states the value in force FOR THE ACCOUNT, so the quotas a report covers are
+    /// the tracked ones that HAVE an account-wide record ([`DefaultQuota::has_plane`]): a
+    /// quota whose value can only ever be applied to an individual resource has no
+    /// account-wide record for any read to return, and a report record for it would state an
+    /// applied value for a plane that does not exist.
     fn utilization_snapshot(
         &self,
         region: &str,
@@ -1765,7 +1771,7 @@ impl ComAmazonawsServicequotasServicequotasv20190624State {
         let mut records: Vec<QuotaUtilizationInfo> = self
             .default_quotas
             .iter()
-            .filter(|default| default.usage_metric.is_some())
+            .filter(|default| default.usage_metric.is_some() && default.has_plane(None))
             .map(|default| {
                 let service_code = default.service_code.as_str();
                 // The value in force comes from the one helper every quota read uses
@@ -4026,6 +4032,17 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             "Private CA Connector for Active Directory",
             pca_connector_ad_quotas(),
         ),
+        service(
+            "pca-connector-scep",
+            "Private CA Connector for Simple Certificate Enrollment Protocol",
+            pca_connector_scep_quotas(),
+        ),
+        service("pcs", "AWS Parallel Computing Service", pcs_quotas()),
+        service("personalize", "Amazon Personalize", personalize_quotas()),
+        service("polly", "Amazon Polly", polly_quotas()),
+        service("proton", "AWS Proton", proton_quotas()),
+        service("rbin", "Amazon Recycle Bin", rbin_quotas()),
+        service("repostspace", "AWS re:Post Private", repostspace_quotas()),
         service(
             "notifications-contacts",
             "AWS User Notifications Contacts",

@@ -812,6 +812,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     TASK_METADATA_URI_VARIABLE.to_string(),
                     container_metadata_uri(container),
                 );
+                // And the address of the AGENT's own API beside it, for the same reason and in
+                // the same place ([`super::task_protection_endpoint`]).
+                let (agent_variable, agent_uri) = task_protection_agent_variable(container);
+                environment.insert(agent_variable, agent_uri);
                 // And the PATH of the task role's credentials, for the same reason and in the
                 // same place: the probe runs inside the container, so it reads them where the
                 // container's own program does
@@ -1232,6 +1236,12 @@ pub fn settle_container_health<Eng: Send + Sync + 'static>(
                 .with_task_role_credentials(ContainerCredentialsEndpoint::new(
                     ::engine::ServiceState::clone(&state),
                     probe.task_arn.clone(),
+                ))
+                // And the protection endpoint of the agent's own API, for the same reason
+                // ([`super::task_protection_endpoint`]).
+                .with_task_protection(TaskProtectionEndpoint::new(
+                    ::engine::ServiceState::clone(&state),
+                    probe.container_arn.clone(),
                 ))
         });
         let handle = runtime

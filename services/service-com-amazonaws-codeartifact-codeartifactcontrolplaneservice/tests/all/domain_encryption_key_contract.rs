@@ -808,7 +808,7 @@ async fn a_key_policy_fencing_this_service_out_refuses_the_create() {
                 let caller = service_common::caller_principal::ambient_user_arn();
                 let prefix = format!(
                     "User: {caller} is not authorized to perform: kms:DescribeKey on resource: \
-                     {key_arn} with an explicit deny in a resource-based policy. (Service: \
+                     {key_arn} with an explicit deny in a resource-based policy (Service: \
                      AWSKMS; Status Code: 400; Error Code: AccessDeniedException; Request ID: "
                 );
                 let message = created.message();

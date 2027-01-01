@@ -114,7 +114,7 @@ fn serve<O: Operation + ErasedOperation + 'static>(table: &mut OperationRoutingT
     table.add_operation(
         O::NAME,
         Box::new(
-            FrontDoor::worded(operation, refusal::body_refusal)
+            FrontDoor::reporting(operation, refusal::body_refusal)
                 .wording_uri(refusal::request_line_refusal),
         ) as Box<dyn ErasedOperation>,
     );

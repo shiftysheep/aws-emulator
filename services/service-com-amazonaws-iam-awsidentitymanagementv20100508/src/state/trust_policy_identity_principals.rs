@@ -21,7 +21,7 @@
 //!   this account an IAM ARN names) is looked up by the name IAM holds it under, the role
 //!   under the same reading every protection in this crate resolves a role with
 //!   ([`super::ComAmazonawsIamAwsidentitymanagementv20100508State::addressed_role_path`]), so
-//!   a role a service keeps provisioned is a role that resolves;
+//!   the role a trust document names resolves exactly where a protection finds one;
 //! * everything else is resolved by nothing here and refuses nothing: the `*` wildcard, a
 //!   whole account by its id or its root ARN, an identity of ANOTHER account (whose IAM this
 //!   emulator is not the one to ask), an STS session, a service principal, a federated or

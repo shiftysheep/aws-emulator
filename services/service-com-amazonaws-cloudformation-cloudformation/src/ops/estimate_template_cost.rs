@@ -8,28 +8,19 @@
 //! of a template" names no resource this service holds, so no caller sees a different
 //! answer to any other read because an estimate was taken.
 //!
-//! That URL is published on the endpoint THIS emulator is served at, query-signed by the
-//! framework's own signer ([`estimate_url`]): a URL an operation hands a caller to fetch later
-//! must lead back to the emulator and must verify when the caller follows it, so the link is
-//! addressed where this process answers rather than on the real service's public calculator
-//! host, which nothing here serves and which would take a client that followed it out of the
-//! emulated environment.
+//! That URL has the ONE form the calculator publishes a saved estimate's page under
+//! ([`estimate_url`]): `https://calculator.<domain>/#/estimate?id=cloudformation/<id>`, where
+//! the estimate is named in the FRAGMENT of a page served at the calculator host's root. The
+//! address is not this emulator's own endpoint: what it names is a browser page of the public
+//! pricing calculator, which no plane of this service serves and no client fetches as an API
+//! resource — what a client reads the member FOR is the estimate's id, which it takes from the
+//! documented fragment. An address under this emulator's endpoint instead carries no
+//! `calculator` label and no fragment at all, so a client splitting on `#/estimate?id=` finds
+//! nothing, which is why the published form rather than a local one is what this member
+//! carries. Nothing is signed into it: a signature addresses a request this emulator answers,
+//! and no request is made of this URL.
 //!
-//! WHY THE PATH ITSELF IS NOT SERVED. What the real service's `Url` addresses is a page of its
-//! own WEB CONSOLE — a browser surface, read by a person, that this emulator does not emulate
-//! at all (it serves no HTML, and the cost of a resource is not something any operation of this
-//! model reports). What the member is read for by a CLIENT is the address of the estimate this
-//! call saved, and the requirement on it is that the address lead back to the emulator the
-//! caller asked rather than off the machine. So the link names this emulator's own endpoint,
-//! under the page's path and carrying the estimate's id, and it is stated plainly: the address
-//! is REACHABLE BUT UNANSWERED — a client that follows it reaches this process and is answered
-//! the routing failure of a path no plane of this service serves, rather than being taken out
-//! of the emulated environment to a console nothing here stands behind. The two planes this
-//! service DOES serve at its own endpoint are served because a caller's write to them is part
-//! of an operation this service carries out (a custom resource's answer, a wait condition's
-//! signal); nothing of this service turns on a read of an estimate.
-//!
-//! The URL's `id` query parameter is what addresses that saved estimate on the calculator,
+//! The URL's `id` parameter is what addresses that saved estimate on the calculator,
 //! and it is minted per call the way every other identifier this service hands out is:
 //! every call saves its OWN estimate, so two calls name two of them even when they estimate
 //! the same template. Its seed is what the estimate is OF — the resources the template
@@ -112,16 +103,25 @@
 use super::types::*;
 use crate::state::{template, StoredParameter};
 
-/// The PATH the calculator page an estimate is read on is published under, with the
-/// estimate itself named by the `id` query parameter [`estimate_id`] builds.
+/// The HOST the Simple Monthly Calculator serves a saved estimate's page on: the leading
+/// `calculator` label and the domain of the partition this emulator's ARNs belong to
+/// ([`crate::state::template::PARTITION`] is `aws`, whose calculator is `calculator.aws`).
 ///
-/// The host is never written here: it is the endpoint THIS emulator is served at
-/// ([`estimate_url`]), so a client that follows the returned `Url` reaches the emulator it
-/// asked for the estimate rather than an address nothing in the emulated environment
-/// answers on.
-const ESTIMATE_PAGE_PATH: &str = "/estimate";
+/// It is a browser page of the public pricing calculator rather than an address of this
+/// emulator: a client reads the returned `Url` for the estimate id its documented fragment
+/// carries, which only this form has. The host appears here as the VALUE of a response member
+/// and nowhere else — nothing in this process connects to it, resolves it or signs for it.
+const CALCULATOR_HOST: &str = "calculator.aws";
 
-/// The query parameter that names the saved estimate the page reads, as the calculator's own
+/// The PATH the calculator is served at, which is its root: the estimate itself is named in
+/// the FRAGMENT rather than in the path or a query string ([`ESTIMATE_FRAGMENT_PAGE`]).
+const CALCULATOR_PATH: &str = "/";
+
+/// The fragment the calculator reads a saved estimate under, before the `id` parameter that
+/// names it: the page the estimate is shown on, addressed inside the document.
+const ESTIMATE_FRAGMENT_PAGE: &str = "/estimate";
+
+/// The parameter that names the saved estimate the page reads, as the calculator's own
 /// estimate link names it.
 const ESTIMATE_ID_PARAMETER: &str = "id";
 
@@ -176,48 +176,22 @@ fn estimated(
     description
 }
 
-/// How long the published estimate URL stays valid: the longest window a URL this emulator
-/// hands a caller may state ([`::smithy_server_runtime::MAX_SIGNED_URL_EXPIRY`], the seven
-/// days AWS allows).
+/// The URL the estimate this call saved is read at: the calculator's own page for it.
 ///
-/// The real service's estimate link states no expiry at all, so the window is the widest one
-/// a signed URL can carry rather than a shorter span of this handler's choosing.
-const ESTIMATE_URL_EXPIRY: ::std::time::Duration = ::smithy_server_runtime::MAX_SIGNED_URL_EXPIRY;
-
-/// The URL the estimate this call saved is read at: the endpoint this emulator is SERVED
-/// at, the calculator page's path and the estimate's own id.
+/// One fixed form — `https://calculator.<domain>/#/estimate?id=<estimate id>` — with the
+/// estimate named in the fragment, which is where the calculator reads it from and where a
+/// client that splits the member on the estimate page's own prefix finds it. Everything but
+/// the id is fixed text; the id is minted per call ([`estimate_id`]), so the URL a call
+/// answers names the estimate that call saved and no other.
 ///
-/// The address is THIS emulator's, built from
-/// [`::smithy_server_runtime::OperationContext::endpoint`], "the base URL a later request
-/// addresses" — the one address a client on this machine can reach what this emulator
-/// published. The real service answers with a page on its own public calculator host; this
-/// emulator does not serve that host, and announcing an address other than the one it is
-/// reached on takes a client that follows the URL out of the emulated environment (or fails
-/// it closed where there is no egress at all).
-///
-/// It is query-signed by the framework's own signer, which is how any URL this emulator hands
-/// a caller to FETCH later is signed: the emulator verifies every request's signature, so an
-/// unsigned address would be refused the moment a caller followed it.
-fn estimate_url(ctx: &smithy_server_runtime::OperationContext<'_>, estimate_id: &str) -> String {
-    let request = ::smithy_server_runtime::SignedUrlRequest::new(
-        ::smithy_server_runtime::http::Method::GET,
-        crate::state::ARN_NAMESPACE,
-        ESTIMATE_PAGE_PATH,
+/// Nothing of the request or of this process's own address goes into it: the page is the
+/// calculator's, not a resource of this emulator, so it carries neither the endpoint this
+/// emulator is served at nor a signature for a request nothing makes of it.
+fn estimate_url(estimate_id: &str) -> String {
+    format!(
+        "https://{CALCULATOR_HOST}{CALCULATOR_PATH}#{ESTIMATE_FRAGMENT_PAGE}\
+         ?{ESTIMATE_ID_PARAMETER}={estimate_id}"
     )
-    .query(ESTIMATE_ID_PARAMETER, estimate_id);
-    match ctx.url_signer().sign(request, ESTIMATE_URL_EXPIRY) {
-        Ok(signed) => signed.as_str().to_string(),
-        // The path and the window are this handler's own, so nothing a caller sends can reach
-        // here. A URL that could not be signed still names the page on the endpoint this
-        // emulator is served at, rather than an address that leads out of it.
-        Err(error) => {
-            ::tracing::warn!(%error, "an estimate URL could not be signed");
-            format!(
-                "{endpoint}{ESTIMATE_PAGE_PATH}?{ESTIMATE_ID_PARAMETER}={estimate_id}",
-                endpoint = ctx.endpoint().as_str().trim_end_matches('/'),
-            )
-        }
-    }
 }
 
 /// The id of the estimate this call saves: the producer segment and
@@ -390,7 +364,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // that describes the resources required to run the template": the calculator's
             // estimate page, with the estimate named by the id derived from those
             // resources.
-            url: Some(estimate_url(ctx, &estimate_id(&described))),
+            url: Some(estimate_url(&estimate_id(&described))),
         })
     }
 }

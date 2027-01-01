@@ -70,6 +70,15 @@ aws-sdk-s3 = { version = "1", default-features = false, features = [
 # reads or writes an object goes through (`service_common::s3_client`), so this
 # service configures that hop no differently from any other.
 service-common = { path = "../common" }
+# `aws-sdk-kms`: a resource whose EncryptionKey names a customer managed key
+# needs this service authorized on that key, and that authorization is a KMS
+# grant this service takes and retires over the emulator's in-process callback
+# (src/state/customer_key.rs). Only the generated client is needed — the
+# emulator supplies the transport.
+aws-sdk-kms = { version = "1", default-features = false, features = [
+    "rt-tokio",
+    "behavior-version-latest",
+] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -80,6 +89,11 @@ emulator-core-build-support = { workspace = true }
 # the test reads back, and the terminology-location cases fetch the announced
 # location of a stored terminology file from it.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# AWS KMS, mounted beside this service on ONE engine: the customer managed key a
+# job's output location or a terminology import names is a key of this account,
+# created and disabled through KMS's own operations rather than assumed into
+# being (tests/all/batch_translation_jobs.rs, tests/all/terminology_lifecycle.rs).
+service-com-amazonaws-kms-trentservice = { workspace = true }
 # Which language a translated text is written in is read by Amazon Comprehend's
 # own identification engine, mounted beside this service on ONE engine, rather
 # than asserted as one written-out rendering

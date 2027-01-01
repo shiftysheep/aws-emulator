@@ -53,11 +53,18 @@ pub(crate) struct Lattice {
     router: MultiServiceRouter,
 }
 
-/// What one call answered: the HTTP status, the parsed body, and the wire error code.
+/// What one call answered: the HTTP status, the parsed body, the wire error code and the raw
+/// header that code was read from.
 pub(crate) struct Answer {
     pub(crate) status: u16,
     pub(crate) body: serde_json::Value,
+    /// The error SHAPE the answer names — the text an SDK resolves the shape from, which is
+    /// the header value before the locator that qualifies it
+    /// (`service_common::error_type_locator::header_shape_named`).
     pub(crate) error_code: Option<String>,
+    /// The WHOLE `x-amzn-errortype` value, for the suite that asserts the form this service
+    /// names a shape in rather than which shape it named.
+    pub(crate) error_type: Option<String>,
 }
 
 /// What one request to the name a SERVICE published answered: the status, the headers and
@@ -79,6 +86,16 @@ impl Fetched {
             .find(|(held, _)| held == name)
             .map(|(_, value)| value.as_str())
     }
+}
+
+/// The error SHAPE a `restJson1` answer names, read out of whatever its `x-amzn-errortype`
+/// header carried: this service names a refused input's shape in the QUALIFIED form — the
+/// name, then the locator of the namespace declaring it — and the shape an SDK resolves is the
+/// name before that locator
+/// (`service_common::error_type_locator::header_shape_named`, the shared reading of that
+/// header). `validation_error_type_form.rs` asserts the whole value.
+fn error_shape(raw: Option<&str>) -> Option<String> {
+    raw.map(|raw| service_common::error_type_locator::header_shape_named(raw).to_string())
 }
 
 impl Answer {
@@ -201,11 +218,12 @@ impl Lattice {
             .expect("a valid test request");
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
-        let error_code = response
+        let error_type = response
             .headers()
             .get("x-amzn-errortype")
             .and_then(|value| value.to_str().ok())
             .map(str::to_string);
+        let error_code = error_shape(error_type.as_deref());
         let bytes = response.into_body();
         let body = if bytes.is_empty() {
             serde_json::Value::Null
@@ -216,6 +234,7 @@ impl Lattice {
             status,
             body,
             error_code,
+            error_type,
         }
     }
 
@@ -261,11 +280,12 @@ impl Lattice {
 
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
-        let error_code = response
+        let error_type = response
             .headers()
             .get("x-amzn-errortype")
             .and_then(|value| value.to_str().ok())
             .map(str::to_string);
+        let error_code = error_shape(error_type.as_deref());
         let bytes = response.into_body();
         let body = if bytes.is_empty() {
             serde_json::Value::Null
@@ -281,6 +301,7 @@ impl Lattice {
             status,
             body,
             error_code,
+            error_type,
         }
     }
 

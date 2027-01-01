@@ -99,6 +99,18 @@ mod withheld_request_values;
 #[path = "client_refusal_is_modelled/create_domain_customer_managed_key.rs"]
 mod create_domain_customer_managed_key;
 
+/// The CEILING on the clinical text `StartMedicalCodingJob` accepts, and the sentence a note
+/// past it earns — the rule beside this suite's, which is about which SHAPE the handler
+/// raises: that refusal carries the same modelled shape and states the limit it enforced.
+///
+/// A suite of its own rather than more rows here, because its rows carry notes of a hundred
+/// thousand characters and read each served one back through `GetMedicalCodingJob`; and
+/// declared HERE, as this suite's own child module, for the reason the siblings above are:
+/// `tests/all.rs` is this crate's declaration list and the merge gate refuses a fix that
+/// edits it.
+#[path = "client_refusal_is_modelled/medical_coding_text_ceiling.rs"]
+mod medical_coding_text_ceiling;
+
 /// The Region every request of this suite is signed for.
 const REGION: &str = "us-west-2";
 

@@ -202,22 +202,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(description) = input.description {
             record.description = Some(description);
         }
-        if let Some(bits) = input.uplink_bandwidth_bits {
+        // A shaping member whose value falls outside the range that member documents is
+        // IGNORED: it does not take, so the stored value stands, while every other member of
+        // the same request still applies — and the ends of the range are inside it, so the
+        // documented maximum is stored as sent.
+        let bandwidth = &crate::state::NETWORK_PROFILE_BANDWIDTH_BITS_RANGE;
+        let delay = &crate::state::NETWORK_PROFILE_DELAY_MS_RANGE;
+        if let Some(bits) = crate::state::shaped_within_range(input.uplink_bandwidth_bits, bandwidth)
+        {
             record.uplink_bandwidth_bits = bits;
         }
-        if let Some(bits) = input.downlink_bandwidth_bits {
+        if let Some(bits) =
+            crate::state::shaped_within_range(input.downlink_bandwidth_bits, bandwidth)
+        {
             record.downlink_bandwidth_bits = bits;
         }
-        if let Some(ms) = input.uplink_delay_ms {
+        if let Some(ms) = crate::state::shaped_within_range(input.uplink_delay_ms, delay) {
             record.uplink_delay_ms = ms;
         }
-        if let Some(ms) = input.downlink_delay_ms {
+        if let Some(ms) = crate::state::shaped_within_range(input.downlink_delay_ms, delay) {
             record.downlink_delay_ms = ms;
         }
-        if let Some(ms) = input.uplink_jitter_ms {
+        if let Some(ms) = crate::state::shaped_within_range(input.uplink_jitter_ms, delay) {
             record.uplink_jitter_ms = ms;
         }
-        if let Some(ms) = input.downlink_jitter_ms {
+        if let Some(ms) = crate::state::shaped_within_range(input.downlink_jitter_ms, delay) {
             record.downlink_jitter_ms = ms;
         }
         // Both loss members carry the model's own default of 0, so the deserializer has

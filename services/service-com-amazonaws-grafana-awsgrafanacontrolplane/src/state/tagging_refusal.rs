@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The error CHANNEL this service's three `/tags/{resourceArn}` operations answer through,
-//! and the class the resource-tagging layer in front of them refuses an ARN that names no
-//! resource in.
+//! The error CHANNEL this service's three `/tags/{resourceArn}` operations answer through, and
+//! the classes the resource-tagging layer in front of them refuses a request in: an ARN that
+//! names no resource, and a tag collection carrying an entry outside the window the model
+//! publishes for it — which is why `CreateWorkspace`, the other operation that carries a
+//! collection of its own, answers through this channel too.
 //!
 //! `TagResource`, `UntagResource` and `ListTagsForResource` share ONE route
 //! (`/tags/{resourceArn}`, by method) and are answered by that layer rather than by this
@@ -91,6 +93,23 @@ impl<E> TaggingError<E> {
         Self::TagPlane(TaggingRefusal::worded(
             &::service_common::tagging_refusal::TAG_BAD_REQUEST,
             INVALID_RESOURCE_ARN,
+        ))
+    }
+
+    /// The layer's refusal of a tag collection carrying an entry outside the window the model
+    /// publishes for it, carrying the REPORT that layer states about the collection
+    /// ([`crate::state::tag_entry_report`]).
+    ///
+    /// The bad-request class again, and for the same reason: what is refused is the VALUE the
+    /// request carried rather than a resource that is not there — and it is the class the layer
+    /// ahead of the handlers refuses a body with, which is where the collection was weighed.
+    /// The sentence is the report itself, because a report about a collection quotes that
+    /// collection and so cannot be fixed text.
+    #[must_use]
+    pub fn tag_entry_report(report: String) -> Self {
+        Self::TagPlane(TaggingRefusal::reporting(
+            &::service_common::tagging_refusal::TAG_BAD_REQUEST,
+            report,
         ))
     }
 }

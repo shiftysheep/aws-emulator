@@ -39,6 +39,23 @@ use sha2::{Digest, Sha256};
 
 pub mod shadow_topics;
 
+// The CONTINUATION VALUE every listing of this plane hands a caller — an opaque cursor this
+// store authenticates, so the only positions a listing continues from are the ones it issued
+// — lives in `state/page_cursors.rs`, beside the sentences each listing refuses a token it
+// did not issue in.
+pub mod page_cursors;
+pub use page_cursors::{
+    issued_page_position, issued_page_token, NAMED_SHADOW_LISTING, RETAINED_MESSAGE_LISTING,
+    SUBSCRIPTION_LISTING, WHOLE_COLLECTION,
+};
+
+// WHICH client ids this plane holds a SESSION for — as against the ones it only reports the
+// CONNECTION information of — and the sessions it has DELETED, live in
+// `state/held_sessions.rs`: the four connection operations read one rule there rather than a
+// copy each.
+pub mod held_sessions;
+pub use held_sessions::{session_is_held, DeletedSessions};
+
 // The ONE accepted shadow write — the merge, the version a shadow name consumes and the
 // two ceilings a stored shadow is held to — lives in `state/shadow_writes.rs`, so the
 // client's `UpdateThingShadow` and the write the service performs for a job's package
@@ -424,8 +441,11 @@ pub fn addressed_shadow_name<'a>(thing_name: &'a str, shadow_name: Option<&'a st
 /// shadow name beginning with `$` for its own use, exactly as it keeps the `$` topic
 /// namespace ([`RESERVED_TOPIC_PREFIX`]), and refuses a request that
 /// addresses one — even though the modelled `shadowName` pattern admits `$` as a
-/// character, which makes the namespace the service's rule rather than the model's. Only
-/// the FIRST character is reserved: a `$` later in the name (`fleet$a`) is ordinary.
+/// character, which makes the namespace the service's rule rather than the model's.
+///
+/// The character is LEGAL only there: it opens the reserved namespace and is no part of an
+/// ordinary shadow name, so a name carrying it anywhere but at its front names no shadow
+/// this service addresses either ([`shadow_name_refusal`]).
 pub const RESERVED_SHADOW_PREFIX: char = '$';
 
 /// The shadow names in the reserved namespace this service SERVES to clients.
@@ -456,14 +476,26 @@ pub fn invalid_shadow_name(name: &str) -> String {
 /// ([`RESERVED_SHADOW_PREFIX`]) that this service serves no feature of its own under
 /// ([`SERVED_RESERVED_SHADOW_NAMES`]) is not a name a client may address. A request that
 /// names no shadow addresses the unnamed ("classic") shadow, which is never refused here.
-/// Every other bound on the name — its length and its character set — is the MODEL's, and
-/// is weighed at this service's front door before a handler runs (see [`BAD_REQUEST`]).
+/// Every other bound on the name — its length and the characters it admits — is the MODEL's,
+/// and is weighed at this service's front door before a handler runs (see [`BAD_REQUEST`]).
+///
+/// The modelled `shadowName` pattern admits `$` as an ordinary character
+/// (`^[$a-zA-Z0-9:_-]+$`, `smithy_query(query="shape", shape="ShadowName")`), so the
+/// constraint walk passes a name carrying one anywhere in it; the character opens this
+/// service's RESERVED namespace and is no part of an ordinary shadow name
+/// ([`RESERVED_SHADOW_PREFIX`]), so the service refuses both a reserved name it serves
+/// nothing under and a name carrying `$` away from its front, each naming the shadow the
+/// request addressed.
 pub fn shadow_name_refusal(shadow_name: Option<&str>) -> Option<String> {
     let name = shadow_name?;
-    if name.starts_with(RESERVED_SHADOW_PREFIX) && !SERVED_RESERVED_SHADOW_NAMES.contains(&name) {
-        return Some(invalid_shadow_name(name));
+    if name.starts_with(RESERVED_SHADOW_PREFIX) {
+        return (!SERVED_RESERVED_SHADOW_NAMES.contains(&name))
+            .then(|| invalid_shadow_name(name));
     }
-    None
+    // The prefix is the only place the character belongs, so one anywhere else makes the
+    // name as unaddressable as an unserved reserved one.
+    name.contains(RESERVED_SHADOW_PREFIX)
+        .then(|| invalid_shadow_name(name))
 }
 
 /// The service's fixed refusal of a request its front door will not take at all: a value
@@ -476,6 +508,18 @@ pub fn shadow_name_refusal(shadow_name: Option<&str>) -> Option<String> {
 /// at fault. See `crate::service::EmulatedService::override_refusal`, which is where this
 /// service answers such a refusal.
 pub const BAD_REQUEST: &str = "Bad Request";
+
+/// The service's fixed refusal of a caller the emulator's AUTHENTICATION layer would not
+/// resolve: a credential it does not hold, a signature that does not verify under the one it
+/// does, and a security token that is not the one issued for the credential presenting it.
+///
+/// Entirely fixed text, with nothing of the request in it. The data plane answers such a
+/// caller in its own vocabulary — `ForbiddenException` under the status the model binds to
+/// that shape — rather than in the vocabulary of whatever resolved the credential: a client
+/// branches on the class THIS endpoint names, and an identity service's class reaches no
+/// handler of a caller of this one. See `crate::service::input_validation::stated_refusal`,
+/// the seam this service is asked for those words at.
+pub const FORBIDDEN: &str = "Forbidden";
 
 /// The shadow-name key of the unnamed ("classic") shadow — the shadow a request that
 /// carries no `name` query parameter addresses. The model constrains `shadowName` to
@@ -541,11 +585,62 @@ pub fn payload_too_large(max_allowed: usize) -> String {
 ///
 /// The broker delivers at QoS 0 and QoS 1 (`PublishRequest$qos` carries
 /// `range {min: 0, max: 1}`, `smithy_query(query="operation", operation="Publish")`), so a
-/// request asking for any other level asks for a delivery guarantee this service does not
-/// offer rather than writing a malformed number. Fixed text apart from the level: `QoS `
-/// and ` is currently not supported`.
-pub fn unsupported_qos(qos: &str) -> String {
-    format!("QoS {qos} is currently not supported")
+/// request asking for any other level asks for a level outside the only range the member
+/// admits. Fixed text apart from the level: `Invalid QoS value: `.
+pub fn invalid_qos(qos: &str) -> String {
+    format!("Invalid QoS value: {qos}")
+}
+
+/// How many BYTES one MQTT 5 message PROPERTY this API carries as a string may hold.
+///
+/// The properties a message request sets travel to a subscriber as MQTT 5 properties, and
+/// the broker bounds each of them at this many bytes — the same ceiling it bounds a topic
+/// name by ([`MAX_TOPIC_BYTES`]). The model declares no length on the members that carry
+/// them (`ContentType` and `ResponseTopic` are plain strings,
+/// `smithy_query(query="shape", shape="ContentType,ResponseTopic")`), so the limit is the
+/// broker's and is weighed here.
+pub const MAX_MESSAGE_PROPERTY_BYTES: usize = 256;
+
+/// The service's refusal of an MQTT 5 message property past [`MAX_MESSAGE_PROPERTY_BYTES`]:
+/// the PROPERTY it was set as and the ceiling it crossed, and nothing of the value the
+/// request carried.
+pub fn property_too_large(property: &str, max_bytes: usize) -> String {
+    format!("Property {property} cannot be greater than {max_bytes} bytes")
+}
+
+/// The member a message request sets the MQTT 5 Content Type property as, as the API names
+/// it (`smithy_query(query="operation", operation="Publish,SendDirectMessage")`:
+/// `@httpQuery("contentType")`).
+pub const CONTENT_TYPE_PROPERTY: &str = "contentType";
+
+/// The member a message request sets the MQTT 5 Response Topic property as, as the API
+/// names it (`@httpQuery("responseTopic")` on the same two operations).
+pub const RESPONSE_TOPIC_PROPERTY: &str = "responseTopic";
+
+/// Why the broker will not carry the MQTT 5 properties a message request set, or `None` when
+/// every one of them is inside what it carries — including for a request that set none.
+///
+/// The rule is the PROPERTY-size rule: each property the API carries as a string reaches a
+/// subscriber as an MQTT 5 property, which the broker bounds at
+/// [`MAX_MESSAGE_PROPERTY_BYTES`], so one past that ceiling is a request the broker refuses
+/// rather than a message delivered with the property truncated or dropped. It holds wherever
+/// a request sets those properties, so both paths that deliver a message weigh it, and it is
+/// weighed on the REQUEST, before the destination the message would be delivered to is
+/// resolved. The properties are weighed in the order the API lists them, so a request that
+/// sets two over-size properties is told about the first.
+pub fn message_property_refusal(
+    content_type: Option<&str>,
+    response_topic: Option<&str>,
+) -> Option<String> {
+    [
+        (CONTENT_TYPE_PROPERTY, content_type),
+        (RESPONSE_TOPIC_PROPERTY, response_topic),
+    ]
+    .into_iter()
+    .find_map(|(property, value)| {
+        (value?.len() > MAX_MESSAGE_PROPERTY_BYTES)
+            .then(|| property_too_large(property, MAX_MESSAGE_PROPERTY_BYTES))
+    })
 }
 
 /// The service's refusal of a `payloadFormatIndicator` the broker does not recognise.
@@ -677,6 +772,14 @@ pub const INVALID_SUBSCRIPTION_MAX_RESULTS: &str = "Invalid maxResults value.";
 /// reflected back, so no refusal states a cursor's contents. The retained-message listing
 /// words the same condition in its own sentence ([`UNKNOWN_NEXT_TOKEN`]).
 pub const INVALID_NEXT_TOKEN: &str = "Invalid nextToken";
+
+/// The service's refusal of a page token the SUBSCRIPTION listing did not issue.
+///
+/// That listing's sentence for the condition is its own and is entirely fixed text: the token
+/// the caller sent is the caller's own opaque value and is not reflected back, so the refusal
+/// states nothing of the cursor. Its wording is not [`INVALID_NEXT_TOKEN`]'s, exactly as this
+/// listing's sentence for a page size it will not page by is not the other listings'.
+pub const INVALID_SUBSCRIPTION_NEXT_TOKEN: &str = "This nextToken isn't valid";
 
 /// The service's refusal of a page token the RETAINED-MESSAGE listing did not issue, which is
 /// the one word `unknown`.
@@ -1191,6 +1294,23 @@ pub struct ComAmazonawsIotdataplaneIotmoonrakerserviceState {
     /// Shadow slots keyed by `(thingName, shadowName)`; [`CLASSIC_SHADOW`] is the
     /// unnamed shadow's key.
     pub shadows: BTreeMap<(String, String), ShadowSlot>,
+    /// The secret this store's page tokens are authenticated under, drawn from the system's
+    /// randomness when the store is created and never reported
+    /// ([`::service_common::page_tokens::PageTokenKey`], whose own `Debug` renders nothing of
+    /// it).
+    ///
+    /// It is held HERE, on the one store this plane always has, because the listings that
+    /// issue a cursor read three different collections — this store's shadows and the
+    /// broker's sessions and retained messages — and one emulator mints its tokens under one
+    /// secret. Handed out by value ([`::service_common::page_tokens::PageTokenKey`] is
+    /// `Copy`), so a listing takes the key off the store and then goes on to read the
+    /// collection it is about to page.
+    pub page_token_key: ::service_common::page_tokens::PageTokenKey,
+    /// The SESSIONS this plane has DELETED, which is its own record of an act of its own: a
+    /// `DeleteConnection` that was asked to clean the session deletes all of that session's
+    /// information, so the broker reports the connection afterwards and holds no session under
+    /// the client id ([`held_sessions`]).
+    pub deleted_sessions: DeletedSessions,
 }
 
 impl ComAmazonawsIotdataplaneIotmoonrakerserviceState {

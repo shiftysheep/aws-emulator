@@ -21,8 +21,27 @@ pub const REGION: &str = "eu-west-1";
 /// constant so an ARN assertion cannot drift from it.
 pub const ACCOUNT: &str = emulator_server::EMULATOR_ACCOUNT_ID;
 
+/// The header AWS names the request a response answers in, which an SDK reports as
+/// `ResponseMetadata.RequestId`. Spelled lower-case because HTTP header names are
+/// case-insensitive and this is the lookup key.
+pub const REQUEST_ID_HEADER: &str = "x-amzn-requestid";
+
+/// One answered call: what the caller reads off the response.
+#[derive(Debug)]
+pub struct Answered {
+    /// The HTTP status the answer carried.
+    pub status: u16,
+    /// Its body, parsed as JSON, or `Value::Null` for an empty one.
+    pub body: Value,
+    /// The id the response named the request it answers by ([`REQUEST_ID_HEADER`]), and
+    /// `None` for a response that names none — which is the hole a client correlating a call
+    /// with its audit record falls into.
+    pub request_id: Option<String>,
+}
+
 /// One emulator: a single shared engine behind the router every test calls.
 pub struct Harness {
+    engine: Arc<engine::InMemoryEngine>,
     router: MultiServiceRouter,
 }
 
@@ -88,7 +107,15 @@ impl Harness {
                 ),
             );
         }
-        Self { router }
+        Self { engine, router }
+    }
+
+    /// The ONE engine this emulator's services share, for a suite that reads a
+    /// record this service wrote for ANOTHER service to read — state the engine
+    /// keys by type rather than by service, so it is reached through the engine
+    /// itself and not through this service's own store.
+    pub fn engine(&self) -> &Arc<engine::InMemoryEngine> {
+        &self.engine
     }
 
     /// A handle to this emulator for driving it through an AWS SDK client: the
@@ -151,6 +178,16 @@ impl Harness {
 
     /// Send one operation and return its HTTP status and parsed JSON body.
     pub async fn call(&self, target: &str, body: &Value) -> (u16, Value) {
+        let answered = self.answered(target, body).await;
+        (answered.status, answered.body)
+    }
+
+    /// Send one operation and return the WHOLE answer: its status, its parsed JSON body and
+    /// the id the response named the request it answers by.
+    ///
+    /// [`Harness::call`] is this without the id, for the suites that assert only on the
+    /// status and the body.
+    pub async fn answered(&self, target: &str, body: &Value) -> Answered {
         let request = http::Request::builder()
             .method("POST")
             .uri("https://network-firewall.eu-west-1.amazonaws.com/")
@@ -169,12 +206,21 @@ impl Harness {
             .expect("build the request");
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
+        let request_id = response
+            .headers()
+            .get(REQUEST_ID_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
         let parsed = if response.body().is_empty() {
             Value::Null
         } else {
             serde_json::from_slice(response.body()).unwrap_or(Value::Null)
         };
-        (status, parsed)
+        Answered {
+            status,
+            body: parsed,
+            request_id,
+        }
     }
 
     /// Send one operation that must succeed, and return its body.

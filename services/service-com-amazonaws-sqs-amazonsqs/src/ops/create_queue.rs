@@ -237,10 +237,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let supplied = input.attributes.unwrap_or_default();
         // "If you don't specify the FifoQueue attribute, Amazon SQS creates a standard
         // queue" — and it is being FIFO that makes the FIFO-only attributes applicable,
-        // and the `.fifo` suffix part of the rule the name has to satisfy.
+        // and the `.fifo` suffix part of the rule the name has to satisfy. The attribute's
+        // value set is the boolean itself, so the designating value is read without regard
+        // to case and a create asking for a FIFO queue in any spelling of it is judged as
+        // the FIFO create it is — the name rule included.
         let fifo = supplied
             .get(state::FIFO_QUEUE_ATTRIBUTE)
-            .is_some_and(|value| value == state::DESIGNATES_FIFO_QUEUE);
+            .is_some_and(|value| value.eq_ignore_ascii_case(state::DESIGNATES_FIFO_QUEUE));
 
         // `QueueName` carries no modelled constraint, so the member's own rule is
         // enforced here. The fault is in the NAME the request supplied, whichever half

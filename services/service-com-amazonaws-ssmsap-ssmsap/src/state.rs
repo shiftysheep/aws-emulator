@@ -4231,40 +4231,46 @@ pub fn no_database_message(reference: &str) -> String {
     format!("No database {reference} exists in this account and Region")
 }
 
+/// How this service words a read whose required identifier is well formed but names no
+/// resource: the KIND of resource the identifier addresses, the fixed text `Not Found:`,
+/// and the identifier exactly as the request supplied it.
+///
+/// The ONE rendering site of that template, so every identifier-keyed read words the
+/// condition the same way: terse, with the kind of resource first so a client can branch
+/// on the prefix, and with the request's own identifier as the only variable part so a
+/// client can read it back out — nothing of the account, the Region or the call the
+/// lookup ran in. The template is AWS's, as the `ssm-sap` operation-lookup and
+/// configuration-check recordings show it. `resource` is the resource the identifier
+/// member names (`Operation` for an `OperationId`, `SubCheckResult` for a
+/// `SubCheckResultId`), spelled as the model spells the shape it identifies.
+///
+/// A reference that is not an identifier of a resource — an `ApplicationId`, a resource
+/// ARN — is a different family and keeps its own wording
+/// ([`no_registered_application`], [`application_not_found_message`],
+/// [`RESOURCE_NOT_FOUND_MESSAGE`]).
+pub fn identifier_not_found_message(resource: &str, identifier: &str) -> String {
+    format!("{resource} Not Found: {identifier}")
+}
+
 /// Why an `OperationId` that names no operation record of this account and Region is
 /// refused.
 ///
-/// The operations that take one (`GetOperation`, `ListOperationEvents`) model no 404, so
-/// an id that resolves to nothing is the `ValidationException` they do model — and both
-/// refuse it in the same words, so a client reads one wording for one condition whichever
-/// of them it called. The template is AWS's, as the `ssm-sap` operation-lookup recording
-/// shows it: fixed text followed by the `OperationId` the request carried verbatim, which
-/// is the only variable part.
+/// The operations that take one — the application-operation readers (`GetOperation`,
+/// `ListOperationEvents`) and the configuration-check readers
+/// (`GetConfigurationCheckOperation`, `ListSubCheckResults`) — model no 404, so an id
+/// that resolves to nothing is the `ValidationException` they do model, and all four
+/// refuse it in the same words ([`identifier_not_found_message`]), so a client reads one
+/// wording for one condition whichever of them it called.
 pub fn no_operation_message(operation_id: &str) -> String {
-    format!("Operation Not Found: {operation_id}")
-}
-
-/// Why an `OperationId` that names no configuration check operation of this account and
-/// Region is refused.
-///
-/// The operations that take one (`GetConfigurationCheckOperation`,
-/// `ListSubCheckResults`) model no 404, so an id that resolves to nothing is the
-/// `ValidationException` they do model — and both refuse it in the same words, naming
-/// the id, so a caller can tell the two apart only by the call it made.
-pub fn no_configuration_check_operation_message(operation_id: &str) -> String {
-    format!(
-        "No configuration check operation with ID {operation_id} exists in this account and Region"
-    )
+    identifier_not_found_message("Operation", operation_id)
 }
 
 /// Why a `SubCheckResultId` that names no sub-check result of this account and Region is
-/// refused, for the same reason as [`no_configuration_check_operation_message`]:
-/// `ListSubCheckRuleResults` models no 404, so an id that resolves to nothing is its
-/// `ValidationException`.
+/// refused, for the same reason as [`no_operation_message`]: `ListSubCheckRuleResults`
+/// models no 404, so an id that resolves to nothing is its `ValidationException`, worded
+/// for the resource that id names ([`identifier_not_found_message`]).
 pub fn no_sub_check_result_message(sub_check_result_id: &str) -> String {
-    format!(
-        "No sub-check result with ID {sub_check_result_id} exists in this account and Region"
-    )
+    identifier_not_found_message("SubCheckResult", sub_check_result_id)
 }
 
 /// Why a configuration check run ended in the model's failure status instead of

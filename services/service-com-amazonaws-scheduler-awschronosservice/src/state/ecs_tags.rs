@@ -16,8 +16,10 @@
 //! * a tag VALUE is held to no length at all. A value of 256 and a value of 257 characters
 //!   are both stored and read back unchanged, so the `TagValue` maximum is not a bound on
 //!   this member;
-//! * a tag KEY may not exceed 128 characters, and a request carrying a longer one is
-//!   refused with the service's OWN sentence ([`ECS_TAG_KEY_CHARACTERS`]) rather than with
+//! * a tag KEY has to BE something: a key of no characters at all is refused with one
+//!   sentence of the service's own ([`ecs_tag_key_empty_refusal`]), and a key may not
+//!   exceed 128 characters, a request carrying a longer one being refused with another
+//!   sentence of the service's own ([`ECS_TAG_KEY_CHARACTERS`]) rather than with
 //!   the boundary's constraint clause;
 //! * the NUMBER of tags stays the member's own modelled bound (`@length max 50`), stated in
 //!   the boundary's own clause ([`too_many_tags`]), because that bound is on the member the
@@ -58,6 +60,13 @@ const MAX_ECS_TAGS: i64 = 50;
 /// The member path a clause about those tags names them by: the path the validating walk
 /// reports a member of `Target$EcsParameters` at.
 const ECS_TAGS_MEMBER_PATH: &str = "target.ecsParameters.tags";
+
+/// How this service states a tag key that is no key at all: the sentence names neither the
+/// entry nor a limit, because the objection is that the key is missing — the request carries
+/// which entry it is.
+fn ecs_tag_key_empty_refusal() -> String {
+    "ECS tag key must not be null or empty.".to_string()
+}
 
 /// How this service states a tag key past the cap: the sentence names the cap and nothing of
 /// the key — the objection is to the length, and the request carries the key.
@@ -108,15 +117,21 @@ fn too_many_tags(tags: &[HashMap<String, String>]) -> String {
 /// every other target, including one whose tag VALUES are of any length at all.
 ///
 /// The number of tags is judged first, because it is the member's own modelled bound and the
-/// boundary would have judged it before anything inside the member; the key cap is the
-/// service's own and follows. A key is measured in CHARACTERS, as the sentence states it.
+/// boundary would have judged it before anything inside the member; the two requirements on a
+/// KEY are the service's own and follow, a key having to BE something before its length is
+/// worth measuring, so a tag set carrying both an empty key and an over-long one is refused
+/// for the empty one whichever entries they sit in. A key is measured in CHARACTERS, as the
+/// sentence states it.
 pub(crate) fn ecs_tags_violation(target: &Target) -> Option<String> {
     let tags = target.ecs_parameters.as_ref()?.tags.as_deref()?;
     if tags.len() > MAX_ECS_TAGS as usize {
         return Some(too_many_tags(tags));
     }
-    tags.iter()
-        .flat_map(HashMap::keys)
+    let keys = || tags.iter().flat_map(HashMap::keys);
+    if keys().any(|key| key.is_empty()) {
+        return Some(ecs_tag_key_empty_refusal());
+    }
+    keys()
         .any(|key| key.chars().count() > ECS_TAG_KEY_CHARACTERS)
         .then(ecs_tag_refusal)
 }
@@ -211,6 +226,78 @@ mod tests {
         for (case, tags, refused) in rows {
             let violation = ecs_tags_violation(&ecs_target(Some(tags)));
             let expected = refused.then(ecs_tag_refusal);
+            assert_eq!(
+                violation, expected,
+                "case {case:?}: expected {expected:?}, got {violation:?}"
+            );
+        }
+    }
+
+    /// RULE: a key of no characters at all is refused, and a key of one character is not —
+    /// the rows differ along which entry of which tag carries the empty key, along what sits
+    /// beside it (another entry of the same map, another tag of the list, a value of any
+    /// length, a key past the cap) and along the shortest keys that are NOT empty.
+    #[test]
+    fn a_tag_key_of_no_characters_is_refused() {
+        // (case, the tags, the sentence the tags earn)
+        type EmptyRow = (String, Vec<HashMap<String, String>>, Option<String>);
+        let rows: Vec<EmptyRow> = vec![
+            (
+                "the only tag's key empty".to_string(),
+                vec![tag("", "some-value")],
+                Some(ecs_tag_key_empty_refusal()),
+            ),
+            (
+                "an empty key beside an empty value".to_string(),
+                vec![tag("", "")],
+                Some(ecs_tag_key_empty_refusal()),
+            ),
+            (
+                "an empty key beside a value well past the tag shape's maximum".to_string(),
+                vec![tag("", &"v".repeat(1024))],
+                Some(ecs_tag_key_empty_refusal()),
+            ),
+            (
+                "a later tag of the list carrying the empty key".to_string(),
+                vec![tag("costcentre", "cc-1"), tag("", "some-value")],
+                Some(ecs_tag_key_empty_refusal()),
+            ),
+            (
+                "one map carrying both a named entry and an empty one".to_string(),
+                vec![HashMap::from([
+                    ("costcentre".to_string(), "cc-1".to_string()),
+                    (String::new(), "some-value".to_string()),
+                ])],
+                Some(ecs_tag_key_empty_refusal()),
+            ),
+            (
+                // Being something at all comes before being short enough.
+                "an empty key in one tag and an over-long key in another".to_string(),
+                vec![
+                    tag(&"k".repeat(ECS_TAG_KEY_CHARACTERS + 1), "team-a"),
+                    tag("", "some-value"),
+                ],
+                Some(ecs_tag_key_empty_refusal()),
+            ),
+            (
+                "a key of one character, which is not empty".to_string(),
+                vec![tag("k", "some-value")],
+                None,
+            ),
+            (
+                "a key of one multi-byte character".to_string(),
+                vec![tag("é", "some-value")],
+                None,
+            ),
+            (
+                "a key of one blank character, which is not empty either".to_string(),
+                vec![tag(" ", "some-value")],
+                None,
+            ),
+        ];
+
+        for (case, tags, expected) in rows {
+            let violation = ecs_tags_violation(&ecs_target(Some(tags)));
             assert_eq!(
                 violation, expected,
                 "case {case:?}: expected {expected:?}, got {violation:?}"

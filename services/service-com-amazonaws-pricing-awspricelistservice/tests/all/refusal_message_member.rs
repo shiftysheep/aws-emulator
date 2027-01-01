@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Which member a refusal of this service carries its text in, and which value set it
-//! quotes for an enumerated member.
+//! Which member a refusal of this service carries its text in, and how it words a value an
+//! enumerated member does not take.
 //!
 //! Two rules, both about the body of a failure rather than about any one operation:
 //!
@@ -9,9 +9,11 @@
 //!   failure's text in `Message` — the member every error shape of this model declares,
 //!   and so the member the `awsJson1_1` wire carries it under — whether the text was
 //!   chosen by a handler or by the framework's pre-handler refusal of the request; and
-//! * a clause about an ENUMERATED member quotes the value set the service validates
-//!   against, which for this API's filter type is wider than the subset the published
-//!   model lists.
+//! * an ENUMERATED member is screened TWICE, so which screen refused a value decides how the
+//!   refusal reads: a value outside the set the SERVICE's request validator states earns the
+//!   framework's constraint envelope, quoting that stated set beside the value and the member
+//!   path, while a value that set ADMITS and the API does not publish earns the API's own
+//!   input-parameter sentence, quoting the published set and nothing from the request.
 //!
 //! The rows below span the constraint classes this model can refuse a request with (an
 //! absent required member, a length, a range, a pattern, an enumerated value set, a
@@ -20,7 +22,7 @@
 
 use serde_json::{json, Value};
 
-use super::pricing_support::{all_items, call, ok, router, JAN_1_2024};
+use super::pricing_support::{all_items, call, list_member, ok, router, JAN_1_2024};
 
 /// The member every error shape of this model declares its text in (`Message`, targeting
 /// `errorMessage`, with no `@jsonName`), and so the member this service's wire carries it
@@ -30,12 +32,20 @@ const MODELLED_MESSAGE_MEMBER: &str = "Message";
 /// The member the framework's own pre-handler refusal renderer writes that text in.
 const RENDERED_MESSAGE_MEMBER: &str = "message";
 
-/// The `FilterType` values this service names in a refusal, in the order it states them —
-/// the five its model declares plus the `TERM_CONTAIN` the service itself lists; the one
-/// statement of that set is `src/service/enum_value_set.rs`, which records where it comes
-/// from.
+/// The `FilterType` values this service's request validator names in a constraint clause, in
+/// the order it states them — the five its model declares plus the `TERM_CONTAIN` the service
+/// itself states; the one statement of that set is `src/service/enum_value_set.rs`, which
+/// records where it comes from.
 const FILTER_TYPE_SET_AS_STATED: &str =
     "[TERM_CONTAIN, ANY_OF, TERM_MATCH, NONE_OF, CONTAINS, EQUALS]";
+
+/// The sentence this API refuses a filter type its stated set ADMITS and its model does not
+/// publish with: its own input-parameter class, naming the parameter and the five values the
+/// model declares for `com.amazonaws.pricing#FilterType`, in the model's own declaration order
+/// (`smithy_query(query="shape", shape="FilterType")`). The one statement of that set is
+/// `src/service/enum_value_set.rs`.
+pub const FILTER_TYPE_REFUSAL: &str = "Input Parameters are invalid. Filter Type should be: \
+                                      [TERM_MATCH, EQUALS, CONTAINS, ANY_OF, NONE_OF]";
 
 /// The sentence this API refuses a `FormatVersion` it does not publish with: the parameter
 /// as the wire spells it, and the one version this catalog publishes (the model documents
@@ -64,7 +74,7 @@ async fn every_modelled_refusal_reports_its_text_in_the_modelled_message_member(
     // over every operation of this service that declares a constrained member.
     let rows: Vec<(&str, &str, Value, &str)> = vec![
         (
-            "an unmodelled filter type",
+            "a filter type outside the stated set",
             "GetProducts",
             json!({
                 "ServiceCode": "AmazonEC2",
@@ -260,9 +270,11 @@ async fn a_handler_refusal_reports_its_text_in_the_same_member() {
 async fn an_enumerated_clause_quotes_the_value_set_the_service_states() {
     let router = router();
 
-    // Each row: the case, the filter list, and the member path the clause names — the bad
-    // element at the head of the list, in the middle of one, and at its end, so the rule
-    // holds wherever the offending element sits.
+    // The FIRST screen: a value the service's own request validator does not state is refused
+    // by the boundary, in the framework's constraint envelope — quoting the value, the member
+    // path and the set this service states. Each row: the case, the filter list, and the
+    // member path the clause names — the bad element at the head of the list, in the middle of
+    // one, and at its end, so the rule holds wherever the offending element sits.
     let rows: Vec<(&str, Vec<Value>, &str)> = vec![
         (
             "the only filter",
@@ -273,11 +285,13 @@ async fn an_enumerated_clause_quotes_the_value_set_the_service_states() {
             "the second of two filters",
             vec![
                 term_match("ServiceCode", "AmazonEC2"),
-                json!({ "Type": "EXACT", "Field": "instanceType", "Value": "t3.nano" }),
+                json!({ "Type": "STARTS_WITH", "Field": "instanceType", "Value": "t3.nano" }),
             ],
             "filters.2.member.type",
         ),
         (
+            // A stated value re-cased is not a stated value: the enum admits the spelling it
+            // declares, so this is the boundary's refusal too.
             "the last of three filters",
             vec![
                 term_match("ServiceCode", "AmazonEC2"),
@@ -307,10 +321,64 @@ async fn an_enumerated_clause_quotes_the_value_set_the_service_states() {
             )),
             "case {case:?}: expected the set {FILTER_TYPE_SET_AS_STATED}, got {stated:?}"
         );
+        assert!(
+            text_under(&parsed, RENDERED_MESSAGE_MEMBER).is_none(),
+            "case {case:?}: the text must be carried under ONE member, got {parsed}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_value_the_stated_set_admits_but_the_model_does_not_is_refused_by_the_api_itself() {
+    let router = router();
+
+    // The SECOND screen: `TERM_CONTAIN` is a value the service's request validator states and
+    // the API publishes no filter for, so the refusal is the API's own input-parameter
+    // sentence — the published set, and nothing of the request in it, wherever in the list the
+    // value sat. Each row is the case and the filter list.
+    let rows: Vec<(&str, Vec<Value>)> = vec![
+        (
+            "the only filter",
+            vec![json!({ "Type": "TERM_CONTAIN", "Field": "instanceType", "Value": "t3" })],
+        ),
+        (
+            "the second of two filters",
+            vec![
+                term_match("ServiceCode", "AmazonEC2"),
+                json!({ "Type": "TERM_CONTAIN", "Field": "instanceType", "Value": "t3" }),
+            ],
+        ),
+        (
+            "the last of three filters",
+            vec![
+                term_match("ServiceCode", "AmazonEC2"),
+                term_match("instanceType", "t3.nano"),
+                json!({ "Type": "TERM_CONTAIN", "Field": "location", "Value": "US East" }),
+            ],
+        ),
+    ];
+
+    for (case, filters) in rows {
+        let body = json!({ "ServiceCode": "AmazonEC2", "Filters": filters });
+        let (status, parsed) = call(&router, "GetProducts", &body).await;
+        assert_eq!(
+            (status, parsed.get("__type").and_then(Value::as_str)),
+            (400, Some("InvalidParameterException")),
+            "case {case:?}: expected 400 InvalidParameterException, got {status} with {parsed}"
+        );
+        let stated = text_under(&parsed, MODELLED_MESSAGE_MEMBER).unwrap_or_default();
+        assert_eq!(
+            stated, FILTER_TYPE_REFUSAL,
+            "case {case:?}: expected this API's own sentence, got {stated:?}"
+        );
+        assert!(
+            text_under(&parsed, RENDERED_MESSAGE_MEMBER).is_none(),
+            "case {case:?}: the text must be carried under ONE member, got {parsed}"
+        );
     }
 
-    // The quoting moved, the CHECK did not: every value the model declares is still served,
-    // and each one filters the catalog rather than being refused.
+    // Neither screen moved what the member ACCEPTS: every value the model declares is still
+    // served, and each one filters the catalog rather than being refused.
     for filter_type in ["TERM_MATCH", "EQUALS", "CONTAINS", "ANY_OF", "NONE_OF"] {
         let body = json!({
             "ServiceCode": "AmazonEC2",
@@ -327,26 +395,6 @@ async fn an_enumerated_clause_quotes_the_value_set_the_service_states() {
         );
     }
 
-    // And a value the service NAMES in that set but its model does not declare is still
-    // refused by the model's own check, with the one code this model declares for a bad
-    // input — the set this service quotes is the rendering of the requirement, not a
-    // widening of it.
-    let (status, parsed) = call(
-        &router,
-        "GetProducts",
-        &json!({
-            "ServiceCode": "AmazonEC2",
-            "Filters": [{ "Type": "TERM_CONTAIN", "Field": "instanceType", "Value": "t3" }],
-        }),
-    )
-    .await;
-    assert_eq!(
-        (status, parsed.get("__type").and_then(Value::as_str)),
-        (400, Some("InvalidParameterException")),
-        "case a value outside the model's own set: expected 400 InvalidParameterException, \
-         got {status} with {parsed}"
-    );
-
     // The refusals above are the only thing that changed: a well-formed query is still
     // answered from the stored catalog, paged to the end.
     let products = all_items(
@@ -359,5 +407,87 @@ async fn an_enumerated_clause_quotes_the_value_set_the_service_states() {
     assert!(
         !products.is_empty(),
         "case a well-formed query: expected the stored offers, got none"
+    );
+}
+
+#[tokio::test]
+async fn a_required_parameter_carried_empty_is_refused_by_name() {
+    let router = router();
+
+    // `@required` screens out an ABSENT member, not an empty one, so a required member the
+    // model constrains no further reaches the handler empty — and this API refuses it in the
+    // same input-parameter class, naming the member it would not take. Each row: the case,
+    // the operation, the request, and the member the sentence must name. They span every
+    // required member of this model that carries no further constraint, and both operations
+    // that declare one.
+    let rows: Vec<(&str, &str, Value, &str)> = vec![
+        (
+            "an empty AttributeName",
+            "GetAttributeValues",
+            json!({ "ServiceCode": "AmazonEC2", "AttributeName": "" }),
+            "attributeName",
+        ),
+        (
+            "an empty ServiceCode",
+            "GetAttributeValues",
+            json!({ "ServiceCode": "", "AttributeName": "instanceType" }),
+            "serviceCode",
+        ),
+        (
+            "both members empty",
+            "GetAttributeValues",
+            json!({ "ServiceCode": "", "AttributeName": "" }),
+            "serviceCode",
+        ),
+        (
+            "an empty ServiceCode on GetProducts",
+            "GetProducts",
+            json!({ "ServiceCode": "" }),
+            "serviceCode",
+        ),
+        (
+            "an empty ServiceCode beside a well-formed filter",
+            "GetProducts",
+            json!({
+                "ServiceCode": "",
+                "Filters": [term_match("instanceType", "t3.nano")],
+            }),
+            "serviceCode",
+        ),
+    ];
+
+    for (case, operation, body, member) in rows {
+        let (status, parsed) = call(&router, operation, &body).await;
+        assert_eq!(
+            (status, parsed.get("__type").and_then(Value::as_str)),
+            (400, Some("InvalidParameterException")),
+            "case {case:?}: expected 400 InvalidParameterException, got {status} with {parsed}"
+        );
+        let stated = text_under(&parsed, MODELLED_MESSAGE_MEMBER).unwrap_or_default();
+        assert_eq!(
+            stated,
+            format!("Input Parameters are invalid. {member} cannot be null or empty"),
+            "case {case:?}: expected the API's sentence for an empty {member}, got {stated:?}"
+        );
+    }
+
+    // The screen is on EMPTINESS, not on whether the value selects anything: a member the
+    // catalog has nothing for is still a successful empty page, and `DescribeServices`'
+    // ServiceCode is OPTIONAL ("To retrieve a list of all services, leave this blank"), so an
+    // empty one there selects every service rather than being refused.
+    let missing = ok(
+        &router,
+        "GetAttributeValues",
+        &json!({ "ServiceCode": "AmazonEC2", "AttributeName": "noSuchAttribute" }),
+    )
+    .await;
+    assert!(
+        missing.get("AttributeValues").is_some(),
+        "case an attribute the service does not publish: expected an empty page, got {missing}"
+    );
+    let blank = ok(&router, "DescribeServices", &json!({ "ServiceCode": "" })).await;
+    assert!(
+        !list_member(&blank, "Services").is_empty(),
+        "case a blank optional ServiceCode: expected every service, got {blank}"
     );
 }

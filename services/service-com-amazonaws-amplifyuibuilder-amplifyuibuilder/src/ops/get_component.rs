@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetComponent
-//! Reports the stored component the request names, exactly as the create or the last
-//! update persisted it. The two ways the id can fail to resolve are told apart by WHERE
+//! Reports the stored component the request names, as the create or the last update
+//! persisted it — with every `ComponentProperty` in it carrying the empty `bindings` map
+//! and the empty `concat` list a reported property carries
+//! ([`crate::state::StoredComponent::to_component`] states where that is read from). The
+//! two ways the id can fail to resolve are told apart by WHERE
 //! it resolves: an id that names no component anywhere answers the modelled
 //! `ResourceNotFoundException` (HTTP 404), and an id that names a component ANOTHER app
 //! environment owns answers the modelled `InvalidParameterException` (HTTP 400) — the

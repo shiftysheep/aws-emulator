@@ -29,13 +29,15 @@
 //! from the shape the member targets: this front door states an IDENTIFIER's bound ahead of its
 //! expression and a free-text member's expression ahead of its bound, and two members declaring
 //! the very same bound-and-expression pair can fall on either side. So the member a clause names
-//! is the key, held here as data ([`LENGTH_BOUND_STATED_BEFORE_THE_EXPRESSION`]) with the
+//! is the key, held here as data ([`LENGTH_BOUND_STATED_BEFORE_THE_EXPRESSION`] and
+//! [`LENGTH_CEILING_STATED_BEFORE_THE_EXPRESSION`], whose members put only the CEILING ahead of
+//! the expression and keep the floor behind it) with the
 //! expression-first order as what every member not listed keeps; a member is listed only where
 //! its OWN refusals are stated that way, and nothing is inferred from a neighbouring member.
-//! Neither order is written here — both are the fleet's own
-//! (`::service_common::validation_message::in_pattern_first_order` and
-//! `in_length_bounds_first_order`) — which makes this a GATE on those orders rather than a
-//! second copy of either.
+//! None of the three orders is written here — all are the fleet's own
+//! (`::service_common::validation_message::in_pattern_first_order`,
+//! `in_length_bounds_first_order` and `in_length_ceiling_first_order`) — which makes this a GATE
+//! on those orders rather than a second copy of any of them.
 //!
 //! The order is STABLE, so two clauses neither key separates keep the order the framework's
 //! walk collected them in. Nothing else moves either: each clause, its member path, its
@@ -55,20 +57,21 @@
 //!
 //! The clauses about ONE member: an EMPTY
 //! policy is stated as outside its expression and then as too short
-//! (`kms-create-key-policy-size-bounds#task#4`) — while the members of
+//! (`kms-create-key-policy-size-bounds#task#4`), and an EMPTY new name for a custom key store
+//! likewise (`kms-update-custom-key-store-name-length-bound#task#3`) — while the members of
 //! [`LENGTH_BOUND_STATED_BEFORE_THE_EXPRESSION`] are stated the other way round: an
 //! EMPTY alias target is stated as too short and then as outside its expression
 //! (`create-alias-target-key-id-length-limit#task#6`), an EMPTY policy name likewise
-//! (`kms-get-key-policy-policy-name-length-bounds#task#5`), and an update carrying an EMPTY
-//! new name for a custom key store likewise
-//! (`update-custom-key-store-cluster-id-length-limit#task#1`, the recording
-//! [`super::published_character_classes`] reads that member's class off as well) — as does an
-//! update whose CloudHSM cluster id is past its ceiling and outside the expression at once,
-//! which states that ceiling and then the expression
-//! (`update-custom-key-store-cluster-id-length-limit#task#3`).
+//! (`kms-get-key-policy-policy-name-length-bounds#task#5`) — while an
+//! update whose CloudHSM cluster id is past its CEILING and outside the expression at once
+//! states that ceiling and then the expression
+//! (`update-custom-key-store-cluster-id-length-limit#task#3`), and one whose cluster id is
+//! UNDER its FLOOR and outside the expression at once states the expression and then that
+//! floor (`update-custom-key-store-cluster-id-bounds#task#1`), which is the third order.
 
 use ::service_common::validation_message::{
-    in_hashed_member_path_order, in_length_bounds_first_order, in_pattern_first_order,
+    in_hashed_member_path_order, in_length_bounds_first_order, in_length_ceiling_first_order,
+    in_pattern_first_order,
 };
 use smithy_server_runtime::{Refusal, Violation};
 
@@ -77,12 +80,24 @@ use smithy_server_runtime::{Refusal, Violation};
 /// ceiling it passed alike, since the order is the member's and not the bound's.
 ///
 /// Every other member keeps the expression-first order this front door's other refusals carry.
-const LENGTH_BOUND_STATED_BEFORE_THE_EXPRESSION: &[&str] = &[
-    "policyName",
-    "targetKeyId",
-    "newCustomKeyStoreName",
-    "cloudHsmClusterId",
-];
+const LENGTH_BOUND_STATED_BEFORE_THE_EXPRESSION: &[&str] = &["policyName", "targetKeyId"];
+
+/// The members whose refusals state the `@length` CEILING clause BEFORE the `@pattern` clause
+/// the same value broke and that member's `@length` FLOOR AFTER it — the mirror of the table
+/// above, by the member a clause names the value at.
+///
+/// RECORDED: an update whose CloudHSM cluster id is past its ceiling and outside the
+/// expression at once states that ceiling and then the expression, while one whose cluster id
+/// is UNDER its floor and outside the expression at once states the expression and then the
+/// floor — so neither of the other two orders answers for this member.
+const LENGTH_CEILING_STATED_BEFORE_THE_EXPRESSION: &[&str] = &["cloudHsmClusterId"];
+
+/// Whether the clauses about the value at `path` are stated with that member's `@length`
+/// ceiling first and its floor last ([`LENGTH_CEILING_STATED_BEFORE_THE_EXPRESSION`]).
+fn states_the_length_ceiling_first(path: &str) -> bool {
+    let member = path.rsplit('.').next().unwrap_or(path);
+    LENGTH_CEILING_STATED_BEFORE_THE_EXPRESSION.contains(&member)
+}
 
 /// Whether the clauses about the value at `path` are stated with that member's `@length` bounds
 /// first.
@@ -98,34 +113,41 @@ fn states_the_length_bounds_first(path: &str) -> bool {
 /// `violations` in the order this service states their clauses (see the module docs): the
 /// members as the table holding them is walked, and within one member either the expression its
 /// value has to match before the bounds that measure it, or — at a member of
-/// [`LENGTH_BOUND_STATED_BEFORE_THE_EXPRESSION`] — the bound it broke before that expression.
+/// [`LENGTH_BOUND_STATED_BEFORE_THE_EXPRESSION`] — the bound it broke before that expression, or
+/// — at a member of [`LENGTH_CEILING_STATED_BEFORE_THE_EXPRESSION`] — the ceiling it passed
+/// before that expression and the floor it fell under behind it.
 ///
-/// Both orders are the shared derivations', called rather than restated, and the member order
-/// is over the PATHS a refusal names, so a member the model gains needs nothing added here
-/// unless its own refusals state the bound first.
+/// All three orders are the shared derivations', called rather than restated, and the member
+/// order is over the PATHS a refusal names, so a member the model gains needs nothing added here
+/// unless its own refusals state a bound first.
 pub(super) fn as_this_service_orders(violations: &[Violation]) -> Vec<Violation> {
     let by_member: Vec<Violation> = in_hashed_member_path_order(violations)
         .into_iter()
         .cloned()
         .collect();
     let expression_first = in_pattern_first_order(&by_member);
-    if !by_member
-        .iter()
-        .any(|violation| states_the_length_bounds_first(&violation.path))
-    {
+    if !by_member.iter().any(|violation| {
+        states_the_length_bounds_first(&violation.path)
+            || states_the_length_ceiling_first(&violation.path)
+    }) {
         return expression_first.into_iter().cloned().collect();
     }
-    // The listed members' clauses come from the OTHER order, computed once over the whole
+    // The listed members' clauses come from the OTHER orders, each computed once over the whole
     // refusal and then read for the member it is to state, so a listed member cannot be worded
     // differently from an unlisted one.
     let bounds_first = in_length_bounds_first_order(&by_member);
+    let ceiling_first = in_length_ceiling_first_order(&by_member);
     let mut stated: Vec<Violation> = Vec::with_capacity(by_member.len());
     let mut grouped: Vec<&str> = Vec::new();
     for violation in expression_first {
-        if !states_the_length_bounds_first(&violation.path) {
+        let ordered = if states_the_length_bounds_first(&violation.path) {
+            &bounds_first
+        } else if states_the_length_ceiling_first(&violation.path) {
+            &ceiling_first
+        } else {
             stated.push(violation.clone());
             continue;
-        }
+        };
         // The whole member at its FIRST clause, in the order that member is stated in; its
         // later clauses were stated with it.
         if grouped.contains(&violation.path.as_str()) {
@@ -133,7 +155,7 @@ pub(super) fn as_this_service_orders(violations: &[Violation]) -> Vec<Violation>
         }
         grouped.push(violation.path.as_str());
         stated.extend(
-            bounds_first
+            ordered
                 .iter()
                 .filter(|clause| clause.path == violation.path)
                 .map(|clause| (*clause).clone()),
@@ -213,26 +235,36 @@ mod tests {
         }
     }
 
-    /// Two requirements of ONE member are stated in that MEMBER's own order, whichever bound
-    /// the value broke and whichever order the walk reached the two in: a listed member states
-    /// the bound ahead of the expression, every other member states the expression ahead of both
-    /// of its bounds.
+    /// Two requirements of ONE member are stated in that MEMBER's own order, whichever order the
+    /// walk reached the two in: a member of the bounds-first table states either bound ahead of
+    /// the expression, a member of the ceiling-first table states its CEILING ahead of the
+    /// expression and its FLOOR behind it, and every other member states the expression ahead of
+    /// both of its bounds.
     #[test]
     fn one_members_clauses_are_stated_in_that_members_order() {
-        // (case, the member, the expression its clause quotes, whether the bound leads)
-        let members: [(&str, &str, &str, bool); 8] = [
+        // (case, the member, the expression its clause quotes, whether the FLOOR leads the
+        // expression, whether the CEILING leads it)
+        let members: [(&str, &str, &str, bool, bool); 8] = [
             (
                 "a cluster id",
                 "cloudHsmClusterId",
                 "cluster-[2-7a-zA-Z]{11,16}",
+                false,
                 true,
             ),
-            ("a policy name", "policyName", r"[\w]+", true),
-            ("an alias's target key", "targetKeyId", r"^\p{ASCII}+$", true),
+            ("a policy name", "policyName", r"[\w]+", true, true),
+            (
+                "an alias's target key",
+                "targetKeyId",
+                r"^\p{ASCII}+$",
+                true,
+                true,
+            ),
             (
                 "the key every operation names",
                 "keyId",
                 r"^\p{ASCII}+$",
+                false,
                 false,
             ),
             (
@@ -240,17 +272,20 @@ mod tests {
                 "sourceKeyId",
                 r"^\p{ASCII}+$",
                 false,
+                false,
             ),
             (
                 "a key store's new name",
                 "newCustomKeyStoreName",
                 "[ -~]+",
-                true,
+                false,
+                false,
             ),
             (
                 "the name a key store is created under",
                 "customKeyStoreName",
                 "[ -~]+",
+                false,
                 false,
             ),
             (
@@ -258,16 +293,25 @@ mod tests {
                 "customKeyStoreId",
                 r"^\p{ASCII}+$",
                 false,
+                false,
             ),
         ];
 
-        for (case, member, expression, bound_leads) in members {
+        for (case, member, expression, floor_leads, ceiling_leads) in members {
             let pattern = broke(member, ViolationKind::Pattern(expression.to_string()));
-            // Each bound the value may have broken: the floor and the ceiling, each stated on
-            // the same side of the expression as the other.
-            for (bound, broken) in [
-                ("the floor", broke(member, ViolationKind::MinLength(1))),
-                ("the ceiling", broke(member, ViolationKind::MaxLength(24))),
+            // Each bound the value may have broken: the floor and the ceiling, each on the side
+            // of the expression that member's own order puts it.
+            for (bound, broken, bound_leads) in [
+                (
+                    "the floor",
+                    broke(member, ViolationKind::MinLength(1)),
+                    floor_leads,
+                ),
+                (
+                    "the ceiling",
+                    broke(member, ViolationKind::MaxLength(24)),
+                    ceiling_leads,
+                ),
             ] {
                 for reported in [
                     [broken.clone(), pattern.clone()],

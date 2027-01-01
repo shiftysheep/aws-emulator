@@ -112,10 +112,10 @@ impl Listing {
         }
         if let Self::Functions = self {
             // `GetUserDefinedFunctionsRequest$Pattern` is `@required`
-            // (`smithy_query(query="operation",operation="GetUserDefinedFunctions")`), and in
-            // this pattern language `*` stands for any run of characters, so this selects
-            // every function the database holds.
-            request["Pattern"] = json!("*");
+            // (`smithy_query(query="operation",operation="GetUserDefinedFunctions")`), and this
+            // listing reads it as a regular expression, so the expression matching any run of
+            // characters selects every function the database holds.
+            request["Pattern"] = json!(".*");
         }
         request
     }

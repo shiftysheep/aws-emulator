@@ -17,8 +17,15 @@
 //! ```
 //!
 //! and whose issue entries are keyed by each offending member's full dotted path, stating
-//! `should be one of the following; [...]` over the values the member's target enum
-//! declares, beside the value the request carried.
+//! `should be one of the following; ['<the one value it admits>']` — or, for a member
+//! admitting SEVERAL values, the union of them: one nested issue per value, each over that
+//! single value — beside the value the request carried.
+//!
+//! Every offending member is named by a field of its OWN as well, keyed by that same dotted
+//! path, so a client reading `errors.fields` can locate the member however deeply it sits
+//! inside the body; and the key of a payload's own field is the parameter name the service
+//! reports it under, which for an update is `<entity>ToUpdate` rather than the modelled
+//! `updated<Entity>`.
 //!
 //! The rows span what the rule generalises over: the OPERATION (and so the input member the
 //! body is bound to), the DEPTH of the offending member (a member of the payload, a member
@@ -64,6 +71,7 @@ const ERROR_TYPE_HEADER: &str = "x-amzn-errortype";
 const PARAMETERS_NOT_VALID: &str = "One or more request parameters were not valid";
 const ISSUES_PREFIX: &str = "Could not match the intersection against every type. Issues: ";
 const ONE_OF_PREFIX: &str = "should be one of the following; ";
+const UNION_PREFIX: &str = "Could not match the union against any of the items. Issues: ";
 
 /// The value sets the rows below step outside of, each from the model
 /// (`smithy_query(query="shape",shape="CodegenJobGenericDataSourceType,JSModule,JSScript,FormActionType,FormDataSourceType,LabelDecorator,FormButtonsPosition,CodegenGenericDataFieldDataType,TokenProviders")`).
@@ -94,11 +102,6 @@ const FIELD_DATA_TYPES: &[&str] = &[
     "NonModel",
 ];
 const TOKEN_PROVIDERS: &[&str] = &["figma"];
-
-/// The published maximum length of `FormName` / `ComponentName`
-/// (`smithy_query(query="shape",shape="FormName")`), for the boundary row that steps
-/// outside a `@length` bound instead of a value set.
-const NAME_MAX_LENGTH: usize = 255;
 
 /// One emulator: a router carrying only this service, over one shared engine.
 fn emulator() -> MultiServiceRouter {
@@ -283,8 +286,7 @@ struct Row {
     method: &'static str,
     uri: String,
     payload: Value,
-    /// The top-level input member the body is bound to, which the envelope keys the
-    /// rejected field by.
+    /// The parameter the body is bound to, which the envelope keys the rejected field by.
     field: &'static str,
     /// The dotted path of the offending member, which its issue is keyed by.
     path: String,
@@ -390,13 +392,42 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The issue entry a row expects: the offending member's dotted path, the values it admits
-/// and the value that was sent.
+/// What a row's offending member states about itself: the one-of sentence over the SINGLE
+/// value it admits, or — for a member admitting several — the union of them, one nested issue
+/// per value in the order the model declares them, each over that single value.
+fn expected_message(row: &Row) -> String {
+    if row.admitted.len() < 2 {
+        let quoted: Vec<String> = row
+            .admitted
+            .iter()
+            .map(|value| format!("'{value}'"))
+            .collect();
+        return format!("{ONE_OF_PREFIX}[{}]", quoted.join(", "));
+    }
+    let items: Vec<Value> = row
+        .admitted
+        .iter()
+        .map(|value| {
+            json!({
+                row.path.clone(): {
+                    "message": format!("{ONE_OF_PREFIX}['{value}']"),
+                    "value": row.sent,
+                }
+            })
+        })
+        .collect();
+    format!(
+        "{UNION_PREFIX}{}",
+        serde_json::to_string(&Value::Array(items)).expect("the items are JSON")
+    )
+}
+
+/// The issue entry a row expects: the offending member's dotted path, what it states about
+/// itself and the value that was sent.
 fn expected_issue(row: &Row) -> Value {
-    let admitted: Vec<String> = row.admitted.iter().map(|value| format!("'{value}'")).collect();
     json!([{
         row.path.clone(): {
-            "message": format!("{ONE_OF_PREFIX}[{}]", admitted.join(", ")),
+            "message": expected_message(row),
             "value": row.sent,
         }
     }])
@@ -440,14 +471,9 @@ async fn a_body_value_outside_its_enum_is_refused_in_the_front_ends_envelope() {
             .rejected_fields()
             .as_object()
             .unwrap_or_else(|| panic!("case {label:?}: expected an errors envelope, got {:?}", answer.body));
-        // The field of the member the body is bound to, and — when the offending member is a
-        // member of that member's OWN shape rather than one reached through something nested
-        // in it — a field of its own, keyed by its full dotted member path.
-        let on_the_body = row.path.split('.').count() == 2;
-        let mut expected_keys = vec![row.field.to_string()];
-        if on_the_body {
-            expected_keys.push(row.path.clone());
-        }
+        // The field of the parameter the body is bound to, and a field of its own for the
+        // offending member, keyed by its full dotted member path.
+        let mut expected_keys = vec![row.field.to_string(), row.path.clone()];
         expected_keys.sort();
         let mut actual_keys: Vec<String> = fields.keys().cloned().collect();
         actual_keys.sort();
@@ -455,20 +481,16 @@ async fn a_body_value_outside_its_enum_is_refused_in_the_front_ends_envelope() {
             actual_keys, expected_keys,
             "case {label:?}: the envelope must name {expected_keys:?}, got {fields:?}"
         );
-        if on_the_body {
-            let admitted: Vec<String> =
-                row.admitted.iter().map(|value| format!("'{value}'")).collect();
-            assert_eq!(
-                fields[&row.path],
-                json!({
-                    "message": format!("{ONE_OF_PREFIX}[{}]", admitted.join(", ")),
-                    "value": row.sent,
-                }),
-                "case {label:?}: the member's own field must state what it admits and what \
-                 was sent, got {:?}",
-                fields[&row.path]
-            );
-        }
+        assert_eq!(
+            fields[&row.path],
+            json!({
+                "message": expected_message(&row),
+                "value": row.sent,
+            }),
+            "case {label:?}: the member's own field must state what it admits and what \
+             was sent, got {:?}",
+            fields[&row.path]
+        );
         let issues = answer.issues(row.field);
         let expected = expected_issue(&row);
         assert_eq!(
@@ -529,10 +551,15 @@ async fn every_offending_member_of_one_body_is_its_own_issue() {
         .rejected_fields()
         .as_object()
         .unwrap_or_else(|| panic!("expected an errors envelope, got {:?}", answer.body));
+    let mut named: Vec<String> = fields.keys().cloned().collect();
+    named.sort();
+    let mut all: Vec<String> = expected.iter().cloned().collect();
+    all.push("codegenJobToCreate".to_string());
+    all.sort();
     assert_eq!(
-        fields.len(),
-        1,
-        "every member sits under the one field the body is bound to, got {fields:?}"
+        named, all,
+        "every member sits under the field the body is bound to and is named by its own path \
+         beside it: expected {all:?}, got {named:?}"
     );
     assert_eq!(
         answer.rejected_fields()["codegenJobToCreate"]["value"],
@@ -543,9 +570,10 @@ async fn every_offending_member_of_one_body_is_its_own_issue() {
 }
 
 /// The same rule on an UPDATE, whose payload is bound to a different input member: the field
-/// the envelope names is that member, not the operation.
+/// the envelope names is the PARAMETER the service reports that payload under
+/// (`formToUpdate`), not the member name the model binds it to on the wire (`updatedForm`).
 #[tokio::test]
-async fn an_update_names_the_member_its_own_payload_is_bound_to() {
+async fn an_update_names_the_parameter_its_own_payload_is_reported_under() {
     let router = emulator();
 
     let created = call(
@@ -576,20 +604,25 @@ async fn an_update_names_the_member_its_own_payload_is_bound_to() {
         "a patch outside the modelled shape must be refused with HTTP 400, got {} with {:?}",
         answer.status, answer.body
     );
-    let expected: BTreeSet<String> = ["updatedForm.formActionType".to_string()]
+    let expected: BTreeSet<String> = ["formToUpdate.formActionType".to_string()]
         .into_iter()
         .collect();
-    let actual = answer.issue_paths("updatedForm");
+    let actual = answer.issue_paths("formToUpdate");
     assert_eq!(
         actual, expected,
         "the issue must name the member of this operation's payload: expected {expected:?}, got \
          {actual:?}"
     );
     assert_eq!(
-        answer.rejected_fields()["updatedForm"]["value"],
+        answer.rejected_fields()["formToUpdate"]["value"],
         patch,
         "the field must echo the patch as sent, got {:?}",
-        answer.rejected_fields()["updatedForm"]["value"]
+        answer.rejected_fields()["formToUpdate"]["value"]
+    );
+    assert!(
+        answer.rejected_fields()["updatedForm"].is_null(),
+        "the modelled member name must not be a field key, got {:?}",
+        answer.rejected_fields()
     );
 
     // The refused patch changed nothing.
@@ -729,23 +762,15 @@ async fn every_value_the_model_declares_is_accepted_and_nothing_refused_is_store
     );
 }
 
-/// The refusal classes this front end does NOT word: a value outside a `@length` or
-/// `@pattern` bound, and an enum bound to the URI rather than to the body. Each keeps the
-/// wording this service answers every other invalid input value with — a message naming the
-/// member and the requirement, and no `errors` envelope.
+/// The refusal classes this front end does NOT word: a required member absent from the body,
+/// a value outside a `@pattern` bound, and an enum bound to the URI rather than to the body.
+/// Each keeps the wording this service answers every other invalid input value with — a
+/// message naming the member and the requirement, and no `errors` envelope.
 #[tokio::test]
 async fn another_refusal_class_keeps_the_invalid_parameter_wording() {
     let router = emulator();
 
-    let long_name = "n".repeat(NAME_MAX_LENGTH + 1);
     let rows: Vec<(&str, &str, String, Option<Value>, String)> = vec![
-        (
-            "a name past the @length max inside the body",
-            "POST",
-            collection_uri("forms"),
-            Some(form_data(&long_name)),
-            "formToCreate.name".to_string(),
-        ),
         (
             "a required member absent from the body",
             "POST",

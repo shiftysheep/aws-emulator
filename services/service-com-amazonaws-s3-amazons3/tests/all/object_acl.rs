@@ -1457,12 +1457,12 @@ async fn a_write_naming_an_acl_is_refused_the_way_an_acl_write_is() {
     // PUT requests that specify bucket owner full control ACLs, such as the
     // bucket-owner-full-control canned ACL or an equivalent form of this ACL expressed in the
     // XML format … PUT requests that contain other ACLs … fail and return a 400 error with the
-    // error code AccessControlListNotSupported" (`PutObjectRequest$ACL`) — so such a bucket
-    // admits a write naming NO ACL and one naming the canned bucket-owner-full-control ACL, and
-    // refuses every other: every other canned value, whatever it grants, and every ACL named
-    // through the explicit grant headers, whichever grantee and permission it names, the owner's
-    // own FULL_CONTROL included — the equivalent form the sentence admits beside the canned value
-    // is a DOCUMENT, which an object write, its payload being the object's bytes, carries none of.
+    // error code AccessControlListNotSupported" (`PutObjectRequest$ACL`). Disabling ACLs makes
+    // the bucket owner the owner of every object written into the bucket, so what such a bucket
+    // refuses is an ACL that would give somebody ELSE something: a write naming NO ACL and one
+    // naming an ACL that reaches no further than that owner — a canned value whose published row
+    // names the owner alone, or the owner's own grant in an explicit header — are served, and
+    // every ACL naming a group or another account is refused.
     let enforced = "object-acl-write-enforced";
     bucket_holding(&router, enforced, key).await;
     let disabled = put_ownership_controls(&router, enforced, &["BucketOwnerEnforced"]).await;
@@ -1481,21 +1481,20 @@ async fn a_write_naming_an_acl_is_refused_the_way_an_acl_write_is() {
             true,
         ),
         (
-            "a write naming the owner's FULL_CONTROL in an explicit grant header, a form such a \
-             bucket takes no ACL in",
+            "a write naming the owner's FULL_CONTROL in an explicit grant header",
             vec![("x-amz-grant-full-control", format!("id={owner}"))],
-            false,
+            true,
         ),
         (
-            "a write naming the owner's READ in an explicit grant header, the same form and \
-             less than full control",
+            "a write naming the owner's READ in an explicit grant header, which reaches nobody \
+             else either",
             vec![("x-amz-grant-read", format!("id={owner}"))],
-            false,
+            true,
         ),
         (
-            "a write naming the private canned ACL",
+            "a write naming the private canned ACL, whose row names the owner alone",
             vec![("x-amz-acl", "private".to_string())],
-            false,
+            true,
         ),
         (
             "a write naming the public-read canned ACL",

@@ -117,14 +117,21 @@ impl Blank {
         }
     }
 
-    /// Make this environment the one `request`'s function is served in, and run the INIT
-    /// phase of that function in it.
+    /// Make this environment the one `request` is served in, and run the INIT phase of what it
+    /// serves in it.
     ///
-    /// The invocation's own log, bounds, SDK seam, durable journal and mounts are bound onto
-    /// the environment FIRST, so everything that follows — the function's configuration and
-    /// the module-level code of its own deployment package — is spent against this
-    /// invocation's budget and written into this invocation's log, exactly as it is when one
-    /// call builds the whole environment.
+    /// The run's own log, bounds, SDK seam, durable journal and mounts are bound onto the
+    /// environment FIRST, together with the seams of the caller adopting it
+    /// ([`super::Session::serving_in`]), so everything that follows — the configuration and the
+    /// module-level code of what is served — is spent against this run's budget and written
+    /// into this run's log, exactly as it is when one call builds the whole environment.
+    ///
+    /// `storage_root` is where the run's own writable storage is served and `environment`
+    /// carries the seams of the caller: an invocation of a FUNCTION is adopted at
+    /// [`super::LAMBDA_STORAGE_ROOT`] with none of them, and the program of a MACHINE at that
+    /// machine's own root with the machine's — the same two values a build on the run's own
+    /// path takes ([`super::Prepared::start`]), so an environment adopted here and one built
+    /// there serve the same run alike.
     ///
     /// `Err` carries what an initialization that failed is answered with. No environment is
     /// kept in that case.
@@ -132,6 +139,8 @@ impl Blank {
         self,
         request: &Run<'_>,
         clock: &Clock,
+        storage_root: &str,
+        environment: &super::GuestEnvironment,
         snapshot: Option<super::super::snapshot_entropy::SnapStartPhase<'_>>,
     ) -> Result<Prepared, Box<Finished>> {
         let Self {
@@ -149,6 +158,9 @@ impl Blank {
             request.durable,
             request.file_systems,
         );
+        // ... and the seams of the caller that is adopting this environment, which one stood up
+        // before anything was to be served in it has none of.
+        session.serving_in(environment);
         // Applying the function's own configuration is still this emulator's work on its own
         // host, like the interpreter was, so it is bounded by the span that work is allowed
         // until the INIT phase begins ([`super::initialize`]).
@@ -162,11 +174,12 @@ impl Blank {
         // The host's own watch over the initialization, sampling the clock from OUTSIDE the
         // guest for as long as it lasts ([`super::watch_run`]).
         watch_run(&bounds);
-        // The document the environment is prepared from: the mounts this invocation's
-        // function brings, read after the mounts were attached above. An environment stood up
-        // before any invocation is a FUNCTION's, which mounts no writable filesystem of its own
-        // beside its ephemeral storage.
-        let input = match runtime_input(request, &session, super::LAMBDA_STORAGE_ROOT, &[]) {
+        // The document the environment is prepared from: the storage root and the writable
+        // mounts the caller adopting this environment states. An environment an INVOCATION
+        // adopts is a function's, which mounts no writable filesystem of its own beside its
+        // ephemeral storage; one a MACHINE's program adopts is served at that machine's root.
+        let input = match runtime_input(request, &session, storage_root, &environment.mounted_storage)
+        {
             Ok(input) => input,
             Err(error) => {
                 // This environment serves no invocation after all, so nothing of it is kept:

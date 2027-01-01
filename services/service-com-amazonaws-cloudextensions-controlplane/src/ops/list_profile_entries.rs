@@ -150,9 +150,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The label's length and pattern, `maxResults`'s range and `nextToken`'s length
-        // and pattern are already refused with a 400 `ValidationException` before this
-        // handler runs.
+        // Every member this request names is this service's own to judge: see `GetProfile`
+        // for why the refusal is the modelled `ValidationException` and not the centralized
+        // walk's. A `nextToken` is read as the encoded token it is — its alphabet before its
+        // length — as it is in every other listing of this service.
+        if let Some(refusal) = crate::state::field_refusal(vec![
+            crate::state::PROFILE_IDENTIFIER.violations(&input.profile_identifier),
+            crate::state::MAX_RESULTS.violations_in(input.max_results),
+            crate::state::NEXT_TOKEN.violations_in(input.next_token.as_deref()),
+        ]) {
+            return Err(ListProfileEntriesErrorModeled::ValidationException(refusal).into());
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListProfileEntriesErrorModeled::InternalServerException(
                 crate::state::store_unavailable(),

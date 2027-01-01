@@ -596,6 +596,11 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
             Some(Provisioner::MemoryDbGroup(memorydb_groups::Group::Parameter))
         }
         MEMORYDB_SUBNET_GROUP => Some(Provisioner::MemoryDbGroup(memorydb_groups::Group::Subnet)),
+        // Each MemoryDB access-control type names which of the two it is, so the one set of
+        // arms serves both types; the catalogue still lists every provisioned type here.
+        memorydb_access::MEMORYDB_USER | memorydb_access::MEMORYDB_ACL => {
+            memorydb_access::Access::of(resource_type).map(Provisioner::MemoryDbAccess)
+        }
         CUSTOMER_PROFILES_DOMAIN => Some(Provisioner::CustomerProfilesDomain),
         NEPTUNE_GRAPH_GRAPH => Some(Provisioner::NeptuneGraphGraph),
         NEPTUNE_GRAPH_GRAPH_SNAPSHOT => Some(Provisioner::NeptuneGraphGraphSnapshot),
@@ -726,6 +731,11 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         service_catalog_service_actions::SERVICECATALOG_SERVICE_ACTION_ASSOCIATION => {
             Some(Provisioner::ServiceCatalogServiceActionAssociation)
         }
+        // The Amazon Comprehend custom DOCUMENT CLASSIFIER, trained in that service itself
+        // ([`comprehend_document_classifier`]).
+        comprehend_document_classifier::COMPREHEND_DOCUMENT_CLASSIFIER => {
+            Some(Provisioner::ComprehendDocumentClassifier)
+        }
         // The Amazon Bedrock AgentCore family's entries are catalogued beside that family's
         // own type names and arms ([`type_registry`]), so adding one of its types is a change
         // to that file alone; the Amazon VPC Lattice family's are catalogued beside its own
@@ -841,6 +851,12 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
             .or_else(|| {
                 translate_resources::resource_of(resource_type)
                     .map(Provisioner::TranslateResource)
+            })
+            // The three `AWS::LicenseManager::*` types are catalogued beside their own arms the
+            // same way ([`license_manager`]).
+            .or_else(|| {
+                license_manager::resource_of(resource_type)
+                    .map(Provisioner::LicenseManagerResource)
             })
             // The three `AWS::ResourceExplorer2::*` types are catalogued beside their own arms
             // the same way ([`resource_explorer`]).

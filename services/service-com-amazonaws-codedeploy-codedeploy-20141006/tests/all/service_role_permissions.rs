@@ -143,6 +143,14 @@ async fn given_function_with_versions(
         )
         .await;
     for version in 1..=versions {
+        // Each version past the first follows a change to the FUNCTION: "Lambda doesn't publish
+        // a version if the function's configuration and code haven't changed since the last
+        // version", and a description the publish request states is not such a change.
+        if version > 1 {
+            emulator
+                .lambda_describe_function(function, function, &format!("snapshot {version}"))
+                .await;
+        }
         emulator
             .lambda_ok(
                 function,

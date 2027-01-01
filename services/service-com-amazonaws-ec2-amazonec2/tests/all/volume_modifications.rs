@@ -189,7 +189,9 @@ fn round_trip_fixtures() -> Vec<Fixture> {
         Fixture {
             case: "throughput change at the top of the gp3 range",
             volume_type: "gp3",
-            size: 1,
+            // 160 GiB is the smallest gp3 volume 80,000 IOPS holds together on: the type
+            // provisions at most 500 IOPS per GiB above the 3,000 every gp3 volume includes.
+            size: 160,
             iops: Some(80_000),
             original_iops: Some(80_000),
             throughput: Some(2_000),

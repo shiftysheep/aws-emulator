@@ -8,10 +8,11 @@
 //! emulator serves an engine for — whatever member of whatever shape carries it, and whether the
 //! answer came from a read or from the read-back a mutation echoes — is a pair a connection to that
 //! cache's engine is ACCEPTED at, dialled exactly as published: an address THIS EMULATOR answers at
-//! for that endpoint, never a name this service composed in a zone of its own. One endpoint of one
-//! cache has ONE value, so the operations that project the same cache publish the same pairs, and
-//! the two views of a single node — a group's `NodeGroupMember$ReadEndpoint` and that member
-//! cluster's `CacheNode$Endpoint` — are one value and not two.
+//! for that endpoint, carrying the port that cache's engine accepts connections on, never a name
+//! this service composed in a zone of its own. One endpoint of one cache has ONE value, so the
+//! operations that project the same cache publish the same pairs, and the two views of a single
+//! node — a group's `NodeGroupMember$ReadEndpoint` and that member cluster's `CacheNode$Endpoint`
+//! — are one value and not two.
 //!
 //! This suite's axis is the OPERATION, which is the axis the sibling suites hold fixed: they span
 //! the shapes a cache can take and read every one of them through `DescribeReplicationGroups` /
@@ -27,7 +28,7 @@
 //! about is still judged by the rule.
 //!
 //! An engine this emulator serves a different WIRE for (Memcached) is served one socket per node,
-//! so each of its endpoints publishes that socket's own pair, which is
+//! so each of its endpoints is published at an address of its own, which is
 //! [`crate::published_node_endpoint_is_an_own_address`]'s boundary row and not this suite's
 //! subject; every cache here runs an engine this emulator serves a RESP wire for.
 //!
@@ -116,8 +117,8 @@ fn published_pairs(reply: &Reply) -> BTreeSet<(String, String)> {
 }
 
 /// Assert every endpoint `reply` carries is a pair this emulator answers at for that endpoint: a
-/// host it answers on, and the PORT the socket serving that cache was assigned — which is the port
-/// a client dials, since no socket of this process is bound on a port a request named.
+/// host it answers on, and the PORT that cache's engine accepts connections on — which is the port
+/// every endpoint of the cache carries and the port a client dials.
 ///
 /// `where_from` names the operation that answered, so a handler that re-derived a host of its own
 /// is named by the failure.
@@ -126,8 +127,8 @@ fn assert_served_endpoints(case: &str, where_from: &str, reply: &Reply) {
         assert_published_cache_host(case, &format!("{where_from}'s {member}"), &address);
         assert!(
             published_port.parse::<u16>().is_ok_and(|port| port > 0),
-            "case {case:?}: {where_from}'s {member} must carry the port the socket serving the \
-             cache answers on, got {published_port:?}"
+            "case {case:?}: {where_from}'s {member} must carry the port the cache's engine accepts \
+             connections on, got {published_port:?}"
         );
     }
 }

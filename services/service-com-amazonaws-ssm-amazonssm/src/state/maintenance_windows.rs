@@ -1127,6 +1127,24 @@ impl WindowSchedule {
         }
     }
 
+    /// The LAST occurrence this schedule names no later than `before`, or `None` when it names
+    /// none there.
+    ///
+    /// Only a ONE-TIME schedule answers one: `at(<instant>)` names exactly ONE occurrence, so
+    /// once that instant stands behind a point there is nothing of the series after it — which is
+    /// what makes the occurrence a window may still owe its first run for findable from the
+    /// instant alone. Every other form is read FORWARD from the point asked about
+    /// ([`Self::next_after`]): a `rate(...)` series is anchored at the window's creation and so
+    /// names a further instant from any point at all, and a `cron(...)` body — in either reading
+    /// of one — names the occurrences of a calendar its own walk resolves going forward.
+    #[must_use]
+    pub fn last_named_no_later_than(&self, before: SystemTime) -> Option<SystemTime> {
+        match self {
+            Self::Once(at) => (*at <= before).then_some(*at),
+            Self::Rate(_) | Self::Cron(_, _) | Self::CronDialect(_, _) => None,
+        }
+    }
+
     /// Whether this schedule is one a `ScheduleOffset` applies to: the offset is "the
     /// number of days to wait after the date and time specified by a cron expression"
     /// (`CreateMaintenanceWindow$ScheduleOffset`), so it moves the occurrences of a cron
@@ -1443,6 +1461,34 @@ impl MaintenanceWindowRecord {
         start_of_the_minute(self.created_date)
             .and_then(|minute| minute.checked_sub(INSTANT_RESOLUTION))
             .unwrap_or(self.created_date)
+    }
+
+    /// The occurrence of this window's series the first run of it is owed for when the series
+    /// names NONE after `after` — the last instant the window was scheduled to open at no later
+    /// than that point — or `None` when it is owed no such run.
+    ///
+    /// A window's FIRST run is the one a client that creates a window and registers work with it
+    /// waits for, and a schedule naming exactly ONE occurrence has no later one to wait for: a
+    /// window whose single instant stands behind the point its first run is searched from
+    /// ([`Self::first_run_searches_after`]) named that occurrence and names nothing after it, so
+    /// reading its series forward alone would leave such a window never running at all. The
+    /// occurrence is read back through the one series a window's occurrences come from
+    /// ([`Self::scheduled_executions`]), so the window's own `Enabled`, its activation interval
+    /// and its `ScheduleOffset` bound this occurrence exactly as they bound every other — a
+    /// window that is disabled or whose activation interval has closed over that instant owes no
+    /// run of it.
+    #[must_use]
+    pub fn missed_first_occurrence(&self, after: SystemTime) -> Option<SystemTime> {
+        let named = self
+            .schedule_occurrences()?
+            .last_named_no_later_than(after)?;
+        // Both bounds of that series are EXCLUSIVE, so the search starts the one resolution this
+        // service holds an instant at before the occurrence itself.
+        let searches_after = named.checked_sub(INSTANT_RESOLUTION)?;
+        self.scheduled_executions(searches_after, None, 1)
+            .into_iter()
+            .next()
+            .filter(|opens_at| *opens_at <= after)
     }
 
     /// The instants this window is scheduled to OPEN at that fall after `after` and before
@@ -2074,6 +2120,122 @@ mod tests {
                 searches_after, expected,
                 "case {case:?}: expected the first run to be searched for after {expected:?}, got \
                  {searches_after:?}"
+            );
+        }
+    }
+
+    /// One row of [`the_occurrence_a_window_missed_is_the_single_instant_behind_it`]: what a
+    /// failing assertion calls it, the schedule, the activation and inactivation the window states,
+    /// whether it is enabled, and the occurrence it is owed a first run for.
+    type MissedOccurrenceRow = (
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        Option<&'static str>,
+        bool,
+        Option<SystemTime>,
+    );
+
+    /// RULE: the occurrence a window MISSED is the single instant its schedule named no later than
+    /// the point its first run is searched from — a one-time `at(...)` and nothing else, since
+    /// every other form names a further instant from any point — and the window's own `Enabled` and
+    /// activation interval bound it exactly as they bound every other occurrence.
+    ///
+    /// The rows span the forms a schedule states (a one-time instant hours, a year and nothing
+    /// behind the search, one ahead of it, a rate, a daily cron and a body in this service's own
+    /// cron dialect) and the bounds a window states around that instant.
+    #[test]
+    fn the_occurrence_a_window_missed_is_the_single_instant_behind_it() {
+        // 2029-12-31T20:00:00Z, four hours before the window below was created.
+        let hours_before = epoch(1_893_441_600);
+        let rows: [MissedOccurrenceRow; 11] = [
+            (
+                "a one-time instant hours before the create",
+                "at(2029-12-31T20:00:00)",
+                None,
+                None,
+                true,
+                Some(hours_before),
+            ),
+            (
+                "a one-time instant a year before the create",
+                "at(2029-01-01T00:00:00)",
+                None,
+                None,
+                true,
+                Some(epoch(1_861_920_000)),
+            ),
+            // The instant the window was created at: the series still names it going forward
+            // ([`MaintenanceWindowRecord::first_run_searches_after`]), so it is no missed one.
+            (
+                "a one-time instant at the create itself",
+                "at(2030-01-01T00:00:00)",
+                None,
+                None,
+                true,
+                None,
+            ),
+            (
+                "a one-time instant after the create",
+                "at(2030-06-01T12:00:00)",
+                None,
+                None,
+                true,
+                None,
+            ),
+            ("a rate in days", "rate(1 day)", None, None, true, None),
+            ("a cron at an hour of the day", "cron(0 8 * * ? *)", None, None, true, None),
+            (
+                "a cron in this service's own dialect",
+                "cron(30 23 ? * TUE#3 *)",
+                None,
+                None,
+                true,
+                None,
+            ),
+            (
+                "a disabled window whose instant stands behind the create",
+                "at(2029-12-31T20:00:00)",
+                None,
+                None,
+                false,
+                None,
+            ),
+            (
+                "an activation standing after that instant",
+                "at(2029-12-31T20:00:00)",
+                Some("2029-12-31T22:00:00Z"),
+                None,
+                true,
+                None,
+            ),
+            (
+                "an inactivation standing before that instant",
+                "at(2029-12-31T20:00:00)",
+                None,
+                Some("2029-12-31T18:00:00Z"),
+                true,
+                None,
+            ),
+            (
+                "an activation interval that instant falls inside",
+                "at(2029-12-31T20:00:00)",
+                Some("2029-12-31T18:00:00Z"),
+                Some("2029-12-31T22:00:00Z"),
+                true,
+                Some(hours_before),
+            ),
+        ];
+
+        for (case, schedule, start_date, end_date, enabled, expected) in rows {
+            let mut record = window(schedule);
+            record.start_date = start_date.map(str::to_string);
+            record.end_date = end_date.map(str::to_string);
+            record.enabled = enabled;
+            let missed = record.missed_first_occurrence(record.first_run_searches_after());
+            assert_eq!(
+                missed, expected,
+                "case {case:?}: expected the missed occurrence {expected:?}, got {missed:?}"
             );
         }
     }

@@ -4,10 +4,12 @@
 //!
 //! The service is the signaling *data* plane: a channel is created by the Kinesis Video
 //! control plane (`CreateSignalingChannel`), and neither operation here creates one. So the
-//! state this crate owns is a **signaling-channel registry** keyed by channel ARN, plus
+//! state this crate owns is a **signaling-channel registry** keyed by the account and
+//! channel name a `ChannelARN` carries ([`ChannelKey`]), plus
 //! what each channel's data plane holds: the ICE-server set `GetIceServerConfig` issues (one
 //! TURN credential set per relay offered), the Alexa SDP offers `SendAlexaOfferToMaster`
-//! delivers, and the peers attached to the channel's own WebSocket.
+//! delivers — including the ones it is still holding for a master ([`retained_offer`]) — and
+//! the peers attached to the channel's own WebSocket.
 //!
 //! A channel record is seeded by whoever creates the channel: the Kinesis Video control
 //! plane's `CreateSignalingChannel` calls [`register_channel_of`] (and its
@@ -29,6 +31,8 @@ pub mod alexa_answer;
 pub mod authorization;
 /// The address the relay URIs of an issued TURN credential set name.
 pub mod relay_address;
+/// The Alexa offers a channel holds for the master that connects next.
+pub mod retained_offer;
 /// The peers attached to one channel, and the frames routed between them.
 pub mod session;
 /// The address every channel's WebSocket data plane is reached at.
@@ -37,6 +41,9 @@ pub mod wss_endpoint;
 pub use alexa_answer::{reportable_answer, MAX_ANSWER_LEN};
 pub use authorization::authorization_refusal;
 pub use relay_address::{relay_authority, relay_uris, turn_uris, OFFERED_RELAYS};
+pub use retained_offer::{
+    RetainedOffer, RetainedOffers, MAX_RETAINED_OFFERS_PER_CHANNEL, MAX_RETAINED_OFFER_BYTES,
+};
 pub use session::{Attachment, ChannelSession, PeerConnection};
 pub use wss_endpoint::{ensure_wss_endpoint, AnnouncedRole, SignalingEndpoint, WSS_SCHEME};
 
@@ -106,11 +113,27 @@ pub const MAX_MESSAGE_TTL_SECS: i32 = 120;
 /// (`CreateSignalingChannel$SingleMasterConfiguration` docs).
 pub const DEFAULT_MESSAGE_TTL_SECS: i32 = 60;
 
+/// The key the registry holds one channel under: the ARN's account field, and the
+/// CHANNEL-NAME segment of its resource part.
+///
+/// NOT the verbatim ARN. Recorded behaviour shows this data plane finding a channel by the
+/// NAME its `ChannelARN` carries: an ARN differing from the channel's own in the Region
+/// field, in the resource-type word or in the trailing creation-time number resolves to the
+/// same channel and is served the same answer, and only a name no channel carries is refused.
+/// The modelled `@pattern` leaves all three of those segments free-form
+/// (`smithy_query(query="shape", shape="ResourceARN")`:
+/// `^arn:aws:kinesisvideo:[a-z0-9-]+:[0-9]+:[a-z]+/[a-zA-Z0-9_.-]+/[0-9]+$`), so the name is
+/// the only segment of it that identifies a resource. The ACCOUNT stays part of the key
+/// because this one registry is shared by every plane of this emulator: an ARN naming another
+/// account's resource names no channel this account created.
+pub type ChannelKey = (String, String);
+
 /// Per-service state for com-amazonaws-kinesisvideosignaling-awsacuitysignalingservice. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsKinesisvideosignalingAwsacuitysignalingserviceState {
-    /// Every signaling channel this emulator knows, keyed by its ARN.
-    pub channels: HashMap<String, SignalingChannel>,
+    /// Every signaling channel this emulator knows, keyed by the account and channel name
+    /// its ARN carries ([`ChannelKey`]).
+    pub channels: HashMap<ChannelKey, SignalingChannel>,
     /// The socket every channel's WebSocket data plane is served on for one side of a
     /// channel, keyed by the [`AnnouncedRole`] the control plane resolved it for: opened on
     /// the first `WSS` endpoint resolution for that role ([`ensure_wss_endpoint`]) and held
@@ -128,7 +151,7 @@ pub struct ComAmazonawsKinesisvideosignalingAwsacuitysignalingserviceState {
 /// request that refusal states.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChannelLookupError {
-    /// The ARN is not a Kinesis Video *signaling channel* ARN at all.
+    /// The ARN is not a Kinesis Video resource ARN at all.
     MalformedArn,
     /// A well-formed channel ARN that no registered channel carries.
     NotFound {
@@ -138,7 +161,8 @@ pub enum ChannelLookupError {
 }
 
 impl ComAmazonawsKinesisvideosignalingAwsacuitysignalingserviceState {
-    /// Put `channel` in the registry, replacing any channel with the same ARN.
+    /// Put `channel` in the registry, replacing any channel held under its own
+    /// [`ChannelKey`].
     ///
     /// `false` when the registry already holds [`MAX_CHANNELS`] other channels, in which
     /// case nothing is stored: a registration is refused rather than evicting a channel
@@ -146,43 +170,65 @@ impl ComAmazonawsKinesisvideosignalingAwsacuitysignalingserviceState {
     /// and then be surprised by a 404 for the channel it believes it created.
     #[must_use]
     pub fn register_channel(&mut self, channel: SignalingChannel) -> bool {
-        if self.channels.len() >= MAX_CHANNELS && !self.channels.contains_key(&channel.arn) {
+        let key = channel.key();
+        if self.channels.len() >= MAX_CHANNELS && !self.channels.contains_key(&key) {
             return false;
         }
-        self.channels.insert(channel.arn.clone(), channel);
+        self.channels.insert(key, channel);
         true
     }
 
     /// The channel `arn` names, for a reporting read.
+    ///
+    /// Resolved by the account and channel NAME the ARN carries ([`ChannelKey`]), not by the
+    /// verbatim string, so a caller that rebuilt the ARN — from a Region in its own
+    /// configuration, from a template that writes the resource-type word, or with a
+    /// placeholder creation time — reaches the channel it named.
     pub fn resolve_channel(&self, arn: &str) -> Result<&SignalingChannel, ChannelLookupError> {
-        let parsed = ChannelArn::parse_channel(arn).ok_or(ChannelLookupError::MalformedArn)?;
+        let parsed = ChannelArn::parse(arn).ok_or(ChannelLookupError::MalformedArn)?;
         self.channels
-            .get(arn)
+            .get(&parsed.key())
             .ok_or(ChannelLookupError::NotFound {
                 channel_name: parsed.name,
             })
     }
 
-    /// The channel `arn` names, for an operation that records what it did on the channel.
+    /// The channel `arn` names, for an operation that records what it did on the channel;
+    /// resolved exactly as [`resolve_channel`](Self::resolve_channel) resolves it.
     pub fn resolve_channel_mut(
         &mut self,
         arn: &str,
     ) -> Result<&mut SignalingChannel, ChannelLookupError> {
-        let parsed = ChannelArn::parse_channel(arn).ok_or(ChannelLookupError::MalformedArn)?;
+        let parsed = ChannelArn::parse(arn).ok_or(ChannelLookupError::MalformedArn)?;
         self.channels
-            .get_mut(arn)
+            .get_mut(&parsed.key())
             .ok_or(ChannelLookupError::NotFound {
                 channel_name: parsed.name,
             })
     }
 
+    /// The channel registered under the VERBATIM `arn`, for a caller asking whether this
+    /// emulator holds the channel that ARN names AS MINTED.
+    ///
+    /// Narrower than [`resolve_channel`](Self::resolve_channel): an ARN is minted by the
+    /// control plane's `CreateSignalingChannel`, creation time and all, so a plane asking
+    /// whether a resource EXISTS asks about the ARN it was minted as, while a request
+    /// ADDRESSED to a channel resolves by the channel name alone ([`ChannelKey`]).
+    #[must_use]
+    pub fn channel_registered_as(&self, arn: &str) -> Option<&SignalingChannel> {
+        self.resolve_channel(arn).ok().filter(|held| held.arn == arn)
+    }
+
     /// Drop the channel `arn` names, which is what the control plane deleting it does.
     ///
-    /// Every peer attached to it goes with the record, so a viewer or master that was
-    /// signaling over a deleted channel is forgotten and its socket task ends on its next
-    /// frame.
+    /// Keyed as every other lookup of this registry is ([`ChannelKey`]). Every peer attached
+    /// to the channel goes with the record, so a viewer or master that was signaling over a
+    /// deleted channel is forgotten and its socket task ends on its next frame.
     pub fn forget_channel(&mut self, arn: &str) -> bool {
-        self.channels.remove(arn).is_some()
+        let Some(parsed) = ChannelArn::parse(arn) else {
+            return false;
+        };
+        self.channels.remove(&parsed.key()).is_some()
     }
 }
 
@@ -225,7 +271,15 @@ pub fn register_channel_of<Eng: Send + Sync + 'static>(
     };
     let retention = message_ttl_secs.clamp(MIN_MESSAGE_TTL_SECS, MAX_MESSAGE_TTL_SECS);
     let mut store = state.lock();
-    if let Some(held) = store.channels.get_mut(arn) {
+    // The channel already registered under this ARN keeps its peers: only its retention is
+    // restated. A channel registered under the same NAME but a different ARN is a channel
+    // created LATER (its own creation time, or another Region), so that record is replaced
+    // rather than updated — the registry holds one channel per name.
+    if let Some(held) = store
+        .resolve_channel_mut(arn)
+        .ok()
+        .filter(|held| held.arn == arn)
+    {
         held.message_ttl_secs = retention;
         return ChannelRegistration::Registered;
     }
@@ -252,15 +306,18 @@ pub fn forget_channel_of<Eng: Send + Sync + 'static>(engine: &Eng, arn: &str) ->
     store.forget_channel(arn)
 }
 
-/// Whether the channel `arn` names is one THIS emulator holds — the read seam a plane
-/// that SERVES an existing channel resolves existence through.
+/// Whether the channel `arn` names is one THIS emulator holds — the read seam a plane that
+/// resolves a channel's EXISTENCE goes through.
 ///
 /// The registry is seeded by whoever creates the channel ([`register_channel_of`]) and
 /// emptied by whoever deletes it ([`forget_channel_of`]), so it is the one place a channel
 /// ARN resolves for every plane of this service family: a plane that kept a registry of
 /// its own would answer `ResourceNotFoundException` for a channel the control plane
-/// reports as existing. Read through [`ComAmazonawsKinesisvideosignalingAwsacuitysignalingserviceState::resolve_channel`],
-/// so this answer and the two routes of this crate agree on what resolves.
+/// reports as existing. Read through
+/// [`ComAmazonawsKinesisvideosignalingAwsacuitysignalingserviceState::channel_registered_as`],
+/// so the answer is about the ARN the control plane MINTED: existence is the control plane's
+/// question about its own resource, where a request addressed to a channel is resolved by the
+/// channel name alone ([`ChannelKey`]).
 ///
 /// `false` for an ARN that is not a signaling-channel ARN, for one no registered channel
 /// carries, and when this emulator carries no store for this service at all — in none of
@@ -270,7 +327,7 @@ pub fn knows_channel_of<Eng: Send + Sync + 'static>(engine: &Eng, arn: &str) -> 
         return false;
     };
     let store = state.lock();
-    store.resolve_channel(arn).is_ok()
+    store.channel_registered_as(arn).is_some()
 }
 
 /// What came of handing one message to a channel's MASTER peer.
@@ -359,6 +416,11 @@ pub struct SignalingChannel {
     pub ice_servers: Vec<IceServerRecord>,
     /// Every Alexa SDP offer delivered to this channel, oldest first.
     pub offers: Vec<AlexaOffer>,
+    /// The offers this channel is still HOLDING for a master: the ones no master was
+    /// attached to take, kept until the master that connects next is handed them or
+    /// [`message_ttl`](SignalingChannel::message_ttl) has passed
+    /// ([`retained_offer`]).
+    pub retained: RetainedOffers,
     /// How long this channel retains a message it has not delivered, in seconds: its
     /// control-plane `SingleMasterConfiguration.MessageTtlSeconds`, which is the window an
     /// undelivered offer is redelivered over.
@@ -383,9 +445,17 @@ impl SignalingChannel {
             ice_credential_ttl_secs: DEFAULT_ICE_CREDENTIAL_TTL_SECS,
             ice_servers: Vec::new(),
             offers: Vec::new(),
+            retained: RetainedOffers::default(),
             message_ttl_secs: DEFAULT_MESSAGE_TTL_SECS,
             session: ChannelSession::default(),
         })
+    }
+
+    /// The registry key this channel is held under: the account and name its own ARN
+    /// carries (see [`ChannelKey`]).
+    #[must_use]
+    pub fn key(&self) -> ChannelKey {
+        (self.account.clone(), self.name.clone())
     }
 
     /// The window an undelivered message of this channel is redelivered over: its
@@ -499,6 +569,69 @@ impl SignalingChannel {
         self.offers
             .iter()
             .filter(move |offer| offer.sender_client_id == sender_client_id)
+    }
+
+    /// Hold `offer` for the master that attaches next, because no master was there to take
+    /// it: "if the master is not connected to the signaling channel, redelivery requests are
+    /// made until the message expires", and the window it is held over is this channel's own
+    /// [`message_ttl`](Self::message_ttl) ([`retained_offer`]).
+    pub fn retain_offer(&mut self, offer: RetainedOffer) {
+        self.retained.retain(offer);
+    }
+
+    /// Attach `peer` as this channel's master and hand it every offer the channel is still
+    /// holding at `now`; `None` when the channel already has one
+    /// ([`ChannelSession::attach_master`]).
+    ///
+    /// ONE place joins the two, because they are one event: a master that connects to a
+    /// channel holding an undelivered offer is handed that offer, which is what makes the
+    /// retention above a delivery rather than a log.
+    pub fn attach_master(
+        &mut self,
+        peer: PeerConnection,
+        now: SystemTime,
+    ) -> Option<Attachment> {
+        let attachment = self.session.attach_master(peer)?;
+        self.deliver_retained_offers(now);
+        Some(attachment)
+    }
+
+    /// Hand every offer this channel still retains at `now` to the master attached to it,
+    /// oldest first, as the same `SDP_OFFER` frame the sender's own call would have
+    /// delivered — the payload and the `senderClientId` unchanged.
+    ///
+    /// Answers how many were delivered. An offer the channel's retention no longer covers is
+    /// DISCARDED instead ([`RetainedOffers::take_live`]), and one the master's own bounded
+    /// queue would not take is kept for the next attempt rather than dropped.
+    pub fn deliver_retained_offers(&mut self, now: SystemTime) -> usize {
+        let retention = self.message_ttl();
+        let live = self.retained.take_live(now, retention);
+        if live.is_empty() {
+            return 0;
+        }
+        let mut delivered = 0;
+        let mut undelivered = Vec::new();
+        for offer in live {
+            let frame = crate::service::wss::delivered_frame(
+                session::SDP_OFFER,
+                Some(&offer.sender_client_id),
+                &offer.message_payload,
+                None,
+            );
+            if self
+                .session
+                .master()
+                .is_some_and(|master| master.deliver(frame))
+            {
+                delivered += 1;
+            } else {
+                undelivered.push(offer);
+            }
+        }
+        for offer in undelivered {
+            self.retained.retain(offer);
+        }
+        delivered
     }
 }
 
@@ -711,8 +844,19 @@ impl ChannelArn {
         })
     }
 
+    /// The registry key a channel named by this ARN is held under: its account field and
+    /// its channel-NAME segment (see [`ChannelKey`], which states why those two).
+    #[must_use]
+    pub fn key(&self) -> ChannelKey {
+        (self.account.clone(), self.name.clone())
+    }
+
     /// Read `arn` as a *signaling channel* ARN: as [`parse`](Self::parse), and `None`
     /// for any other Kinesis Video resource type (a `stream` ARN, say).
+    ///
+    /// What a channel is REGISTERED from ([`SignalingChannel::from_arn`]); a lookup resolves
+    /// through [`parse`](Self::parse) instead, because the resource-type word is not a
+    /// segment this data plane resolves a channel by ([`ChannelKey`]).
     pub fn parse_channel(arn: &str) -> Option<Self> {
         let parsed = Self::parse(arn)?;
         (parsed.resource_type == Self::SIGNALING_CHANNEL_TYPE).then_some(parsed)

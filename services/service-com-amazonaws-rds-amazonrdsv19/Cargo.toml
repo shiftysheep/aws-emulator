@@ -122,12 +122,14 @@ aws-sdk-kms = { version = "1", default-features = false, features = ["rt-tokio",
 # an awsQuery `<ErrorResponse>` envelope is shaped by library code rather than by hand.
 sha2 = { workspace = true }
 hex = { workspace = true }
-# The one reading of a UUID's written form this crate parses WITH, rather than hand-rolling a
-# second one beside the layout `state::uuid_of_seed` writes: it is what
-# `state::check_reserved_offering_id_format` validates a `ReservedDBInstancesOfferingId`
-# against before the offering catalogue is consulted. No feature of it generates a UUID, so
-# `default-features = false` leaves out the standard library shim and every version
-# constructor. Already in this workspace's lock file.
+# The one reading of a UUID's written form this crate parses and WRITES with, rather than
+# hand-rolling a second one beside it: `state::uuid_of_seed` hands its digest bytes to the
+# crate's own builder, which is what stamps the RFC 4122 version and variant bits a client
+# parses an id by, and `state::check_reserved_offering_id_format` validates a
+# `ReservedDBInstancesOfferingId` against the same reading before the offering catalogue is
+# consulted. No feature of it draws randomness, so `default-features = false` leaves out the
+# standard library shim and every random-source version constructor. Already in this
+# workspace's lock file.
 uuid = { version = "1", default-features = false }
 # `data-encoding` is the base32 alphabet an automated backup's own `ab-` id is published in
 # (`src/state/instance_automated_backups.rs`): one maintained reading of RFC 4648 base32 both

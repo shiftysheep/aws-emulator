@@ -32,8 +32,9 @@
 //!   is served by the operation it addressed and judged by the boundary walk whole,
 //!   absent members and supplied values together.
 //! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. The default returns `None`, keeping the framework's
-//!   wording. See the inline note on that method for how to reword.
+//!   before any handler ran. EDITED HERE: it delegates to the one statement of such a
+//!   refusal this endpoint has ([`stated_refusals`]), which the layer in front of the
+//!   operation states one with too.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -72,12 +73,14 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
-use aws_smithy_schema_server::constraints::{Violation, ViolationKind};
-
 /// The gate that states every rule of this route's published contract one request broke,
 /// rather than only the first the framework's own sequence reaches.
 mod every_broken_rule;
 use every_broken_rule::StatingEveryBrokenRule;
+
+/// The ONE statement of a refusal this endpoint words: which sentence an absent member
+/// earns, and the clause a constraint a `certificateHashes` ENTRY broke is stated at.
+mod stated_refusals;
 
 /// This service's endpoint prefix, as the model gives it (`data-signer`) — distinct
 /// from its SigV4 signing name (`signer`), which the generated identity carries.
@@ -94,6 +97,14 @@ pub const ENDPOINT_PREFIX: &str = "data-signer";
 /// name it differently.
 const GET_REVOCATION_STATUS: &str =
     <crate::ops::get_revocation_status::GetRevocationStatus<()> as Operation>::NAME;
+
+/// The largest single value one constraint clause of this endpoint quotes: the shared
+/// ceiling every restored echo of this tree is held to
+/// (`service_common::validation::MAX_RESTORED_ECHO`), which is the ceiling this endpoint
+/// already quoted a refused value through. Named here because the layer that states a
+/// grouped clause takes it as a constant; past it the framework's own bounded rendering
+/// stands, so no response is sized by the request.
+const MAX_QUOTED_VALUE: usize = service_common::validation::MAX_RESTORED_ECHO;
 
 /// The `com-amazonaws-signerdata-signerdataplane` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -124,7 +135,10 @@ impl EmulatedService<::engine::InMemoryEngine> {
         // instant the client named whatever form it was sent in; the gate that states
         // EVERY rule of the route's published contract one request broke, which needs the
         // instant rather than the form ([`every_broken_rule`]); and the layer that quotes a
-        // refused value as the request carried it, closest to the operation that owns
+        // refused value as the request carried it — and states a constraint a
+        // `certificateHashes` ENTRY broke at that member, quoting the collection the
+        // request carried ([`stated_refusals`], which only this layer can answer, since it
+        // is the one that still holds the request) — closest to the operation that owns
         // deserialize -> validate -> handle -> serialize.
         let mut query_timestamp_forms = OperationRoutingTable::new();
         query_timestamp_forms.add_operation(
@@ -134,10 +148,14 @@ impl EmulatedService<::engine::InMemoryEngine> {
             >(StatingEveryBrokenRule::<
                 crate::ops::get_revocation_status::GetRevocationStatus<Eng>,
             >::over(Box::new(
-                QuotedRefusals::new(
-                    crate::ops::get_revocation_status::GetRevocationStatus::new(Arc::clone(
-                        &engine,
+                QuotedRefusals::over_grouping_elements_quoting_up_to::<
+                    MAX_QUOTED_VALUE,
+                    crate::ops::get_revocation_status::GetRevocationStatus<Eng>,
+                >(
+                    Box::new(crate::ops::get_revocation_status::GetRevocationStatus::new(
+                        Arc::clone(&engine),
                     )),
+                    stated_refusals::as_stated,
                 ),
             )))) as Box<dyn ErasedOperation>,
         );
@@ -256,35 +274,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // required member, or a value outside a declared bound) to let this
         // service reword it.
         //
-        // Two classes are reworded, both of them a member the request supplied
-        // nothing for, because this service's own validator refuses an absent
-        // member in a voice of its own rather than in the framework's schema-fact
-        // clause ("Value null at '<member>' failed to satisfy constraint: Member
-        // must not be null"):
-        //
-        // - a LIST member, for which that clause asserts something the wire
-        //   cannot support — a query-bound list that is absent and a query-bound
-        //   EMPTY list are the same request, so "null" names a constraint the
-        //   request may not have violated. What is stated instead is the
-        //   constraint such a member actually violated, naming it
-        //   ([`missing_list_member_constraint`]). Which sentence that member
-        //   earns is a fact about the MEMBER, so it is stated for it however
-        //   many violations the refusal carries beside it
-        //   ([`absent_list_member_refusal`]).
-        // - a SINGLE-VALUE member, stated in the `Invalid <member>: …` voice this
-        //   service refuses its own rules in ([`absent_member_constraint`]) — the
-        //   sentence states ONE rule, so it is stated for a refusal of one such
-        //   member alone.
-        //
-        // Every other CLAUSE keeps the framework's own wording, which is accurate
-        // for it: a value present but outside a bound, with the value echoed, and
-        // a single-value member that is absent, whose value really was null.
-        match refusal {
-            Refusal::Invalid(violations) => missing_member_refusal(violations)
-                .or_else(|| absent_member_refusal(violations))
-                .or_else(|| absent_list_member_refusal(violations)),
-            _ => None,
-        }
+        // Stated by the ONE statement of a refusal this endpoint words
+        // ([`stated_refusals::as_stated`]) — the same one the layer in front of the
+        // operation states a refusal with — so a request refused with the request still in
+        // reach and one refused here read alike. The only thing this seam cannot answer is
+        // the COLLECTION a grouped clause quotes: it is handed the violations alone, and
+        // that value is the one the member HELD, so the clause is stated without it here
+        // and with it there.
+        stated_refusals::as_stated(refusal, &|_| None)
     }
 
     fn override_routing_error(
@@ -358,107 +355,6 @@ fn is_list_member(member_name: &str) -> bool {
 pub use service_common::signer_input_refusals::{
     absent_member_constraint, missing_list_member_constraint,
 };
-
-/// Whether `violation` reports a required LIST member the request supplied nothing
-/// for — the one class whose clause this service's own wording replaces, because an
-/// absent query-bound list and an empty one are the same request.
-///
-/// The ONE statement of that rule: every path below that words such a refusal asks
-/// this function — [`missing_member_refusal`] for that member alone,
-/// [`absent_member_refusal`] to tell the single-value class apart from it, and
-/// [`absent_list_member_refusal`] for its clause beside other violations — so no two
-/// of them can come to classify a violation differently.
-fn absent_list_member(violation: &Violation) -> bool {
-    violation.kind == ViolationKind::MissingRequiredMember && is_list_member(&violation.path)
-}
-
-/// How this service states a refusal whose ONE violation is a required LIST member
-/// the request supplied nothing for: that member's own sentence alone, naming it and
-/// the constraint it actually violated.
-///
-/// `None` for every other refusal, which is then offered to
-/// [`absent_member_refusal`], then to [`absent_list_member_refusal`], and failing
-/// those keeps the framework's own wording: a value present but outside a declared
-/// bound is already described accurately, with the offending value echoed. A refusal
-/// carrying SEVERAL violations is [`absent_list_member_refusal`]'s whether they are all
-/// such members or not, so this crate never spells an envelope or a separator of its
-/// own for one: there is exactly one home for stating several clauses together.
-fn missing_member_refusal(violations: &[Violation]) -> Option<Refused> {
-    let [violation] = violations else {
-        return None;
-    };
-    if !absent_list_member(violation) {
-        return None;
-    }
-    Some(Refused {
-        code: VALIDATION_EXCEPTION_CODE.to_string(),
-        message: missing_list_member_constraint(&violation.path),
-    })
-}
-
-/// How this service states a refusal of ONE required single-value member the
-/// request supplied nothing for.
-///
-/// `None` for anything else — a LIST member, which is the class
-/// [`absent_list_member`] names and which earns its own sentence
-/// ([`missing_member_refusal`] for that member alone, [`absent_list_member_refusal`]
-/// beside other violations) — a
-/// value that was PRESENT and outside a bound, and a request that left SEVERAL
-/// members out: the sentence states ONE rule, so a refusal carrying more than
-/// one violation keeps the framework's enumerating envelope rather than reading
-/// as though only one rule applied — with the LIST member's clause inside that
-/// envelope still its own ([`absent_list_member_refusal`]).
-fn absent_member_refusal(violations: &[Violation]) -> Option<Refused> {
-    let [violation] = violations else {
-        return None;
-    };
-    if violation.kind != ViolationKind::MissingRequiredMember || absent_list_member(violation) {
-        return None;
-    }
-    Some(Refused {
-        code: VALIDATION_EXCEPTION_CODE.to_string(),
-        message: absent_member_constraint(&violation.path),
-    })
-}
-
-/// How this service states a refusal that reports the query-bound LIST member as
-/// absent ALONGSIDE another violation: that member's own sentence, and the
-/// framework's own clause for every other violation, in the framework's
-/// enumerating envelope.
-///
-/// A request can leave that member out together with any other required query
-/// parameter — the boundary walk reports one violation per member the request
-/// supplied nothing for — and absence is the same bytes on the
-/// query string whatever else the request did, so the clause asserting the
-/// member's value was null is not stated for it in that refusal either.
-///
-/// `None` for a refusal that reports no such member, which keeps the framework's
-/// own wording whole.
-///
-/// The clause of every OTHER violation is the framework's own
-/// ([`Violation::message`]), asked of the violation rather than rebuilt here, and the
-/// envelope is the framework's too — read back out of its own rendering by
-/// [`service_common::validation_message::envelope_over`], so neither the count word nor
-/// the separator is spelled in this crate.
-fn absent_list_member_refusal(violations: &[Violation]) -> Option<Refused> {
-    if !violations.iter().any(absent_list_member) {
-        return None;
-    }
-    let clauses: Vec<String> = violations
-        .iter()
-        .map(|violation| {
-            if absent_list_member(violation) {
-                missing_list_member_constraint(&violation.path)
-            } else {
-                violation.message()
-            }
-        })
-        .collect();
-    Some(Refused {
-        code: VALIDATION_EXCEPTION_CODE.to_string(),
-        message: service_common::validation_message::envelope_over(&clauses)?,
-    })
-}
 
 /// The wire names of `GetRevocationStatus`'s `@httpQuery`-bound input members, read off
 /// the generated input schema rather than written out here, so the model stays the one

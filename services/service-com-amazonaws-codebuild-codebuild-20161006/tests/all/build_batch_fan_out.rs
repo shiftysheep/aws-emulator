@@ -32,7 +32,7 @@ use service_com_amazonaws_codebuild_codebuild_20161006::state;
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::project_build_lifecycle::{
-    batch_enabled, call, create_project, emulator, merged, REGION,
+    batch_enabled, call, create_project, emulator, merged, read_until_complete, REGION,
 };
 
 /// A `CreateProject` source whose inline buildspec is `buildspec`.
@@ -101,10 +101,10 @@ async fn a_batch_build_fans_out_into_the_builds_its_batchspec_declares() {
            build-graph:\n    \
              - identifier: base\n    \
              - identifier: middle\n      \
-               depends-on:\n        \
+               depend-on:\n        \
                  - base\n    \
              - identifier: leaf\n      \
-               depends-on:\n        \
+               depend-on:\n        \
                  - middle\n      \
                ignore-failure: true\n"
         .to_string();
@@ -142,6 +142,51 @@ async fn a_batch_build_fans_out_into_the_builds_its_batchspec_declares() {
                 ("middle", vec!["base"]),
                 ("leaf", vec!["middle"]),
             ],
+        ),
+        (
+            // The buildspec reference writes the member `depend-on`, which is the spelling a
+            // batchspec declares a dependency with; `BuildGroup$dependsOn` is how the API
+            // reports the same member.
+            "a build-graph whose dependency is declared as the reference writes it",
+            "version: 0.2\n\
+             batch:\n  \
+               build-graph:\n    \
+                 - identifier: first\n    \
+                 - identifier: second\n      \
+                   depend-on:\n        \
+                     - first\n"
+                .to_string(),
+            None,
+            vec![("first", vec![]), ("second", vec!["first"])],
+        ),
+        (
+            // A member that takes a list may be written as the single scalar naming its one
+            // entry — the same reading the buildspec's own path lists get.
+            "a build-graph whose dependency is written as one scalar",
+            "version: 0.2\n\
+             batch:\n  \
+               build-graph:\n    \
+                 - identifier: first\n    \
+                 - identifier: second\n      \
+                   depend-on: first\n"
+                .to_string(),
+            None,
+            vec![("first", vec![]), ("second", vec!["first"])],
+        ),
+        (
+            // The API's own spelling of the member is not the buildspec's: a document that
+            // writes it declares no dependency at all, so the groups are independent.
+            "a build-graph written with the API's spelling of the member",
+            "version: 0.2\n\
+             batch:\n  \
+               build-graph:\n    \
+                 - identifier: first\n    \
+                 - identifier: second\n      \
+                   dependsOn:\n        \
+                     - first\n"
+                .to_string(),
+            None,
+            vec![("first", vec![]), ("second", vec![])],
         ),
         (
             "a batchspec that arrives as this request's override",
@@ -406,6 +451,123 @@ async fn a_batchspec_declaring_more_builds_than_the_ceiling_is_refused() {
                 "case {case:?}: a refused start must leave no build, got {builds}"
             );
         }
+    }
+}
+
+/// RULE 1, for what one GROUP declares: a batchspec entry declares the build the batch runs
+/// for its group, so the `env/variables` that entry states are written over the environment
+/// the batch resolved — a variable the entry declares is that group's own, a variable only
+/// the batch declares is still there, and a group that declares none runs the batch's
+/// environment unchanged.
+///
+/// The rows are the groups of one batch, which differ along what each entry declares: a
+/// variable of its own, a variable of the same name the batch's environment also carries, and
+/// no environment at all.
+#[tokio::test]
+async fn a_groups_own_variables_reach_the_build_the_batch_runs_for_it() {
+    let router = emulator();
+    // The groups: one declaring two variables (one of them also the batch's), one declaring
+    // one, and one declaring no environment of its own.
+    let buildspec = "version: 0.2\n\
+         batch:\n  \
+           build-graph:\n    \
+             - identifier: compile\n      \
+               env:\n        \
+                 variables:\n          \
+                   GROUP_STAGE: compile\n          \
+                   SHARED: from-the-group\n    \
+             - identifier: package\n      \
+               depend-on:\n        \
+                 - compile\n      \
+               env:\n        \
+                 variables:\n          \
+                   GROUP_STAGE: package\n    \
+             - identifier: plain\n\
+         env:\n  \
+           exported-variables:\n    \
+             - GROUP_STAGE\n    \
+             - SHARED\n\
+         phases:\n  \
+           build:\n    \
+             commands:\n      \
+               - 'export GROUP_STAGE=\"${GROUP_STAGE:-unset}\"'\n      \
+               - 'export SHARED=\"${SHARED:-unset}\"'\n";
+    create_project(
+        &router,
+        "group-variables",
+        merged(
+            merged(
+                source_with(buildspec),
+                json!({"environment": {
+                    "type": "LINUX_CONTAINER",
+                    "image": "aws/codebuild/standard:7.0",
+                    "computeType": "BUILD_GENERAL1_SMALL",
+                    "environmentVariables": [
+                        {"name": "SHARED", "value": "from-the-project", "type": "PLAINTEXT"},
+                    ],
+                }}),
+            ),
+            batch_enabled(),
+        ),
+    )
+    .await;
+    let batch = start_build_batch(&router, json!({"projectName": "group-variables"})).await;
+
+    // (the group, what its build must report for GROUP_STAGE and for SHARED)
+    let expected: Vec<(&str, &str, &str)> = vec![
+        ("compile", "compile", "from-the-group"),
+        ("package", "package", "from-the-project"),
+        ("plain", "unset", "from-the-project"),
+    ];
+    for (identifier, stage, shared) in expected {
+        let arn = reported_groups(&batch)
+            .into_iter()
+            .find(|(group, _)| group == identifier)
+            .map(|(_, arn)| arn)
+            .unwrap_or_else(|| panic!("case {identifier:?}: the batch must report the group, got {batch}"));
+        let build = read_until_complete(&router, &arn).await;
+        let exported: Vec<(String, String)> = build["exportedEnvironmentVariables"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|variable| {
+                (
+                    variable["name"].as_str().unwrap_or_default().to_string(),
+                    variable["value"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            exported,
+            vec![
+                ("GROUP_STAGE".to_string(), stage.to_string()),
+                ("SHARED".to_string(), shared.to_string()),
+            ],
+            "case {identifier:?}: the build of the group must see the variables its own entry \
+             declares, got {build}"
+        );
+        // The build REPORTS the environment it runs with, so the merged variables are on its
+        // record and not only inside its session.
+        let declared: Vec<(String, String)> = build["environment"]["environmentVariables"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|variable| {
+                (
+                    variable["name"].as_str().unwrap_or_default().to_string(),
+                    variable["value"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect();
+        assert!(
+            declared.contains(&("SHARED".to_string(), shared.to_string()))
+                && (stage == "unset"
+                    || declared.contains(&("GROUP_STAGE".to_string(), stage.to_string()))),
+            "case {identifier:?}: the build must report the environment it runs with, got \
+             {declared:?}"
+        );
     }
 }
 

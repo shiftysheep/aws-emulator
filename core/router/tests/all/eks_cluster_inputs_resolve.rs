@@ -89,14 +89,16 @@ fn assert_subnet_refusal(case: &str, cluster: &str, unresolved: &str, answer: &A
         answer.text
     );
     let message = answer.message();
-    assert!(
-        message.contains(unresolved),
-        "case {case:?}: the refusal must name the subnet {unresolved:?}, got {message:?}"
+    assert_eq!(
+        message,
+        format!("The subnet ID '{unresolved}' does not exist"),
+        "case {case:?}: the refusal must be EKS's own sentence naming the subnet \
+         {unresolved:?}, got {message:?}"
     );
     assert!(
-        message.contains(EC2_NOT_FOUND_CODE),
-        "case {case:?}: the refusal must carry EC2's own error code \
-         {EC2_NOT_FOUND_CODE:?}, got {message:?}"
+        !message.contains(EC2_NOT_FOUND_CODE),
+        "case {case:?}: the refusal must carry none of the inner call's diagnostic, \
+         got {message:?}"
     );
 }
 

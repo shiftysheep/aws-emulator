@@ -30,7 +30,9 @@
 //!   character, including spaces) or a `%…%` regular expression; a term prefixed `-` must
 //!   NOT appear, and a term prefixed `?` is one of the alternatives at least one of which
 //!   must appear. A bare term carrying any other character is invalid rather than text —
-//!   such a term is spelled as a string or an expression. The empty pattern matches every
+//!   such a term is spelled as a string or an expression. A bare term is matched against the
+//!   message's own WORDS ([`message_words`]) and a `"…"` string against its text, which is
+//!   why a term carrying punctuation is spelled as a string. The empty pattern matches every
 //!   event.
 //!
 //! A matching event also yields the values the pattern EXTRACTED from it, keyed the way a
@@ -158,6 +160,7 @@ pub fn as_metric_pattern_refusal(refusal: String) -> String {
 /// RUNS it, which is the side that reports a term the running grammar does not admit.
 pub fn validate_configured_pattern(pattern: &str) -> Result<(), String> {
     super::validate_filter_pattern(pattern)?;
+    hold_to_regex_quota(pattern)?;
     if !opens_a_structured_form(pattern) {
         return Ok(());
     }
@@ -176,6 +179,31 @@ fn opens_a_structured_form(pattern: &str) -> bool {
 /// carry — so a quote that opens no quoted string makes the term it sits in unreadable.
 fn invalid_characters_in_term(term: &str) -> String {
     format!("Invalid character(s) in term '{term}'")
+}
+
+/// How the service refuses a space-delimited field list that declares the SAME field twice:
+/// the fixed sentence naming the field the list repeated. A field list names each of an
+/// event's positions once — a condition refers to a position by the name the list gave it,
+/// and the `...` wildcard stands for the run of positions the list does not name — so a list
+/// that declares one field twice describes no event, and the refusal states which field it
+/// repeated rather than only that the pattern could not be read.
+fn duplicate_field(field: &str) -> String {
+    format!("Duplicate field '{field}'")
+}
+
+/// Hold a `filterPattern` to the regular-expression quota every member that takes one shares:
+/// "there is a quota of two regular expression patterns within a single filter pattern"
+/// (`super::MAX_REGEX_PATTERNS_PER_FILTER_PATTERN`), counted over the `%…%` literals the
+/// pattern spells (`super::filter_pattern_regex_count`) whichever form carries them. The
+/// sentence is the one this service answers for the quota
+/// (`super::filter_pattern_regex_quota_message`), so a pattern past it is refused in the same
+/// words wherever it arrives.
+fn hold_to_regex_quota(pattern: &str) -> Result<(), String> {
+    if super::filter_pattern_regex_count(pattern) > super::MAX_REGEX_PATTERNS_PER_FILTER_PATTERN
+    {
+        return Err(super::filter_pattern_regex_quota_message());
+    }
+    Ok(())
 }
 
 /// The whitespace-delimited run of `characters` starting at `at`: the TERM a `"…"` string
@@ -229,6 +257,10 @@ impl FilterPattern {
         // that takes a filter pattern, so it is checked by the one checker a configuration
         // write uses rather than restated here.
         super::validate_filter_pattern(pattern)?;
+        // The regular-expression quota is a property of the pattern's TEXT rather than of the
+        // form carrying it, so it is held here, where every member that runs a pattern reaches
+        // it ([`hold_to_regex_quota`]).
+        hold_to_regex_quota(pattern)?;
         let trimmed = pattern.trim();
         if trimmed.is_empty() {
             return Ok(Self::Everything);
@@ -397,20 +429,50 @@ impl TermPattern {
 /// One term of an unstructured pattern.
 #[derive(Debug)]
 enum Term {
-    /// A literal the message has to carry — a bare word, or the inside of a `"…"` string.
-    Text(String),
+    /// A BARE word: one word of the message, rather than a run of characters inside one
+    /// ([`Self::matches`]).
+    Word(String),
+    /// The inside of a `"…"` string: text the message carries, wherever in it that text sits.
+    Phrase(String),
     /// A `%…%` regular expression the message has to match.
     Expression(::regex::Regex),
 }
 
 impl Term {
     /// Whether `message` carries this term.
+    ///
+    /// A BARE term is one WORD of the message ([`message_words`]): the syntax spells a term
+    /// carrying anything but word characters as a `"…"` string — "enclose [it] in double
+    /// quotes" — and that string is what carries those characters into the match, so a bare
+    /// term names a whole word and a quoted one names the text it spells. A bare term the
+    /// grammar admits and no word can equal (one carrying the `-` of a dashed identifier)
+    /// therefore matches no message, while the same term quoted matches every message
+    /// carrying it.
     fn matches(&self, message: &str) -> bool {
         match self {
-            Self::Text(text) => message.contains(text.as_str()),
+            Self::Word(word) => message_words(message).any(|found| found == word),
+            Self::Phrase(text) => message.contains(text.as_str()),
             Self::Expression(expression) => expression.is_match(message),
         }
     }
+}
+
+/// The WORDS of a log event message: its maximal runs of word characters
+/// ([`is_message_word_character`]), so every other character — a bracket, a quote, a colon,
+/// the hyphen inside a dashed identifier — separates one word from the next rather than
+/// belonging to either.
+fn message_words(message: &str) -> impl Iterator<Item = &str> {
+    message
+        .split(|character: char| !is_message_word_character(character))
+        .filter(|word| !word.is_empty())
+}
+
+/// Whether `character` is part of a WORD of a log event message: the alphanumerics and the
+/// `_`, which are the characters the syntax admits in a bare term without quoting
+/// ([`is_term_character`] admits the `-` of a dashed identifier as well, because such a term
+/// is accepted rather than refused — it simply equals no word).
+fn is_message_word_character(character: char) -> bool {
+    character.is_alphanumeric() || character == '_'
 }
 
 /// Read one term's body, with `at` on its first character. A `?` or `-` whose body is
@@ -442,7 +504,7 @@ fn read_term(characters: &[char], at: &mut usize) -> Result<Term, String> {
                 return Err(invalid_characters_in_term(&term_text(characters, opens)));
             }
             read_delimited(characters, at, '"', Escapes::Unescape)
-                .map(Term::Text)
+                .map(Term::Phrase)
                 .map_err(|_| invalid_characters_in_term(&term_text(characters, opens)))
         }
         Some('%') => {
@@ -472,7 +534,7 @@ fn read_term(characters: &[char], at: &mut usize) -> Result<Term, String> {
                 text.push(found);
                 *at += 1;
             }
-            Ok(Term::Text(text))
+            Ok(Term::Word(text))
         }
     }
 }
@@ -523,14 +585,60 @@ fn read_delimited(
     Err(invalid_pattern())
 }
 
-/// Compile a `%…%` literal under this module's bound, refusing a literal that is no regular
-/// expression at all.
+/// Compile a `%…%` literal under this module's bound, refusing a literal that carries a
+/// character the syntax's regular-expression subset does not admit
+/// ([`is_supported_regex_character`]) and one that is no regular expression at all.
 fn compile(source: &str) -> Result<::regex::Regex, String> {
+    if let Some(term) = unsupported_regex_character_term(source) {
+        return Err(invalid_characters_in_term(&term));
+    }
     ::regex::RegexBuilder::new(source)
         .size_limit(MAX_COMPILED_REGEX_BYTES)
         .build()
         .map_err(|_| invalid_pattern())
 }
+
+/// The TERM a regular-expression literal carrying an unsupported character spells, as the
+/// refusal names it: the literal as far as the reader got — its opening delimiter and the
+/// characters read through the offending one — so a caller reads where in the expression the
+/// service stopped. `None` for a literal every character of which the subset admits.
+fn unsupported_regex_character_term(source: &str) -> Option<String> {
+    let mut read = String::from(REGEX_DELIMITER);
+    for character in source.chars() {
+        read.push(character);
+        if !is_supported_regex_character(character) {
+            return Some(read);
+        }
+    }
+    None
+}
+
+/// The delimiter a regular-expression literal opens and closes with: `%…%`.
+const REGEX_DELIMITER: char = '%';
+
+/// Whether `character` may appear in a `%…%` regular expression.
+///
+/// The filter and pattern syntax admits a SUBSET of regular expressions: its expressions are
+/// written in ASCII — a multibyte character is outside the subset, so a literal carrying one
+/// is refused rather than matched — from the word characters a term is spelled with and the
+/// symbols the subset lists ([`SUPPORTED_REGEX_SYMBOLS`]). A symbol the subset does not
+/// name is not a literal character either: such an expression is refused where it is read,
+/// rather than compiled into a matcher the service does not offer.
+fn is_supported_regex_character(character: char) -> bool {
+    if !character.is_ascii() {
+        return false;
+    }
+    character.is_ascii_alphanumeric() || SUPPORTED_REGEX_SYMBOLS.contains(character)
+}
+
+/// The symbols the syntax's regular-expression subset admits beside the alphanumerics: the
+/// operators it states expressions with — the escape, the anchors, the any-character dot, the
+/// alternation, the quantifiers, the groups, the character classes and the repetition counts
+/// — and the punctuation a matched value spells. Source: the filter and pattern syntax
+/// reference the `filterPattern` members point at, whose regular-expression section lists the
+/// supported symbols; the punctuation it leaves out (`!` and the backtick and tilde beside it)
+/// is admitted nowhere in an expression.
+const SUPPORTED_REGEX_SYMBOLS: &str = " _-.,;:'\"/\\=+*?^$|()[]{}<>@#%&";
 
 /// A space-delimited pattern: the field list, and the conditions its fields carry.
 #[derive(Debug)]
@@ -566,6 +674,12 @@ impl SpaceDelimitedPattern {
         for part in split_fields(body) {
             let trimmed = part.trim();
             if trimmed == ELLIPSIS {
+                // `...` stands for the run of positions the list does not name, so a list
+                // carrying it twice declares that run twice and names no event's fields at
+                // all ([`duplicate_field`]).
+                if slots.iter().any(Option::is_none) {
+                    return Err(duplicate_field(ELLIPSIS));
+                }
                 slots.push(None);
                 continue;
             }
@@ -578,7 +692,11 @@ impl SpaceDelimitedPattern {
                 Some(_) => return Err(invalid_pattern()),
             };
             if let Some(name) = &name {
-                names.insert(name.clone());
+                // A name selects ONE position of the event, so a list that gives it to two
+                // positions leaves every reference to it ambiguous and is refused naming it.
+                if !names.insert(name.clone()) {
+                    return Err(duplicate_field(name));
+                }
             }
             slots.push(Some(Slot {
                 key: name
@@ -589,9 +707,6 @@ impl SpaceDelimitedPattern {
             if tokens.len() > 1 {
                 conditions.push(tokens);
             }
-        }
-        if slots.iter().filter(|slot| slot.is_none()).count() > 1 {
-            return Err(invalid_pattern());
         }
         let declared = Declared {
             names,
@@ -893,24 +1008,25 @@ fn resolve_all<'a>(
     let Some(path) = selector.strip_prefix("$.") else {
         return Vec::new();
     };
+    let Some(steps) = selector_steps(path) else {
+        return Vec::new();
+    };
     let mut current: Vec<&::serde_json::Value> = vec![document];
-    for segment in path.split('.') {
-        let (name, indices) = split_indices(segment);
-        if !name.is_empty() {
-            current = current.iter().filter_map(|node| node.get(name)).collect();
-        }
-        for index in indices {
-            current = match index {
-                Index::At(at) => current.iter().filter_map(|node| node.get(at)).collect(),
-                Index::Every => current
-                    .iter()
-                    .filter_map(|node| node.as_array())
-                    .flatten()
-                    .take(MAX_SELECTED_NODES)
-                    .collect(),
-            };
-            current.truncate(MAX_SELECTED_NODES);
-        }
+    for step in steps {
+        current = match step {
+            Step::Member(name) => current
+                .iter()
+                .filter_map(|node| node.get(name.as_str()))
+                .collect(),
+            Step::Index(at) => current.iter().filter_map(|node| node.get(at)).collect(),
+            Step::Every => current
+                .iter()
+                .filter_map(|node| node.as_array())
+                .flatten()
+                .take(MAX_SELECTED_NODES)
+                .collect(),
+        };
+        current.truncate(MAX_SELECTED_NODES);
         if current.is_empty() {
             return Vec::new();
         }
@@ -935,36 +1051,8 @@ pub fn json_selector_text(document: &::serde_json::Value, selector: &str) -> Opt
     }
 }
 
-/// Whether one segment of a `$.path` selects anything: a member name, followed by the array
-/// element selectors applied to it. An element selector is a decimal index (`[0]`) or the
-/// `[*]` that names every element ([`Index`]); a bracket group that is neither selects
-/// nothing, so a selector carrying one is refused rather than read as if the brackets were
-/// not there.
-fn is_selector_segment(segment: &str) -> bool {
-    let (name, mut remaining) = match segment.find('[') {
-        Some(at) => segment.split_at(at),
-        None => (segment, ""),
-    };
-    if name.is_empty() {
-        return false;
-    }
-    while !remaining.is_empty() {
-        let Some(opened) = remaining.strip_prefix('[') else {
-            return false;
-        };
-        let Some(closed) = opened.find(']') else {
-            return false;
-        };
-        if opened.get(..closed).and_then(Index::read).is_none() {
-            return false;
-        }
-        remaining = opened.get(closed + 1..).unwrap_or_default();
-    }
-    true
-}
-
 /// Whether `selector` is a `$.path` selector of a JSON event document: the `$.` sigil followed
-/// by at least one segment, each of them selecting something ([`is_selector_segment`]).
+/// by a path that selects something ([`selector_steps`]).
 ///
 /// This is the form a JSON pattern's conditions select by, so it is the form a metric value or a
 /// dimension value has to be written in to select a member of such an event
@@ -972,54 +1060,159 @@ fn is_selector_segment(segment: &str) -> bool {
 fn is_json_selector(selector: &str) -> bool {
     selector
         .strip_prefix("$.")
-        .is_some_and(|path| !path.is_empty() && path.split('.').all(is_selector_segment))
+        .is_some_and(|path| json_selector_steps(path).is_ok())
 }
 
-/// One array element selector of a `$.path` segment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Index {
-    /// `[N]`: the element at this position.
-    At(usize),
+/// One STEP of a `$.path` selector: what it selects in the node the step before it selected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Step {
+    /// A member of an object, by name. A name spelled inside a bracket group (`['a.b']`) is
+    /// this step too: the brackets and the quotes spell the NAME, they select nothing of
+    /// their own.
+    Member(String),
+    /// `[N]`: the element of an array at this position.
+    Index(usize),
     /// `[*]`: every element of the array.
     Every,
 }
 
-impl Index {
-    /// The element selector `text` spells, between the brackets it was read from, or `None`
-    /// when it spells neither form.
-    fn read(text: &str) -> Option<Self> {
-        let text = text.trim();
-        if text == EVERY_ELEMENT {
-            return Some(Self::Every);
+/// The steps a selector's PATH — everything after the `$.` sigil — spells, or `None` when it
+/// selects nothing.
+///
+/// A path is a `.`-separated list of member names, each of which may carry the element
+/// selectors applied to it: `[N]` names one element of an array, `[*]` names every element,
+/// and `['name']` names a MEMBER whose name is the quoted text — which is how a path reaches
+/// a key carrying a character a bare name cannot, a period above all, since a bare period
+/// separates two segments. A bracket group that spells none of the three selects nothing,
+/// and so does a segment with no name, so a selector carrying either is refused rather than
+/// read as if the group were not there.
+///
+/// A path carries at most ONE `[*]` ([`MAX_ELEMENT_WILDCARDS`]): the wildcard names the
+/// elements of one array of the path, and a second one would name the elements of each node
+/// the first selected, which the syntax does not offer — so a path naming two of them selects
+/// nothing.
+fn selector_steps(path: &str) -> Option<Vec<Step>> {
+    let characters: Vec<char> = path.chars().collect();
+    let mut steps: Vec<Step> = Vec::new();
+    let mut at = 0usize;
+    // A member name is read where a segment STARTS, which is the path's beginning and every
+    // position after a `.`; a bracket group applies to whatever the step before it selected.
+    let mut starts_a_segment = true;
+    while let Some(character) = characters.get(at).copied() {
+        match character {
+            '[' => {
+                let step = read_element_selector(&characters, &mut at)?;
+                // An ELEMENT selector applies to the node the step before it selected, so one
+                // where a segment starts applies to nothing; a group spelling a member NAME
+                // selects a node of its own and stands anywhere a name does.
+                if starts_a_segment && !matches!(step, Step::Member(_)) {
+                    return None;
+                }
+                steps.push(step);
+                starts_a_segment = false;
+            }
+            '.' => {
+                if starts_a_segment {
+                    return None;
+                }
+                at += 1;
+                starts_a_segment = true;
+            }
+            _ => {
+                if !starts_a_segment {
+                    return None;
+                }
+                let mut name = String::new();
+                while let Some(found) = characters.get(at).copied() {
+                    if found == '.' || found == '[' {
+                        break;
+                    }
+                    if !is_member_name_character(found) {
+                        return None;
+                    }
+                    name.push(found);
+                    at += 1;
+                }
+                steps.push(Step::Member(name));
+                starts_a_segment = false;
+            }
         }
-        text.parse::<usize>().ok().map(Self::At)
     }
+    if starts_a_segment || steps.is_empty() {
+        return None;
+    }
+    Some(steps)
+}
+
+/// The steps a JSON pattern's `$.path` selects, or the refusal the path earns: the fixed text
+/// for a pattern the service cannot read, or the sentence for a path naming more array
+/// wildcards than one may ([`too_many_wildcards_message`]).
+fn json_selector_steps(path: &str) -> Result<Vec<Step>, String> {
+    let Some(steps) = selector_steps(path) else {
+        return Err(invalid_pattern());
+    };
+    if steps.iter().filter(|step| **step == Step::Every).count() > MAX_ELEMENT_WILDCARDS {
+        return Err(too_many_wildcards_message());
+    }
+    Ok(steps)
+}
+
+/// How the service refuses a `$.path` naming more than one array wildcard: the sentence
+/// states the quota ([`MAX_ELEMENT_WILDCARDS`]) and what it is a quota ON, and interpolates
+/// nothing of the request — not the selector, not the pattern.
+fn too_many_wildcards_message() -> String {
+    format!(
+        "Your filter pattern has a JSON path selector that exceeds the maximum of \
+         {MAX_ELEMENT_WILDCARDS} wildcard allowed per json selector."
+    )
+}
+
+/// Read one bracket group, with `at` on its `[`, leaving `at` one past its `]`. `None` for a
+/// group the syntax spells no selector with, including one that never closes.
+fn read_element_selector(characters: &[char], at: &mut usize) -> Option<Step> {
+    *at += 1;
+    let opened = *at;
+    let mut closed = None;
+    while let Some(found) = characters.get(*at).copied() {
+        *at += 1;
+        if found == ']' {
+            closed = Some(*at - 1);
+            break;
+        }
+    }
+    let body: String = characters.get(opened..closed?)?.iter().collect();
+    let body = body.trim();
+    if body == EVERY_ELEMENT {
+        return Some(Step::Every);
+    }
+    // A member name written inside the group is spelled in SINGLE quotes, which is what lets
+    // it carry a character a bare name cannot. The double quote delimits a string of the
+    // PATTERN, so a group spelling its name with one closes no quoted name and selects
+    // nothing.
+    if let Some(quoted) = body
+        .strip_prefix(QUOTED_MEMBER_NAME)
+        .and_then(|rest| rest.strip_suffix(QUOTED_MEMBER_NAME))
+    {
+        return (!quoted.is_empty() && !quoted.contains(QUOTED_MEMBER_NAME))
+            .then(|| Step::Member(quoted.to_string()));
+    }
+    body.parse::<usize>().ok().map(Step::Index)
 }
 
 /// The element selector that names EVERY element of an array, as the filter-pattern syntax
 /// spells it: `$.arr[*]`.
 const EVERY_ELEMENT: &str = "*";
 
+/// How many `[*]` element selectors ONE `$.path` may carry.
+const MAX_ELEMENT_WILDCARDS: usize = 1;
+
+/// The quote a bracket group spells a MEMBER NAME in: `$.['my.key']`.
+const QUOTED_MEMBER_NAME: char = '\'';
+
 /// How many nodes ONE selector may resolve to. THE EMULATOR'S OWN BOUND: `[*]` selects as
 /// many nodes as the event's array holds, and an event is caller-supplied, so the frontier
 /// the walk carries is capped here rather than left to grow with the event.
 const MAX_SELECTED_NODES: usize = 1_024;
-
-/// One path segment split into its member name and the array element selectors applied to
-/// it, so `items[2]` reads the third element of `items` and `items[*]` reads every element.
-/// The segment has already been held to [`is_selector_segment`] when the pattern was
-/// parsed, so every bracket group here is an element selector.
-fn split_indices(segment: &str) -> (&str, Vec<Index>) {
-    let Some(at) = segment.find('[') else {
-        return (segment, Vec::new());
-    };
-    let indices = segment[at..]
-        .split('[')
-        .filter_map(|part| part.strip_suffix(']'))
-        .filter_map(Index::read)
-        .collect();
-    (&segment[..at], indices)
-}
 
 /// One JSON node as a condition compares it. A container node is no value: a selector that
 /// lands on one names a subtree ([`FieldValue::Container`]).
@@ -1597,9 +1790,7 @@ impl Parser<'_> {
                 let Some(path) = selector.strip_prefix('.') else {
                     return Err(invalid_pattern());
                 };
-                if path.is_empty() || !path.split('.').all(is_selector_segment) {
-                    return Err(invalid_pattern());
-                }
+                json_selector_steps(path)?;
                 Ok(format!("${selector}"))
             }
             Context::Fields(declared) => {
@@ -1689,39 +1880,73 @@ fn is_word_character(character: char) -> bool {
     character.is_alphanumeric() || matches!(character, '_' | '-' | '+' | '.' | '*')
 }
 
-/// The characters a `$…` selector may carry after its `$`: a path of member names, the
-/// array element selectors applied to them, and the name of a space-delimited slot. The `*`
-/// of the `[*]` element selector is admitted only INSIDE a bracket group
-/// ([`selector_characters`]), so it keeps its wildcard meaning everywhere else a condition
-/// spells a value.
+/// The characters a `$…` selector may carry outside a bracket group: the member names of a
+/// path and the `.` between them, and the name of a space-delimited slot. A `[…]` group is
+/// read WHOLE ([`selector_characters`]), because the member name it may spell carries
+/// characters a bare name does not.
 fn is_selector_character(character: char) -> bool {
-    character.is_alphanumeric() || matches!(character, '_' | '.' | '[' | ']' | '@' | '-')
+    is_member_name_character(character) || character == '.'
+}
+
+/// Whether `character` may appear in a BARE member name of a `$…` selector: the characters a
+/// name is written with outside a bracket group. A name carrying anything else — a period
+/// above all, which separates two segments — is spelled inside a `['…']` group instead
+/// ([`read_element_selector`]).
+fn is_member_name_character(character: char) -> bool {
+    character.is_alphanumeric() || matches!(character, '_' | '-' | '@')
 }
 
 /// The run of selector characters at `at`, with `at` left one past it: the body of a `$…`
-/// token. A `*` is read only between `[` and `]`, where it is the element selector that
-/// names every element of an array rather than a wildcard literal.
-fn selector_characters(characters: &[char], at: &mut usize) -> String {
+/// token. A `[…]` group is taken WHOLE, its delimiters included, because the element selector
+/// or the quoted member name inside it may carry any character — what the group spells is read
+/// by the selector's own parse ([`selector_steps`]).
+///
+/// A character the selector grammar admits NOWHERE — a double quote, which delimits a string
+/// of the pattern rather than spelling a member name — is refused where it is read, naming the
+/// selector as far as the reader got ([`invalid_characters_in_term`]), the same way a `%…%`
+/// literal's unsupported character is.
+fn selector_characters(characters: &[char], at: &mut usize) -> Result<String, String> {
     let mut selector = String::new();
-    let mut in_brackets = false;
     while let Some(found) = characters.get(*at).copied() {
-        if found == EVERY_ELEMENT_CHARACTER && in_brackets {
+        if found != '[' {
+            if !is_selector_character(found) {
+                break;
+            }
             selector.push(found);
             *at += 1;
             continue;
         }
-        if !is_selector_character(found) {
-            break;
-        }
-        if found == '[' {
-            in_brackets = true;
-        } else if found == ']' {
-            in_brackets = false;
-        }
         selector.push(found);
         *at += 1;
+        // Inside the group: a `'…'` member name carries any character, while an element
+        // selector carries only its own — a position's digits, the `*` that names every
+        // element, and the whitespace around either.
+        let mut naming = false;
+        while let Some(inside) = characters.get(*at).copied() {
+            selector.push(inside);
+            *at += 1;
+            if inside == QUOTED_MEMBER_NAME {
+                naming = !naming;
+                continue;
+            }
+            if naming {
+                continue;
+            }
+            if inside == ']' {
+                break;
+            }
+            if !is_member_name_character(inside)
+                && inside != EVERY_ELEMENT_CHARACTER
+                && !inside.is_whitespace()
+            {
+                return Err(invalid_characters_in_term(&format!(
+                    "{}{selector}",
+                    super::FIELD_REFERENCE_PREFIX
+                )));
+            }
+        }
     }
-    selector
+    Ok(selector)
 }
 
 /// [`EVERY_ELEMENT`] as the one character it is.
@@ -1798,7 +2023,7 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
             ',' => return Err(invalid_pattern()),
             '$' => {
                 at += 1;
-                tokens.push(Token::Selector(selector_characters(&characters, &mut at)));
+                tokens.push(Token::Selector(selector_characters(&characters, &mut at)?));
             }
             _ => {
                 // A bare word of a condition is a run of the characters a word carries

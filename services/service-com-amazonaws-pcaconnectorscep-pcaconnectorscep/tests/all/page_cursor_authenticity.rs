@@ -49,9 +49,27 @@ const NEXT_TOKEN_MIN_LENGTH: usize = 1;
 /// The upper published bound of `NextToken`.
 const NEXT_TOKEN_MAX_LENGTH: usize = 1000;
 
-/// The sentence both listings refuse a token they did not issue with. Spelled here rather
-/// than read back out of the implementation, so the wording is pinned by the test.
-const UNMINTED_TOKEN_MESSAGE: &str = "Invalid pagination token: it was not issued by this service";
+/// The sentence both listings refuse a token they did not issue with, up to the wrapping
+/// schema that token's own payload states: the fixed text, with the operation the token was
+/// presented to. Spelled here rather than read back out of the implementation, so the wording
+/// is pinned by the test; the schema number itself is pinned, token by token, in
+/// `pagination_token_wrapping_schema`, because the forged rows below are built out of bytes
+/// this store minted and no fixed number is true of them.
+fn unminted_token_message(operation: &str) -> String {
+    format!(
+        "Pagination token exception in operation '{operation}': invalid payload wrapping schema "
+    )
+}
+
+/// The wrapping schema one refusal stated, or `None` for a message that is not that sentence
+/// at all: everything behind [`unminted_token_message`], which the rule requires to be the
+/// 16-bit identifier read out of the presented token.
+fn stated_wrapping_schema(operation: &str, message: &str) -> Option<i16> {
+    message
+        .strip_prefix(&unminted_token_message(operation))?
+        .parse()
+        .ok()
+}
 
 /// The marker the self-describing cursor plaintext this service once minted carried: a FIXED,
 /// public string, which is exactly why a caller could assemble a token out of it. A row below
@@ -284,7 +302,8 @@ async fn fixture() -> (MultiServiceRouter, std::sync::Arc<engine::InMemoryEngine
 
 /// A value a caller assembled names no position in either listing, however exactly it has an
 /// issued token's shape: each is refused with the modelled `ValidationException` and this
-/// service's one sentence for that fault, and no page is cut for it.
+/// service's one sentence for that fault — which names the listing the token was presented to
+/// and the wrapping schema the token's own payload states — and no page is cut for it.
 #[tokio::test]
 async fn a_page_cursor_is_only_a_position_when_this_store_authenticated_it() {
     let (router, engine, listings) = fixture().await;
@@ -392,11 +411,11 @@ async fn a_page_cursor_is_only_a_position_when_this_store_authenticated_it() {
                 answer.error_type,
                 answer.body
             );
-            assert_eq!(
-                answer.message(),
-                UNMINTED_TOKEN_MESSAGE,
-                "case {case:?}: expected this service's one sentence for a token it did not \
-                 issue, got {:?}",
+            assert!(
+                stated_wrapping_schema(listing.name, answer.message()).is_some(),
+                "case {case:?}: expected this service's sentence for a token it did not issue, \
+                 naming {} and the wrapping schema the token's payload states, got {:?}",
+                listing.name,
                 answer.body
             );
             assert!(
@@ -491,11 +510,9 @@ async fn a_cursor_of_another_store_names_no_position() {
             answer.error_type,
             answer.body
         );
-        assert_eq!(
-            answer.message(),
-            UNMINTED_TOKEN_MESSAGE,
-            "case {}: expected this service's one sentence for a token it did not issue, got \
-             {:?}",
+        assert!(
+            stated_wrapping_schema(elsewhere.name, answer.message()).is_some(),
+            "case {}: expected this service's sentence for a token it did not issue, got {:?}",
             elsewhere.name,
             answer.body
         );

@@ -21,6 +21,11 @@
 //! the form of the content (the package, an archive that is not it, bytes that are no
 //! archive at all, nothing at all), and the step of the processing that fails.
 //!
+//! And the rule the content round trip spans: the locator an upload publishes is presigned
+//! for the request its stored content admits — the `PUT` that stores it while there is none,
+//! a `GET` of the same object once there is — so a client stores content at the published
+//! address and reads it back at the one the processed upload then reports.
+//!
 //! The rule `ListUploads`' own tables span: the report is of the uploads the store holds
 //! for the project the request names, in ARN order, one page at a time, narrowed to one
 //! `type` when the request names one — and an upload is held by its own ARN, so it outlives
@@ -390,7 +395,7 @@ async fn uploaded_content_is_processed_against_the_format_its_type_names() {
     }
 
     // PHASE 3 — the outcome of reading the content is what the upload reports.
-    for (row, (arn, _url)) in rows.iter().zip(&registered) {
+    for (row, (arn, url)) in rows.iter().zip(&registered) {
         let settled = settled_upload(&emu, arn, row.case).await;
         assert_eq!(
             settled["status"],
@@ -443,15 +448,44 @@ async fn uploaded_content_is_processed_against_the_format_its_type_names() {
                 }
             }
         }
-        // A read does not change what a later caller sees.
+        // A read does not change what a later caller sees. Every member but the locator
+        // answers identically; the locator is PRESIGNED per read, so what a second read
+        // publishes is compared as the address it names rather than byte for byte — and it
+        // addresses the same object the write locator did.
         let again = upload_of(&emu, "GetUpload", &json!({ "arn": arn })).await;
+        for member in REGISTERED_MEMBERS {
+            assert_eq!(
+                again[member], settled[member],
+                "case {:?}: expected a second read to report {member} {}, got {}",
+                row.case, settled[member], again[member]
+            );
+        }
+        let stored_address = locator_address(settled["url"].as_str().unwrap_or_default()).0;
+        let again_address = locator_address(again["url"].as_str().unwrap_or_default()).0;
+        let write_address = locator_address(url).0;
         assert_eq!(
-            again, settled,
-            "case {:?}: expected a second read to report {settled}, got {again}",
+            (&stored_address, &again_address),
+            (&write_address, &write_address),
+            "case {:?}: expected every published locator to address the object {write_address:?}, \
+             got {stored_address:?} then {again_address:?}",
             row.case
         );
     }
 }
+
+/// The members of a reported `Upload` that are the REGISTRATION's and the content's — every
+/// one but `url`, which is presigned per read (`smithy_query(query="shape",shape="Upload")`).
+const REGISTERED_MEMBERS: [&str; 9] = [
+    "arn",
+    "name",
+    "created",
+    "type",
+    "status",
+    "metadata",
+    "contentType",
+    "message",
+    "category",
+];
 
 /// The upload `arn` once its processing has reached a terminal status, waited for rather
 /// than slept through.
@@ -1230,6 +1264,534 @@ async fn a_write_declaring_a_media_type_the_locator_never_signed_is_refused() {
              INITIALIZED, got {reported:?} in {read}"
         );
     }
+}
+
+/// RULE: the locator an upload publishes is presigned for the request its stored content
+/// admits — the `PUT` that stores the content while the store holds none for the upload, and
+/// a `GET` of that same object once the content is there — so a client round-trips content
+/// through the published addresses: register, `PUT` the locator the create published, poll,
+/// then `GET` the locator the processed upload reports and be served exactly the bytes that
+/// were written. A presigned address is the credential of ONE method, so the two addresses
+/// name the same object under different signatures and neither admits the other's method.
+///
+/// Driven on the emulator that VERIFIES signatures, which is the only configuration in which
+/// a published locator is a credential at all. The rows differ along what the rule
+/// generalises over: the upload type (data the service does not read, a test spec, an
+/// application package), the media type the create declares (none, a generic one, the
+/// package's own), and the size and form of the content (arbitrary bytes, a document, a zip
+/// container, nothing at all).
+#[tokio::test]
+async fn a_processed_uploads_locator_serves_its_content_back_through_a_get() {
+    let router = authenticating_emulator();
+    let (status, project) =
+        signed_call(&router, "CreateProject", &json!({ "name": "content-round-trip" })).await;
+    assert_eq!(
+        status, 200,
+        "CreateProject must be served on the authenticating emulator, got {status} with {project}"
+    );
+    let project_arn = arn_of(&project["project"]);
+
+    // One row of the round-trip table: the upload to register and the content to store.
+    struct RoundTrip {
+        case: &'static str,
+        name: &'static str,
+        upload_type: &'static str,
+        /// The media type the create declares, which the write locator then binds.
+        declared: Option<&'static str>,
+        content: Vec<u8>,
+    }
+
+    let rows: Vec<RoundTrip> = vec![
+        RoundTrip {
+            case: "external data declaring no media type",
+            name: "fixtures.dat",
+            upload_type: "EXTERNAL_DATA",
+            declared: None,
+            content: b"sim2real round-trip payload".to_vec(),
+        },
+        RoundTrip {
+            case: "a test spec under the generic media type",
+            name: "spec.yml",
+            upload_type: "APPIUM_PYTHON_TEST_SPEC",
+            declared: Some("application/octet-stream"),
+            content: b"version: 0.1\nphases:\n  test:\n    commands:\n      - pytest\n".to_vec(),
+        },
+        RoundTrip {
+            case: "an Android package under its own media type",
+            name: "demo.apk",
+            upload_type: "ANDROID_APP",
+            declared: Some("application/vnd.android.package-archive"),
+            content: apk(),
+        },
+        RoundTrip {
+            case: "external data with no bytes at all",
+            name: "empty.dat",
+            upload_type: "EXTERNAL_DATA",
+            declared: None,
+            content: Vec::new(),
+        },
+    ];
+
+    for RoundTrip {
+        case,
+        name,
+        upload_type,
+        declared,
+        content,
+    } in &rows
+    {
+        let (arn, write_url) =
+            signed_upload_locator(&router, &project_arn, name, upload_type, *declared, case).await;
+
+        // Before any content is stored there is only a write to admit, so the read publishes
+        // the write address the registration minted, byte for byte.
+        let (status, read) = signed_call(&router, "GetUpload", &json!({ "arn": arn })).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetUpload must be served, got {status} with {read}"
+        );
+        assert_eq!(
+            read["upload"]["url"].as_str(),
+            Some(write_url.as_str()),
+            "case {case:?}: an upload nothing has been stored for publishes the write address \
+             {write_url:?}, got {:?}",
+            read["upload"]["url"]
+        );
+
+        let headers: Vec<(&str, &str)> = declared
+            .map(|media_type| vec![("content-type", media_type)])
+            .unwrap_or_default();
+        let (status, answered) =
+            follow(&router, "PUT", &write_url, &headers, content.clone()).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the write locator must store the content, got {status} with {:?}",
+            String::from_utf8_lossy(&answered)
+        );
+
+        let settled = settled_signed_upload(&router, &arn, case).await;
+        assert_eq!(
+            settled["status"],
+            json!("SUCCEEDED"),
+            "case {case:?}: content the type admits settles SUCCEEDED, got {settled}"
+        );
+        let read_url = settled["url"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: a processed upload publishes a locator: \
+                                      {settled}"))
+            .to_string();
+
+        // The same object, a different credential: the address is the write locator's, the
+        // signature is not, and the read binds no media type because a GET declares none.
+        let (write_path, write_fields) = locator_address(&write_url);
+        let (read_path, read_fields) = locator_address(&read_url);
+        assert_eq!(
+            read_path, write_path,
+            "case {case:?}: expected the read locator to address the object {write_path:?}, got \
+             {read_path:?} from {read_url:?}"
+        );
+        assert_ne!(
+            read_fields.get("X-Amz-Signature"),
+            write_fields.get("X-Amz-Signature"),
+            "case {case:?}: expected the read locator to carry a signature of its own, got the \
+             write locator's {:?}",
+            write_fields.get("X-Amz-Signature")
+        );
+        assert_eq!(
+            read_fields.get("X-Amz-SignedHeaders").map(String::as_str),
+            Some("host"),
+            "case {case:?}: expected the read locator to bind no header beyond the host, got \
+             {:?} from {read_url:?}",
+            read_fields.get("X-Amz-SignedHeaders")
+        );
+
+        // The round trip: following the published locator with GET serves back exactly the
+        // bytes that were written.
+        let (status, served) = follow(&router, "GET", &read_url, &[], Vec::new()).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GET of the processed upload's locator must serve its content, got \
+             {status} with {:?}",
+            String::from_utf8_lossy(&served)
+        );
+        assert_eq!(
+            served,
+            *content,
+            "case {case:?}: expected the {} bytes that were stored, got {} bytes",
+            content.len(),
+            served.len()
+        );
+
+        // Neither address admits the other's method: each signature covers one.
+        for (method, target, credential) in [
+            ("GET", &write_url, "the write locator"),
+            ("PUT", &read_url, "the read locator"),
+        ] {
+            let (status, refused) = follow(&router, method, target, &[], b"bytes".to_vec()).await;
+            let body = String::from_utf8_lossy(&refused).to_string();
+            assert_eq!(
+                status, 403,
+                "case {case:?}: {method} of {credential} must be refused 403, got {status} with \
+                 {body:?}"
+            );
+            assert!(
+                body.contains("<Code>SignatureDoesNotMatch</Code>"),
+                "case {case:?}: expected {method} of {credential} to be refused as a signature \
+                 mismatch, got {body:?}"
+            );
+        }
+
+        // The refused requests stored nothing and moved nothing: the upload still serves the
+        // content it holds.
+        let (status, served) = follow(&router, "GET", &read_url, &[], Vec::new()).await;
+        assert_eq!(
+            (status, served.as_slice()),
+            (200, content.as_slice()),
+            "case {case:?}: expected the locator to go on serving the stored content, got \
+             {status} with {} bytes",
+            served.len()
+        );
+    }
+}
+
+/// One test spec document, and the one it is replaced with: the content an `editContent`
+/// round trip stores first and second.
+const FIRST_SPEC: &[u8] = b"version: 0.1\nphases:\n  test:\n    commands:\n      - pytest\n";
+const SECOND_SPEC: &[u8] =
+    b"version: 0.1\nphases:\n  test:\n    commands:\n      - pytest -k smoke\n";
+
+/// RULE: `UpdateUpload` applies the test spec's own members — the file name it is registered
+/// under and the media type it declares — and `editContent` states the document has CHANGED:
+/// the content held for the upload is released, so the upload is INITIALIZED again and
+/// publishes a locator that admits the write of the new document, which is then read afresh.
+/// An update that does not say the document changed keeps it: the content follows the upload
+/// to the address its new name gives it, and the locator goes on serving it.
+///
+/// Driven on the emulator that VERIFIES signatures, so each published locator is followed as
+/// the credential it is. The steps span what the rule generalises over: which members the
+/// update carries (a name, a media type, both, `editContent` alone), whether the document
+/// changed, and what the upload serves after each.
+#[tokio::test]
+async fn updating_a_test_spec_follows_its_content_and_edit_content_replaces_it() {
+    let router = authenticating_emulator();
+    let (status, project) =
+        signed_call(&router, "CreateProject", &json!({ "name": "spec-updates" })).await;
+    assert_eq!(
+        status, 200,
+        "CreateProject must be served on the authenticating emulator, got {status} with {project}"
+    );
+    let project_arn = arn_of(&project["project"]);
+
+    let (arn, write_url) = signed_upload_locator(
+        &router,
+        &project_arn,
+        "spec.yml",
+        "APPIUM_PYTHON_TEST_SPEC",
+        Some("application/x-yaml"),
+        "the spec to update",
+    )
+    .await;
+    let yaml: Vec<(&str, &str)> = vec![("content-type", "application/x-yaml")];
+    let (status, answered) = follow(&router, "PUT", &write_url, &yaml, FIRST_SPEC.to_vec()).await;
+    assert_eq!(
+        status, 200,
+        "case the first document: the write locator must store it, got {status} with {:?}",
+        String::from_utf8_lossy(&answered)
+    );
+    let settled = settled_signed_upload(&router, &arn, "the spec as first stored").await;
+    assert_eq!(
+        settled["status"],
+        json!("SUCCEEDED"),
+        "case the spec as first stored: expected SUCCEEDED, got {settled}"
+    );
+
+    // A rename and a new media type, with no claim that the document changed: both members
+    // apply, and the content follows the upload to the address its new name gives it.
+    let (status, response) = signed_call(
+        &router,
+        "UpdateUpload",
+        &json!({ "arn": arn, "name": "spec.yaml", "contentType": "text/yaml" }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case the renamed spec: expected UpdateUpload to answer 200, got {status} with {response}"
+    );
+    for (member, expected) in [
+        ("arn", json!(arn)),
+        ("name", json!("spec.yaml")),
+        ("contentType", json!("text/yaml")),
+        ("type", json!("APPIUM_PYTHON_TEST_SPEC")),
+    ] {
+        assert_eq!(
+            response["upload"][member], expected,
+            "case the renamed spec: expected {member} {expected}, got {}",
+            response["upload"][member]
+        );
+    }
+    let settled = settled_signed_upload(&router, &arn, "the renamed spec").await;
+    assert_eq!(
+        settled["status"],
+        json!("SUCCEEDED"),
+        "case the renamed spec: the content followed the rename, so it is read again and \
+         succeeds, got {settled}"
+    );
+    let read_url = settled["url"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case the renamed spec: expected a locator, got {settled}"))
+        .to_string();
+    let expected_address = format!(
+        "/{bucket}/{project_arn}/uploads/{arn}/spec.yaml",
+        bucket = content_bucket()
+    );
+    assert_eq!(
+        locator_address(&read_url).0,
+        expected_address,
+        "case the renamed spec: expected the locator to address {expected_address:?}, got \
+         {read_url:?}"
+    );
+    let (status, served) = follow(&router, "GET", &read_url, &[], Vec::new()).await;
+    assert_eq!(
+        (status, served.as_slice()),
+        (200, FIRST_SPEC),
+        "case the renamed spec: expected the stored document to be served back, got {status} \
+         with {:?}",
+        String::from_utf8_lossy(&served)
+    );
+
+    // `editContent`: the document has changed, so the upload holds nothing until it is stored
+    // again — and the locator it publishes is the one that admits that write.
+    let (status, response) = signed_call(
+        &router,
+        "UpdateUpload",
+        &json!({ "arn": arn, "editContent": true }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case the edited spec: expected UpdateUpload to answer 200, got {status} with {response}"
+    );
+    assert_eq!(
+        response["upload"]["status"],
+        json!("INITIALIZED"),
+        "case the edited spec: a document that must be stored again leaves the upload waiting \
+         for it, got {}",
+        response["upload"]
+    );
+    let edited_url = response["upload"]["url"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case the edited spec: expected a locator, got {response}"))
+        .to_string();
+    let (status, answered) = follow(
+        &router,
+        "PUT",
+        &edited_url,
+        &[("content-type", "text/yaml")],
+        SECOND_SPEC.to_vec(),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case the edited spec: the republished locator must admit the new document, got \
+         {status} with {:?}",
+        String::from_utf8_lossy(&answered)
+    );
+    let settled = settled_signed_upload(&router, &arn, "the edited spec").await;
+    assert_eq!(
+        settled["status"],
+        json!("SUCCEEDED"),
+        "case the edited spec: the new document is read afresh, got {settled}"
+    );
+    let (status, served) = follow(
+        &router,
+        "GET",
+        settled["url"].as_str().unwrap_or_default(),
+        &[],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(
+        (status, served.as_slice()),
+        (200, SECOND_SPEC),
+        "case the edited spec: expected the NEW document to be served back, got {status} with \
+         {:?}",
+        String::from_utf8_lossy(&served)
+    );
+}
+
+/// RULE: `UpdateUpload` updates an uploaded TEST SPEC, so an upload of any other type is
+/// refused with HTTP 400 `ArgumentException` naming the type it actually holds, and a spec
+/// file name that is not one — carrying no documented extension, or a path separator — is
+/// refused with the documented sentence for it. Every refusal writes nothing: the upload
+/// keeps the name, the media type and the content it had.
+///
+/// The rows differ along what the rule generalises over: the type of the addressed upload
+/// (data the service does not read, an application package, a test package), which member the
+/// refused request carries, and which part of the name rule the name breaks.
+#[tokio::test]
+async fn update_upload_refuses_an_upload_that_is_not_a_test_spec_and_a_name_that_is_not_one() {
+    let emu = Emulator::with_object_store();
+    let project_arn = arn_of(&emu.create(&json!({ "name": "spec-update-refusals" })).await);
+
+    // (case, the upload type to register, its file name, the update attempted on it)
+    let other_types: Vec<(&str, &str, &str, Value)> = vec![
+        (
+            "external data, asked to re-edit its content",
+            "EXTERNAL_DATA",
+            "fixtures.zip",
+            json!({ "editContent": true }),
+        ),
+        (
+            "an Android package, asked for a new name",
+            "ANDROID_APP",
+            "demo.apk",
+            json!({ "name": "renamed.apk" }),
+        ),
+        (
+            "an Appium test package, asked for a new media type",
+            "APPIUM_PYTHON_TEST_PACKAGE",
+            "tests.zip",
+            json!({ "contentType": "application/zip" }),
+        ),
+    ];
+
+    for (case, upload_type, name, update) in &other_types {
+        let created = upload_of(
+            &emu,
+            "CreateUpload",
+            &json!({ "projectArn": project_arn, "name": name, "type": upload_type }),
+        )
+        .await;
+        let arn = arn_of(&created);
+        let mut request = update.clone();
+        request["arn"] = json!(arn);
+        let (status, response) = emu.call("UpdateUpload", REGION, &request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "ArgumentException",
+            "case {case:?}: expected ArgumentException, got {response}"
+        );
+        let expected = format!("The upload type {upload_type} is not a test spec");
+        assert_eq!(
+            response["message"].as_str(),
+            Some(expected.as_str()),
+            "case {case:?}: expected the message {expected:?}, got {:?}",
+            response["message"]
+        );
+        let after = upload_of(&emu, "GetUpload", &json!({ "arn": arn })).await;
+        assert_eq!(
+            after, created,
+            "case {case:?}: a refused update writes nothing, so the upload is still {created}, \
+             got {after}"
+        );
+    }
+
+    // A test spec whose name the update would make something other than one file's spec.
+    let spec = upload_of(
+        &emu,
+        "CreateUpload",
+        &json!({
+            "projectArn": project_arn,
+            "name": "spec.yml",
+            "type": "APPIUM_PYTHON_TEST_SPEC"
+        }),
+    )
+    .await;
+    let spec_arn = arn_of(&spec);
+
+    // (case, the name asked for, the documented sentence it is refused with)
+    let bad_names: Vec<(&str, &str, &str)> = vec![
+        (
+            "a name carrying no documented spec extension",
+            "spec.txt",
+            "The test spec file name must end with the .yaml or .yml file extension",
+        ),
+        (
+            "a name that is a path rather than one file's",
+            "specs/spec.yml",
+            "The name should not contain any forward slashes (/)",
+        ),
+        (
+            "a name with no extension at all",
+            "spec",
+            "The test spec file name must end with the .yaml or .yml file extension",
+        ),
+    ];
+
+    for (case, name, expected) in &bad_names {
+        let (status, response) = emu
+            .call(
+                "UpdateUpload",
+                REGION,
+                &json!({ "arn": spec_arn, "name": name }),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "ArgumentException",
+            "case {case:?}: expected ArgumentException, got {response}"
+        );
+        assert_eq!(
+            response["message"].as_str(),
+            Some(*expected),
+            "case {case:?}: expected the message {expected:?}, got {:?}",
+            response["message"]
+        );
+        let after = upload_of(&emu, "GetUpload", &json!({ "arn": spec_arn })).await;
+        assert_eq!(
+            after, spec,
+            "case {case:?}: a refused update writes nothing, so the spec is still {spec}, got \
+             {after}"
+        );
+    }
+
+    // An ARN naming no upload of this account is a missing upload, and one naming another
+    // resource type is a bad argument — the same two judgements every ARN-addressed
+    // operation makes.
+    let (status, response) = emu
+        .call(
+            "UpdateUpload",
+            REGION,
+            &json!({ "arn": foreign_arn("upload"), "name": "spec.yml" }),
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "case an upload ARN this account holds nothing for: expected HTTP 400, got {status} \
+         with {response}"
+    );
+    assert_eq!(
+        error_code(&response),
+        "NotFoundException",
+        "case an upload ARN this account holds nothing for: expected NotFoundException, got \
+         {response}"
+    );
+    let (status, response) = emu
+        .call(
+            "UpdateUpload",
+            REGION,
+            &json!({ "arn": project_arn, "name": "spec.yml" }),
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "case a project ARN where an upload ARN belongs: expected HTTP 400, got {status} with \
+         {response}"
+    );
+    assert_eq!(
+        error_code(&response),
+        "ArgumentException",
+        "case a project ARN where an upload ARN belongs: expected ArgumentException, got \
+         {response}"
+    );
 }
 
 /// The uploads a project holds for the `ListUploads` tables: one row per kind of upload the

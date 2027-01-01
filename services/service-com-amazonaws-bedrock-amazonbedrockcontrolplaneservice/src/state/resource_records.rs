@@ -1047,6 +1047,14 @@ pub const MODEL_INVOCATION_JOB_STATUS_COMPLETED: &str = "Completed";
 /// all of whose records were processed: "PartiallyCompleted – This job has partially
 /// completed. Not all of your records could be processed in time. View the output files in
 /// the output S3 location".
+///
+/// A value of the modelled enum this emulator never REPORTS, for the reason
+/// [`MODEL_INVOCATION_JOB_STATUS_STOPPING`] is one: a run performs the whole of its input
+/// inside one call, so no record of a job this emulator ran is left unprocessed when the job
+/// ends — a record the model would not take is a processed record carrying an error
+/// ([`ModelInvocationJobRecord::record_run`]), not a record that ran out of time. It is named
+/// because a job CARRYING it is a job that has begun ([`ModelInvocationJobRecord::has_begun`])
+/// and is finished ([`MODEL_INVOCATION_JOB_TERMINAL_STATUSES`]).
 pub const MODEL_INVOCATION_JOB_STATUS_PARTIALLY_COMPLETED: &str = "PartiallyCompleted";
 
 /// `ModelInvocationJobStatus` — the terminal status of a batch inference job that could not
@@ -1309,10 +1317,9 @@ pub struct ModelInvocationJobRecord {
     /// `ModelInvocationJobStatus`.
     pub status: &'static str,
     /// The terminal `ModelInvocationJobStatus` this job's [`Self::completed_due_at`] moves
-    /// it to: [`MODEL_INVOCATION_JOB_STATUS_COMPLETED`] for a job whose every record was
-    /// processed, [`MODEL_INVOCATION_JOB_STATUS_PARTIALLY_COMPLETED`] for one some of whose
-    /// records could not be, and [`MODEL_INVOCATION_JOB_STATUS_FAILED`] for one that could
-    /// not be run at all.
+    /// it to: [`MODEL_INVOCATION_JOB_STATUS_COMPLETED`] for a job that ran to the end of its
+    /// input, and [`MODEL_INVOCATION_JOB_STATUS_FAILED`] for one that could not be run at
+    /// all.
     ///
     /// Decided by the WORK, not by the clock: the submission's validation of the input
     /// ([`model_invocation_run::read_input_records`]) and the run over its records
@@ -1323,9 +1330,9 @@ pub struct ModelInvocationJobRecord {
     /// describing why the job failed", and `None` for a job that has not failed.
     pub message: Option<String>,
     /// `totalRecordCount` — "the total number of records in the batch inference job":
-    /// the records read out of the input object this job was pointed at.
+    /// the records read out of the input this job was pointed at, over every file of it.
     ///
-    /// `None` only while nothing is known about that object: an emulator assembled with no
+    /// `None` only while nothing is known about that input: an emulator assembled with no
     /// object store to ask establishes neither its records nor its absence
     /// ([`model_invocation_run::InputVerdict::Unknown`]), and a count is reported only
     /// where one was counted.
@@ -1478,26 +1485,27 @@ impl ModelInvocationJobRecord {
     /// rather than reporting a job that did nothing as finished.
     ///
     /// The terminal status this job ends in is decided here; a job the clock has ALREADY
-    /// carried into its terminal status is moved to the one the run decided, so no job
-    /// reports `Completed` with records that failed.
+    /// carried into its terminal status is moved to the one the run decided.
     pub fn record_run(&mut self, outcome: model_invocation_run::RunOutcome) {
         match outcome {
-            model_invocation_run::RunOutcome::Ran {
-                success,
-                error,
-                message,
-            } => {
+            model_invocation_run::RunOutcome::Ran { success, error } => {
                 self.success_record_count = success;
                 self.error_record_count = error;
                 self.processed_record_count = success.saturating_add(error);
-                self.terminal_status = if error == 0 {
-                    MODEL_INVOCATION_JOB_STATUS_COMPLETED
-                } else if success == 0 {
-                    MODEL_INVOCATION_JOB_STATUS_FAILED
-                } else {
-                    MODEL_INVOCATION_JOB_STATUS_PARTIALLY_COMPLETED
-                };
-                self.message = message;
+                // Every record the run read was PROCESSED, whether the model answered for it
+                // or would not take it: the refused ones are counted in
+                // `errorRecordCount` and written to the output location as error records of
+                // their own, which is what a reader of the results reads them off. So the
+                // run ran to the end of its input and the job "has successfully completed";
+                // the status for a job "not all of [whose] records could be processed in
+                // time" ([`MODEL_INVOCATION_JOB_STATUS_PARTIALLY_COMPLETED`]) is about
+                // records left unprocessed, and a job that could not be run at all is the
+                // run's own failure verdict below.
+                self.terminal_status = MODEL_INVOCATION_JOB_STATUS_COMPLETED;
+                // "If the batch inference job failed, this field contains a message
+                // describing why the job failed": this job did not fail, and why one of its
+                // records was refused is reported on that record rather than on the job.
+                self.message = None;
             }
             model_invocation_run::RunOutcome::Failed(message) => {
                 self.terminal_status = MODEL_INVOCATION_JOB_STATUS_FAILED;
@@ -1563,11 +1571,11 @@ impl ModelInvocationJobRecord {
                 return;
             }
             // The terminal status is the one the WORK decided ([`Self::terminal_status`]): a
-            // job every record of which was processed completed, one some of whose records
-            // could not be processed completed in part, and one that could not be run at all
-            // failed with the message it failed on. The run itself is taken by the same call
-            // that materialises this ([`Self::due_run`]), so the counts and the objects under
-            // the output prefix are there for the read that first reports a terminal status.
+            // job that ran to the end of its input completed, and one that could not be run
+            // at all failed with the message it failed on. The run itself is taken by the
+            // same call that materialises this ([`Self::due_run`]), so the counts and the
+            // objects under the output prefix are there for the read that first reports a
+            // terminal status.
             self.status = self.terminal_status;
             self.completed_due_at = None;
             self.ended_at = Some(due);

@@ -73,12 +73,21 @@ pub const DECRYPT_OPERATION: &str = "Decrypt";
 /// left (`ReEncryptFrom`, the action a key policy names that half by).
 pub const RE_ENCRYPT_FROM_OPERATION: &str = "ReEncryptFrom";
 
-/// How this service states a key that is not a SYMMETRIC ENCRYPTION key, and one the key
-/// service holds in a state that admits no cryptographic use: the two sentences the MEMORY
-/// gate of this same crate already words those classes with
-/// ([`super::memory_encryption_key`]), re-exported rather than restated so one key is never
-/// worded two ways by two resources of one control plane.
-pub use super::memory_encryption_key::{KEY_IN_INVALID_STATE, ONLY_SYMMETRIC_KEYS_SUPPORTED};
+/// How this gate states a key that is not a SYMMETRIC ENCRYPTION key, for every resource
+/// family that words no sentence of its own ([`default_key_refusal`]).
+///
+/// The whole text is FIXED for the class — it names neither the key nor the kind of key it
+/// is — so one sentence answers every key no data key can be drawn from.
+pub const ONLY_SYMMETRIC_KEYS_SUPPORTED: &str = "Only symmetric KMS keys are supported";
+
+/// How this gate states a key the key service holds in a state that admits no cryptographic
+/// operation — a key its owner disabled, one whose deletion is scheduled, one still being
+/// created.
+///
+/// Fixed for the class in the same way: WHICH state the key is in is the key service's to
+/// report, and this sentence says only that the key is in one no operation can be performed
+/// under.
+pub const KEY_IN_INVALID_STATE: &str = "The specified KMS key is in an invalid state";
 
 /// Why the key a request named cannot be used for the resource it names — one variant per
 /// class, each already the modelled error the handler answers with.

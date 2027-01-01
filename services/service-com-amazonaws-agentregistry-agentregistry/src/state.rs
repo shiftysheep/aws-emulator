@@ -232,14 +232,59 @@ fn source_text(source: &Option<DescriptorSource>) -> Option<&str> {
     Some(url.as_str())
 }
 
-/// The registry id inside a `RegistryIdentifier`, which the model lets a caller
+/// The resource-type segment a registry ARN carries before the registry's own id, as
+/// `RegistryIdentifier`'s `@pattern` spells it
+/// (`^(arn:aws(-[^:]+)?:agent-registry:[a-z0-9-]+:[0-9]{12}:registry/)?[a-zA-Z0-9]{12,16}$`).
+const REGISTRY_RESOURCE_PREFIX: &str = "registry/";
+
+/// The registry id TEXT inside a `RegistryIdentifier`, which the model lets a caller
 /// supply either as a bare id or as the registry's full ARN
 /// (`arn:aws:agent-registry:<region>:<account>:registry/<id>`).
+///
+/// This reads the id segment and nothing else, so it answers for an identifier naming a
+/// registry of any partition or account alike: WHICH registry of this store an identifier
+/// names — if any — is [`registry_named_by`], and that is what a read resolving a registry
+/// asks.
 pub fn registry_id_from_identifier(identifier: &str) -> &str {
     match identifier.rsplit_once(":registry/") {
         Some((_, registry_id)) => registry_id,
         None => identifier,
     }
+}
+
+/// The registry a `RegistryIdentifier` names among the registries THIS emulator holds, or
+/// `None` for an identifier naming a registry held somewhere else.
+///
+/// The member admits two forms — "You can provide either the full Amazon Resource Name
+/// (ARN) or the registry ID" — and each is read as what it is. A bare id names the registry
+/// of that id. An ARN names the one resource it spells, so it names a registry of this
+/// store only when it is an ARN OF one: every ARN this emulator publishes comes from the
+/// single builder (`::engine::emulator_arn`), which fixes the partition, the service
+/// namespace and the account, so an identifier differing from it in any of those three
+/// names a registry of another partition or another account — a resource this emulator does
+/// not hold, however familiar the id segment inside it reads.
+///
+/// The Region is the registry's OWN and is taken from the identifier here: a registry is a
+/// regional resource whose Region is read off the registry the owning plane holds
+/// ([`owner::published_registry_arn`]) rather than off the identifier that asked for it,
+/// and one emulator endpoint serves every Region, so the Region an identifier spells picks
+/// between no two registries.
+pub fn registry_named_by(identifier: &str) -> Option<&str> {
+    let Some(arn) = ::service_common::arn::parse(identifier) else {
+        // No ARN at all: the bare id form, which names the registry carrying that id.
+        return Some(identifier);
+    };
+    // A registry ARN's resource ends at the registry's id. One addressing something INSIDE
+    // a registry — a record — names that resource and not the registry holding it.
+    let registry_id = arn
+        .resource
+        .strip_prefix(REGISTRY_RESOURCE_PREFIX)
+        .filter(|registry_id| !registry_id.contains('/'))?;
+    // The ARN this emulator publishes for that registry in the Region the identifier
+    // spells: equal to the identifier exactly when its partition, service namespace and
+    // account are this emulator's own, since that builder is where all three come from.
+    (identifier == ::engine::emulator_arn(ARN_SERVICE, arn.region, arn.resource))
+        .then_some(registry_id)
 }
 
 /// `ValidationExceptionReason$FieldValidationFailed`, one of the model's own
@@ -398,11 +443,21 @@ pub fn cannot_parse(message: &str) -> ValidationException {
     }
 }
 
-/// The registry and record a `RecordIdentifier` names: a record ARN carries its
-/// own `registry/<id>` segment, while a bare record id carries none.
+/// What separates a record ARN's own registry from the record's id, as
+/// `RecordIdentifier`'s `@pattern` spells it
+/// (`…:registry/[a-zA-Z0-9]{12,16}/record/)?[a-zA-Z0-9]{12}$`).
+const RECORD_RESOURCE_SEPARATOR: &str = "/record/";
+
+/// The registry and record a `RecordIdentifier` names: a record ARN carries the ARN of its
+/// own registry ahead of the record segment, while a bare record id carries none.
+///
+/// The registry half is handed back AS SENT — the whole registry ARN rather than the id
+/// inside it — so which registry it names is answered by the one reading of a registry
+/// identifier ([`registry_named_by`]), the same reading that resolves the registry a read
+/// is about. A record ARN names a record of the registry its own ARN names and of no other.
 pub fn record_identifier_parts(identifier: &str) -> (Option<&str>, &str) {
-    match identifier.split_once("/record/") {
-        Some((prefix, record_id)) => (Some(registry_id_from_identifier(prefix)), record_id),
+    match identifier.split_once(RECORD_RESOURCE_SEPARATOR) {
+        Some((registry, record_id)) => (Some(registry), record_id),
         None => (None, identifier),
     }
 }

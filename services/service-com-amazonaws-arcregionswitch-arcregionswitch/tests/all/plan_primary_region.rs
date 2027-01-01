@@ -11,12 +11,14 @@
 //! pattern says what a Region LOOKS like and nothing about which Regions a plan covers, so
 //! the boundary validator cannot refuse one the plan does not cover.
 //!
-//! A designation outside the pair is refused with a 400 `IllegalArgumentException` — the
-//! shape this service models for a request carrying an invalid argument, the one every
-//! reading of this rule answers with, `StartPlanExecution`'s included — and nothing is
-//! stored; an accepted
+//! A designation outside the pair is refused with a 400 and nothing is stored; an accepted
 //! one leaves a plan that is coherent in the Region it calls primary — available there
 //! (`GetPlanInRegion`) and targetable there (`StartPlanExecution`).
+//!
+//! The CODE the refusal carries is the one the REFUSING operation's own model binds:
+//! `CreatePlan` declares no error shape at all, so its refusal goes out under the error
+//! code this service's request validation answers with, `ValidationException`, while
+//! `StartPlanExecution` declares `IllegalArgumentException` and answers that.
 //!
 //! The request/response helpers are shared with [`crate::plan_lifecycle`]: every case
 //! drives the emulator through the same `MultiServiceRouter::dispatch` the router serves on
@@ -128,8 +130,8 @@ async fn create_plan_accepts_only_a_primary_region_the_plan_covers() {
         );
         assert_eq!(
             error_code(&body),
-            "IllegalArgumentException",
-            "case {case:?}: expected IllegalArgumentException, got {body}"
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {body}"
         );
         let expected = format!(
             "primaryRegion {} is not one of the plan's Regions ({})",

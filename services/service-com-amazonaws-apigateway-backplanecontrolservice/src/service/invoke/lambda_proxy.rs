@@ -505,8 +505,14 @@ pub(super) async fn performed(
                 // WHICH invocation is made is the integration's own records' to say
                 // ([`invocation_type`]): a proxy integration passes the client request
                 // through as-is, and the type of the call that carries it is no part of that
-                // request.
-                kind: invocation_type::asked_for(integration, &call.inputs),
+                // request. It carries no request template either — "a proxy integration
+                // […] without transformation" — so nothing of this call's integration request
+                // is STATED by one, and the records are all there is to read.
+                kind: invocation_type::asked_for(
+                    integration,
+                    &call.inputs,
+                    &crate::service::mapping_template::Overrides::default(),
+                ),
                 // ...and WHICH invocation of the function is made is the `uri`'s to say: the
                 // two resources Lambda publishes the invoking action at ask for the answer
                 // buffered and for it delivered as a stream ([`Delivery`]).

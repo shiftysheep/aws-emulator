@@ -777,6 +777,44 @@ fn service_stated_constraint_refusal(violations: &[Violation]) -> Option<Refused
     })
 }
 
+/// How this service states a refusal carrying a constraint one ELEMENT of the revocation
+/// read's `certificateHashes` broke: at that COLLECTION member, with the whole set an entry
+/// has to satisfy nested inside it, and one clause however many entries broke the length.
+///
+/// `None` for every refusal naming no such element, which keeps every other wording above
+/// and the framework's own whole.
+///
+/// Where such a violation comes from: the length an ENTRY is held to is published by the
+/// OTHER copy of this route's model, which this one omits, so the walk never finds it and
+/// the service states it itself ([`crate::state::omitted_published_constraint_violations`]).
+/// A request that broke it BESIDE a constraint this copy DOES carry is refused at the
+/// boundary with both sets side by side ([`published_contract`]), which is the refusal this
+/// arm words. The set it nests is the one the handler nests for the same request
+/// ([`crate::state::published_certificate_hash_set`]); the collection is NOT quoted here,
+/// because this seam is handed the violations alone and the collection is the value that
+/// member HELD — the fail-safe direction, taken by the data plane's endpoint of this route
+/// at the same seam.
+fn revocation_entry_refusal(violations: &[Violation]) -> Option<Refused> {
+    let names_an_entry = |violation: &Violation| {
+        ::service_common::validation::list_of_element(&violation.path)
+            == Some(crate::ops::get_revocation_status::CERTIFICATE_HASHES_QUERY)
+    };
+    if !violations.iter().any(names_an_entry) {
+        return None;
+    }
+    ::service_common::validation_message::aws_validation_refusal_over_elements_stating(
+        &Refusal::Invalid(violations.to_vec()),
+        // The expression a `@pattern` requirement names is the model's own, as written:
+        // this service states no rendering of its own for one.
+        str::to_string,
+        |_| None,
+        |collection| {
+            (collection == crate::ops::get_revocation_status::CERTIFICATE_HASHES_QUERY)
+                .then(crate::state::published_certificate_hash_set)
+        },
+    )
+}
+
 /// The `com-amazonaws-signer-wallabyservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -1014,13 +1052,20 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         // `Invalid <member>: …` voice rather than as a constraint on a `null`
         // value (see [`absent_member_constraint`]).
         //
+        // A constraint one ELEMENT of the revocation read's `certificateHashes`
+        // broke is stated at that COLLECTION member rather than at the element
+        // ([`revocation_entry_refusal`]), which is the last arm because every one
+        // above states a refusal carrying a single violation and this one answers
+        // the request that broke a published constraint beside another rule.
+        //
         // Every other refusal keeps the framework's own wording — a value outside
         // a bound this service publishes no sentence for, a request that broke
         // several rules at once — which is accurate for those.
         match refusal {
             Refusal::Invalid(violations) => missing_list_member_refusal(violations)
                 .or_else(|| absent_member_refusal(violations))
-                .or_else(|| service_stated_constraint_refusal(violations)),
+                .or_else(|| service_stated_constraint_refusal(violations))
+                .or_else(|| revocation_entry_refusal(violations)),
             _ => None,
         }
     }

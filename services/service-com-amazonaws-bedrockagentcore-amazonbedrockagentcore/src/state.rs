@@ -888,12 +888,6 @@ pub struct ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
     /// started, so a replayed token answers with that job instead of starting a second
     /// one. Bounded by [`MAX_BATCH_EVALUATION_IDEMPOTENCY_RECORDS`].
     pub batch_evaluation_idempotency: BTreeMap<String, String>,
-    /// The RUN each started batch evaluation job is being carried out by
-    /// ([`run_batch_evaluation`]), keyed by its `batchEvaluationId`, so a run can be STOPPED:
-    /// a delete of the job aborts it, and a run that has finished gives its slot up. Bounded
-    /// by [`MAX_BATCH_EVALUATIONS`], the same ceiling as the jobs themselves
-    /// ([`register_batch_evaluation_run`]).
-    pub batch_evaluation_runs: HashMap<String, ::tokio::task::JoinHandle<()>>,
     /// The recommendation jobs `StartRecommendation` started, keyed by the
     /// `recommendationId` this emulator minted for each one. Bounded by
     /// [`MAX_RECOMMENDATIONS`]; see [`recommendations`].
@@ -1004,27 +998,25 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
         self.resolve_session(memory_id, actor_id, session_id).ok()
     }
 
-    /// Whether the actor `actor_id` has an event of id `event_id` in the memory container
-    /// `memory_id`, in ANY session of it.
+    /// Whether the session `session_id` of the actor `actor_id` holds an event of id
+    /// `event_id`, in the memory container `memory_id`.
     ///
     /// What a reference to an event the request did not address answers: a `Branch`'s
-    /// `rootEventId` names the event a thread forks at, and the fork point is an event of the
-    /// actor's own conversation rather than of the one session the request names, so a
-    /// reference is resolved over the actor's sessions. An event of another ACTOR is not one
-    /// of them: an actor's conversation is its own.
+    /// `rootEventId` names the event a thread forks at, and a branch forks the conversation of
+    /// ONE session, so the fork point is resolved inside the session the write addresses. An
+    /// event of another session — of this actor or of any other — is not one of them, which is
+    /// the condition `ValidationExceptionReason`'s `EventInOtherSession` classifies (source:
+    /// smithy_query query="shape" shape="ValidationExceptionReason").
     #[must_use]
-    pub fn holds_event(&self, memory_id: &str, actor_id: &str, event_id: &str) -> bool {
-        self.memories
-            .get(memory_id)
-            .and_then(|memory| memory.actors.get(actor_id))
-            .is_some_and(|actor| {
-                actor.sessions.values().any(|session| {
-                    session
-                        .events
-                        .iter()
-                        .any(|event| event.event_id == event_id)
-                })
-            })
+    pub fn session_holds_event(
+        &self,
+        memory_id: &str,
+        actor_id: &str,
+        session_id: &str,
+        event_id: &str,
+    ) -> bool {
+        self.find_event(memory_id, actor_id, session_id, event_id)
+            .is_some()
     }
 
     /// This plane's INDEX of what has been written into the memory container `memory_id`
@@ -2894,17 +2886,34 @@ pub fn json_document_text(document: &::aws_smithy_types::Document) -> String {
     .to_string()
 }
 
-/// How this service words the refusal of a `Branch` whose `rootEventId` names no event the
-/// container holds: the words this service states for an event id that resolves to nothing
-/// ([`NotFoundResource::EventRead`]), carrying the fork point the branch asked for.
+/// How this service words the refusal of a `BranchFilter` naming a branch the session holds
+/// no event on.
 ///
-/// The identifier is the sentence's only variable part and is the one that failed to resolve,
-/// so a client reads which value to correct; the refusal itself is the modelled
-/// `ValidationException`, which is what the recorded service answers a branch rooted at an
-/// event it holds none of.
+/// A branch comes into being with the first event written on it, so a listing can only be
+/// narrowed to a branch of the session it reads: a name no event of that session carries
+/// names no branch, and the listing reports that rather than an empty page the caller would
+/// read as a branch with nothing on it. The branch name the request spelled is the sentence's
+/// only variable part.
 #[must_use]
-pub fn branch_root_event_not_found(root_event_id: &str) -> String {
-    resource_not_found_message(NotFoundResource::EventRead, root_event_id)
+pub fn branch_not_found_message(branch_name: &str) -> String {
+    format!("Branch not found for branch {branch_name}")
+}
+
+/// How this service words the refusal of a `Branch` whose `rootEventId` names no event of
+/// the SESSION the event is being created in.
+///
+/// A branch forks the conversation of ONE session, so the fork point has to be an event of
+/// that session: an id naming an event of another session, and one naming no event at all,
+/// are the same condition to a caller — the root does not belong to the session the write
+/// addresses — and the sentence states that rule before naming the two values it was read
+/// over. Both of them come from the request being served: the `rootEventId` the branch
+/// named and the session the event is written into.
+#[must_use]
+pub fn branch_root_outside_session(root_event_id: &str, session_id: &str) -> String {
+    format!(
+        "Branch rootEventId must belong to the same session as the event being created. Root \
+         event '{root_event_id}' does not belong to session '{session_id}'."
+    )
 }
 
 /// How this service words the refusal of a request whose idempotency token was already spent

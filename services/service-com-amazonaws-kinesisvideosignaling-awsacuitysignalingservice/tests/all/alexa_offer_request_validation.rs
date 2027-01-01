@@ -50,9 +50,11 @@ const ARN: &str = "arn:aws:kinesisvideo:us-east-1:123456789012:channel/validated
 
 /// The error code this endpoint names for a body the layer ahead of the service refused: the
 /// shape this MODEL declares for an invalid input value — the only kind of name a `restJson1`
-/// client generated from this model can resolve — and the one sentence that layer states, the
-/// workspace's single copy of the wording (`service_common::front_door`).
-const BODY_REJECTION_CODE: &str = "InvalidArgumentException";
+/// client generated from this model can resolve — qualified with the API namespace that layer
+/// names a shape under (`src/service/error_type_header.rs` owns that form), and the one
+/// sentence that layer states, the workspace's single copy of the wording
+/// (`service_common::front_door`).
+const BODY_REJECTION_CODE: &str = "com.amazon.kinesis.video.v20170930.InvalidArgumentException";
 const INVALID_REQUEST_BODY: &str = service_common::front_door::INVALID_REQUEST_BODY;
 
 /// Upper bound of the modelled `@length` on `MessagePayload`
@@ -111,8 +113,9 @@ impl Answered {
     }
 
     /// The error shape the answer names, as the header `restJson1` resolves one from carries
-    /// it, or as the body's own discriminator does — the bare shape name, asserted first to be
-    /// the WHOLE value the answer carried (`src/service/error_type_header.rs` owns that form).
+    /// it, or as the body's own discriminator does — asserted first to be the WHOLE value the
+    /// answer carried, with no locator suffix behind it
+    /// (`src/service/error_type_header.rs` owns that form).
     fn code(&self) -> Option<String> {
         let named = self.errortype.clone().or_else(|| {
             self.body
@@ -123,7 +126,7 @@ impl Answered {
         let resolved = service_common::error_type_locator::header_shape_named(&named);
         assert_eq!(
             named, resolved,
-            "an error shape must be named by its bare name alone, got {named:?}"
+            "an error shape must be named without a locator suffix, got {named:?}"
         );
         Some(resolved.to_string())
     }

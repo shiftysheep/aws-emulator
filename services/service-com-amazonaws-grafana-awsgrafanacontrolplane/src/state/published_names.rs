@@ -4,11 +4,14 @@
 //! resolves to, as the resolvers of this emulator ask for them.
 //!
 //! `WorkspaceDescription$endpoint` is "The URL that users can use to access the Grafana console
-//! in the workspace", so the value every projection of a workspace carries
-//! ([`super::announced_endpoint::workspace_endpoint`]) is one a client RESOLVES before it dials.
-//! WHICH address that name answers at is this service's own fact and nobody else's: the workspace
-//! is this service's record, and the Grafana HTTP API behind the name is served by this process
-//! ([`crate::service::workspace_api`]).
+//! in the workspace", and the host Amazon Managed Grafana itself publishes for a workspace
+//! ([`super::announced_endpoint::workspace_endpoint`]) is a name a client RESOLVES before it
+//! dials. It is not what this control plane ANNOUNCES — that is an address this emulator answers
+//! on ([`super::announced_endpoint::announced_workspace_endpoint`]) — but it IS a name this
+//! emulator answers the workspace's Grafana HTTP API at, for a client whose own resolver points
+//! it here. WHICH address that name answers at is this service's own fact and nobody else's: the
+//! workspace is this service's record, and the Grafana HTTP API behind the name is served by this
+//! process ([`crate::service::workspace_api`]).
 //!
 //! So this module is that one fact, answered through the register the owning service records
 //! itself in ([`::service_common::published_resource_names`]), which is what every resolver of

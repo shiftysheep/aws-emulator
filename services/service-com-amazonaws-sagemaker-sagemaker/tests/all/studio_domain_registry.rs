@@ -24,8 +24,8 @@ use service_com_amazonaws_sagemaker_sagemaker::ops::types::{
 };
 use service_com_amazonaws_sagemaker_sagemaker::state::{
     ComAmazonawsSagemakerSagemakerState, DEFAULT_APP_NETWORK_ACCESS_TYPE,
-    DEFAULT_HOME_EFS_FILE_SYSTEM_CREATION, DEFAULT_TAG_PROPAGATION, DOMAIN_DEFAULT_PAGE_SIZE,
-    DOMAIN_STATUS_IN_SERVICE, DOMAIN_STATUS_PENDING, MAX_PAGE_SIZE,
+    DEFAULT_HOME_EFS_FILE_SYSTEM_CREATION, DOMAIN_DEFAULT_PAGE_SIZE, DOMAIN_STATUS_IN_SERVICE,
+    DOMAIN_STATUS_PENDING, MAX_PAGE_SIZE,
 };
 
 use crate::inference_deployment_lifecycle::{
@@ -122,7 +122,8 @@ async fn create_domain_round_trips_through_describe_domain() {
             expected: vec![
                 ("DomainName", json!("studio")),
                 ("AuthMode", json!("IAM")),
-                // The documented defaults, resolved by the create rather than left out.
+                // The two members whose value decides what the create provisions, resolved
+                // by the create rather than left out.
                 (
                     "AppNetworkAccessType",
                     json!(DEFAULT_APP_NETWORK_ACCESS_TYPE),
@@ -131,7 +132,6 @@ async fn create_domain_round_trips_through_describe_domain() {
                     "HomeEfsFileSystemCreation",
                     json!(DEFAULT_HOME_EFS_FILE_SYSTEM_CREATION),
                 ),
-                ("TagPropagation", json!(DEFAULT_TAG_PROPAGATION)),
             ],
         },
         RoundTrip {
@@ -312,13 +312,23 @@ async fn create_domain_round_trips_through_describe_domain() {
             );
         }
         // A member the request did not carry is reported by neither the create nor the
-        // reader: beyond the three members the model documents a default for and the
-        // domain's resolved default user settings, nothing is filled in.
+        // reader: beyond the two members whose value decides what the create provisions and
+        // the domain's resolved default user settings, nothing is filled in.
         if row.request.get("KmsKeyId").is_none() {
             assert_eq!(
                 described.get("KmsKeyId"),
                 None,
                 "case {case}: an absent KmsKeyId stays absent, got {described}"
+            );
+        }
+        // A setting no write has supplied is one the domain holds no value for, so the
+        // reader omits it rather than reporting a value nobody chose
+        // (`tests/all/studio_domain_tag_propagation` drives that rule in full).
+        if row.request.get("TagPropagation").is_none() {
+            assert_eq!(
+                described.get("TagPropagation"),
+                None,
+                "case {case}: an absent TagPropagation stays absent, got {described}"
             );
         }
     }

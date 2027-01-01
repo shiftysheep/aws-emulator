@@ -80,18 +80,6 @@ const EMULATOR_HOST: &str = "127.0.0.1:9297";
 /// is modelled only `@length(min: 1, max: 2048)`, so any role ARN serves.
 const FIXTURE_ROLE: &str = "arn:aws:iam::000000000000:role/GrafanaFixture";
 
-/// The region every request below is signed for, which is the region label of the endpoint
-/// host a workspace is announced at.
-const SIGNING_REGION: &str = "eu-west-1";
-
-/// The endpoint a workspace is announced at: its own DNS name — the workspace id, the fixed
-/// `grafana-workspace` label, the region the request was signed for, and the DNS suffix an
-/// endpoint of this provider sits beneath — spelled out here independently of the crate's
-/// own constants.
-fn expected_endpoint(id: &str) -> String {
-    format!("{id}.grafana-workspace.{SIGNING_REGION}.amazonaws.com")
-}
-
 /// A create request with only the three required members and the IAM role a
 /// `CUSTOMER_MANAGED` workspace must hold, for a case that is about something other than
 /// the optional ones.
@@ -395,10 +383,14 @@ async fn a_created_workspace_is_described_from_what_was_stored() {
             matches_workspace_id_pattern(&id),
             "case {case:?}: expected an id matching ^g-[0-9a-f]{{10}}$, got {id:?}"
         );
+        // The endpoint a workspace is announced at is the address THIS emulator is reached
+        // at, which is the address a client of it can dial that workspace's Grafana HTTP API
+        // at (`src/state/announced_endpoint.rs`).
         assert_eq!(
             at(created.workspace(), "/endpoint"),
-            json!(expected_endpoint(&id)),
-            "case {case:?}: the endpoint must be the workspace's own DNS name, got {:?}",
+            json!(EMULATOR_HOST),
+            "case {case:?}: the endpoint must be the address this emulator was reached at, \
+             got {:?}",
             at(created.workspace(), "/endpoint")
         );
         assert_eq!(

@@ -253,6 +253,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             component_type_id = %input.component_type_id,
             "serving a request"
         );
+        // The KEYS of the maps this request carries are held to the sets their key
+        // shapes declare BEFORE any rule of this handler runs, because they are
+        // constraints of the MODEL: the boundary's walk reports every other one but
+        // reads a map's key as a path segment rather than as a constrained leaf
+        // (`crate::service::requested_map_keys`), so this is where a key outside its
+        // set is refused — and nothing is stored under a name the service could not
+        // have minted.
+        if let Some(message) = crate::service::requested_map_keys::requested_map_key_violation(
+            &input,
+            <Self as smithy_server_runtime::Operation>::INPUT_SCHEMA,
+        ) {
+            return Err(validation_exception(message));
+        }
         // The Region this request is signed for picks the store it acts on: a
         // component type created through another Region's endpoint is not in
         // it, so this call cannot update it.

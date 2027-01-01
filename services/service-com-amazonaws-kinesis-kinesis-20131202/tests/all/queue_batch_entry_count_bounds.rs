@@ -133,16 +133,16 @@ fn failed_entries(case: &str, response: &Value) -> Vec<(String, String, String)>
 }
 
 /// The report every entry of a batch of `handles` must carry on `operation`: its own handle, the
-/// one code and the sentence that operation's family and the entry's own value form earn, in the
+/// one code and the sentence the entry's own value form earns, in the
 /// order the request listed the entries.
-fn expected_reports(operation: &str, handles: &[String]) -> Vec<(String, String, String)> {
+fn expected_reports(handles: &[String]) -> Vec<(String, String, String)> {
     handles
         .iter()
         .map(|handle| {
             (
                 handle.clone(),
                 INVALID_ARGUMENT_EXCEPTION.to_string(),
-                unresolvable_handle_message(operation, handle),
+                unresolvable_handle_message(handle),
             )
         })
         .collect()
@@ -150,7 +150,7 @@ fn expected_reports(operation: &str, handles: &[String]) -> Vec<(String, String,
 
 /// RULE: however many entries a batch of the record surface carries, every one of them whose
 /// receipt handle the addressed queue holds no record under is reported in `Failed` inside the 200
-/// under the one code and the sentence its own family and value form earn, echoing its own handle,
+/// under the one code and the sentence its own value form earns, echoing its own handle,
 /// in the order the request listed them — and nothing is reported successful.
 ///
 /// The rows differ along what the rule generalises over: the number of entries the batch carries,
@@ -183,7 +183,7 @@ async fn a_batch_of_any_length_reports_one_element_per_unresolvable_entry() {
                     &json!({ "QueueARN": &queue, "Entries": entries }),
                 )
                 .await;
-            let expected = expected_reports(operation, &handles);
+            let expected = expected_reports(&handles);
             let reported = failed_entries(&case, &response);
             assert_eq!(
                 reported, expected,
@@ -256,7 +256,7 @@ async fn a_visibility_update_reports_the_handle_whatever_timeout_the_entry_asks_
                 &json!({ "QueueARN": &queue, "Entries": entries }),
             )
             .await;
-        let expected = expected_reports(operation, &handles);
+        let expected = expected_reports(&handles);
         let reported = failed_entries(&case, &response);
         assert_eq!(
             reported, expected,

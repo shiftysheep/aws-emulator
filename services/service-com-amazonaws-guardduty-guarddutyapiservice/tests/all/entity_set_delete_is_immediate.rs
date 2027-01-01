@@ -9,15 +9,17 @@
 //! (de)serialization and the handlers are exercised together.
 //!
 //! The rule under test, asserted over a TABLE rather than over one call: the delete of
-//! an entity set takes the set away when the call is served, so the detector HOLDS it
-//! no more the instant the delete answers. From that instant —
+//! an entity set takes the set out of the detector's HOLDINGS when the call is served,
+//! so the detector holds it no more the instant the delete answers. From that instant —
 //! with no wait and no second call — the listing stops naming it, the slot it occupied
 //! among the detector's sets is free so a create of the same name is served, a replayed
-//! `ClientToken` mints a new set instead of handing the deleted one back, and every
-//! call that carries its id — the read, an update, a second delete — is refused exactly
-//! as an id no create ever minted is: the absence refusal both families word
-//! an absence with ([`crate::set_delete_terminality::assert_entity_set_absent`]).
-//! Nothing a refused call does brings the set back into service.
+//! `ClientToken` mints a new set instead of handing the deleted one back, and the WRITES
+//! that carry its id — an update, a second delete — are refused exactly as an id no
+//! create ever minted is: the absence refusal both families word
+//! an absence with ([`crate::set_delete_terminality::assert_entity_set_absent`]). Its own
+//! READ reports the DELETION instead, because the record is kept to report it for a
+//! bounded span ([`crate::set_delete_terminality::assert_entity_set_reports_deletion`]),
+//! and nothing a refused call does brings the set back into service.
 //!
 //! The rows differ along everything the rule generalises over: the family, the status
 //! the set held when the delete arrived (settled in use, settled unused, and both
@@ -35,7 +37,7 @@
 use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
-use crate::set_delete_terminality::assert_entity_set_absent;
+use crate::set_delete_terminality::{assert_entity_set_absent, assert_entity_set_reports_deletion};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING, ENTITY_SET_INACTIVE,
 };
@@ -405,10 +407,10 @@ async fn an_entity_set_delete_takes_the_set_out_of_the_detectors_holdings_at_onc
                 );
             }
 
-            // Every call that carries the id is the absence refusal from that same
+            // Every WRITE that carries the id is the absence refusal from that same
             // instant, repeated so it is the state the store is in rather than a phase a
-            // caller can wait out — and no refused call brought the set back into
-            // service.
+            // caller can wait out, while the read reports the deletion the record is
+            // kept for — and no refused call brought the set back into service.
             for attempt in 1..=REPEATED_WRITES {
                 let (status, body) = family.update(&router, &detector_id, &set_id).await;
                 assert_entity_set_absent(
@@ -425,11 +427,10 @@ async fn an_entity_set_delete_takes_the_set_out_of_the_detectors_holdings_at_onc
                     &set_id,
                 );
                 let (status, body) = family.get(&router, &detector_id, &set_id).await;
-                assert_entity_set_absent(
+                assert_entity_set_reports_deletion(
                     &format!("{case}: read {attempt} after the delete"),
                     status,
                     &body,
-                    &set_id,
                 );
             }
 

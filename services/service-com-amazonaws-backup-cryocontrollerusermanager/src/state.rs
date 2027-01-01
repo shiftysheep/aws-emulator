@@ -299,6 +299,12 @@ pub use stack_template_restore::*;
 mod efs_file_system;
 pub use efs_file_system::*;
 
+/// What becomes of the resource a FINISHED restore created, in the service that owns it: the
+/// resource a completed restore reports is one that service holds READY. Re-exported for the
+/// reason given on `events`.
+mod restored_resource;
+pub use restored_resource::*;
+
 /// The Amazon EC2 arms of a backup's two halves: the configuration a backup captures of a
 /// volume and of an instance, and the volume or instance a restore of that recovery point
 /// creates back in Amazon EC2. Re-exported for the reason given on `events`.

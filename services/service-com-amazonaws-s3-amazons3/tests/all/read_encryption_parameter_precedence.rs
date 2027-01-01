@@ -9,19 +9,17 @@
 //! > member for, the FORM of the three SSE-C members, and the integrity check a STATED key digest
 //! > asks for — is answered BEFORE the address is resolved, so the answer is the same whether
 //! > that address holds an object, an object sealed under a key of its own, or nothing at all —
-//! > and whether the BUCKET it names is there either. The METADATA read is the one exception,
-//! > and it is an exception about the ADDRESS rather than about the parameters: that response
-//! > carries no document at all, so a `HEAD` of an address holding nothing is the 404 it would
-//! > be with no parameter at all, whatever the request carried (`HeadObject`'s own
-//! > documentation: "if the object you request doesn't exist, the error that Amazon S3 returns"
-//! > is the one about the OBJECT), which is what keeps a probe for existence readable.
+//! > and whether the BUCKET it names is there either. That holds on the METADATA read too: a
+//! > `HEAD` carries no document, so its STATUS is the whole of what it says, and the status it
+//! > says is the one the request's own parameters earn.
 //! > Everything they say against a STORED VERSION — whether they apply to it, whether it needs a
 //! > digest, whether the key is the one it was sealed with — is answered only once that version
 //! > has been read, so usable parameters against an address holding nothing are answered about
 //! > the absent object. A METADATA read of a version those parameters do not DESCRIBE — one
 //! > sealed under a key it presents none for, or one sealed under none that it presents a key
-//! > for — is answered as a read of something that is not there, its response carrying no
-//! > document to say which description was asked for.
+//! > for — is answered the status that comparison earns, there being a version there to be told
+//! > about; only a read scoped to one PART of such a version is answered as a read of something
+//! > that is not there.
 //!
 //! Sources: the three SSE-C members are `@httpHeader` members of `GetObject`, `HeadObject` and
 //! `GetObjectAttributes` (`smithy_query(query="operation",operation="GetObject")` reports
@@ -36,9 +34,8 @@
 //! its response having no body — is pinned beside it by
 //! [`super::customer_key_metadata_read`].
 //!
-//! Why it matters: a client probing whether an object is there branches on the STATUS. Refusing a
-//! well-formed read for its headers hides a missing object from it, and answering a malformed one
-//! about the object hides the header the caller has to fix.
+//! Why it matters: a client probing whether an object is there branches on the STATUS. Answering a
+//! malformed read about the object hides the header the caller has to fix.
 
 use ::base64::Engine as _;
 
@@ -97,18 +94,13 @@ struct Refused {
 }
 
 impl Refused {
-    /// This refusal as `read` answers it at an address that HOLDS NOTHING (`absent`): the same
-    /// answer, except that a METADATA read of such an address is the status that says so. That
-    /// response carries no document, so the only thing it could state about the request's
-    /// parameters is a status, and the one it states is the one S3 answers a `HEAD` of a target
-    /// it will not describe with — which is what keeps a probe for existence readable
-    /// (`HeadObject`'s own documentation).
-    fn against(&self, read: Read, absent: bool) -> Self {
+    /// This refusal as `read` answers it at an address that HOLDS NOTHING: the SAME answer, since
+    /// what the request's own parameters say is settled before the address is resolved. A
+    /// METADATA read carries no document, so only its status is asserted
+    /// ([`assert_refused`]), and that status is this one.
+    fn against(&self, _read: Read, _absent: bool) -> Self {
         Self {
-            status: match matches!(read, Read::Metadata) && absent {
-                true => 404,
-                false => self.status,
-            },
+            status: self.status,
             code: self.code,
             message: self.message.clone(),
             argument: self.argument,
@@ -304,10 +296,9 @@ async fn a_read_answers_its_own_encryption_parameters_before_the_address_it_name
 
 /// One row of the stored-version table: the case, the address it reads, the key it presents
 /// (`None` for a read presenting none), the document the two reads that HAVE one carry, and the
-/// status the metadata read answers — which is the document's own status except where the
-/// parameters do not DESCRIBE the version the address holds, since a `HEAD` has no document to
-/// say which description was asked for ([`super::customer_key_metadata_read`] and
-/// [`super::access_checks_before_encryption_keys`] pin that rule over its own table).
+/// status the metadata read answers — which is the document's own, there being a version there
+/// to be told about ([`super::customer_key_metadata_read`] pins the one exception, a read
+/// scoped to a PART of such a version).
 struct AgainstTheVersion {
     case: &'static str,
     address: &'static str,
@@ -370,9 +361,9 @@ async fn usable_encryption_parameters_are_answered_against_the_version_the_addre
                 argument: None,
                 value: None,
             },
-            // Parameters that do not apply to the version describe no object this address
-            // holds, and a metadata read says so with its status alone (recorded behaviour).
-            metadata_status: 404,
+            // Parameters that do not apply to the version are answered about the version, and
+            // a metadata read says so with its status alone.
+            metadata_status: 400,
         },
         AgainstTheVersion {
             case: "no key at all for a version sealed with one",
@@ -385,10 +376,10 @@ async fn usable_encryption_parameters_are_answered_against_the_version_the_addre
                 argument: None,
                 value: None,
             },
-            // The plaintext of a sealed version comes of its key, so a read presenting none
-            // describes nothing of it — the same status its PARTS are read with (recorded
-            // behaviour).
-            metadata_status: 404,
+            // The plaintext of a sealed version comes of its key, and a read presenting none is
+            // told so with the status alone; only a read scoped to one PART of it is answered
+            // as a read of something that is not there.
+            metadata_status: 400,
         },
     ];
 

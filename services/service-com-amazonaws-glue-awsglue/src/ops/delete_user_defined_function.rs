@@ -193,9 +193,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         };
         if database.functions.remove(&input.function_name).is_none() {
-            return Err(not_found(crate::state::messages::function_not_found(
-                &input.function_name,
-            )));
+            return Err(not_found(
+                crate::state::messages::FUNCTION_NOT_FOUND.to_string(),
+            ));
         }
 
         ::tracing::info!(

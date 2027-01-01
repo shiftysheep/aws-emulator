@@ -3,19 +3,23 @@
 //! WHICH token the contact media-processing pair names in `Resource not found of Type: <token>`,
 //! for every way the pair of identifiers a request carries can fail to name a contact.
 //!
-//! RULE: these two operations read the identifiers their two members carry — the containing
-//! INSTANCE before the contact inside it — and report the token of the reading that failed: the
-//! MEMBER name (`InstanceId`, `ContactId`) for a value whose FORM is not one this service could
-//! have minted (`state::is_resource_id`, which a value carrying a resource NAME is outside too),
-//! since no resource of that kind could carry it, and the KIND of resource (`CONTACT`) when both
-//! values take that form and the LOOKUP of the contact they address finds none — whether the
-//! instance holding it is there or not.
+//! RULE: these two operations resolve what their two members address — the containing INSTANCE
+//! before the contact inside it — and report the token of the resolution that failed: the MEMBER
+//! name `InstanceId` for a label that ADDRESSES no instance, which is an ARN of this service
+//! naming no instance this account holds (an ARN is a fully qualified name, so it resolves only
+//! to the instance it names, while a bare label is the identifier it arrived as and addresses the
+//! instance of that id as given); the MEMBER name `ContactId` for a value whose FORM is not one
+//! this service could have minted (`state::is_resource_id`), since no contact could carry it; and
+//! the KIND of resource (`CONTACT`) when the request addressed an instance, the contact value is
+//! readable, and the LOOKUP of that contact finds none — whether the instance holding it is there
+//! or not.
 //!
 //! The rows span what the rule generalises over: both operations, each of the two members, a
 //! value of the minted form that names nothing, a value in another case, a value carrying an ARN
-//! instead of an identifier (of a resource that exists, of one that does not, and of another
-//! service), a bare name, and a value past the bound the member publishes — plus the pair that
-//! RESOLVES, so the table is not satisfied by a handler that refuses everything.
+//! instead of an identifier (of the instance this account holds, of one it does not, of a resource
+//! inside the instance, and of another service), a bare name, and a value past the bound the
+//! member publishes — plus the pairs that RESOLVE, in both forms the instance is addressed in, so
+//! the table is not satisfied by a handler that refuses everything.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_connect_amazonconnectservice::state as connect_state;
@@ -109,12 +113,12 @@ fn sentence_of(body: &Value) -> String {
         .to_string()
 }
 
-/// RULE: the token a 404 of either media-processing operation names is the member a value no
-/// resource could carry arrived in — the containing instance read before the contact inside it —
-/// and the resource KIND when both values are readable and the contact they address is not
-/// there.
+/// RULE: the token a 404 of either media-processing operation names is the `InstanceId` member
+/// when the label it carried addresses no instance at all, the `ContactId` member when that value
+/// is no identifier a contact could carry, and the resource KIND when the contact the request
+/// addressed is simply not there.
 #[tokio::test]
-async fn the_unresolved_type_names_the_member_only_when_its_value_is_no_identifier() {
+async fn the_unresolved_type_names_the_member_only_when_its_value_addresses_nothing() {
     let connect = Connect::new();
     let (instance_id, contact_id) = instance_with_a_chat(&connect, "unresolved-type").await;
 
@@ -164,10 +168,11 @@ async fn the_unresolved_type_names_the_member_only_when_its_value_is_no_identifi
             CONTACT_KIND,
         ),
         (
-            "an instance addressed by the ARN of the one this account holds",
+            "an instance addressed by the ARN of the one this account holds, naming a contact it\
+             does not hold",
             format!("arn:aws:connect:{REGION}:{ACCOUNT}:instance/{instance_id}"),
-            contact_id.clone(),
-            INSTANCE_ID_MEMBER,
+            ABSENT_ID.to_string(),
+            CONTACT_KIND,
         ),
         (
             "an instance addressed by the ARN of one this account does not hold",
@@ -176,22 +181,30 @@ async fn the_unresolved_type_names_the_member_only_when_its_value_is_no_identifi
             INSTANCE_ID_MEMBER,
         ),
         (
-            "an instance addressed by an ARN of another service",
+            "an instance addressed by an ARN that reaches past it to a resource inside it",
+            format!("arn:aws:connect:{REGION}:{ACCOUNT}:instance/{instance_id}/queue/q"),
+            contact_id.clone(),
+            INSTANCE_ID_MEMBER,
+        ),
+        (
+            "an instance addressed by an ARN of another service, which names no instance of this\
+             one and is read as the identifier it arrived as",
             format!("arn:aws:connectcases:{REGION}:{ACCOUNT}:instance/{instance_id}"),
             contact_id.clone(),
-            INSTANCE_ID_MEMBER,
+            CONTACT_KIND,
         ),
         (
-            "an instance addressed by a bare name",
+            "an instance addressed by a bare name, read as the identifier it arrived as",
             "not-an-instance".to_string(),
             contact_id.clone(),
-            INSTANCE_ID_MEMBER,
+            CONTACT_KIND,
         ),
         (
-            "both values unreadable: the instance is named, ahead of the contact it holds",
+            "a bare instance name beside a contact that is no identifier: the contact's own\
+             member is the one reported",
             "not-an-instance".to_string(),
             "pats-chat".to_string(),
-            INSTANCE_ID_MEMBER,
+            CONTACT_ID_MEMBER,
         ),
         (
             "a contact addressed by a bare name",
@@ -234,13 +247,22 @@ async fn the_unresolved_type_names_the_member_only_when_its_value_is_no_identifi
             );
         }
 
-        // The pair that RESOLVES is served, so the table above refuses each row for its own
-        // broken rule rather than because this operation refuses every request.
-        let served = call.answer(&connect, &instance_id, &contact_id).await;
-        assert_eq!(
-            served.status, 200,
-            "case {call:?}: the contact this instance holds is served, got {} {}",
-            served.status, served.body
-        );
+        // The pairs that RESOLVE are served, in BOTH forms the instance is addressed in, so the
+        // table above refuses each row for its own broken rule rather than because this operation
+        // refuses every request.
+        for (case, instance) in [
+            ("addressed by its identifier", instance_id.clone()),
+            (
+                "addressed by its own ARN",
+                format!("arn:aws:connect:{REGION}:{ACCOUNT}:instance/{instance_id}"),
+            ),
+        ] {
+            let served = call.answer(&connect, &instance, &contact_id).await;
+            assert_eq!(
+                served.status, 200,
+                "case {call:?} {case:?}: the contact this instance holds is served, got {} {}",
+                served.status, served.body
+            );
+        }
     }
 }

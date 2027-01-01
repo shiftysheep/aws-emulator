@@ -1437,12 +1437,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // leave the service holding a connector no associated gateway's path answers is refused
         // and nothing of it is written
         // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::unassociated_gateway_connector_refusal`]).
-        if let Some(message) = guard
-            .unassociated_gateway_connector_refusal(&snapshot.cluster_arn, effective_connectors)
-        {
+        if let Some(message) = guard.unassociated_gateway_connector_refusal(
+            &snapshot.cluster_arn,
+            input.cluster.as_deref(),
+            effective_connectors,
+        ) {
             return Err(UpdateServiceErrorModeled::InvalidParameterException(
                 InvalidParameterException {
-                    message: Some(message.to_string()),
+                    message: Some(message),
                 },
             )
             .into());

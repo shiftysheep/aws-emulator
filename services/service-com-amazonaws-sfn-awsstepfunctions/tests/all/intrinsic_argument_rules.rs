@@ -145,17 +145,46 @@ fn arity_input() -> String {
 /// one its documented
 /// signature is written with (`States.ArrayGetItem(array, index)`,
 /// `States.MathRandom(start, end[, seed])`). The sentence naming the function is the
-/// whole of what a wrong count is reported with, except for the two rules the service
-/// follows it with the reason for, whose clauses are its own fixed text.
+/// whole of what a wrong count is reported with, except for the rules the service
+/// follows it with the reason for — `States.JsonToString`'s single argument,
+/// `States.Format`'s one argument per placeholder, and a call written with no argument at
+/// all — whose clauses are its own fixed text.
 #[tokio::test]
 async fn an_intrinsic_called_with_the_wrong_number_of_arguments_fails_the_execution() {
     /// The clause the service states for `States.JsonToString`'s single argument.
     const ONE_ARGUMENT: &str = "only a single argument is allowed.";
     /// The clause it states for `States.Format`'s one argument per placeholder.
     const PER_PLACEHOLDER: &str = "number of arguments do not match the occurrences of {}.";
+    /// The clause it states for a call written with an EMPTY argument list, whichever
+    /// function computes from arguments was called that way.
+    const NO_ARGUMENTS: &str = "arguments cannot be empty.";
 
     // (case, the invocation, the detail the cause must end with)
     let refused: Vec<(&str, &str, String)> = vec![
+        // The EMPTY argument list: a call that handed the function nothing to compute
+        // from is told that rule, whichever function was called that way — rows over an
+        // arity of one, of two and of three, and over the function whose count only
+        // rendering its template decides.
+        (
+            "ArrayLength with no argument at all",
+            "States.ArrayLength()",
+            format!("Invalid arguments in States.ArrayLength: {NO_ARGUMENTS}"),
+        ),
+        (
+            "Hash with no argument at all",
+            "States.Hash()",
+            format!("Invalid arguments in States.Hash: {NO_ARGUMENTS}"),
+        ),
+        (
+            "JsonMerge with no argument at all",
+            "States.JsonMerge()",
+            format!("Invalid arguments in States.JsonMerge: {NO_ARGUMENTS}"),
+        ),
+        (
+            "JsonToString with no argument at all",
+            "States.JsonToString()",
+            format!("Invalid arguments in States.JsonToString: {NO_ARGUMENTS}"),
+        ),
         (
             "ArrayGetItem with one argument",
             "States.ArrayGetItem($.items)",
@@ -264,7 +293,7 @@ async fn an_intrinsic_called_with_the_wrong_number_of_arguments_fails_the_execut
         (
             "Base64Encode with no argument at all",
             "States.Base64Encode()",
-            "Invalid arguments in States.Base64Encode".to_string(),
+            format!("Invalid arguments in States.Base64Encode: {NO_ARGUMENTS}"),
         ),
         (
             "Base64Encode with two arguments",
@@ -289,7 +318,7 @@ async fn an_intrinsic_called_with_the_wrong_number_of_arguments_fails_the_execut
         (
             "Format with no argument at all",
             "States.Format()",
-            format!("Invalid arguments in States.Format: {PER_PLACEHOLDER}"),
+            format!("Invalid arguments in States.Format: {NO_ARGUMENTS}"),
         ),
         (
             "Format with fewer arguments than placeholders",
@@ -568,6 +597,11 @@ async fn states_array_range_truncates_its_arguments_to_integers() {
 /// same value whatever order its members are written in, so two such objects are one
 /// element, and the first of them is the one the result keeps.
 ///
+/// The elements come out of a SET, so the ORDER the result carries them in is the order
+/// that set is walked — ascending bucket of each element's own hash, a bucket's elements
+/// in the order they were taken in — rather than the order the array wrote them; the
+/// `reported_json_form` suite drives that order over a table of its own.
+///
 /// The rows vary along where the equal values sit (at the top level, nested inside an
 /// object, inside an array), along the element types (objects, arrays, strings, numbers,
 /// flags, null), along the element count (none, one, many) and along the script the
@@ -579,7 +613,7 @@ async fn states_array_unique_compares_its_elements_structurally() {
         (
             "objects differing only in the order of their members",
             json!([{ "a": 1, "b": [2] }, { "b": [2], "a": 1 }, [1, 2], [2, 1], [1, 2]]),
-            json!([{ "a": 1, "b": [2] }, [1, 2], [2, 1]]),
+            json!([[2, 1], [1, 2], { "a": 1, "b": [2] }]),
         ),
         (
             "the member order of a NESTED object",
@@ -596,7 +630,7 @@ async fn states_array_unique_compares_its_elements_structurally() {
         (
             "elements of mixed types",
             json!(["1", 1, true, null, "1", 1, true, null]),
-            json!(["1", 1, true, null]),
+            json!([null, "1", 1, true]),
         ),
         (
             "strings outside the Latin script",

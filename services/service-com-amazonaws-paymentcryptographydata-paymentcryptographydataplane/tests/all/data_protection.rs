@@ -808,15 +808,28 @@ fn mac_table() -> Vec<MacRow> {
         "HMAC_SHA384",
         "HMAC_SHA512",
     ] {
-        // The explicit algorithm, and `HMAC`, which names whichever hash the key
-        // selects.
-        for algorithm in [key_algorithm, "HMAC"] {
-            rows.push(MacRow {
-                algorithm,
-                key_algorithm,
-                key_usage: USAGE_HMAC,
-            });
-        }
+        // `HMAC` names whichever hash the KEY selects, so a key that selects one computes
+        // it and no explicitly named hash.
+        rows.push(MacRow {
+            algorithm: "HMAC",
+            key_algorithm,
+            key_usage: USAGE_HMAC,
+        });
+    }
+    // An explicitly named hash is computed under a key that selects none: "the key
+    // algorithm must be TDES_2KEY, TDES_3KEY, AES_128, AES_192, or AES_256"
+    // (`MacAttributes$Algorithm`), one row per named hash.
+    for (algorithm, key_algorithm, key_usage) in [
+        ("HMAC_SHA224", "AES_128", USAGE_CMAC),
+        ("HMAC_SHA256", "TDES_2KEY", USAGE_ISO_9797_3_MAC),
+        ("HMAC_SHA384", "AES_192", USAGE_CMAC),
+        ("HMAC_SHA512", "TDES_3KEY", USAGE_ISO_9797_3_MAC),
+    ] {
+        rows.push(MacRow {
+            algorithm,
+            key_algorithm,
+            key_usage,
+        });
     }
     rows
 }
@@ -1008,13 +1021,14 @@ async fn a_mac_verifies_only_against_what_generated_it() {
 #[tokio::test]
 async fn a_mac_algorithm_the_key_cannot_compute_is_refused() {
     let router = emulator();
-    // The algorithm has to be one the KEY can compute: an HMAC needs the HMAC key
-    // whose own algorithm selects that hash, and the Triple DES CBC-MACs need a
-    // Triple DES key.
+    // The algorithm has to be one the KEY can compute: `HMAC` needs a key that selects a
+    // hash of its own, an explicitly named hash needs one that selects none, and the
+    // Triple DES CBC-MACs need a Triple DES key.
     let rows = vec![
-        ("AES_128", USAGE_CMAC, "HMAC_SHA256"),
         ("AES_128", USAGE_CMAC, "ISO9797_ALGORITHM1"),
         ("AES_128", USAGE_CMAC, "ISO9797_ALGORITHM3"),
+        ("AES_128", USAGE_CMAC, "HMAC"),
+        ("HMAC_SHA256", USAGE_HMAC, "HMAC_SHA256"),
         ("HMAC_SHA256", USAGE_HMAC, "HMAC_SHA512"),
         ("HMAC_SHA256", USAGE_HMAC, "CMAC"),
         ("TDES_2KEY", USAGE_ISO_9797_3_MAC, "HMAC"),
@@ -1673,10 +1687,26 @@ async fn every_session_key_scheme_generates_a_cryptogram_its_verify_accepts() {
         "the mode table must span the modelled MajorKeyDerivationMode catalog, which is \
          {modes:?}"
     );
-    // The published bounds of `PrimaryAccountNumber` (length 12..19), so the
-    // diversification value is exercised both shorter and longer than the sixteen digits
-    // it carries.
-    for pan in ["411111111111", "4111111111111111", "4111111111111111999"] {
+    // Each account number with the major key derivation option its LENGTH selects: the
+    // shortest the model admits and the longest the diversification value holds under the
+    // option that takes those digits, and the length one past the value and the longest
+    // the model admits under the option that hashes them. The pairing the length does not
+    // select is refused, which the refusal cases cover.
+    let cards: [(&str, &str); 4] = [
+        ("411111111111", "EMV_OPTION_A"),
+        ("4111111111111111", "EMV_OPTION_A"),
+        ("41111111111111111", "EMV_OPTION_B"),
+        ("4111111111111111999", "EMV_OPTION_B"),
+    ];
+    assert_eq!(
+        cards
+            .iter()
+            .map(|(_, mode)| *mode)
+            .collect::<BTreeSet<_>>(),
+        modes.iter().copied().collect::<BTreeSet<_>>(),
+        "every modelled mode must be exercised by a card of a length it derives"
+    );
+    for (pan, mode) in cards {
         for key_algorithm in ISSUER_MASTER_KEY_ALGORITHMS {
             let key = create_key(
                 &router,
@@ -1685,7 +1715,7 @@ async fn every_session_key_scheme_generates_a_cryptogram_its_verify_accepts() {
                 derive_key(),
             )
             .await;
-            for mode in &modes {
+            {
                 // The transaction data is a whole number of the cipher's eight-byte
                 // blocks, so one block, two blocks and three blocks each have to
                 // compute (`TransactionDataType`, length 2..1024).
@@ -1802,7 +1832,9 @@ async fn each_derivation_is_its_own_computation() {
     // transaction's own data: change any one of them and the cryptogram changes. The
     // schemes compared here are the four with distinct derivations — the two that carry
     // no transaction counter compute under the card's master key itself, and the two
-    // that carry a counter alone diversify by the same value.
+    // that carry a counter alone diversify by the same value. Each mode is exercised on a
+    // card of a length it derives, since the account number's length is what selects the
+    // mode.
     let pan = "4111111111111111";
     let transaction_data = hex_data(8);
     let keys = [
@@ -1823,8 +1855,11 @@ async fn each_derivation_is_its_own_computation() {
     ];
     let mut answered: Vec<(String, String)> = Vec::new();
     for (index, key) in keys.iter().enumerate() {
-        for mode in ["EMV_OPTION_A", "EMV_OPTION_B"] {
-            for (scheme, attributes) in session_key_schemes(pan) {
+        for (mode, card) in [
+            ("EMV_OPTION_A", pan),
+            ("EMV_OPTION_B", "4111111111111111999"),
+        ] {
+            for (scheme, attributes) in session_key_schemes(card) {
                 if !["EmvCommon", "Mastercard", "Emv2000", "Amex"].contains(&scheme) {
                     continue;
                 }
@@ -1981,14 +2016,9 @@ async fn a_cryptogram_that_the_transaction_did_not_produce_is_refused() {
             transaction_data.clone(),
             cryptogram.clone(),
         ),
-        (
-            "the other major key derivation mode",
-            &key.arn,
-            "EMV_OPTION_B",
-            attributes,
-            transaction_data.clone(),
-            cryptogram.clone(),
-        ),
+        // The other major key derivation mode is not a variation of the SAME card: the
+        // account number's length is what selects the mode, so naming the other one for
+        // this card is refused before any comparison (see the refusal cases).
         (
             "another session key derivation scheme",
             &key.arn,
@@ -3480,10 +3510,10 @@ struct EmvRow {
     initialization_vector: Option<&'static str>,
 }
 
-/// The EMV cases: both modelled `MajorKeyDerivationMode` options, both modelled
-/// `EmvEncryptionMode` values and the default, both published bounds of
-/// `PrimaryAccountNumber` (12 and 19 digits), under both Triple DES issuer master key
-/// algorithms.
+/// The EMV cases: both modelled `MajorKeyDerivationMode` options, each on an account
+/// number of a length it derives, both modelled `EmvEncryptionMode` values and the
+/// default, both published bounds of `PrimaryAccountNumber` (12 and 19 digits), under both
+/// Triple DES issuer master key algorithms.
 fn emv_table() -> Vec<EmvRow> {
     vec![
         EmvRow {

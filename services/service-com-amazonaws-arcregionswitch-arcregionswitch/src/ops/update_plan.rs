@@ -17,7 +17,7 @@
 //! Because the plan's `regions` is not updatable, the Regions the replaced configuration
 //! designates still have to be Regions THIS plan covers: a trigger's `targetRegion` or a
 //! workflow's `workflowTargetRegion` outside the plan's pair is refused with a 400
-//! `IllegalArgumentException` and nothing is written — see
+//! `ValidationException` and nothing is written — see
 //! [`crate::state::uncovered_plan_region_violation`], the same reading of that rule
 //! `CreatePlan` makes.
 //!
@@ -108,18 +108,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-arcregionswitch-arcregi
 // here — hence the `UpdatePlanError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-// `InternalServerException` and `IllegalArgumentException` — shapes the SERVICE models,
-// which this operation does not list — are widened in through `extra_errors`, so an
-// unreachable shared store has a modelled server failure to answer with, and a request
-// designating a Region the plan does not cover is refused with the shape this service
-// models for an invalid argument ("the request processing has an invalid argument").
+// `InternalServerException` — a shape the SERVICE models, which this operation does not
+// list — is widened in through `extra_errors`, so an unreachable shared store has a
+// modelled server failure to answer with. A request designating a Region the plan does not
+// cover is NOT one of them: this operation's model declares no shape for an invalid
+// argument, so that refusal goes out under the validation code — see the module docs above.
 #[smithy_macros::operation_error(
     "com.amazonaws.arcregionswitch#UpdatePlan",
-    extra_errors = ["IllegalArgumentException", "InternalServerException"]
+    extra_errors = ["InternalServerException"]
 )]
 #[derive(Debug)]
 pub enum UpdatePlanErrorModeled {
-    IllegalArgumentException(IllegalArgumentException),
     ResourceNotFoundException(ResourceNotFoundException),
     // The write-conflict refusal the model declares for this operation; see "The modelled
     // conflict" above for the window it reports and why an update applied under one store
@@ -212,8 +211,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `targetRegion` and a workflow's `workflowTargetRegion` are Regions designated
         // for THIS plan, which this operation cannot change the `regions` of. A write
         // leaving one of them outside the pair would store a plan whose only execution is
-        // the one `StartPlanExecution` refuses, so it is refused here with the same 400
-        // `IllegalArgumentException` `CreatePlan` answers — the same reading of the rule,
+        // the one `StartPlanExecution` refuses, so it is refused here under the same
+        // validation code `CreatePlan` answers — the same reading of the rule,
         // with nothing written: the plan keeps the configuration it had.
         if let Some(violation) = crate::state::uncovered_plan_region_violation(
             None,
@@ -221,10 +220,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.workflows,
             &record.plan.regions,
         ) {
-            return Err(UpdatePlanErrorModeled::IllegalArgumentException(
-                IllegalArgumentException { message: violation },
-            )
-            .into());
+            return Err(UpdatePlanError::validation(violation));
         }
 
         // The request carries the plan's whole mutable configuration, so it REPLACES it;

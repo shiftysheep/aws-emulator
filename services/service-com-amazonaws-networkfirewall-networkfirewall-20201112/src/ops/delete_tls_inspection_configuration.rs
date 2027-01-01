@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteTLSInspectionConfiguration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteTLSInspectionConfiguration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteTLSInspectionConfiguration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes a stored TLS inspection configuration, unless a firewall policy still
+//! uses it.
 //!
 //! ## Shape of an operation
 //!
@@ -161,18 +154,92 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteTLSInspectionConfiguration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteTLSInspectionConfigurationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteTLSInspectionConfiguration"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DeleteTLSInspectionConfigurationErrorModeled::InternalServerError(
+                    InternalServerError {
+                        message: Some(
+                            "the TLS inspection configuration store is unavailable".to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+        let mut state = state.lock();
+
+        let key = state
+            .resolve_tls_inspection_configuration(
+                input.tls_inspection_configuration_name.as_deref(),
+                input.tls_inspection_configuration_arn.as_deref(),
+            )
+            .map_err(delete_lookup_error)?;
+
+        let Some(mut record) = state.tls_inspection_configurations.get(&key).cloned() else {
+            return Err(
+                DeleteTLSInspectionConfigurationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // "You use a TLS inspection configuration by referencing it in one or more
+        // firewall policies" (`UpdateTLSInspectionConfiguration`), so a
+        // configuration a policy still names is in use and is not removed — the
+        // in-use refusal `InvalidOperationException` documents ("you might have
+        // tried to delete a rule group or firewall policy that's in use"), with the
+        // resource-agnostic text every in-use refusal of this service carries.
+        if state.tls_inspection_configuration_associations(&record.configuration_arn) > 0 {
+            return Err(
+                DeleteTLSInspectionConfigurationErrorModeled::InvalidOperationException(
+                    InvalidOperationException {
+                        message: Some(crate::state::DELETE_IN_USE_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        state.tls_inspection_configurations.remove(&key);
+        state
+            .tls_inspection_configuration_arn_index
+            .remove(&record.configuration_arn);
+
+        // The configuration is gone from this store, so it references no
+        // certificate any more: the record the service holding them reads is
+        // rewritten from what this store now holds, which releases every reference
+        // this configuration made.
+        let now = ::std::time::SystemTime::now();
+        crate::state::certificate_consumers::record_certificate_consumers(
+            &*self.engine,
+            &state,
+            &record.configuration_arn,
+            now,
+        );
+
+        // The response reports the terminal status of the resource this call just
+        // removed, and an empty tag collection: the delete released the
+        // configuration's tags with the configuration (see
+        // `state::released_resource_tags`).
+        record.status = crate::state::RESOURCE_DELETING.to_string();
+        record.last_modified_time = now;
+        record.tags = crate::state::released_resource_tags();
+
+        Ok(DeleteTLSInspectionConfigurationOutput {
+            // Nothing references it any more: the delete above is refused while
+            // anything does.
+            tls_inspection_configuration_response: record.to_response(0),
+        })
     }
 }
+
+crate::state::impl_resolve_error!(
+    delete_lookup_error -> DeleteTLSInspectionConfigurationError,
+    DeleteTLSInspectionConfigurationErrorModeled,
+    name_member = "TLSInspectionConfigurationName",
+    arn_member = "TLSInspectionConfigurationArn"
+);

@@ -443,10 +443,15 @@ async fn deleting_an_unknown_game_server_group_is_refused() {
             "case {selector:?}: expected NotFoundException, got {body}"
         );
         let message = error_message(&body);
+        // Whichever form the selector took, the refusal names the group's OWN ARN in the Region
+        // the request was served in.
         assert_eq!(
             message,
-            format!("Game server group {selector} is not found"),
-            "case {selector:?}: expected the refusal to name the selector, got {message:?}"
+            format!(
+                "Game server group {} does not exists on account",
+                gamelift_arn("gameservergroup/no-such-group")
+            ),
+            "case {selector:?}: expected the refusal to name the group's ARN, got {message:?}"
         );
     }
 }

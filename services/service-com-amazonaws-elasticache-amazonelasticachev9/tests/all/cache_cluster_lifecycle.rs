@@ -313,9 +313,9 @@ async fn a_created_cluster_is_read_back_from_persisted_state() {
         // WHERE the cluster is reached, and from WHEN. A cluster whose nodes are
         // still being provisioned publishes no endpoint — there is nothing
         // listening for a client to be pointed at yet. Once they are, the cluster
-        // is served by a socket this emulator opened for it, so its endpoint is
-        // the address that socket answers on and the port the core assigned it,
-        // whichever wire its clients speak.
+        // is served by a socket this emulator opened for it, so its endpoint is an
+        // address this emulator answers it at, carrying the port its engine accepts
+        // connections on, whichever wire its clients speak.
         assert_own_endpoint(
             case.stored_id,
             "the configuration endpoint",
@@ -395,11 +395,11 @@ async fn a_created_cluster_is_read_back_from_persisted_state() {
             Some(&"0001"),
             "case {case:?}: node ids are 4-digit and start at 0001, got {node_ids:?}"
         );
-        // Every node publishes the pair the socket serving it ANSWERS at: the host the core
-        // bound and the port it assigned. A cluster whose clients speak RESP is one node on
-        // one socket, so its node and its configuration endpoint carry that one pair; the
-        // nodes of a Memcached cluster replicate nothing, so each is served by a socket of
-        // its own and carries that socket's own port.
+        // Every node is published at an ADDRESS this emulator answers it at, carrying the one
+        // port the cluster's engine accepts connections on — `CacheNode$Endpoint` and the
+        // cluster's `ConfigurationEndpoint` alike, whether the cluster is one node on one socket
+        // or a Memcached cluster whose nodes replicate nothing and each have a socket of their
+        // own.
         let node_addresses = described.all("CacheNodes/CacheNode/Endpoint/Address");
         let node_ports = described.all("CacheNodes/CacheNode/Endpoint/Port");
         let cluster_port = described
@@ -413,13 +413,11 @@ async fn a_created_cluster_is_read_back_from_persisted_state() {
                 Some(port),
             );
         }
-        if case.engine != "memcached" {
-            assert!(
-                node_ports.iter().all(|port| *port == cluster_port),
-                "case {case:?}: every node of a cluster served by one socket listens on that \
-                 socket's port {cluster_port}, got {node_ports:?}"
-            );
-        }
+        assert!(
+            node_ports.iter().all(|port| *port == cluster_port),
+            "case {case:?}: every node of a cluster carries the port that cluster's engine accepts \
+             connections on, {cluster_port}, got {node_ports:?}"
+        );
     }
 }
 
@@ -2541,12 +2539,11 @@ async fn the_documented_identifier_port_and_tag_constraints_are_enforced() {
                 "case port {port}: must be accepted, got {} {}",
                 reply.status, reply.body
             );
-            // A `Port` inside the range is ACCEPTED; what the cluster then
-            // publishes, once its node is provisioned, is the port its own socket
-            // answers on, which the core assigns (see
-            // `a_created_cluster_is_read_back_from_persisted_state`) — the same
-            // port every later read of the cluster reports, which is what this
-            // asserts rather than any port at all.
+            // A `Port` inside the range is ACCEPTED, and what the cluster then
+            // publishes, once its node is provisioned, is that very port — "the
+            // port number on which each of the cache nodes accepts connections" —
+            // on its configuration endpoint and on every node of it, and on every
+            // later read.
             let described = poll_cluster_status(
                 &emulator,
                 &format!("port {port}"),
@@ -2557,12 +2554,10 @@ async fn the_documented_identifier_port_and_tag_constraints_are_enforced() {
             let published = described
                 .text("ConfigurationEndpoint/Port")
                 .map(str::to_string);
-            assert!(
-                published
-                    .as_deref()
-                    .and_then(|port| port.parse::<u16>().ok())
-                    .is_some_and(|port| port > 0),
-                "case port {port}: the endpoint must carry the port the cache answers on, got \
+            assert_eq!(
+                published.as_deref(),
+                Some(*port),
+                "case port {port}: the endpoint must carry the port the create configured, got \
                  {published:?}"
             );
             let again = describe_cluster(&emulator, &id).await;

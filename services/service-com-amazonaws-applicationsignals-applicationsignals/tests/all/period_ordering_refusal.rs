@@ -1,21 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end coverage of the ONE sentence every time-ranged read refuses a period that does
-//! not run forwards with, and of what that sentence does NOT carry.
+//! not run forwards with, and of how that sentence names the period.
 //!
 //! The rule under test: a read whose requested period does not run forwards is refused with
-//! `ValidationException` (HTTP 400) and one fixed sentence — the refusal states the RELATION
-//! between the bounds, which is the whole of what went wrong, and interpolates neither
-//! instant. So the message is the same for every such period, for every read that takes one
-//! and for whichever documented wire form the instants arrived in — the epoch-seconds number a
-//! JSON body carries or the RFC-3339 `date-time` a query string carries.
+//! `ValidationException` (HTTP 400) and one sentence naming the two bounds it was given —
+//! `Invalid start time <start> and end time <end> provided: start time must be before end
+//! time`, with each bound printed as a calendar date in UTC (`Sun Sep 06 02:00:00 UTC 2026`),
+//! the way a Java-based validation layer prints a `Date`. So the sentence reads the same for
+//! every read that takes a period and for whichever documented wire form the instants arrived
+//! in — the epoch-seconds number a JSON body carries or the RFC-3339 `date-time` a query
+//! string carries — while the two bounds it names are the period the caller asked about.
 //!
-//! The rows span what the sentence has to stay invariant under: instants across the calendar
+//! The rows span what the rendering has to hold over: instants across the calendar
 //! (every second month of a year, a leap day, midnight and a non-midnight time of day),
-//! instants before the epoch, and an instant carrying a sub-second part. Each row also pins
-//! the other half of the rule: none of the three renderings of its instants — the epoch
-//! seconds, the RFC-3339 `date-time` and the `java.util.Date` form — appears anywhere in the
-//! message.
+//! instants before the epoch, and an instant carrying a sub-second part — which the calendar
+//! rendering drops, so both bounds of that row read alike. Each row also pins the other half
+//! of the rule: the RFC-3339 `date-time` the request spelled its bounds in appears nowhere in
+//! the message.
 //!
 //! The operations are driven in pairs so BOTH bindings of the period are covered: `GetService`
 //! and `ListServices` take it in the query string, `ListServiceStates` and `ListEntityEvents`
@@ -39,9 +41,15 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 /// The region in [`AUTHORIZATION`].
 const REGION: &str = "eu-west-2";
 
-/// The whole message a period that does not run forwards is refused with: fixed text, with no
-/// variable part at all.
-const ORDERING_REFUSAL: &str = "Start time cannot be later than the end time";
+/// The sentence a period that does not run forwards is refused with, for a period running
+/// from `start` to `end`: the fixed halves around the two bounds, each printed as a calendar
+/// date in UTC (the `dated` rendering each row carries).
+fn ordering_refusal(start: &Instant, end: &Instant) -> String {
+    format!(
+        "Invalid start time {} and end time {} provided: start time must be before end time",
+        start.dated, end.dated
+    )
+}
 
 /// A router with just this service mounted on a fresh engine.
 pub(crate) fn router() -> MultiServiceRouter {
@@ -85,8 +93,8 @@ pub(crate) async fn call(
 }
 
 /// One instant: the epoch seconds a JSON body carries it as, the RFC-3339 `date-time` a
-/// query string carries it as, and the `java.util.Date` form of the same instant — the three
-/// renderings a refusal must carry none of.
+/// query string carries it as, and the `java.util.Date` form of the same instant — the
+/// rendering a refusal names it by.
 pub(crate) struct Instant {
     pub(crate) seconds: f64,
     pub(crate) date_time: &'static str,
@@ -251,29 +259,26 @@ pub(crate) fn query_value(instant: &Instant) -> String {
     instant.date_time.replace(':', "%3A")
 }
 
-/// Assert one refusal: the fixed sentence, and no rendering of either instant anywhere in it.
+/// Assert one refusal: the sentence naming the two bounds as calendar dates, and neither the
+/// epoch seconds nor the RFC-3339 form the request spelled them in.
 fn assert_ordering_refusal(case: &str, refused: &Case, status: u16, answer: &Value) {
     assert_eq!(
         status, 400,
         "case {case:?}: expected HTTP 400, got {status} with {answer:?}"
     );
+    let expected = ordering_refusal(&refused.start, &refused.end);
     let message = answer["message"].as_str().unwrap_or_default();
     assert_eq!(
-        message, ORDERING_REFUSAL,
-        "case {case:?}: expected {ORDERING_REFUSAL:?}, got {message:?}"
+        message, expected,
+        "case {case:?}: expected {expected:?}, got {message:?}"
     );
     for instant in [&refused.start, &refused.end] {
-        for rendering in [
-            instant.seconds.to_string(),
-            instant.date_time.to_string(),
-            instant.dated.to_string(),
-        ] {
-            assert!(
-                !message.contains(&rendering),
-                "case {case:?}: expected the refusal to carry no instant, \
-                 got {rendering:?} in {message:?}"
-            );
-        }
+        assert!(
+            !message.contains(instant.date_time),
+            "case {case:?}: expected the refusal to name the instants as calendar dates, \
+             got {:?} in {message:?}",
+            instant.date_time
+        );
     }
 }
 

@@ -67,14 +67,34 @@
 //! The refusals a HANDLER words — a profiling group that is not there, a name already
 //! taken, a range holding no profile — are not here: they are built by the shared helpers
 //! in [`crate::state`] so every operation states them one way.
+//!
+//! ## The audit leg every modelled call is served through
+//!
+//! Each control-plane call of this service's API is a management event of the account,
+//! recorded where CloudTrail's `LookupEvents` reads it. That is a property of SERVING a call
+//! rather than of any one operation, so it is not written per handler: the entry below routes
+//! through the AUDITED operations ([`management_events`]), each of them served behind the
+//! refusal wording above. The agent data-plane calls are served from that same table and
+//! recorded nowhere, for the reason that module states.
+//!
+//! ## Who may make an agent call
+//!
+//! The permissions a profiling group's resource-based policy grants are the agent's
+//! (`PutPermission`: the action group "grants permission to perform actions required by the
+//! profiling agent, ConfigureAgent and PostAgentProfile permissions"), and that policy is a
+//! document about ONE group. So those two operations decide the caller against the policy of
+//! the group the request addresses before they touch it — [`authorization`], which holds that
+//! decision, the stores it is read from and the sentence a refusal carries.
 
+pub mod management_events;
+pub mod authorization;
 mod validation;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema_server::ProtocolError;
 use smithy_server_runtime::{
-    http, BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refusal,
-    Refused, ServerHttpProtocol, Service, Violation,
+    http, BoxFuture, ErasedOperation, ErasedServiceDefinition, Operation, OperationContext,
+    Refusal, Refused, ServerHttpProtocol, Service, Violation,
 };
 use std::sync::Arc;
 
@@ -84,29 +104,16 @@ use std::sync::Arc;
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
-    /// The same modelled operations the generated table holds, each wrapped in
-    /// [`StatedPerOperation`] so a refused request is worded the way this service words it.
-    /// Keyed by the routing key the protocol resolves — the key the generated table uses —
-    /// and built from the SAME shared engine, so a wrapped operation reads and writes the
-    /// one store.
-    stated: OperationRoutingTable,
-}
-
-/// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each wrapped in
-/// [`StatedPerOperation`] and keyed by its operation shape name — the routing key
-/// `ServerProtocol::routing_key` resolves and the generated table is keyed by.
-macro_rules! wrap_operations {
-    ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
-        $(
-            $table.add_operation(
-                stringify!($operation),
-                ::std::boxed::Box::new(StatedPerOperation::new(
-                    crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
-                )) as ::std::boxed::Box<dyn ErasedOperation>,
-            );
-        )+
-    };
+    /// The generated entry, routing through this service's AUDITED operations: every
+    /// control-plane call it serves is a management event of the account, recorded where
+    /// CloudTrail's `LookupEvents` reads it (see [`management_events`]). The wrapper answers
+    /// the audited routing table and hands back everything else — identity, the protocol, the
+    /// framework-level error renderers — from the generated definition untouched, so every
+    /// layer that resolves an operation for a request reaches the recorded one. Each row of
+    /// that table is the generated operation wrapped in [`StatedPerOperation`], so a refused
+    /// request is still worded the way this service words it, and built from the SAME shared
+    /// engine, so a wrapped operation reads and writes the one store.
+    entry: ::service_common::audited_operation::AuditedDefinition<crate::ServiceDefinition<Eng>>,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -114,45 +121,18 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
-        let mut stated = OperationRoutingTable::new();
-        // EVERY modelled operation (23 of them, one per file in `src/ops/`), because the
-        // rule is the service's and not one operation's: an operation whose input declares
-        // no constraint simply never has a violation to state, which the wrapper reads off
-        // that operation's own input schema. A still-scaffolded operation is wrapped too —
-        // the framework refuses a bad request before any handler runs, so its refusals are
-        // this service's words even while its success path is a 501. An operation added
-        // later is added here as well, or it answers a refusal in the framework's wording
-        // rather than this service's; `tests` below fails when one is missing.
-        wrap_operations!(
-            stated,
-            engine,
-            add_notification_channels::AddNotificationChannels,
-            batch_get_frame_metric_data::BatchGetFrameMetricData,
-            configure_agent::ConfigureAgent,
-            create_profiling_group::CreateProfilingGroup,
-            delete_profiling_group::DeleteProfilingGroup,
-            describe_profiling_group::DescribeProfilingGroup,
-            get_findings_report_account_summary::GetFindingsReportAccountSummary,
-            get_notification_configuration::GetNotificationConfiguration,
-            get_policy::GetPolicy,
-            get_profile::GetProfile,
-            get_recommendations::GetRecommendations,
-            list_findings_reports::ListFindingsReports,
-            list_profile_times::ListProfileTimes,
-            list_profiling_groups::ListProfilingGroups,
-            list_tags_for_resource::ListTagsForResource,
-            post_agent_profile::PostAgentProfile,
-            put_permission::PutPermission,
-            remove_notification_channel::RemoveNotificationChannel,
-            remove_permission::RemovePermission,
-            submit_feedback::SubmitFeedback,
-            tag_resource::TagResource,
-            untag_resource::UntagResource,
-            update_profiling_group::UpdateProfilingGroup,
-        );
         Self {
-            entry: crate::ServiceDefinition::new(engine),
-            stated,
+            entry: ::service_common::audited_operation::AuditedDefinition::new(
+                crate::ServiceDefinition::new(Arc::clone(&engine)),
+                // EVERY modelled operation (23 of them, one per file in `src/ops/`), because
+                // both rules are the service's and not one operation's: an operation whose
+                // input declares no constraint simply never has a violation to state, and a
+                // call is a management event because this service served it. A
+                // still-scaffolded operation is served there too — the framework refuses a
+                // bad request before any handler runs, so its refusals are this service's
+                // words even while its success path is a 501.
+                management_events::audited_table(&engine),
+            ),
         }
     }
 }
@@ -189,7 +169,12 @@ struct StatedPerOperation {
 impl StatedPerOperation {
     /// Wrap one operation, already constructed from the shared engine, beside the statement
     /// of a refusal read against its own input.
-    fn new<O: Operation + ErasedOperation + 'static>(operation: O) -> Self {
+    ///
+    /// `pub(super)` for [`management_events`], which wraps each AUDITED operation in this
+    /// layer as it files it: the wording is this service's whichever table serves the
+    /// request, and the audited call stays inside so a record reports the operation's own
+    /// input and outcome.
+    pub(super) fn new<O: Operation + ErasedOperation + 'static>(operation: O) -> Self {
         Self {
             operation: Box::new(operation),
             state: stated_refusal::<O>,
@@ -277,15 +262,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 
     fn override_operation(
         &self,
-        req: &aws_smithy_runtime_api::http::Request,
+        _req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // NOT a re-route: the key is the one the generated table's own protocol resolves,
-        // and the operation it names is the one served — wrapped in `StatedPerOperation` so
-        // a refused request is worded the way this service words it. A key the model does
-        // not name resolves to `None` here exactly as it does in the generated table, so
-        // the router's routing-error path is unchanged.
-        let key = self.entry.protocol().routing_key(req).ok()?;
-        self.stated.get(key)
+        // Nothing to re-route: the entry itself answers the AUDITED table
+        // ([`management_events::audited_table`]), whose rows are the generated operations
+        // wrapped in `StatedPerOperation`, so the router already resolves this service's own
+        // recorded, refusal-wording operation for every request the model names. Kept as an
+        // explicit `None` rather than left to the trait default so this file still shows,
+        // beside the other four seams, that the routing one is deliberately unused.
+        None
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -340,7 +325,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 #[cfg(test)]
 mod tests {
     //! The one thing about the wiring above that a wire test cannot see: that the
-    //! hand-maintained `wrap_operations!` list is the WHOLE surface.
+    //! hand-maintained operation list [`management_events::audited_table`] holds is the
+    //! WHOLE surface.
 
     use super::*;
 
@@ -351,15 +337,14 @@ mod tests {
         "/smithy-model/com-amazonaws-codeguruprofiler-codeguruprofiler.json"
     );
 
-    /// RULE applied to the whole surface: every operation the model declares is served
-    /// behind [`StatedPerOperation`], under the same key the generated routing table is
-    /// keyed by.
+    /// RULE applied to the whole surface: every operation the model declares is served from
+    /// the table this service's definition routes from, under the same key the generated
+    /// routing table is keyed by.
     ///
     /// The names come from the MODEL rather than from a second hand list, so an operation
-    /// added to the model and not to `wrap_operations!` fails here instead of silently
-    /// answering a refusal in the framework's wording — and a key spelled differently from
-    /// the generated table's fails here instead of silently never being reached by
-    /// `override_operation`.
+    /// added to the model and not to the audited table fails here instead of silently
+    /// answering no request at all — and a key spelled differently from the generated
+    /// table's fails here instead of silently never being resolved.
     #[test]
     fn every_modelled_operation_is_served_with_this_services_refusal_wording() {
         let model = std::fs::read_to_string(MODEL_PATH)
@@ -381,18 +366,23 @@ mod tests {
              {operations:?}"
         );
 
-        let service = EmulatedService::new(Arc::new(engine::InMemoryEngine::new()));
+        let engine = Arc::new(engine::InMemoryEngine::new());
+        let service = EmulatedService::new(Arc::clone(&engine));
+        // The GENERATED table, built beside the service: the keys the protocol resolves are
+        // its, so a row the audited table files under another spelling would never be
+        // reached by a request.
+        let generated = crate::ServiceDefinition::new(Arc::clone(&engine));
         for operation in operations {
             assert!(
-                service.entry.routing_table().get(operation).is_some(),
+                generated.routing_table().get(operation).is_some(),
                 "case {operation}: the generated table keys an operation by its shape \
                  name; this one resolved to nothing, so the wrapper's key spelling is wrong"
             );
             assert!(
-                service.stated.get(operation).is_some(),
-                "case {operation}: every modelled operation is served behind \
-                 StatedPerOperation; this one is missing from wrap_operations!, so it \
-                 answers a refusal in the framework's wording instead of this service's"
+                service.entry.routing_table().get(operation).is_some(),
+                "case {operation}: every modelled operation is served from the table this \
+                 service routes from, each row behind StatedPerOperation; this one is \
+                 missing, so it answers no request at all"
             );
         }
     }

@@ -3357,6 +3357,18 @@ pub struct TargetGroupRecord {
     pub health_check: HealthCheckConfig,
     /// The load balancers whose listeners (or rules) forward to this target group.
     pub load_balancer_arns: Vec<String>,
+    /// The Availability Zones those load balancers have ENABLED, as the subnets each of them
+    /// is attached to put it there (`AvailabilityZoneRecord::zone_name`) — the union over
+    /// them, because a target is reached from the nodes of whichever of them serves its zone.
+    ///
+    /// Derived from [`Self::load_balancer_arns`] and the load balancers' own zones, and
+    /// settled beside that list by its one writer
+    /// ([`ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State::resettle_serving_zones`]).
+    /// Held here so the read that reports a registration's health can answer whether anything
+    /// routes to the zone it sits in without reaching for the load balancers itself
+    /// ([`TargetGroupRecord::serves_the_zone_of`]). Empty for a group nothing forwards to, and
+    /// for one whose load balancers are attached to no zone this store knows.
+    pub serving_zones: Vec<String>,
     pub attributes: HashMap<String, String>,
     pub tags: HashMap<String, String>,
     /// Registrations keyed by target id and effective port, so registering the same
@@ -4700,6 +4712,50 @@ impl ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State {
                 }
             }
         }
+        self.resettle_serving_zones();
+    }
+
+    /// Bring every target group's [`TargetGroupRecord::serving_zones`] in line with the load
+    /// balancers that forward to it and the Availability Zones those load balancers are
+    /// attached to.
+    ///
+    /// The ONE writer of that list, called wherever either side of it changes — a target group
+    /// becoming one a load balancer forwards to or ceasing to be one, a load balancer going
+    /// away, and `SetSubnets` changing which zones a load balancer is attached to — so what a
+    /// read of a registration answers about the zone it sits in is derived from the wiring that
+    /// exists rather than accumulated ([`refresh_target_group_associations`] keeps the ARNs the
+    /// same way).
+    ///
+    /// [`refresh_target_group_associations`]: Self::refresh_target_group_associations
+    pub fn resettle_serving_zones(&mut self) {
+        let mut zones_of: HashMap<&str, &[AvailabilityZoneRecord]> = HashMap::new();
+        for (arn, load_balancer) in &self.load_balancers {
+            zones_of.insert(arn.as_str(), load_balancer.availability_zones.as_slice());
+        }
+        let settled: Vec<(String, Vec<String>)> = self
+            .target_groups
+            .iter()
+            .map(|(arn, group)| {
+                let mut zones: Vec<String> = Vec::new();
+                for load_balancer_arn in &group.load_balancer_arns {
+                    for zone in zones_of
+                        .get(load_balancer_arn.as_str())
+                        .copied()
+                        .unwrap_or_default()
+                    {
+                        if !zones.contains(&zone.zone_name) {
+                            zones.push(zone.zone_name.clone());
+                        }
+                    }
+                }
+                (arn.clone(), zones)
+            })
+            .collect();
+        for (arn, zones) in settled {
+            if let Some(group) = self.target_groups.get_mut(&arn) {
+                group.serving_zones = zones;
+            }
+        }
     }
 
     /// Remove a load balancer, its listeners and every association its listeners
@@ -4735,6 +4791,7 @@ impl ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State {
             // ([`TargetGroupRecord::release_drains_without_connections`]).
             group.release_drains_without_connections();
         }
+        self.resettle_serving_zones();
         true
     }
 
@@ -4808,6 +4865,7 @@ impl ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State {
                 group.release_drains_without_connections();
             }
         }
+        self.resettle_serving_zones();
     }
 
     /// The load balancer family of the listener `arn` names, or `None` when the store

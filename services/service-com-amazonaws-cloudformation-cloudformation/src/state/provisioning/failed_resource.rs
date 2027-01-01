@@ -32,6 +32,25 @@ const ROLLING_BACK_THE_FAILED_RESOURCE: &str = "Rolling back the failed resource
 /// previous configuration back: FIXED text, for the same reason.
 const ROLLBACK_SUCCEEDED: &str = "Rollback succeeded for the failed resources.";
 
+/// What putting ONE failed resource back takes, by what the owning service answered about the
+/// change it refused ([`roll_back_failed_resource`]).
+#[derive(Debug, Clone)]
+pub(super) enum FailedRevert {
+    /// Declare the previous configuration again through that service's own update API. The
+    /// ordinary case: the resource is there, and what it carries is that service's own to say
+    /// ([`Materialised::part_changed`]).
+    Reapplied,
+    /// Report the revert as carried out, asking that service for nothing: it does not HOLD the
+    /// resource ([`Materialised::absent_from_owning_service`]), so nothing there was changed by
+    /// the failed change and nothing there can be changed back — the record already states the
+    /// configuration in force, and asking again would only collect the same refusal.
+    NothingToPutBack,
+    /// Report the revert as FAILED, carrying the provider's own report: the change has no call in
+    /// EITHER direction ([`Materialised::unappliable_change`]), so putting the property back is
+    /// the same change the owning service cannot make.
+    Unappliable(String),
+}
+
 /// Put ONE resource whose change this deployment could not carry through back the way it
 /// was, through the owning service's own update API, and report that revert on the
 /// resource's own transitions.
@@ -46,12 +65,8 @@ const ROLLBACK_SUCCEEDED: &str = "Rollback succeeded for the failed resources.";
 /// configuration, and a service that would not take it leaves the resource in the failed
 /// rollback status with its own refusal, never a revert nothing carried out.
 ///
-/// `unappliable` is the provider's report where the change this deployment could not carry
-/// through is one the owning service cannot make AT ALL
-/// ([`Materialised::unappliable_change`]): putting the property back is the same change in the
-/// other direction, so there is no call to make and the revert is reported failed rather than
-/// attempted. `None` for every other failure, which is put back through the owning service's
-/// own update API.
+/// `revert` is what the owning service's answer to the refused change leaves this revert to do
+/// ([`FailedRevert`]).
 pub(super) async fn roll_back_failed_resource(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -59,7 +74,7 @@ pub(super) async fn roll_back_failed_resource(
     resource: &mut StoredResource,
     in_force: &StoredResource,
     outcome: &mut Materialised,
-    unappliable: Option<String>,
+    revert: FailedRevert,
 ) {
     match stack.failed_resource_revert {
         FailedResourceRevert::None => return,
@@ -69,7 +84,7 @@ pub(super) async fn roll_back_failed_resource(
         ResourceTransition::starting(resource, resource_status::UPDATE_ROLLBACK_IN_PROGRESS)
             .because(ROLLING_BACK_THE_FAILED_RESOURCE),
     );
-    if let Some(reason) = unappliable {
+    if let FailedRevert::Unappliable(reason) = revert {
         outcome.transitions.push(ResourceTransition::finished(
             resource,
             resource_status::UPDATE_ROLLBACK_FAILED,
@@ -79,7 +94,8 @@ pub(super) async fn roll_back_failed_resource(
     }
     let restored = in_force.properties.clone();
     let owner = owner_for(&resource.resource_type);
-    let put_back = match owner {
+    let asks_that_service = matches!(revert, FailedRevert::Reapplied);
+    let put_back = match owner.filter(|_| asks_that_service) {
         Some(provisioner) => {
             // BOXED, like every other provider call this walk makes from inside a future
             // this big: the call's own future is the owning service's whole handler, and
@@ -103,7 +119,8 @@ pub(super) async fn roll_back_failed_resource(
         }
         // Nothing exists in any owning service for this type, so there is nothing anywhere
         // to put back: the stack's own record IS the resource, and restoring the record
-        // below is the whole revert.
+        // below is the whole revert. So is a resource that service does not HOLD
+        // ([`FailedRevert::NothingToPutBack`]).
         None => Ok(Some(Created::default())),
     };
     match put_back {

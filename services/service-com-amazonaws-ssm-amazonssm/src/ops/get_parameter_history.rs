@@ -41,7 +41,11 @@
 //! modelled `InvalidNextToken` rather than a page the caller was never offered — and so is
 //! a token of this read's whose version the parameter no longer reaches. That refusal
 //! names the refused value in its one sentence
-//! ([`crate::state::parameter_pagination::unissued_next_token_message`]).
+//! ([`crate::state::parameter_pagination::unissued_next_token_message`]). The cursor also
+//! carries the IDENTITY of the query it was minted under — the parameter whose versions the
+//! page walked ([`crate::state::parameter_pagination::query_identity`]) — so a token offered
+//! to another parameter's history, or to another parameter read, is refused for the query
+//! conditions it does not fit rather than resumed at a version number of another sequence.
 //!
 //! ## `WithDecryption` and `SecureString`
 //!
@@ -218,10 +222,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The engine is reachable from `&self` (constructor-injected); `ctx` carries
         // request metadata. Both are bound here so an implementer has them in scope.
         use crate::state::parameter_pagination::{
-            already_served, page_cursor, page_token, unissued_next_token_message, PagedRead,
+            already_served, next_token_refusal_message, page_cursor, page_token, query_identity,
+            unissued_next_token_message, PagedRead,
         };
         use crate::state::{
-            parameter_history_page_size, parse_parameter_query, request_region, trimmed_name,
+            canonical_name, parameter_history_page_size, parse_parameter_query, request_region,
+            trimmed_name,
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -236,6 +242,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // fails with a ValidationException error" — an error this operation models no
         // variant for, so it travels on the validation channel.
         let name = trimmed_name(&input.name).map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        // The reserved-prefix rule is read off the name on the same channel and before the
+        // store is consulted: nothing is published under the prefix a read is held to and no
+        // parameter of the account may carry it ([`crate::state::parameter_names`]), so such
+        // a name is refused as the unusable name it is rather than reported as a parameter
+        // that does not exist.
+        if let Some(why) = crate::state::read_reserved_name_refusal(name) {
+            return Err(crate::scaffolded::Scaffolded::validation(why));
+        }
 
         // `ParameterNotFound` carries NO message: its `message` member is optional and
         // Parameter Store words none for a name it holds no parameter for, so the error
@@ -327,11 +342,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The token is this read's own continuation token, which carries the LAST version
         // the previous page served — a version number, not an offset into a list that may
-        // have grown between two pages — behind an authenticator only this store can produce
+        // have grown between two pages — beside the identity of the query that page was
+        // served under, behind an authenticator only this store can produce
         // ([`crate::state::parameter_pagination`]). A value this read did not issue names
         // no position at all, however exactly it is shaped like one, and the refusal NAMES
         // the value that was offered as a token ([`unissued_next_token_message`]), so a
-        // client reads which cursor was rejected.
+        // client reads which cursor was rejected; a token minted for another parameter's
+        // history, or by another parameter read, is refused for the query conditions it
+        // does not fit ([`next_token_refusal_message`]).
+        //
+        // WHICH query this page walks: the parameter whose versions it is of, canonically,
+        // so either spelling of one name is one query.
+        let page_query = query_identity([canonical_name(query.name)]);
         let page_key = state.lock().page_token_key();
         let unissued_token = |token: &str| {
             GetParameterHistoryErrorModeled::InvalidNextToken(InvalidNextToken {
@@ -342,11 +364,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let resume_after = match input.next_token.as_deref() {
             None | Some("") => None,
-            Some(token) => match page_cursor(&page_key, PagedRead::History, token)
-                .and_then(|cursor| cursor.parse::<i64>().ok())
-            {
-                Some(version) if version > 0 => Some(version),
-                _ => return Err(unissued_token(token).into()),
+            Some(token) => match page_cursor(&page_key, PagedRead::History, &page_query, token) {
+                Ok(cursor) => match cursor.parse::<i64>().ok().filter(|version| *version > 0) {
+                    Some(version) => Some(version),
+                    None => return Err(unissued_token(token).into()),
+                },
+                Err(refusal) => {
+                    return Err(GetParameterHistoryErrorModeled::InvalidNextToken(
+                        InvalidNextToken {
+                            message: next_token_refusal_message(
+                                PagedRead::History,
+                                refusal,
+                                token,
+                            ),
+                        },
+                    )
+                    .into())
+                }
             },
         };
 
@@ -413,7 +447,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         "a full page of a version history served at least one version"
                     );
                     next_token = cut.map(|cut| {
-                        page_token(&page_key, PagedRead::History, &cut.to_string())
+                        page_token(&page_key, PagedRead::History, &page_query, &cut.to_string())
                     });
                     break;
                 }

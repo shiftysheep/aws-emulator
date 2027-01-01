@@ -58,12 +58,16 @@ impl ComAmazonawsAgentdiscoveryBelfryglobaldpState {
     /// domain it is published under or its URI — so re-publishing one updates the record
     /// rather than listing it twice; a record nothing names yet is appended, which is
     /// what makes the index's order the order it was published in.
+    ///
+    /// Whether an identifier already names a held record is decided by
+    /// [`identifies_same_record`], the comparison the identifier's own member documents,
+    /// so a record re-published under another spelling of the identity it is already
+    /// held by updates that record instead of being listed beside it.
     pub fn insert_record(&mut self, record: PublicRecord) {
-        let identifier = identifier_value(&record.identifier).to_string();
         match self
             .records
             .iter_mut()
-            .find(|held| identifier_value(&held.identifier) == identifier)
+            .find(|held| identifies_same_record(&held.identifier, &record.identifier))
         {
             Some(held) => *held = record,
             None => self.records.push(record),
@@ -88,6 +92,36 @@ pub fn identifier_value(identifier: &Identifier) -> &str {
     match identifier {
         Identifier::Domain(domain) => domain.as_str(),
         Identifier::Uri(uri) => uri.as_str(),
+    }
+}
+
+/// Whether `left` and `right` name the one domain.
+///
+/// A `DomainName` is "FQDN per RFC-1035/1123, case-insensitive, at least two labels", so
+/// two spellings differing only in ASCII case name the same domain; a domain name's labels
+/// are letters, digits and hyphens, so folding ASCII folds the whole name.
+///
+/// The one comparison this crate applies to a domain wherever it compares one — the index's
+/// own record identity and a search condition on a domain-valued field both decide through
+/// it — so a domain is never held under one comparison and searched under another.
+pub fn same_domain_name(left: &str, right: &str) -> bool {
+    left.eq_ignore_ascii_case(right)
+}
+
+/// Whether two identifiers name the same public record.
+///
+/// `Identifier` is a discriminated union — "exactly one member is set" — so an identity is
+/// the member that is set together with the value it carries, compared the way that
+/// member's own modelled type documents rather than byte for byte: a domain member is a
+/// `DomainName`, so it is compared through [`same_domain_name`], while a URI member carries
+/// no such rule and names a record as the text it is. Two identifiers setting different
+/// members name different records, whatever text they carry.
+pub fn identifies_same_record(left: &Identifier, right: &Identifier) -> bool {
+    match (left, right) {
+        (Identifier::Domain(left), Identifier::Domain(right)) => same_domain_name(left, right),
+        (Identifier::Uri(left), Identifier::Uri(right)) => left == right,
+        (Identifier::Domain(_), Identifier::Uri(_))
+        | (Identifier::Uri(_), Identifier::Domain(_)) => false,
     }
 }
 

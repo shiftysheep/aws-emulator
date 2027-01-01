@@ -29,12 +29,15 @@ const GET_TEMPLATE: &str = "GetTemplate";
 /// generated routing table (see [`crate::service`]). Every other operation is here,
 /// including the ones that bind nothing to the body — such an operation simply never has a
 /// body violation to find, which the door reads off its input schema.
+///
+/// Four of them are served behind one more layer each, added after the loop below under the
+/// same modelled name: the two related-item writes, whose body carries constraints at UNION
+/// members that the framework's walk cannot see ([`super::union_member_bounds`]), and the two
+/// operations whose LIST members travel outside the request body, whose refusal quotes the
+/// collection the request carried ([`super::uri_list_clauses`]).
 pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingTable {
     let mut front_door = FrontDoorTable::new();
     front_door
-        .serve(crate::ops::batch_create_related_item::BatchCreateRelatedItem::new(Arc::clone(
-            engine,
-        )))
         .serve(crate::ops::batch_get_case_rule::BatchGetCaseRule::new(Arc::clone(engine)))
         .serve(crate::ops::batch_get_field::BatchGetField::new(Arc::clone(engine)))
         .serve(crate::ops::batch_put_field_options::BatchPutFieldOptions::new(Arc::clone(
@@ -45,7 +48,6 @@ pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingT
         .serve(crate::ops::create_domain::CreateDomain::new(Arc::clone(engine)))
         .serve(crate::ops::create_field::CreateField::new(Arc::clone(engine)))
         .serve(crate::ops::create_layout::CreateLayout::new(Arc::clone(engine)))
-        .serve(crate::ops::create_related_item::CreateRelatedItem::new(Arc::clone(engine)))
         .serve(crate::ops::create_template::CreateTemplate::new(Arc::clone(engine)))
         .serve(crate::ops::delete_case::DeleteCase::new(Arc::clone(engine)))
         .serve(crate::ops::delete_case_rule::DeleteCaseRule::new(Arc::clone(engine)))
@@ -65,7 +67,6 @@ pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingT
         .serve(crate::ops::list_case_rules::ListCaseRules::new(Arc::clone(engine)))
         .serve(crate::ops::list_cases_for_contact::ListCasesForContact::new(Arc::clone(engine)))
         .serve(crate::ops::list_domains::ListDomains::new(Arc::clone(engine)))
-        .serve(crate::ops::list_field_options::ListFieldOptions::new(Arc::clone(engine)))
         .serve(crate::ops::list_fields::ListFields::new(Arc::clone(engine)))
         .serve(crate::ops::list_layouts::ListLayouts::new(Arc::clone(engine)))
         .serve(crate::ops::list_tags_for_resource::ListTagsForResource::new(Arc::clone(engine)))
@@ -80,7 +81,6 @@ pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingT
         .serve(crate::ops::search_related_items::SearchRelatedItems::new(Arc::clone(engine)))
         .serve(crate::ops::start_merge_cases::StartMergeCases::new(Arc::clone(engine)))
         .serve(crate::ops::tag_resource::TagResource::new(Arc::clone(engine)))
-        .serve(crate::ops::untag_resource::UntagResource::new(Arc::clone(engine)))
         .serve(crate::ops::update_case::UpdateCase::new(Arc::clone(engine)))
         .serve(crate::ops::update_case_rule::UpdateCaseRule::new(Arc::clone(engine)))
         .serve(crate::ops::update_field::UpdateField::new(Arc::clone(engine)))
@@ -96,5 +96,9 @@ pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingT
             crate::ops::get_template::GetTemplate::new(Arc::clone(engine)),
         ))),
     );
+    // The operations served behind one layer MORE than the door, each built from the same
+    // shared engine and keyed by the same modelled name the loop above keys one by.
+    super::union_member_bounds::serve(&mut table, engine);
+    super::uri_list_clauses::serve(&mut table, engine);
     table
 }

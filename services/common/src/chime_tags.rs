@@ -97,10 +97,17 @@ pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
 /// The sentence a tagging call that would mutate a tag in the reserved namespace is refused
 /// with, beside the family's `BadRequest` code and HTTP 400.
 ///
-/// Fixed text with no variable part: the refusal says the CALLER may not mutate system tags
-/// at all, and names neither the key it refused nor the resource.
+/// Fixed text with no variable part: the refusal says the request's KEY is in the namespace
+/// the platform reserves, and names neither the key it refused, nor the resource, nor the
+/// caller. It states what is wrong with the request rather than anything about the caller's
+/// authority, which is a different error class.
+///
+/// One sentence for the whole family, for the reason this module's header gives: the generic
+/// tagging routes are served by ONE member for every member's resource, so a refusal worded
+/// per member would answer one resource two ways depending on which endpoint the client
+/// reached.
 pub const SYSTEM_TAG_MUTATION_REFUSED: &str =
-    "Caller is an end user and not allowed to mutate system tags";
+    "Tag keys cannot contain system tags starting with aws:";
 
 /// The sentence a tag WRITE is refused with when the pairs it asks for would leave the
 /// resource holding more than `max_tags` tags, beside the family's `BadRequest` code and

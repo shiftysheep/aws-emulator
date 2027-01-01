@@ -45,11 +45,16 @@ const GRANT_OPERATIONS: [&str; 2] = ["Decrypt", "GenerateDataKey"];
 /// (`crate::…::state::memory_encryption_key::MEMORY_ARN_CONTEXT_KEY`).
 const MEMORY_ARN_CONTEXT_KEY: &str = "aws:bedrock-agentcore:memoryArn";
 
-/// What this control plane answers a create whose key is not a symmetric encryption key, and
-/// what it answers one whose key is in a state that admits no cryptographic operation: the whole,
-/// fixed text of each class (`src/state/memory_encryption_key.rs`).
-const ONLY_SYMMETRIC_KEYS_SUPPORTED: &str = "Only symmetric KMS keys are supported";
-const KEY_IN_INVALID_STATE: &str = "The specified KMS key is in an invalid state";
+/// What this control plane answers a create whose key its envelope encryption cannot use,
+/// whatever makes it unusable: the grant that create had to take on the key was not to be had.
+/// The only variable part is the key the request itself named
+/// (`src/state/memory_encryption_key.rs`).
+fn key_grant_missing(operation: &str, requested_key_arn: &str) -> String {
+    format!(
+        "Validation failed during {operation}: Provided encryption key {requested_key_arn} is \
+         missing required kms:CreateGrant permission."
+    )
+}
 
 /// The `KeySpec` of a symmetric encryption key, the one kind a data key can be drawn from
 /// (source: the key service's `KeySpec` enum, `smithy_query(query="shape",shape="KeySpec")`).
@@ -226,8 +231,8 @@ fn text(body: &Value, member: &str) -> String {
 enum Outcome {
     /// The memory is created, and the key carries the grant it needs.
     Created,
-    /// The create is refused with the fixed sentence of the class the key failed.
-    Refused(&'static str),
+    /// The create is refused: the key is one the grant the memory needs could not be taken on.
+    Refused,
 }
 
 /// One row of the table: a key of some kind, in some state, and what a create naming it must
@@ -247,7 +252,8 @@ struct Row {
 /// RULE: a memory is created under a customer managed key only when AWS KMS reports a key its
 /// envelope encryption could use — a symmetric encryption key whose state admits cryptographic
 /// use — and every other key refuses the create with the operation's modelled validation error,
-/// stating the fixed sentence of the class the key failed, and leaves no memory behind.
+/// stating the one sentence this family words a key it could not take the memory's grant on,
+/// naming the key the request carried, and leaves no memory behind.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_a_usable_symmetric_encryption_key_encrypts_a_memory() {
     let rows: Vec<Row> = vec![
@@ -265,7 +271,7 @@ async fn only_a_usable_symmetric_encryption_key_encrypts_a_memory() {
             key_spec: SYMMETRIC_DEFAULT,
             key_usage: "ENCRYPT_DECRYPT",
             moves: &[("DisableKey", "{}")],
-            outcome: Outcome::Refused(KEY_IN_INVALID_STATE),
+            outcome: Outcome::Refused,
         },
         Row {
             case: "a key whose deletion is scheduled",
@@ -273,7 +279,7 @@ async fn only_a_usable_symmetric_encryption_key_encrypts_a_memory() {
             key_spec: SYMMETRIC_DEFAULT,
             key_usage: "ENCRYPT_DECRYPT",
             moves: &[("ScheduleKeyDeletion", r#"{"PendingWindowInDays": 7}"#)],
-            outcome: Outcome::Refused(KEY_IN_INVALID_STATE),
+            outcome: Outcome::Refused,
         },
         Row {
             case: "an RSA key pair, whose material no data key is drawn from",
@@ -281,7 +287,7 @@ async fn only_a_usable_symmetric_encryption_key_encrypts_a_memory() {
             key_spec: "RSA_2048",
             key_usage: "ENCRYPT_DECRYPT",
             moves: &[],
-            outcome: Outcome::Refused(ONLY_SYMMETRIC_KEYS_SUPPORTED),
+            outcome: Outcome::Refused,
         },
         Row {
             case: "an elliptic-curve key pair",
@@ -289,7 +295,7 @@ async fn only_a_usable_symmetric_encryption_key_encrypts_a_memory() {
             key_spec: "ECC_NIST_P384",
             key_usage: "SIGN_VERIFY",
             moves: &[],
-            outcome: Outcome::Refused(ONLY_SYMMETRIC_KEYS_SUPPORTED),
+            outcome: Outcome::Refused,
         },
         Row {
             case: "a MAC key, which is symmetric but authenticates rather than encrypts",
@@ -297,7 +303,7 @@ async fn only_a_usable_symmetric_encryption_key_encrypts_a_memory() {
             key_spec: "HMAC_256",
             key_usage: "GENERATE_VERIFY_MAC",
             moves: &[],
-            outcome: Outcome::Refused(ONLY_SYMMETRIC_KEYS_SUPPORTED),
+            outcome: Outcome::Refused,
         },
     ];
 
@@ -332,13 +338,14 @@ async fn only_a_usable_symmetric_encryption_key_encrypts_a_memory() {
                     row.case
                 );
             }
-            Outcome::Refused(expected) => {
+            Outcome::Refused => {
                 assert_eq!(
                     (status, error_code(&answered).as_str()),
                     (400, "ValidationException"),
                     "case {:?}: expected HTTP 400 ValidationException, got {status} ({answered})",
                     row.case
                 );
+                let expected = key_grant_missing("CreateMemory", &key_arn);
                 assert_eq!(
                     text(&answered, "message"),
                     expected,
@@ -386,9 +393,13 @@ async fn a_disabled_key_is_refused_until_its_owner_enables_it() {
         (
             status,
             error_code(&answered).as_str(),
-            text(&answered, "message").as_str()
+            text(&answered, "message")
         ),
-        (400, "ValidationException", KEY_IN_INVALID_STATE),
+        (
+            400,
+            "ValidationException",
+            key_grant_missing("CreateMemory", &key_arn)
+        ),
         "case {case:?}: expected the disabled key to be refused, got {status} ({answered})"
     );
     assert!(
@@ -479,9 +490,10 @@ async fn a_memory_under_a_customer_key_holds_one_grant_naming_it() {
              context, got {grant}"
         );
         assert_eq!(
-            grant["Name"].as_str(),
-            memory_arn.rsplit('/').next(),
-            "case {case:?}: expected the grant to be named after the memory, got {grant}"
+            grant["Name"].as_str().map(|name| name
+                .ends_with(&format!("-{}", memory_arn.rsplit('/').next().unwrap_or_default()))),
+            Some(true),
+            "case {case:?}: expected the grant's name to end in the memory's id, got {grant}"
         );
         let mut operations: Vec<String> = grant["Operations"]
             .as_array()
@@ -544,4 +556,217 @@ async fn a_memory_under_a_customer_key_holds_one_grant_naming_it() {
             "case {case:?}: expected the grant to be retired with the memory"
         );
     }
+}
+
+/// One row of the refusal table: a key its envelope encryption cannot use, and how the request
+/// names it.
+struct UnusableKey {
+    case: &'static str,
+    /// The `KeySpec` and `KeyUsage` the key is created with.
+    key_spec: &'static str,
+    key_usage: &'static str,
+    /// The move its owner makes on the key after creating it, where the row makes one.
+    disable: Option<&'static str>,
+    /// Whether the create names the key through an ALIAS ARN rather than the key's own ARN.
+    through_alias: bool,
+    /// The memory name the row creates under, unique so no row meets another's conflict.
+    memory_name: &'static str,
+}
+
+/// RULE: a key this service's envelope encryption cannot use is one it could not take the
+/// memory's grant on, so every such create is refused in the ONE sentence that states exactly
+/// that, naming the key THE REQUEST carried — a caller matching on the refusal has one string to
+/// match, and an operator one named key and one permission to repair.
+///
+/// The rows differ along what makes the key unusable (its material, the state its owner put it
+/// in) and along how the request NAMES the key (the key's own ARN, and an alias ARN resolving to
+/// it — a `KeyId` form whose text is nothing the key itself reports), so what the sentence
+/// carries cannot be read off the resolved key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_unusable_key_is_refused_in_the_one_grant_sentence() {
+    let router = router();
+    let rows: [UnusableKey; 4] = [
+        UnusableKey {
+            case: "a signing key pair named by its ARN",
+            key_spec: "ECC_NIST_P256",
+            key_usage: "SIGN_VERIFY",
+            disable: None,
+            through_alias: false,
+            memory_name: "SigningKeyMemory",
+        },
+        UnusableKey {
+            case: "a key its owner turned off, named by its ARN",
+            key_spec: SYMMETRIC_DEFAULT,
+            key_usage: "ENCRYPT_DECRYPT",
+            disable: Some("DisableKey"),
+            through_alias: false,
+            memory_name: "TurnedOffKeyMemory",
+        },
+        UnusableKey {
+            case: "a signing key pair named through an alias",
+            key_spec: "RSA_4096",
+            key_usage: "SIGN_VERIFY",
+            disable: None,
+            through_alias: true,
+            memory_name: "AliasedSigningKeyMemory",
+        },
+        UnusableKey {
+            case: "a key its owner turned off, named through an alias",
+            key_spec: SYMMETRIC_DEFAULT,
+            key_usage: "ENCRYPT_DECRYPT",
+            disable: Some("DisableKey"),
+            through_alias: true,
+            memory_name: "AliasedTurnedOffKeyMemory",
+        },
+    ];
+    let mut stated: Vec<String> = Vec::new();
+    for (index, row) in rows.into_iter().enumerate() {
+        let UnusableKey {
+            case,
+            key_spec,
+            key_usage,
+            disable,
+            through_alias,
+            memory_name,
+        } = row;
+        let key_arn = created_key(&router, case, key_spec, key_usage).await;
+        let named = if through_alias {
+            let alias = format!("alias/the-memory-key-{index}");
+            kms_ok(
+                &router,
+                case,
+                "CreateAlias",
+                &json!({"AliasName": &alias, "TargetKeyId": &key_arn}),
+            )
+            .await;
+            // An alias ARN is one of the forms `KeyId` accepts, and it matches the
+            // `encryptionKeyArn` member's own ARN pattern.
+            format!(
+                "arn:aws:kms:{REGION}:{}:{alias}",
+                engine::emulator_account_id()
+            )
+        } else {
+            key_arn.clone()
+        };
+        if let Some(operation) = disable {
+            kms_ok(&router, case, operation, &json!({"KeyId": &key_arn})).await;
+        }
+
+        let (status, answered) = create_memory(&router, memory_name, Some(&named)).await;
+        let expected = key_grant_missing("CreateMemory", &named);
+        assert_eq!(
+            (
+                status,
+                error_code(&answered).as_str(),
+                text(&answered, "message")
+            ),
+            (400, "ValidationException", expected.clone()),
+            "case {case:?}: expected HTTP 400 ValidationException {expected:?}, got {status} \
+             ({answered})"
+        );
+        assert!(
+            listed_grants(&router, case, &key_arn).await.is_empty(),
+            "case {case:?}: a refused create must take no grant"
+        );
+        stated.push(text(&answered, "message").replace(&named, "<the key>"));
+    }
+    // One stable string for every unusable key: with the key the request named taken out, the
+    // sentences are identical, so a client can match on it whatever the key's fault.
+    assert!(
+        stated.windows(2).all(|pair| pair[0] == pair[1]),
+        "expected one sentence for every unusable key, got {stated:?}"
+    );
+    assert!(
+        listed_memories(&router).await.is_empty(),
+        "expected no memory from a refused create, got {:?}",
+        listed_memories(&router).await
+    );
+}
+
+/// RULE: the grant a memory holds on its key is NAMED after that memory — its trailing component
+/// is the memory's own id — so the grants on a key several memories share can each be attributed
+/// to the one memory holding it, and a per-memory retirement can be targeted by that name.
+///
+/// The rows are the memories sharing ONE key, which is the case a name has to separate: the
+/// grantee, the operations and the key are the same for all of them, and only the name and the
+/// resource constraint differ.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn grants_on_a_shared_key_are_named_after_the_memories_holding_them() {
+    let router = router();
+    let case = "three memories under one key";
+    let key_arn = created_key(&router, case, SYMMETRIC_DEFAULT, "ENCRYPT_DECRYPT").await;
+
+    let mut memory_ids: Vec<String> = Vec::new();
+    for name in ["SharedKeyFirst", "SharedKeySecond", "SharedKeyThird"] {
+        let (status, created) = create_memory(&router, name, Some(&key_arn)).await;
+        assert_eq!(
+            status, 202,
+            "case {case:?}: expected HTTP 202 from CreateMemory, got {status} ({created})"
+        );
+        memory_ids.push(text(&created["memory"], "id"));
+    }
+
+    let grants = listed_grants(&router, case, &key_arn).await;
+    assert_eq!(
+        grants.len(),
+        memory_ids.len(),
+        "case {case:?}: expected one grant per memory, got {grants:?}"
+    );
+    for memory_id in &memory_ids {
+        let own: Vec<&Value> = grants
+            .iter()
+            .filter(|grant| {
+                text(grant, "Name").ends_with(&format!("-{memory_id}"))
+                    && text(grant, "GranteePrincipal") == AGENTCORE_PRINCIPAL
+                    && text(grant, "RetiringPrincipal") == AGENTCORE_PRINCIPAL
+            })
+            .collect();
+        assert_eq!(
+            own.len(),
+            1,
+            "case {case:?}: expected exactly one grant named after {memory_id}, got {grants:?}"
+        );
+        let grant = own[0];
+        assert_eq!(
+            grant["Constraints"]["SourceArn"].as_str(),
+            Some(format!(
+                "arn:aws:bedrock-agentcore:{REGION}:{}:memory/{memory_id}",
+                engine::emulator_account_id()
+            ))
+            .as_deref(),
+            "case {case:?}: expected the grant named after {memory_id} to be confined to it, got \
+             {grant}"
+        );
+        let mut operations: Vec<String> = grant["Operations"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|operation| operation.as_str().map(str::to_string))
+            .collect();
+        operations.sort();
+        assert_eq!(
+            operations, GRANT_OPERATIONS,
+            "case {case:?}: expected the data-key operations the encryption needs, got {grant}"
+        );
+    }
+
+    // And the name is how ONE memory's authorization goes back: deleting it retires the grant
+    // named after it and leaves the others on the shared key.
+    let (status, answered) = delete_memory(&router, &memory_ids[0]).await;
+    assert_eq!(
+        status, 202,
+        "case {case:?}: expected HTTP 202 from DeleteMemory, got {status} ({answered})"
+    );
+    let left = listed_grants(&router, case, &key_arn).await;
+    assert_eq!(
+        left.len(),
+        memory_ids.len() - 1,
+        "case {case:?}: expected only the deleted memory's grant to be retired, got {left:?}"
+    );
+    assert!(
+        left.iter().all(|grant| !text(grant, "Name")
+            .ends_with(&format!("-{}", memory_ids[0]))),
+        "case {case:?}: expected the deleted memory's own grant to be gone, got {left:?}"
+    );
 }

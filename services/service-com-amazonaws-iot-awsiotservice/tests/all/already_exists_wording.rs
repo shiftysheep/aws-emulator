@@ -396,14 +396,32 @@ fn cases() -> Vec<Case> {
             identity: None,
         });
 
-        // A command: the commands plane shares the jobs plane's sentence.
+        // A command: the commands plane shares the jobs plane's sentence. A command of the
+        // `AWS-IoT` namespace carries the bytes its devices run, so both calls carry a
+        // payload: the create is refused without one.
         rows.push(Case {
             case: format!("CreateCommand on the existing command {id:?}"),
-            setup: vec![Call::new("PUT", format!("/commands/{id}"), Some(json!({})))],
+            setup: vec![Call::new(
+                "PUT",
+                format!("/commands/{id}"),
+                // A blob is base64 on the wire: this is `{"cmd":"reboot"}`.
+                Some(json!({
+                    "payload": {
+                        "content": "eyJjbWQiOiJyZWJvb3QifQ==",
+                        "contentType": "application/json",
+                    },
+                })),
+            )],
             retry: Call::new(
                 "PUT",
                 format!("/commands/{id}"),
-                Some(json!({ "description": "a second attempt" })),
+                Some(json!({
+                    "description": "a second attempt",
+                    "payload": {
+                        "content": "eyJjbWQiOiJyZWJvb3QifQ==",
+                        "contentType": "application/json",
+                    },
+                })),
             ),
             error_type: CONFLICT,
             message: format!("Command {id} already exists."),

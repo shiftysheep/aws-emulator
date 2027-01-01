@@ -402,6 +402,61 @@ impl MpaConfiguration {
             .as_ref()
             .filter(|request| request.is_pending() && request.due_decision(now).is_none())
     }
+
+    /// Whether a configuration request for `operation`, carrying `client_token`,
+    /// asking for `requested_team` and explained by `requester_comment`, may be
+    /// recorded on this configuration as of `now`.
+    ///
+    /// Idempotency is decided FIRST, so a retry of the very request that put the
+    /// account in its current state replays that record instead of conflicting
+    /// with itself — "if you retry a request with the same client token and the
+    /// same parameters, the operation returns the result of the original request
+    /// without an error and doesn't start new approval sessions. If you use the
+    /// same client token with different parameters, the operation returns a
+    /// ConflictException." Only then does the account's own state decide: "the
+    /// account can have only one pending configuration request at a time", which
+    /// this service's `ConflictException` documents by example.
+    ///
+    /// The ONE statement of that rule: `PutMpaConfiguration` and
+    /// `DeleteMpaConfiguration` both decide admission through it, each keeping
+    /// only the shaping of its own replayed answer and the mapping into its own
+    /// operation's error enum — so the order of the two refusals, and the payload
+    /// each carries, change here alone and cannot drift between the two
+    /// operations.
+    pub fn admit_request(
+        &self,
+        operation: &str,
+        requested_team: Option<&MpaTeam>,
+        client_token: Option<&str>,
+        requester_comment: Option<&str>,
+        now: SystemTime,
+    ) -> Result<MpaRequestAdmission<'_>, ConflictException> {
+        if let (Some(token), Some(request)) = (client_token, self.request.as_ref()) {
+            if request.replays(operation, token, requested_team, requester_comment) {
+                return Ok(MpaRequestAdmission::Replay(request));
+            }
+            if request.carries_token(token) {
+                return Err(client_token_reused());
+            }
+        }
+        if let Some(pending) = self.pending_request(now) {
+            return Err(configuration_request_pending(&pending.operation));
+        }
+        Ok(MpaRequestAdmission::Record)
+    }
+}
+
+/// What [`MpaConfiguration::admit_request`] answers a configuration operation
+/// whose request the account's state does not refuse.
+#[derive(Debug)]
+pub enum MpaRequestAdmission<'a> {
+    /// The call is a RETRY of the request already recorded: the operation
+    /// answers that record — shaped into its own output — and starts no further
+    /// approval session.
+    Replay(&'a MpaConfigurationRequest),
+    /// Nothing is in the way: the operation may start its sessions and record
+    /// the request it asks for.
+    Record,
 }
 
 /// The approval session `AcceptPrimaryEmailUpdate` starts when the account is

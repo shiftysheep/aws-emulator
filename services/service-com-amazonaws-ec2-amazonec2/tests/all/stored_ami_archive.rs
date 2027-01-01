@@ -30,12 +30,17 @@
 //! 5. THE RESTORED AMI'S NAME IS UNIQUE IN THE REGION: a restore that names none takes the
 //!    archived AMI's name, so one made while that AMI still holds the name is refused
 //!    `InvalidAMIName.Duplicate` — and nothing is minted — while a free name, and the archived
-//!    name once its holder is deregistered, are accepted.
+//!    name once its holder is deregistered, are accepted;
+//! 6. AN ARCHIVE CARRIES THE AMI'S AND ITS SNAPSHOTS' TAGS: the AMI a restore mints reports the
+//!    user tags the archived AMI carried and each snapshot it mints reports the ones the
+//!    snapshot its device was archived from carried, with the restore's own `TagSpecifications`
+//!    added to them — whichever plane holds the archived snapshot's record — while the archived
+//!    AMI and snapshot keep exactly the tags they had.
 //!
 //! Each table row is a distinct input along what the rules generalise over — which bucket,
 //! which AMI, whether the object is still there, how many blocks the AMI's snapshot holds,
-//! which tag text the store names, and which name the restore asks for — so no row is the
-//! specification.
+//! which tag text the store names, which name the restore asks for, and which tags each
+//! resource carried or the restore asked for — so no row is the specification.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -176,13 +181,32 @@ impl Emulator {
     /// reported `completed` by EC2 — built through the plane that serves a block, so the data
     /// the archive below carries is data something really wrote.
     async fn given_snapshot(&self, case: &str, indices: &[i32]) -> String {
+        self.given_snapshot_with_tags(case, indices, &[]).await
+    }
+
+    /// [`Self::given_snapshot`], carrying `tags` — written by the create that mints the
+    /// snapshot (`StartSnapshotRequest$Tags`, "the tags to apply to the snapshot"), so the tags
+    /// are on the snapshot's own record rather than put there by this suite.
+    async fn given_snapshot_with_tags(
+        &self,
+        case: &str,
+        indices: &[i32],
+        tags: &[(&str, &str)],
+    ) -> String {
+        let mut start = ::serde_json::json!({ "VolumeSize": 1 });
+        if !tags.is_empty() {
+            start["Tags"] = ::serde_json::Value::Array(
+                tags.iter()
+                    .map(|(key, value)| ::serde_json::json!({ "Key": key, "Value": value }))
+                    .collect(),
+            );
+        }
         let (status, _, body) = self
             .ebs(
                 "POST",
                 "/snapshots",
                 &[("content-type", "application/json".to_string())],
-                ::serde_json::to_vec(&::serde_json::json!({ "VolumeSize": 1 }))
-                    .expect("a serializable StartSnapshot body"),
+                ::serde_json::to_vec(&start).expect("a serializable StartSnapshot body"),
             )
             .await;
         assert_eq!(
@@ -245,18 +269,109 @@ impl Emulator {
 
         // The snapshot's state is observed through the read that reports it, polled until the
         // seal has landed.
+        self.snapshot_reaching_completed(case, &snapshot_id).await;
+        snapshot_id
+    }
+
+    /// Register one AMI of the account whose root device restores from `snapshot_id`, through
+    /// EC2's own `RegisterImage`.
+    async fn given_image(&self, case: &str, name: &str, snapshot_id: &str) -> String {
+        self.given_image_with_tags(case, name, snapshot_id, &[])
+            .await
+    }
+
+    /// [`Self::given_image`], carrying `tags` — applied by the register that mints the AMI
+    /// ("the tags to apply to the AMI", `RegisterImageRequest$TagSpecifications`), so they are
+    /// the image's own user tags.
+    async fn given_image_with_tags(
+        &self,
+        case: &str,
+        name: &str,
+        snapshot_id: &str,
+        tags: &[(&str, &str)],
+    ) -> String {
+        let mut params = vec![
+            param("Name", name),
+            param("Architecture", "x86_64"),
+            param("VirtualizationType", "hvm"),
+            param("RootDeviceName", ROOT_DEVICE),
+            param("BlockDeviceMapping.1.DeviceName", ROOT_DEVICE),
+            param("BlockDeviceMapping.1.Ebs.SnapshotId", snapshot_id),
+        ];
+        if !tags.is_empty() {
+            params.push(param("TagSpecification.1.ResourceType", "image"));
+            for (index, (key, value)) in tags.iter().enumerate() {
+                let at = index + 1;
+                params.push(param(&format!("TagSpecification.1.Tag.{at}.Key"), key));
+                params.push(param(&format!("TagSpecification.1.Tag.{at}.Value"), value));
+            }
+        }
+        let body = self.ec2_ok(case, "RegisterImage", &params).await;
+        element(&body, "imageId")
+            .unwrap_or_else(|| panic!("case {case:?}: RegisterImage reported no imageId: {body}"))
+    }
+
+    /// A snapshot whose record THIS service holds, tagged by the create that minted it and
+    /// holding the blocks of `source`: a volume restored from `source`, and `ec2:CreateSnapshot`
+    /// of that volume.
+    ///
+    /// The other half of where a snapshot's record can live ([`Self::given_snapshot_with_tags`]
+    /// makes one the EBS direct APIs hold), so the archive is driven over both.
+    async fn given_control_plane_snapshot(
+        &self,
+        case: &str,
+        source: &str,
+        tags: &[(&str, &str)],
+    ) -> String {
+        let zone = ec2::state::availability_zones_in_region(REGION)
+            .first()
+            .map(|zone| zone.zone_name.clone())
+            .unwrap_or_else(|| panic!("case {case:?}: the Region publishes a zone"));
+        let body = self
+            .ec2_ok(
+                case,
+                "CreateVolume",
+                &[
+                    param("AvailabilityZone", &zone),
+                    param("SnapshotId", source),
+                ],
+            )
+            .await;
+        let volume_id = element(&body, "volumeId")
+            .unwrap_or_else(|| panic!("case {case:?}: CreateVolume reported no volumeId: {body}"));
+
+        let mut params = vec![param("VolumeId", &volume_id)];
+        if !tags.is_empty() {
+            params.push(param("TagSpecification.1.ResourceType", "snapshot"));
+            for (index, (key, value)) in tags.iter().enumerate() {
+                let at = index + 1;
+                params.push(param(&format!("TagSpecification.1.Tag.{at}.Key"), key));
+                params.push(param(&format!("TagSpecification.1.Tag.{at}.Value"), value));
+            }
+        }
+        let body = self.ec2_ok(case, "CreateSnapshot", &params).await;
+        let snapshot_id = element(&body, "snapshotId").unwrap_or_else(|| {
+            panic!("case {case:?}: CreateSnapshot reported no snapshotId: {body}")
+        });
+        self.snapshot_reaching_completed(case, &snapshot_id).await;
+        snapshot_id
+    }
+
+    /// Wait until `DescribeSnapshots` reports `snapshot_id` as `completed`, which is the state
+    /// the clock owes a snapshot that was just created.
+    async fn snapshot_reaching_completed(&self, case: &str, snapshot_id: &str) {
         let deadline = Instant::now() + POLL_BUDGET;
         loop {
             let body = self
                 .ec2_ok(
                     case,
                     "DescribeSnapshots",
-                    &[param("SnapshotId.1", &snapshot_id)],
+                    &[param("SnapshotId.1", snapshot_id)],
                 )
                 .await;
             let reported = element(&body, "status").unwrap_or_default();
             if reported == "completed" {
-                break;
+                return;
             }
             assert!(
                 Instant::now() < deadline,
@@ -265,28 +380,6 @@ impl Emulator {
             );
             ::tokio::time::sleep(TRANSITION_DELAY).await;
         }
-        snapshot_id
-    }
-
-    /// Register one AMI of the account whose root device restores from `snapshot_id`, through
-    /// EC2's own `RegisterImage`.
-    async fn given_image(&self, case: &str, name: &str, snapshot_id: &str) -> String {
-        let body = self
-            .ec2_ok(
-                case,
-                "RegisterImage",
-                &[
-                    param("Name", name),
-                    param("Architecture", "x86_64"),
-                    param("VirtualizationType", "hvm"),
-                    param("RootDeviceName", ROOT_DEVICE),
-                    param("BlockDeviceMapping.1.DeviceName", ROOT_DEVICE),
-                    param("BlockDeviceMapping.1.Ebs.SnapshotId", snapshot_id),
-                ],
-            )
-            .await;
-        element(&body, "imageId")
-            .unwrap_or_else(|| panic!("case {case:?}: RegisterImage reported no imageId: {body}"))
     }
 
     /// One `CreateStoreImageTask` for `image_id` into `bucket`, carrying `tags` as its
@@ -382,11 +475,59 @@ impl Emulator {
     /// One `CreateRestoreImageTask` over `bucket`/`key`, naming `name` where the row asks for
     /// one.
     async fn restore(&self, bucket: &str, key: &str, name: Option<&str>) -> (u16, String) {
+        self.restore_with_tags(bucket, key, name, &[], &[]).await
+    }
+
+    /// [`Self::restore`], asking for `image_tags` on the AMI and `snapshot_tags` on the
+    /// snapshots through "the tags to apply to the AMI and snapshots on restoration"
+    /// (`CreateRestoreImageTaskRequest$TagSpecifications`).
+    async fn restore_with_tags(
+        &self,
+        bucket: &str,
+        key: &str,
+        name: Option<&str>,
+        image_tags: &[(&str, &str)],
+        snapshot_tags: &[(&str, &str)],
+    ) -> (u16, String) {
         let mut params = vec![param("Bucket", bucket), param("ObjectKey", key)];
         if let Some(name) = name {
             params.push(param("Name", name));
         }
+        let mut specification = 0usize;
+        for (resource_type, tags) in [("image", image_tags), ("snapshot", snapshot_tags)] {
+            if tags.is_empty() {
+                continue;
+            }
+            specification += 1;
+            params.push(param(
+                &format!("TagSpecification.{specification}.ResourceType"),
+                resource_type,
+            ));
+            for (index, (key, value)) in tags.iter().enumerate() {
+                let at = index + 1;
+                params.push(param(
+                    &format!("TagSpecification.{specification}.Tag.{at}.Key"),
+                    key,
+                ));
+                params.push(param(
+                    &format!("TagSpecification.{specification}.Tag.{at}.Value"),
+                    value,
+                ));
+            }
+        }
         self.ec2_call("CreateRestoreImageTask", &params).await
+    }
+
+    /// The user tags `DescribeSnapshots` reports for `snapshot_id`.
+    async fn snapshot_tags(&self, case: &str, snapshot_id: &str) -> Vec<(String, String)> {
+        let body = self
+            .ec2_ok(
+                case,
+                "DescribeSnapshots",
+                &[param("SnapshotId.1", snapshot_id)],
+            )
+            .await;
+        reported_tags(case, &body)
     }
 
     /// The `DescribeImages` body for `image_id` once its state is `available`, polled until it
@@ -509,6 +650,26 @@ fn root_snapshot_of(case: &str, body: &str) -> String {
         .filter_map(|node| child_text(node, "snapshotId"))
         .next()
         .unwrap_or_else(|| panic!("case {case:?}: the AMI reports no root snapshot: {body}"))
+}
+
+/// The user tags the one resource an ec2Query report carries reports, as `(key, value)` pairs
+/// in the order the `tagSet` lists them.
+///
+/// Read off the body's own `tagSet` — the element every EC2 report writes a resource's "tags
+/// assigned to" it into — so what a test asserts on is what a client reads.
+fn reported_tags(case: &str, body: &str) -> Vec<(String, String)> {
+    let parsed = document(case, body);
+    parsed
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "tagSet")
+        .flat_map(|set| set.children().filter(roxmltree::Node::is_element))
+        .map(|tag| {
+            (
+                child_text(tag, "key").unwrap_or_default(),
+                child_text(tag, "value").unwrap_or_default(),
+            )
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -1035,5 +1196,237 @@ async fn a_restore_is_refused_for_a_name_an_ami_of_the_region_already_carries() 
         Some(source_name),
         "case {case:?}: a restore that names no AMI takes the archived AMI's name, got \
          {described}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// RULE 6: an archive carries the AMI's and its snapshots' tags
+// ---------------------------------------------------------------------------
+
+/// One row of the tag round trip: what the AMI and the snapshot its device restores from were
+/// tagged with before the store, what the restore asks for on each kind, and what the restored
+/// AMI and the snapshot it mints must report.
+#[derive(Debug)]
+struct TagRow {
+    case: &'static str,
+    archived_image_tags: &'static [(&'static str, &'static str)],
+    archived_snapshot_tags: &'static [(&'static str, &'static str)],
+    requested_image_tags: &'static [(&'static str, &'static str)],
+    requested_snapshot_tags: &'static [(&'static str, &'static str)],
+    expected_image_tags: &'static [(&'static str, &'static str)],
+    expected_snapshot_tags: &'static [(&'static str, &'static str)],
+}
+
+/// `(key, value)` pairs as the reports carry them.
+fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .collect()
+}
+
+/// A restored AMI and its new snapshot carry the tags they were archived with, plus whatever
+/// the restore's own `TagSpecifications` asked for.
+#[tokio::test]
+async fn a_restored_ami_and_its_snapshot_carry_the_tags_they_were_archived_with() {
+    let emulator = Emulator::new();
+    let bucket = "ami-archive-restored-tags";
+    emulator.given_bucket("the destination bucket", bucket).await;
+
+    // The rows differ along HOW MANY tags each resource carried when it was archived and WHAT
+    // the restore asks for beside them: nothing, a key the archive did not carry, a key it did,
+    // and a resource that carried none at all.
+    let rows: [TagRow; 5] = [
+        TagRow {
+            case: "both the AMI and its snapshot tagged, the restore asking for nothing",
+            archived_image_tags: &[("owner", "platform"), ("release", "r42")],
+            archived_snapshot_tags: &[("layer", "root-disk")],
+            requested_image_tags: &[],
+            requested_snapshot_tags: &[],
+            expected_image_tags: &[("owner", "platform"), ("release", "r42")],
+            expected_snapshot_tags: &[("layer", "root-disk")],
+        },
+        TagRow {
+            case: "the restore adding a tag of its own to each kind",
+            archived_image_tags: &[("release", "r42")],
+            archived_snapshot_tags: &[("layer", "root-disk")],
+            requested_image_tags: &[("restored", "yes")],
+            requested_snapshot_tags: &[("restored", "yes")],
+            expected_image_tags: &[("release", "r42"), ("restored", "yes")],
+            expected_snapshot_tags: &[("layer", "root-disk"), ("restored", "yes")],
+        },
+        TagRow {
+            case: "the restore naming a key the archive already carried",
+            archived_image_tags: &[("release", "r41"), ("owner", "platform")],
+            archived_snapshot_tags: &[("layer", "root-disk")],
+            requested_image_tags: &[("release", "r42")],
+            requested_snapshot_tags: &[("layer", "data-disk")],
+            expected_image_tags: &[("release", "r42"), ("owner", "platform")],
+            expected_snapshot_tags: &[("layer", "data-disk")],
+        },
+        TagRow {
+            case: "neither resource tagged, and the restore asking for nothing",
+            archived_image_tags: &[],
+            archived_snapshot_tags: &[],
+            requested_image_tags: &[],
+            requested_snapshot_tags: &[],
+            expected_image_tags: &[],
+            expected_snapshot_tags: &[],
+        },
+        TagRow {
+            case: "only the snapshot tagged, the restore tagging only the AMI",
+            archived_image_tags: &[],
+            archived_snapshot_tags: &[("cost:center", "team/platform+eu")],
+            requested_image_tags: &[("restored", "yes")],
+            requested_snapshot_tags: &[],
+            expected_image_tags: &[("restored", "yes")],
+            expected_snapshot_tags: &[("cost:center", "team/platform+eu")],
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        let case = row.case;
+        let snapshot_id = emulator
+            .given_snapshot_with_tags(case, &[0], row.archived_snapshot_tags)
+            .await;
+        let source_name = format!("archive-restored-tags-{index}");
+        let image_id = emulator
+            .given_image_with_tags(case, &source_name, &snapshot_id, row.archived_image_tags)
+            .await;
+        let (status, body) = emulator.store(&image_id, bucket, &[]).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the store must be accepted, got {status} with {body}"
+        );
+        let task = emulator
+            .task_reaching(case, &image_id, STORE_TASK_STATE_COMPLETED)
+            .await;
+
+        let restored_name = format!("{source_name}-restored");
+        let (status, body) = emulator
+            .restore_with_tags(
+                &task.bucket,
+                &task.object_key,
+                Some(&restored_name),
+                row.requested_image_tags,
+                row.requested_snapshot_tags,
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the restore must be accepted, got {status} with {body}"
+        );
+        let restored = element(&body, "imageId")
+            .unwrap_or_else(|| panic!("case {case:?}: the restore reported no imageId: {body}"));
+
+        // The restored AMI's own tags, read back through the report that answers for them.
+        let described = emulator.image_reaching_available(case, &restored).await;
+        let reported = reported_tags(case, &described);
+        assert_eq!(
+            reported,
+            owned(row.expected_image_tags),
+            "case {case:?}: expected the restored AMI to report {:?}, got {reported:?} in \
+             {described}",
+            owned(row.expected_image_tags)
+        );
+
+        // And the snapshot it minted for the archived device.
+        let restored_snapshot = root_snapshot_of(case, &described);
+        assert_ne!(
+            restored_snapshot, snapshot_id,
+            "case {case:?}: the restored AMI restores from a snapshot of its own"
+        );
+        let reported = emulator.snapshot_tags(case, &restored_snapshot).await;
+        assert_eq!(
+            reported,
+            owned(row.expected_snapshot_tags),
+            "case {case:?}: expected the restored snapshot to report {:?}, got {reported:?}",
+            owned(row.expected_snapshot_tags)
+        );
+
+        // A restore tags the resources it MINTS: the archived AMI and the snapshot it was made
+        // of still carry exactly what they carried before.
+        let archived = emulator
+            .ec2_ok(case, "DescribeImages", &[param("ImageId.1", &image_id)])
+            .await;
+        let reported = reported_tags(case, &archived);
+        assert_eq!(
+            reported,
+            owned(row.archived_image_tags),
+            "case {case:?}: the archived AMI's own tags are unchanged, got {reported:?}"
+        );
+        let reported = emulator.snapshot_tags(case, &snapshot_id).await;
+        assert_eq!(
+            reported,
+            owned(row.archived_snapshot_tags),
+            "case {case:?}: the archived snapshot's own tags are unchanged, got {reported:?}"
+        );
+    }
+}
+
+/// The same rule where the archived snapshot's record is THIS service's own rather than the EBS
+/// direct APIs': the tags the create put on it come back on the snapshot the restore mints.
+#[tokio::test]
+async fn a_restore_brings_back_the_tags_of_a_snapshot_this_service_holds_the_record_of() {
+    let emulator = Emulator::new();
+    let case = "an AMI over a snapshot the control plane holds the record of";
+    let bucket = "ami-archive-control-plane-tags";
+    emulator.given_bucket(case, bucket).await;
+
+    let archived_snapshot_tags = [("layer", "root-disk"), ("owner", "platform")];
+    let archived_image_tags = [("release", "r42")];
+    let source = emulator.given_snapshot(case, &[0, 2]).await;
+    let snapshot_id = emulator
+        .given_control_plane_snapshot(case, &source, &archived_snapshot_tags)
+        .await;
+    let image_id = emulator
+        .given_image_with_tags(
+            case,
+            "archive-control-plane-tags",
+            &snapshot_id,
+            &archived_image_tags,
+        )
+        .await;
+
+    let (status, body) = emulator.store(&image_id, bucket, &[]).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the store must be accepted, got {status} with {body}"
+    );
+    let task = emulator
+        .task_reaching(case, &image_id, STORE_TASK_STATE_COMPLETED)
+        .await;
+
+    let (status, body) = emulator
+        .restore_with_tags(
+            &task.bucket,
+            &task.object_key,
+            Some("archive-control-plane-tags-restored"),
+            &[],
+            &[("restored", "yes")],
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the restore must be accepted, got {status} with {body}"
+    );
+    let restored = element(&body, "imageId")
+        .unwrap_or_else(|| panic!("case {case:?}: the restore reported no imageId: {body}"));
+    let described = emulator.image_reaching_available(case, &restored).await;
+    let reported = reported_tags(case, &described);
+    assert_eq!(
+        reported,
+        owned(&archived_image_tags),
+        "case {case:?}: expected the restored AMI to report {:?}, got {reported:?} in {described}",
+        owned(&archived_image_tags)
+    );
+
+    let restored_snapshot = root_snapshot_of(case, &described);
+    let reported = emulator.snapshot_tags(case, &restored_snapshot).await;
+    assert_eq!(
+        reported,
+        owned(&[("layer", "root-disk"), ("owner", "platform"), ("restored", "yes")]),
+        "case {case:?}: expected the restored snapshot to carry the archived tags and the \
+         requested one, got {reported:?}"
     );
 }

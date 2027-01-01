@@ -380,19 +380,6 @@ pub fn check_field_index_policy_document(document: &str) -> Result<Vec<IndexedFi
     Ok(indexed)
 }
 
-/// The fields CloudWatch Logs indexes for every log group WITHOUT one being asked for, which
-/// `FieldIndex$indexCategory` reports as `DEFAULT`: "Fields that CloudWatch Logs indexes by
-/// default. Examples include `@logStream` and `@data_format`"
-/// (`smithy_query(query="shape",shape="FieldIndex")`). They are the generated fields of a log
-/// event rather than values a document names, which is why no index policy can add or remove
-/// one and why they "are not counted towards your field index quota"
-/// ([`MAX_INDEX_POLICY_FIELDS`]).
-///
-/// The two the model NAMES, which is as much of that category as it states: the sentence gives
-/// examples rather than the whole set, so this is the documented part of it and not an
-/// authoritative list — a field AWS indexes by default and the model does not name belongs
-/// here once something states it.
-pub const DEFAULT_FIELD_INDEXES: [&str; 2] = ["@logStream", "@data_format"];
 /// One field index a log group HELD and holds no longer — what `FieldIndex$indexCategory`
 /// reports as `INACTIVE`: "Fields that CloudWatch Logs indexed before but does not index now.
 /// This happens if you remove a field from the field index policy".

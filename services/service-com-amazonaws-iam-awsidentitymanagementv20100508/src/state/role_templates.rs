@@ -639,7 +639,11 @@ impl PublishedRoleTemplate {
 /// reserves for service roles and carrying the service's backup and restore policies, with
 /// the trust policy's source-account condition rendered for the account the service acts
 /// for. For `iam.amazonaws.com` it is the power-user role: `PowerUserAccess` at the account
-/// root, trusted by the service principal the request names. For [`RDS_SERVICE_PRINCIPAL`] it
+/// root, trusted by the service principal the request names. For `cognito-sync.amazonaws.com`
+/// it is the identity-pool push-synchronization role: the Amazon Cognito Sync principal in the
+/// trust policy and, embedded in the role, the Amazon SNS endpoint and publish permissions the
+/// service's "Push synchronization" page writes for the role it assumes. For
+/// [`RDS_SERVICE_PRINCIPAL`] it
 /// is the snapshot-export role: the export principal in the trust policy and, embedded in the
 /// role, the bucket permissions the "Exporting DB snapshot data to Amazon S3" page writes for
 /// the bucket the acquisition names. For `secretsmanager.amazonaws.com` it is the rotation
@@ -706,6 +710,83 @@ pub const PUBLISHED_ROLE_TEMPLATES: &[PublishedRoleTemplate] = &[
         // AWS Backup grants its default service role its permissions through the two managed
         // policies the service maintains for it, so the template embeds no inline policy.
         inline_policies: &[],
+    },
+    PublishedRoleTemplate {
+        managed_by_value: "cognito-sync.amazonaws.com",
+        template_name: "AmazonCognitoIdentityPoolPushSynchronizationRoleTemplate",
+        major_version: 1,
+        minor_version: 0,
+        template_version_id: "AVTA6ZQN3TKJYRWUL5CVP",
+        description: "Service role that lets Amazon Cognito Sync deliver push synchronization notifications through Amazon SNS to the devices registered in an identity pool on your behalf",
+        role_name_pattern: "@{RoleName}",
+        // The push-synchronization role is one Amazon Cognito assumes itself, so it is filed
+        // under the path AWS reserves for service roles — the same path the other
+        // service-role templates here publish.
+        role_path_pattern: "/service-role/",
+        // The publishing service states no description pattern for this template, so the
+        // roles it creates carry none.
+        role_description_pattern: None,
+        // Push synchronization is run by Amazon Cognito Sync itself, which is the one
+        // principal the roles created from this template trust.
+        assume_role_policy_document_template: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"cognito-sync.amazonaws.com"},"Action":"sts:AssumeRole"}]}"#,
+        // The push-synchronization permissions name the very platform applications the
+        // acquisition parameterises, so they are published as an inline policy rather than as
+        // a managed one.
+        managed_policy_arns: &[],
+        max_session_duration: DEFAULT_MAX_SESSION_DURATION_SECONDS,
+        parameters: &[
+            PublishedTemplateParameter {
+                name: "RoleName",
+                parameter_type: "String",
+                description: "Name of the push synchronization role to create",
+                is_required: true,
+                default_value: None,
+                immutable: false,
+            },
+            PublishedTemplateParameter {
+                name: "accountId",
+                parameter_type: "String",
+                description: "Account whose identity pool the service synchronizes",
+                is_required: false,
+                default_value: None,
+                immutable: false,
+            },
+            PublishedTemplateParameter {
+                name: "platformApplications",
+                // "The data type of the parameter. Valid values are String, StringList,
+                // Number, NumberList, Arn, and ArnList" (`ParameterDefinition$Type`): an
+                // identity pool registers the several platform applications it pushes through,
+                // each named by its Amazon SNS resource path (`app/<platform>/<name>`) rather
+                // than by a whole ARN, which is the type the publisher declares.
+                parameter_type: "StringList",
+                description: "Amazon SNS platform applications the service publishes the synchronization notification through",
+                is_required: false,
+                // A caller that names no platform application leaves the publish grant over
+                // every one the service reaches on its behalf.
+                default_value: Some("*"),
+                immutable: false,
+            },
+            PublishedTemplateParameter {
+                name: "region",
+                parameter_type: "String",
+                description: "Region whose Amazon SNS endpoint the service publishes the notification through",
+                // Push synchronization runs wherever the identity pool's devices registered,
+                // so a caller that names no Region leaves the grant over every Region the
+                // notification can be published from.
+                is_required: false,
+                default_value: None,
+                immutable: false,
+            },
+        ],
+        // The permissions Amazon Cognito Sync needs of the role it assumes: reading and
+        // writing a registered device endpoint's attributes and publishing the
+        // synchronization notification to it, over the Amazon SNS platform applications the
+        // acquisition names, in the account and Region it names — which is why the template
+        // defines those three parameters beside the role's own name.
+        inline_policies: &[PublishedInlinePolicyTemplate {
+            policy_name: "CognitoIdentityPool_PushSynchronization",
+            policy_document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["sns:GetEndpointAttributes","sns:SetEndpointAttributes","sns:Publish"],"Resource":"arn:aws:sns:@{region}:@{accountId}:@{platformApplications}"}]}"#,
+        }],
     },
     PublishedRoleTemplate {
         managed_by_value: "iam.amazonaws.com",

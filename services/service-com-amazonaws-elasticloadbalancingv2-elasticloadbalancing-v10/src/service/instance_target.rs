@@ -35,6 +35,13 @@
 //! computed by its own service from what it holds, exactly as an instance's is computed by
 //! Amazon EC2.
 //!
+//! And an `ip` registration may name no workload at all but an address one of an INTERFACE VPC
+//! ENDPOINT's own endpoint network interfaces holds, which is a connection that arrives AT that
+//! endpoint and is answered by the service the endpoint reaches — one hop, made over the
+//! in-process transport, which [`super::endpoint_target`] states in full. It is asked only where
+//! no workload of this emulator is listening at the address, because an address a service
+//! published a workload's own server at is that workload's whatever else holds it.
+//!
 //! WHICH server stands behind a registration and what it answers is read through the one
 //! reading of it this crate has ([`crate::state::target_servers`]), shared with the periodic
 //! HEALTH CHECK of that same registration — so the request a client is answered and the check
@@ -50,7 +57,8 @@
 //! A registration this emulator has no server behind on that port is a target that REFUSES the
 //! connection the load balancer opens — the address is there and nothing accepts on that port —
 //! which is [`super::data_plane::TARGET_UNREACHABLE_STATUS`]: a target that is neither an
-//! instance of this account nor an address a workload of another service is listening at, an
+//! instance of this account, nor an address a workload of another service is listening at, nor an
+//! address an interface VPC endpoint of this account answers on, an
 //! instance whose guest is not up, and one running nothing on the port the registration receives
 //! traffic on. The body it carries is the load balancer's own error page
 //! ([`super::generated_error_page`]), which is what attributes the answer to the load balancer
@@ -66,6 +74,8 @@
 //! the connection timeout that ends it, which is the very condition the checks of such a
 //! registration report as having timed out (`crate::state::target_health`). Either way the
 //! client is answered the load balancer's own status and never the target's response.
+
+use ::smithy_server_runtime::OperationContext;
 
 use super::data_plane::{
     DataPlaneRequest, Served, TARGET_CONNECTION_TIMEOUT_STATUS, TARGET_UNREACHABLE_STATUS,
@@ -125,12 +135,14 @@ pub(super) struct Forwarded {
 /// own access log carries for the request ([`super::access_logs`]): the `forward` it performed,
 /// the target group it went to, the status the TARGET answered where it answered one, and how
 /// long the target took.
-pub(super) fn served<Eng: Send + Sync + 'static>(
+pub(super) async fn served<Eng: Send + Sync + 'static>(
     engine: &Eng,
+    ctx: &OperationContext<'_>,
     forwarded: &Forwarded,
     request: &DataPlaneRequest,
+    body: Option<&[u8]>,
 ) -> Served {
-    let mut served = proxied(engine, forwarded, request);
+    let mut served = proxied(engine, ctx, forwarded, request, body).await;
     served
         .observed
         .actions
@@ -140,10 +152,12 @@ pub(super) fn served<Eng: Send + Sync + 'static>(
 }
 
 /// The hop itself: the target's own answer, as the server it runs produced it.
-fn proxied<Eng: Send + Sync + 'static>(
+async fn proxied<Eng: Send + Sync + 'static>(
     engine: &Eng,
+    ctx: &OperationContext<'_>,
     forwarded: &Forwarded,
     request: &DataPlaneRequest,
+    body: Option<&[u8]>,
 ) -> Served {
     let Some(port) = forwarded.port else {
         // A registration with no port at all names nothing to connect to: neither the target
@@ -214,8 +228,32 @@ fn proxied<Eng: Send + Sync + 'static>(
         &request.request_target(),
         opened_from.as_deref(),
     )
-    .map(|answered| answered.answer);
-    let Some(answered) = answered else {
+    .map(|answered| Served {
+        status: answered.answer.status,
+        content_type: answered.answer.content_type,
+        location: None,
+        headers: Vec::new(),
+        body: answered.answer.body,
+        ..Served::default()
+    });
+    // And where no workload of this emulator is listening there, what the address itself may be:
+    // one of an INTERFACE VPC ENDPOINT's own endpoint network interfaces, which is a connection
+    // that arrives AT that endpoint and is answered by the service it reaches
+    // ([`super::endpoint_target`]). Asked after the workloads, because an address a workload's
+    // own server was published at is that workload's whatever else holds the address.
+    let answered = match answered {
+        Some(answered) => Some(answered),
+        None => match super::endpoint_target::arrival_at(
+            engine,
+            &forwarded.target_type,
+            &forwarded.target_id,
+            port,
+        ) {
+            Some(arrival) => super::endpoint_target::answered(ctx, &arrival, request, body).await,
+            None => None,
+        },
+    };
+    let Some(mut served) = answered else {
         ::tracing::warn!(
             target = %forwarded.target_id,
             port,
@@ -223,14 +261,6 @@ fn proxied<Eng: Send + Sync + 'static>(
              its registration receives traffic on, so the connection to it cannot be made"
         );
         return Served::status(TARGET_UNREACHABLE_STATUS);
-    };
-    let mut served = Served {
-        status: answered.status,
-        content_type: answered.content_type,
-        location: None,
-        headers: Vec::new(),
-        body: answered.body,
-        ..Served::default()
     };
     // The target answered, so the pins the forward action and the target group mint go back
     // with its response — the one answer "requests from a client should be routed to the same

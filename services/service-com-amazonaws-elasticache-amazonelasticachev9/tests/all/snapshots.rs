@@ -252,10 +252,10 @@ async fn a_created_snapshot_is_read_back_from_persisted_state() {
                 );
             }
             // `Snapshot$Port` is "the port number used by each cache nodes in the
-            // source cluster", which for a cluster this emulator serves a RESP
-            // data plane for is the port its own socket answers on — so it is
-            // asserted against the port the SOURCE CLUSTER publishes, read back
-            // from that cluster's own describe, rather than as a literal.
+            // source cluster", which is the port that cluster's engine accepts
+            // connections on — so it is asserted against the port the SOURCE
+            // CLUSTER publishes, read back from that cluster's own describe,
+            // rather than as a literal.
             assert_eq!(
                 reply.text("Snapshot/Port"),
                 source_port.as_deref(),

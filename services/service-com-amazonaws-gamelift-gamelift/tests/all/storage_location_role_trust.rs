@@ -280,6 +280,43 @@ fn seed_roles(gamelift: &GameLift, cases: &[Case]) -> Vec<String> {
         .collect()
 }
 
+/// Grant every HELD role the read of the files at the storage location, through IAM's own
+/// `PutRolePolicy`.
+///
+/// What these rows are about is the TRUST document and nothing else, and the permissions in
+/// force on the role decide a second question of their own — whether this service may read the
+/// object once it has assumed the role ([`super::storage_location_object_read`]) — so every
+/// role here is allowed that read and the verdicts below turn on the trust alone.
+async fn grant_object_read(gamelift: &GameLift, cases: &[Case]) {
+    let document = json!({
+        "Version": POLICY_VERSION,
+        "Statement": [{
+            "Effect": "Allow",
+            "Action": "s3:GetObject",
+            "Resource": format!("arn:aws:s3:::{CALLER_BUCKET}/*"),
+        }],
+    })
+    .to_string();
+    for case in cases.iter().filter(|case| case.held) {
+        let (status, written) = gamelift
+            .iam(
+                "PutRolePolicy",
+                &[
+                    ("RoleName", case.role_name),
+                    ("PolicyName", "storage-location-read"),
+                    ("PolicyDocument", &document),
+                ],
+            )
+            .await;
+        assert_eq!(
+            status,
+            200,
+            "case {:?}: the role's permissions must be stored, got {status} {written}",
+            case.label
+        );
+    }
+}
+
 /// Every `BuildId` the account's builds are listed under, across every page.
 async fn listed_build_names(gamelift: &GameLift) -> Vec<String> {
     let mut names = Vec::new();
@@ -311,6 +348,7 @@ async fn create_build_refuses_a_storage_location_role_it_cannot_assume() {
     seed_object(&gamelift).await;
     let cases = cases();
     let arns = seed_roles(&gamelift, &cases);
+    grant_object_read(&gamelift, &cases).await;
 
     let mut served: Vec<String> = Vec::new();
     let mut refused: Vec<String> = Vec::new();
@@ -411,6 +449,7 @@ async fn the_script_operations_hold_a_storage_location_role_to_the_same_trust() 
     seed_object(&gamelift).await;
     let cases = cases();
     let arns = seed_roles(&gamelift, &cases);
+    grant_object_read(&gamelift, &cases).await;
 
     // One script to update, created from a local zip file so its own create names no role.
     let created = gamelift

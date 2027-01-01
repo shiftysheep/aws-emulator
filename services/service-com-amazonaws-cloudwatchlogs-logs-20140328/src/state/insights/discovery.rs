@@ -597,8 +597,15 @@ mod tests {
     fn a_large_log_object_reference_field_keeps_the_name_it_was_generated_under() {
         // The paths span the fields an OTLP record can have moved out: its own value, one
         // attribute of it, and an attribute whose key itself opens with the generated prefix.
-        for path in ["body", "attributes.payload", "attributes.@odd"] {
-            let field = crate::state::large_log_objects::reference_field(path);
+        for path in [
+            vec!["body".to_string()],
+            vec!["attributes".to_string(), "payload".to_string()],
+            vec!["attributes".to_string(), "@odd".to_string()],
+            // An attribute's key carries dots of its own, which the reference field names as the
+            // ONE member it is.
+            vec!["attributes".to_string(), "http.request.body".to_string()],
+        ] {
+            let field = crate::state::large_log_objects::reference_field(&path);
             let mut document = ::serde_json::Map::new();
             document.insert(field.clone(), ::serde_json::Value::from("token"));
             document.insert("level".to_string(), ::serde_json::Value::from("INFO"));

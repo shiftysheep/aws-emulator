@@ -5,9 +5,10 @@
 //! The rule asserted here: `ListAvailableManagedRuleGroupVersions` reports, for the
 //! `(VendorName, Name)` pair a request names, the versions that pair's vendor
 //! offers — newest first, one page of at most `Limit` of them at a time, resumed
-//! after `NextMarker`, which every non-empty page carries as the name of its own last
-//! version whether or not versions remain after it, so a paging loop ends on the empty
-//! page that follows the last one — beside the name of the
+//! after `NextMarker`, which a page carries as the name of its own last version only
+//! while versions remain after it, so a paging loop ends ON the page that exhausts
+//! the ladder; a request that names no `Limit` at all is answered with the position
+//! its page ended at — beside the name of the
 //! version its vendor currently sets as
 //! the default. A pair no vendor publishes names nothing that exists. The versions
 //! come from the service's own managed-rule-group catalogue
@@ -99,8 +100,8 @@ async fn every_catalogued_group_answers_the_versions_it_offers() {
             assert_eq!(
                 response["NextMarker"].as_str(),
                 expected.last().map(String::as_str),
-                "case {case:?}: a non-empty page carries its last version's name as \
-                 NextMarker, whether or not versions remain after it, got {response}"
+                "case {case:?}: a request naming no Limit is answered with the \
+                 position its page ended at, got {response}"
             );
 
             // Each version reports WHEN its vendor last updated it, as the instant
@@ -130,10 +131,10 @@ async fn every_catalogued_group_answers_the_versions_it_offers() {
 }
 
 /// The versions page: at most `Limit` versions per call, resumed with the
-/// `NextMarker` of the previous page — the name of that page's last version, which
-/// every non-empty page carries, so the loop ends on the EMPTY page after the last
-/// one. One row per page size, including one equal to and one larger than the whole
-/// list.
+/// `NextMarker` of the previous page — the name of that page's last version, which a
+/// page carries only while versions remain after it, so the loop ends ON the page
+/// that exhausts the ladder. One row per page size, including one equal to and one
+/// larger than the whole list.
 #[tokio::test]
 async fn offered_versions_page_by_limit_and_next_marker() {
     let waf = Waf::new();
@@ -180,12 +181,15 @@ async fn offered_versions_page_by_limit_and_next_marker() {
             );
             seen.extend(names.iter().cloned());
             marker = page["NextMarker"].as_str().map(str::to_string);
+            let more_remain = seen.len() < all_names.len();
             assert_eq!(
                 marker.as_deref(),
-                names.last().map(String::as_str),
+                more_remain
+                    .then(|| names.last().map(String::as_str))
+                    .flatten(),
                 "case {case:?}: page {pages} must carry its last version's name as \
-                 NextMarker, and only the empty page that follows the ladder none, \
-                 got {page}"
+                 NextMarker while versions remain after it, and none once the ladder \
+                 is exhausted, got {page}"
             );
             if marker.is_none() {
                 break;
@@ -199,11 +203,81 @@ async fn offered_versions_page_by_limit_and_next_marker() {
         );
         assert_eq!(
             pages,
-            all_names.len().div_ceil(limit) + 1,
-            "case {case:?}: expected ceil({} / limit) pages and the one empty page that \
-             ends the loop, got {pages}",
+            all_names.len().div_ceil(limit),
+            "case {case:?}: expected ceil({} / limit) pages, the last of them ending \
+             the listing, got {pages}",
             all_names.len()
         );
+    }
+}
+
+/// A page reports a `NextMarker` only while the listing can CONTINUE past it: "if
+/// the number of objects that are still available for retrieval exceeds the limit,
+/// WAF returns a NextMarker value in the response. To retrieve the next batch of
+/// objects, provide the marker from the prior call in your next request"
+/// (`ListAvailableManagedRuleGroupVersionsResponse$NextMarker`'s own doc,
+/// `smithy_query(query="doc",shape="ListAvailableManagedRuleGroupVersionsResponse",member="NextMarker")`),
+/// so a page a request's `Limit` did not truncate has exhausted the versions on
+/// offer and carries none — a client that stops where the marker stops ends its
+/// listing there. A request naming no `Limit` is outside that condition and is
+/// answered with the position its page ended at.
+///
+/// The table is the WHOLE catalogue crossed with the page sizes around each group's
+/// OWN ladder: no `Limit` at all, one, one short of the ladder, exactly the ladder,
+/// one past it, and the model's `PaginationLimit` ceiling — so the rule is asserted
+/// on a page the limit truncated, on one that exactly fills it, and on ones that do
+/// not reach it.
+#[tokio::test]
+async fn a_page_reports_a_marker_only_while_versions_remain_after_it() {
+    let waf = Waf::new();
+    for group in MANAGED_RULE_GROUP_CATALOGUE {
+        let offered = i32::try_from(group.versions.len())
+            .expect("a published version ladder is shorter than i32::MAX");
+        let limits = [
+            None,
+            Some(1),
+            Some((offered - 1).max(1)),
+            Some(offered),
+            Some((offered + 1).min(MAX_PAGE_SIZE)),
+            Some(MAX_PAGE_SIZE),
+        ];
+
+        for limit in limits {
+            let case = format!("{}/{} Limit={limit:?}", group.vendor_name, group.name);
+            let mut body = request("REGIONAL", group.vendor_name, group.name);
+            if let Some(limit) = limit {
+                body["Limit"] = json!(limit);
+            }
+            let page = waf
+                .ok("ListAvailableManagedRuleGroupVersions", body)
+                .await;
+
+            let names = listed_names(&page);
+            let held = limit.map_or(offered, |limit| limit.min(offered));
+            assert_eq!(
+                i32::try_from(names.len()).ok(),
+                Some(held),
+                "case {case:?}: a page holds min(Limit, offered) versions, got {page}"
+            );
+
+            // The marker names the position the NEXT call resumes after, so it is
+            // the last version this page listed — and only a page something follows
+            // reports one, beside the unlimited request the doc's condition does not
+            // cover.
+            let continues = limit.is_none() || offered > held;
+            assert_eq!(
+                page["NextMarker"].as_str(),
+                continues
+                    .then(|| names.last().map(String::as_str))
+                    .flatten(),
+                "case {case:?}: expected a NextMarker {}, got {page}",
+                if continues {
+                    "naming this page's last version"
+                } else {
+                    "to be absent on the page that exhausted the ladder"
+                }
+            );
+        }
     }
 }
 

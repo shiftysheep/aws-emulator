@@ -2,10 +2,11 @@
 
 //! How this service reports a `@pattern` constraint it refused a request for.
 //!
-//! The rule under test: a constraint-violation message states a `@pattern` requirement
-//! as the regular EXPRESSION a value must satisfy, without the leading `^` and trailing
-//! `$` a model writes to turn Smithy's unanchored find into a whole-string match — while
-//! the MATCH itself still enforces the whole value. Everything else about the refusal is
+//! The rule under test: a constraint-violation message states a `@pattern` requirement as
+//! the expression this service PUBLISHES for the member's shape — the modelled expression
+//! less the `$` that closes it, and less the `^` that opens it for the shapes published that
+//! way (`FeatureGroupNameOrArn`, but not `FeatureName`) — while the MATCH itself still
+//! enforces the whole value. Everything else about the refusal is
 //! the framework's: HTTP 400, `x-amzn-errortype: ValidationException`, the
 //! `N validation error(s) detected: Value '<sent>' at '<member path>' failed to satisfy
 //! constraint: <requirement>` envelope, and the untouched wording of every other
@@ -19,9 +20,8 @@
 //! WHICH pattern-constrained shape the member targets.
 //!
 //! A violation on an ELEMENT of a modelled LIST is stated at the LIST member instead, with
-//! the element shape's whole requirement set nested in it, so its expression is rendered by
-//! the other of this service's two renderings; that clause is
-//! `list_member_constraint_clauses` rather than a row here.
+//! the element shape's whole requirement set nested in it, which quotes its expression the
+//! same way; that clause is `list_member_constraint_clauses` rather than a row here.
 //!
 //! Every case goes through the real front door — the multi-service router, the restJson1
 //! protocol, the modelled constraint validation — so what is asserted is the wire
@@ -35,15 +35,16 @@ use smithy_server_runtime::{http, MultiServiceRouter};
 use service_com_amazonaws_sagemakerfeaturestoreruntime_amazonsagemakerfeaturestoreruntime::EmulatedService;
 
 /// `FeatureGroupNameOrArn`'s modelled `@pattern`, as this service REPORTS it: the
-/// expression without the anchors the model spells it with. Source:
+/// expression this service publishes for that shape, which carries neither anchor. Source:
 /// `smithy_query(query="shape", shape="FeatureGroupNameOrArn")` —
 /// `^(arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:feature-group/)?([a-zA-Z0-9]([-_]*[a-zA-Z0-9]){0,63})$`.
 const GROUP_PATTERN: &str = r"(arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:feature-group/)?([a-zA-Z0-9]([-_]*[a-zA-Z0-9]){0,63})";
 
-/// `FeatureName`'s modelled `@pattern`, likewise as reported. Source:
+/// `FeatureName`'s modelled `@pattern`, likewise as reported: published with the opening
+/// `^` the model writes and without the `$` that closes it. Source:
 /// `smithy_query(query="shape", shape="FeatureName")` —
 /// `^[a-zA-Z0-9]([-_]*[a-zA-Z0-9]){0,63}$`.
-const FEATURE_NAME_PATTERN: &str = "[a-zA-Z0-9]([-_]*[a-zA-Z0-9]){0,63}";
+const FEATURE_NAME_PATTERN: &str = "^[a-zA-Z0-9]([-_]*[a-zA-Z0-9]){0,63}";
 
 /// A booted emulator holding this service only.
 struct Emulator {
@@ -284,13 +285,28 @@ fn cases() -> Vec<Case> {
             path: "record.2.member.featureName".to_string(),
             pattern: FEATURE_NAME_PATTERN,
         },
+        Case {
+            what: "UpdateRecord, a feature name ending in a separator (a different member \
+                   path onto the same pattern shape)",
+            method: "POST",
+            uri: "/FeatureGroup/customers/Record".to_string(),
+            body: Some(json!({
+                "RecordIdentifierValueAsString": "C1",
+                "Features": [
+                    { "FeatureName": "plan_tier_", "ValueAsString": "gold" }
+                ],
+            })),
+            value: "plan_tier_".to_string(),
+            path: "features.1.member.featureName".to_string(),
+            pattern: FEATURE_NAME_PATTERN,
+        },
     ]
 }
 
-/// Every pattern-constrained member of every operation reports its expression WITHOUT
-/// the anchors the model spells it with — and nothing else about the refusal changes.
+/// Every pattern-constrained member of every operation reports the expression this service
+/// publishes for its shape — and nothing else about the refusal changes.
 #[tokio::test]
-async fn a_pattern_violation_reports_the_expression_without_its_anchors() {
+async fn a_pattern_violation_reports_the_published_expression() {
     let emulator = Emulator::new();
 
     for case in cases() {
@@ -321,21 +337,29 @@ async fn a_pattern_violation_reports_the_expression_without_its_anchors() {
             "case {what:?}: expected {expected:?}, got {:?}",
             reply.message
         );
-        // The two characters this issue is about, asserted independently of the whole
-        // sentence: the reported requirement neither opens with `^` nor ends with `$`.
+        // The anchoring this issue is about, asserted independently of the whole
+        // sentence: the reported requirement never ends with the `$` that closes the
+        // modelled expression, and opens with the `^` the model writes exactly for the
+        // shapes this service publishes that way.
         let reported = reply
             .message
             .rsplit("regular expression pattern: ")
             .next()
             .unwrap_or_default();
         assert!(
-            !reported.starts_with('^') && !reported.ends_with('$'),
-            "case {what:?}: the reported expression carries an anchor: {reported:?}"
+            !reported.ends_with('$'),
+            "case {what:?}: the reported expression keeps its closing anchor: {reported:?}"
+        );
+        assert_eq!(
+            reported.starts_with('^'),
+            pattern.starts_with('^'),
+            "case {what:?}: the reported expression opens {reported:?}, expected it to open \
+             as {pattern:?} does"
         );
     }
 }
 
-/// Dropping the anchors from the REPORTED text does not drop them from the MATCH: a
+/// Quoting the published expression in the REPORTED text does not unanchor the MATCH: a
 /// value that satisfies the expression only as a substring is still refused, and a value
 /// the whole-string match accepts is not refused at all.
 #[tokio::test]
@@ -406,6 +430,73 @@ async fn the_match_still_demands_the_whole_value() {
     }
 }
 
+/// The recorded shape of a feature name that breaks BOTH of its shape's constraints at
+/// once: an empty `FeatureName` inside a batch entry's record is `@length` min 1 AND
+/// outside the expression, so ONE member earns two clauses under the plural envelope, and
+/// the pattern clause quotes the published expression.
+///
+/// The rows differ along where the offending name sits — which entry of the batch, which
+/// position of that entry's record — so the member path the clauses name is read from the
+/// request rather than fixed.
+#[tokio::test]
+async fn an_empty_feature_name_earns_both_of_its_shapes_clauses() {
+    let emulator = Emulator::new();
+
+    // (case, the entries the batch carries, the member path both clauses name)
+    let rows = [
+        (
+            "the first entry, the first feature of its record",
+            json!([
+                {
+                    "FeatureGroupName": "customers",
+                    "Record": [
+                        { "FeatureName": "", "ValueAsString": "C1" },
+                        { "FeatureName": "event_time", "ValueAsString": "2024-01-01T00:00:00Z" }
+                    ],
+                }
+            ]),
+            "entries.1.member.record.1.member.featureName",
+        ),
+        (
+            "the second entry, the third feature of its record",
+            json!([
+                { "FeatureGroupName": "customers", "Record": a_record() },
+                {
+                    "FeatureGroupName": "orders",
+                    "Record": [
+                        { "FeatureName": "order_id", "ValueAsString": "O1" },
+                        { "FeatureName": "event_time", "ValueAsString": "2024-01-01T00:00:00Z" },
+                        { "FeatureName": "", "ValueAsString": "x" }
+                    ],
+                }
+            ]),
+            "entries.2.member.record.3.member.featureName",
+        ),
+    ];
+
+    for (case, entries, path) in rows {
+        let reply = emulator
+            .send("POST", "/BatchWriteRecord", Some(json!({ "Entries": entries })))
+            .await;
+        assert_eq!(
+            reply.status, 400,
+            "case {case:?}: expected HTTP 400, got {} with {:?}",
+            reply.status, reply.message
+        );
+        let expected = format!(
+            "2 validation errors detected: Value '' at '{path}' failed to satisfy constraint: \
+             Member must have length greater than or equal to 1; Value '' at '{path}' failed \
+             to satisfy constraint: Member must satisfy regular expression pattern: \
+             {FEATURE_NAME_PATTERN}"
+        );
+        assert_eq!(
+            reply.message, expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            reply.message
+        );
+    }
+}
+
 /// The rule is confined to the `@pattern` class: every other constraint keeps the
 /// framework's own requirement wording, and the envelope keeps the framework's count.
 #[tokio::test]
@@ -455,7 +546,7 @@ async fn other_constraint_classes_keep_the_frameworks_wording() {
     );
 
     // Two violations in one request still take the framework's plural envelope, with the
-    // pattern clause among them reported unanchored.
+    // pattern clause among them quoting the published expression.
     let reply = emulator
         .send(
             "POST",

@@ -65,8 +65,11 @@ use super::*;
 pub const PACKAGE_PUBLISHER_BABEL_STREET: &str = "Babel Street Rosette Ltd";
 
 /// `PackageDetails$PackageOwner` for the separately licensed encryption-in-use plugin
-/// the catalog vends, named as that vendor publishes itself.
-pub const PACKAGE_PUBLISHER_TITANIAM: &str = "Titaniam, Inc.";
+/// the catalog vends, named as that vendor publishes ITSELF rather than after the
+/// plugin's brand: the company that vends the Lockbox plugin publishes under this name,
+/// which is the name the catalog carries as the package's owner even though the plugin
+/// it vends keeps the brand it was first shipped under.
+pub const PACKAGE_PUBLISHER_PORTAL26: &str = "Portal26";
 
 /// `RequirementLevel`'s `NONE`: the package needs nothing of this kind.
 pub const REQUIREMENT_LEVEL_NONE: &str = "NONE";
@@ -242,6 +245,36 @@ const BABEL_STREET_MATCH_DESCRIPTION: &str =
      languages, enhancing security operations and regulatory compliance while reducing false \
      positives and increasing operational efficiency.";
 
+/// `PluginProperties$UncompressedSizeInBytes` for each BUILD of the encryption-in-use
+/// plugin the catalog vends, stated once per plugin build rather than once per revision
+/// that carries it.
+///
+/// What a revision unpacks to is a property of the archive it holds, so two revisions
+/// that re-package one plugin build publish the size that build unpacks to and a
+/// revision that carries a newer build publishes its own. Naming them here is what keeps
+/// the rows below from restating one figure several times and disagreeing about it;
+/// where the catalog publishes a build for more than one engine release, the figure is
+/// the same for each, because it is the same archive.
+const LOCKBOX_1_4_4_BYTES: i64 = 9_612_488;
+
+/// [`LOCKBOX_1_4_4_BYTES`]'s successor build.
+const LOCKBOX_1_4_5_BYTES: i64 = 9_655_301;
+
+/// The build the 2.17 line's first published revision carries.
+const LOCKBOX_1_5_4_BYTES: i64 = 9_741_260;
+
+/// The build published for both the 2.15 and the 2.17 line.
+const LOCKBOX_1_5_7_BYTES: i64 = 9_793_794;
+
+/// The build the 1.5 line ends on, published for both of those releases.
+const LOCKBOX_1_5_8_BYTES: i64 = 9_797_125;
+
+/// The first build of the 1.7 line.
+const LOCKBOX_1_7_2_BYTES: i64 = 9_912_470;
+
+/// The 1.7 line's current build, published for every release the vendor ships it for.
+const LOCKBOX_1_7_3_BYTES: i64 = 9_938_215;
+
 /// The plugins this service vends, in name order.
 ///
 /// Each row is a plugin a client cannot get any other way: licensed third-party
@@ -260,6 +293,31 @@ pub const PUBLISHED_PACKAGES: &[PublishedPackage] = &[
         license_filepath: Some("bt_root/rlp/rlp/licenses/rlp-license.xml"),
         configuration_requirement: REQUIREMENT_LEVEL_OPTIONAL,
         builds: &[
+            PublishedBuild {
+                engine_version: "OpenSearch_2.15",
+                description: BABEL_STREET_MATCH_DESCRIPTION,
+                package_id: "pkg-acbe998852af2a5ae67eb9af88299f69d9222282",
+                versions: &[
+                    PublishedVersion {
+                        published_at: 1_731_525_265_891,
+                        plugin_version: "2.15.0.1",
+                        uncompressed_size_in_bytes: 7_961_402_118,
+                        commit_message: None,
+                    },
+                    PublishedVersion {
+                        published_at: 1_739_981_499_476,
+                        plugin_version: "2.15.0.2",
+                        uncompressed_size_in_bytes: 7_998_155_304,
+                        commit_message: None,
+                    },
+                    PublishedVersion {
+                        published_at: 1_786_025_759_502,
+                        plugin_version: "2.15.0.3",
+                        uncompressed_size_in_bytes: 8_041_662_930,
+                        commit_message: None,
+                    },
+                ],
+            },
             PublishedBuild {
                 engine_version: "OpenSearch_2.17",
                 description: BABEL_STREET_MATCH_DESCRIPTION,
@@ -294,13 +352,17 @@ pub const PUBLISHED_PACKAGES: &[PublishedPackage] = &[
     },
     PublishedPackage {
         name: "titaniam-lockbox",
-        description: "Titaniam Lockbox for OpenSearch keeps indexed data encrypted while it is \
-                      searched, so that exact, wildcard and range queries run over ciphertext \
-                      rather than over decrypted content, and the keys that unlock it stay \
-                      under the data owner's control.",
+        // The one line this vendor publishes as its plugin's description, carried as it
+        // publishes it: a vendor states its own text, so what the catalog serves for
+        // `PluginProperties$Description` is that line and not a longer account of the
+        // software written here.
+        description: "Use Encrypted FS provided by titaniam",
         class_name: "com.titaniamlabs.os.LockboxPlugin",
-        publisher: PACKAGE_PUBLISHER_TITANIAM,
-        license_filepath: Some("titaniam/lockbox/licenses/lockbox-license.xml"),
+        publisher: PACKAGE_PUBLISHER_PORTAL26,
+        // The licence this plugin reads, at the relative path the vendor publishes it
+        // at — inside the plugin's own configuration directory, which is where a
+        // configuration file a plugin reads is placed.
+        license_filepath: Some("config/license.json"),
         configuration_requirement: REQUIREMENT_LEVEL_REQUIRED,
         // This vendor describes each PACKAGE by the plugin version it carries and the
         // engine release it targets, so each build below publishes its own description
@@ -317,13 +379,13 @@ pub const PUBLISHED_PACKAGES: &[PublishedPackage] = &[
                     PublishedVersion {
                         published_at: 1_730_976_856_148,
                         plugin_version: "1.4.4_6",
-                        uncompressed_size_in_bytes: 268_173_312,
+                        uncompressed_size_in_bytes: LOCKBOX_1_4_4_BYTES,
                         commit_message: None,
                     },
                     PublishedVersion {
                         published_at: 1_733_926_466_924,
                         plugin_version: "1.4.5_7",
-                        uncompressed_size_in_bytes: 269_844_480,
+                        uncompressed_size_in_bytes: LOCKBOX_1_4_5_BYTES,
                         commit_message: Some(
                             "Version 1.4.5 of the plugin deprecates the index.codec setting",
                         ),
@@ -331,13 +393,13 @@ pub const PUBLISHED_PACKAGES: &[PublishedPackage] = &[
                     PublishedVersion {
                         published_at: 1_744_287_437_187,
                         plugin_version: "1.5.7_26",
-                        uncompressed_size_in_bytes: 281_604_096,
+                        uncompressed_size_in_bytes: LOCKBOX_1_5_7_BYTES,
                         commit_message: None,
                     },
                     PublishedVersion {
                         published_at: 1_746_783_209_179,
                         plugin_version: "1.5.8_28",
-                        uncompressed_size_in_bytes: 282_122_240,
+                        uncompressed_size_in_bytes: LOCKBOX_1_5_8_BYTES,
                         commit_message: None,
                     },
                 ],
@@ -350,37 +412,37 @@ pub const PUBLISHED_PACKAGES: &[PublishedPackage] = &[
                     PublishedVersion {
                         published_at: 1_738_753_322_693,
                         plugin_version: "1.5.4_17",
-                        uncompressed_size_in_bytes: 275_349_504,
+                        uncompressed_size_in_bytes: LOCKBOX_1_5_4_BYTES,
                         commit_message: None,
                     },
                     PublishedVersion {
                         published_at: 1_744_292_369_130,
                         plugin_version: "1.5.7_26",
-                        uncompressed_size_in_bytes: 281_604_096,
+                        uncompressed_size_in_bytes: LOCKBOX_1_5_7_BYTES,
                         commit_message: None,
                     },
                     PublishedVersion {
                         published_at: 1_746_689_964_889,
                         plugin_version: "1.5.8_28",
-                        uncompressed_size_in_bytes: 282_122_240,
+                        uncompressed_size_in_bytes: LOCKBOX_1_5_8_BYTES,
                         commit_message: None,
                     },
                     PublishedVersion {
                         published_at: 1_746_770_652_489,
                         plugin_version: "1.5.8_28",
-                        uncompressed_size_in_bytes: 282_122_240,
+                        uncompressed_size_in_bytes: LOCKBOX_1_5_8_BYTES,
                         commit_message: None,
                     },
                     PublishedVersion {
                         published_at: 1_746_770_953_205,
                         plugin_version: "1.5.8_28",
-                        uncompressed_size_in_bytes: 282_122_240,
+                        uncompressed_size_in_bytes: LOCKBOX_1_5_8_BYTES,
                         commit_message: None,
                     },
                     PublishedVersion {
                         published_at: 1_746_784_732_147,
                         plugin_version: "1.5.8_28",
-                        uncompressed_size_in_bytes: 282_122_240,
+                        uncompressed_size_in_bytes: LOCKBOX_1_5_8_BYTES,
                         commit_message: None,
                     },
                 ],
@@ -391,18 +453,29 @@ pub const PUBLISHED_PACKAGES: &[PublishedPackage] = &[
                 package_id: "pkg-a01c882a3242235db350b07818ec320274ddfbc3",
                 versions: &[
                     PublishedVersion {
-                        published_at: 1_752_041_273_604,
+                        published_at: 1_778_821_798_562,
                         plugin_version: "1.7.2_31",
-                        uncompressed_size_in_bytes: 297_828_352,
+                        uncompressed_size_in_bytes: LOCKBOX_1_7_2_BYTES,
                         commit_message: None,
                     },
                     PublishedVersion {
-                        published_at: 1_757_396_118_925,
+                        published_at: 1_783_419_918_484,
                         plugin_version: "1.7.3_33",
-                        uncompressed_size_in_bytes: 298_942_464,
+                        uncompressed_size_in_bytes: LOCKBOX_1_7_3_BYTES,
                         commit_message: None,
                     },
                 ],
+            },
+            PublishedBuild {
+                engine_version: "OpenSearch_3.5",
+                description: "Lockbox plugin for OpenSearch 3.5 - version 1.7.3",
+                package_id: "pkg-c398fefbe2018664c001542a144313034e080414",
+                versions: &[PublishedVersion {
+                    published_at: 1_786_205_142_307,
+                    plugin_version: "1.7.3_33",
+                    uncompressed_size_in_bytes: LOCKBOX_1_7_3_BYTES,
+                    commit_message: None,
+                }],
             },
         ],
     },

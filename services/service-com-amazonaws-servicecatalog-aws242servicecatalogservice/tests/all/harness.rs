@@ -697,6 +697,33 @@ pub(crate) async fn create_product_with_info(
     info: &Value,
     token: &str,
 ) -> String {
+    create_product_with_validated_info(router, name, product_type, info, token, true).await
+}
+
+/// [`create_product_with_info`] for a suite whose version names a template Service Catalog
+/// cannot read: `DisableTemplateValidation` — "if set to true, Service Catalog stops
+/// validating the specified provisioning artifact even if it is invalid" — is what gets such a
+/// version stored, the create otherwise being refused for the template it names.
+pub(crate) async fn create_product_with_unvalidated_info(
+    router: &MultiServiceRouter,
+    name: &str,
+    product_type: &str,
+    info: &Value,
+    token: &str,
+) -> String {
+    create_product_with_validated_info(router, name, product_type, info, token, false).await
+}
+
+/// The one create both of those go through; `validated` says whether the request leaves
+/// template validation on.
+async fn create_product_with_validated_info(
+    router: &MultiServiceRouter,
+    name: &str,
+    product_type: &str,
+    info: &Value,
+    token: &str,
+    validated: bool,
+) -> String {
     let artifact_type = match product_type {
         "MARKETPLACE" => "MARKETPLACE_AMI",
         shared => shared,
@@ -712,6 +739,7 @@ pub(crate) async fn create_product_with_info(
                 "Name": "v1",
                 "Type": artifact_type,
                 "Info": info,
+                "DisableTemplateValidation": !validated,
             },
             "IdempotencyToken": token,
         }),

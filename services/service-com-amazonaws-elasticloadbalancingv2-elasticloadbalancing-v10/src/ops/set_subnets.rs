@@ -412,7 +412,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // rather than taken out of the record, so a reader between the two blocks sees
             // the interfaces it had rather than none.
             let held = load_balancer.network_interface_ids.clone();
-            (load_balancer.clone(), held)
+            let record = load_balancer.clone();
+            // The zones this call left the load balancer attached to are the zones its target
+            // groups are now served from, so a registration in one it has LEFT reads as the
+            // target nothing routes to ([`crate::state::resettle_serving_zones`]).
+            guard.resettle_serving_zones();
+            (record, held)
         };
         // Reconciled with NO lock of this service's held: the interfaces live in the EC2
         // emulator's own inventory, which this reaches through the shared engine.

@@ -87,24 +87,49 @@ pub(in crate::state) fn network_security_manager_quotas() -> Vec<QuotaRow> {
                 "The maximum number of policies that you can create in this account in the \
                  current Region.",
             ),
-        // The administrator PRIORITY LEVELS and the SNAPSHOTS of one resource, at the names and
-        // limits the recorded listing states for their codes and with the adjustability this
-        // service publishes every plane of its catalog at. Neither sentence is among the data
-        // available here, so each carries the counted-plane wording around the plane its own
-        // name states and is replaced the moment its own sentence can be sourced.
+        // The administrator PRIORITY LEVELS and the SNAPSHOTS of one resource, at the names,
+        // limits and sentences the recorded listing states for their codes, with the
+        // adjustability this service publishes every plane of its catalog at. The priority
+        // levels are worded by what they are ASSIGNED TO rather than as a maximum, and the
+        // snapshot plane's sentence ENUMERATES the resources a snapshot is counted per and
+        // scopes the count to this account in the current Region.
         quota("Administrator priority levels", 10.0)
             .code("L-1BA37BE6")
             .fixed()
-            .describe(&format!(
-                "{}.",
-                maximum_number_phrase("administrator priority levels")
-            )),
+            .describe(
+                "The number of priority levels that you can assign to administrator accounts.",
+            ),
         quota("Snapshots per resource", 10.0)
             .code("L-65C82484")
             .fixed()
-            .describe(&format!(
-                "{}.",
-                maximum_number_phrase("snapshots per resource")
-            )),
+            .describe(
+                "The maximum number of snapshots that you can save for each rule, template, \
+                 policy, scope, or deployment in this account in the current Region.",
+            ),
+        // The composition planes of ONE AWS WAF policy and of ONE template, and the BREADTH of
+        // a scope expression beside the nesting depth above: each at the name and limit the
+        // recorded listing states for its code and published as NOT adjustable, as every plane
+        // of this catalog is. None of their sentences is among the data available here, so
+        // each carries the wording of its own CLASS — this service's per-parent form for the
+        // two composition planes, and the scope-expression form of the depth row for the
+        // breadth — and is replaced the moment its own sentence can be sourced (see the module
+        // header of [`super`]).
+        quota("Rules and templates combined per AWS WAF policy", 100.0)
+            .code("L-19B95F4A")
+            .fixed()
+            .describe(
+                "The maximum number of rules and templates combined that each AWS WAF policy \
+                 in this account can reference.",
+            ),
+        quota("Rules per template", 50.0)
+            .code("L-83C7F613")
+            .fixed()
+            .describe(
+                "The maximum number of rules that each template in this account can reference.",
+            ),
+        quota("Scope expression breadth", 20.0)
+            .code("L-0074E90A")
+            .fixed()
+            .describe("The maximum number of expressions at one level of a scope expression."),
     ]
 }

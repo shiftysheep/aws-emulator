@@ -3,30 +3,30 @@
 //! The FORM of the domain an app's hosting is ANNOUNCED under: `App$defaultDomain`, whichever
 //! projection reports it and whatever address the create was reached at.
 //!
-//! RULE: a member that publishes where a resource's data plane is reached carries a host a
-//! client of THIS emulator can reach, stated as a bare, port-free HOST — no scheme, no
-//! userinfo, no port and no URI path in it. `App$defaultDomain` is "the default domain for the
-//! Amplify app" (`smithy_query(query="doc",shape="App",member="defaultDomain")`) and
+//! RULE: a member that publishes the DOMAIN a resource's hosting is announced under carries a
+//! DNS hostname led by that resource's own id — a multi-label NAME, never an address literal —
+//! stated bare: no scheme, no userinfo, no port and no URI path in it. `App$defaultDomain` is
+//! "the default domain for the Amplify app"
+//! (`smithy_query(query="doc",shape="App",member="defaultDomain")`) and
 //! `Branch$displayName` "is used as the default domain prefix"
 //! (`(shape="Branch",member="displayName")`), so a client composes
-//! `https://<displayName>.<defaultDomain>/` on the member and asks a resolver about the host it
-//! composed: a value carrying a port or a path does not come out a host at all once a label is
-//! prefixed to it, and a value naming a zone nothing on this machine resolves — AWS's own
-//! hosting zone, or one this emulator invented for itself — is one no client here can reach,
-//! while the control plane reports a healthy app.
+//! `https://<displayName>.<defaultDomain>/` on the member, asks a resolver about the host it
+//! composed and reads the app's id back off the name it holds: a value carrying a port or a path
+//! does not come out a host at all once a label is prefixed to it, an address literal carries no
+//! app identity and is no domain name to prefix a label to, and a value in a zone AWS itself
+//! serves resolves at AWS's own hosting edge rather than anywhere near this process.
 //!
-//! So the value is the HOST of the endpoint this emulator answered the create at. It is the
-//! APP's record rather than the minting call's: every later read reports the same string,
-//! whatever address that read was addressed at. What the host cannot carry — which port this
-//! emulator answers on, WHICH app and which of its branches — is carried in the PATH this plane
-//! also serves every site under.
+//! So the value is `<appId>.<hosting label>.<the zone this emulator announces its own names in>`.
+//! It is the APP's record rather than the minting call's: every later read reports the same
+//! string, whatever address that read was addressed at. What the name cannot carry — which port
+//! this emulator answers on — is carried in the PATH this plane also serves every site under.
 //!
 //! The rows span the class the rule generalises over:
 //!
 //! * the endpoint the create was REACHED at — the IPv4 loopback address, the loopback name and a
 //!   bracketed IPv6 literal, each on a port of its own, and this service's published host, which
-//!   is the caller that resolves AWS's own hostnames and is answered the address this process is
-//!   served at instead;
+//!   is the caller that resolves AWS's own hostnames — none of which moves the announced name,
+//!   because the zone is read off the endpoint this emulator is SERVED at;
 //! * the PROJECTION the value is read from — `CreateApp`'s own answer, `GetApp` read at the
 //!   create's endpoint and at another, and `ListApps`;
 //! * the app `name` the request carried, which the value follows in no way at all.
@@ -78,8 +78,8 @@ fn names() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// Assert `reported` is a bare, port-free host — the name a client prefixes a branch's label to
-/// — and names no zone this emulator does not serve.
+/// Assert `reported` is a bare, port-free DNS NAME led by `app_id` — the name a client prefixes a
+/// branch's label to — and names no zone this emulator does not serve.
 fn assert_is_a_bare_reachable_authority(case: &str, reported: &str, app_id: &str) {
     assert!(
         !reported.is_empty(),
@@ -102,22 +102,39 @@ fn assert_is_a_bare_reachable_authority(case: &str, reported: &str, app_id: &str
         !after_the_host.contains(':'),
         "case {case}: a host a branch's label is prefixed to carries no port, got {reported:?}"
     );
-    // Not a name in the zone AWS publishes its own hosting under, and not one this emulator
-    // invented for itself beneath its hosting label either: neither resolves to this process.
-    assert!(
-        !reported.contains(&format!("{app_id}.{HOSTING_LABEL}")),
-        "case {case}: expected an address this emulator answers on rather than a name under its \
-         own hosting label, got {reported:?}"
+    // A DOMAIN NAME led by the app's own id, and not an address literal: a client composes every
+    // branch URL on it and recovers the app's identity from what it composed.
+    let labels: Vec<&str> = reported.split('.').collect();
+    assert_eq!(
+        labels.first().copied().unwrap_or_default(),
+        app_id,
+        "case {case}: the app's own id leads the domain it is announced under, got {reported:?}"
     );
     assert!(
-        !reported.to_ascii_lowercase().ends_with(".amazonaws.com"),
-        "case {case}: expected an address this emulator answers on rather than one of AWS's own \
-         hosts, got {reported:?}"
+        labels.len() >= 3,
+        "case {case}: expected a multi-label domain name, got {reported:?}"
     );
+    assert!(
+        labels.contains(&HOSTING_LABEL),
+        "case {case}: expected the hosting label {HOSTING_LABEL:?} in {reported:?}"
+    );
+    assert!(
+        reported.parse::<std::net::IpAddr>().is_err(),
+        "case {case}: expected a domain name rather than an address literal, got {reported:?}"
+    );
+    // Not a name in a zone AWS serves — which resolves at AWS's own hosting edge rather than
+    // anywhere near this process.
+    for aws_zone in [".amazonaws.com", ".amplifyapp.com"] {
+        assert!(
+            !reported.to_ascii_lowercase().ends_with(aws_zone),
+            "case {case}: expected a name in a zone this emulator answers for rather than one of \
+             AWS's own, got {reported:?}"
+        );
+    }
 }
 
-/// Every `CreateApp` announces the app's hosting at a bare, port-free host this emulator
-/// answers on, whatever address it was reached at and whatever the request carried — and every
+/// Every `CreateApp` announces the app's hosting under a bare, port-free DNS name led by the
+/// app's own id, whatever address it was reached at and whatever the request carried — and every
 /// projection of the app reports that one value.
 #[tokio::test]
 async fn every_app_announces_its_hosting_at_a_bare_address_this_emulator_answers_on() {
@@ -138,11 +155,11 @@ async fn every_app_announces_its_hosting_at_a_bare_address_this_emulator_answers
             let reported = string_member(&app, "defaultDomain");
 
             assert_is_a_bare_reachable_authority(&case, &reported, &app_id);
-            let expected = announced_domain(&endpoint);
+            let expected = announced_domain(&app_id);
             assert_eq!(
                 reported, expected,
-                "case {case:?}: expected the host this emulator answered the create at \
-                 ({expected:?}), got {reported:?}"
+                "case {case:?}: expected the app's own hosting domain ({expected:?}), got \
+                 {reported:?}"
             );
 
             // ROUND TRIP: the record's own value, reported by every reader — including one

@@ -436,8 +436,8 @@ async fn delete_policy_cleans_up_the_policys_own_records_only_when_asked() {
     }
 }
 
-/// The other half of the rule: the POLICY itself — its record and its entry in
-/// the ARN-keyed tag index — goes on every delete, whatever the cleanup selector
+/// The other half of the rule: the POLICY itself — its record, and with it the
+/// tags that record carries — goes on every delete, whatever the cleanup selector
 /// says, so a second delete of the same id finds nothing and the policy's ARN
 /// names no taggable resource afterwards.
 #[tokio::test]

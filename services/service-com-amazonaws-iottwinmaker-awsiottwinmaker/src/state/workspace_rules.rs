@@ -758,55 +758,61 @@ impl Workspace {
         ))
     }
 
-    /// Whether some component type the component's `component_type_id` reaches
-    /// — the type itself or one it extends — declares an entry named `name` in
-    /// the part of its schema `keyed` selects.
+    /// Whether some component type the component's `component_type_id` INHERITS
+    /// FROM — a type its `extendsFrom` chain reaches, never the type itself —
+    /// declares an entry named `name` in the part of its schema `keyed` selects.
     ///
     /// The one test both of a component's `isInherited` flags
     /// ([`property_definition_is_inherited`](Self::property_definition_is_inherited),
     /// [`property_group_is_inherited`](Self::property_group_is_inherited)) are
     /// decided by, so a definition and a group answer the question the same way,
-    /// over the same walk every reader of inherited structure shares
-    /// ([`component_type_chain`](Self::component_type_chain)). `false` when the
-    /// component instantiates no component type, or names one this workspace
-    /// does not hold: then nothing reaches it through a type.
-    pub(super) fn component_type_chain_declares<Entry>(
+    /// over the same walk `GetComponentType` marks a component TYPE's own
+    /// entries inherited by ([`inherited_component_types`](Self::inherited_component_types)).
+    /// `false` when the component instantiates no component type, or names one
+    /// this workspace does not hold: then nothing is known to reach it through
+    /// an inheritance chain.
+    pub(super) fn inherited_schema_declares<Entry>(
         &self,
         component_type_id: Option<&str>,
         name: &str,
         keyed: impl Fn(&ComponentType) -> &BTreeMap<String, Entry>,
     ) -> bool {
-        component_type_id.is_some_and(|component_type_id| {
-            self.component_type_chain(component_type_id)
-                .iter()
-                .any(|component_type| keyed(component_type).contains_key(name))
-        })
+        component_type_id
+            .and_then(|component_type_id| self.component_types.get(component_type_id))
+            .is_some_and(|component_type| {
+                self.inherited_component_types(component_type)
+                    .iter()
+                    .any(|ancestor| keyed(ancestor).contains_key(name))
+            })
     }
 
     /// Whether the definition
     /// [`effective_property_definition`](Self::effective_property_definition)
-    /// resolves for `property_name` is INHERITED: the component type the
-    /// component instantiates, or a component type that type extends, declares
-    /// the property, so the definition reaches the component through the type it
-    /// instantiates whether or not the component's own record also REFINES it.
+    /// resolves for `property_name` is INHERITED: a component type the type the
+    /// component instantiates EXTENDS declares the property, so the definition
+    /// reaches that type — and through it the component — by inheritance rather
+    /// than being declared where it is reported.
     ///
-    /// A component's own declaration need not REPLACE the inherited definition:
-    /// every member of `PropertyDefinitionRequest` is optional, so a declaration
-    /// can restate only the members it changes and the definition reported then
+    /// `isInherited` is "whether the property definition is inherited from a
+    /// parent", so it marks the `extendsFrom` chain and nothing else: a
+    /// definition the component's OWN component type declares directly is that
+    /// type's own and is reported `false`, which is what tells a client the
+    /// definition may be refined where it stands rather than only on a parent.
+    /// This is the same rule `GetComponentType` applies to a component type's
+    /// own entries, asked of the type a component instantiates.
+    ///
+    /// A nearer declaration need not REPLACE the inherited definition: every
+    /// member of `PropertyDefinitionRequest` is optional, so a declaration can
+    /// restate only the members it changes and the definition reported then
     /// carries the inherited values of every member it left alone
-    /// ([`refined_property_definition`]). `isInherited` reports where the
-    /// reported definition comes from, and for such a refinement it still comes
-    /// through the inheritance chain — the same rule `GetComponentType` applies
-    /// to a component type that refines a definition its `extendsFrom` chain
-    /// declares. A property no component type on the chain declares is the
-    /// component's own and nothing else's; one whose record carries a value but
-    /// no definition is the type's, the value being the component's.
+    /// ([`refined_property_definition`]) — a refinement of an inherited
+    /// definition is still inherited, exactly as it is on a component type.
     pub fn property_definition_is_inherited(
         &self,
         component_type_id: Option<&str>,
         property_name: &str,
     ) -> bool {
-        self.component_type_chain_declares(component_type_id, property_name, |component_type| {
+        self.inherited_schema_declares(component_type_id, property_name, |component_type| {
             &component_type.property_definitions
         })
     }
@@ -816,14 +822,15 @@ impl Workspace {
     /// `group_name` is INHERITED — the same question
     /// [`property_definition_is_inherited`](Self::property_definition_is_inherited)
     /// answers for a definition, asked of a component's property groups, and
-    /// answered by the same test: a group the inheritance chain declares is
-    /// inherited whether or not the component also refines it.
+    /// answered by the same test: a group the `extendsFrom` chain behind the
+    /// instantiated type declares is inherited, whether or not the nearer
+    /// declaration refines it, while one that type declares itself is its own.
     pub fn property_group_is_inherited(
         &self,
         component_type_id: Option<&str>,
         group_name: &str,
     ) -> bool {
-        self.component_type_chain_declares(component_type_id, group_name, |component_type| {
+        self.inherited_schema_declares(component_type_id, group_name, |component_type| {
             &component_type.property_groups
         })
     }

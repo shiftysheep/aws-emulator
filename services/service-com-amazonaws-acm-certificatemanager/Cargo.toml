@@ -130,6 +130,19 @@ service-com-amazonaws-apigatewayv2-apigatewayv2 = { workspace = true }
 # hosted zone is created with: which VPCs the account holds is that service's fact.
 # TEST-ONLY — nothing in `src/` reaches it.
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
+# Speaks the CLIENT half of a TLS handshake for the suites that dial a listener this
+# emulator published and verify the certificate it presents, with the same maintained library
+# the emulator's own listeners speak. TEST-ONLY — nothing in `src/` reaches it.
+rustls = { workspace = true }
+# Writes the percent-encoded `application/x-www-form-urlencoded` body the awsQuery suites
+# send, so no suite hand-writes an encoder of its own. TEST-ONLY — nothing in `src/` reaches
+# it.
+percent-encoding = "2"
+# The Elastic Load Balancing v2 service, so the suites about a certificate an HTTPS or TLS
+# listener presents run here — in the crate that owns the certificate and already links the
+# other services they need — rather than in the router's one test target, which links every
+# service crate of the workspace. TEST-ONLY — nothing in `src/` reaches it.
+service-com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10 = { workspace = true }
 # Decides, with the same find semantics the validating walk applies, whether the text a
 # model-driven refusal suite submits really is outside the `@pattern` the model declares at
 # the position it submits it at — so a row asserts a refusal the model calls for.

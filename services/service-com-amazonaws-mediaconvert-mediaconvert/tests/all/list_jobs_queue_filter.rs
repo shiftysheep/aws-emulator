@@ -17,9 +17,10 @@
 //! query's `queue` filter key, is documented "Your Queue's name or ARN" and is pinned in
 //! `tests/all/jobs_query.rs`.)
 //!
-//! The readers still differ in what an unresolvable reference gets: `SearchJobs` resolves
-//! the reference against the account's queues and refuses one that names no queue, while
-//! `ListJobs` narrows on the queue the value names and so simply keeps no job.
+//! An unresolvable reference gets the same answer at both readers: the value REFERENCES a
+//! queue resource, so each reader resolves it against the account's queues first and refuses
+//! one that names no queue with the member-naming `NotFoundException` (404) — never a page a
+//! caller cannot tell from a queue holding no jobs.
 //!
 //! A queue's name is stored exactly as its creator wrote it
 //! (`tests/all/queue_name_identity.rs`), so a value that is NOT a MediaConvert queue ARN
@@ -141,8 +142,8 @@ async fn seed(emulator: &Emulator) -> Fixture {
 
 /// One row of the reference-form table: how a failing assertion names it, the `queue`
 /// value it sends, and the queue that value REFERENCES — `None` for a value that
-/// references no queue this account holds, which `ListJobs` answers with an empty page
-/// and `SearchJobs` with the member-naming 404.
+/// references no queue this account holds, which both readers answer with the
+/// member-naming 404.
 type Row<'a> = (&'a str, String, Option<&'a BTreeSet<String>>);
 
 /// Both readers narrow by the queue a reference names, in either form a queue is
@@ -154,11 +155,9 @@ type Row<'a> = (&'a str, String, Option<&'a BTreeSet<String>>);
 /// nobody created, the bare `queues/<name>` resource id of an ARN, and the name of a queue
 /// that carries an ARN's resource-id separator without being an ARN.
 ///
-/// The one place the readers differ is what an unresolvable reference gets, out of each
-/// member's own documentation: `SearchJobs`' is a queue REFERENCE resolved against the
-/// account's queues, so a value that resolves to no queue is refused (the rule
-/// `tests/all/request_parameter_refusals.rs` owns), while `ListJobs` narrows to the queue
-/// the value names and keeps no job for a queue nothing holds.
+/// A row that resolves to no queue is REFUSED at both readers, out of what the member is:
+/// a reference to a queue resource, resolved against the account's queues before anything
+/// is reported (the rule `tests/all/request_parameter_refusals.rs` owns for `SearchJobs`).
 #[tokio::test]
 async fn each_jobs_reader_narrows_by_the_queue_a_reference_names() {
     let emulator = Emulator::new();
@@ -168,7 +167,6 @@ async fn each_jobs_reader_narrows_by_the_queue_a_reference_names() {
     let on_beta = BTreeSet::from([jobs.beta.clone()]);
     let on_default = BTreeSet::from([jobs.default_queue.clone()]);
     let on_arn_like = BTreeSet::from([jobs.arn_like.clone()]);
-    let none: BTreeSet<String> = BTreeSet::new();
 
     // (case, the `queue` value, the jobs of the queue it references)
     let cases: Vec<Row> = vec![
@@ -219,56 +217,40 @@ async fn each_jobs_reader_narrows_by_the_queue_a_reference_names() {
     ];
 
     for (case, reference, referenced) in cases {
-        // `ListJobs` narrows: a row whose reference names a queue is that queue's jobs,
-        // and a row that names none keeps no job.
-        let expected_listed = referenced.unwrap_or(&none);
-        let case_listed = format!("{LIST_JOBS} narrowed by {case} ({reference:?})");
-        let reply = filtered_by_queue(&emulator, LIST_JOBS, &reference).await;
-        assert_eq!(
-            reply.status, 200,
-            "case {case_listed:?}: expected HTTP 200, got {} with body {}",
-            reply.status, reply.body
-        );
-        let reported: BTreeSet<String> = job_ids(&reply).into_iter().collect();
-        assert_eq!(
-            &reported, expected_listed,
-            "case {case_listed:?}: expected the jobs {expected_listed:?}, got {reported:?} \
-             from body {}",
-            reply.body
-        );
-
-        // `SearchJobs` resolves the reference first: a row it resolves reports the jobs it
-        // keeps, and a row it resolves to no queue is the member-naming 404.
-        let case_searched = format!("{SEARCH_JOBS} narrowed by {case} ({reference:?})");
-        let reply = filtered_by_queue(&emulator, SEARCH_JOBS, &reference).await;
-        match referenced {
-            Some(expected) => {
-                assert_eq!(
-                    reply.status, 200,
-                    "case {case_searched:?}: expected HTTP 200, got {} with body {}",
-                    reply.status, reply.body
-                );
-                let reported: BTreeSet<String> = job_ids(&reply).into_iter().collect();
-                assert_eq!(
-                    &reported, expected,
-                    "case {case_searched:?}: expected the jobs {expected:?}, got {reported:?} \
-                     from body {}",
-                    reply.body
-                );
-            }
-            None => {
-                assert_eq!(
-                    reply.status, 404,
-                    "case {case_searched:?}: a reference resolving to no queue must be \
-                     refused, expected HTTP 404, got {} with body {}",
-                    reply.status, reply.body
-                );
-                assert_eq!(
-                    reply.string("/message"),
-                    not_found_message("queue"),
-                    "case {case_searched:?}: expected the member-naming lookup refusal, got {}",
-                    reply.body
-                );
+        // Both readers resolve the reference first: a row they resolve reports that queue's
+        // jobs, and a row that resolves to no queue is the member-naming 404 at each of them.
+        for (reader, path) in [("ListJobs", LIST_JOBS), ("SearchJobs", SEARCH_JOBS)] {
+            let case_read = format!("{reader} narrowed by {case} ({reference:?})");
+            let reply = filtered_by_queue(&emulator, path, &reference).await;
+            match referenced {
+                Some(expected) => {
+                    assert_eq!(
+                        reply.status, 200,
+                        "case {case_read:?}: expected HTTP 200, got {} with body {}",
+                        reply.status, reply.body
+                    );
+                    let reported: BTreeSet<String> = job_ids(&reply).into_iter().collect();
+                    assert_eq!(
+                        &reported, expected,
+                        "case {case_read:?}: expected the jobs {expected:?}, got {reported:?} \
+                         from body {}",
+                        reply.body
+                    );
+                }
+                None => {
+                    assert_eq!(
+                        reply.status, 404,
+                        "case {case_read:?}: a reference resolving to no queue must be \
+                         refused, expected HTTP 404, got {} with body {}",
+                        reply.status, reply.body
+                    );
+                    assert_eq!(
+                        reply.string("/message"),
+                        not_found_message("queue"),
+                        "case {case_read:?}: expected the member-naming lookup refusal, got {}",
+                        reply.body
+                    );
+                }
             }
         }
     }

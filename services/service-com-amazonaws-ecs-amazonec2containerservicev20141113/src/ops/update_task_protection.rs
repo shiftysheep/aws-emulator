@@ -211,7 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // so is never the value that is checked.
         if let Some(message) = input.expires_in_minutes.and_then(|minutes| {
             crate::state::integer_bound_message(
-                "expiresInMinutes",
+                crate::state::TASK_PROTECTION_MINUTES_MEMBER,
                 minutes,
                 crate::state::MIN_TASK_PROTECTION_MINUTES,
                 crate::state::MAX_TASK_PROTECTION_MINUTES,
@@ -300,20 +300,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if !seen.insert(task_arn.clone()) {
                 continue;
             }
+            // Whether this task is one protection may be set on at all, and WHY when it is not.
+            // "Invoking this operation for a standalone task will result in an TASK_NOT_VALID
+            // failure" — a task of no service is not one of them — and neither is a task the
+            // rollout of its service is already REPLACING: such a task is on its way out of the
+            // service, and the protection on it is what is holding that rollout up, so Amazon ECS
+            // answers about it in `failures`, naming the task a client has to act on rather than
+            // confirming a protection that parks the deployment indefinitely
+            // ([`crate::state::FAILURE_DEPLOYMENT_BLOCKED`], over
+            // [`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::task_blocks_a_deployment`]).
             let found = guard
                 .tasks
                 .get(&task_arn)
                 .filter(|task| task.cluster_name == cluster_name)
-                .map(|task| task.is_protectable());
+                .map(|task| {
+                    if !task.is_protectable() {
+                        return Err(crate::state::FAILURE_TASK_NOT_VALID);
+                    }
+                    // Only a call that turns protection ON is answered that way: taking the
+                    // protection OFF is what RELEASES the rollout the task is holding up, so it
+                    // is exactly the call a client makes about such a task.
+                    if input.protection_enabled && guard.task_blocks_a_deployment(task) {
+                        return Err(crate::state::FAILURE_DEPLOYMENT_BLOCKED);
+                    }
+                    Ok(())
+                });
             match found {
-                // "Invoking this operation for a standalone task will result in an
-                // TASK_NOT_VALID failure."
-                Some(false) => failures.push(Failure {
+                Some(Err(reason)) => failures.push(Failure {
                     arn: Some(task_arn.clone()),
-                    reason: Some(crate::state::FAILURE_TASK_NOT_VALID.to_string()),
+                    reason: Some(reason.to_string()),
                     detail: None,
                 }),
-                Some(true) => {
+                Some(Ok(())) => {
                     let task = guard
                         .tasks
                         .get_mut(&task_arn)

@@ -10,7 +10,9 @@
 //! The table below spans the class each rule generalises over: which shaping members the
 //! request carries (none, all, each direction differently), their values at both
 //! documented bounds, the type the request asks for, the name and description at their
-//! modelled length bounds, and the region the request is signed for.
+//! modelled length bounds, and the region the request is signed for. A second table takes
+//! each shaping member PAST its documented bound, where the value is ignored rather than
+//! stored.
 
 use std::collections::BTreeSet;
 
@@ -254,6 +256,96 @@ async fn created_network_profiles_are_persisted_and_read_back_identically() {
         assert_eq!(
             response["networkProfile"], profile,
             "case {case:?}: expected GetNetworkProfile to return {profile}, got {}",
+            response["networkProfile"]
+        );
+    }
+}
+
+/// RULE: a shaping member whose value falls outside the range that member's own
+/// documentation states is IGNORED by the create — the call is served, the member does not
+/// take (so the direction lands on the default an unshaped link gets), and every other
+/// member of the same request applies normally.
+///
+/// The ranges come from the model's own member documentation, read with
+/// `smithy_query(query="shape",shape="CreateNetworkProfileRequest")`: the delay and jitter
+/// members are "milliseconds as an integer from 0 to 2000" and the bandwidth members "bits
+/// per second, as an integer from 0 to 104857600" — none of them carries a `@range`, so the
+/// wire accepts the value and the service is what ignores it. The values ON each published
+/// bound are covered by [`created_network_profiles_are_persisted_and_read_back_identically`];
+/// the rows here fall just past a bound, far past it, and below zero, over each member in
+/// turn and with an in-range member of the other direction riding along.
+#[tokio::test]
+async fn shaping_values_outside_their_documented_range_are_ignored_by_a_create() {
+    let emu = Emulator::new();
+    let project_arn = arn_of(&emu.create(&json!({ "name": "out-of-range-create" })).await);
+
+    // (case, the CreateNetworkProfile input beyond projectArn, the profile it resolves to)
+    let cases: Vec<(&str, Value, Value)> = vec![
+        (
+            "an uplink delay one past the maximum, beside an in-range downlink delay",
+            json!({ "name": "delay-past-max", "uplinkDelayMs": 2001, "downlinkDelayMs": 150 }),
+            expected_profile("delay-past-max", json!({ "downlinkDelayMs": 150 })),
+        ),
+        (
+            "a downlink jitter far past the maximum",
+            json!({ "name": "jitter-far-past", "downlinkJitterMs": 1_000_000 }),
+            expected_profile("jitter-far-past", json!({})),
+        ),
+        (
+            "a negative uplink jitter, below the documented minimum of zero",
+            json!({ "name": "jitter-negative", "uplinkJitterMs": -1 }),
+            expected_profile("jitter-negative", json!({})),
+        ),
+        (
+            "a downlink bandwidth one past its own documented maximum, beside an in-range \
+             uplink bandwidth",
+            json!({
+                "name": "bandwidth-past-max",
+                "downlinkBandwidthBits": 104_857_601_i64,
+                "uplinkBandwidthBits": 2_048_i64
+            }),
+            expected_profile("bandwidth-past-max", json!({ "uplinkBandwidthBits": 2_048_i64 })),
+        ),
+        (
+            "the largest value a Long carries, as a downlink delay, beside a description",
+            json!({
+                "name": "delay-long-max",
+                "description": "still described",
+                "downlinkDelayMs": i64::MAX
+            }),
+            expected_profile("delay-long-max", json!({ "description": "still described" })),
+        ),
+    ];
+
+    for (case, input, expected) in &cases {
+        let mut request = input.clone();
+        request["projectArn"] = json!(project_arn);
+        let (status, response) = emu.call("CreateNetworkProfile", REGION, &request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected CreateNetworkProfile to answer 200 and ignore the \
+             out-of-range member, got {status:?} with {response}"
+        );
+        let profile = response["networkProfile"].clone();
+        for member in PROFILE_MEMBERS {
+            assert_eq!(
+                profile[member], expected[member],
+                "case {case:?}: expected {member} {}, got {}",
+                expected[member], profile[member]
+            );
+        }
+
+        // The round trip: what the create reported is what the store holds.
+        let (status, response) = emu
+            .call("GetNetworkProfile", REGION, &json!({ "arn": arn_of(&profile) }))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?} read back: expected 200, got {status:?} with {response}"
+        );
+        assert_eq!(
+            response["networkProfile"], profile,
+            "case {case:?}: expected GetNetworkProfile to report {profile}, got {}",
             response["networkProfile"]
         );
     }

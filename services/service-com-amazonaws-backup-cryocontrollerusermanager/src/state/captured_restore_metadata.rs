@@ -118,7 +118,9 @@ pub async fn captured_restore_metadata<Eng: Send + Sync + 'static>(
 ///
 /// One arm per resource type whose owning service this capture can ask, exactly as
 /// [`captured_restore_metadata`] is built; the first is Amazon EC2, which answers for both of the
-/// protected-resource types it owns ([`super::captured_ec2_resource_tags`]). A type with no arm,
+/// protected-resource types it owns ([`super::captured_ec2_resource_tags`]), and the second is
+/// Amazon EFS, whose own tag read answers for a file system
+/// ([`super::captured_file_system_tags`]). A type with no arm,
 /// and a hop that answers nothing, capture no tags: the recovery point then carries only the tags
 /// the start put on it.
 ///
@@ -131,6 +133,10 @@ pub async fn captured_resource_tags(
     match super::resource_type_of(resource_arn).as_deref() {
         Some(super::RESOURCE_TYPE_EBS | super::RESOURCE_TYPE_EC2) => {
             super::captured_ec2_resource_tags(callback, region, resource_arn).await
+        }
+        // The tags the file system carries, as Amazon EFS's own tag read reports them.
+        Some(super::RESOURCE_TYPE_EFS) => {
+            super::captured_file_system_tags(callback, region, resource_arn).await
         }
         _ => BTreeMap::new(),
     }

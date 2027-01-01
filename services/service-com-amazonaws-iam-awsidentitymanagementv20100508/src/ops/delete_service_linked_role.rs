@@ -96,15 +96,10 @@
 //! `Role` shape carries no status a reader could report a deletion in flight through
 //! (`smithy_query(query="shape", shape="Role")`), so the record is removed when the
 //! deletion is submitted: the task is the handle the progress of that submitted deletion
-//! is read through.
-//!
-//! A submit also WITHDRAWS the record the owning service keeps provisioned under a
-//! published service-linked role name
-//! ([`crate::state::ComAmazonawsIamAwsidentitymanagementv20100508State::provisioned_role`]):
-//! the account has asked for that service-linked role to be gone, so no read reports one
-//! under that name until a role is created under it again — which is what lets a client
-//! that waits for the role to disappear before recreating it (the documented pattern,
-//! since the name is fixed per service principal) converge.
+//! is read through. No read reports a role under that name until one is created under it
+//! again — which is what lets a client that waits for the role to disappear before
+//! recreating it (the documented pattern, since the name is fixed per service principal)
+//! converge.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -228,10 +223,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // below carries no role name — unlike the sentence this service states a missing
         // role with elsewhere.
         //
-        // The ACCOUNT's own record is the only one that resolves here, as
-        // `crate::state::service_provisioned_role` states for every operation that
-        // changes a role: a role a service keeps provisioned under a published name is
-        // not a record of the account's, so this submit does not delete one.
+        // The ACCOUNT's own record is the only record of a role there is: a service-linked
+        // role exists in the account only once its service has provisioned it
+        // (`CreateServiceLinkedRole`), so a published name nothing has created a role under
+        // names no role to delete.
         //
         // The task id names the role and its service as the ACCOUNT HOLDS them rather
         // than as the request spelled them, since a role name is not distinguished by
@@ -254,14 +249,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 });
             }
             // The account holds no service-linked role of its own under that name, which
-            // is what this refusal states — but the request IS the account asking for the
-            // service-linked role of that name to be gone, so the record the OWNING
-            // SERVICE keeps provisioned under a published name stops resolving too
-            // (`crate::state::ComAmazonawsIamAwsidentitymanagementv20100508State::provisioned_role`).
-            // Without that, this operation would report no such role while every read
-            // kept reporting one, and a client polling for the role to disappear before
-            // recreating it would never converge.
-            store.withdraw_provisioned_role(&key);
+            // is what this refusal states.
             return Err(DeleteServiceLinkedRoleErrorModeled::NoSuchEntityException(
                 NoSuchEntityException {
                     message: Some("Cannot find the service role to delete.".to_string()),
@@ -308,10 +296,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The role is gone, and so are the policy sets that hung off it: leaving them
         // behind would make a later role of the same name look like it inherited the
-        // deleted one's policies, which is the same cleanup `DeleteRole` does. The record
-        // the OWNING SERVICE keeps provisioned under a published name is withdrawn with
-        // it, so the deleted role does not reappear as the service's own the moment it is
-        // read — the role is deleted, whichever record resolved it.
+        // deleted one's policies, which is the same cleanup `DeleteRole` does.
         // WHAT is being taken away, read while the record is still there: the ARN a stored
         // `Principal` would have named this role by, and the unique id such a statement reads
         // back as once the account holds no entity at that ARN
@@ -327,7 +312,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `DeleteRole` drops it: a record describing a role the account no longer holds is
         // not account state.
         store.acquired_role_values.remove(&key);
-        store.withdraw_provisioned_role(&key);
         if let Some((deleted_arn, deleted_role_id)) = deleted {
             store.record_deleted_entity(
                 &deleted_arn,

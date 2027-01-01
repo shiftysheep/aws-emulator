@@ -1071,6 +1071,93 @@ impl ComAmazonawsEc2Amazonec2State {
         ));
         Some(record.view)
     }
+
+    /// The ids of the analyses the account still holds OF the access scope `scope_id`, in the
+    /// order the describe reports them.
+    ///
+    /// "Deletes the specified Network Access Scope": an analysis is an analysis OF a scope —
+    /// it carries the scope's id and reports the findings that scope matched
+    /// ([`Self::insert_network_insights_access_scope_analysis`]) — so it DEPENDS on the scope
+    /// and the deletion of the scope is refused for as long as one stands
+    /// ([`analyses_still_exist`]). Read off the analysis store itself, so the dependency a
+    /// delete is refused for is one `DescribeNetworkInsightsAccessScopeAnalyses` reports.
+    pub fn network_insights_access_scope_analyses_of(&self, scope_id: &str) -> Vec<String> {
+        self.network_insights_access_scope_analyses
+            .iter()
+            .filter(|(_, record)| {
+                record.view.network_insights_access_scope_id.as_deref() == Some(scope_id)
+            })
+            .map(|(analysis_id, _)| analysis_id.clone())
+            .collect()
+    }
+
+    /// The ids of the analyses the account still holds OF the Reachability Analyzer path
+    /// `path_id`, read the same way and for the same reason
+    /// ([`Self::network_insights_access_scope_analyses_of`]): an analysis is an analysis of a
+    /// path, so the path cannot be deleted while one of its analyses stands.
+    pub fn network_insights_analyses_of(&self, path_id: &str) -> Vec<String> {
+        self.network_insights_analyses
+            .iter()
+            .filter(|(_, record)| record.view.network_insights_path_id.as_deref() == Some(path_id))
+            .map(|(analysis_id, _)| analysis_id.clone())
+            .collect()
+    }
+}
+
+/// `NetworkInsightsAccessScopeInUseException` (HTTP 400): the Network Access Scope a delete
+/// names still has analyses of its own.
+pub const NETWORK_INSIGHTS_ACCESS_SCOPE_IN_USE: &str = "NetworkInsightsAccessScopeInUseException";
+
+/// `NetworkInsightsPathInUseException` (HTTP 400): the same cause on the PATH half of this
+/// surface — the analyses of the path the delete names are still there. Named for the resource
+/// the way its sibling above is, which is the convention this surface's codes follow.
+pub const NETWORK_INSIGHTS_PATH_IN_USE: &str = "NetworkInsightsPathInUseException";
+
+/// Refuse the deletion of a Network Insights resource whose analyses are still there: HTTP 400
+/// under the resource's own in-use code, naming the resource, the analyses that depend on it,
+/// and what to do about them.
+///
+/// The one dependency both halves of this surface have: an analysis is an analysis OF the path
+/// or of the access scope it names, so the resource cannot go while one of its analyses still
+/// resolves — a caller deletes the analyses first, which is what the sentence says. `code` is
+/// the resource's own in-use code and `noun` is how the sentence names the resource at its
+/// close; the variable parts are the resource the REQUEST named and the analyses the STORE
+/// holds of it, the id bounded the way every echoed id of this crate is
+/// ([`echoed_resource_id`]).
+fn analyses_still_exist<E>(
+    code: &'static str,
+    noun: &str,
+    resource_id: &str,
+    analyses: &[String],
+) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        code,
+        400,
+        format!(
+            "{} is in use by at least one analysis [{}]. Delete all the analyses before \
+             deleting this {noun}.",
+            echoed_resource_id(resource_id),
+            analyses.join(", "),
+        ),
+    )
+}
+
+/// Refuse the deletion of a Network Access Scope whose analyses are still there
+/// ([`analyses_still_exist`] under [`NETWORK_INSIGHTS_ACCESS_SCOPE_IN_USE`]).
+pub fn access_scope_analyses_still_exist<E>(scope_id: &str, analyses: &[String]) -> Scaffolded<E> {
+    analyses_still_exist(
+        NETWORK_INSIGHTS_ACCESS_SCOPE_IN_USE,
+        "accessScope",
+        scope_id,
+        analyses,
+    )
+}
+
+/// Refuse the deletion of a Reachability Analyzer path whose analyses are still there: the same
+/// sentence under the PATH's own in-use code ([`NETWORK_INSIGHTS_PATH_IN_USE`]), because it is
+/// the same dependency — one resource of this surface and the analyses that are OF it.
+pub fn path_analyses_still_exist<E>(path_id: &str, analyses: &[String]) -> Scaffolded<E> {
+    analyses_still_exist(NETWORK_INSIGHTS_PATH_IN_USE, "path", path_id, analyses)
 }
 
 // ---------------------------------------------------------------------------

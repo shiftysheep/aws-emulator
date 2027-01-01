@@ -991,6 +991,16 @@ pub const INVALID_TIME_WINDOW_MESSAGE: &str = "Invalid time window specified";
 /// [`crate::service::addressed_monitor`].
 pub const INVALID_MONITOR_NAME_MESSAGE: &str = "Monitor name contains invalid characters";
 
+/// The message this service words a health event's id whose characters fall outside the set
+/// the model's `HealthEventName` pattern declares with, carried by the modelled
+/// `ValidationException` (HTTP 400).
+///
+/// Fixed text, like [`INVALID_MONITOR_NAME_MESSAGE`]: it states the class of the failure —
+/// the id carries a character a health event's id cannot — and interpolates neither the
+/// rejected id, nor the pattern, nor a member name. Where it applies is
+/// [`crate::service::addressed_health_event`].
+pub const INVALID_HEALTH_EVENT_ID_MESSAGE: &str = "Health event ID contains invalid characters";
+
 /// The message this service words an internet event's id whose characters fall outside the
 /// set the model's `InternetEventId` pattern declares with, carried by the modelled
 /// `ValidationException` (HTTP 400).
@@ -1008,6 +1018,37 @@ pub const INVALID_INTERNET_EVENT_ID_MESSAGE: &str = "invalid internet event id";
 /// interpolates neither the rejected size nor either bound. Where it applies is
 /// [`crate::service::enforced_bounds`].
 pub const INVALID_MAX_RESULTS_MESSAGE: &str = "Invalid max results";
+
+/// The name a refusal of a page size states that page size by.
+///
+/// NOT the member the model binds it to (`MaxResults`): the listings that state the bound
+/// they will not serve a page beyond name the page size itself, which is the name AWS words
+/// those two refusals with.
+pub const PAGE_SIZE_MEMBER: &str = "PageSize";
+
+/// The message a listing words a page size ABOVE the maximum its page-size member publishes
+/// with, carried by the modelled `ValidationException` (HTTP 400): fixed text apart from the
+/// bound, which is the modelled maximum of that member rather than anything the request
+/// carried.
+///
+/// One rule for every listing whose page size targets the model's `MaxResults` shape
+/// (`ListMonitors` and `ListHealthEvents`, whose `MaxResults` members both target it —
+/// `smithy_query(query="shape",shape="MaxResults")`, `@range` 1..25), so the two cannot word
+/// the same refusal differently. Where it applies is [`crate::service::enforced_bounds`].
+pub fn page_size_above_maximum_message(maximum: i64) -> String {
+    format!("{PAGE_SIZE_MEMBER} must be less than or equal to {maximum}")
+}
+
+/// The message those same listings word a page size BELOW the minimum their page-size member
+/// publishes with: the counterpart of [`page_size_above_maximum_message`], stating the floor
+/// STRICTLY — a page size has to be greater than the largest value the member does not admit,
+/// which is the value just below its published minimum.
+pub fn page_size_below_minimum_message(minimum: i64) -> String {
+    format!(
+        "{PAGE_SIZE_MEMBER} must be greater than {}",
+        minimum.saturating_sub(1)
+    )
+}
 
 /// The least a percentage of a monitor's health-event configuration may be: the minimum
 /// `Percentage` publishes (`smithy_query(query="shape",shape="Percentage")` — `double`,

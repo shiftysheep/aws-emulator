@@ -471,13 +471,13 @@ async fn an_intrinsic_that_could_not_be_evaluated_names_the_invocation() {
 
 /// A `ResultPath` whose segments conflict with the document the state's result is placed
 /// into fails `States.ReferencePathConflict`, naming the step that could not be applied
-/// and the document it was applied to — and a `Catch` written for that name does NOT
+/// and the WHOLE document it was applied to — and a `Catch` written for that name does NOT
 /// recover the execution, since the interpreter could not carry the state's data on at
 /// all (RECORDED behaviour, as for the other failures it raises of itself).
 ///
 /// Rows differ in the conflicting segment (a member of an array, a member of a scalar, a
-/// member of a nested scalar, an index of an object) and in the document it was applied
-/// to.
+/// member of a nested scalar, an index of an object) and in how deep in the path the
+/// failing step sits — the document the cause names is the state's input either way.
 #[tokio::test]
 async fn a_result_path_that_conflicts_reports_the_step_it_could_not_apply() {
     let emulator = Emulator::new();
@@ -496,14 +496,14 @@ async fn a_result_path_that_conflicts_reports_the_step_it_could_not_apply() {
             "$.slot.deeper",
             r#"{"slot":"text"}"#,
             "deeper",
-            "\"text\"",
+            r#"{"slot":"text"}"#,
         ),
         (
             "a member of a number the input carries",
             "$.n.deeper",
             r#"{"n":1}"#,
             "deeper",
-            "1",
+            r#"{"n":1}"#,
         ),
         (
             "an index of the object the state was entered with",
@@ -517,7 +517,7 @@ async fn a_result_path_that_conflicts_reports_the_step_it_could_not_apply() {
             "$.items[5]",
             r#"{"items":[1,2]}"#,
             "5",
-            "[1,2]",
+            r#"{"items":[1,2]}"#,
         ),
     ];
 

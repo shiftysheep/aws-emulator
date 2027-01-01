@@ -176,6 +176,34 @@ async fn create_zip_function(router: &MultiServiceRouter, name: &str, code: &[u8
     .await
 }
 
+/// `UpdateFunctionConfiguration` on `name`, settling the window it opens so the function a
+/// following call reads is the updated one.
+///
+/// A publish only has something to freeze once the FUNCTION has changed ("Lambda doesn't
+/// publish a version if the function's configuration and code haven't changed since the last
+/// version"), so this is how a suite asks for a second version.
+async fn update_configuration(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    name: &str,
+    body: &Value,
+) {
+    // "During this time, you can't modify the function": the creation this function is still
+    // settling, and any update already in flight, are brought forward first, so the update
+    // below is accepted rather than refused the modelled conflict. Nothing waits for either.
+    crate::function_lifecycle::make_update_due(engine);
+    let uri = format!("/2015-03-31/functions/{name}/configuration");
+    let answer = json_call(router, "PUT", &uri, body).await;
+    assert_eq!(
+        answer.status,
+        200,
+        "case {name}: expected 200 from UpdateFunctionConfiguration, got {} {}",
+        answer.status,
+        answer.text()
+    );
+    crate::function_lifecycle::make_update_due(engine);
+}
+
 /// One row of the publishing table: a function to create, the body to publish with, and
 /// the snapshot the published version must therefore report.
 struct PublishCase {
@@ -183,6 +211,10 @@ struct PublishCase {
     name: &'static str,
     /// The `CreateFunction` body.
     create: Value,
+    /// The `UpdateFunctionConfiguration` body applied between the create and the publish,
+    /// for a row whose publish needs a CHANGED function to freeze. `Value::Null` for a row
+    /// that publishes the function as created.
+    update: Value,
     /// The `PublishVersion` body.
     publish: Value,
     /// The version label the call must report.
@@ -243,6 +275,7 @@ async fn publish_version_freezes_the_current_code_and_configuration() {
                 "Handler": "index.handler",
                 "Code": { "ZipFile": zip_file(&small) },
             }),
+            update: Value::Null,
             publish: Value::Null,
             version: "1",
             code_size: i64::try_from(small.len()).unwrap_or_default(),
@@ -268,6 +301,7 @@ async fn publish_version_freezes_the_current_code_and_configuration() {
                 "Environment": { "Variables": { "STAGE": "prod" } },
                 "Code": { "ZipFile": zip_file(&large) },
             }),
+            update: Value::Null,
             publish: Value::Null,
             version: "1",
             code_size: i64::try_from(large.len()).unwrap_or_default(),
@@ -291,6 +325,7 @@ async fn publish_version_freezes_the_current_code_and_configuration() {
                 "Description": "the function",
                 "Code": { "ZipFile": zip_file(&small) },
             }),
+            update: Value::Null,
             publish: json!({ "Description": "release 2026-01" }),
             version: "1",
             code_size: i64::try_from(small.len()).unwrap_or_default(),
@@ -312,6 +347,7 @@ async fn publish_version_freezes_the_current_code_and_configuration() {
                 "Handler": "app.handler",
                 "Code": { "S3Bucket": "deployments", "S3Key": "fn.zip" },
             }),
+            update: Value::Null,
             publish: Value::Null,
             version: "1",
             code_size: 0,
@@ -332,6 +368,7 @@ async fn publish_version_freezes_the_current_code_and_configuration() {
                 "MemorySize": 2048,
                 "Code": { "ImageUri": "000000000000.dkr.ecr.us-east-1.amazonaws.com/fn:latest" },
             }),
+            update: Value::Null,
             publish: Value::Null,
             version: "1",
             code_size: 0,
@@ -346,7 +383,8 @@ async fn publish_version_freezes_the_current_code_and_configuration() {
             package_type: "Image",
         },
         // A function created with `Publish: true` already holds version 1, so the next
-        // version follows it rather than restarting the numbering.
+        // version follows it rather than restarting the numbering — and it is a CHANGE to
+        // the function that gives this publish a second snapshot to freeze.
         PublishCase {
             name: "already-published",
             create: json!({
@@ -357,13 +395,14 @@ async fn publish_version_freezes_the_current_code_and_configuration() {
                 "Publish": true,
                 "Code": { "ZipFile": zip_file(&small) },
             }),
+            update: json!({ "MemorySize": 512 }),
             publish: json!({ "Description": "the second version" }),
             version: "2",
             code_size: i64::try_from(small.len()).unwrap_or_default(),
             code_sha256: Some(expected_code_sha256(&small)),
             description: Some("the second version"),
             latest_description: Some(""),
-            memory_size: 128,
+            memory_size: 512,
             timeout: 3,
             package_type: "Zip",
         },
@@ -371,6 +410,9 @@ async fn publish_version_freezes_the_current_code_and_configuration() {
 
     for case in &cases {
         create_function(&router, case.name, &case.create).await;
+        if !case.update.is_null() {
+            update_configuration(&router, &engine, case.name, &case.update).await;
+        }
 
         let answer = publish_version(&router, case.name, &case.publish).await;
         assert_eq!(
@@ -560,6 +602,17 @@ async fn published_version_count(router: &MultiServiceRouter, name: &str) -> usi
 /// "Lambda doesn't publish a version if the function's configuration and code haven't
 /// changed since the last version": a repeated publish reports the version that already
 /// froze that configuration, and persists no second copy of it.
+///
+/// What the rule compares is the FUNCTION's own code and configuration — what
+/// `UpdateFunctionConfiguration` and `UpdateFunctionCode` move. A `Description` the publish
+/// REQUEST states overrides "the description in the function configuration" only for a
+/// version the call actually publishes, so it changes nothing about the function and makes an
+/// unchanged function no more publishable: such a call answers the version standing, with the
+/// description THAT version froze.
+///
+/// The rows differ along what the rule generalises over: whether the request overrides the
+/// description, whether that override differs from the one the standing version holds, and
+/// whether the function's configuration or its code changed in between.
 #[tokio::test]
 async fn publishing_an_unchanged_function_reports_the_version_it_already_published() {
     let engine = Arc::new(engine::InMemoryEngine::new());
@@ -567,45 +620,158 @@ async fn publishing_an_unchanged_function_reports_the_version_it_already_publish
 
     create_zip_function(&router, "stable", &package_bytes(128)).await;
 
-    // Each row is the body to publish with and the version it must report. The first
-    // publish of a configuration mints a number; publishing the same configuration again
-    // reports the same one, and a version whose frozen description differs is a
-    // different snapshot, so it gets its own number. The rule is scoped to the LAST
-    // version, so a configuration an older version froze has changed since that last one
-    // and is published again under a new number.
+    /// One round: what changes the function first (if anything), what the publish states,
+    /// and the version and description it must answer with.
+    struct Round {
+        /// What the round's name is in a failing assertion.
+        case: &'static str,
+        /// The `UpdateFunctionConfiguration` body applied before the publish, or
+        /// `Value::Null` for a round that changes nothing about the function.
+        update: Value,
+        /// The length of the package the round deploys first, or `None` for a round that
+        /// leaves the code where it is.
+        code: Option<usize>,
+        /// The `PublishVersion` body.
+        publish: Value,
+        /// The version the call must answer.
+        version: &'static str,
+        /// The `Description` the answered version must carry.
+        description: &'static str,
+        /// How many published versions the function must hold afterwards.
+        held: usize,
+    }
+
     let rounds = [
-        (Value::Null, "1", 1usize),
-        (Value::Null, "1", 1),
-        (json!({ "Description": "second" }), "2", 2),
-        (json!({ "Description": "second" }), "2", 2),
-        (json!({ "Description": "third" }), "3", 3),
-        (json!({ "Description": "third" }), "3", 3),
-        // Back to the snapshot version 2 froze: that is a change since the last version,
-        // so it gets its own number rather than re-reporting version 2.
-        (json!({ "Description": "second" }), "4", 4),
-        (json!({ "Description": "second" }), "4", 4),
+        Round {
+            case: "the first publish of the function's own configuration",
+            update: Value::Null,
+            code: None,
+            publish: Value::Null,
+            version: "1",
+            description: "",
+            held: 1,
+        },
+        Round {
+            case: "publishing again with nothing changed",
+            update: Value::Null,
+            code: None,
+            publish: Value::Null,
+            version: "1",
+            description: "",
+            held: 1,
+        },
+        Round {
+            case: "a publish overriding the description, with nothing changed",
+            update: Value::Null,
+            code: None,
+            publish: json!({ "Description": "second" }),
+            version: "1",
+            description: "",
+            held: 1,
+        },
+        Round {
+            case: "a publish after the configuration changed",
+            update: json!({ "Timeout": 11 }),
+            code: None,
+            publish: json!({ "Description": "second" }),
+            version: "2",
+            description: "second",
+            held: 2,
+        },
+        Round {
+            case: "the same override again, with nothing changed since",
+            update: Value::Null,
+            code: None,
+            publish: json!({ "Description": "second" }),
+            version: "2",
+            description: "second",
+            held: 2,
+        },
+        Round {
+            case: "an override naming another description, still nothing changed",
+            update: Value::Null,
+            code: None,
+            publish: json!({ "Description": "third" }),
+            version: "2",
+            description: "second",
+            held: 2,
+        },
+        Round {
+            case: "a publish after the code changed",
+            update: Value::Null,
+            code: Some(256),
+            publish: Value::Null,
+            version: "3",
+            description: "",
+            held: 3,
+        },
+        Round {
+            case: "publishing again with nothing changed since that one",
+            update: Value::Null,
+            code: None,
+            publish: Value::Null,
+            version: "3",
+            description: "",
+            held: 3,
+        },
     ];
 
-    for (round, (body, version, versions_held)) in rounds.iter().enumerate() {
-        let answer = publish_version(&router, "stable", body).await;
+    for round in &rounds {
+        if !round.update.is_null() {
+            update_configuration(&router, &engine, "stable", &round.update).await;
+        }
+        if let Some(length) = round.code {
+            // As above: the creation settles first, so the deployment is not refused the
+            // modelled conflict for a function still being provisioned.
+            crate::function_lifecycle::make_update_due(&engine);
+            let deployed = json_call(
+                &router,
+                "PUT",
+                "/2015-03-31/functions/stable/code",
+                &json!({ "ZipFile": zip_file(&package_bytes(length)) }),
+            )
+            .await;
+            assert_eq!(
+                deployed.status,
+                200,
+                "case {:?}: expected 200 from UpdateFunctionCode, got {} {}",
+                round.case,
+                deployed.status,
+                deployed.text()
+            );
+            crate::function_lifecycle::make_update_due(&engine);
+        }
+        let answer = publish_version(&router, "stable", &round.publish).await;
         assert_eq!(
             answer.status,
             201,
-            "round {round}: expected 201, got {} {}",
+            "case {:?}: expected 201, got {} {}",
+            round.case,
             answer.status,
             answer.text()
         );
         let published = answer.json();
         assert_eq!(
             published["Version"],
-            json!(version),
-            "round {round}: expected Version {version}, got {:?}",
+            json!(round.version),
+            "case {:?}: expected Version {}, got {:?}",
+            round.case,
+            round.version,
             published["Version"]
+        );
+        assert_eq!(
+            published["Description"],
+            json!(round.description),
+            "case {:?}: expected Description {:?}, got {:?}",
+            round.case,
+            round.description,
+            published["Description"]
         );
         let held = published_version_count(&router, "stable").await;
         assert_eq!(
-            held, *versions_held,
-            "round {round}: expected {versions_held} published version(s) held, got {held}"
+            held, round.held,
+            "case {:?}: expected {} published version(s) held, got {held}",
+            round.case, round.held
         );
     }
 }
@@ -833,28 +999,10 @@ async fn publishing_past_the_version_ceiling_is_refused() {
         record.latest_version = ceiling;
     }
 
-    let refused = publish_version(&router, "crowded", &json!({ "Description": "one more" })).await;
-    assert_eq!(
-        refused.status,
-        400,
-        "expected 400 past the version ceiling, got {} {}",
-        refused.status,
-        refused.text()
-    );
-    assert!(
-        refused.error_code().contains("CodeStorageExceededException"),
-        "expected CodeStorageExceededException past the version ceiling, got {}",
-        refused.error_code()
-    );
-
-    // The snapshot the LAST version froze needs no room, so it is still reported.
+    // The snapshot the LAST version froze needs no room at all: nothing has changed since it
+    // was published, so the call reports it rather than minting anything.
     let last = MAX_FUNCTION_VERSIONS.to_string();
-    let held = publish_version(
-        &router,
-        "crowded",
-        &json!({ "Description": format!("version {last}") }),
-    )
-    .await;
+    let held = publish_version(&router, "crowded", &Value::Null).await;
     assert_eq!(
         held.status,
         201,
@@ -867,6 +1015,23 @@ async fn publishing_past_the_version_ceiling_is_refused() {
         json!(last),
         "expected the version that already froze that snapshot ({last}), got {:?}",
         held.json()["Version"]
+    );
+
+    // A publish with something to freeze is what the ceiling refuses, so the configuration
+    // changes first and the publish that follows has a snapshot of its own to store.
+    update_configuration(&router, &engine, "crowded", &json!({ "Timeout": 9 })).await;
+    let refused = publish_version(&router, "crowded", &json!({ "Description": "one more" })).await;
+    assert_eq!(
+        refused.status,
+        400,
+        "expected 400 past the version ceiling, got {} {}",
+        refused.status,
+        refused.text()
+    );
+    assert!(
+        refused.error_code().contains("CodeStorageExceededException"),
+        "expected CodeStorageExceededException past the version ceiling, got {}",
+        refused.error_code()
     );
 }
 

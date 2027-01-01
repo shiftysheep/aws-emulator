@@ -172,9 +172,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and recorded behaviour agrees: the trust-policy update of a service-linked role
         // is refused `UnmodifiableEntity` and the description update that follows it is
         // served. Which is why this operation resolves such a role through the reading
-        // every protection in this crate shares
-        // (`crate::state::addressed_role_path`) even where the account holds no record of
-        // it yet.
+        // every protection in this crate shares (`crate::state::addressed_role_path`).
         let key = crate::state::name_key(&input.role_name);
         let addressed_path = store.addressed_role_path(&input.role_name);
 
@@ -198,24 +196,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &resource,
             &format!("role {}", input.role_name),
         )?;
-        // The record the description is written on: the account's own where there is one,
-        // and otherwise the record the owning service keeps provisioned, which THIS call
-        // makes the account's record of the role — the write the operation's own contract
-        // mandates is what materialises it, and every other member of that record is the
-        // service's own, carried over unchanged. A name neither the account nor any
-        // service holds "referenced a resource entity that does not exist".
-        if !store.roles.contains_key(&key) {
-            let provisioned = store.provisioned_role(&input.role_name);
-            if let Some(provisioned) = provisioned {
-                let arn = provisioned.arn.clone();
-                store.roles.insert(key.clone(), provisioned);
-                // The account holds an entity at that ARN now, so a stored `Principal` that
-                // had been reading back as the unique id of a DELETED entity there takes the
-                // ARN back (`crate::state::relink_recreated_entity`), exactly as a create at
-                // the ARN does.
-                store.relink_recreated_entity(&arn);
-            }
-        }
+        // The record the description is written on is the account's own: a name it holds
+        // no role under "referenced a resource entity that does not exist".
         let Some(role) = store.roles.get_mut(&key) else {
             return Err(UpdateRoleDescriptionErrorModeled::NoSuchEntityException(
                 NoSuchEntityException {

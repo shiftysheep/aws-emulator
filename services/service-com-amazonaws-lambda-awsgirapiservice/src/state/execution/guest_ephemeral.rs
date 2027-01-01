@@ -239,6 +239,89 @@ def _tmp_install(size, writable, at, root="", mounts=()):
         _TMP_DIRECTORIES.add(served_root)
         _TMP_TIMES[served_root] = at
     _tmp_serve()
+    _machine_storage_serve()
+
+
+def _machine_storage_serve():
+    """Serve the two CROSSINGS of a MACHINE's storage under a module of their own.
+
+    A run whose storage is a machine's own is handed what that machine holds before a line of
+    the program is read and answers what it left afterwards, and the host that serves such a run
+    does both through the kernel it runs the program with — which reaches them by importing this
+    module, exactly as it reaches the serving layer under a program that binds a port. An
+    invocation of a FUNCTION crosses nothing here: its storage is the `/tmp` of its own
+    environment, which starts empty and goes with it.
+    """
+    module = type(sys)("_machine_storage")
+    module.restore = _tmp_restore
+    module.contents = _tmp_contents
+    sys.modules["_machine_storage"] = module
+
+
+def _tmp_restore(directories, files):
+    """Put the DIRECTORIES and the FILES a machine holds into this storage in ONE crossing.
+
+    `files` is `{path: bytes}` and `directories` the directories of that machine, both at their
+    own absolute paths. Each entry is written into the storage's own records rather than through
+    one emulated filesystem call per file: what the program then reads is the same tree either
+    way, and handing it over no longer costs a `stat`, an `open` and a `write` per file.
+
+    Every entry is CHARGED as one written through those calls is ([`_tmp_admit`],
+    [`_tmp_charge`]), so a machine holding more than this storage has room for fills it exactly
+    as a program writing the same bytes does and nothing past that is held. A path this storage
+    does not govern is not its own and is left out.
+    """
+    at = _TMP_SPACE["at"]
+    for path in directories or ():
+        _tmp_restore_directory(path, at)
+    for path in sorted(files or {}):
+        resolved = _mount_resolved(path)
+        if resolved is None or not _tmp_governs(resolved) or resolved in _TMP_DIRECTORIES:
+            continue
+        held = bytearray(files[path])
+        _tmp_restore_directory(_tmp_parent(resolved), at)
+        grown = _tmp_occupies(len(held))
+        try:
+            if resolved in _TMP_FILES:
+                grown = grown - _tmp_occupies(len(_TMP_FILES[resolved]))
+            else:
+                _tmp_admit(resolved)
+            _tmp_charge(grown, resolved)
+        except OSError:
+            continue
+        _TMP_FILES[resolved] = held
+        _TMP_TIMES[resolved] = at
+
+
+def _tmp_restore_directory(path, at):
+    """Hold the directory at `path`, and the ones above it this storage does not hold yet, for an
+    entry [`_tmp_restore`] is putting in it."""
+    resolved = _mount_resolved(path)
+    if resolved is None or not _tmp_governs(resolved):
+        return
+    above = []
+    while resolved and resolved not in _TMP_DIRECTORIES and resolved not in _TMP_FILES:
+        above.append(resolved)
+        if resolved == "/":
+            break
+        resolved = _tmp_parent(resolved)
+    for directory in reversed(above):
+        try:
+            _tmp_admit(directory)
+        except OSError:
+            return
+        _TMP_DIRECTORIES.add(directory)
+        _TMP_TIMES[directory] = at
+
+
+def _tmp_contents():
+    """What this storage HOLDS now, as `{path: bytes}`: the one crossing BACK to the machine a
+    program ran on.
+
+    The bytes are copied out, so what the caller reads is what the storage held at this instant
+    and no later write of the run reaches it.
+    """
+    return dict((path, bytes(held)) for path, held in _TMP_FILES.items())
 
 
 def _tmp_filesystem(resolved):

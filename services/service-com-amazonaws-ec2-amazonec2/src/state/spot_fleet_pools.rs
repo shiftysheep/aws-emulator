@@ -87,14 +87,19 @@ pub fn spot_fleet_template_pools<E>(
         let Some(record) = store.launch_templates.get(&template_id) else {
             return Err(invalid_launch_template_id_not_found());
         };
-        // "The launch template version number, `$Latest`, or `$Default`"
-        // (`FleetLaunchTemplateSpecification$Version`): a configuration that names none
-        // launches the template's default version, which is the version a launch with no
-        // version named gets everywhere in this API.
-        let version = specification
+        // "The launch template version number, `$Latest`, or `$Default`. YOU MUST SPECIFY A
+        // VALUE, OTHERWISE THE REQUEST FAILS" (`FleetLaunchTemplateSpecification$Version`):
+        // this shape names no default, unlike the launch's own `LaunchTemplateSpecification`,
+        // so a configuration that leaves the version out is refused rather than pointed at a
+        // version the caller never chose — the same reading the EC2 Fleet's own configurations
+        // are held to ([`super::fleet_template_pools`]).
+        let Some(version) = specification
             .version
             .as_deref()
-            .unwrap_or(LAUNCH_TEMPLATE_VERSION_DEFAULT);
+            .filter(|version| !version.is_empty())
+        else {
+            return Err(fleet_version_missing());
+        };
         let number = resolve_launch_template_version(record, version)?;
         let Some(launch_data) = record.versions.get(&number).map(|held| held.data.clone()) else {
             return Err(Scaffolded::internal_error(format!(

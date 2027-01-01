@@ -193,6 +193,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         },
                     )
                 }
+                crate::state::PermissionSetSurfaceRefusal::Unauthorized(instance_arn) => {
+                    PutInlinePolicyToPermissionSetErrorModeled::AccessDeniedException(
+                        AccessDeniedException {
+                            message: Some(crate::state::instance_access_denied_message(
+                                Self::NAME,
+                                &instance_arn,
+                            )),
+                            reason: None,
+                        },
+                    )
+                }
                 crate::state::PermissionSetSurfaceRefusal::NotFound(message) => {
                     PutInlinePolicyToPermissionSetErrorModeled::ResourceNotFoundException(
                         ResourceNotFoundException {

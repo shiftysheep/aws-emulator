@@ -896,6 +896,20 @@ pub const CHALLENGE_SESSION_MISMATCH_MESSAGE: &str = "Invalid code/session provi
 pub const SESSION_ALREADY_USED_MESSAGE: &str =
     "Invalid session for the user, session can only be used once.";
 
+/// The message a challenge response owes a `Session` whose sign-in has MOVED ON to
+/// a session of its own.
+///
+/// A sign-in that owes several challenges in a row is one exchange, and a response
+/// that answers an intermediate leg and hands the NEXT challenge a session of its
+/// own leaves the value it was answered on behind: the state the sign-in maintains
+/// is now kept under the successor, so the earlier value resumes nothing. That is a
+/// different fact from the one a session the sign-in was COMPLETED on reports
+/// ([`SESSION_ALREADY_USED_MESSAGE`]) — one says "this chain has moved on", the other
+/// "this single-use value has been spent" — so a client can tell a stale leg of a
+/// live chain from the replay of a finished sign-in. It names no value from the
+/// request.
+pub const SESSION_SUPERSEDED_MESSAGE: &str = "Invalid session provided for the user.";
+
 /// The message a challenge response owes a `Session` whose validity window has
 /// closed. `CreateUserPoolClient.AuthSessionValidity` is "the duration, in
 /// minutes, of that session token" (this service's model), so a response past it
@@ -1003,6 +1017,18 @@ pub const USERNAME_CLIENT_NOT_FOUND_MESSAGE: &str = "Username/client id combinat
 /// submission of threat-protection feedback, which resolves the user it leaves
 /// feedback for.
 pub const INCORRECT_CREDENTIALS_MESSAGE: &str = "Incorrect username or password.";
+
+/// The message the refusal of a PASSWORD sign-in of a user that holds no
+/// password carries.
+///
+/// A user can exist without ever having had a password — a sign-up that carried
+/// none, which a pool offering passwordless sign-in accepts — and a password flow
+/// asked to sign such a user in presents a credential there is nothing to check
+/// against. Amazon Cognito reports that as the input defect it is rather than as a
+/// wrong credential ([`INCORRECT_CREDENTIALS_MESSAGE`]), so a client can tell "this
+/// user must still choose a first password" from "that password is wrong". One
+/// fixed sentence: it quotes neither the username nor the flow.
+pub const PASSWORD_NOT_SET_MESSAGE: &str = "Invalid input given";
 
 /// The message a device operation's `ResourceNotFoundException` carries for a
 /// `DeviceKey` the signed-in user holds no confirmed device for. Like
@@ -1956,6 +1982,15 @@ pub struct ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceS
     pub user_pools: HashMap<String, UserPool>,
     /// Challenge sessions, keyed by the opaque `Session` token handed to the caller.
     pub auth_sessions: HashMap<String, AuthSession>,
+    /// The spent sessions whose sign-in CONTINUED on a session of its own rather
+    /// than completing on them ([`Self::supersede_session`]), keyed by the same
+    /// `Session` token: what tells a stale leg of a live chain apart from the
+    /// replay of a finished sign-in ([`SESSION_SUPERSEDED_MESSAGE`]).
+    ///
+    /// BOUNDED by [`Self::auth_sessions`]: an entry is kept only while the session
+    /// it names is still stored, which the same sweep decides
+    /// ([`Self::session`]).
+    pub superseded_sessions: ::std::collections::HashSet<String>,
     /// The server half of the device-authentication exchanges in flight
     /// ([`DeviceSrpExchange`]), keyed by the `Session` token of the
     /// `DEVICE_PASSWORD_VERIFIER` challenge each was served with: the claim is
@@ -2304,6 +2339,10 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             .filter(|stored| stored.expires_at <= now)
             .cloned();
         self.auth_sessions.retain(|_, stored| stored.expires_at > now);
+        // The supersession notes live exactly as long as the sessions they are
+        // about, so the sweep that drops a session drops its note with it.
+        self.superseded_sessions
+            .retain(|token| self.auth_sessions.contains_key(token));
         match self.auth_sessions.get(token) {
             Some(stored) if stored.spent => SessionLookup::Spent(stored.clone()),
             Some(stored) => SessionLookup::Found(stored.clone()),
@@ -2330,6 +2369,22 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         if let Some(stored) = self.auth_sessions.get_mut(token) {
             stored.spent = true;
         }
+    }
+
+    /// Spend the challenge session `token` names because the sign-in it maintained
+    /// the state of CONTINUED on a session of its own.
+    ///
+    /// Called beside the call that hands the next challenge its own session: the
+    /// value the response arrived on resumes nothing from then on, and a caller
+    /// presenting it again is told that its chain has moved on rather than that a
+    /// finished sign-in is being replayed ([`SESSION_SUPERSEDED_MESSAGE`]). The
+    /// record itself is spent exactly as [`Self::end_session`] spends one, so the
+    /// same sweep retires it.
+    pub fn supersede_session(&mut self, token: &str) {
+        if self.auth_sessions.contains_key(token) {
+            self.superseded_sessions.insert(token.to_string());
+        }
+        self.end_session(token);
     }
 
     /// Store a passkey registration and return the CHALLENGE value its creation
@@ -4490,6 +4545,11 @@ pub fn non_empty<T: Clone>(values: &[T]) -> Option<Vec<T>> {
 // account-level maximum. These limits belong to the ACCOUNT rather than to a
 // user pool, so they live beside the pools rather than inside one.
 // ---------------------------------------------------------------------------
+
+/// The rule the adjustment of one of those limits follows, pinned where the
+/// state transition itself lives ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::set_api_category_limit`]).
+#[cfg(test)]
+mod api_category_limit_rule;
 
 /// The one `LimitClass` this service models, which is the class of the
 /// request-rate limits: "For API rate limits, this is `API_CATEGORY`"

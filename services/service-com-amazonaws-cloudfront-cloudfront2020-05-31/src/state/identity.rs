@@ -62,6 +62,39 @@ pub fn distribution_tenant_invalidation_path(tenant_id: &str, invalidation_id: &
     format!("/2020-05-31/distribution-tenant/{tenant_id}/invalidation/{invalidation_id}")
 }
 
+/// The URI a create of an invalidation ANNOUNCES for it — "the fully qualified URI of the
+/// distribution and invalidation batch request, including the Invalidation ID".
+///
+/// Read from the invalidation the SAME answer REPORTS — taken whole rather than as a loose id,
+/// so a caller of this cannot hand it an identifier the answer does not publish — and so the
+/// identifier the announced path ends at is the identifier that answer publishes for that
+/// invalidation by construction: a client that follows the URI reads the batch this answer
+/// carries, and a client that compares the two can never find the header and the body naming
+/// different invalidations. The create and the repeat a caller reference makes of it both build
+/// their URI here, so a repeat announces the invalidation ALREADY created rather than another
+/// identifier.
+pub fn announced_invalidation_uri(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    distribution_id: &str,
+    reported: &Invalidation,
+) -> String {
+    location_uri(ctx, &invalidation_path(distribution_id, &reported.id))
+}
+
+/// The same reading for the invalidations of a distribution TENANT — "the location for the
+/// invalidation" — addressed under the tenant whose record holds it
+/// ([`announced_invalidation_uri`] states the rule both routes follow).
+pub fn announced_tenant_invalidation_uri(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    tenant_id: &str,
+    reported: &Invalidation,
+) -> String {
+    location_uri(
+        ctx,
+        &distribution_tenant_invalidation_path(tenant_id, &reported.id),
+    )
+}
+
 /// The ARN of a key value store. CloudFront is a GLOBAL service, so the ARN's region
 /// segment is empty: `arn:aws:cloudfront::<account>:key-value-store/<Id>`. This is the
 /// identifier the key value store DATA plane (`cloudfront-keyvaluestore`) addresses the

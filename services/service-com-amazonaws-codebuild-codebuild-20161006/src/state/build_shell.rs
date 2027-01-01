@@ -154,6 +154,10 @@ pub const MAX_SLEEP_SECONDS: u64 = 2_160 * 60;
 #[derive(Debug)]
 pub(super) struct BuildShell {
     session: ::service_common::posix_shell_session::ShellSession,
+    /// The variables the build's session STARTS with, kept so that a phase whose commands
+    /// each run in a shell of their own can be given them again
+    /// ([`BuildShell::restart_session`]).
+    variables: BTreeMap<String, String>,
     /// The paths the build's IMAGE presents in the environment's filesystem, which the
     /// build itself did not produce.
     image_paths: Vec<String>,
@@ -190,7 +194,7 @@ impl BuildShell {
         environment: BuildEnvironment,
     ) -> Self {
         let session = ::service_common::posix_shell_session::ShellSession::with_programs(
-            variables,
+            variables.clone(),
             // The shared statuses and bounds, and the lines its commands write kept for
             // the build's log: see this module's header.
             ::service_common::posix_shell_session::SessionConfig {
@@ -224,12 +228,26 @@ impl BuildShell {
         let session = if bash { session.as_bash() } else { session };
         let mut shell = Self {
             session,
+            variables,
             image_paths: Vec::new(),
             log: Vec::new(),
             kept: 0,
             kept_output: 0,
             kept_errors: 0,
         };
+        // The DIRECTORY FOR TEMPORARY FILES the build environment presents: every build
+        // container has one, and CodeBuild publishes it as the one directory a Lambda-compute
+        // environment lets its commands write ([`BuildEnvironment`]), so a command of any
+        // build may enter it and write there before anything has been written under it. A
+        // session's own tree holds a directory only for as long as a file lies under it, so
+        // without this seed `cd /tmp` in a build's first command would be refused as a
+        // directory that is not there.
+        if !shell.session.put_directory(TEMPORARY_DIRECTORY) {
+            ::tracing::debug!(
+                directory = TEMPORARY_DIRECTORY,
+                "a build's working tree could not hold the environment's temporary directory"
+            );
+        }
         for (path, contents) in image_files {
             // A file the tree could not hold is one the commands will not find, and it is
             // not claimed to be there either.
@@ -269,6 +287,19 @@ impl BuildShell {
     /// build runs next — a phase's `finally` block — runs as the program it is.
     pub(super) fn clear_exit(&mut self) {
         self.session.clear_exit();
+    }
+
+    /// Run the next command in a SHELL OF ITS OWN: the build environment and its working tree
+    /// stay as they are, and the session is back to what a fresh instance of the shell starts
+    /// with — the variables the build was given, the directory its commands start in, and no
+    /// `exit`
+    /// (`::service_common::posix_shell_session::ShellSession::restart_program`).
+    ///
+    /// What a buildspec version 0.1 phase runs its commands in: each of them runs in a
+    /// separate instance of the shell, so a variable one exported and a directory it entered
+    /// are gone by the next, while the files it wrote are still there to be read.
+    pub(super) fn restart_session(&mut self) {
+        self.session.restart_program(self.variables.clone());
     }
 
     /// The value this session holds for `name`, or `None` when it holds none.

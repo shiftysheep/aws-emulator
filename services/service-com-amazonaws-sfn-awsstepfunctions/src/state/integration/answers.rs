@@ -113,13 +113,19 @@ pub async fn answered_call_as(
                         // element of an XML document — is reported as the value the
                         // invoked model types it as ([`in_kinds`]), so what the state
                         // reads is that operation's own output member rather than the
-                        // text its wire form carried.
-                        let document =
+                        // text its wire form carried. And every value the invoked model
+                        // describes through a UNION is reported under the SDK's own name
+                        // for the arm it carries, the result being the response as the
+                        // client that made the call exposes it
+                        // ([`attribute_values::in_sdk_arms`]).
+                        let document = attribute_values::in_sdk_arms(
                             in_instants(
                                 in_kinds(document, call.answer_kinds),
                                 call.instants,
                                 call.family,
-                            );
+                            ),
+                            call,
+                        );
                         match call.sdk_envelope {
                             true => Ok(with_sdk_envelope(document, &answered, call.rest)),
                             false => Ok(document),

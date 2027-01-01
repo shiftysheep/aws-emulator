@@ -173,10 +173,12 @@ const TAGS_MEMBER: &str = "tags";
 /// The `@idempotencyToken` both creates carry, and how many characters the one this provisioner
 /// sends holds.
 ///
-/// It is DERIVED from the resource's own computed physical id — a function of the stack and the
-/// resource's logical id — so a create retried for the same declaration asks for the same
-/// registry or record rather than a second one, which is what that service's own refusal of a
-/// duplicate NAME would otherwise turn into a failed deployment. Derived rather than sent as
+/// It is DERIVED from what the create asks for — the resource's own computed physical id, a
+/// function of the stack and the resource's logical id, together with the properties the
+/// declaration states ([`crate::state::create_idempotency_token`]) — so a create retried for the
+/// same declaration asks for the same registry or record rather than a second one, which is what
+/// that service's own refusal of a duplicate NAME would otherwise turn into a failed deployment,
+/// while the create a REPLACEMENT makes carries a token of its own. Derived rather than sent as
 /// that id: `ClientToken` is `@length(min: 33, max: 256)` over `[a-zA-Z0-9]` and `-`, which an
 /// ARN is not.
 const CLIENT_TOKEN_MEMBER: &str = "clientToken";
@@ -793,9 +795,10 @@ fn insert_tags(
 }
 
 /// The `@idempotencyToken` a create of this resource carries: [`CLIENT_TOKEN_CHARS`] characters
-/// derived from the resource's own computed physical id.
+/// derived from what that create asks for ([`crate::state::create_idempotency_token`]), so the
+/// create a replacement makes is not the create it supersedes presented again.
 fn client_token(resource: &StoredResource) -> String {
-    crate::state::stable_identifier_digits(&resource.physical_resource_id, CLIENT_TOKEN_CHARS)
+    crate::state::create_idempotency_token(resource, CLIENT_TOKEN_CHARS)
 }
 
 /// The identifier a create answered, or the refusal for an answer that carried none: there would

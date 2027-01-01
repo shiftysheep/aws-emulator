@@ -50,7 +50,8 @@ const EXPIRED_ITERATOR_CODE: &str = "ExpiredIteratorException";
 const EXPIRED_ITERATOR_MESSAGE: &str = "Iterator expired.";
 
 /// A role ARN the emulator's IAM store holds no role for, which is all a template needs
-/// here: the execution-role trust rule is pinned by `fis_execution_role_trust.rs`.
+/// here: the execution-role trust rule is pinned by that service's own crate, in
+/// `services/service-com-amazonaws-fis-faultinjectionsimulator/tests/all/execution_role_trust_policy.rs`.
 const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/fis-kinesis";
 
 /// The stream the experiments target.

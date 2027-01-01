@@ -14,15 +14,15 @@
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")`), and WHICH sentence that
 //! refusal carries follows the RESOURCE reported missing:
 //!
-//! * a CONFIGURATION'S OWN READ — the route whose whole subject is the single
+//! * the INFRASTRUCTURE configuration's OWN READ — the route whose whole subject is the single
 //!   ARN the request carries, which resolves nothing else (`GetInfrastructureConfiguration`
 //!   takes one required `@httpQuery` ARN and no other member,
 //!   `smithy_query(query="operation",operation="GetDistributionConfiguration,GetInfrastructureConfiguration")`
 //!   shows the distribution family's read taking the same one member)
-//!   — quotes that ARN by itself and names no kind: "The resource ARN '<arn>' was not found.",
-//!   for either family;
-//! * every call that resolves a configuration FOR SOMETHING ELSE — a pipeline's reference to
-//!   it, the target of an update, a tagging write, the distribution family's own delete —
+//!   — quotes that ARN by itself and names no kind: "The resource ARN '<arn>' was not found.";
+//! * every report about a DISTRIBUTION configuration, its own read among them, and every call
+//!   that resolves a configuration FOR SOMETHING ELSE — a pipeline's reference to
+//!   it, the target of an update, a tagging write —
 //!   reports it as the required resource it is, naming the kind its ARN identifies: "The
 //!   following required resource '<Kind>' cannot be found: '<arn>'."
 //!
@@ -121,7 +121,8 @@ struct Family {
     /// The members an update of one carries beside the ARN and its client token.
     update_members: fn() -> Value,
     /// Whether this family's OWN READ names the kind its ARN identifies or quotes that ARN
-    /// alone — both families quote the ARN alone.
+    /// alone — the distribution family names the kind, as its other routes do, and the
+    /// infrastructure family quotes the ARN.
     read_names_kind: bool,
 }
 
@@ -181,7 +182,7 @@ const DISTRIBUTION: Family = Family {
     update: "/UpdateDistributionConfiguration",
     create_body: distribution_create,
     update_members: distribution_update_members,
-    read_names_kind: false,
+    read_names_kind: true,
 };
 
 const INFRASTRUCTURE: Family = Family {

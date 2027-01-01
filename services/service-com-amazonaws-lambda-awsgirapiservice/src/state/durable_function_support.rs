@@ -47,19 +47,18 @@
 //! durable at all rather than any value the request carries, so nothing of the request is
 //! quoted into either.
 //!
-//! # A durable version whose execution outlasts one invocation is invoked asynchronously
+//! # A durable version whose execution may run past the synchronous cap is invoked asynchronously
 //!
 //! `ExecutionTimeout` bounds "the entire durable execution, not individual function
-//! invocations", so a durable configuration may let an execution run far longer than any one
-//! invocation of a function may ([`MAX_SINGLE_INVOCATION_SECONDS`]). A caller that asks such a
-//! version for a RESULT asks for an outcome no single invocation can deliver, so the
-//! synchronous mode is refused with the modelled `ModeNotSupportedException` (400, "the Lambda
-//! function doesn't support the invocation mode requested. For example, calling `Invoke` with
-//! `InvocationType=RequestResponse` on a function configured for asynchronous-only
-//! invocation") and only an asynchronous start is served
-//! ([`durable_invocation_mode_refusal`]). That sentence NAMES the version the invocation
-//! resolved to and the execution timeout that version holds, because the configuration which
-//! cannot serve the mode is that version's own.
+//! invocations", so a durable configuration may let an execution run far longer than a caller
+//! waiting on a response is served inside. The cap on the SYNCHRONOUS path is thirty minutes
+//! ([`MAX_SYNCHRONOUS_DURABLE_EXECUTION_SECONDS`]), inclusive: a version configured at or under
+//! it is invoked synchronously and runs, and one configured above it is refused with the
+//! modelled `InvalidParameterValueException` (400, "One of the parameters in the request is not
+//! valid") carrying AWS's own fixed sentence for the class
+//! ([`DURABLE_SYNCHRONOUS_EXECUTION_TIMEOUT_MESSAGE`]), with only an asynchronous start served
+//! ([`durable_invocation_mode_refusal`]). The sentence names neither the version nor the span,
+//! so nothing of the request or of the state is interpolated into it.
 //!
 //! # A durable function is not invoked through `InvokeAsync`
 //!
@@ -98,13 +97,19 @@ pub const DURABLE_DESTINATION_UNSUPPORTED_MESSAGE: &str =
 /// "Lambda invokes your function synchronously").
 pub const SYNCHRONOUS_INVOCATION_TYPE: &str = "RequestResponse";
 
-/// The longest a SINGLE invocation of a function may run, in seconds: Lambda's published
-/// per-invocation quota, which is the one this service holds every `Timeout` to
-/// ([`super::MAX_TIMEOUT_SECONDS`], "Function timeout: 900 seconds (15 minutes)").
+/// The longest a durable execution may be configured to run and still be invoked
+/// SYNCHRONOUSLY, in seconds: thirty minutes, the cap AWS states in the sentence it refuses a
+/// longer one with ([`DURABLE_SYNCHRONOUS_EXECUTION_TIMEOUT_MESSAGE`]).
 ///
-/// It is the span a caller waiting on a RESULT can be served inside, so it is the span a
-/// durable execution's own is weighed against ([`durable_async_only`]).
-pub const MAX_SINGLE_INVOCATION_SECONDS: i32 = super::MAX_TIMEOUT_SECONDS;
+/// INCLUSIVE: a configuration AT the cap is served on the synchronous path and only one
+/// GREATER than it is refused — "an executionTimeout greater than 30 minutes".
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, traces
+/// `lambda.durable-sync-invoke-execution-timeout-over-30-minutes-rejected` (where a
+/// `RequestResponse` invocation of a version configured at exactly 1800 s is SERVED and answers
+/// the handler's payload) and `lambda.durable-sync-invoke-over-execution-limit-rejected` (where
+/// one configured at 1801 s is refused).
+pub const MAX_SYNCHRONOUS_DURABLE_EXECUTION_SECONDS: i32 = 30 * 60;
 
 /// Whether `durable_config` — the durable configuration of the VERSION an invocation resolved
 /// to — admits only ASYNCHRONOUS execution.
@@ -113,11 +118,11 @@ pub const MAX_SINGLE_INVOCATION_SECONDS: i32 = super::MAX_TIMEOUT_SECONDS;
 /// before timing out. This timeout applies to the entire durable execution, not individual
 /// function invocations" (`smithy_query(query="shape",shape="DurableConfig")`,
 /// `@range(min: 1, max: 31622400)`), so a durable configuration states how long the execution
-/// may run as a whole. An execution allowed to run longer than any single invocation of a
-/// function may ([`MAX_SINGLE_INVOCATION_SECONDS`]) cannot deliver its outcome inside one
-/// invocation's response at all: such a version runs its work ACROSS invocations, which is
-/// what an asynchronous start is for. A configuration naming no execution timeout runs under
-/// the longest the member admits ([`super::MAX_DURABLE_EXECUTION_TIMEOUT_SECONDS`], the span
+/// may run as a whole. An execution allowed to run past the synchronous cap
+/// ([`MAX_SYNCHRONOUS_DURABLE_EXECUTION_SECONDS`]) is not served on a path that waits for its
+/// outcome: such a version runs its work ACROSS invocations, which is what an asynchronous
+/// start is for. A configuration naming no execution timeout runs under the longest the member
+/// admits ([`super::MAX_DURABLE_EXECUTION_TIMEOUT_SECONDS`], the span
 /// `created_timeout_seconds` reads it as), so it is asynchronous-only as well, and a version
 /// configured for nothing durable is not.
 #[must_use]
@@ -126,71 +131,50 @@ pub fn durable_async_only(durable_config: Option<&DurableConfig>) -> bool {
         config
             .execution_timeout
             .unwrap_or(super::MAX_DURABLE_EXECUTION_TIMEOUT_SECONDS)
-            > MAX_SINGLE_INVOCATION_SECONDS
+            > MAX_SYNCHRONOUS_DURABLE_EXECUTION_SECONDS
     })
 }
 
 /// The refusal an invocation owes for the mode it asked for, and `None` for every invocation
 /// the resolved version serves in the mode it named.
 ///
-/// `durable_config` is the durable configuration of the version the invocation RESOLVED,
-/// `invocation_type` the mode the call asked for, and `version_arn` that resolved version — the
-/// one the refusal NAMES, because which version admits only asynchronous execution is a property
-/// of that version's own configuration and an alias may resolve to either kind.
+/// `durable_config` is the durable configuration of the version the invocation RESOLVED and
+/// `invocation_type` the mode the call asked for.
 ///
 /// Only the SYNCHRONOUS mode is weighed: an asynchronous start hands the work on rather than
 /// waiting for it, and the validating dry run runs nothing at all, so neither asks the
-/// resolved version for a result it cannot produce inside one invocation.
+/// resolved version for an outcome the cap keeps off the response path.
 ///
 /// A READ of both: it decides, and changes neither.
 #[must_use]
 pub fn durable_invocation_mode_refusal(
     durable_config: Option<&DurableConfig>,
     invocation_type: &str,
-    version_arn: &str,
 ) -> Option<String> {
     let durable_config = durable_config?;
     (invocation_type == SYNCHRONOUS_INVOCATION_TYPE && durable_async_only(Some(durable_config)))
-        .then(|| {
-            durable_async_only_message(
-                version_arn,
-                durable_config
-                    .execution_timeout
-                    .unwrap_or(super::MAX_DURABLE_EXECUTION_TIMEOUT_SECONDS),
-            )
-        })
+        .then(|| DURABLE_SYNCHRONOUS_EXECUTION_TIMEOUT_MESSAGE.to_string())
 }
 
 /// The WHOLE sentence a synchronous invocation of a version whose durable execution may run
-/// longer than one invocation of a function may is refused with: the version that cannot serve
-/// the mode, the span its configuration allows an execution, the span one invocation may run,
-/// and the mode a caller has to use instead.
+/// past the synchronous cap is refused with: AWS's own fixed text for that class, which names
+/// the cap in minutes and nothing else.
 ///
-/// Its variable parts are read from the resolved version and the emulator's state — the version
-/// the invocation resolved to and the execution timeout that version's own `DurableConfig`
-/// holds (the span [`super::MAX_DURABLE_EXECUTION_TIMEOUT_SECONDS`] stands in for where the
-/// configuration names none, which is what `created_timeout_seconds` reads it as) — and never
-/// from any value the request carried.
+/// Entirely FIXED: it carries neither the function, nor the version the invocation resolved to,
+/// nor the span that version is configured for, so there is no variable part to fill from the
+/// request or from state — exactly as the two other refusals of a durable function this API date
+/// words ([`DURABLE_CONFIG_NOT_ADDABLE_MESSAGE`] and
+/// [`DURABLE_DESTINATION_UNSUPPORTED_MESSAGE`]) carry nothing of either.
 ///
-/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, unit
-/// `lambda.durable-async-only-version-refuses-sync-invoke-rejected`, which records that the
-/// call is REFUSED — `400 ModeNotSupportedException` rather than the result of a run — and whose
-/// issue report states that the refusal NAMES THE VERSION; the replay harness discloses the
-/// emulator's own answer alone, so the whole sentence AWS words it with is not recorded
-/// anywhere this emulator can read. The STATUS, the CODE and the variable part are therefore the
-/// recording's, and the fixed text around them is this emulator's own, stated in the form the two
-/// refusals of a durable function this API date IS recorded wording use
-/// ([`DURABLE_CONFIG_NOT_ADDABLE_MESSAGE`] and [`DURABLE_DESTINATION_UNSUPPORTED_MESSAGE`]: what
-/// the caller cannot do, then the property of the function that rules it out). Whoever reads
-/// AWS's own fixed text for this refusal should replace it here.
-#[must_use]
-pub fn durable_async_only_message(version_arn: &str, execution_timeout: i32) -> String {
-    format!(
-        "You cannot invoke {version_arn} synchronously: its durable execution timeout of \
-         {execution_timeout} seconds is greater than the {MAX_SINGLE_INVOCATION_SECONDS} \
-         seconds a single invocation may run. Invoke it with InvocationType Event."
-    )
-}
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, traces
+/// `lambda.durable-sync-invoke-over-execution-limit-rejected`,
+/// `lambda.durable-sync-invoke-execution-timeout-over-30-minutes-rejected` and
+/// `lambda.durable-async-only-version-refuses-sync-invoke-rejected`, where a `RequestResponse`
+/// invocation of a durable version configured above the cap is answered `400
+/// InvalidParameterValueException` with `message` exactly this, and starts no execution.
+pub const DURABLE_SYNCHRONOUS_EXECUTION_TIMEOUT_MESSAGE: &str =
+    "You cannot synchronously invoke a durable function with an executionTimeout greater than \
+     30 minutes.";
 
 /// The sentence a durable function invoked through the deprecated `InvokeAsync` entry point is
 /// refused with: AWS's own fixed text for this error class, which the modelled exception's own

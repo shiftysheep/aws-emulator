@@ -66,14 +66,18 @@ const READ_ONLY: &str = "READ_ONLY";
 /// The connection types whose grant property this invariant is read for: connectors reached
 /// through six different providers, authorized by three different grants, spanning a SaaS product
 /// read over its vendor's API and a table catalog read over the Iceberg REST protocol.
+///
+/// Each row's catalog records no account of its own for the client application the caller
+/// registered, which is what the provider the grant's sentence names is read off
+/// ([`provider_named_by`]): a row that records one states the provider in its own words instead,
+/// so the sentence composed from the published name is read for the rows that record none.
 const GRANT_DESCRIBED_CONNECTORS: &[&str] = &[
     "DOCUSIGNMONITOR",
     "DOMO",
     "FACEBOOKADS",
     "GOOGLEADS",
     "SALESFORCE",
-    "SNOWFLAKEICEBERGRESTCATALOG",
-    "WORKDAYICEBERGRESTCATALOG",
+    "DATABRICKSICEBERGRESTCATALOG",
 ];
 
 /// What the grant property of an OAuth2 connection type IS names the PROVIDER whose data the

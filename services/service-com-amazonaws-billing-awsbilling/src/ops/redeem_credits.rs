@@ -7,7 +7,13 @@
 //! redemption earns into [`crate::state::ComAmazonawsBillingAwsbillingState::credits`],
 //! the ledger `GetCredits` reports from, with the promotion's own amount and validity
 //! period. A code nothing issued to the calling account, one already redeemed, and one
-//! past its validity period are each refused with the modeled `ValidationException`.
+//! past its validity period are each refused with the modeled `ValidationException`,
+//! which reports the REDEMPTION as having failed — the whole of its `message`, fixed
+//! for that error class — and carries which member could not be redeemed, and why, in
+//! the modelled `fieldList` (see [`unredeemable_code`]).
+//! A code outside the modelled `promoCode` `@pattern` is refused BEFORE any of that, as
+//! the constraint violation of the request it is rather than as a code the promotions
+//! registry would not take — see [`promo_code_violation`].
 //! The minted credit is then applied, as the model's "automatically applied to
 //! subsequent bills" promises, to the charges of the bills this emulator records that
 //! it covers — the credit-application pass of `crate::state`'s `credit_application`
@@ -162,6 +168,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::caller_account_id`]).
         let _ = ctx;
 
+        // The modelled `promoCode` constraints come FIRST, before the registry or
+        // the ledger is read: a code the model does not admit is a constraint
+        // violation of the request, not a code the promotions system refused.
+        // Its `@length` is applied by the walk in front of this handler; its
+        // `@pattern` is applied here, for the reason [`promo_code_violation`]
+        // gives.
+        if let Some(violation) = promo_code_violation(&input) {
+            return Err(RedeemCreditsErrorModeled::ValidationException(violation).into());
+        }
+
         // One instant for the whole call: the same `now` decides which codes the clock
         // has already expired and when the credit this redemption mints becomes valid.
         let now = std::time::SystemTime::now();
@@ -201,7 +217,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     reason = defect_reason(defect),
                     "refused a redemption of a promotional credit code"
                 );
-                field_validation_failed(PROMO_CODE_FIELD, defect_message(defect))
+                unredeemable_code(defect)
             })?;
 
         // "On success, a new credit is added to the account's credit ledger with the
@@ -316,6 +332,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The `promoCode` member name, as the modeled `ValidationExceptionField` reports it.
 const PROMO_CODE_FIELD: &str = "promoCode";
 
+/// The modelled `ValidationException` (400) for a `promoCode` outside the
+/// `@pattern` the model declares for it, or `None` for a code that satisfies it.
+///
+/// The expression comes from the operation's own input schema, so the
+/// requirement this states and the one it checks are the model's own text rather
+/// than a copy of it
+/// (`smithy_query(query="shape", shape="com.amazonaws.billing#PromoCode")`:
+/// `@length(min: 1, max: 256)` over `[^<>"&\%|'\n\t]*`).
+///
+/// The check is the WHOLE value against that expression. Smithy `@pattern`
+/// semantics are a FIND — the expression has to match somewhere in the value —
+/// and this one, a character class repeated zero or more times, matches the empty
+/// string and so matches somewhere in every value: the walk in front of this
+/// handler therefore admits every code, while what the model states is a
+/// requirement on the code itself. A code carrying one of the characters the
+/// class excludes does not satisfy it, which is a constraint violation of the
+/// request rather than a code the promotions registry could not redeem — so it is
+/// decided HERE, ahead of every store, and refused in this service's constraint
+/// envelope ([`crate::service::pattern_violation`]). The shared reading of a
+/// modelled expression is `service_common::unapplied_patterns`, so no second
+/// engine or cache is introduced for it.
+fn promo_code_violation(input: &RedeemCreditsInput) -> Option<ValidationException> {
+    let pattern = ::service_common::validation_message::declared_pattern(
+        super::types::REDEEM_CREDITS_INPUT_SCHEMA,
+        PROMO_CODE_FIELD,
+    )?;
+    if ::service_common::unapplied_patterns::modelled_pattern_admits_the_whole_value(
+        pattern,
+        &input.promo_code,
+    ) {
+        return None;
+    }
+    Some(crate::service::pattern_violation(
+        PROMO_CODE_FIELD,
+        &input.promo_code,
+        pattern,
+    ))
+}
+
 /// The `fieldValidationFailed` member of the modeled `ValidationExceptionReason` enum
 /// (`smithy_query(query="shape",shape="ValidationExceptionReason")`): the reason the
 /// value of a member broke one of this operation's rules.
@@ -332,18 +387,29 @@ const PROMOTION_CREDIT_TYPE: &str = "Promotion";
 /// (one of `CREDIT_STATUS_VALUES` in `ops::types`).
 const CREDIT_STATUS_ENABLED: &str = "ENABLED";
 
-/// The refusal of a code this emulator issued to no calling account.
+/// The whole `message` of the refusal of a `promoCode` that satisfies every
+/// constraint the model states for it but names no promotion this account can
+/// redeem.
+///
+/// Fixed text for that error class: what failed is the REDEMPTION rather than the
+/// value of a member, so the sentence reports the redemption and quotes neither
+/// the presented code nor the member that carried it. Which member could not be
+/// redeemed, and why, is reported beside it in the modelled `fieldList`, which is
+/// where a caller reads the per-member detail off ([`unredeemable_code`]).
+const REDEMPTION_UNSUCCESSFUL_MESSAGE: &str = "Redemption was unsuccessful";
+
+/// The `fieldList` detail of a code this emulator issued to no calling account.
 ///
 /// A code nothing issued and a code issued to another account are ONE refusal: which of
 /// the two it was is not something a caller holding neither may learn.
-const NOT_ISSUED_MESSAGE: &str = "The promotional code you entered is not valid";
+const NOT_ISSUED_DETAIL: &str = "Invalid promotion code";
 
-/// The refusal of a code that has already been redeemed: a code is redeemable once.
-const ALREADY_REDEEMED_MESSAGE: &str =
+/// The same detail for a code that has already been redeemed: a code is redeemable once.
+const ALREADY_REDEEMED_DETAIL: &str =
     "The promotional code you entered has already been redeemed";
 
-/// The refusal of a code whose promotion's validity period has closed.
-const EXPIRED_MESSAGE: &str = "The promotional code you entered has expired";
+/// The same detail for a code whose promotion's validity period has closed.
+const EXPIRED_DETAIL: &str = "The promotional code you entered has expired";
 
 /// The refusal of a redemption the credit ledger has no room for.
 ///
@@ -359,12 +425,13 @@ fn ledger_full() -> RedeemCreditsError {
     ))
 }
 
-/// Why the presented code could not be redeemed, as the refusal words it.
-fn defect_message(defect: partner_state::CreditCodeDefect) -> &'static str {
+/// Why the presented code could not be redeemed, as the refusal's `fieldList`
+/// entry words it.
+fn defect_detail(defect: partner_state::CreditCodeDefect) -> &'static str {
     match defect {
-        partner_state::CreditCodeDefect::NotIssued => NOT_ISSUED_MESSAGE,
-        partner_state::CreditCodeDefect::AlreadyRedeemed => ALREADY_REDEEMED_MESSAGE,
-        partner_state::CreditCodeDefect::Expired => EXPIRED_MESSAGE,
+        partner_state::CreditCodeDefect::NotIssued => NOT_ISSUED_DETAIL,
+        partner_state::CreditCodeDefect::AlreadyRedeemed => ALREADY_REDEEMED_DETAIL,
+        partner_state::CreditCodeDefect::Expired => EXPIRED_DETAIL,
     }
 }
 
@@ -377,15 +444,23 @@ fn defect_reason(defect: partner_state::CreditCodeDefect) -> &'static str {
     }
 }
 
-/// Refuse the request with the modeled 400 `ValidationException`, naming the member that
-/// failed and why, so the caller can fix the request from the error alone.
-fn field_validation_failed(field: &str, message: &str) -> RedeemCreditsError {
+/// Refuse the request with the modeled 400 `ValidationException` for a code the
+/// promotions registry could not redeem.
+///
+/// The envelope is the one this error class is worded with: the `message` states that
+/// the REDEMPTION was unsuccessful and nothing else, while the member whose value could
+/// not be redeemed — and why — is the one `fieldList` entry beside it, under the
+/// `fieldValidationFailed` reason that says a member's value is what the service took
+/// issue with. So a caller telling "this code did not go through" from "this code is
+/// malformed" reads the first off the sentence and the member to correct off the list,
+/// rather than having to parse one sentence for both.
+fn unredeemable_code(defect: partner_state::CreditCodeDefect) -> RedeemCreditsError {
     RedeemCreditsErrorModeled::ValidationException(ValidationException {
-        message: message.to_string(),
+        message: REDEMPTION_UNSUCCESSFUL_MESSAGE.to_string(),
         reason: REASON_FIELD_VALIDATION_FAILED.to_string(),
         field_list: Some(vec![ValidationExceptionField {
-            name: field.to_string(),
-            message: message.to_string(),
+            name: PROMO_CODE_FIELD.to_string(),
+            message: defect_detail(defect).to_string(),
         }]),
     })
     .into()

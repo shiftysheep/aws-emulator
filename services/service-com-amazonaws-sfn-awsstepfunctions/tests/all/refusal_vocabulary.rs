@@ -856,9 +856,13 @@ async fn test_state_names_where_the_input_stopped_and_withholds_the_input() {
                 .to_string(),
         ),
         (
+            // An input that carries NO document at all is refused by the service's own
+            // fixed sentence instead of a reading of a parse: nothing was parsed, so
+            // nothing of the request is quoted
+            // (`tests/all/execution_input_and_refusal_subjects.rs` is that rule).
             "the empty document",
             String::new(),
-            "Unexpected end-of-input: expected a value".to_string(),
+            "Invalid execution input.".to_string(),
         ),
     ];
 

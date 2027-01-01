@@ -101,12 +101,12 @@ pub fn batch_write_request_items_required() -> String {
 /// The VALUE half of that clause is the map the offending key was held in, quoted as the
 /// request carried it, and `quoted_map` is what renders it: a request-validator clause
 /// states the value it refused (`Value '<the submitted map>' at 'requestItems' …`), so the
-/// caller can see WHICH map its rejected key sat in. Both batched operations render it as the
-/// JSON the request carried ([`rendered_batch_get_request_items`],
-/// [`rendered_batch_write_request_items_json`]), a map key being a JSON property name; the
-/// OBJECT rendering the service's own request validator states a refused structure value with
-/// is what a clause about the bound the map's VALUES are held to carries instead
-/// ([`rendered_batch_write_request_items`]).
+/// caller can see WHICH map its rejected key sat in. WHICH rendering each batched operation
+/// quotes is the one its own recorded refusals carry, whichever constraint of the member was
+/// broken: the batched WRITE quotes the DESERIALIZED REQUEST MODEL of its map — the request
+/// structures named, `=` between a map key and its value and a member the request left unset
+/// rendered `null` ([`rendered_batch_write_request_items`]) — and the batched READ the JSON
+/// the request carried ([`rendered_batch_get_request_items`]).
 ///
 /// It is a closure rather than a value because it is needed only by the refusal: a served
 /// batch renders nothing.
@@ -1011,85 +1011,6 @@ fn rendered_json_member(name: &str, rendered_value: &str) -> String {
         "{}:{rendered_value}",
         ::serde_json::Value::String(name.to_string())
     )
-}
-
-/// A `BatchWriteItem`'s `RequestItems` map as the request carried it: the JSON rendering of
-/// that member, which is the value a refusal of one of its KEYS quotes ([`batch_table_key`]).
-///
-/// The map's KEYS are JSON property names, and the refusal that holds one to the form a table
-/// name takes quotes the member as the JSON the request sent it as — exactly as the batched
-/// READ's own map is quoted ([`rendered_batch_get_request_items`]), and NOT as the object
-/// rendering a refusal of the bound the map's VALUES are held to states it in
-/// ([`rendered_batch_write_request_items`]): one member, two constraints, and the rendering
-/// follows the constraint that was broken.
-///
-/// It is the request's own value re-rendered rather than the request bytes, which no handler is
-/// handed: every member the request sent is written and no member it left out is, each under
-/// the name the model spells it on the wire. A map arrives as a `HashMap`, whose iteration
-/// order is not the request's, so the table entries are written in NAME order and each item's
-/// attributes by the one renderer this crate states DynamoDB JSON with ([`item_json`]): one
-/// submitted map renders one way, whatever order its JSON arrived in.
-///
-/// Bounded exactly as the object rendering is: every byte goes through one [`BoundedText`], so
-/// a clause quoting this member cannot grow past [`MAX_RENDERED_VALUE_BYTES`] however much the
-/// request carried.
-pub fn rendered_batch_write_request_items_json(
-    request_items: &HashMap<String, Vec<WriteRequest>>,
-) -> String {
-    let mut out = BoundedText::default();
-    out.push("{");
-    for (at, (table, requests)) in request_items
-        .iter()
-        .collect::<BTreeMap<_, _>>()
-        .into_iter()
-        .enumerate()
-    {
-        if !out.has_room() {
-            break;
-        }
-        if at > 0 {
-            out.push(",");
-        }
-        out.push(&::serde_json::Value::String(table.clone()).to_string());
-        out.push(":[");
-        for (at, request) in requests.iter().enumerate() {
-            if !out.has_room() {
-                break;
-            }
-            if at > 0 {
-                out.push(",");
-            }
-            out.push(&rendered_write_request_json(request));
-        }
-        out.push("]");
-    }
-    out.push("}");
-    out.into_text()
-}
-
-/// One write request as the JSON object the request carried it as: the operation it states,
-/// under the name the model spells it on the wire, and nothing for the one it does not state.
-fn rendered_write_request_json(request: &WriteRequest) -> String {
-    let mut members: Vec<String> = Vec::new();
-    if let Some(put) = request.put_request.as_ref() {
-        members.push(rendered_json_member(
-            "PutRequest",
-            &format!(
-                "{{{}}}",
-                rendered_json_member("Item", &item_json(&put.item).to_string())
-            ),
-        ));
-    }
-    if let Some(delete) = request.delete_request.as_ref() {
-        members.push(rendered_json_member(
-            "DeleteRequest",
-            &format!(
-                "{{{}}}",
-                rendered_json_member("Key", &item_json(&delete.key).to_string())
-            ),
-        ));
-    }
-    format!("{{{}}}", members.join(","))
 }
 
 /// How a batch that asks for more operations than it may carry is refused: AWS's

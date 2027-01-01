@@ -187,6 +187,12 @@ async fn create_fleet(
             "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId",
             template_id,
         ),
+        // "You must specify a value, otherwise the request fails"
+        // (`FleetLaunchTemplateSpecificationRequest$Version`).
+        p(
+            "LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version",
+            "$Default",
+        ),
         p("Type", FLEET_TYPE_MAINTAIN),
     ];
     for (member, value) in asked {

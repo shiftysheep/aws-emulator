@@ -178,6 +178,14 @@ pub use data_sources::*;
 mod data_source_runs;
 pub use data_source_runs::*;
 
+/// What a run of a data source IMPORTS: the source catalog it reads, the inventory assets
+/// it creates from what it finds there and the activity it records for each data asset. A
+/// concern of its own, so it lives in its own module beside this one; everything it
+/// declares is re-exported here, so a handler reaches it as `crate::state::…` like the rest
+/// of the store.
+mod data_source_imports;
+pub use data_source_imports::*;
+
 /// Environment blueprints: the blueprints a domain holds, the catalog Amazon DataZone
 /// itself defines and the views a report of one renders it with. A concern of its own, so
 /// it lives in its own module beside this one; everything it declares is re-exported here,
@@ -3910,6 +3918,10 @@ impl ComAmazonawsDatazoneDatazoneState {
         // owed at the same instant that processing finished, and in a pass of its own
         // because a new node needs an id from [`Self::mint_id`].
         self.record_processed_lineage_nodes(now);
+        // And the IMPORT of every data source run whose importing span has elapsed: owed at
+        // the instant that span ended, and in a pass of its own for the same reason — an
+        // imported asset needs an id from [`Self::mint_id`].
+        self.record_data_source_run_imports(now);
         // A token naming a domain that has just disappeared can never be replayed
         // into anything, so it is released with the domain.
         self.bound_idempotency();

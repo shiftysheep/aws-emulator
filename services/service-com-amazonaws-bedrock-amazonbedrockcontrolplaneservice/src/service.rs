@@ -440,7 +440,12 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
 ///   arrives, a member declared as the ARN of a resource outside that catalog keeps the
 ///   refusal the model's own constraints word — which is what the corpus records for an
 ///   `evaluation-job` identifier — and a value that IS an ARN but of a resource type
-///   outside it keeps that refusal too.
+///   outside it keeps that refusal too;
+/// * a value refused by the `@length` of a member that carries an ARN and that the model
+///   constrains by NO EXPRESSION at all reports this service's own ARN sentence, on the
+///   operations recorded answering it ([`crate::state::SELF_READ_ARN_MEMBERS`]): there is no
+///   expression such a member's form could be keyed by, so the whole form the model declares
+///   for it is that bound and the ARN the member documents.
 ///
 /// The two ARN sentences are about a `@pattern` violation alone: an ARN whose FORM this
 /// service reads is one the member's expression refused, while an absent member carries no
@@ -452,6 +457,23 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
 /// a member that is not one (a name, a description, a tag value) breaks that member's own
 /// rule, not an ARN rule, and the corpus records the constraint envelope for it.
 fn refused_arn(operation: Option<&str>, violation: &Violation, region: Option<&str>) -> Option<String> {
+    // A member whose identifier this service reads ITSELF is read ahead of EVERY constraint
+    // the model declares for it, so a value outside that member's LENGTH is one this service
+    // could not read exactly as a value outside its expression is, and draws the same
+    // sentence. Which form the member declares comes from the MODEL here, because a
+    // `@length` violation carries only the bound it broke ([`sole_declared_form`]) — and for a
+    // member the model constrains by no expression AT ALL, the form it declares is that bound
+    // and the ARN the member documents, which is the other half of the same catalog
+    // ([`crate::state::SELF_READ_ARN_MEMBERS`]).
+    let outside_the_length = matches!(
+        violation.kind,
+        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
+    );
+    if outside_the_length && sole_declared_form(&violation.path).is_none() {
+        let value = violation.value.as_deref()?;
+        return crate::state::unreadable_arn_member(operation, &violation.path, value)
+            .map(str::to_string);
+    }
     let value = violation.value.as_deref()?;
     if let ViolationKind::Pattern(declared) = &violation.kind {
         if !pattern_admits_an_arn(declared) {
@@ -468,15 +490,7 @@ fn refused_arn(operation: Option<&str>, violation: &Violation, region: Option<&s
             && ::service_common::arn::parse(value).is_none();
         return unreadable.then(|| crate::state::ARN_INVALID.to_string());
     }
-    // A member whose identifier this service reads ITSELF is read ahead of EVERY constraint
-    // the model declares for it, so a value outside that member's LENGTH is one this service
-    // could not read exactly as a value outside its expression is, and draws the same
-    // sentence. Which form the member declares comes from the MODEL here, because a
-    // `@length` violation carries only the bound it broke ([`sole_declared_form`]).
-    if matches!(
-        violation.kind,
-        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
-    ) {
+    if outside_the_length {
         let declared = sole_declared_form(&violation.path)?;
         return unreadable_identifier(operation, declared, value, true, region);
     }
@@ -822,8 +836,9 @@ fn serve<'r, Eng: Send + Sync + 'static>(
         // family's own sentence here, because the corpus records that answer for a value the
         // member's own `@length` would otherwise refuse — so the read has to run in front of
         // the walk ([`crate::state::unreadable_addressed_identifier`]).
-        if let Some((path, value, sentence)) = read.unreadable_identifier {
-            return rejection(svc, req, path, value, readings.input_schema, sentence);
+        if let Some((path, value, refusal)) = read.unreadable_identifier {
+            let message = refusal.message(Some(readings.name));
+            return rejection(svc, req, path, value, readings.input_schema, &message);
         }
         // IAM's decision, taken before the operation reads or writes anything: the
         // action is this operation's own name under this service's prefix, and the
@@ -925,9 +940,12 @@ struct RequestArns {
     another_account: Option<(String, String)>,
     /// The first member whose IDENTIFIER this service reads ahead of the member's own modelled
     /// constraints ([`crate::state::unreadable_addressed_identifier`], keyed by the expression
-    /// the model declares for the shape reached there) and whose value it could not read, as
-    /// its member path, the value it carried and the sentence that family answers.
-    unreadable_identifier: Option<(String, String, &'static str)>,
+    /// the model declares for the shape reached there) and whose value it could not use, as
+    /// its member path, the value it carried and how that family refuses it — its own sentence
+    /// for a value it could not read at all, and the modelled bound's own clause for an
+    /// identifier it READ that is past a bound the model declares for the identifier itself
+    /// ([`crate::state::IdentifierRefusal`]).
+    unreadable_identifier: Option<(String, String, crate::state::IdentifierRefusal)>,
     /// The first member whose identifier this service reads itself
     /// ([`crate::state::SELF_READ_IDENTIFIER_SHAPES`]) carrying a value LONGER than any ARN this
     /// control plane reads ([`crate::state::ARN_READ_MAX_LENGTH`]), as its member path, the
@@ -1011,8 +1029,8 @@ fn request_arns(
             .cloned(),
         unreadable_identifier: leaves.iter().find_map(|(member_path, value)| {
             let declared = declared_pattern(input_schema, member_path)?;
-            let sentence = crate::state::unreadable_addressed_identifier(declared, value)?;
-            Some((member_path.clone(), value.clone(), sentence))
+            let refusal = crate::state::unreadable_addressed_identifier(declared, value)?;
+            Some((member_path.clone(), value.clone(), refusal))
         }),
         too_long_to_read: leaves.iter().find_map(|(member_path, value)| {
             if value.len() <= crate::state::ARN_READ_MAX_LENGTH {
@@ -1023,11 +1041,18 @@ fn request_arns(
             // Only an entry that NAMES this operation: those are the operations the corpus
             // records answering this family's own sentence ahead of the modelled walk, and an
             // operation the catalog words by its fall-through entry keeps the refusal the
-            // model's own constraints state.
-            identifier
-                .operations
-                .contains(&operation)
-                .then(|| (member_path.clone(), value.clone(), identifier.sentence))
+            // model's own constraints state. WHICH of the family's sentences such a value
+            // states is the entry's own reading of it ([`crate::state::SelfReadIdentifier::sentence_for`]),
+            // with no region in hand: a value longer than the longest ARN this service reads
+            // places nothing by its region field, so what is left to tell apart is an ARN it
+            // could not use from an identifier it could not read.
+            identifier.operations.contains(&operation).then(|| {
+                (
+                    member_path.clone(),
+                    value.clone(),
+                    identifier.sentence_for(value, None),
+                )
+            })
         }),
         named_resource: leaves
             .iter()

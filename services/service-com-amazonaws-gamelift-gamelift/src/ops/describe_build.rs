@@ -153,8 +153,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        // The build files a caller uploaded to this build's storage location are what makes it
+        // `READY`, and they live in another service's store — so the upload is observed before
+        // the guard is taken, and the change it owes is materialised by the tick below
+        // ([`crate::state::build_uploads`]).
+        let now = ::std::time::SystemTime::now();
+        crate::state::settle_build_uploads(&*self.engine, now);
         let mut state = state.lock();
-        state.tick(::std::time::SystemTime::now());
+        state.tick(now);
 
         // This operation reports ONE named resource rather than a collection, so an
         // identifier that names no stored build is the modelled `NotFoundException` ("the

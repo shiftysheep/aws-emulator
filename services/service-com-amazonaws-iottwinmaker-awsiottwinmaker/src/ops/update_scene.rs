@@ -174,6 +174,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             scene_id = %input.scene_id,
             "serving a request"
         );
+        // The KEYS of the `sceneMetadata` map this request carries are held to the set
+        // the `Name` shape declares BEFORE any rule of this handler runs, because they
+        // are constraints of the MODEL: the boundary's walk reports every other one but
+        // reads a map's key as a path segment rather than as a constrained leaf
+        // (`crate::service::requested_map_keys`), so this is where a key outside that
+        // set is refused.
+        if let Some(message) = crate::service::requested_map_keys::requested_map_key_violation(
+            &input,
+            <Self as smithy_server_runtime::Operation>::INPUT_SCHEMA,
+        ) {
+            return Err(
+                UpdateSceneErrorModeled::ValidationException(ValidationException {
+                    message: Some(crate::state::clamped_message(
+                        message,
+                        crate::state::ERROR_MESSAGE_MAX_CHARS,
+                    )),
+                })
+                .into(),
+            );
+        }
         // The Region this request is signed for picks the store it acts on: a
         // scene created through another Region's endpoint is not in it, so this
         // call cannot update it.

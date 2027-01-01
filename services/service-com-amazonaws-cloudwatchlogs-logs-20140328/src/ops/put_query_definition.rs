@@ -193,6 +193,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let query_language = input
             .query_language
             .unwrap_or_else(|| crate::state::DEFAULT_QUERY_LANGUAGE.to_string());
+        // "Query parameters are supported only for Logs Insights QL queries"
+        // (`PutQueryDefinition$parameters`): the placeholder syntax those parameters are
+        // substituted into is that language's own, so a definition in any other query language
+        // has nowhere to put them — a put that names them beside one is refused as the
+        // incorrectly specified parameter it is, and stores nothing. It is judged before either
+        // branch below, so neither a create nor an update ever writes such a definition.
+        if names_parameters(input.parameters.as_deref())
+            && query_language != crate::state::DEFAULT_QUERY_LANGUAGE
+        {
+            return Err(PutQueryDefinitionErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(parameters_outside_logs_insights_refusal()),
+                },
+            )
+            .into());
+        }
         let last_modified_ms = crate::state::now_ms();
 
         // "To update a query definition, specify its queryDefinitionId in your request."
@@ -326,6 +342,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             query_definition_id: Some(query_definition_id),
         })
     }
+}
+
+/// Whether the request NAMES query parameters: a list of none is a request that names no
+/// parameter, the same as leaving the member out.
+fn names_parameters(parameters: Option<&[QueryParameter]>) -> bool {
+    parameters.is_some_and(|parameters| !parameters.is_empty())
+}
+
+/// The sentence a put that names query parameters for a definition in another query language is
+/// refused with: the rule the model states for the member (`PutQueryDefinition$parameters`, "query
+/// parameters are supported only for Logs Insights QL queries"). Fixed text for the class — it
+/// carries neither the language the request named nor any of the parameters.
+const PARAMETERS_OUTSIDE_LOGS_INSIGHTS_MESSAGE: &str =
+    "Query parameters are supported only for Logs Insights QL queries";
+
+/// That sentence inside the SDK envelope of the `InvalidParameterException` it is refused under
+/// ([`crate::state::with_sdk_error_envelope`]), so the status and the code stated in the text are
+/// the ones the response itself answers with and the only per-run field is the request id.
+fn parameters_outside_logs_insights_refusal() -> String {
+    crate::state::with_sdk_error_envelope(
+        PARAMETERS_OUTSIDE_LOGS_INSIGHTS_MESSAGE,
+        crate::state::ENVELOPE_INVALID_PARAMETER,
+    )
 }
 
 /// Whether two query-parameter lists state the same parameters: the same names in the same

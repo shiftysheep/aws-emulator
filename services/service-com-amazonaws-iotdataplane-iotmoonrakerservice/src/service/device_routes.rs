@@ -337,10 +337,11 @@ fn refused_reason(
 /// ([`super::authorization::refusal_response`]) — the same answer the gate gives it when the
 /// layer is off, so which layer reaches it first does not change what the caller reads.
 ///
-/// Nothing else is restated: identity, the routing table, the protocol, every other rendering
-/// and the refusal of a call that DID present a credential come from the wrapped definition
-/// untouched. Generic over that definition rather than over an engine, so this module names no
-/// engine type.
+/// Nothing else is restated: identity, the routing table, the protocol and every other
+/// rendering come from the wrapped definition untouched, and the refusal of a call that DID
+/// present a credential is rendered by it from the words this plane chose at
+/// `Service::override_refusal` ([`super::input_validation::stated_refusal`]). Generic over that
+/// definition rather than over an engine, so this module names no engine type.
 pub struct DeviceCallDefinition<D> {
     inner: D,
 }

@@ -15,9 +15,9 @@
 //! create asks for (none, a service-owned CMK, a customer managed one).
 //!
 //! Each row's creation is HELD for the read that is about the state a create LEAVES, and
-//! owed again for the reads that settle it: the span the emulator owes a create is shorter
-//! than the call a client reads the stream back with (`state::CREATION_SETTLE_DELAY`), so
-//! nothing here is asserted about how fast the host ran.
+//! owed again for the reads that settle it: the span the emulator owes a create
+//! (`state::TRANSITION_DELAY`) is the host's clock, so holding it is what keeps this suite
+//! from asserting anything about how fast the host ran.
 //!
 //! What this pins that the span suite beside it does not: that the convergence needs NO
 //! call other than the read itself — the settled state is not owed to a write, a put or a
@@ -280,9 +280,8 @@ async fn reads_alone_settle_a_just_created_stream() {
     let cases = readiness_cases();
 
     // Every row is created, and read back once while its creation is HELD, before any row
-    // is waited on: the emulator settles a create sooner than a client can read the stream
-    // back (`state::CREATION_SETTLE_DELAY`), so a row that is about the state a create
-    // LEAVES holds it there instead of racing for it.
+    // is waited on: a create is settled by the clock (`state::TRANSITION_DELAY`), so a row
+    // that is about the state a create LEAVES holds it there instead of racing for it.
     for case in &cases {
         let mut request = case.create.clone();
         request["DeliveryStreamName"] = json!(case.stream);

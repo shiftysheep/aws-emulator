@@ -238,6 +238,15 @@ async fn an_inline_definition_missing_its_credentials_is_the_modelled_input_refu
     }
 }
 
+/// The `IAM` row of the cases below: the authentication that carries no credentials of its own.
+const IAM_CASE: &str = "IAM, which carries no credentials of its own";
+
+/// The connection types above whose catalog entry publishes that authentication, so that a
+/// definition stating it supplies nothing for a test to validate. Source: the entries the
+/// catalog records for these types, read through `DescribeConnectionType`'s
+/// `Capabilities$SupportedAuthenticationTypes`.
+const PUBLISHES_THE_CALLERS_IDENTITY: [&str; 1] = ["POSTGRESQL"];
+
 /// A definition that carries the credentials its authentication type needs is read past the
 /// field-level rules: what it earns then is the report that the data source it points at was
 /// not reached, never the missing-member refusal.
@@ -285,10 +294,7 @@ async fn a_complete_inline_definition_is_read_past_the_field_level_rules() {
                 "CustomAuthenticationCredentials": { "apiKey": "a-key" },
             }),
         ),
-        (
-            "IAM, which carries no credentials of its own",
-            json!({ "AuthenticationType": "IAM" }),
-        ),
+        (IAM_CASE, json!({ "AuthenticationType": "IAM" })),
     ];
 
     for connection_type in UNIFIED_CONNECTION_TYPES {
@@ -304,6 +310,18 @@ async fn a_complete_inline_definition_is_read_past_the_field_level_rules() {
                 }),
             )
             .await;
+            // A connection reached with the identity the caller's credentials speak for
+            // supplies nothing for this call to validate, so a type the CATALOG publishes as
+            // reachable that way answers it rather than refusing: the relational engine among
+            // the rows is published with that authentication beside an account of its own.
+            if *case == IAM_CASE && PUBLISHES_THE_CALLERS_IDENTITY.contains(&connection_type) {
+                assert_eq!(
+                    status, 200,
+                    "case {connection_type} {case}: a definition supplying no credentials has \
+                     none to validate, got {status} with {body}"
+                );
+                continue;
+            }
             assert_eq!(
                 status, 400,
                 "case {connection_type} {case}: expected 400, got {status} with {body}"

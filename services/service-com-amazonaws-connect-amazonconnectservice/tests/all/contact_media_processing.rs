@@ -331,10 +331,11 @@ async fn a_stop_withdraws_the_published_processor_and_a_start_arms_it_again() {
 /// RULE: a request this operation cannot act on starts nothing. A parameter it cannot act
 /// without is named in the refusal; a contact that cannot be resolved is the missing resource
 /// it is, reported by the TYPE of what resolved to nothing, the containing instance judged ahead
-/// of the contact inside it — a request MEMBER for an identifier that names no resource that
-/// member could address (an `InstanceId` naming no instance this account holds, a `ContactId`
-/// outside the minted form) and the KIND of resource for a contact a lookup did not find inside
-/// an instance that resolved — and never by quoting the identifier the
+/// of the contact inside it — the request MEMBER `InstanceId` for a label that ADDRESSES no
+/// instance (an ARN of this service naming no instance this account holds), the member
+/// `ContactId` for an identifier outside the minted form, and the KIND of resource for a contact
+/// a lookup did not find inside the instance the request addressed — and never by quoting the
+/// identifier the
 /// caller sent; a processor ARN that names no Lambda function names no processor, and the
 /// refusal names that member.
 #[tokio::test]
@@ -458,7 +459,8 @@ async fn a_request_that_breaks_a_rule_starts_no_processing() {
             "Invalid request body".to_string(),
         ),
         (
-            "an instance that is not an identifier this service mints",
+            "an instance label that is no identifier this service mints, read as the identifier it\
+             arrived as, so the CONTACT inside it is what is looked for",
             json!({
                 "InstanceId": "not-an-instance",
                 "ContactId": contact_id,
@@ -467,19 +469,19 @@ async fn a_request_that_breaks_a_rule_starts_no_processing() {
             }),
             404,
             "ResourceNotFoundException",
-            "Resource not found of Type: InstanceId".to_string(),
+            "Resource not found of Type: CONTACT".to_string(),
         ),
         (
-            "an instance addressed by its own ARN rather than its identifier",
+            "an instance addressed by its own ARN, naming a contact it does not hold",
             json!({
                 "InstanceId": format!("arn:aws:connect:{REGION}:{ACCOUNT}:instance/{instance_id}"),
-                "ContactId": contact_id,
+                "ContactId": ABSENT_ID,
                 "ProcessorArn": processor,
                 "FailureMode": DO_NOT_DELIVER_UNPROCESSED,
             }),
             404,
             "ResourceNotFoundException",
-            "Resource not found of Type: InstanceId".to_string(),
+            "Resource not found of Type: CONTACT".to_string(),
         ),
         (
             "an instance addressed by the ARN of one the account does not hold",
@@ -494,7 +496,22 @@ async fn a_request_that_breaks_a_rule_starts_no_processing() {
             "Resource not found of Type: InstanceId".to_string(),
         ),
         (
-            "an instance addressed by an ARN of another service",
+            "an instance addressed by an ARN that reaches past it to a resource inside it",
+            json!({
+                "InstanceId": format!(
+                    "arn:aws:connect:{REGION}:{ACCOUNT}:instance/{instance_id}/queue/q"
+                ),
+                "ContactId": contact_id,
+                "ProcessorArn": processor,
+                "FailureMode": DO_NOT_DELIVER_UNPROCESSED,
+            }),
+            404,
+            "ResourceNotFoundException",
+            "Resource not found of Type: InstanceId".to_string(),
+        ),
+        (
+            "an instance addressed by an ARN of another service, which names no instance of this\
+             one and is read as the identifier it arrived as",
             json!({
                 "InstanceId": format!("arn:aws:connectcases:{REGION}:{ACCOUNT}:instance/{instance_id}"),
                 "ContactId": contact_id,
@@ -503,7 +520,7 @@ async fn a_request_that_breaks_a_rule_starts_no_processing() {
             }),
             404,
             "ResourceNotFoundException",
-            "Resource not found of Type: InstanceId".to_string(),
+            "Resource not found of Type: CONTACT".to_string(),
         ),
         (
             "a contact past the bound its member admits",
@@ -621,10 +638,10 @@ async fn a_request_that_breaks_a_rule_starts_no_processing() {
 
 /// RULE: a stop resolves the resources its members name in the order those resources are NESTED —
 /// the containing instance before the contact inside it — and reports the TYPE of the one it could
-/// not resolve: the request MEMBER for an identifier no resource of that member could carry (an
-/// `InstanceId` naming no instance this account holds, whatever form it takes, and a `ContactId`
-/// outside the identifier form this service mints), and the KIND of resource only for a contact a
-/// lookup did not find inside an instance that DID resolve. A stop that is refused withdraws
+/// not resolve: the request MEMBER `InstanceId` for a label that ADDRESSES no instance (an ARN of
+/// this service naming no instance this account holds), the member `ContactId` for an identifier
+/// outside the form this service mints, and the KIND of resource for a contact a lookup did not
+/// find inside the instance the request addressed. A stop that is refused withdraws
 /// nothing.
 ///
 /// The rows span what the rule generalises over: which of the two members fails to resolve, both
@@ -668,16 +685,27 @@ async fn a_stop_reports_the_type_of_what_it_could_not_resolve() {
             "Resource not found of Type: CONTACT".to_string(),
         ),
         (
-            "an instance that is not an identifier this service mints",
+            "an instance label that is no identifier this service mints, read as the identifier it\
+             arrived as",
             json!({ "InstanceId": "not-an-instance", "ContactId": contact_id }),
             404,
             "ResourceNotFoundException",
-            "Resource not found of Type: InstanceId".to_string(),
+            "Resource not found of Type: CONTACT".to_string(),
         ),
         (
-            "an instance addressed by its own ARN rather than its identifier",
+            "an instance addressed by its own ARN, naming a contact it does not hold",
             json!({
                 "InstanceId": format!("arn:aws:connect:{REGION}:{ACCOUNT}:instance/{instance_id}"),
+                "ContactId": ABSENT_ID,
+            }),
+            404,
+            "ResourceNotFoundException",
+            "Resource not found of Type: CONTACT".to_string(),
+        ),
+        (
+            "an instance addressed by the ARN of one the account does not hold",
+            json!({
+                "InstanceId": format!("arn:aws:connect:{REGION}:{ACCOUNT}:instance/{ABSENT_ID}"),
                 "ContactId": contact_id,
             }),
             404,
@@ -685,14 +713,15 @@ async fn a_stop_reports_the_type_of_what_it_could_not_resolve() {
             "Resource not found of Type: InstanceId".to_string(),
         ),
         (
-            "an instance addressed by an ARN of another service",
+            "an instance addressed by an ARN of another service, which names no instance of this\
+             one and is read as the identifier it arrived as",
             json!({
                 "InstanceId": format!("arn:aws:connectcases:{REGION}:{ACCOUNT}:instance/{instance_id}"),
                 "ContactId": contact_id,
             }),
             404,
             "ResourceNotFoundException",
-            "Resource not found of Type: InstanceId".to_string(),
+            "Resource not found of Type: CONTACT".to_string(),
         ),
         (
             "neither identifier resolves: the contact's own form is the one reported",

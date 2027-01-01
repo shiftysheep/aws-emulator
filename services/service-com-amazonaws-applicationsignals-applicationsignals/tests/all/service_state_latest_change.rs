@@ -25,6 +25,11 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
+use aws_smithy_types::date_time::Format;
+use service_com_amazonaws_applicationsignals_applicationsignals::state::{
+    instrumentation_key, ComAmazonawsApplicationsignalsApplicationsignalsState,
+    InstrumentationScope,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The SigV4 credential scope routes the request to this service. Signature verification is
@@ -43,15 +48,19 @@ const SLO_CREATED: &str = "CreateServiceLevelObjective";
 const SLO_UPDATED: &str = "UpdateServiceLevelObjective";
 const INSTRUMENTATION_CREATED: &str = "CreateInstrumentationConfiguration";
 
-/// A router with just this service mounted on a fresh engine.
-fn router() -> MultiServiceRouter {
+/// A router with just this service mounted on a fresh engine, together with the engine the
+/// handlers share — so a test can read the instant a record HOLDS, which a dynamic
+/// instrumentation response states at whole-second resolution.
+fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(
-        service_com_amazonaws_applicationsignals_applicationsignals::EmulatedService::new(engine),
+        service_com_amazonaws_applicationsignals_applicationsignals::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
     );
-    router
+    (router, engine)
 }
 
 /// Send one request and return its status and parsed JSON body (`Value::Null` when empty).
@@ -141,8 +150,14 @@ async fn update_slo(router: &MultiServiceRouter, case: &str, name: &str) -> f64 
 
 /// Create one dynamic instrumentation configuration on `service` in `environment`, at a
 /// location of its own, and answer the `CreatedAt` the store wrote.
+///
+/// The instant comes from the STORE rather than from the response, because these operations
+/// state an instant at whole-second resolution while the store holds the clock's own reading —
+/// which is the instant a change event reports for this write, and the instant one record is
+/// placed against another by.
 async fn create_instrumentation(
     router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
     case: &str,
     service: &str,
     environment: &str,
@@ -172,9 +187,28 @@ async fn create_instrumentation(
         "case {case:?}: expected the instrumentation create to answer 200, got {status} with \
          {created:?}"
     );
-    created["CreatedAt"]
-        .as_f64()
-        .unwrap_or_else(|| panic!("case {case:?}: expected a stored CreatedAt, got {created:?}"))
+    let location_hash = created["LocationHash"].as_str().unwrap_or_else(|| {
+        panic!("case {case:?}: expected the stored LocationHash, got {created:?}")
+    });
+    let state = engine.state::<ComAmazonawsApplicationsignalsApplicationsignalsState>();
+    let store = state.lock();
+    let stored = store
+        .instrumentation_configuration(
+            &InstrumentationScope::new("BREAKPOINT", service, environment),
+            &instrumentation_key("SNAPSHOT", location_hash),
+        )
+        .unwrap_or_else(|| panic!("case {case:?}: expected the create to store the record"));
+    // Rendered through the same `Timestamp` format the response serializer writes and read
+    // back through the same JSON parser the test reads a response with, so the number compared
+    // here is the one the response carries rather than another rounding of the same instant.
+    let rendered = stored
+        .created_at
+        .fmt(Format::EpochSeconds)
+        .expect("a stored instant renders as epoch seconds");
+    serde_json::from_str::<Value>(&rendered)
+        .ok()
+        .and_then(|value| value.as_f64())
+        .expect("an epoch-seconds rendering parses as a JSON number")
 }
 
 /// The change events `ListEntityEvents` reports for `entity` over the window, newest first.
@@ -350,7 +384,7 @@ async fn the_latest_change_is_the_newest_record_of_any_kind() {
     ];
 
     for row in cases {
-        let router = router();
+        let (router, engine) = router_with_engine();
         let service = "checkout";
         let slo_name = "checkout-latency";
         let slo_identity = match row.slo_environment {
@@ -374,8 +408,15 @@ async fn the_latest_change_is_the_newest_record_of_any_kind() {
                 Write::Instrumentation => {
                     location += 1;
                     (
-                        create_instrumentation(&router, row.case, service, ENVIRONMENT, location)
-                            .await,
+                        create_instrumentation(
+                            &router,
+                            &engine,
+                            row.case,
+                            service,
+                            ENVIRONMENT,
+                            location,
+                        )
+                        .await,
                         INSTRUMENTATION_CREATED,
                     )
                 }
@@ -385,6 +426,7 @@ async fn the_latest_change_is_the_newest_record_of_any_kind() {
                     // change, so it is left out of the expected latest change.
                     create_instrumentation(
                         &router,
+                        &engine,
                         row.case,
                         service,
                         NEIGHBOUR_ENVIRONMENT,
@@ -473,10 +515,10 @@ async fn the_latest_change_is_the_newest_record_of_any_kind() {
 #[tokio::test]
 async fn a_window_holding_no_record_reports_no_state() {
     let case = "a window before every record";
-    let router = router();
+    let (router, engine) = router_with_engine();
     let entity = service_entity("checkout", "prod");
     create_slo(&router, case, "checkout-latency", &entity).await;
-    create_instrumentation(&router, case, "checkout", "prod", 41).await;
+    create_instrumentation(&router, &engine, case, "checkout", "prod", 41).await;
 
     let now = now_seconds();
     let window = (now - 7_200.0, now - 3_600.0);

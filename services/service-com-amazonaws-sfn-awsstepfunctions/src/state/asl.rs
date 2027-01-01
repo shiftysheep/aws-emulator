@@ -201,6 +201,13 @@ mod intrinsics;
 mod jsonpath;
 mod map_items;
 mod member_order;
+// The FORM a JSON number is written in wherever this service writes one: one concern in
+// a file of its own, whose names stay reachable unqualified from here and from the walk.
+mod number_form;
+// The order a SET of JSON values is enumerated in, which is the order the one function
+// that answers out of a set answers its elements in: one concern in a file of its own,
+// whose names stay reachable unqualified from here.
+mod set_order;
 // Which members each state type may carry, in each query language: one concern in a file
 // of its own, whose names stay reachable unqualified from here and from the walk. They
 // are this module's own, so the import is not a re-export.
@@ -272,6 +279,8 @@ use intrinsics::*;
 // in them are reported in: one concern in a file of its own, reachable unqualified from
 // here and from the walk that reports them ([`diagnose`]).
 use member_order::*;
+use number_form::*;
+use set_order::*;
 use work_events::*;
 
 /// The ASL predefined error name for a failure the interpreter itself raises
@@ -899,6 +908,20 @@ const RESOLVED_TO: &str = " == ";
 const NOT_AN_INSTANT_CLAUSE: &str =
     " field cannot be parsed as an ISO-8601 extended offset date-time format string: ";
 
+/// The clause that follows the member's own name in the diagnosis of a `*Path` member
+/// whose resolved value is a string that denotes no instant
+/// ([`parameter_not_an_instant`]).
+///
+/// RECORDED text. A `*Path` member is a PARAMETER that references a value in the state's
+/// data, so what it is told is that the value it references is not one of the form the
+/// member reads — where the member carrying the instant ITSELF is told that the field
+/// could not be parsed ([`NOT_AN_INSTANT_CLAUSE`]), there being no reference to name. The
+/// clause is followed by the reference path as the definition wrote it and the value that
+/// path selected, joined by [`RESOLVED_TO`], exactly as the clause for a path whose value
+/// is no whole number is.
+const NOT_A_VALID_INSTANT_CLAUSE: &str =
+    " parameter does not reference a valid ISO-8601 extended offset date-time format string: ";
+
 /// The diagnosis for the `*Path` member `member` whose path selected no value: the
 /// member named as the parameter it is, and the path the definition wrote in it.
 ///
@@ -933,6 +956,19 @@ pub(super) fn parameter_not_a_long(member: &str, path: &str, value: &Value) -> S
 /// [`names_its_state`]).
 pub(super) fn field_not_an_instant(member: &str, text: &str) -> String {
     format!("{PARAMETER_OPENING}{member}{NOT_AN_INSTANT_CLAUSE}{text}")
+}
+
+/// The diagnosis for the `*Path` member `member`, written as the reference path `path`,
+/// whose resolved value is a string the service cannot read as an instant: the member, the
+/// path as the definition wrote it, and the text that path selected.
+///
+/// The member names the field to correct and the PATH is what finds that field in a
+/// definition of many states, so both are named — the same construction a path whose value
+/// is no whole number is reported through ([`parameter_not_a_long`]), because it is the
+/// same failure: the parameter references a value the member cannot read. The state names
+/// itself around the whole of it ([`executing_state`], through [`names_its_state`]).
+pub(super) fn parameter_not_an_instant(member: &str, path: &str, text: &str) -> String {
+    format!("{PARAMETER_OPENING}{member}{NOT_A_VALID_INSTANT_CLAUSE}{path}{RESOLVED_TO}{text}")
 }
 
 /// The diagnosis for a `Fail` state's `*Path` member that resolved to a value of
@@ -1178,6 +1214,7 @@ const MEMBER_CLAUSES: &[&str] = &[
     NO_INPUT_VALUE_CLAUSE,
     NOT_A_LONG_CLAUSE,
     NOT_AN_INSTANT_CLAUSE,
+    NOT_A_VALID_INSTANT_CLAUSE,
     NOT_AN_INTEGER_CLAUSE,
     REFERS_TO_VALUE_CLAUSE,
 ];
@@ -1232,6 +1269,18 @@ pub(super) const ONE_ARGUMENT_ONLY: &str = "only a single argument is allowed.";
 /// its template broke: RECORDED text, word for word.
 pub(super) const FORMAT_PLACEHOLDER_COUNT: &str =
     "number of arguments do not match the occurrences of {}.";
+
+/// The rule a call of an intrinsic function written with an EMPTY argument list broke:
+/// RECORDED text, word for word.
+///
+/// The rule is about the CALL rather than about one function: a function that computes
+/// from arguments ([`super::intrinsics::demands_arguments`]) was handed none, which is
+/// told from a count that does not match its signature — a call of `States.Format`
+/// carrying a template and the wrong number of values broke the placeholder rule
+/// ([`FORMAT_PLACEHOLDER_COUNT`]), and one carrying nothing at all broke this one. The
+/// clause is fixed text for its reason class, like every other one stated after
+/// [`invalid_intrinsic_arguments`].
+pub(super) const ARGUMENTS_CANNOT_BE_EMPTY: &str = "arguments cannot be empty.";
 
 /// What a `States.Format` call whose TEMPLATE leaves a placeholder unclosed reports:
 /// RECORDED text, word for word, and a FIXED sentence — the template is the caller's own

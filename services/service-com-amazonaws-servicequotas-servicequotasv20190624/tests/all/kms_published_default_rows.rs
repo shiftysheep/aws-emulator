@@ -79,7 +79,7 @@ pub(crate) const UNPUBLISHED_SENTENCE: &str = "";
 /// `pub(crate)` so the suite that asserts the same class over the served listing
 /// (`default_quota_published_codes.rs`) pins the same set instead of keeping a copy.
 pub(crate) const PUBLISHED_RATES_PER_SECOND: &[f64] =
-    &[1.0, 4.0, 5.0, 15.0, 100.0, 500.0, 1000.0, 2000.0];
+    &[1.0, 4.0, 5.0, 15.0, 50.0, 100.0, 500.0, 1000.0, 2000.0];
 
 /// The same, for the rows of the PER-OPERATION rate class alone: the set above without the
 /// rate KMS publishes as a quota SHARED by two operations for one key spec
@@ -88,7 +88,7 @@ pub(crate) const PUBLISHED_RATES_PER_SECOND: &[f64] =
 /// `pub(crate)` so the suite that asserts the per-operation class over the served listing
 /// (`default_quota_published_codes.rs`) pins this set exactly instead of keeping a copy.
 pub(crate) const PUBLISHED_PER_OPERATION_RATES_PER_SECOND: &[f64] =
-    &[1.0, 5.0, 15.0, 100.0, 500.0, 1000.0, 2000.0];
+    &[1.0, 5.0, 15.0, 50.0, 100.0, 500.0, 1000.0, 2000.0];
 
 /// The codes of the rate rows KMS publishes as a quota SHARED across requests rather than as
 /// a throttle on one operation: a rate shared by two operations for one key spec, and a rate
@@ -372,6 +372,37 @@ pub(crate) const KMS_ROWS: &[PublishedRow] = &[
                       GenerateDataKeyPairWithoutPlaintext requests for ECC_NIST_EDWARDS25519 \
                       data key pairs. When you reach this quota, KMS rejects this type of \
                       request for the remainder of the interval.",
+    },
+    // Three more rows of the per-operation class, published under the codes the recorded
+    // listing states for them: the primary-region update, the grant retirement and the key
+    // disable.
+    PublishedRow {
+        quota_code: "L-F83AC7F7",
+        quota_name: "UpdatePrimaryRegion request rate",
+        value: 5.0,
+        adjustable: true,
+        throttled_api: Some("UpdatePrimaryRegion"),
+        description: "Maximum UpdatePrimaryRegion requests per second. When you reach this \
+                      quota, KMS rejects requests for this operation for the remainder of the \
+                      interval.",
+    },
+    PublishedRow {
+        quota_code: "L-74021A59",
+        quota_name: "RetireGrant request rate",
+        value: 50.0,
+        adjustable: true,
+        throttled_api: Some("RetireGrant"),
+        description: "Maximum RetireGrant requests per second. When you reach this quota, KMS \
+                      rejects requests for this operation for the remainder of the interval.",
+    },
+    PublishedRow {
+        quota_code: "L-6B8C93BD",
+        quota_name: "DisableKey request rate",
+        value: 5.0,
+        adjustable: true,
+        throttled_api: Some("DisableKey"),
+        description: "Maximum DisableKey requests per second. When you reach this quota, KMS \
+                      rejects requests for this operation for the remainder of the interval.",
     },
 ];
 

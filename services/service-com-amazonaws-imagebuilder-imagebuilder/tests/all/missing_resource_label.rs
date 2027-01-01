@@ -197,7 +197,7 @@ async fn a_read_of_an_absent_arn_names_the_kind_the_arn_identifies() {
         (
             "a distribution configuration nothing created",
             format!("/GetDistributionConfiguration?distributionConfigurationArn={distribution}"),
-            arn_sentence(&distribution),
+            kind_sentence("DistributionConfiguration", &distribution),
         ),
         (
             "a component build version nothing created",
@@ -355,7 +355,7 @@ async fn every_lookup_of_a_gone_distribution_configuration_reports_it_missing() 
                 "GET",
                 read.clone(),
                 None,
-                arn_sentence(&stored),
+                kind.clone(),
             ),
             (
                 "DeleteDistributionConfiguration",

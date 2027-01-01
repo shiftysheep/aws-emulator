@@ -2626,12 +2626,12 @@ pub const TOO_MANY_ADDITIONAL_VERSIONS_MESSAGE: &str =
 pub const WEIGHTED_ALIAS_ON_UNPUBLISHED_MESSAGE: &str =
     "$LATEST is not supported for an alias pointing to more than 1 version";
 
-/// What the two versions a weighted alias spans have to agree on, and the sentence refusing
-/// a pair that does not; see the module's own header.
+/// The routing configuration an alias splits its invocations by: the rules its own shape is
+/// read under, and what the two versions it spans have to agree on; see the module's header.
 pub mod weighted_alias_versions;
 pub use weighted_alias_versions::{
-    weighted_versions_refusal, WEIGHTED_ALIAS_DEAD_LETTER_MISMATCH_MESSAGE,
-    WEIGHTED_ALIAS_ROLE_MISMATCH_MESSAGE,
+    routing_configuration_refusal, weighted_versions_refusal,
+    WEIGHTED_ALIAS_DEAD_LETTER_MISMATCH_MESSAGE, WEIGHTED_ALIAS_ROLE_MISMATCH_MESSAGE,
 };
 
 /// The refusal a `RoutingConfig` whose `AdditionalVersionWeights` names the version the
@@ -4966,10 +4966,11 @@ pub use durable_execution_arn::*;
 /// invocation entry point it is not invoked through; see the module's own header.
 mod durable_function_support;
 pub use durable_function_support::{
-    durable_async_only, durable_async_only_message, durable_config_addition_refusal,
-    durable_destination_refusal, durable_invocation_mode_refusal, durable_invoke_async_refusal,
+    durable_async_only, durable_config_addition_refusal, durable_destination_refusal,
+    durable_invocation_mode_refusal, durable_invoke_async_refusal,
     DURABLE_CONFIG_NOT_ADDABLE_MESSAGE, DURABLE_DESTINATION_UNSUPPORTED_MESSAGE,
-    DURABLE_INVOKE_ASYNC_UNSUPPORTED_MESSAGE, MAX_SINGLE_INVOCATION_SECONDS,
+    DURABLE_INVOKE_ASYNC_UNSUPPORTED_MESSAGE, DURABLE_SYNCHRONOUS_EXECUTION_TIMEOUT_MESSAGE,
+    MAX_SYNCHRONOUS_DURABLE_EXECUTION_SECONDS,
 };
 
 /// The settings a function the CREATE configures for DURABLE EXECUTION starts at — the

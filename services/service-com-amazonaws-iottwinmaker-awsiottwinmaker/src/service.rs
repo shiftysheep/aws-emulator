@@ -41,6 +41,10 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+/// What the KEYS of this service's request maps have to satisfy — the one constraint class
+/// no walk ahead of a handler reports — and how a request carrying a key outside that set is
+/// refused.
+pub mod requested_map_keys;
 /// How this service states the refusal of a request the boundary's constraint walk
 /// refused.
 mod stated_refusal;

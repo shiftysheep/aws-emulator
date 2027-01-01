@@ -37,7 +37,7 @@ const PAYLOAD: &[u8] = b"sixteen bytes!!!";
 const POLICY_VERSION: &str = "2012-10-17";
 
 /// A session policy with one statement: `effect` of `action` on `resource`.
-fn scope(effect: &str, action: &str, resource: &str) -> String {
+pub(crate) fn scope(effect: &str, action: &str, resource: &str) -> String {
     json!({
         "Version": POLICY_VERSION,
         "Statement": [{"Effect": effect, "Action": action, "Resource": resource}],
@@ -57,14 +57,14 @@ fn no_session_policy(principal: &str, action: &str, resource: &str) -> String {
 fn session_policy_deny(principal: &str, action: &str, resource: &str) -> String {
     format!(
         "User: {principal} is not authorized to perform: {action} on resource: {resource} \
-         with an explicit deny in a session policy."
+         with an explicit deny in a session policy"
     )
 }
 
 /// The ARN an account-level action is judged against: every KMS resource of this account in
 /// `region`, which is what an action carrying no resource type is written against in a
 /// policy.
-fn service_wildcard(region: &str) -> String {
+pub(crate) fn service_wildcard(region: &str) -> String {
     format!(
         "arn:aws:kms:{region}:{account}:*",
         account = engine::emulator_account_id()
@@ -80,7 +80,7 @@ fn service_wildcard(region: &str) -> String {
 /// the identity whose documents are in force for the session it vends, and the one no
 /// identity-based policy bounds, which leaves the scope as the whole of what the credential
 /// may do.
-async fn federated_session(
+pub(crate) async fn federated_session(
     emulator: &Emulator,
     name: &str,
     session_policy: Option<&str>,

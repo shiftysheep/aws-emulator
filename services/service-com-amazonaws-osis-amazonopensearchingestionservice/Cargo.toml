@@ -22,6 +22,13 @@ aws-smithy-types = { workspace = true }
 tokio = { workspace = true }
 bytes = { workspace = true }
 http = { workspace = true }
+# A pipeline's ingestion endpoint answers HTTP/1.1 on the connections the core accepts at the
+# socket opened for it (`src/state/ingest_socket.rs`), so the host it is published under is one
+# that port serves. `hyper-util` carries the tokio IO and timer adapters for it,
+# `http-body-util` the bounded body reader and the one-shot body.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
 serde_json = { workspace = true }
 tracing = { workspace = true }
 # Content-derived identifiers: the pipeline-id segment of an ingestion endpoint host and

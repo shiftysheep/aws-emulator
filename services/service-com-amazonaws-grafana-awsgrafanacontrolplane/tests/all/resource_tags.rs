@@ -538,10 +538,10 @@ async fn tag_resource_merges_the_submitted_tags_and_the_readers_report_them() {
 /// each published bound is accepted and one character past it is refused, leaving the
 /// stored tags as they were.
 ///
-/// The two refusals carry different codes because two different layers raise them: a tag
-/// VALUE is walked by the service's request-body validator, which refuses the body as a
-/// bad request, while a tag KEY is a map key the walk does not descend into, so the
-/// handler refuses it with the modelled `ValidationException`.
+/// Both refusals carry the class the request-validation layer in front of this service
+/// refuses a collection with (`BadRequestException`), whichever side of an entry broke its
+/// window: the collection was weighed where the body was. The full report each states is
+/// pinned by `tag_entry_report_refusals`.
 #[tokio::test]
 async fn tag_lengths_are_accepted_at_the_published_bounds_and_refused_past_them() {
     let cases: Vec<(&str, String, String, u16, &str)> = vec![
@@ -564,7 +564,7 @@ async fn tag_lengths_are_accepted_at_the_published_bounds_and_refused_past_them(
             "k".repeat(MAX_KEY_LEN + 1),
             "v".to_string(),
             400,
-            "ValidationException",
+            "BadRequestException",
         ),
         (
             "the shortest value the model admits",
@@ -971,10 +971,8 @@ struct BoundsCase {
 /// bound is tested (key minimum, key maximum, value maximum), which side of it the input
 /// falls on (at the bound, one character past it, far past it), and whether the
 /// characters are single- or multi-byte, since `@length` on a string counts CHARACTERS.
-/// The refusals carry two different codes because two layers raise them: a tag VALUE is
-/// walked by the request-body validator, which refuses the body as a bad request, while a
-/// tag KEY is a map key that walk does not descend into, so each handler that writes tags
-/// refuses it with the modelled `ValidationException`.
+/// Every refusal carries the class the request-validation layer in front of this service
+/// refuses a collection with, whichever side of an entry broke its window.
 #[tokio::test]
 async fn every_writer_of_a_tag_map_enforces_the_modelled_tag_bounds() {
     let cases = vec![
@@ -1004,28 +1002,28 @@ async fn every_writer_of_a_tag_map_enforces_the_modelled_tag_bounds() {
             key: "k".repeat(MAX_KEY_LEN + 1),
             value: "v".to_string(),
             create_status: 400,
-            code: "ValidationException",
+            code: "BadRequestException",
         },
         BoundsCase {
             name: "one multi-byte character past the longest key",
             key: "é".repeat(MAX_KEY_LEN + 1),
             value: "v".to_string(),
             create_status: 400,
-            code: "ValidationException",
+            code: "BadRequestException",
         },
         BoundsCase {
             name: "far past the longest key",
             key: "k".repeat(MAX_KEY_LEN * 8),
             value: "v".to_string(),
             create_status: 400,
-            code: "ValidationException",
+            code: "BadRequestException",
         },
         BoundsCase {
             name: "the empty key the model's minimum excludes",
             key: String::new(),
             value: "v".to_string(),
             create_status: 400,
-            code: "ValidationException",
+            code: "BadRequestException",
         },
         BoundsCase {
             name: "the shortest value the model admits",
@@ -1137,8 +1135,8 @@ async fn every_writer_of_a_tag_map_enforces_the_modelled_tag_bounds() {
 }
 
 /// A create carrying one out-of-bounds key beside pairs that are within bounds is
-/// refused whole: the refusal names the member at fault the way every other refusal in
-/// this service does, and nothing it carried is stored.
+/// refused whole: the refusal is the one report the request-validation layer states about
+/// the whole collection, and nothing it carried is stored.
 #[tokio::test]
 async fn a_create_whose_tag_map_mixes_a_bad_key_with_good_ones_stores_nothing() {
     let too_long = "k".repeat(MAX_KEY_LEN + 1);
@@ -1175,26 +1173,22 @@ async fn a_create_whose_tag_map_mixes_a_bad_key_with_good_ones_stores_nothing() 
         );
         assert_eq!(
             created.error_code(),
-            "ValidationException",
-            "case {name:?}: expected ValidationException, got {:?}",
-            created.body
-        );
-        assert_eq!(
-            created.body["reason"].as_str(),
-            Some("FIELD_VALIDATION_FAILED"),
-            "case {name:?}: expected the field-validation reason, got {:?}",
-            created.body
-        );
-        assert_eq!(
-            created.body["fieldList"][0]["name"].as_str(),
-            Some("tags"),
-            "case {name:?}: the refusal must name the member at fault, got {:?}",
+            "BadRequestException",
+            "case {name:?}: expected BadRequestException, got {:?}",
             created.body
         );
         let message = created.body["message"].as_str().unwrap_or_default();
+        // The clause quotes the WHOLE collection the request carried, in key order, so
+        // every pair it named is in the report beside the offending one.
+        for (key, value) in &submission {
+            assert!(
+                message.contains(&format!("{key}={value}")),
+                "case {name:?}: the report must quote the whole collection, got {message:?}"
+            );
+        }
         assert!(
             message.contains(&offending) && message.contains(&MAX_KEY_LEN.to_string()),
-            "case {name:?}: the message must name the offending key and the bound, got \
+            "case {name:?}: the report must name the offending key and the bound, got \
              {message:?}"
         );
         let after = listed_ids(&router, name).await;

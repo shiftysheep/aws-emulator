@@ -6,18 +6,15 @@
 //! RULE under test: **the operation "continues rolling back a stack from
 //! UPDATE_ROLLBACK_FAILED to UPDATE_ROLLBACK_COMPLETE state", so it is served only for a
 //! stack in `UPDATE_ROLLBACK_FAILED`; from any other `StackStatus` it is refused with HTTP
-//! 400 and a `ValidationError`, and the stack is left exactly where it was. WHICH sentence
-//! the refusal carries says which gate refused it: a stack an UPDATE's failure parked in
-//! `UPDATE_FAILED` reaches this operation's own precondition, which names the operation the
-//! caller invoked and the status the stack is in (`ContinueUpdateRollback cannot be called
-//! from stack with <StackStatus> status.`); a stack with no failed update at all is refused
-//! first by the control plane's status gate for the internal operation it dispatches this
-//! one as, whose sentence is invariant and carries no part of the stack
-//! (`RollbackUpdatedStack cannot be called from current stack status`).**
+//! 400 and a `ValidationError`, and the stack is left exactly where it was. The refusal is
+//! the status gate's own sentence for the INTERNAL operation the control plane dispatches
+//! this call as, and that sentence is INVARIANT: the SAME text whatever status blocked the
+//! call, naming neither the status, nor the stack, nor the public operation the caller
+//! invoked (`RollbackUpdatedStack cannot be called from current stack status`).**
 //!
-//! Both sentences are spelled out here rather than imported from the crate, because the
-//! sentences ARE the requirement: a reworded message, one naming the other gate's operation,
-//! or one that reports a status the stack is not in must fail this suite.
+//! The sentence is spelled out here rather than imported from the crate, because the sentence
+//! IS the requirement: a reworded message, one naming the invoked public operation, or one
+//! that interpolates the stack's status must fail this suite.
 //!
 //! The rows span the class the rule generalises over: every value of the model's `StackStatus`
 //! enum, read with
@@ -43,19 +40,9 @@ const TEMPLATE: &str = r#"{"Resources":{
      "Topic":{"Type":"AWS::SNS::Topic","Properties":{"DisplayName":"continue-gate"}}}}"#;
 
 /// The sentence CloudFormation answers when the continuation arrives at a stack whose status
-/// it cannot be started from.
-///
-/// A stack an update's FAILURE left where it is — `UPDATE_FAILED`, the one such status
-/// outside the one the call is served from — is refused by the operation's own precondition,
-/// which quotes the invoked operation and that status back to the caller; every other status
-/// is refused by the control plane's own gate, whose sentence is the same whatever the status
-/// is.
-fn cannot_continue(status: &str) -> String {
-    if status == self::status::UPDATE_FAILED {
-        return format!("ContinueUpdateRollback cannot be called from stack with {status} status.");
-    }
-    "RollbackUpdatedStack cannot be called from current stack status".to_string()
-}
+/// it cannot be started from — the same one from every such status, which is what the table
+/// below checks row by row.
+const CANNOT_CONTINUE: &str = "RollbackUpdatedStack cannot be called from current stack status";
 
 /// Every `StackStatus` the model declares except `UPDATE_ROLLBACK_FAILED` (the one status the
 /// call is served from) and `DELETE_COMPLETE` (a stack that no longer exists).
@@ -89,7 +76,7 @@ const REFUSED_FROM: &[&str] = &[
 ];
 
 #[tokio::test]
-async fn the_continuation_is_refused_from_every_other_status_naming_the_call_and_that_status() {
+async fn the_continuation_is_refused_from_every_other_status_with_one_invariant_sentence() {
     // The rows are the statuses themselves, so a duplicate would silently shrink the table,
     // and neither excluded status may appear among them.
     let listed: BTreeSet<&str> = REFUSED_FROM.iter().copied().collect();
@@ -114,9 +101,8 @@ async fn the_continuation_is_refused_from_every_other_status_naming_the_call_and
     );
     wait_for_the_transition().await;
 
-    // Every sentence the table collects: the control plane's gate words ONE sentence whatever
-    // status it refused from, and the operation's own precondition words one naming the status,
-    // so the set this fills must hold exactly those two.
+    // Every sentence the table collects: the gate words ONE sentence whatever status it
+    // refused from, so the set this fills must hold exactly that one.
     let mut answered: BTreeSet<String> = BTreeSet::new();
     for seeded in REFUSED_FROM {
         // The status the call arrives at, seeded directly: most of these need an operation
@@ -157,17 +143,15 @@ async fn the_continuation_is_refused_from_every_other_status_naming_the_call_and
             "case {seeded:?}: expected a ValidationError, got {refused}"
         );
         let message = xml_text(&refused, "Message");
-        let expected = cannot_continue(seeded);
         assert_eq!(
             message.as_deref(),
-            Some(expected.as_str()),
-            "case {seeded:?}: expected the refusal to read {expected:?}, got {message:?}"
+            Some(CANNOT_CONTINUE),
+            "case {seeded:?}: expected the refusal to read {CANNOT_CONTINUE:?}, got {message:?}"
         );
-        // The sentence carries no part of the stack it was refused against: not its id, and
-        // not the name the request sent. The status is in it only where the gate that refused
-        // the call quotes it back ([`cannot_continue`]), which the expectation above pins.
+        // The sentence carries no part of the stack it was refused against: not its id, not
+        // the name the request sent, and not the status the stack is really in.
         let sentence = message.unwrap_or_default();
-        for leaked in [stack_id.as_str(), stack_name] {
+        for leaked in [stack_id.as_str(), stack_name, *seeded] {
             assert!(
                 !sentence.contains(leaked),
                 "case {seeded:?}: expected the refusal to name no part of the stack, got \
@@ -190,16 +174,10 @@ async fn the_continuation_is_refused_from_every_other_status_naming_the_call_and
         );
     }
 
-    let mut expected: Vec<String> = REFUSED_FROM
-        .iter()
-        .map(|status| cannot_continue(status))
-        .collect();
-    expected.sort();
-    expected.dedup();
     assert_eq!(
         answered.into_iter().collect::<Vec<String>>(),
-        expected,
-        "expected each gate's own sentence and no other"
+        vec![CANNOT_CONTINUE.to_string()],
+        "expected one invariant sentence from every blocking status and no other"
     );
 }
 

@@ -230,6 +230,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // Handing Comprehend the role `DataAccessRoleArn` names asks it to ACT AS that
+        // role while it reads the input documents and writes the output archive, which is
+        // the IAM action `iam:PassRole` performed on the ROLE rather than any action this
+        // service publishes: a caller that may submit a job but holds no such grant is
+        // refused with the AWS-common `AccessDeniedException` and NO job is minted
+        // (`crate::service::pass_role`). Taken before anything is resolved or written, so
+        // a refused submission leaves the account exactly as it was.
+        if let Some(refusal) = crate::service::pass_role::data_access_role_denial(
+            &*self.engine,
+            ctx,
+            &input.data_access_role_arn,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(refusal));
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             StartSentimentDetectionJobErrorModeled::InternalServerException(
                 InternalServerException {

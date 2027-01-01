@@ -1,15 +1,27 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetIpamRoutingPolicyRegistrationDeltas
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetIpamRoutingPolicyRegistrationDeltas`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: reports the HISTORY of one IPAM internet registry association's routing policy
+//! registration changes — the deltas the writes of that association minted, read out of the
+//! store, narrowed to one delta or one time range when the request names one, and ordered as
+//! `ChronologicalOrder` asks. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetIpamRoutingPolicyRegistrationDeltas::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A delta carries the instant it was minted beside the modelled shape
+//! ([`crate::state::IpamRoutingPolicyRegistrationDeltaRecord`]), which is what "the start of the
+//! time range to filter deltas by" (`StartTime`), its end, and the chronological order are
+//! answered from — the order is over that instant, with the delta's own id breaking a tie so one
+//! walk's position is total and a page always advances.
+//!
+//! The refusals, in the order the service answers them: a `DryRun` request a caller holds the
+//! permissions for is `DryRunOperation`, answered before any parameter is resolved — the recorded
+//! behaviour of this operation, which answers it even for a request whose association id is
+//! malformed: the flag asks whether the CALLER holds the permissions, which nothing else in the
+//! request bears on. Then something that is not an `IpamInternetRegistryAssociationId` at all is
+//! `InvalidIpamInternetRegistryAssociationId.Malformed` and a time range that ends before it
+//! starts is `InvalidParameterCombination`, both before anything is resolved; a `NextToken` that
+//! is not a position in THIS association's walk is refused rather than resumed; and a well-formed
+//! association id this account holds no association for is
+//! `InvalidIpamInternetRegistryAssociationId.NotFound`.
 //!
 //! ## Shape of an operation
 //!
@@ -79,6 +91,25 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state;
+
+/// The `ChronologicalOrder` that reports the OLDEST delta first: the model's own `forward`
+/// member (`crate::ops::types::CHRONOLOGICAL_ORDER_VALUES`, whose members are `forward` and
+/// `reverse`), and the order a request naming none is answered in — a history reads forward
+/// unless the caller asks for the newest first.
+const CHRONOLOGICAL_ORDER_FORWARD: &str = "forward";
+
+/// That catalog's `reverse` member: the NEWEST delta first.
+const CHRONOLOGICAL_ORDER_REVERSE: &str = "reverse";
+
+/// The instant `at` as nanoseconds since the epoch — the one scale this report compares a time
+/// range against and orders a history by, so a second and its fraction cannot be compared out of
+/// step with each other.
+fn epoch_nanos(at: ::aws_smithy_types::DateTime) -> i128 {
+    i128::from(at.secs())
+        .saturating_mul(1_000_000_000)
+        .saturating_add(i128::from(at.subsec_nanos()))
+}
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -147,18 +178,145 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetIpamRoutingPolicyRegistrationDeltas` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetIpamRoutingPolicyRegistrationDeltasErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetIpamRoutingPolicyRegistrationDeltas"))
+        // `ctx` carries request metadata only; this operation reads none of it — the association
+        // is named in the request. The store is reached through the engine held on `self`.
+        let _ = ctx;
+
+        // "Checks whether you have the required permissions for the operation, without actually
+        // making the request" (`DryRun`): a question about the CALLER, which nothing else in the
+        // request bears on, so it is answered FIRST — the recorded behaviour of this operation,
+        // which answers `DryRunOperation` even for a request whose association id is malformed.
+        // Every caller of this emulator is permitted, and nothing is read.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        // The request's own FORM first, before anything is resolved and before the DryRun arm
+        // below: "not an id of this kind at all" is a malformed request rather than an
+        // association that does not exist.
+        let association_id = input.ipam_internet_registry_association_id.as_str();
+        if !state::ipam_internet_registry_association_id_is_well_formed(association_id) {
+            return Err(state::invalid_ipam_internet_registry_association_id_malformed(
+                association_id,
+            ));
+        }
+
+        // "The start of the time range to filter deltas by" (`StartTime`) and "the end of the
+        // time range" (`EndTime`): a range that ends before it starts selects nothing whatever
+        // the store holds, so the two members are refused TOGETHER rather than answered with an
+        // empty report — the class EC2 answers for members that cannot both hold.
+        if let (Some(start), Some(end)) = (input.start_time, input.end_time) {
+            if epoch_nanos(end) < epoch_nanos(start) {
+                return Err(state::invalid_parameter_combination(
+                    "EndTime must not be earlier than StartTime",
+                ));
+            }
+        }
+
+        // "The chronological order to return results in. Valid values: forward | reverse"
+        // (`ChronologicalOrder`): a modelled enum, so a spelling outside its catalog was refused
+        // before this handler ran, and a request naming none reads the history forward.
+        let newest_first = input
+            .chronological_order
+            .as_deref()
+            .unwrap_or(CHRONOLOGICAL_ORDER_FORWARD)
+            == CHRONOLOGICAL_ORDER_REVERSE;
+
+        // "The token for the next page of results" (`NextToken`), SCOPED to the association it
+        // was minted for: these are the deltas of ONE association, so a token from another's walk
+        // is refused rather than resumed inside this one.
+        let cursor = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(
+                state::decode_scoped_page_token(token, association_id)
+                    .ok_or_else(|| state::invalid_pagination_token_for(token))?,
+            ),
+        };
+
+        // The token, the time range and the permission question have all been answered above.
+        let handle = state::require_service_state(&*self.engine)?;
+        let mut store = handle.lock();
+        // The clock first: a delta whose `published` has fallen due is already published, so the
+        // history reports the states the store is ACTUALLY in.
+        store.materialize_due_transitions();
+
+        // An association this account holds none of is an error rather than an empty history.
+        state::require_known_ipam_internet_registry_association(&store, association_id)?;
+
+        // Every delta of this association, narrowed by "filter results to a specific delta ID"
+        // (`DeltaId`) and by the time range. Each is paired with the position one walk orders it
+        // by: the instant it was minted, then its id, so deltas minted inside the same
+        // millisecond still have a total order and a page always advances. The instant is
+        // rendered zero-padded so that order is the same read as a string.
+        let mut selected: Vec<(String, IpamRoutingPolicyRegistrationDelta)> = store
+            .ipam_routing_policy_registration_deltas
+            .iter()
+            .filter(|(_, record)| {
+                record.ipam_internet_registry_association_id == association_id
+            })
+            .filter(|(delta_id, _)| {
+                input
+                    .delta_id
+                    .as_deref()
+                    .is_none_or(|wanted| wanted == delta_id.as_str())
+            })
+            .filter(|(_, record)| {
+                let minted = epoch_nanos(record.created_at);
+                input
+                    .start_time
+                    .is_none_or(|start| minted >= epoch_nanos(start))
+                    && input.end_time.is_none_or(|end| minted <= epoch_nanos(end))
+            })
+            .map(|(delta_id, record)| {
+                (
+                    format!("{:039} {delta_id}", epoch_nanos(record.created_at)),
+                    record.view.clone(),
+                )
+            })
+            .collect();
+
+        // The order the request asked for, which is also the order the cursor names a position
+        // in: forward reads oldest first, reverse newest first.
+        selected.sort_by(|left, right| left.0.cmp(&right.0));
+        if newest_first {
+            selected.reverse();
+        }
+
+        // "The maximum number of results to return in a single call. If not specified, all
+        // available results are returned" (`MaxResults`): a request naming no page size is not
+        // paged at all and its answer carries no token.
+        let limit = input
+            .max_results
+            .and_then(|max_results| usize::try_from(max_results).ok())
+            .map(|max_results| max_results.min(state::MAX_PAGE_SIZE));
+
+        // The page resumes strictly after the delta the cursor names, in the order just
+        // established — which is why this walks to that position rather than binary-searching
+        // for it the way an ascending-only report does: `reverse` orders the same positions the
+        // other way round. A token is due only when a further delta follows, so the last page of
+        // a walk carries none.
+        let from = match cursor.as_deref() {
+            None => 0,
+            Some(cursor) => selected
+                .iter()
+                .position(|(position, _)| position == cursor)
+                .map_or(0, |index| index.saturating_add(1)),
+        };
+        let rest = selected.get(from..).unwrap_or_default();
+        let page = match limit {
+            None => rest,
+            Some(limit) => rest.get(..limit.min(rest.len())).unwrap_or_default(),
+        };
+        let next_token = page
+            .last()
+            .filter(|_| rest.len() > page.len())
+            .map(|(position, _)| state::encode_scoped_page_token(association_id, position));
+
+        Ok(GetIpamRoutingPolicyRegistrationDeltasOutput {
+            ipam_routing_policy_registration_deltas: Some(
+                page.iter().map(|(_, delta)| delta.clone()).collect(),
+            ),
+            next_token,
+        })
     }
 }

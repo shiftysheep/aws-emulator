@@ -297,11 +297,11 @@ async fn created_pipelines_read_back_exactly_as_created() {
         // A newly created pipeline is not running yet.
         assert_transient_status(case, &created, "CREATING");
 
-        // One ingestion endpoint per pipeline, and it is an ADDRESS THIS EMULATOR ANSWERS the
-        // pipeline at — the `host:port` of the socket opened for it, on the interface the core
-        // binds — rather than a name nothing on a client's machine resolves: no scheme, no
-        // path, no zone AWS serves. (What a client that dials it reaches is what
-        // `ingest_data_plane` and the state module's own cases drive.)
+        // One ingestion endpoint per pipeline, and it is this pipeline's own ingestion-endpoint
+        // HOST — naming the pipeline, the Region and this service — carrying the port this
+        // emulator answers it on: no scheme, no path, and never a zone AWS serves. (What a
+        // client that dials it reaches is what `ingest_data_plane` and the state module's own
+        // cases drive.)
         let urls = created
             .member("IngestEndpointUrls")
             .as_array()
@@ -326,14 +326,19 @@ async fn created_pipelines_read_back_exactly_as_created() {
             !url.contains("://")
                 && !url.contains('/')
                 && port > 0
-                && ::emulator_server::is_loopback_host(host.trim_matches(['[', ']'])),
+                && ::service_common::data_plane_addressing::names_the_loopback_interface(host),
             "case {case:?}: the ingestion endpoint must be an address this emulator answers on, \
              got {url:?}"
         );
         assert!(
-            !host.contains(".osis."),
-            "case {case:?}: a name this emulator minted resolves nowhere and is published for no \
-             pipeline, got {url:?}"
+            host.starts_with(&format!("{name}-")) && host.contains(&format!(".{REGION}.osis.")),
+            "case {case:?}: the ingestion endpoint must name the pipeline, the Region and this \
+             service, got {url:?}"
+        );
+        assert!(
+            !host.ends_with(".amazonaws.com"),
+            "case {case:?}: a name in a zone AWS serves resolves nowhere near this process and is \
+             published for no pipeline, got {url:?}"
         );
 
         // A VPC interface endpoint exists exactly when the create asked for VPC access.

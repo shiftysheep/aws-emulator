@@ -70,6 +70,22 @@ pub fn service_linked_role_arn() -> String {
     )
 }
 
+/// Whether a compute environment of this `ce_type`, created with this `requested` service
+/// role, FALLS BACK to this account's Batch service-linked role.
+///
+/// The one reading of the documented fallback: it applies where the request names no role at
+/// all — a BLANK value names none either, the same reading `RegisterJobDefinition` makes of a
+/// Fargate job's `executionRoleArn` — and only to a [`CE_TYPE_MANAGED`] environment, since
+/// "this automatic service-linked role creation only applies to MANAGED compute environments".
+/// Both the role an environment is created with ([`created_service_role`]) and the create's
+/// duty to ESTABLISH that role ([`ensure_service_linked_role`]) are decided by it.
+pub fn falls_back_to_the_service_linked_role(ce_type: &str, requested: Option<&str>) -> bool {
+    requested
+        .filter(|role| !role.trim().is_empty())
+        .is_none()
+        && ce_type == CE_TYPE_MANAGED
+}
+
 /// The `serviceRole` a compute environment of this `ce_type` is CREATED with, given the
 /// `requested` one.
 ///
@@ -79,17 +95,55 @@ pub fn service_linked_role_arn() -> String {
 /// environment of any other type keeps none, because that fallback "only applies to MANAGED
 /// compute environments".
 ///
-/// A `requested` role that is BLANK names no role, so it is read exactly as an absent one —
-/// the same reading `RegisterJobDefinition` makes of a Fargate job's `executionRoleArn`. One
-/// reading for both outcomes the member decides: which role an environment is created with,
-/// and whether a create that names none can be made at all
-/// ([`missing_service_role_detail`]).
+/// A `requested` role that is BLANK names no role, so it is read exactly as an absent one
+/// ([`falls_back_to_the_service_linked_role`], the one reading of the fallback). One reading
+/// for both outcomes the member decides: which role an environment is created with, and
+/// whether a create that names none can be made at all ([`missing_service_role_detail`]).
 pub fn created_service_role(ce_type: &str, requested: Option<String>) -> Option<String> {
-    match requested.filter(|role| !role.trim().is_empty()) {
-        Some(role) => Some(role),
-        None if ce_type == CE_TYPE_MANAGED => Some(service_linked_role_arn()),
-        None => None,
+    if falls_back_to_the_service_linked_role(ce_type, requested.as_deref()) {
+        return Some(service_linked_role_arn());
     }
+    requested.filter(|role| !role.trim().is_empty())
+}
+
+/// Establish this account's Batch service-linked role in IAM, unless it exists there already.
+///
+/// "If the Batch service-linked role doesn't exist in your account, and no role is specified
+/// here, the service attempts to create the Batch service-linked role in your account"
+/// (`CreateComputeEnvironmentRequest$serviceRole`): the role a created environment falls back
+/// to is an IAM resource, so the create that falls back to it is what brings it into existence
+/// THERE — a service-linked role exists in an account only once its service has created it.
+/// Without this the environment would report the ARN of a role IAM holds nothing under.
+///
+/// Filed through IAM's OWN create of a service-linked role
+/// (`iam_store::insert_service_linked_role`, what that service's `CreateServiceLinkedRole`
+/// calls), so the record this create leaves behind is the record that operation would leave:
+/// the reserved path of the service principal, the trust policy that lets it assume the role,
+/// and the policy the service controls it through. A role IAM already holds under that name is
+/// left exactly as it is — the create "attempts to create" the role, it does not replace one,
+/// and an account that created it itself keeps its own record.
+///
+/// Call it with THIS service's store NOT held: it takes IAM's. BEST EFFORT, as every
+/// cross-service dependency in this tree is: with no IAM store in the engine there is nothing
+/// to establish, and at IAM's own role quota a create would have been refused too, so in both
+/// cases the environment's own create stands.
+pub fn ensure_service_linked_role<Eng: Send + Sync + 'static>(engine: &Eng) {
+    let Some(iam) = iam_store::service_state(engine) else {
+        return;
+    };
+    let role_name = iam_store::published_service_linked_role_name(SERVICE_PRINCIPAL)
+        .unwrap_or(SERVICE_LINKED_ROLE_NAME);
+    let mut store = iam.lock();
+    if store.roles.contains_key(&iam_store::name_key(role_name))
+        || store.roles.len() >= iam_store::MAX_ROLES_PER_ACCOUNT
+    {
+        return;
+    }
+    let role = iam_store::insert_service_linked_role(&mut store, SERVICE_PRINCIPAL, role_name, None);
+    ::tracing::debug!(
+        role_arn = %role.arn,
+        "the service-linked role this account's managed compute environments run as was created"
+    );
 }
 
 /// What `CreateComputeEnvironment` answers when an environment AWS Batch does NOT manage is

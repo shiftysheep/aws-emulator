@@ -367,6 +367,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::settle_cluster_grant(
             &*self.engine,
             &key.0,
+            &key.1,
             cluster.arn.as_deref().unwrap_or_default(),
             None,
         );

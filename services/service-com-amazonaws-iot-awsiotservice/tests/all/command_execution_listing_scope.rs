@@ -161,13 +161,22 @@ impl Emulator {
         }
     }
 
-    /// `CreateCommand`, so the account's command store holds a command of that id.
+    /// `CreateCommand`, so the account's command store holds a command of that id. A command
+    /// of the `AWS-IoT` namespace carries the bytes its devices run, so the create carries a
+    /// payload.
     async fn create_command(&self, command_id: &str) {
         let reply = self
             .call(
                 "PUT",
                 &format!("/commands/{command_id}"),
-                Some(&json!({ "namespace": "AWS-IoT" })),
+                // A blob is base64 on the wire: this is `{"cmd":"reboot"}`.
+                Some(&json!({
+                    "namespace": "AWS-IoT",
+                    "payload": {
+                        "content": "eyJjbWQiOiJyZWJvb3QifQ==",
+                        "contentType": "application/json",
+                    },
+                })),
             )
             .await;
         assert_eq!(

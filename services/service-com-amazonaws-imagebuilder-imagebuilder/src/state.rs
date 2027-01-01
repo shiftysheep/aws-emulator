@@ -4761,10 +4761,9 @@ pub const FILTERS_MEMBER: &str = "filters";
 /// [`resource_arn_not_found_message`] lists: the components, recipes, pipelines, images and
 /// workflows are reported this way on every route that looks one up — a read, a delete, an
 /// update, a tagging write or a reference a create resolves — and so is a DISTRIBUTION
-/// configuration on every route that resolves one BESIDE its own read: its update, its
-/// delete and the references other subjects hold; the INFRASTRUCTURE configuration is
-/// reported this way wherever a route RESOLVES one for something else (its update, a tagging
-/// write, a reference another subject holds).
+/// configuration on EVERY route that resolves one, its own read included; the INFRASTRUCTURE
+/// configuration is reported this way wherever a route RESOLVES one for something else (its
+/// update, a tagging write, a reference another subject holds).
 /// Which sentence a resource is reported in is a fact of its recorded refusal; see
 /// [`resource_arn_not_found_message`] for the routes that quote the ARN alone.
 #[must_use]
@@ -4784,21 +4783,21 @@ pub fn missing_resource_message(resource_type: &str, identifier: &str) -> String
     format!("The following required resource '{resource_type}' cannot be found: '{identifier}'.")
 }
 
-/// Why a call whose whole subject is ONE configuration's own ARN reports it missing by
-/// quoting that ARN alone.
+/// Why a call whose whole subject is ONE infrastructure configuration's own ARN reports it
+/// missing by quoting that ARN alone.
 ///
-/// The sentence a CONFIGURATION'S OWN READ carries — `GetDistributionConfiguration` and
-/// `GetInfrastructureConfiguration`, each taking one required `@httpQuery` configuration ARN
-/// and resolving nothing else
-/// (`smithy_query(query="operation",operation="GetDistributionConfiguration,GetInfrastructureConfiguration")`)
-/// — and the INFRASTRUCTURE family's own delete. It quotes the ARN the request carried and
+/// The sentence the INFRASTRUCTURE configuration's own read carries —
+/// `GetInfrastructureConfiguration`, taking one required `@httpQuery` configuration ARN and
+/// resolving nothing else
+/// (`smithy_query(query="operation",operation="GetInfrastructureConfiguration")`)
+/// — and that family's own delete. It quotes the ARN the request carried and
 /// names no kind.
 ///
 /// Which sentence a refusal carries is a fact of the route the lookup was made on, chosen by
 /// its caller rather than derived from the request's shape: every lookup made FOR SOMETHING
 /// ELSE — a component, recipe, pipeline, image or workflow, a reference another subject
-/// holds, a tagging write, an update, and the distribution family's own delete — is reported
-/// as the required resource it is, naming its kind through
+/// holds, a tagging write, an update — and the whole DISTRIBUTION configuration family, its
+/// own read included, are reported as the required resource they are, naming the kind through
 /// [`required_resource_not_found_message`]. A route added here needs its own recorded answer.
 #[must_use]
 pub fn resource_arn_not_found_message(arn: &str) -> String {

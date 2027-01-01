@@ -178,8 +178,8 @@ pub const PUBLISHED_RESOURCE_TYPES: &[&str] = &[
     "AWS::Chatbot::SlackChannelConfiguration",
     // AWS CodeArtifact's domain and repository are carried by the template catalogue, so they
     // are not repeated here.
-    // Amazon Comprehend: a custom DOCUMENT CLASSIFIER and the FLYWHEEL that retrains one.
-    "AWS::Comprehend::DocumentClassifier",
+    // Amazon Comprehend: the FLYWHEEL that retrains a custom model. (The custom DOCUMENT
+    // CLASSIFIER is carried by the template catalogue, so it is not repeated here.)
     "AWS::Comprehend::Flywheel",
     // Amazon Connect, whose model (`com.amazonaws.connect#AmazonConnectService`) binds the
     // contact-centre estate: what the instance is configured with, and the agents, views and

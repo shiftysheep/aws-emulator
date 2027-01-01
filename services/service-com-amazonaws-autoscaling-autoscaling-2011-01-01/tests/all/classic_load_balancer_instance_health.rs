@@ -474,11 +474,11 @@ const ROWS: [Row; 3] = [
         attached_after_create: true,
     },
     Row {
-        case: "a group naming ELB beside the other health check type",
+        case: "a group naming ELB beside another additional health check type",
         group: "asgclb-both",
         load_balancer: "asgclb-both-elb",
         template: "asgclb-both-lt",
-        health_check_type: "ELB,EC2",
+        health_check_type: "ELB,EBS",
         attached_after_create: false,
     },
 ];

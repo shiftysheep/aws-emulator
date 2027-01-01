@@ -216,8 +216,8 @@ fn removal_cases() -> Vec<RemovalCase> {
 /// `UntagResource` drops exactly the named keys from the resource's persisted
 /// tag set, on every taggable kind: `ListTagsForResource` reports the remaining
 /// set, a repeat of the same removal changes nothing, a removal against one
-/// resource leaves the others alone, and the resource's own record and the
-/// ARN-keyed index agree with what the wire reported.
+/// resource leaves the others alone, and the resource's own record — the one
+/// copy this store keeps — agrees with what the wire reported.
 #[tokio::test]
 async fn untag_resource_removes_exactly_the_keys_the_request_names() {
     for case in removal_cases() {
@@ -303,24 +303,17 @@ async fn untag_resource_removes_exactly_the_keys_the_request_names() {
             }
         }
 
-        // The authoritative copy (the tags on the resource's own record) and the
-        // ARN-keyed index agree with what the wire reported.
+        // The one copy this store keeps (the tags on the resource's own record)
+        // agrees with what the wire reported.
         with_store(&engine, |store| {
             for (kind, arn) in &resources {
                 let label = format!("{} / {kind:?}", case.name);
                 let recorded = store.tags_for_arn(arn).map(|held| stored_pairs(&held));
-                let indexed = store.tags_by_arn.get(arn).map(|held| stored_pairs(held));
                 assert_eq!(
                     recorded.as_ref(),
                     Some(&case.expected),
                     "case {label:?}: the resource's own record must hold the remaining tags, got \
                      {recorded:?}"
-                );
-                assert_eq!(
-                    indexed.as_ref(),
-                    Some(&case.expected),
-                    "case {label:?}: the ARN-keyed tag index must agree with the record, got \
-                     {indexed:?}"
                 );
             }
         });

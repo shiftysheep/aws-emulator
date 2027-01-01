@@ -624,8 +624,8 @@ async fn an_unsupported_health_check_type_is_refused_with_the_fixed_sentence() {
             accepted: true,
         },
         HealthCheckRow {
-            case: "the comma-separated form the model documents",
-            value: "EC2,ELB",
+            case: "the comma-separated form the model documents, without the default check",
+            value: "EBS,ELB",
             accepted: true,
         },
     ];

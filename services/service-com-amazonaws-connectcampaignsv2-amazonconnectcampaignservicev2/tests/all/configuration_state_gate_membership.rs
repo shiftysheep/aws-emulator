@@ -9,9 +9,9 @@
 //! Whether a given writer of a campaign is judged by that gate is a fact of the writer's
 //! OWN model: an operation refuses a terminal campaign with
 //! `InvalidCampaignStateException` exactly where its model declares that error, and a
-//! writer whose model declares only `ConflictException` and `ResourceNotFoundException`
-//! resolves its campaign without the gate and writes in every state the store holds one
-//! in.
+//! writer whose model declares no such error resolves its campaign without the gate and
+//! writes in every state the store holds one in. WHICH writers those are is enumerated
+//! once, on the gate itself, and not restated here.
 //!
 //! Each row below carries that declaration as data, and every row is driven in every
 //! state the API reaches — the two terminal ones among them reached two ways, one written
@@ -41,9 +41,8 @@ struct Writer {
     /// renamed campaign's new name unique inside its instance.
     body: fn(&str) -> Value,
     /// Whether this operation's own model declares `InvalidCampaignStateException`
-    /// beside `ConflictException` and `ResourceNotFoundException` (source:
-    /// `smithy_query(query="operation", operation="<this operation>")` over this crate's
-    /// smithy-model, its `errors` list), and so whether the shared gate judges it.
+    /// (source: `smithy_query(query="operation", operation="<this operation>")` over this
+    /// crate's smithy-model, its `errors` list), and so whether the shared gate judges it.
     declares_invalid_state: bool,
     /// The member of the `DescribeCampaign` projection this call writes.
     member: &'static str,
@@ -96,10 +95,8 @@ fn created_configuration() -> Value {
 /// or removes one, the method and binding it arrives by, and whether its own model
 /// declares the state error.
 ///
-/// The gated three are the configuration writers the store's enumeration names; the
-/// ungated three are the writers of a campaign whose model declares no
-/// `InvalidCampaignStateException` — the rename and both channel-subtype-config
-/// operations.
+/// Rows from both sides of the gate — not the whole of either side, which is the gate's
+/// own enumeration to hold.
 fn writers() -> Vec<Writer> {
     vec![
         Writer {

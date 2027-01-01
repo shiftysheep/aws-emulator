@@ -441,8 +441,8 @@ async fn the_saml_exchange_refuses_each_malformed_arn_member_in_its_own_words() 
             // IAM bounds a role name at 64 characters and a SAML provider's at 128
             // (`roleNameType`, `SAMLProviderNameType`), so a name past either names no
             // resource IAM could hold — a bound the ARN's own 2048-character ceiling leaves
-            // room for. A value that DOES address a role and cannot name one is the role's
-            // own defect; a value that addresses no role at all is the request ARN's.
+            // room for. A value TOO LONG to name a role is the role's own defect; a value
+            // that names no role for any other reason is the request ARN's.
             "a role name one character past IAM's own maximum",
             format!("arn:aws:iam::{account}:role/{}", "R".repeat(65)),
             provider.clone(),
@@ -454,7 +454,7 @@ async fn the_saml_exchange_refuses_each_malformed_arn_member_in_its_own_words() 
             format!("arn:aws:iam::{account}:role/a role"),
             provider.clone(),
             VALIDATION_ERROR,
-            INVALID_ROLE_ARN,
+            INVALID_REQUEST_ARN,
         ),
         (
             "a role name at IAM's own maximum, with a provider name past its own",

@@ -20,9 +20,9 @@
 //! uses, whether the boundary names an AWS-managed or a customer-managed policy and the
 //! path that policy is filed under, how many set-and-clear cycles the role has seen, the
 //! form a name misses a held role by, the service a protected role is linked to and
-//! whether its name carries a custom suffix, and whether that protected role is one this
-//! account created or one its owning service keeps provisioned under the name AWS
-//! publishes. No single request is the specification.
+//! whether its name carries a custom suffix, and whether that protected role carries the
+//! name AWS publishes for its service or one with a custom suffix. No single request is
+//! the specification.
 //!
 //! The awsQuery harness (`router`, `call`, `element`, `elements`, `error_code`) is the one
 //! `tests/all/user_lifecycle.rs` owns; the boundary fixtures (`create_role`,
@@ -378,28 +378,43 @@ async fn clearing_a_service_linked_roles_boundary_is_refused_as_unmodifiable() {
     }
 }
 
-/// The role names AWS PUBLISHES for a service's own service-linked role, which this
-/// account does not have to create for `GetRole` to report them.
+/// The service principals whose service-linked role this suite protects, with the role
+/// name AWS PUBLISHES for each — the name the service's own create files it under.
 ///
 /// Source: `state::PUBLISHED_SERVICE_LINKED_ROLE_NAMES`, the catalog
 /// `tests/all/service_provisioned_roles.rs` pins against the services' own "Using
 /// service-linked roles" pages. The rows span a service's own role, a role whose
 /// AWS-assigned label drops the hyphen of the principal's, and one suffixed with the
 /// resource type it scales.
-const PUBLISHED_PROTECTED_ROLES: &[&str] = &[
-    "AWSServiceRoleForECS",
-    "AWSServiceRoleForComputeOptimizer",
-    "AWSServiceRoleForApplicationAutoScaling_DynamoDBTable",
+const PUBLISHED_PROTECTED_ROLES: &[(&str, &str)] = &[
+    ("ecs.amazonaws.com", "AWSServiceRoleForECS"),
+    (
+        "compute-optimizer.amazonaws.com",
+        "AWSServiceRoleForComputeOptimizer",
+    ),
+    (
+        "dynamodb.application-autoscaling.amazonaws.com",
+        "AWSServiceRoleForApplicationAutoScaling_DynamoDBTable",
+    ),
 ];
 
-/// RULE: the protection is about the ROLE, so it holds for a role a service keeps
-/// provisioned under its published name just as for one this account created through
-/// `CreateServiceLinkedRole` — the same 400 `UnmodifiableEntity` and the same sentence.
+/// RULE: the protection is about the ROLE, so it holds for every role filed under the
+/// reserved service-linked role path, whichever service provisioned it under the name AWS
+/// publishes — the same 400 `UnmodifiableEntity` and the same sentence.
 #[tokio::test]
-async fn clearing_the_boundary_of_a_role_a_service_keeps_provisioned_is_refused() {
+async fn clearing_the_boundary_of_a_service_linked_role_is_refused() {
     let router = router();
 
-    for role_name in PUBLISHED_PROTECTED_ROLES {
+    for (principal, role_name) in PUBLISHED_PROTECTED_ROLES {
+        // The service provisions its role: a published name nothing has created a role
+        // under names no role at all, so the create is what the protection then covers.
+        let created = service_linked_role(&router, principal, None).await;
+        assert_eq!(
+            created, *role_name,
+            "case {principal:?}: expected the create to file the role under the published \
+             name, got {created:?}"
+        );
+
         let (status, body) = delete_boundary(&router, role_name).await;
         assert_eq!(
             status, 400,
@@ -419,9 +434,8 @@ async fn clearing_the_boundary_of_a_role_a_service_keeps_provisioned_is_refused(
              {message:?}"
         );
 
-        // The role the service keeps provisioned is reported, and carries no boundary —
-        // which is what shows the refusal came from the protection rather than from the
-        // name resolving to nothing.
+        // The role is reported, and carries no boundary — which is what shows the refusal
+        // came from the protection rather than from the name resolving to nothing.
         let reported = reported_boundary(&router, role_name).await;
         assert_eq!(
             reported, None,

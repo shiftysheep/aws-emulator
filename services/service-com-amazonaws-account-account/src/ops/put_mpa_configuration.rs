@@ -221,47 +221,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // Idempotency is decided before every refusal about the account's
-        // state, so a RETRY of the request that put the account in that state
-        // replays its answer instead of conflicting with itself: "If you retry a
-        // request with the same client token and the same parameters, the
-        // operation returns the result of the original request without an error
-        // and doesn't start new approval sessions. If you use the same client
-        // token with different parameters, the operation returns a
-        // ConflictException."
-        if let (Some(token), Some(request)) =
-            (input.client_token.as_deref(), account.mpa.request.as_ref())
-        {
-            if request.replays(
-                crate::state::PUT_MPA_CONFIGURATION_OPERATION,
-                token,
-                Some(&requested_team),
-                input.requester_comment.as_deref(),
-            ) {
+        // Whether this request may be recorded at all — the retry that replays
+        // the stored record, the token reused with different parameters, and the
+        // request already pending — is the decision this operation SHARES with
+        // `DeleteMpaConfiguration`, so it is taken in the state slice that owns
+        // the record ([`crate::state::MpaConfiguration::admit_request`]) and this
+        // handler keeps only the shaping of its own replayed answer and the
+        // mapping into its own error enum.
+        match account.mpa.admit_request(
+            crate::state::PUT_MPA_CONFIGURATION_OPERATION,
+            Some(&requested_team),
+            input.client_token.as_deref(),
+            input.requester_comment.as_deref(),
+            now,
+        ) {
+            Ok(crate::state::MpaRequestAdmission::Replay(request)) => {
                 return Ok(PutMpaConfigurationOutput {
                     current_team_session_arn: request.current_team_session_arn.clone(),
                     new_team_session_arn: request.new_team_session_arn.clone(),
                 });
             }
-            if request.carries_token(token) {
-                return Err(PutMpaConfigurationErrorModeled::ConflictException(
-                    crate::state::client_token_reused(),
-                )
-                .into());
+            Ok(crate::state::MpaRequestAdmission::Record) => {}
+            Err(conflict) => {
+                return Err(PutMpaConfigurationErrorModeled::ConflictException(conflict).into());
             }
-        }
-
-        // "The account can have only one pending configuration request at a
-        // time", which this service's `ConflictException` documents by example.
-        if let Some(started_by) = account
-            .mpa
-            .pending_request(now)
-            .map(|pending| pending.operation.clone())
-        {
-            return Err(PutMpaConfigurationErrorModeled::ConflictException(
-                crate::state::configuration_request_pending(&started_by),
-            )
-            .into());
         }
 
         // The team asked for "must be different from the team that is currently

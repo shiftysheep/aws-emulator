@@ -208,8 +208,8 @@ async fn a_create_naming_a_source_no_view_is_stored_under_is_refused_and_stores_
         );
         assert_eq!(
             message(&refused),
-            format!("sourceViews: billing view {} does not exist", row.missing),
-            "case {case:?}: the refusal must name the member and the unresolvable ARN, got {:?}",
+            crate::unresolvable_billing_view_arn::expected_message(&row.missing),
+            "case {case:?}: the refusal must state the unresolvable ARN, got {:?}",
             message(&refused)
         );
         assert_eq!(

@@ -451,6 +451,20 @@ pub use quick_connects::{
     TRANSFER_DESTINATION_SEGMENT,
 };
 
+/// The task templates an instance holds, the rules a template's fields and constraints are
+/// held to and the projections a read and a search of one report: one concern of its own, so
+/// its own file, re-exported so a handler reaches it through `crate::state` like everything
+/// else here.
+mod task_templates;
+pub use task_templates::{
+    task_template_property_problem, TaskTemplateRecord, REQUIRED_PROPERTY_MISSING,
+    SEARCH_TASK_TEMPLATES_DEFAULT_PAGE_SIZE, TASK_TEMPLATES_PER_INSTANCE_QUOTA,
+    TASK_TEMPLATE_CONTACT_FLOW_PROPERTY, TASK_TEMPLATE_FIELDS_PROPERTY,
+    TASK_TEMPLATE_FIELD_TYPE_NAME, TASK_TEMPLATE_FIELD_TYPE_QUICK_CONNECT,
+    TASK_TEMPLATE_REQUIRED_FIELDS_PROPERTY, TASK_TEMPLATE_SEARCH_FIELDS, TASK_TEMPLATE_SEGMENT,
+    TASK_TEMPLATE_STATUS_ACTIVE, TASK_TEMPLATE_STATUS_INACTIVE, UNIQUE_CONSTRAINT_VIOLATED,
+};
+
 /// The routing profiles an instance holds, the rule a channel's concurrency is held to and
 /// the projection a read of one reports: one concern of its own, so its own file, re-exported
 /// so a handler reaches it through `crate::state` like everything else here.
@@ -502,10 +516,13 @@ pub use user_contacts::{DismissRefusal, DISMISSED_CONTACTS_PER_USER};
 /// through `crate::state` like everything else here.
 mod resource_search;
 pub use resource_search::{
-    criteria_admits, criteria_admits_dated, criteria_admits_typed, date_time_condition_admits,
+    attribute_filter_admits, criteria_admits, criteria_admits_dated, criteria_admits_typed,
+    date_time_condition_admits,
     string_condition_admits,
-    tag_condition_admits, tag_filter_admits, SearchCriteria, SearchableDates, SearchableFields,
-    DEFAULT_DATE_TIME_COMPARISON, DEFAULT_STRING_COMPARISON, SEARCH_CRITERIA_DEPTH,
+    tag_condition_admits, tag_filter_admits, AttributeAndCondition, AttributeFilter, SearchCriteria,
+    SearchableDates, SearchableFields,
+    DEFAULT_DATE_TIME_COMPARISON, DEFAULT_STRING_COMPARISON, RELEVANCE_DELIMITERS,
+    SEARCH_CRITERIA_DEPTH,
 };
 
 /// What a search of an instance's QUEUES admits a stored queue by and the page it answers with:
@@ -948,6 +965,37 @@ impl ComAmazonawsConnectAmazonconnectserviceState {
         self.retired_instances
             .iter()
             .any(|retired| retired == instance_id)
+    }
+
+    /// The IDENTIFIER of the instance the label `label` addresses, or `None` when it addresses
+    /// no instance at all.
+    ///
+    /// A member naming an instance takes either of the two forms the identifier is published in,
+    /// and the two are addressed differently because they are scoped differently:
+    ///
+    /// * the IDENTIFIER itself is scoped to the account and the Region the call is signed for,
+    ///   so it addresses the instance of that id as given — whether or not this account holds
+    ///   one. What a nested call then looks for INSIDE that instance is what it reports as
+    ///   missing, so an absent instance is never the ANSWER to a request that addressed one by
+    ///   identifier;
+    /// * the instance's own ARN ([`addresses_an_instance_by_arn`]) carries the instance it names
+    ///   in its own resource element ([`instance_arn`]), so it addresses an instance only where
+    ///   this account holds the one that element names, and otherwise addresses nothing at all.
+    ///   The ARN's Region and account fields are not compared, because the emulator serves one
+    ///   account and the instance element is what names the instance; a resource element that
+    ///   reaches PAST the instance names no instance of this account, so it addresses nothing
+    ///   either.
+    ///
+    /// Operations whose members are NESTED read this before anything the instance holds, so a
+    /// label that addresses no instance is answered by naming the instance member, and one that
+    /// addresses an instance by what the lookup INSIDE it finds.
+    pub fn addressed_instance_id(&self, label: &str) -> Option<String> {
+        if !addresses_an_instance_by_arn(label) {
+            return Some(label.to_string());
+        }
+        ::service_common::arn::resource_id_of_type(label, INSTANCE_RESOURCE_TYPE)
+            .filter(|instance_id| self.instances.contains_key(*instance_id))
+            .map(ToString::to_string)
     }
 
     /// The instance a phone-number operation's target names, resolved from the
@@ -1641,6 +1689,10 @@ pub struct InstanceRecord {
     /// the records `CreateQuickConnect` writes and `DescribeQuickConnect` projects. Bounded
     /// by [`QUICK_CONNECTS_PER_INSTANCE_QUOTA`].
     pub quick_connects: BTreeMap<String, QuickConnectRecord>,
+    /// This instance's task templates, keyed by task template id — the records
+    /// `CreateTaskTemplate` writes, `GetTaskTemplate` projects and `SearchTaskTemplates`
+    /// searches. Bounded by [`TASK_TEMPLATES_PER_INSTANCE_QUOTA`].
+    pub task_templates: BTreeMap<String, TaskTemplateRecord>,
     /// This instance's routing profiles, keyed by routing profile id — the records
     /// `CreateRoutingProfile` writes and `DescribeRoutingProfile` projects. Bounded by
     /// [`ROUTING_PROFILES_PER_INSTANCE_QUOTA`].
@@ -1727,6 +1779,7 @@ impl InstanceRecord {
             prompts: BTreeMap::new(),
             retired_prompts: VecDeque::new(),
             quick_connects: BTreeMap::new(),
+            task_templates: BTreeMap::new(),
             routing_profiles: BTreeMap::new(),
             security_profiles: BTreeMap::new(),
             users: BTreeMap::new(),
@@ -2747,6 +2800,26 @@ pub fn is_resource_id(value: &str) -> bool {
             .all(|(length, group)| {
                 group.len() == *length && group.chars().all(|c| c.is_ascii_hexdigit())
             })
+}
+
+/// The service namespace this service's own ARNs carry in their vendor field, which is what
+/// tells an ARN of an Amazon Connect resource from an ARN of any other service's.
+pub const CONNECT_ARN_VENDOR: &str = "connect";
+
+/// Whether `label` addresses an instance by its own ARN rather than by the identifier itself:
+/// a well-formed ARN of THIS service naming a resource of type `instance`
+/// ([`instance_arn`]).
+///
+/// "You can find the instance ID in the Amazon Resource Name (ARN) of the instance"
+/// (`smithy_query(query="doc",shape="InstanceId")`), and the operations whose `InstanceId`
+/// member publishes a pattern spell BOTH forms in it
+/// (`^(arn:(aws|aws-us-gov):connect:…:instance/)?[a-f0-9]{8}-…$`,
+/// `smithy_query(query="operation",operation="CreateTestCase")` -> `InstanceId`), so a caller
+/// holding the ARN its create reported addresses the instance by it.
+fn addresses_an_instance_by_arn(label: &str) -> bool {
+    ::service_common::arn::is_resource_arn_of(label, CONNECT_ARN_VENDOR)
+        && ::service_common::arn::resource_id_of_type(label, INSTANCE_RESOURCE_TYPE)
+            .is_some_and(|instance_id| !instance_id.is_empty())
 }
 
 /// Whether an identifier label carries an Amazon Resource NAME rather than the identifier

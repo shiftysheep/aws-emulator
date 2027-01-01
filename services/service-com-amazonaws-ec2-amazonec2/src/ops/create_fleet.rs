@@ -498,6 +498,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(Scaffolded::dry_run_operation());
         }
 
+        // "The launch template version number, `$Latest`, or `$Default`. You must specify a
+        // value, otherwise the request fails"
+        // (`FleetLaunchTemplateSpecificationRequest$Version`): the requirement is read AFTER
+        // the dry run, which is the order this operation is recorded keeping — a dry run of a
+        // request whose configuration names no version is answered `DryRunOperation` — and
+        // before the first write, so a refused request places nothing.
+        if resolved.names_no_version {
+            return Err(crate::state::fleet_version_missing());
+        }
+
         // Idempotency: "unique, case-sensitive identifier that you provide to ensure the
         // idempotency of the request" (`$ClientToken`) — one token names the fleet it
         // created, so a replay reports that fleet and places no further capacity. Read

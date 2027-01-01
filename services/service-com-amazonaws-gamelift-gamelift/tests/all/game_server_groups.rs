@@ -475,6 +475,60 @@ async fn a_request_that_cannot_describe_a_group_stores_nothing() {
     }
 }
 
+/// An update whose instance definitions cannot describe a group is refused the way the create
+/// that states the same list is, and the group keeps the definitions it holds.
+#[tokio::test]
+async fn an_update_that_cannot_describe_a_group_changes_nothing() {
+    let case = "an update naming one instance type twice";
+    let gamelift = GameLift::new();
+    let name = "fleetiq-update-refused";
+    let created = gamelift
+        .ok("CreateGameServerGroup", create_request(name))
+        .await;
+    let held = created["GameServerGroup"]["InstanceDefinitions"].clone();
+
+    // "The instance definitions must specify at least two different instance types": a list
+    // naming one type twice does not define two, whichever operation states it.
+    let (status, body) = gamelift
+        .call(
+            "UpdateGameServerGroup",
+            &json!({
+                "GameServerGroupName": name,
+                "InstanceDefinitions": [
+                    {"InstanceType": INSTANCE_TYPES[0]},
+                    {"InstanceType": INSTANCE_TYPES[0], "WeightedCapacity": "2"},
+                ],
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected HTTP 400, got {status} with body {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        "InvalidRequestException",
+        "case {case:?}: expected InvalidRequestException, got {body}"
+    );
+    let message = error_message(&body);
+    let expected = format!(
+        "InstanceDefinitions names the instance type {} more than once",
+        INSTANCE_TYPES[0]
+    );
+    assert!(
+        message.contains(&expected),
+        "case {case:?}: expected a message carrying {expected:?}, got {message:?}"
+    );
+
+    // The refused update wrote nothing: the group still defines what the create stored.
+    let read = described(&gamelift, case, name).await;
+    assert_eq!(
+        read["InstanceDefinitions"], held,
+        "case {case:?}: a refused update must leave the stored definitions as they were ({held}), \
+         got {read}"
+    );
+}
+
 /// A name a group already holds is a conflict, and the stored group is left as it was.
 #[tokio::test]
 async fn a_name_a_group_already_holds_is_a_conflict() {
@@ -512,40 +566,70 @@ async fn a_name_a_group_already_holds_is_a_conflict() {
 }
 
 /// A `GameServerGroupNameOrArn` no group is stored under is reported as not found, whichever
-/// form it takes.
+/// form it takes and whichever operation was addressed at it — and the refusal names the
+/// group's own ARN rather than the form the request used.
 #[tokio::test]
 async fn an_unknown_game_server_group_is_reported_as_not_found() {
     let gamelift = GameLift::new();
     // The rows differ along the form the selector takes and how far it is from a stored
     // group: a bare name, this service's own ARN for that name, an ARN of another Region, and
-    // the name of a group created in another Region's view of this one store.
-    let cases: [String; 3] = [
+    // an ARN of another partition — every one of them naming the same group.
+    let selectors: [String; 4] = [
         "no-such-group".to_string(),
         gamelift_arn("gameservergroup/no-such-group"),
-        format!("arn:aws:gamelift:eu-west-1:{}:gameservergroup/no-such-group", engine::emulator_account_id()),
+        format!(
+            "arn:aws:gamelift:eu-west-1:{}:gameservergroup/no-such-group",
+            engine::emulator_account_id()
+        ),
+        "arn:aws-us-gov:gamelift:us-gov-west-1:111122223333:gameservergroup/no-such-group"
+            .to_string(),
     ];
-    for selector in &cases {
-        let (status, body) = gamelift
-            .call(
-                "DescribeGameServerGroup",
-                &json!({"GameServerGroupName": selector}),
-            )
-            .await;
-        assert_eq!(
-            status, 400,
-            "case {selector:?}: expected HTTP 400, got {status} with body {body}"
-        );
-        assert_eq!(
-            error_code(&body),
-            "NotFoundException",
-            "case {selector:?}: expected NotFoundException, got {body}"
-        );
-        let message = error_message(&body);
-        assert_eq!(
-            message,
-            format!("Game server group {selector} is not found"),
-            "case {selector:?}: expected the refusal to name the selector, got {message:?}"
-        );
+    // The rows differ along the operation addressed at the missing group: every one of them
+    // takes a `GameServerGroupNameOrArn` and models the same `NotFoundException`. The one
+    // activity the model admits for the two that name one is `REPLACE_INSTANCE_TYPES`
+    // (`smithy_query shape=GameServerGroupAction`).
+    let operations: Vec<(&str, Value)> = vec![
+        ("DescribeGameServerGroup", json!({})),
+        (
+            "SuspendGameServerGroup",
+            json!({"SuspendActions": ["REPLACE_INSTANCE_TYPES"]}),
+        ),
+        (
+            "ResumeGameServerGroup",
+            json!({"ResumeActions": ["REPLACE_INSTANCE_TYPES"]}),
+        ),
+        (
+            "UpdateGameServerGroup",
+            json!({"BalancingStrategy": "ON_DEMAND_ONLY"}),
+        ),
+    ];
+    for selector in &selectors {
+        for (operation, further) in &operations {
+            let case = format!("{operation} addressed at {selector}");
+            let mut request = further.clone();
+            request["GameServerGroupName"] = json!(selector);
+            let (status, body) = gamelift.call(operation, &request).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} with body {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "NotFoundException",
+                "case {case:?}: expected NotFoundException, got {body}"
+            );
+            let message = error_message(&body);
+            // Whichever form the selector took, the refusal names the group's OWN ARN in the
+            // Region the request was served in.
+            assert_eq!(
+                message,
+                format!(
+                    "Game server group {} does not exists on account",
+                    gamelift_arn("gameservergroup/no-such-group")
+                ),
+                "case {case:?}: expected the refusal to name the group's ARN, got {message:?}"
+            );
+        }
     }
 }
 

@@ -9,6 +9,7 @@
 //! 2021-06 generation with none, the 2023-04 generation offering only what a
 //! FIPS-validated module provides, the 2023-07 generation narrowed to the RFC 9151
 //! profile's suites, the 2025-09 generation negotiating a post-quantum hybrid key
+//! agreement, the 2026-07 generation narrowed to the CNSA 2.0 suite under that key
 //! agreement. Every generation named here is one Elastic Load Balancing publishes: a name
 //! the service does not publish belongs in no family of this catalogue
 //! (`all/ssl_policy_published_set.rs`).
@@ -107,6 +108,10 @@ pub(crate) const CATALOGUE: &[&str] = &[
     "ELBSecurityPolicy-TLS13-1-2-Res-FIPS-PQ-2025-09",
     "ELBSecurityPolicy-TLS13-1-3-PQ-2025-09",
     "ELBSecurityPolicy-TLS13-1-3-FIPS-PQ-2025-09",
+    // The CNSA 2.0 generation, published for an Application Load Balancer's HTTPS listener
+    // only (`all/ssl_policy_published_documents.rs` spells its entries out).
+    "ELBSecurityPolicy-TLS13-1-2-CNSA2-INTEROP2-FIPS-PQ-2026-07",
+    "ELBSecurityPolicy-TLS13-1-3-CNSA2-INTEROP1-FIPS-PQ-2026-07",
 ];
 
 /// One policy as this operation reports it.

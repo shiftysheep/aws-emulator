@@ -38,13 +38,45 @@
 //! is bound to is the workspace's one statement of that question
 //! ([`::service_common::json_wire_values::reads_as`]), so this layer cannot disagree with the
 //! request layers of the other services that answer it. Only the WORDS are this service's.
-//! Only the body's own TOP level is read, as the codec reads it: a member `Schema` in this
-//! framework carries its target's kind but not its target's schema, so a value nested inside a
-//! structure, a list or a map is left to the codec exactly as it is today.
+//!
+//! # Wherever the value sits
+//!
+//! The rule is about a VALUE and the member it is bound to, not about where in the body that
+//! member is declared, so it is answered for every value a body carries — the body's own top
+//! level and every value nested inside a list, a map, a structure or a union. Two readings
+//! reach them, because a member `Schema` in this framework carries its target's KIND but not
+//! its target's schema, so the body's top level is the furthest a walk against the input schema
+//! can go:
+//!
+//! * [`sentence`] walks the body's top level against the operation's input schema, naming the
+//!   member the INPUT declares first among those a body bound an unreadable value to;
+//! * [`nested_sentence`] runs the operation's OWN generated read over the request — the same
+//!   protocol, the same input schema and the same `DeserializableStruct` the dispatch sequence
+//!   behind this gate uses — through [`Probe`], a deserializer that forwards every read
+//!   unchanged and records only the modelled type of the FIRST read that failed on the class of
+//!   value it was handed. The codec descends for itself, so a value at any depth is reached,
+//!   and the type recorded is the one that READ is for rather than the schema it was handed:
+//!   the generated reader passes a collection's own member schema down to each element
+//!   (`vendor/smithy-macros/src/codegen.rs`), so a schema can name the collection an unreadable
+//!   value sits IN rather than the type that value could not become.
+//!
+//! Both state the same sentence for the same defect ([`::service_common::json_wire_values`]),
+//! so a wrong-typed value at the top of a body and one inside a collection are refused alike.
+//! A read that fails for a reason that is NOT the class of a value — an absent `@required`
+//! member, a union set other than once, text that is no instant, a value outside a declared
+//! value set — records nothing here and is left to the layers that own it
+//! ([`super::validation`], [`super::union_arity`]).
 
-use ::aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
+use ::std::cell::RefCell;
+
+use ::aws_smithy_runtime_api::http::Request as RtRequest;
+use ::aws_smithy_schema::serde::{
+    SerdeError, SerializableStruct, ShapeDeserializer, ShapeSerializer,
+};
 use ::aws_smithy_schema::{Schema, ShapeId, ShapeType};
+use ::aws_smithy_types::{BigDecimal, BigInteger, Blob, DateTime, Document};
 use ::serde_json::Value;
+use ::smithy_server_runtime::{DeserializableStruct, Operation, ServerHttpProtocol};
 
 /// The error code a request carrying a value that cannot be deserialized is refused with:
 /// the fully qualified shape the front end that fronts this API names its own
@@ -69,10 +101,11 @@ pub(super) const MESSAGE_MEMBER: &str = "Message";
 /// the body bound to it, or `None` when there is nothing for THIS layer to refuse.
 ///
 /// `None` covers several outcomes deliberately: the body reads cleanly; the body is not a JSON
-/// object, so no member of it can be named (the framework's own rendering of an unreadable
-/// body stands); or the body is absent. A key naming no member is ignored exactly as the codec
-/// ignores it, and a JSON `null` is ABSENCE rather than a class its member cannot hold, so the
-/// constraint layer — not this one — decides whether the member had to be there.
+/// object, so no member of it can be named — a body of another class is bound to the input
+/// SHAPE rather than to one of its members, which the read below answers for
+/// ([`nested_sentence`]); or the body is absent. A key naming no member is ignored exactly as
+/// the codec ignores it, and a JSON `null` is ABSENCE rather than a class its member cannot
+/// hold, so the constraint layer — not this one — decides whether the member had to be there.
 ///
 /// Members are walked in the order the INPUT declares them, so a body carrying two unreadable
 /// values is refused for the same one however the caller ordered its keys.
@@ -98,6 +131,247 @@ fn wire_name(member: &Schema) -> Option<&str> {
         .json_name()
         .map(|name| name.value())
         .or_else(|| member.member_name())
+}
+
+/// The sentence refusing `req` for ANY value its body carries that the modelled member it is
+/// bound to cannot be read from, or `None` when there is nothing for this layer to refuse.
+///
+/// The one entry point the gate asks ([`super::gate::Gated::refusal`]): the body's own top
+/// level first ([`sentence`], which names the member the INPUT declares first), and then every
+/// value nested inside it ([`nested_sentence`]). The two state the same sentence for the same
+/// defect, so which of them reached a value changes nothing a caller sees.
+pub(super) fn refusing_sentence(
+    read: InputRead,
+    input: &'static Schema,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> Option<String> {
+    sentence(input, req.body().bytes().unwrap_or_default())
+        .or_else(|| nested_sentence(read, input, protocol, req))
+}
+
+/// The READ of one operation's input, as this layer hands it over: a function pointer per input
+/// TYPE, so the walk behind it is compiled once rather than once per operation — the same
+/// shape `::service_common::validation` hands its own walks, and for the same reason.
+pub(super) type InputRead = fn(&mut dyn ShapeDeserializer) -> Result<(), SerdeError>;
+
+/// The read of `Op`'s own input: the ONLY thing about an operation's input type this layer
+/// compiles per operation.
+///
+/// Inlined for the reason `::service_common::validation::read_of` is: a body that only names an
+/// input type's read is a stack frame per operation of this service and no work at all.
+#[inline(always)]
+pub(super) fn read_of<Op: Operation>() -> InputRead {
+    read_input::<<Op as Operation>::Input>
+}
+
+/// Read a request's body as the input type `T`, dropping what it built: this walk refuses a
+/// request or says nothing about it, and the value it reads is the dispatch sequence's to
+/// build.
+fn read_input<T: DeserializableStruct>(
+    deserializer: &mut dyn ShapeDeserializer,
+) -> Result<(), SerdeError> {
+    <T as DeserializableStruct>::deserialize(deserializer).map(|_built| ())
+}
+
+/// The sentence refusing a value NESTED inside `req`'s body — inside a list, a map, a structure
+/// or a union — that the modelled type of the member it is bound to cannot be read from.
+///
+/// `None` is "nothing for THIS layer to refuse", which covers several outcomes deliberately:
+/// the body reads cleanly; the request could not be handed to a reader at all, so there is no
+/// value to describe and the framework's own rendering stands; or the read failed for a reason
+/// that is not the class of a value, which the layers behind this one own.
+///
+/// The read is the operation's own generated one over the protocol's own reader, so this layer
+/// cannot disagree with the dispatch sequence behind it about WHICH read a body fails; the only
+/// thing [`Probe`] adds is the modelled type that read was for, which the error does not carry.
+fn nested_sentence(
+    read: InputRead,
+    input: &'static Schema,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> Option<String> {
+    let mut reader = protocol.deserialize_input(req, input).ok()?;
+    let found: RefCell<Option<String>> = RefCell::new(None);
+    let outcome = {
+        let mut probe = Probe {
+            inner: &mut *reader,
+            found: &found,
+        };
+        read(&mut probe)
+    };
+    if outcome.is_ok() {
+        return None;
+    }
+    found.into_inner()
+}
+
+/// The protocol's own deserializer, watched.
+///
+/// Every method forwards to the real deserializer and hands back its answer unchanged — this is
+/// not a codec and it reimplements no part of one. The ONE thing it adds is that a read which
+/// failed on the CLASS of value it was handed is recorded against the modelled type that read is
+/// for, which the error alone does not carry.
+struct Probe<'d, 'f> {
+    inner: &'d mut (dyn ShapeDeserializer + 'd),
+    /// The sentence the first such read stated. The FIRST wins: it is the value the caller has
+    /// to correct first, and every read after it is reading a body the parser has already left.
+    found: &'f RefCell<Option<String>>,
+}
+
+/// Record `error` as a value the modelled type `target` cannot be read from, when that is what
+/// it is, and hand it back untouched.
+///
+/// A free function rather than a method, so a failing read can hand it the recorder while the
+/// deserializer underneath is still borrowed.
+fn note(found: &RefCell<Option<String>>, target: ShapeType, error: SerdeError) -> SerdeError {
+    let Some(class) = value_class(&error) else {
+        return error;
+    };
+    let mut held = found.borrow_mut();
+    if held.is_none() {
+        *held = Some(::service_common::json_wire_values::coercion_message(
+            class, target,
+        ));
+    }
+    error
+}
+
+/// The CLASS of JSON value a codec refusal is about, or `None` when the refusal is not about a
+/// value's class at all.
+///
+/// The codec states a value of the wrong class as "expected <what it wanted>, got <the JSON type
+/// it found>" and a number outside a modelled integral width as "number … does not fit in
+/// <width>" (`vendor/smithy-schema-server/src/json.rs`, whose `TokenKind` display is the
+/// vocabulary of the tail). Those are the two refusals a value's own class earns; every other
+/// codec failure — an absent member, a union set other than once, text that is no instant, a
+/// truncated body — says nothing about a JSON class and is left to the layers that own it.
+///
+/// JSON `null` is deliberately NOT a class: a null is absence rather than a class a member
+/// cannot hold, so an absent member is the constraint layer's refusal.
+///
+/// The wordings this reads are PINNED by
+/// [`tests::a_nested_value_is_refused_as_the_top_level_one_is`], which drives the vendored codec
+/// itself: that tree is read-only from here, so a change to them fails loudly there instead of
+/// quietly sending every unreadable value back to the framework's own envelope.
+fn value_class(error: &SerdeError) -> Option<&'static str> {
+    use ::service_common::json_wire_values as classes;
+    let stated = error.to_string();
+    if stated.contains("does not fit in") {
+        return Some(classes::NUMBER_VALUE);
+    }
+    let found = stated.strip_prefix("expected ")?.split(", got ").nth(1)?;
+    match found {
+        "string" => Some(classes::STRING_VALUE),
+        "number" => Some(classes::NUMBER_VALUE),
+        "boolean" => Some(classes::BOOLEAN_VALUE),
+        "array start" => Some(classes::ARRAY_VALUE),
+        "object start" => Some(classes::OBJECT_VALUE),
+        // "null", and the framing tokens ("object key", "array end", …), which say where the
+        // parser stands rather than what class of value a caller sent.
+        _ => None,
+    }
+}
+
+/// Forward one scalar read to the real deserializer, recording a value of a class that read's
+/// modelled type cannot be read from.
+///
+/// `found` is copied out of `self` BEFORE the read starts, so the recorder is still reachable
+/// while the deserializer underneath is mutably borrowed.
+macro_rules! watched_reads {
+    ($($method:ident -> $value:ty as $target:expr),+ $(,)?) => {
+        $(
+            fn $method(&mut self, schema: &Schema) -> Result<$value, SerdeError> {
+                let found = self.found;
+                self.inner
+                    .$method(schema)
+                    .map_err(|error| note(found, $target, error))
+            }
+        )+
+    };
+}
+
+impl ShapeDeserializer for Probe<'_, '_> {
+    /// A structure and a UNION are both read here, and both are refused as a structure: the
+    /// two are read from the one JSON form, which is the form this tree names for either of
+    /// them (`::service_common::json_wire_values::json_form_read_from` maps both to the same
+    /// one), so what a value of another class could not be read as is that form's type.
+    fn read_struct(
+        &mut self,
+        schema: &Schema,
+        consumer: &mut dyn FnMut(&Schema, &mut dyn ShapeDeserializer) -> Result<(), SerdeError>,
+    ) -> Result<(), SerdeError> {
+        let found = self.found;
+        let mut watched = |member: &Schema, inner: &mut dyn ShapeDeserializer| {
+            let mut probe = Probe { inner, found };
+            consumer(member, &mut probe)
+        };
+        self.inner
+            .read_struct(schema, &mut watched)
+            .map_err(|error| note(found, ShapeType::Structure, error))
+    }
+
+    fn read_list(
+        &mut self,
+        schema: &Schema,
+        consumer: &mut dyn FnMut(&mut dyn ShapeDeserializer) -> Result<(), SerdeError>,
+    ) -> Result<(), SerdeError> {
+        let found = self.found;
+        let mut watched = |inner: &mut dyn ShapeDeserializer| {
+            let mut probe = Probe { inner, found };
+            consumer(&mut probe)
+        };
+        self.inner
+            .read_list(schema, &mut watched)
+            .map_err(|error| note(found, ShapeType::List, error))
+    }
+
+    fn read_map(
+        &mut self,
+        schema: &Schema,
+        consumer: &mut dyn FnMut(String, &mut dyn ShapeDeserializer) -> Result<(), SerdeError>,
+    ) -> Result<(), SerdeError> {
+        let found = self.found;
+        let mut watched = |key: String, inner: &mut dyn ShapeDeserializer| {
+            let mut probe = Probe { inner, found };
+            consumer(key, &mut probe)
+        };
+        self.inner
+            .read_map(schema, &mut watched)
+            .map_err(|error| note(found, ShapeType::Map, error))
+    }
+
+    // Every value read, forwarded and watched. The list is the trait's own scalar surface, and
+    // each read states the modelled type IT reads — which is the type an unreadable value could
+    // not become wherever that value sits, including inside a collection whose own schema the
+    // generated reader hands the read.
+    watched_reads! {
+        read_boolean -> bool as ShapeType::Boolean,
+        read_byte -> i8 as ShapeType::Byte,
+        read_short -> i16 as ShapeType::Short,
+        read_integer -> i32 as ShapeType::Integer,
+        read_long -> i64 as ShapeType::Long,
+        read_float -> f32 as ShapeType::Float,
+        read_double -> f64 as ShapeType::Double,
+        read_big_integer -> BigInteger as ShapeType::BigInteger,
+        read_big_decimal -> BigDecimal as ShapeType::BigDecimal,
+        read_string -> String as ShapeType::String,
+        read_blob -> Blob as ShapeType::Blob,
+        read_timestamp -> DateTime as ShapeType::Timestamp,
+        read_document -> Document as ShapeType::Document,
+    }
+
+    fn read_null(&mut self) -> Result<(), SerdeError> {
+        self.inner.read_null()
+    }
+
+    fn is_null(&self) -> bool {
+        self.inner.is_null()
+    }
+
+    fn container_size(&self) -> Option<usize> {
+        self.inner.container_size()
+    }
 }
 
 /// The `Message` member of the serialization refusal's shape.
@@ -308,6 +582,175 @@ mod tests {
             "STRING_VALUE can not be converted to an Integer"
         } else {
             "NUMBER_VALUE can not be converted to a String"
+        }
+    }
+
+    /// Read `body` as the input type `T` through the same watching probe this layer drives,
+    /// and report what it recorded — the awsJson codec alone (`JsonCodec::new`, the codec
+    /// `awsJson1_0` is read with), so a case is about the codec's own refusal and nothing else.
+    fn recorded<T: DeserializableStruct>(body: &str) -> Option<String> {
+        use ::aws_smithy_schema::codec::Codec;
+        let codec = ::aws_smithy_schema_server::json::JsonCodec::new();
+        let mut reader = codec.create_deserializer(body.as_bytes());
+        let found: RefCell<Option<String>> = RefCell::new(None);
+        let outcome = {
+            let mut probe = Probe {
+                inner: &mut reader,
+                found: &found,
+            };
+            <T as DeserializableStruct>::deserialize(&mut probe).map(|_built| ())
+        };
+        if outcome.is_ok() {
+            return None;
+        }
+        found.into_inner()
+    }
+
+    /// RULE: a value the modelled type of the member it is bound to cannot be read from is
+    /// refused with the CLASS of value that arrived and that modelled type, wherever in the
+    /// body that value sits — nested inside a collection or a union exactly as at the body's
+    /// own top level — and a read that fails for any OTHER reason states nothing here.
+    ///
+    /// The rows span the depths and container kinds this model's inputs reach (an element of a
+    /// list of unions, a member of such a union, an element of a list of enumerated strings),
+    /// the JSON classes a caller can bind to each, the POSITION of the offending element, and
+    /// the read failures that are not about a class at all. The member names and their modelled
+    /// types are the ones `smithy_query(query="operation",operation="BatchGetFinancialRecord,\
+    /// ListFinancialRecords")` and `smithy_query(query="shape",shape="FinancialRecordKey")`
+    /// report: `keys` is a list of the `FinancialRecordKey` union, whose `identifier` and
+    /// `invoiceIdentifier` arms are strings, and `types` and `settlementStatuses` are lists of
+    /// enumerated strings.
+    ///
+    /// This is also what PINS the codec wordings [`value_class`] reads: the class is learnt from
+    /// the vendored codec's own refusal, the vendored tree is read-only from here, and a change
+    /// to those wordings would otherwise quietly send every unreadable value back to the
+    /// framework's own envelope.
+    #[test]
+    fn a_nested_value_is_refused_as_the_top_level_one_is() {
+        use crate::ops::types::{BatchGetFinancialRecordInput, ListFinancialRecordsInput};
+
+        // A readable key, so a row about one element says nothing about the others.
+        const READABLE: &str = r#"{"identifier":"US-2026-1234-5678"}"#;
+        // (case, the body, the sentence refusing it)
+        let batch_rows: &[(&str, String, Option<&str>)] = &[
+            (
+                "a number bound to a union's string arm, inside the list",
+                r#"{"keys":[{"identifier":17}]}"#.to_string(),
+                Some("NUMBER_VALUE can not be converted to a String"),
+            ),
+            (
+                "a flag bound to the union's other arm",
+                r#"{"keys":[{"invoiceIdentifier":true}]}"#.to_string(),
+                Some("BOOLEAN_VALUE can not be converted to a String"),
+            ),
+            (
+                "a list bound to a union's string arm",
+                r#"{"keys":[{"identifier":["US-2026-1234-5678"]}]}"#.to_string(),
+                Some("ARRAY_VALUE can not be converted to a String"),
+            ),
+            (
+                "an object bound to a union's string arm",
+                r#"{"keys":[{"identifier":{"id":"US-2026-1234-5678"}}]}"#.to_string(),
+                Some("OBJECT_VALUE can not be converted to a String"),
+            ),
+            (
+                "a string bound to the union itself",
+                r#"{"keys":["US-2026-1234-5678"]}"#.to_string(),
+                Some("STRING_VALUE can not be converted to a Structure"),
+            ),
+            (
+                "a list bound to the union itself",
+                r#"{"keys":[["US-2026-1234-5678"]]}"#.to_string(),
+                Some("ARRAY_VALUE can not be converted to a Structure"),
+            ),
+            (
+                "an unreadable value in the second element",
+                format!(r#"{{"keys":[{READABLE},{{"identifier":17}}]}}"#),
+                Some("NUMBER_VALUE can not be converted to a String"),
+            ),
+            (
+                "an unreadable value in the last of several elements",
+                format!(r#"{{"keys":[{READABLE},{READABLE},{{"invoiceIdentifier":[]}}]}}"#),
+                Some("ARRAY_VALUE can not be converted to a String"),
+            ),
+            (
+                "every element readable",
+                format!(r#"{{"keys":[{READABLE},{READABLE}]}}"#),
+                None,
+            ),
+            (
+                "a union no member of which is set, which is an arity and not a class",
+                r#"{"keys":[{}]}"#.to_string(),
+                None,
+            ),
+            (
+                "a key the union declares no member for, ignored as the codec ignores it",
+                format!(r#"{{"keys":[{{"recordIdentifier":"US-2026-1234-5678"}},{READABLE}]}}"#),
+                None,
+            ),
+            (
+                "a null element, which is absence rather than a class",
+                r#"{"keys":[null]}"#.to_string(),
+                None,
+            ),
+            (
+                "a value inside the list that breaks a declared bound, which IS read",
+                r#"{"keys":[{"identifier":"SHORT"}]}"#.to_string(),
+                None,
+            ),
+        ];
+        for (case, body, expected) in batch_rows {
+            let stated = recorded::<BatchGetFinancialRecordInput>(body);
+            assert_eq!(
+                stated.as_deref(),
+                *expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+            assert!(
+                stated
+                    .as_deref()
+                    .is_none_or(|said| !said.contains("US-2026") && !said.contains("17")),
+                "case {case:?}: the refusal must quote no submitted value, got {stated:?}"
+            );
+        }
+
+        // (case, the body, the sentence refusing it) — the other operation whose input nests
+        // values, a list of enumerated strings rather than a list of unions.
+        let listing_rows: &[(&str, &str, Option<&str>)] = &[
+            (
+                "a number bound to an enumerated element",
+                r#"{"types":[17]}"#,
+                Some("NUMBER_VALUE can not be converted to a String"),
+            ),
+            (
+                "a list bound to an enumerated element",
+                r#"{"types":[["INVOICE"]]}"#,
+                Some("ARRAY_VALUE can not be converted to a String"),
+            ),
+            (
+                "a flag bound to an element of the optional filter",
+                r#"{"types":["INVOICE"],"settlementStatuses":[false]}"#,
+                Some("BOOLEAN_VALUE can not be converted to a String"),
+            ),
+            (
+                "an unreadable element beside readable ones",
+                r#"{"types":["INVOICE","CREDIT_MEMO",{"type":"INVOICE"}]}"#,
+                Some("OBJECT_VALUE can not be converted to a String"),
+            ),
+            ("every element readable", r#"{"types":["INVOICE"]}"#, None),
+            (
+                "an element outside the declared value set, which IS read",
+                r#"{"types":["RECEIPT"]}"#,
+                None,
+            ),
+        ];
+        for (case, body, expected) in listing_rows {
+            let stated = recorded::<ListFinancialRecordsInput>(body);
+            assert_eq!(
+                stated.as_deref(),
+                *expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
         }
     }
 

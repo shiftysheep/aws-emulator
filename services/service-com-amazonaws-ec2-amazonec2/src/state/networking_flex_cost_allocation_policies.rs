@@ -748,12 +748,38 @@ pub fn flex_cost_allocation_granularity_reason(value: &str, network_resource_typ
     )
 }
 
-/// The same reason for a cost dimension that resource type does not publish
-/// ([`flex_cost_allocation_dimensions`]).
+/// How EC2 names a network resource type in the clause that refuses a cost dimension: the
+/// resource FAMILY's own short name rather than the wire word the request sent — `natgw` is named
+/// `NAT` and `pcx` `VPC Peering` in the recorded refusals of each, so the `ec2` document's is the
+/// family name of an EC2 instance.
+///
+/// `None` for a word outside the modelled `FlexCostAllocationNetworkResourceType` catalog, which
+/// the boundary validator refuses before any handler runs.
+fn flex_cost_allocation_resource_family(network_resource_type: &str) -> Option<&'static str> {
+    match network_resource_type {
+        FLEX_COST_ALLOCATION_RESOURCE_TYPE_NATGW => Some("NAT"),
+        FLEX_COST_ALLOCATION_RESOURCE_TYPE_PCX => Some("VPC Peering"),
+        FLEX_COST_ALLOCATION_RESOURCE_TYPE_EC2 => Some("EC2"),
+        _ => None,
+    }
+}
+
+/// The reason EC2 states for a cost dimension the document's own resource type does not publish:
+/// `Invalid dimension for <family>: '<value>'. Allowed: [<the dimensions that type takes>]`.
+///
+/// The fixed text is AWS's, from the recorded refusals of a NAT gateway and a peering connection
+/// document alike; the variable parts are the rejected dimension, quoted and echoed verbatim from
+/// the request (bounded the way every echo of a caller-chosen value in this crate is), the
+/// resource family the type names ([`flex_cost_allocation_resource_family`]), and the set that
+/// type publishes ([`flex_cost_allocation_dimensions`]), rendered as a bracketed list.
+///
+/// The comparison the reason reports on is case-sensitive, so a correctly-spelled but miscased
+/// word is refused by this same sentence with the spelling the request sent.
 pub fn flex_cost_allocation_dimension_reason(value: &str, network_resource_type: &str) -> String {
     format!(
-        "dimensions {} is not valid for network resource type {network_resource_type}. Valid \
-         values are {}",
+        "Invalid dimension for {}: '{}'. Allowed: [{}]",
+        flex_cost_allocation_resource_family(network_resource_type)
+            .unwrap_or(network_resource_type),
         echoed_resource_id(value),
         flex_cost_allocation_dimensions(network_resource_type).join(", "),
     )

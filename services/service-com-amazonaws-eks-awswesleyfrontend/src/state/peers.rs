@@ -425,9 +425,9 @@ pub struct ReportedSubnet {
 /// facts of [`ReportedSubnet`].
 #[derive(Debug, Clone, Default)]
 pub struct ResolvedSubnets {
-    /// Why the list does not resolve, in the wrapped form Amazon EKS reports a
-    /// failure of a call it made on the caller's behalf in. `None` when EC2
-    /// resolved every id, and also when this emulator has no EC2 to ask.
+    /// Why the list does not resolve, as Amazon EKS's OWN sentence about the id at
+    /// fault. `None` when EC2 resolved every id, and also when this emulator has no
+    /// EC2 to ask.
     pub refusal: Option<String>,
     /// The VPC every subnet EC2 reported belongs to. `None` when nothing
     /// answered, and when the reported subnets do not agree on one VPC.
@@ -455,10 +455,10 @@ impl ResolvedSubnets {
     /// Two readings, in the order they are decided. Amazon EKS places a resource's
     /// network interfaces in the subnets a request names, so every id has to resolve:
     /// EC2 answers `InvalidSubnetID.NotFound` for an id no subnet of the account
-    /// carries, and the message it gives — which names that id — is carried through to
-    /// the caller with the service, status, error code, request id and proxy of the
-    /// call it came from, the way Amazon EKS reports a failure of a call it made on the
-    /// caller's behalf. Then those interfaces are created in ONE network, because a
+    /// carries, and the SENTENCE naming that id is what the caller is told — the
+    /// refusal is Amazon EKS's own judgement of the request's subnet ids, so it carries
+    /// none of the inner call's SDK diagnostic (see [`describe_subnets_once`]). Then
+    /// those interfaces are created in ONE network, because a
     /// subnet belongs to exactly one VPC (`Subnet$VpcId`) and the group, the ENIs and
     /// the addresses of one Amazon EKS resource all live in a single one: a list EC2
     /// placed in more than one VPC names no network to provision in at all, and earns
@@ -596,8 +596,7 @@ pub(super) enum SubnetAnswer {
     /// network they sit in ([`ReportedSubnets`]).
     Resolved(ReportedSubnets),
     /// EC2 refused the read because an id it named carries no subnet of the
-    /// account, in the wrapped form this service reports an inner service's
-    /// failure in.
+    /// account, worded as the sentence naming that id.
     NotFound(String),
     /// Nothing EC2 reported that a refusal may be grounded in — including this
     /// emulator failing to ask it at all.
@@ -670,10 +669,6 @@ pub(super) async fn describe_subnets_once(ec2: &::aws_sdk_ec2::Client, subnet_id
         );
         return SubnetAnswer::Unanswered;
     }
-    let status = error
-        .raw_response()
-        .map(|response| format!("Status Code: {}; ", response.status().as_u16()))
-        .unwrap_or_default();
     let detail = error
         .as_service_error()
         .and_then(ProvideErrorMetadata::message)
@@ -684,18 +679,14 @@ pub(super) async fn describe_subnets_once(ec2: &::aws_sdk_ec2::Client, subnet_id
             || format!("One of the subnet IDs {subnet_ids:?} does not exist"),
             str::to_string,
         );
-    // The wrapped form AWS reports an inner service's failure in names the service,
-    // the status and the error code it answered, the id of the call that was made
-    // and the proxy it went through — there is none, so that field is `null`. The
-    // tail is what a caller (or its tooling) correlates this refusal with the call
-    // behind it by, so it is part of the message rather than an addition to it. It is
-    // EC2's own older shape, which is why it is composed here rather than through
-    // [`wrapped_peer_tail`] (see that function's note).
-    let request_id = new_peer_request_id();
-    SubnetAnswer::NotFound(format!(
-        "{detail} (Service: AmazonEC2; {status}Error Code: {code}; \
-         Request ID: {request_id}; Proxy: null)"
-    ))
+    // What the CALLER is told is Amazon EKS's own refusal of the subnet ids it sent:
+    // the sentence naming the id that resolved to nothing, and nothing else. The call
+    // this service made on its behalf is how that validation is performed rather than
+    // the answer to the caller's request, so neither the service that answered it, nor
+    // its status, its error code, its request id or its proxy is part of the message —
+    // such a tail carries a value that changes per run and reads as though the caller
+    // had addressed that other service.
+    SubnetAnswer::NotFound(detail)
 }
 
 // ---------------------------------------------------------------------------

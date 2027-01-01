@@ -262,6 +262,12 @@ mod group_sharing;
 
 pub use group_sharing::*;
 
+/// Which features a read of the preferences may narrow with `filters`, and what
+/// one value of that filter selects for the credit feature.
+mod preference_filters;
+
+pub use preference_filters::*;
+
 /// What one `CreateBillingView` call was asked for, remembered under the
 /// `clientToken` that asked — what a replay of that token is answered from.
 mod view_creations;
@@ -1559,8 +1565,12 @@ impl ComAmazonawsBillingAwsbillingState {
     /// nothing to draw from. Every writer of a view's source list — the create
     /// that mints a view over them and the association that adds one later —
     /// refuses such a request with the modeled `ResourceNotFoundException`,
-    /// built by [`billing_view_not_found`], so no caller writes a source its own
-    /// request could not resolve.
+    /// built by [`unresolved_billing_view_arn`] over the entry that resolved to
+    /// nothing, so no caller writes a source its own request could not resolve
+    /// and the refusal says WHICH ARN that was. An association also names the
+    /// view it acts on, whose own ARN may resolve to nothing too: the sources it
+    /// would draw FROM are resolved first, so a caller reads which of the views
+    /// it named does not exist from the one the sentence carries.
     ///
     /// What is written stays the view's DEFINITION, which only a later request
     /// of the caller's own rewrites: a source resolving here is no promise that
@@ -2713,22 +2723,24 @@ pub fn invalid_billing_view_arn(arn: &str) -> String {
     format!("[{arn}] is an invalid billing view arn")
 }
 
-/// The modeled `ResourceNotFoundException` payload (HTTP 404) for the billing
-/// view a request identifies by its own `arn` member when this account holds no
-/// view under that ARN — "The specified ARN in the request doesn't exist".
+/// The modeled `ResourceNotFoundException` payload (HTTP 404) for a billing-view
+/// ARN this account holds no view under — whichever request member carried it.
 ///
 /// ONE form for that case, stated once, so an unresolvable ARN of the caller's
-/// own account draws the same refusal whichever operation resolved it to act on
-/// or report that view's own record: the message is this service's ARN-validation
-/// sentence ([`invalid_billing_view_arn`]), and the modeled members report the
-/// ARN that resolved to nothing and the billing-view resource type. The two
-/// operations that EDIT or END the view's life answer [`not_a_custom_view`] for
-/// the same ARN instead, deciding eligibility first, and so does the read of the
-/// resource-based policy attached to a view, whose resource is the custom views
-/// alone ([`no_custom_billing_view`]). A billing-view ARN a
-/// request names BESIDE that view — a source the view draws from — is a
-/// different refusal, which names the member it arrived in
-/// ([`billing_view_not_found`]).
+/// own account draws the same refusal whichever operation resolved it and
+/// whichever member it arrived in: the message is this service's ARN-validation
+/// sentence ([`invalid_billing_view_arn`]) over the ARN that resolved to
+/// NOTHING, and the modeled members report that same ARN and the billing-view
+/// resource type. A request naming several billing views — the view it acts on
+/// and the sources that view draws from — therefore says WHICH of them resolved
+/// to nothing by the ARN the sentence carries, rather than by a member name
+/// wrapped around it (see
+/// [`ComAmazonawsBillingAwsbillingState::unknown_source_view`]).
+///
+/// The two operations that EDIT or END the view's life answer
+/// [`not_a_custom_view`] for the same ARN instead, deciding eligibility first,
+/// and so does the read of the resource-based policy attached to a view, whose
+/// resource is the custom views alone ([`no_custom_billing_view`]).
 pub fn unresolved_billing_view_arn(arn: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: invalid_billing_view_arn(arn),
@@ -2766,27 +2778,6 @@ pub fn not_a_custom_view(arn: &str, action: &str) -> ValidationException {
             name: "arn".to_string(),
             message: format!("{arn} does not correspond to a Custom Billing View."),
         }]),
-    }
-}
-
-/// The modeled `ResourceNotFoundException` payload (HTTP 404) for a billing-view
-/// ARN no view of this account answers to, named by the request member that
-/// carried it.
-///
-/// Shared by every operation that resolves a billing-view ARN a request names
-/// BESIDE the view it acts on —
-/// the source views that view draws from (see
-/// [`ComAmazonawsBillingAwsbillingState::unknown_source_view`]) — so the same
-/// unresolvable source is refused in one wording whichever writer of the field
-/// was asked, and the refusal says which member carried it. The view the
-/// request identifies by its own `arn` is refused by
-/// [`unresolved_billing_view_arn`] instead, in this service's ARN-validation
-/// form.
-pub fn billing_view_not_found(arn: &str, member: &str) -> ResourceNotFoundException {
-    ResourceNotFoundException {
-        message: format!("{member}: billing view {arn} does not exist"),
-        resource_id: arn.to_string(),
-        resource_type: BILLING_VIEW_RESOURCE_TYPE.to_string(),
     }
 }
 

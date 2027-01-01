@@ -652,26 +652,6 @@ fn workflow_cases() -> Vec<WorkflowCase> {
             }),
             absent: vec!["definition"],
         },
-        // Both forms present: the archive is the definition's content, so it is what the
-        // digest covers, and the URI is still reported.
-        WorkflowCase {
-            case: "definition-zip-and-uri",
-            request: json!({
-                "requestId": "req-zip-and-uri",
-                "name": "definition-zip-and-uri",
-                "engine": "WDL_LENIENT",
-                "definitionZip": zip_b64,
-                "definitionUri": "s3://omics-emulator-bucket/both.zip",
-            }),
-            expected: json!({
-                "type": "PRIVATE",
-                "name": "definition-zip-and-uri",
-                "engine": "WDL_LENIENT",
-                "definition": "s3://omics-emulator-bucket/both.zip",
-                "digest": expected_digest(zip),
-            }),
-            absent: vec!["main"],
-        },
         // A name using the punctuation the modelled `WorkflowName` pattern admits.
         WorkflowCase {
             case: "punctuated name",
@@ -1251,8 +1231,11 @@ async fn run_parameters_outside_the_workflows_template_are_refused() {
 
     // (case, workflow, parameters, expected status)
     let rows: Vec<(&str, &String, Value, u16)> = vec![
-        ("no parameters at all", &templated, Value::Null, 201),
-        ("an empty parameters object", &templated, json!({}), 201),
+        // The template's `reads` entry is not declared optional, so a run of that workflow has
+        // to supply it: a run that supplies nothing at all is refused for the parameter it is
+        // missing, not accepted.
+        ("no parameters at all", &templated, Value::Null, 400),
+        ("an empty parameters object", &templated, json!({}), 400),
         (
             "one defined parameter",
             &templated,

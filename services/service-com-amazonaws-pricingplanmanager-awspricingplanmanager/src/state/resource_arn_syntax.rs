@@ -38,6 +38,12 @@
 //!   minted (`arn:aws:wafv2:<region>:<account>:<global|regional>/webacl/<name>/<id>`), so
 //!   the structure is the form ([`is_web_acl_resource`]).
 //!
+//! Each of those forms is read off the resource field in the crate's ONE spelling of it
+//! ([`super::resource_identity::resource_field`]), never off the text the caller wrote, so
+//! an entry is held to its owner's form under either separator AWS writes between a resource
+//! type and its id — the same reading the kind classification and every set rule of this
+//! service make.
+//!
 //! A resource kind this service knows no form for establishes nothing and refuses nothing,
 //! the same way the eligibility gate refuses nothing about a vendor whose state it cannot
 //! ask: a well-formed ARN of another service's resource is admitted here and weighed by the
@@ -115,11 +121,15 @@ pub fn is_resource_arn(value: &str) -> bool {
             !id_of(KEY_VALUE_STORE_RESOURCE_TYPE).is_empty()
         }
         // A web ACL is the one kind whose resource field carries more than a type and an
-        // id, so its form is that structure. Another WAF resource — an IP set, a rule
-        // group — is not a web ACL and is left to the plan rules.
-        (WAFV2_VENDOR, _) if arn.resource.contains(WEB_ACL_SEGMENT) => {
-            is_web_acl_resource(arn.resource)
-        }
+        // id, so its form is that structure. The field is read in the crate's one spelling
+        // of it ([`super::resource_identity::resource_field`]), so a web ACL is held to that
+        // structure under either separator AWS writes between a resource type and its id.
+        // Another WAF resource — an IP set, a rule group — is not a web ACL and is left to
+        // the plan rules.
+        (WAFV2_VENDOR, _) => super::resource_identity::resource_field(value)
+            .is_none_or(|resource| {
+                !resource.contains(WEB_ACL_SEGMENT) || is_web_acl_resource(&resource)
+            }),
         _ => true,
     }
 }
@@ -266,6 +276,37 @@ mod tests {
             (
                 "another WAF resource, whose form this service fixes nothing about",
                 "arn:aws:wafv2:us-east-1:000000000000:global/ipset/set/\
+                 11111111-2222-3333-4444-555555555555",
+                true,
+            ),
+            // A web ACL written with the OTHER separator between its resource type and its
+            // id names the same resource, so it is held to the same structure.
+            (
+                "a global web ACL written with the colon type separator",
+                "arn:aws:wafv2:us-east-1:000000000000:global:webacl/acl/\
+                 11111111-2222-3333-4444-555555555555",
+                true,
+            ),
+            (
+                "a regional web ACL written with the colon type separator",
+                "arn:aws:wafv2:eu-west-1:000000000000:regional:webacl/acl/\
+                 11111111-2222-3333-4444-555555555555",
+                true,
+            ),
+            (
+                "a colon-spelled web ACL carrying no id after its name",
+                "arn:aws:wafv2:us-east-1:000000000000:global:webacl/acl",
+                false,
+            ),
+            (
+                "a colon-spelled web ACL in a namespace WAF does not write",
+                "arn:aws:wafv2:us-east-1:000000000000:worldwide:webacl/acl/\
+                 11111111-2222-3333-4444-555555555555",
+                false,
+            ),
+            (
+                "another WAF resource written with the colon type separator",
+                "arn:aws:wafv2:us-east-1:000000000000:global:ipset/set/\
                  11111111-2222-3333-4444-555555555555",
                 true,
             ),

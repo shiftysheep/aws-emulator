@@ -15,8 +15,9 @@
 //! ([`crate::state::read_public_key_material`]) — the fingerprint rule being the one the
 //! model states for an imported pair, which is not the rule a generated pair's fingerprint
 //! follows. The caller owns only the name, the material and the tags: a name the account
-//! already holds is `InvalidKeyPair.Duplicate`, exactly as it is for a create, and material
-//! that is not an RSA or ED25519 public key EC2 can read is `InvalidKey.Format`.
+//! already holds is `InvalidKeyPair.Duplicate`, exactly as it is for a create, material past
+//! the length cap the parameter publishes is `InvalidParameterValue`, and material that is not
+//! an RSA or ED25519 public key EC2 can read is `InvalidKey.Format`.
 //!
 //! ## Shape of an operation
 //!
@@ -173,6 +174,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::missing_parameter(
                 state::missing_wire_parameter_message(state::PUBLIC_KEY_MATERIAL_PARAMETER),
             ));
+        }
+        // And it is capped at `state::MAX_PUBLIC_KEY_MATERIAL_ENCODED_CHARS` characters once
+        // base64 encoded, which is the form the parameter travels in: material past the cap is
+        // refused for the PARAMETER, before it is read as a key at all, so nothing is stored
+        // for a request AWS would not have served and a later describe of that name finds no
+        // key pair.
+        if state::base64_encoded_length(&input.public_key_material)
+            > state::MAX_PUBLIC_KEY_MATERIAL_ENCODED_CHARS
+        {
+            return Err(state::public_key_material_too_long());
         }
         // What the material IS decides the pair's type and fingerprint: this operation
         // "imports the public key from an RSA or ED25519 key pair that you created using a

@@ -50,11 +50,11 @@ const ACTION: &str = "DescribeServerlessV2PlatformVersions";
 const SERVERLESS_V2_ENGINES: [&str; 2] = ["aurora-mysql", "aurora-postgresql"];
 
 /// EVERY cluster engine this report publishes platform versions for: the two Aurora engines
-/// above and the graph engine, which runs its own serverless form on the same
+/// above, and the document and graph engines, which run their own serverless form on the same
 /// service-managed platform and whose clusters this same front door creates and reports a
 /// `ServerlessV2PlatformVersion` for. The report's own entries are stated against this list;
 /// the rows that create an AURORA cluster stay with the list above.
-const PLATFORM_ENGINES: [&str; 3] = ["aurora-postgresql", "aurora-mysql", "neptune"];
+const PLATFORM_ENGINES: [&str; 4] = ["aurora-postgresql", "aurora-mysql", "docdb", "neptune"];
 
 /// The two values `Status` publishes: "`enabled` - The platform version is in use.
 /// `disabled` - The platform version is not in use."

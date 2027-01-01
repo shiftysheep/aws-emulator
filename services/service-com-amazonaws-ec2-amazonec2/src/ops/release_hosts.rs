@@ -190,10 +190,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // An id this account holds no host for is reported as the id it is, and as the
                 // ONE id this item is about: to EC2 a host id it never issued is NOT VALID
                 // rather than merely absent, whatever its shape, so a misspelling and an id of
-                // another account read the same here — the one wording of a batch item's
-                // unresolvable id lives in `crate::state`
-                // ([`crate::state::unresolvable_host_id_item_fault`]), where the SET sentence a
-                // refusal of a whole request answers with lives beside it.
+                // another account read the same here — the one wording an unresolvable
+                // Dedicated Host id is reported with lives in `crate::state`
+                // ([`crate::state::unresolvable_host_id_item_fault`], which lists the ONE id
+                // the item is about inside the sentence a refusal of a whole request lists
+                // every unresolved id in).
                 //
                 // "The host ID of Dedicated Hosts that have been released can no longer be
                 // specified in another request" either, so a host already given back is as

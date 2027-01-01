@@ -167,7 +167,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rather than served as an arbitrary page.
         let resume = crate::state::endpoint_cursor(
             input.next_token.as_deref(),
-            Self::NAME,
             &inventory,
             &region,
             None,

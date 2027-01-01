@@ -413,6 +413,18 @@ pub use leaderboard::*;
 pub mod leaderboard_candidate;
 pub use leaderboard_candidate::*;
 
+/// The DIMENSIONS contract of a candidate's configuration: the keys it supports, what each
+/// one's value may be, which of them require one another, and the sentence each rule is
+/// refused with. Re-exported below for the same reason as the slice above.
+pub mod leaderboard_candidate_dimensions;
+pub use leaderboard_candidate_dimensions::*;
+
+/// The PAGE TOKEN of the candidate listing: the token bound to the leaderboard, the sort and
+/// the filters that issued it, and the two sentences a token it cannot resume from is refused
+/// with. Re-exported below for the same reason as the slice above.
+pub mod leaderboard_candidate_page;
+pub use leaderboard_candidate_page::*;
+
 /// The ARN service namespace (`arnNamespace` in the model's `aws.api#service` trait,
 /// also SageMaker's sigv4 signing name).
 pub const ARN_SERVICE: &str = "sagemaker";
@@ -1772,6 +1784,12 @@ pub use tag_namespace::*;
 pub mod hub_content;
 pub use hub_content::*;
 
+/// The hub SECURITY slice: the customer managed key a hub's content is encrypted under, as
+/// the key's own service resolves the reference a request declared it with. Re-exported
+/// below, so a handler names them as `crate::state::…` like every other slice.
+pub mod hub_security;
+pub use hub_security::*;
+
 /// The hub content ARTIFACT slice: the files one stored content version holds, where each of
 /// them lives, and the pre-signed address a caller downloads it from. Re-exported below, so a
 /// handler names them as `crate::state::…` like every other slice.
@@ -1785,6 +1803,17 @@ pub mod public_hub;
 mod not_found_wording;
 pub use not_found_wording::*;
 pub use public_hub::*;
+
+/// Record one resource's tag set in the projection the `tag_accessors!` walk builds, when
+/// the resource carries at least one tag.
+///
+/// Not generic, and called from the arm the walk expands for EVERY store, so the emptiness
+/// test and the copy are compiled once for the whole walk rather than once per store.
+fn record_tagged(found: &mut Vec<(String, Vec<Tag>)>, arn: &str, tags: &[Tag]) {
+    if !tags.is_empty() {
+        found.push((arn.to_string(), tags.to_vec()));
+    }
+}
 
 /// Generates the two tag accessors over the list of stores whose records carry BOTH an
 /// `arn` and a `tags` list, so the reader (`ListTags`) and the writers (`AddTags`,
@@ -1864,6 +1893,30 @@ macro_rules! tag_accessors {
                 if found.is_none() {
                     found = hub_content_tags_mut(&mut self.hub_contents, arn);
                 }
+                found
+            }
+
+            /// Every resource of this service that carries at least one tag, as
+            /// `(ARN, tags)`.
+            ///
+            /// The PROJECTION of the same stores the two accessors above resolve one ARN
+            /// through, so the resource kinds this service reports a tag set for and the
+            /// kinds it resolves a `ResourceArn` to are one list: a resource whose tags
+            /// `ListTags` reports is a row here, and a resource a delete took away is out
+            /// of it with nothing to keep in step.
+            ///
+            /// A pure read, like `tags_of`: it reports what the stores hold and writes
+            /// nothing.
+            pub fn tagged_resources(&self) -> Vec<(String, Vec<Tag>)> {
+                let mut found: Vec<(String, Vec<Tag>)> = Vec::new();
+                $(
+                    for record in self.$store.values() {
+                        record_tagged(&mut found, &record.arn, &record.tags);
+                    }
+                )+
+                // A hub CONTENT's tag set, under the ARN a tag operation addresses the
+                // content by, as above.
+                found.extend(tagged_hub_contents(&self.hub_contents));
                 found
             }
         }
@@ -1987,6 +2040,11 @@ pub struct Hub {
     pub display_name: Option<String>,
     pub search_keywords: Option<Vec<String>>,
     pub s3_storage_config: Option<crate::ops::types::HubS3StorageConfig>,
+    /// The hub's `SecurityConfig`, as the call that recorded it resolved the key reference
+    /// the request declared ([`hub_security::recorded_hub_security_config`]): the KEY ARN a
+    /// read of the hub reports, and `None` for a hub whose create named no customer managed
+    /// key.
+    pub security_config: Option<crate::ops::types::HubSecurityConfig>,
     pub status: String,
     pub failure_reason: Option<String>,
     pub tags: Vec<Tag>,
@@ -4204,14 +4262,34 @@ pub fn mint_opaque_resource_id() -> String {
         .map(|since_epoch| since_epoch.as_nanos())
         .unwrap_or_default();
 
-    let mut digest = <::sha2::Sha256 as ::sha2::Digest>::new();
-    ::sha2::Digest::update(&mut digest, entropy.to_le_bytes());
-    ::sha2::Digest::update(&mut digest, counter.to_le_bytes());
-    ::sha2::Digest::update(&mut digest, nanos.to_le_bytes());
-    let hashed = ::sha2::Digest::finalize(digest);
-
     // 16 bytes of the digest, hex-rendered: the 32-digit form the real ARNs carry.
-    ::hex::encode(&hashed[..16])
+    truncated_digest(
+        &[
+            &entropy.to_le_bytes(),
+            &counter.to_le_bytes(),
+            &nanos.to_le_bytes(),
+        ],
+        OPAQUE_ID_DIGEST_BYTES,
+    )
+}
+
+/// How many bytes of a digest an opaque SageMaker id is read off: 16, which
+/// [`truncated_digest`] renders as the 32 hex digits the real ids carry.
+pub const OPAQUE_ID_DIGEST_BYTES: usize = 16;
+
+/// The leading `bytes_kept` bytes of the SHA-256 digest of `parts`, hex-rendered.
+///
+/// The ONE scheme this service reads an opaque value off a digest with, so the id it mints
+/// above, the candidate identity derived from a configuration
+/// ([`candidate_id_of_config`]) and the context a candidate page token is bound to all read
+/// their value the same way rather than each spelling the digest out.
+pub fn truncated_digest(parts: &[&[u8]], bytes_kept: usize) -> String {
+    let mut digest = <::sha2::Sha256 as ::sha2::Digest>::new();
+    for part in parts {
+        ::sha2::Digest::update(&mut digest, part);
+    }
+    let hashed = ::sha2::Digest::finalize(digest);
+    ::hex::encode(&hashed[..bytes_kept.min(hashed.len())])
 }
 
 /// The `ContainerMode` a model's container hosts its models in when the request named

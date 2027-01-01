@@ -23,8 +23,11 @@
 //! its address is only real in the assembled emulator.
 //!
 //! The rows differ along what the rule generalises over: HOW MANY pods one node
-//! holds (the first, and each further one), and whether the cluster could place the
-//! pod at all (a pod that names a node the cluster does not hold is placed nowhere).
+//! holds (the first, and each further one), whether the cluster could place the
+//! pod at all (a pod that names a node the cluster does not hold is placed nowhere),
+//! and whether the cluster is one that runs no pod of its own or the one a client gets
+//! from `CreateCluster` — which bootstraps the default networking add-ons, whose pods the
+//! plugin has already addressed on the nodes, over a node group of more than one node.
 //! The release half is driven through a workload whose replica count SHRINKS, which
 //! is how a pod of this API leaves its node.
 //!
@@ -342,12 +345,13 @@ fn node_instance_id(node: &Value) -> String {
         .to_string()
 }
 
-/// The pods of the `default` namespace whose name begins with `prefix`, paired with
-/// the address each reports — a pod that reports none is paired with `None`.
+/// The pods of `namespace` whose name begins with `prefix`, paired with the address each
+/// reports — a pod that reports none is paired with `None`.
 fn pod_addresses(
     runtime: &tokio::runtime::Runtime,
     endpoint: &str,
     what: &str,
+    namespace: &str,
     prefix: &str,
 ) -> BTreeMap<String, Option<String>> {
     let listed = k8s(
@@ -355,7 +359,7 @@ fn pod_addresses(
         endpoint,
         what,
         "GET",
-        "/api/v1/namespaces/default/pods",
+        &format!("/api/v1/namespaces/{namespace}/pods"),
         None,
     );
     assert_eq!(
@@ -739,6 +743,227 @@ fn a_pods_address_is_a_secondary_private_address_of_its_nodes_interface() {
         .expect("the eks pod-address thread");
 }
 
+/// The program the pod of the client-built cluster runs: a loop with no end of its own,
+/// so the pod the cluster placed is one a client finds RUNNING — the pod it then reads an
+/// address off.
+const RUNNING_PROGRAM: [&str; 3] = ["sh", "-c", "while true; do sleep 1; done"];
+
+/// RULE: the same rule, on the cluster a client BUILDS rather than the bare one above —
+/// created with nothing beyond the required members, so it bootstraps the default
+/// networking add-ons whose own pods the plugin has already addressed on the nodes, and
+/// with a node group of MORE THAN ONE node. A pod such a client creates there still
+/// reports an address Amazon EC2 holds as a SECONDARY private address of an interface the
+/// plugin attached to the node that took it, inside that node's own subnet, which is
+/// neither the node's own address nor one any other pod of the cluster holds.
+///
+/// Why it is a row of its own: a cluster that runs no pod of its own is the one case where
+/// nothing else has taken an address of the node first, and that is not the cluster a
+/// client gets from `CreateCluster`.
+#[test]
+fn a_pod_of_the_cluster_a_client_builds_is_addressed_on_its_nodes_plugin_interface() {
+    std::thread::Builder::new()
+        .name("eks-pod-address-bootstrapped".to_string())
+        .stack_size(BOOT_STACK_SIZE)
+        .spawn(|| {
+            let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
+            let mut router = build_router(engine);
+            router.set_request_authentication(false);
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .enable_time()
+                .build()
+                .expect("a current-thread runtime");
+
+            let subnets = default_subnets(&router, &runtime);
+            let cluster = "pod-address-bootstrapped";
+            let created = eks(
+                &router,
+                &runtime,
+                "POST",
+                "/clusters",
+                Some(cluster_body(cluster, &subnets)),
+            );
+            assert_eq!(
+                created.status, 200,
+                "setup: the cluster must be created, got {created:?} ({})",
+                created.message()
+            );
+            let active = read_until(
+                "the cluster to reach ACTIVE with its API server address published",
+                || eks(&router, &runtime, "GET", &format!("/clusters/{cluster}"), None),
+                |answer| {
+                    answer.body["cluster"]["status"] == json!("ACTIVE")
+                        && answer.body["cluster"]["endpoint"].is_string()
+                },
+            );
+            let endpoint = active.body["cluster"]["endpoint"]
+                .as_str()
+                .expect("the published API server address")
+                .to_string();
+
+            // A NODE GROUP OF TWO NODES, which is what a client that wants a workload's
+            // replicas spread over nodes creates.
+            let nodegroup = eks(
+                &router,
+                &runtime,
+                "POST",
+                &format!("/clusters/{cluster}/node-groups"),
+                Some(json!({
+                    "nodegroupName": NODEGROUP,
+                    "nodeRole": role_arn("eksNodeRole"),
+                    "subnets": subnets,
+                    "scalingConfig": { "minSize": 2, "maxSize": 2, "desiredSize": 2 },
+                })),
+            );
+            assert_eq!(
+                nodegroup.status, 200,
+                "setup: the node group must be created, got {nodegroup:?} ({})",
+                nodegroup.message()
+            );
+            read_until(
+                "the node group to reach ACTIVE",
+                || {
+                    eks(
+                        &router,
+                        &runtime,
+                        "GET",
+                        &format!("/clusters/{cluster}/node-groups/{NODEGROUP}"),
+                        None,
+                    )
+                },
+                |answer| answer.body["nodegroup"]["status"] == json!("ACTIVE"),
+            );
+            let nodes = api_until(
+                &runtime,
+                &endpoint,
+                "the cluster to report both nodes its node group launched",
+                "/api/v1/nodes",
+                |body| {
+                    body["items"]
+                        .as_array()
+                        .is_some_and(|items| items.len() == 2)
+                },
+            );
+
+            // THE POD a client creates, which the cluster places on one of those nodes and
+            // the plugin addresses.
+            let created = k8s(
+                &runtime,
+                &endpoint,
+                "the client's pod",
+                "POST",
+                "/api/v1/namespaces/default/pods",
+                Some(&json!({
+                    "metadata": { "name": "addressed-app-client" },
+                    "spec": {
+                        "containers": [{
+                            "name": "app",
+                            "image": IMAGE,
+                            "command": RUNNING_PROGRAM,
+                        }],
+                    },
+                })),
+            );
+            assert_eq!(
+                created.status, 201,
+                "the pod must be admitted, got {created:?}"
+            );
+            let addressed = api_until(
+                &runtime,
+                &endpoint,
+                "the cluster to report the pod running with an address",
+                "/api/v1/namespaces/default/pods/addressed-app-client",
+                |body| {
+                    body["status"]["phase"] == json!("Running")
+                        && body["status"]["podIP"].is_string()
+                },
+            );
+            let address = addressed["status"]["podIP"]
+                .as_str()
+                .expect("the address the pod reports")
+                .to_string();
+            let placed_on = addressed["spec"]["nodeName"]
+                .as_str()
+                .unwrap_or_else(|| panic!("the pod must name the node it runs on, got {addressed}"))
+                .to_string();
+            let node = nodes["items"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+                .iter()
+                .find(|node| node["metadata"]["name"] == json!(placed_on))
+                .unwrap_or_else(|| {
+                    panic!("the node {placed_on:?} the pod names must be one of {nodes}")
+                })
+                .clone();
+            let instance_id = node_instance_id(&node);
+            let internal_ip = node_internal_ip(&node);
+
+            // AMAZON EC2 HOLDS IT as a secondary address of the interface the plugin
+            // attached to that node, inside the node's own subnet.
+            let plugin = plugin_interface(&router, &runtime, "the client's pod", &instance_id);
+            let block = subnet_block(&router, &runtime, &plugin.subnet_id);
+            assert_eq!(
+                plugin.addresses.get(&address),
+                Some(&false),
+                "the pod's address ({address}) must be a secondary address of the interface \
+                 the plugin attached to {instance_id}, got {plugin:?}"
+            );
+            assert!(
+                block_contains(&block, &address),
+                "the pod's address must lie inside the node's subnet block {block}, got \
+                 {address:?}"
+            );
+            assert_ne!(
+                address, internal_ip,
+                "the pod must not be given the node's own address, got {address:?}"
+            );
+            let own = own_interface(
+                &router,
+                &runtime,
+                "the client's pod",
+                &instance_id,
+                &internal_ip,
+            );
+            assert_eq!(
+                own.addresses,
+                BTreeMap::from([(internal_ip.clone(), true)]),
+                "the node's own interface still holds its own address alone, got {own:?}"
+            );
+
+            // AND NO OTHER POD OF THE CLUSTER HOLDS IT: the pods the cluster bootstrapped
+            // for itself are addressed out of the same subnet, and none of them was given
+            // this address.
+            let mut held = pod_addresses(
+                &runtime,
+                &endpoint,
+                "the client's namespace",
+                "default",
+                "",
+            );
+            held.extend(pod_addresses(
+                &runtime,
+                &endpoint,
+                "the namespace the cluster bootstraps its own workloads into",
+                "kube-system",
+                "",
+            ));
+            let shared: Vec<&String> = held
+                .iter()
+                .filter(|(name, _)| name.as_str() != "addressed-app-client")
+                .filter(|(_, pod_address)| pod_address.as_deref() == Some(address.as_str()))
+                .map(|(name, _)| name)
+                .collect();
+            assert!(
+                shared.is_empty(),
+                "no other pod of the cluster may hold {address:?}, got {shared:?} among {held:?}"
+            );
+        })
+        .expect("spawn the eks bootstrapped pod-address thread")
+        .join()
+        .expect("the eks bootstrapped pod-address thread");
+}
+
 /// Poll until the workload's replicas are exactly `wanted` and each of them holds an
 /// address, and answer them by name.
 ///
@@ -752,7 +977,7 @@ fn loop_until_addressed(
 ) -> BTreeMap<String, String> {
     let what = format!("{wanted} addressed replica(s) of the workload");
     for _ in 0..POLLS {
-        let held = pod_addresses(runtime, endpoint, &what, "addressed-app-");
+        let held = pod_addresses(runtime, endpoint, &what, "default", "addressed-app-");
         if held.len() == wanted && held.values().all(Option::is_some) {
             return held
                 .into_iter()
@@ -763,6 +988,6 @@ fn loop_until_addressed(
     }
     panic!(
         "expected {what}; the workload's pods are {:?}",
-        pod_addresses(runtime, endpoint, &what, "addressed-app-")
+        pod_addresses(runtime, endpoint, &what, "default", "addressed-app-")
     );
 }

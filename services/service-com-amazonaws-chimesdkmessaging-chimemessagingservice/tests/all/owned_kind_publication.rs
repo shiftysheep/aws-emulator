@@ -70,6 +70,11 @@ impl Emulator {
         // The app instance these cases address exists, because an operation addressed in an app
         // instance's scope is answered only against the app instance the family holds.
         crate::channel_messaging::publish_app_instance(&engine, APP_INSTANCE);
+        // The identity [`BEARER`] names EXISTS: a create records its caller as the channel's
+        // creator and as its first participant, so the bearer is registered the way Chime SDK
+        // Identity registers an identity it creates
+        // ([`crate::channel_membership::publish_identities`]).
+        crate::channel_membership::publish_identities(&engine, &[BEARER]);
         let mut router = MultiServiceRouter::new();
         router
             .set_request_authentication(false)

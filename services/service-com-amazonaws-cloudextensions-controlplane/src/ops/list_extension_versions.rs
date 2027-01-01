@@ -174,9 +174,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // identifier that set does not hold names no extension whatever its spelling, which
         // is the reading `GetExtension` gives the same label.
         if let Some(refusal) = crate::state::field_refusal(vec![
-            crate::state::VERSION_SELECTOR_FILTER.violation_in(input.version_selector.as_deref()),
-            crate::state::MAX_RESULTS.violation_in(input.max_results),
-            crate::state::NEXT_TOKEN.violation_in(input.next_token.as_deref()),
+            crate::state::VERSION_SELECTOR_FILTER.violations_in(input.version_selector.as_deref()),
+            crate::state::MAX_RESULTS.violations_in(input.max_results),
+            crate::state::NEXT_TOKEN.violations_in(input.next_token.as_deref()),
         ]) {
             return Err(ListExtensionVersionsErrorModeled::ValidationException(refusal).into());
         }

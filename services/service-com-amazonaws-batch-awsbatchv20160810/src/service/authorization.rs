@@ -49,17 +49,33 @@
 //! ARN — and is allowed only when every item it lists is, which is what makes a policy
 //! granting the per-item action serve the singular and the bulk call alike.
 //!
-//! The resource is the one the REQUEST addresses ([`addressed_arn_of`]): the ARN of this
+//! The resources are the ones the REQUEST addresses ([`addressed_arns_of`]): the ARNs of this
 //! service it names — the whole ARN the tagging surface binds as its one path label
-//! (`/v1/tags/{resourceArn}`), else the ARN of what an input member the model binds a
+//! (`/v1/tags/{resourceArn}`), else the ARN of what EACH input member the model binds a
 //! resource identifier to names ([`ARN_MEMBERS`]), built by this service's OWN ARN builders
-//! for a member that gives a NAME (every such member documents "the name or the ARN", and
-//! none of this service's ARNs carries a minted suffix, so the ARN a name resolves to is
-//! computable from the request) — and [`ANY_RESOURCE`], the resource IAM writes for a
-//! request that addresses no single resource of its own, for everything else. Taking it from
-//! the request rather than from a stored record is what keeps the decision independent of
-//! whether that resource exists, which is also what keeps a refused call from telling an
-//! unauthorized caller whether it does.
+//! for a member that gives a NAME (every such member documents "the name or the ARN") — and
+//! [`ANY_RESOURCE`], the resource IAM writes for a request that addresses no single resource
+//! of its own, for everything else. A request that addresses SEVERAL resources of this
+//! service asks for its action on EVERY one of them and is served only when the policies in
+//! force cover each: `SubmitJob` names both the queue it submits to and the job definition
+//! the job is to run, so a grant covering only one of the two does not admit the submission.
+//!
+//! A `jobDefinition` reference addresses one REVISION, which is what a submission runs and
+//! what the ARN of a job definition carries (`.../job-definition/<name>:<revision>`): the ARN
+//! the reference already spells, the ARN of the `<name>:<revision>` short form it gives, or —
+//! for a reference naming no revision, which names "the latest active revision"
+//! (`SubmitJob$jobDefinition`) — the ARN of the revision this service resolves it to. A grant
+//! written on `job-definition/<name>` with no revision suffix therefore covers no submission
+//! at all, and one written on `job-definition/<name>:*` covers every revision of that name
+//! and no other name.
+//!
+//! Taking the ARN from the request rather than from a stored record is what keeps the
+//! decision independent of whether that resource exists, which is also what keeps a refused
+//! call from telling an unauthorized caller whether it does — so a reference that names its
+//! revision is composed from the request alone, and only one that names NO revision is
+//! resolved through this service's own store, there being no revision in the request to
+//! judge. A reference no stored revision answers to addresses none, and the operation itself
+//! refuses it.
 //!
 //! A request that addresses no single resource — a collection read, a create whose input
 //! names only the resource it is about to make — is judged against [`ANY_RESOURCE`], and for
@@ -142,14 +158,21 @@ enum Addressed {
     /// `crate::state::service_job_arn`) and a container job's on every other
     /// (`crate::state::job_arn`).
     JobId,
-    /// A member that only ever carries an ARN — a quota share's own ARN, and a job
-    /// definition reference, whose ARN carries the revision a bare name does not name — so
-    /// a value that is not one addresses no single resource.
+    /// A member that only ever carries an ARN — a quota share's own ARN — so a value that is
+    /// not one addresses no single resource.
     ArnOnly,
+    /// One job-definition REVISION, which is what a `jobDefinition` reference addresses and
+    /// what such an ARN carries (`crate::state::job_definition_arn`): the revision the
+    /// reference names, or the one this service resolves a reference naming none to
+    /// ([`job_definition_arn_of`]).
+    JobDefinition,
 }
 
 /// The input members this model binds a resource identifier to, in the order a request is
-/// read for one, each with how the ARN of what it names is built.
+/// read for them, each with how the ARN of what it names is built.
+///
+/// EVERY one a request carries is read, not just the first: a request naming several
+/// resources of this service addresses all of them, and asks for its action on each.
 ///
 /// Source: this model's own inputs (`smithy_query(query="operation",operation="…")`) —
 /// `jobQueue` (the submits, the snapshot, a quota share's parent queue), `jobId` (the job a
@@ -166,7 +189,7 @@ enum Addressed {
 const ARN_MEMBERS: &[(&str, Addressed)] = &[
     ("jobQueue", Addressed::JobQueue),
     ("jobId", Addressed::JobId),
-    ("jobDefinition", Addressed::ArnOnly),
+    ("jobDefinition", Addressed::JobDefinition),
     ("computeEnvironment", Addressed::ComputeEnvironment),
     ("serviceEnvironment", Addressed::ServiceEnvironment),
     ("schedulingPolicyArn", Addressed::SchedulingPolicy),
@@ -249,8 +272,18 @@ pub fn action_prefix<'ctx>(ctx: &'ctx OperationContext<'_>) -> &'ctx str {
     ctx.identity().signing_name()
 }
 
-/// The ARN of the resource a request to `operation` addresses, read off its `path` and its
-/// `body` alone, and `None` for one that addresses no single resource.
+/// How a `jobDefinition` reference that names NO revision is resolved to the ARN of the
+/// revision a submission under it would run.
+///
+/// Such a reference names "the latest active revision" (`SubmitJob$jobDefinition`), which is
+/// the one value no request spells out, so it is the one the gate asks this service's own
+/// store for ([`decide`] hands it the store's answer). `None` for a reference no stored
+/// revision answers to, which addresses no revision at all.
+type ResolvedRevision<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// Every ARN of this service a request to `operation` addresses, read off its `path` and its
+/// `body` alone, in the order the members are read ([`ARN_MEMBERS`]), and empty for a request
+/// that addresses no single resource.
 ///
 /// The tagging surface carries it as its one path label, decoded the way the codec that
 /// deserializes the request decodes it ([`::service_common::percent_decode_path_label`]), so
@@ -259,23 +292,43 @@ pub fn action_prefix<'ctx>(ctx: &'ctx OperationContext<'_>) -> &'ctx str {
 ///
 /// Decided from values rather than from a live request: the request is where the vendor, the
 /// Region, the path and the body come from, and nothing else about it matters here.
-fn addressed_arn_of(
+fn addressed_arns_of(
     vendor: &str,
     region: &str,
     operation: &str,
     path: &str,
     body: &[u8],
-) -> Option<String> {
+    resolved_revision: ResolvedRevision<'_>,
+) -> Vec<String> {
     if let Some(label) = path.strip_prefix(TAGS_PATH_PREFIX) {
         let arn = ::service_common::percent_decode_path_label(label);
-        return ::service_common::arn::is_resource_arn_of(&arn, vendor).then_some(arn);
+        return ::service_common::arn::is_resource_arn_of(&arn, vendor)
+            .then_some(arn)
+            .into_iter()
+            .collect();
     }
-    let document: ::serde_json::Value = ::serde_json::from_slice(body).ok()?;
-    let members = document.as_object()?;
-    ARN_MEMBERS.iter().find_map(|(member, addressed)| {
-        let value = members.get(*member).and_then(::serde_json::Value::as_str)?;
-        arn_of_value(vendor, region, operation, *addressed, value)
-    })
+    let Ok(document) = ::serde_json::from_slice::<::serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    let Some(members) = document.as_object() else {
+        return Vec::new();
+    };
+    let mut addressed = Vec::new();
+    for (member, builder) in ARN_MEMBERS {
+        let Some(value) = members.get(*member).and_then(::serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(arn) = arn_of_value(vendor, region, operation, *builder, value, resolved_revision)
+        else {
+            continue;
+        };
+        // Two members of one request can name the same resource; the caller is asked about it
+        // once.
+        if !addressed.contains(&arn) {
+            addressed.push(arn);
+        }
+    }
+    addressed
 }
 
 /// The ARN of the resource `value` names at a member that addresses `addressed`: the value
@@ -292,12 +345,18 @@ fn arn_of_value(
     operation: &str,
     addressed: Addressed,
     value: &str,
+    resolved_revision: ResolvedRevision<'_>,
 ) -> Option<String> {
+    // A job-definition reference is read for the REVISION it addresses before it is read as an
+    // ARN, because an ARN that names no revision names no revision of its own either.
+    if addressed == Addressed::JobDefinition {
+        return job_definition_arn_of(vendor, region, value, resolved_revision);
+    }
     if ::service_common::arn::is_resource_arn_of(value, vendor) {
         return Some(value.to_string());
     }
     let minted = match addressed {
-        Addressed::ArnOnly => return None,
+        Addressed::ArnOnly | Addressed::JobDefinition => return None,
         Addressed::JobQueue => crate::state::job_queue_arn(region, value),
         Addressed::ComputeEnvironment => crate::state::compute_environment_arn(region, value),
         Addressed::ServiceEnvironment => crate::state::service_environment_arn(region, value),
@@ -311,14 +370,41 @@ fn arn_of_value(
     Some(minted)
 }
 
+/// The ARN of the job-definition REVISION `reference` addresses, in each form a `jobDefinition`
+/// member accepts — "definition-name, definition-name:revision, or the Amazon Resource Name
+/// (ARN) for the job definition, with or without the revision"
+/// (`smithy_query(query="doc",shape="SubmitJobRequest",member="jobDefinition")`).
+///
+/// A reference that NAMES its revision is composed from the request alone: the ARN it already
+/// spells, or the one this service mints for the `<name>:<revision>` it gives. A reference
+/// naming no revision names the latest active revision, which only the store knows
+/// ([`ResolvedRevision`]) — and `None` when no stored revision answers to it, because then the
+/// request addresses no revision of this service at all and the operation refuses it for that.
+fn job_definition_arn_of(
+    vendor: &str,
+    region: &str,
+    reference: &str,
+    resolved_revision: ResolvedRevision<'_>,
+) -> Option<String> {
+    let Some(revision) = crate::state::job_definition_reference_revision(reference) else {
+        return resolved_revision(reference);
+    };
+    if ::service_common::arn::is_resource_arn_of(reference, vendor) {
+        return Some(reference.to_string());
+    }
+    let name = crate::state::job_definition_reference_name(reference);
+    (!name.is_empty()).then(|| crate::state::job_definition_arn(region, name, revision))
+}
+
 /// Every `(operation, resource)` this request has to be authorized for, in the order the
-/// request states them: ONE pair for an ordinary operation — its own action against the
-/// resource it addresses ([`addressed_arn_of`]) — and one pair PER ITEM for a bulk operation,
-/// each carrying the per-item action and that item's own ARN ([`BULK_OPERATIONS`]).
+/// request states them: one pair PER RESOURCE an ordinary operation addresses — its own action
+/// against each ([`addressed_arns_of`]) — and one pair PER ITEM for a bulk operation, each
+/// carrying the per-item action and that item's own ARN ([`BULK_OPERATIONS`]).
 fn judged_actions(
     ctx: &OperationContext<'_>,
     operation: &str,
     req: &RtRequest,
+    resolved_revision: ResolvedRevision<'_>,
 ) -> Vec<(String, String)> {
     judged_actions_of(
         action_prefix(ctx),
@@ -326,26 +412,38 @@ fn judged_actions(
         operation,
         ::service_common::request_path(req.uri()),
         req.body().bytes().unwrap_or_default(),
+        resolved_revision,
     )
 }
 
 /// What [`judged_actions`] decides, from the request's vendor, Region, operation, `path` and
-/// `body` alone — split out for the same reason [`addressed_arn_of`] is.
+/// `body` alone — split out for the same reason [`addressed_arns_of`] is.
 fn judged_actions_of(
     vendor: &str,
     region: &str,
     operation: &str,
     path: &str,
     body: &[u8],
+    resolved_revision: ResolvedRevision<'_>,
 ) -> Vec<(String, String)> {
     let Some((_, item_operation, member, addressed)) =
         BULK_OPERATIONS.iter().find(|(bulk, ..)| *bulk == operation)
     else {
-        return vec![(
-            operation.to_string(),
-            addressed_arn_of(vendor, region, operation, path, body)
-                .unwrap_or_else(|| ANY_RESOURCE.to_string()),
-        )];
+        let resources = addressed_arns_of(
+            vendor,
+            region,
+            operation,
+            path,
+            body,
+            resolved_revision,
+        );
+        if resources.is_empty() {
+            return vec![(operation.to_string(), ANY_RESOURCE.to_string())];
+        }
+        return resources
+            .into_iter()
+            .map(|resource| (operation.to_string(), resource))
+            .collect();
     };
     let items: Vec<(String, String)> = listed_items(body, member)
         .into_iter()
@@ -355,8 +453,9 @@ fn judged_actions_of(
         // past the bound can be acted on whatever the decision about it would have been.
         .take(crate::state::limits::MAX_BULK_JOBS)
         .map(|value| {
-            let resource = arn_of_value(vendor, region, item_operation, *addressed, &value)
-                .unwrap_or_else(|| ANY_RESOURCE.to_string());
+            let resource =
+                arn_of_value(vendor, region, item_operation, *addressed, &value, resolved_revision)
+                    .unwrap_or_else(|| ANY_RESOURCE.to_string());
             ((*item_operation).to_string(), resource)
         })
         .collect();
@@ -406,7 +505,17 @@ pub fn decide<Eng: Send + Sync + 'static>(
 ) -> Option<Denial> {
     let caller = caller(engine, ctx);
     let prefix = action_prefix(ctx);
-    judged_actions(ctx, operation, req)
+    // The ONE store lookup this gate makes about a resource: the revision a job-definition
+    // reference that names none resolves to, which the request does not carry (see the module
+    // docs). It reads the stored revision's own ARN — the very value `DescribeJobDefinitions`
+    // reports and a submit records — and writes nothing.
+    let resolved_revision = |reference: &str| {
+        let state = crate::state::service_state(engine)?;
+        let held = state.lock();
+        held.job_definition(reference)
+            .map(|definition| definition.job_definition_arn.clone())
+    };
+    judged_actions(ctx, operation, req, &resolved_revision)
         .into_iter()
         .find_map(|(action_operation, resource)| {
             authorize_caller(&caller, &format!("{prefix}:{action_operation}"), &resource).err()
@@ -707,11 +816,29 @@ mod tests {
         }
     }
 
-    /// RULE: the resource a request is judged against is the ARN of the resource it
-    /// addresses — the tagging surface's path label, the ARN an input member carries, or the
-    /// ARN this service's own builders give the NAME or job id such a member names — and the
-    /// any-resource wildcard for a request that addresses none, including one carrying an ARN
-    /// at a member the input shape does not declare.
+    /// The name the revision pool below is stored under, and the revision a reference naming
+    /// none resolves to for it.
+    const STORED_NAME: &str = "probed";
+    const LATEST_ACTIVE_REVISION: i32 = 7;
+
+    /// The one store lookup the gate makes, stubbed: the ARN of the revision a reference
+    /// naming none resolves to — [`LATEST_ACTIVE_REVISION`] of [`STORED_NAME`], and nothing
+    /// for any other name, as a store holding that one revision answers.
+    fn resolved_revision_stub(region: &str) -> impl Fn(&str) -> Option<String> + '_ {
+        move |reference: &str| {
+            (crate::state::job_definition_reference_name(reference) == STORED_NAME).then(|| {
+                crate::state::job_definition_arn(region, STORED_NAME, LATEST_ACTIVE_REVISION)
+            })
+        }
+    }
+
+    /// RULE: a request is judged against EVERY resource of this service it addresses — the
+    /// tagging surface's path label, the ARN an input member carries, or the ARN this
+    /// service's own builders give the NAME or job id such a member names, all of them for a
+    /// request naming several — and against nothing for a request that addresses none,
+    /// including one carrying an ARN at a member the input shape does not declare. A
+    /// `jobDefinition` reference addresses one REVISION: the one it names, or the one a
+    /// reference naming none resolves to.
     #[test]
     fn the_judged_resource_is_the_arn_the_request_addresses() {
         let account = ::engine::emulator_account_id();
@@ -720,130 +847,182 @@ mod tests {
         let definition = format!("arn:aws:batch:{region}:{account}:job-definition/probed:1");
         let share = format!("arn:aws:batch:{region}:{account}:job-queue/probed/quota-share/qs");
         let job_id = "7f1d2c3b-4a59-4e6f-8a0b-1c2d3e4f5a6b";
+        let latest =
+            crate::state::job_definition_arn(region, STORED_NAME, LATEST_ACTIVE_REVISION);
         // Another queue of this account, which no row's request addresses: a decoy an
         // unmodelled member carries.
         let elsewhere = format!("arn:aws:batch:{region}:{account}:job-queue/elsewhere");
-        // (case, the operation, the path, the body, the resource it addresses)
-        let rows: Vec<(&str, &str, String, String, String)> = vec![
+        // (case, the operation, the path, the body, the resources it addresses)
+        let rows: Vec<(&str, &str, String, String, Vec<String>)> = vec![
             (
                 "a submit naming its queue by ARN",
                 "SubmitServiceJob",
                 "/v1/submitservicejob".to_string(),
                 ::serde_json::json!({"jobQueue": queue, "jobName": "j"}).to_string(),
-                queue.clone(),
+                vec![queue.clone()],
             ),
             (
                 "a submit naming its queue by name",
                 "SubmitServiceJob",
                 "/v1/submitservicejob".to_string(),
                 ::serde_json::json!({"jobQueue": "probed", "jobName": "j"}).to_string(),
-                queue.clone(),
+                vec![queue.clone()],
             ),
             (
                 "a submit naming only its definition by ARN",
                 "SubmitJob",
                 "/v1/submitjob".to_string(),
                 ::serde_json::json!({"jobDefinition": definition}).to_string(),
-                definition.clone(),
+                vec![definition.clone()],
+            ),
+            (
+                "a submit naming both its queue and its definition",
+                "SubmitJob",
+                "/v1/submitjob".to_string(),
+                ::serde_json::json!({"jobQueue": "probed", "jobDefinition": "probed:3"})
+                    .to_string(),
+                vec![
+                    queue.clone(),
+                    crate::state::job_definition_arn(region, STORED_NAME, 3),
+                ],
+            ),
+            (
+                "a submit naming its definition by the short form",
+                "SubmitJob",
+                "/v1/submitjob".to_string(),
+                ::serde_json::json!({"jobDefinition": "probed:2"}).to_string(),
+                vec![crate::state::job_definition_arn(region, STORED_NAME, 2)],
+            ),
+            (
+                "a submit naming its definition by a bare name, which resolves to a revision",
+                "SubmitJob",
+                "/v1/submitjob".to_string(),
+                ::serde_json::json!({"jobDefinition": STORED_NAME}).to_string(),
+                vec![latest.clone()],
+            ),
+            (
+                "a submit naming its definition by an ARN carrying no revision",
+                "SubmitJob",
+                "/v1/submitjob".to_string(),
+                ::serde_json::json!({
+                    "jobDefinition":
+                        format!("arn:aws:batch:{region}:{account}:job-definition/{STORED_NAME}"),
+                })
+                .to_string(),
+                vec![latest.clone()],
+            ),
+            (
+                "a submit naming a definition no stored revision answers to",
+                "SubmitJob",
+                "/v1/submitjob".to_string(),
+                ::serde_json::json!({"jobQueue": "probed", "jobDefinition": "absent"}).to_string(),
+                vec![queue.clone()],
             ),
             (
                 "a quota share addressed by ARN",
                 "DescribeQuotaShare",
                 "/v1/describequotashare".to_string(),
                 ::serde_json::json!({"quotaShareArn": share}).to_string(),
-                share.clone(),
+                vec![share.clone()],
             ),
             (
                 "a service-job termination, addressing its job by id",
                 "TerminateServiceJob",
                 "/v1/terminateservicejob".to_string(),
                 ::serde_json::json!({"jobId": job_id, "reason": "r"}).to_string(),
-                crate::state::service_job_arn(region, job_id),
+                vec![crate::state::service_job_arn(region, job_id)],
             ),
             (
                 "a container-job termination, addressing its job by id",
                 "TerminateJob",
                 "/v1/terminatejob".to_string(),
                 ::serde_json::json!({"jobId": job_id, "reason": "r"}).to_string(),
-                crate::state::job_arn(region, job_id),
+                vec![crate::state::job_arn(region, job_id)],
             ),
             (
                 "a compute environment addressed by name",
                 "UpdateComputeEnvironment",
                 "/v1/updatecomputeenvironment".to_string(),
                 ::serde_json::json!({"computeEnvironment": "ce-probed"}).to_string(),
-                crate::state::compute_environment_arn(region, "ce-probed"),
+                vec![crate::state::compute_environment_arn(region, "ce-probed")],
             ),
             (
                 "a scheduling policy addressed by its own member",
                 "DeleteSchedulingPolicy",
                 "/v1/deleteschedulingpolicy".to_string(),
                 ::serde_json::json!({"arn": "sp-probed"}).to_string(),
-                crate::state::scheduling_policy_arn(region, "sp-probed"),
+                vec![crate::state::scheduling_policy_arn(region, "sp-probed")],
             ),
             (
                 "a tagging read, whose label is the whole ARN",
                 "ListTagsForResource",
                 format!("/v1/tags/{}", queue.replace(':', "%3A").replace('/', "%2F")),
                 String::new(),
-                queue.clone(),
+                vec![queue.clone()],
             ),
             (
                 "a tagging read of another vendor's ARN",
                 "ListTagsForResource",
                 "/v1/tags/arn%3Aaws%3Asqs%3Aus-east-1%3A000000000000%3Aq".to_string(),
                 String::new(),
-                ANY_RESOURCE.to_string(),
+                Vec::new(),
             ),
             (
                 "an unmodelled member carrying an ARN of this service",
                 "ListJobs",
                 "/v1/listjobs".to_string(),
                 ::serde_json::json!({"AAA": elsewhere}).to_string(),
-                ANY_RESOURCE.to_string(),
+                Vec::new(),
             ),
             (
                 "an unmodelled member beside the bound one",
                 "ListJobs",
                 "/v1/listjobs".to_string(),
                 ::serde_json::json!({"AAA": elsewhere, "jobQueue": queue}).to_string(),
-                queue.clone(),
+                vec![queue.clone()],
             ),
             (
                 "a request carrying no member at all",
                 "DescribeJobQueues",
                 "/v1/describejobqueues".to_string(),
                 "{}".to_string(),
-                ANY_RESOURCE.to_string(),
+                Vec::new(),
             ),
             (
                 "a request naming only a collection",
                 "DescribeJobQueues",
                 "/v1/describejobqueues".to_string(),
                 ::serde_json::json!({"jobQueues": [queue]}).to_string(),
-                ANY_RESOURCE.to_string(),
+                Vec::new(),
             ),
             (
                 "a body that is not a JSON object",
                 "DescribeJobQueues",
                 "/v1/describejobqueues".to_string(),
                 "[]".to_string(),
-                ANY_RESOURCE.to_string(),
+                Vec::new(),
             ),
             (
                 "a body that is not JSON",
                 "DescribeJobQueues",
                 "/v1/describejobqueues".to_string(),
                 "not-json".to_string(),
-                ANY_RESOURCE.to_string(),
+                Vec::new(),
             ),
         ];
+        let resolved = resolved_revision_stub(region);
         for (case, operation, path, body, expected) in rows {
-            let actual = addressed_arn_of(VENDOR, region, operation, &path, body.as_bytes())
-                .unwrap_or_else(|| ANY_RESOURCE.to_string());
+            let actual = addressed_arns_of(
+                VENDOR,
+                region,
+                operation,
+                &path,
+                body.as_bytes(),
+                &resolved,
+            );
             assert_eq!(
                 actual, expected,
-                "case {case:?}: expected the judged resource {expected:?}, got {actual:?}"
+                "case {case:?}: expected the judged resources {expected:?}, got {actual:?}"
             );
         }
     }
@@ -926,10 +1105,35 @@ mod tests {
                 ::serde_json::json!({"jobQueues": ["probed"]}).to_string(),
                 vec![("DescribeJobQueues", ANY_RESOURCE.to_string())],
             ),
+            (
+                "a submit, judged once per resource it addresses",
+                "SubmitJob",
+                ::serde_json::json!({
+                    "jobName": "j",
+                    "jobQueue": "probed",
+                    "jobDefinition": format!("{STORED_NAME}:4"),
+                })
+                .to_string(),
+                vec![
+                    ("SubmitJob", crate::state::job_queue_arn(region, "probed")),
+                    (
+                        "SubmitJob",
+                        crate::state::job_definition_arn(region, STORED_NAME, 4),
+                    ),
+                ],
+            ),
         ];
+        let resolved = resolved_revision_stub(region);
         for (case, operation, body, expected) in rows {
             let path = format!("/v1/{}", operation.to_lowercase());
-            let actual = judged_actions_of(VENDOR, region, operation, &path, body.as_bytes());
+            let actual = judged_actions_of(
+                VENDOR,
+                region,
+                operation,
+                &path,
+                body.as_bytes(),
+                &resolved,
+            );
             let expected: Vec<(String, String)> = expected
                 .into_iter()
                 .map(|(operation, resource)| (operation.to_string(), resource))
@@ -951,6 +1155,7 @@ mod tests {
             "TerminateServiceJobs",
             "/v1/terminateservicejobs",
             body.as_bytes(),
+            &resolved,
         );
         assert_eq!(
             judged.len(),

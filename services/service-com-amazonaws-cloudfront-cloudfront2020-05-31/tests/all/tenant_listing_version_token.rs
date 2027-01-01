@@ -19,6 +19,16 @@
 //! The wire harness is [`crate::distribution_lifecycle`]'s, the listing
 //! [`crate::distribution_tenants_list`]'s, and the mutations are reached through the suites
 //! that own them, so nothing here grows a second copy of either.
+//!
+//! The replay key
+//! `cloudfront|ListDistributionTenants|2xx->2xx|$.ListDistributionTenantsResult.DistributionTenantList.DistributionTenantSummary.ETag`
+//! stays reported against the recording and is NOT evidence against this rule: what a recorded
+//! run compares there is the literal token that run's service minted, a value GENERATED per run,
+//! and this step is the first one to publish a tenant's token in a response BODY at all (every
+//! earlier publication of it is an `ETag` header), so nothing in that fixture can correlate the
+//! two. What the rule requires — the form of the token, and that the token a listing publishes is
+//! the tenant's current version and nothing else — is what this suite and its two neighbours
+//! assert.
 
 use std::collections::BTreeMap;
 

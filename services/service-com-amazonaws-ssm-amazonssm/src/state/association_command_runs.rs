@@ -264,6 +264,12 @@ fn owed_association_commands(
         if run.nodes.is_empty() || now < run.started_at {
             continue;
         }
+        // A run a CLOSED Change Calendar gated was not performed at all
+        // ([`super::associations::AssociationRunRecord::gated_by_calendar`]), so nothing is
+        // sent for it: the document was applied on none of the nodes it would have reached.
+        if run.gated_by_calendar {
+            continue;
+        }
         let held = run
             .command_id
             .as_deref()

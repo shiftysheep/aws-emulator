@@ -184,16 +184,8 @@ fn bindings() -> Vec<Bound> {
 /// the code goes on answering a row — a code AWS publishes a quota under that resolved
 /// nothing would make a quota that exists in AWS look nonexistent.
 const MOVED_ONTO: &[(&str, &str, &str)] = &[
-    (
-        "sns",
-        "L-7E62C088",
-        "DeletePlatformApplication Transactions per Second",
-    ),
-    (
-        "sns",
-        "L-9D5EC8F7",
-        "PublishBatch Transactions per Second",
-    ),
+    ("workspaces", "L-0E312A12", "WorkSpaces Images"),
+    ("cassandra", "L-29E90199", "Max number of tags per resource"),
 ];
 
 /// The quota NAMES these catalogs publish under NO code: the planes a binding above
@@ -202,6 +194,8 @@ const MOVED_ONTO: &[(&str, &str, &str)] = &[
 const UNPUBLISHED: &[(&str, &str)] = &[
     ("workspaces", "Connection aliases per account"),
     ("workspaces", "Rate of DescribeTags requests"),
+    ("workspaces", "Rate of DescribeIpGroups requests"),
+    ("sns", "PublishBatch Transactions per Second"),
 ];
 
 /// The table spans the classes the rule generalises over, so no row can be dropped without

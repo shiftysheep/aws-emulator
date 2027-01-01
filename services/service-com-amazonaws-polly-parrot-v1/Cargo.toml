@@ -11,6 +11,13 @@ build = "build.rs"
 # hand-authored `StartSpeechSynthesisStream` needs, plus the shared request-path
 # reader that routes it.
 service-common = { path = "../common" }
+# The STS store, for the identity an access key id speaks for: the principal
+# `sts:GetCallerIdentity` answers for the credentials a request signed with
+# (`crate::service::authorization`).
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# The IAM store, for the identity-based policy documents in force on that principal, which
+# are what decides whether a request may perform the action it asks for.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 engine = { workspace = true }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }

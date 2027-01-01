@@ -14,8 +14,8 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-sqs-amazonsqs.json");
 /// The map type the two inputs that carry an `Attributes` map hold it in.
 ///
 /// Which of several faulty attributes such a request is refused for is read off a WALK of the map
-/// ([`crate::state::validate_attributes`]), and two names that fall in one slot of that walk are
-/// held in the order they arrived in, so the map a handler receives has to keep that order: both
+/// ([`crate::state::validate_attributes`]), and a write to a queue that already exists walks the
+/// entries in the order they arrived in, so the map a handler receives has to keep that order: both
 /// of this endpoint's request forms hand the codec one entry per entry read off the wire, in the
 /// order they are written there (a JSON object's members, `Attribute.N.Name`/`Attribute.N.Value`
 /// by index), so a map whose iteration follows insertion carries that order through to the

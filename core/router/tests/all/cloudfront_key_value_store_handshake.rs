@@ -92,7 +92,7 @@ fn element(body: &str, name: &str, case: &str) -> String {
 /// unreserved characters literal. An ARN carries `:` and `/`, both of which a non-greedy
 /// `@httpLabel` must arrive escaped — exactly as an AWS SDK sends it; an
 /// `application/x-www-form-urlencoded` component is escaped the same way, which is why
-/// `all/fis_execution_role_trust.rs` shares this one rather than writing a second copy.
+/// `all/fis_execution_role_permissions.rs` shares this one rather than writing a second copy.
 pub(crate) fn segment(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for byte in raw.bytes() {

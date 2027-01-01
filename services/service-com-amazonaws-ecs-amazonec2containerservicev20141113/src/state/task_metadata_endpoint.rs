@@ -135,7 +135,11 @@ pub fn container_metadata_uri(container: &ContainerRecord) -> String {
 }
 
 /// The id of one container's endpoint, as [`container_metadata_uri`] spells it into the path.
-fn container_metadata_id(container: &ContainerRecord) -> String {
+///
+/// `pub(super)` because the other endpoint the agent serves for that container carries the same
+/// id in its own address ([`super::task_protection_endpoint`]): the two are one container's
+/// endpoints, so neither may name it differently from the other.
+pub(super) fn container_metadata_id(container: &ContainerRecord) -> String {
     container.runtime_id.clone().unwrap_or_else(|| {
         container
             .container_arn
@@ -249,7 +253,14 @@ impl ServesHttp for TaskMetadataEndpoint {
 impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// The task and the container the ARN `container_arn` names, and `None` for a container
     /// this store does not hold — one whose task is gone.
-    fn container_of(&self, container_arn: &str) -> Option<(&TaskRecord, &ContainerRecord)> {
+    ///
+    /// `pub(super)` because the other endpoint the agent serves for that container resolves it
+    /// the same way ([`super::task_protection_endpoint`]): both are one container's endpoints,
+    /// so neither may resolve the container differently from the other.
+    pub(super) fn container_of(
+        &self,
+        container_arn: &str,
+    ) -> Option<(&TaskRecord, &ContainerRecord)> {
         self.tasks.values().find_map(|task| {
             task.containers
                 .iter()

@@ -11,11 +11,13 @@
 //! WHEN NO MASTER IS LISTENING the call is still ACCEPTED, as the operation's own docs
 //! state: "The offer is delivered as soon as the master is connected to the specified
 //! signaling channel… If the master is not connected to the signaling channel, redelivery
-//! requests are made until the message expires." So the offer is redelivered over the
-//! window [`DELIVERY_WAIT`] — a span this emulator chooses, held under the channel's own
-//! retention: its control-plane `SingleMasterConfiguration` `MessageTtlSeconds`, "the
-//! period of time (in seconds) a signaling channel retains undelivered messages before
-//! they are discarded", inside that member's modelled 5..120 range.
+//! requests are made until the message expires." So an offer no master was there to take is
+//! RETAINED by the channel ([`crate::state::retained_offer`]) and handed to the master that
+//! attaches next, for the channel's own retention window: its control-plane
+//! `SingleMasterConfiguration` `MessageTtlSeconds`, "the period of time (in seconds) a
+//! signaling channel retains undelivered messages before they are discarded", inside that
+//! member's modelled 5..120 range. The CALL does not wait that window out — it waits
+//! [`DELIVERY_WAIT`] for an answer and then answers without one, while the offer stays held.
 //! `ResourceNotFoundException` is reserved for a channel that does not exist.
 //!
 //! `Answer` IS THE RELAYED VALUE and has no other source: "this API returns the SDP answer
@@ -102,29 +104,19 @@
 use super::types::*;
 
 use crate::state::session::SDP_OFFER;
-use crate::state::{AlexaOffer, ChannelLookupError};
+use crate::state::{AlexaOffer, ChannelLookupError, RetainedOffer};
 use std::time::{Duration, SystemTime};
 
 /// How long this route waits for the master's answer before answering without one.
 ///
-/// AWS does not publish how long the call blocks — "the offer is delivered as soon as the
-/// master is connected… redelivery requests are made until the message expires" bounds the
-/// wait by the channel's retention window without stating it — so this span is CHOSEN, and
-/// it is the span this emulator gives any transition the clock owes. It is then held under
-/// the channel's own `MessageTtlSeconds`, so a channel that retains an undelivered message
-/// for less than this waits only that long: the window the data plane waits can never
-/// exceed the window the channel retains.
+/// AWS does not publish how long the call blocks — "this API returns the SDP answer from the
+/// connected master" says it waits for one without saying for how long — so this span is
+/// CHOSEN, and it is the span this emulator gives any transition the clock owes. It bounds
+/// the CALL alone: an offer no master answered inside it is still held by the channel for
+/// that channel's `MessageTtlSeconds` and handed to the master that attaches next
+/// ([`crate::state::retained_offer`]), which is the window AWS documents ("redelivery
+/// requests are made until the message expires") and not this one.
 const DELIVERY_WAIT: Duration = Duration::from_secs(3);
-
-/// How often an undelivered offer is offered to the channel's master again, inside the
-/// window above.
-///
-/// Not a documented AWS interval — a chosen one: AWS states that "redelivery requests are
-/// made until the message expires" without saying how often, so this is the granularity at
-/// which a master that connects during the window is noticed. Short enough that a client
-/// does not wait for it, and long enough that one waiting call costs a handful of state
-/// reads per second.
-const REDELIVERY_INTERVAL: Duration = Duration::from_millis(100);
 
 /// How many BYTES of `MessagePayload` this route takes.
 ///
@@ -292,10 +284,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let now = SystemTime::now();
-        // One lock, nothing awaited under it: the channel is resolved, the window it
-        // retains an undelivered message for is read, the wait for the master's answer is
-        // registered, and the offer is handed to the master's own bounded queue if one is
-        // attached. The guard is dropped before the window below is waited out.
+        // One lock, nothing awaited under it: the channel is resolved, the wait for the
+        // master's answer is registered, and the offer is handed to the master's own bounded
+        // queue if one is attached — or RETAINED by the channel if none is, so the master
+        // that attaches next is handed it. The guard is dropped before the wait below.
         let offered = {
             let mut store = state.lock();
             let channel = store
@@ -313,26 +305,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let delivered = channel
                 .session
                 .master()
-                .is_some_and(|master| master.deliver(frame.clone()));
-            (
-                channel.message_ttl().min(DELIVERY_WAIT),
-                frame,
-                waiter,
-                delivered,
-            )
-        };
-        let (window, frame, waiter, delivered) = offered;
-
-        // "The offer is delivered as soon as the master is connected… If the master is not
-        // connected to the signaling channel, redelivery requests are made until the
-        // message expires": the offer is re-offered to whatever master is attached until
-        // the channel's retention window passes, and the answer is whatever that master
-        // sent back for this sender.
-        let answer = match waiter {
-            None => None,
-            Some(waiter) => {
-                awaited_answer(&state, &input.channel_arn, &frame, waiter, window, delivered).await
+                .is_some_and(|master| master.deliver(frame));
+            // "If the master is not connected to the signaling channel, redelivery requests
+            // are made until the message expires": an offer no master took is the channel's
+            // to hold for its own `MessageTtlSeconds`, and the master that connects inside
+            // that window is handed it ([`crate::state::retained_offer`]). The ones the
+            // clock has run out on are discarded on the way past.
+            channel.retained.discard_expired(now, channel.message_ttl());
+            if !delivered {
+                channel.retain_offer(RetainedOffer {
+                    sender_client_id: input.sender_client_id.clone(),
+                    message_payload: input.message_payload.clone(),
+                    received_at: now,
+                });
             }
+            waiter
+        };
+
+        // The call itself waits [`DELIVERY_WAIT`] for the answer of whatever master is
+        // attached — including one that attaches inside it and is handed the offer the
+        // channel is holding — and is answered without one when that window passes.
+        let answer = match offered {
+            None => None,
+            Some(waiter) => awaited_answer(waiter, DELIVERY_WAIT).await,
         };
         // A master that answered with content the modelled `Answer` cannot carry is
         // reported as no answer rather than as a value outside the member's `@length`.
@@ -359,49 +354,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// Wait out one channel's retention window for the master's answer to this offer,
-/// re-offering it to whatever master is attached while the window lasts.
+/// Wait `window` for the master's answer to this offer.
 ///
-/// `None` when the window passed with no answer, which is the 200 the operation answers
-/// with no `Answer` member. Nothing here holds the store lock across an await: each
-/// redelivery attempt takes it, hands the frame to the master's bounded queue and drops it
-/// again.
+/// `None` when the window passed with no answer, which is the 200 the operation answers with
+/// no `Answer` member — the offer itself stays held by the channel for its own retention
+/// window ([`crate::state::retained_offer`]), so a master attaching after this call returned
+/// is still handed it. Nothing here holds the store lock: the answer arrives through the
+/// waiter the channel's session registered.
 async fn awaited_answer(
-    state: &::engine::ServiceState<
-        crate::state::ComAmazonawsKinesisvideosignalingAwsacuitysignalingserviceState,
-    >,
-    channel_arn: &str,
-    frame: &str,
-    mut waiter: ::tokio::sync::oneshot::Receiver<String>,
+    waiter: ::tokio::sync::oneshot::Receiver<String>,
     window: std::time::Duration,
-    delivered_already: bool,
 ) -> Option<String> {
-    let expires_at = ::tokio::time::Instant::now() + window;
-    let mut delivered = delivered_already;
-    loop {
-        ::tokio::select! {
-            answered = &mut waiter => return answered.ok(),
-            () = ::tokio::time::sleep_until(expires_at) => return None,
-            () = ::tokio::time::sleep(REDELIVERY_INTERVAL) => {
-                let mut store = state.lock();
-                // A channel deleted while the offer was waiting retains nothing further:
-                // there is no master to redeliver to and no answer to come.
-                let Ok(channel) = store.resolve_channel_mut(channel_arn) else {
-                    return None;
-                };
-                if channel.session.has_master() {
-                    if !delivered {
-                        delivered = channel
-                            .session
-                            .master()
-                            .is_some_and(|master| master.deliver(frame.to_string()));
-                    }
-                } else {
-                    // The master this offer was handed to has gone, so the next one to
-                    // connect inside the window is offered it again.
-                    delivered = false;
-                }
-            }
-        }
-    }
+    ::tokio::time::timeout(window, waiter).await.ok()?.ok()
 }

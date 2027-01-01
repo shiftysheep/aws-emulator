@@ -340,7 +340,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the moment this association completes — and it is this service, not the caller,
         // that uses it — so the authorization for that use is taken on the key now, as the
         // grant AWS KMS holds for this cluster ([`crate::state::settle_cluster_grant`]).
-        state::settle_cluster_grant(&*self.engine, &region, &cluster_arn, Some(&key_arn));
+        state::settle_cluster_grant(
+            &*self.engine,
+            &region,
+            &cluster_name,
+            &cluster_arn,
+            Some(&key_arn),
+        );
 
         Ok(AssociateEncryptionConfigOutput {
             update: Some(answer),

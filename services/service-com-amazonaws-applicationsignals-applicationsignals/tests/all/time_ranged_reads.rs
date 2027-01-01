@@ -298,8 +298,8 @@ async fn a_query_value_in_no_documented_form_is_refused() {
 }
 
 /// A time range that does not run forwards is refused with `ValidationException` (HTTP
-/// 400) and the one fixed sentence, on every operation that takes one — whichever form the
-/// instants were sent in.
+/// 400) and one sentence naming the period it refused, on every operation that takes one —
+/// whichever form the instants were sent in.
 ///
 /// The rows differ along the relation between the bounds (inverted, equal), the instants
 /// themselves (four different calendar dates) and the wire form they were sent in, so the
@@ -311,36 +311,47 @@ async fn a_range_that_does_not_run_forwards_is_refused() {
         case: &'static str,
         start: &'static str,
         end: &'static str,
+        /// The sentence the refusal states for THIS period: the two bounds printed as
+        /// calendar dates in UTC, written out here rather than computed, so the rendering
+        /// is pinned by a value a reader can check against the epoch seconds beside it.
+        expected: &'static str,
     }
 
-    // The whole message is fixed text, naming neither instant: a refused period states the
-    // RELATION between its bounds, which is the whole of what went wrong, and the bounds are
-    // values the caller itself sent. The first row is the recorded refusal quoted in the issue
+    // The message names the period it refused: the two fixed halves `Invalid start time ` and
+    // ` and end time ` around the bounds, each printed as a calendar date in UTC, then
+    // ` provided: start time must be before end time`. The first row is the recorded refusal
     // (`start 1788660000`, `end 1788650000`); the others vary the relation, the wire form and
     // the calendar dates the bounds fall on (epoch second 1000000000 is 2001-09-09 01:46:40
     // UTC, 946684800 is 2000-01-01).
-    const ORDERING_REFUSAL: &str = "Start time cannot be later than the end time";
 
     let cases = [
         Case {
             case: "inverted, epoch seconds",
             start: "1788660000",
             end: "1788650000",
+            expected: "Invalid start time Sun Sep 06 02:00:00 UTC 2026 and end time \
+                       Sat Sep 05 23:13:20 UTC 2026 provided: start time must be before end time",
         },
         Case {
             case: "inverted, date-time",
             start: "2026-09-06T02%3A00%3A00Z",
             end: "2026-09-05T23%3A13%3A20Z",
+            expected: "Invalid start time Sun Sep 06 02:00:00 UTC 2026 and end time \
+                       Sat Sep 05 23:13:20 UTC 2026 provided: start time must be before end time",
         },
         Case {
             case: "equal bounds span no time",
             start: "1000000000",
             end: "1000000000",
+            expected: "Invalid start time Sun Sep 09 01:46:40 UTC 2001 and end time \
+                       Sun Sep 09 01:46:40 UTC 2001 provided: start time must be before end time",
         },
         Case {
             case: "inverted across a year boundary",
             start: "946684800",
             end: "946598400",
+            expected: "Invalid start time Sat Jan 01 00:00:00 UTC 2000 and end time \
+                       Fri Dec 31 00:00:00 UTC 1999 provided: start time must be before end time",
         },
     ];
 
@@ -360,8 +371,8 @@ async fn a_range_that_does_not_run_forwards_is_refused() {
             );
             assert_eq!(
                 answer["message"].as_str(),
-                Some(ORDERING_REFUSAL),
-                "case {case:?}: expected the ordering refusal, got {:?}",
+                Some(refused.expected),
+                "case {case:?}: expected the ordering refusal naming the period, got {:?}",
                 answer["message"]
             );
             assert!(

@@ -27,6 +27,7 @@
 //! so still resumes at a cursor naming any of them.
 
 use serde_json::json;
+use service_com_amazonaws_s3outposts_s3outposts::state::INVALID_NEXT_TOKEN_MESSAGE;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::endpoint_lifecycle::{
@@ -135,9 +136,9 @@ fn assert_refused(case: &str, operation: &str, token: &str, answer: &Answer) {
     );
     assert_eq!(
         answer.message(),
-        format!("NextToken {token:?} is not a token returned by {operation}"),
-        "case {case:?} on {operation}: the refusal names the listing that never issued the \
-         token, got {:?}",
+        INVALID_NEXT_TOKEN_MESSAGE,
+        "case {case:?} on {operation}: the refusal states the one fixed sentence and quotes \
+         neither {token:?} nor the listing, got {:?}",
         answer.message()
     );
 }

@@ -4172,6 +4172,44 @@ pub fn network_interface_id_is_well_formed(id: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Whether `id` is a network interface id value in EC2's own id ALPHABET at a width this
+/// service never PRINTS: the kind's prefix and a non-empty run of lowercase hexadecimal digits,
+/// in neither of the two widths [`network_interface_id_is_well_formed`] reads
+/// ([`value_is_abbreviated`], the ONE statement of that question).
+///
+/// Such a value carries no long-form identifier to decode, so EC2 LOOKS IT UP and reports the
+/// interface that does not exist rather than refusing a value that is no id at all — the same
+/// reading [`crate::state::security_group_id_is_abbreviated`] and
+/// [`crate::state::instance_id_is_abbreviated`] state for their own kinds.
+///
+/// Asked PER OPERATION, never of the kind as a whole: an operation reads an interface id
+/// through the screen its OWN recorded refusals carry, which is why this sits beside
+/// [`network_interface_id_is_well_formed`] rather than replacing it.
+pub fn network_interface_id_is_abbreviated(id: &str) -> bool {
+    value_is_abbreviated(NETWORK_INTERFACE_ID_PREFIX, id)
+}
+
+/// Whether the DESCRIBE of the account's network interfaces can READ `id` as an interface id at
+/// all: the kind's id ALPHABET at every width — the two widths EC2 prints
+/// ([`network_interface_id_is_well_formed`]) and the abbreviated ones it does not
+/// ([`network_interface_id_is_abbreviated`]) — so a clipped id a caller cut down, and a value
+/// one digit too long it pasted, are LOOKED UP and reported as the interface that does not
+/// exist ([`invalid_network_interface_id_not_found`]), while a value outside that alphabet
+/// altogether (an address behind the prefix, an upper-case suffix, another resource family's
+/// id) is refused as a value this service cannot read
+/// ([`invalid_network_interface_id_malformed_invalid_id`]).
+///
+/// The reading of the describe recorded answering `InvalidNetworkInterfaceID.NotFound` for an
+/// id in the alphabet at a width EC2 never printed: the width is not what decides the class for
+/// a value EC2 has nothing to unobfuscate in. Which reading an operation takes is a fact of
+/// THAT operation rather than of the id kind, exactly as it is for a security group id
+/// ([`ComAmazonawsEc2Amazonec2State::security_group_id_is_readable`]), so every other reader of
+/// a `NetworkInterfaceId` in this crate keeps the two printed widths its own recorded refusals
+/// carry.
+pub fn network_interface_id_is_readable(id: &str) -> bool {
+    network_interface_id_is_well_formed(id) || network_interface_id_is_abbreviated(id)
+}
+
 /// Refuse a request that named something that is not a network interface id: HTTP 400
 /// `InvalidNetworkInterfaceId.Malformed`.
 ///
@@ -4198,11 +4236,21 @@ pub fn invalid_network_interface_id_malformed<E>(network_interface_id: &str) -> 
 /// The noun this sentence names the resource by is the OPERATION's, read off that operation's
 /// own recorded refusal: this is the `networkInterface ID` wording, and
 /// [`invalid_interface_id_not_found`] beside it is the `interface ID` one.
+///
+/// The id comes from the REQUEST, so the echo is bounded by [`echoed_resource_id`], the one
+/// bound every refusal of this crate that quotes a caller-chosen value holds it to — the same
+/// bound the `interface ID` wording beside this takes. A caller chooses that value's LENGTH as
+/// well as its characters, and the surfaces that reach this refusal include one whose reading of
+/// an interface id admits every width ([`network_interface_id_is_readable`]), so the sentence
+/// names the value's leading [`MAX_ECHOED_RESOURCE_ID_CHARS`] characters and no more.
 pub fn invalid_network_interface_id_not_found<E>(network_interface_id: &str) -> Scaffolded<E> {
     Scaffolded::service_error(
         INVALID_NETWORK_INTERFACE_ID_NOT_FOUND,
         400,
-        format!("The networkInterface ID '{network_interface_id}' does not exist"),
+        format!(
+            "The networkInterface ID '{}' does not exist",
+            echoed_resource_id(network_interface_id)
+        ),
     )
 }
 

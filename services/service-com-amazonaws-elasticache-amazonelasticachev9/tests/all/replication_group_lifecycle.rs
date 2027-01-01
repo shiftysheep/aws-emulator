@@ -452,19 +452,19 @@ async fn a_created_replication_group_is_read_back_from_persisted_state() {
             }
         }
 
-        // Every port reported anywhere in the group is a port the socket serving the endpoint
-        // that carries it answers on: `Endpoint$Port` is "the port number that the cache engine
-        // is listening on", and for a cache this emulator serves that is the port the core
-        // assigned the socket serving it. The `Port` the create named stays on the record, where
-        // the security-group rules guarding the group are read against it.
+        // Every port reported anywhere in the group is the port the group's members accept
+        // connections on: `Endpoint$Port` is "the port number that the cache engine is listening
+        // on" and `CreateReplicationGroup$Port` is "the port number on which each member of the
+        // replication group accepts connections", which is the one figure every endpoint of the
+        // group carries — and the figure the security-group rules guarding it are read against.
         let ports = described.all("Port");
         assert!(
             !ports.is_empty()
                 && ports
                     .iter()
                     .all(|port| port.parse::<u16>().is_ok_and(|port| port > 0)),
-            "case {case:?}: every endpoint must carry the port the socket serving it answers on, \
-             got {ports:?}"
+            "case {case:?}: every endpoint must carry the port the group's members accept \
+             connections on, got {ports:?}"
         );
         // WHICH backend each endpoint leads to is the PAIR: a cluster mode
         // ENABLED group is reached at its configuration endpoint alone, so one

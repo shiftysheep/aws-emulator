@@ -27,6 +27,7 @@
 
 use serde_json::Value;
 
+use crate::publish_topic_and_payload_limits::encode_component;
 use crate::shadow_and_retained_message::{Answer, Harness};
 
 /// The top of the modelled `maxResults` range, as
@@ -281,7 +282,10 @@ async fn following_the_next_token_visits_every_retained_topic_exactly_once() {
         loop {
             let query = match &token {
                 None => format!("?maxResults={page_size}"),
-                Some(token) => format!("?maxResults={page_size}&nextToken={token}"),
+                Some(token) => format!(
+                    "?maxResults={page_size}&nextToken={}",
+                    encode_component(token)
+                ),
             };
             let answer = list(&harness, &query).await;
             let page = summaries(&case, &answer);
@@ -322,18 +326,22 @@ async fn following_the_next_token_visits_every_retained_topic_exactly_once() {
         );
     }
 
-    // A token that points past the end is an empty final page, not an error.
+    // A POSITION past the end of the store is not a cursor this listing issued — the cursor
+    // is its own authenticated value rather than an index — so it is refused rather than
+    // answered as an empty final page.
     let past_the_end = format!("?nextToken={}", expected.len());
     let answer = list(&harness, &past_the_end).await;
-    assert!(
-        summaries("token past the end", &answer).is_empty(),
-        "expected no summaries past the end of the store, got body {}",
+    assert_eq!(
+        answer.status,
+        400,
+        "expected 400 for a position this listing never issued, got {} with body {}",
+        answer.status,
         String::from_utf8_lossy(&answer.body)
     );
     assert_eq!(
-        next_token(&answer),
-        None,
-        "expected no continuation past the end of the store, got body {}",
+        answer.error_code(),
+        "InvalidRequestException",
+        "expected InvalidRequestException, got body {}",
         String::from_utf8_lossy(&answer.body)
     );
 }

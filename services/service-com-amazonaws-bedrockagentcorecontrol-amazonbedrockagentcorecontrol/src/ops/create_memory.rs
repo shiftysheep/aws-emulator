@@ -238,6 +238,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The key this create names, as the REQUEST wrote it and only where it names one: the
+        // value every question below puts to AWS KMS about the key, and the one a refusal of the
+        // key names, so no step of this create can read the key one way and word it another.
+        let requested_key_arn = input
+            .encryption_key_arn
+            .as_deref()
+            .filter(|value| !value.is_empty());
+
         // Whether the key this memory's data would be encrypted under is one AWS KMS would
         // perform that encryption with at all: a key in a state that admits no cryptographic
         // use, and a key whose material no data key can be drawn from, are refused here with
@@ -246,8 +254,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // locked, because it is a question for another service.
         if let Some(refusal) = crate::state::memory_encryption_key::memory_key_refusal(
             ctx,
+            Self::NAME,
             &region,
-            input.encryption_key_arn.as_deref(),
+            requested_key_arn,
         )
         .await
         {
@@ -320,46 +329,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // key, taken on the caller's behalf with no store of this service held: a key AWS KMS
         // will not let this service take that grant on is a key the memory's data could never
         // be encrypted under, so the create is refused and nothing is written. The grant is
-        // confined to THIS memory — the ARN it acts on behalf of.
-        let kms_grants = match crate::state::memory_encryption_key::take(
-            &*self.engine,
-            ctx,
-            &region,
-            input.encryption_key_arn.as_deref(),
-            crate::state::memory_encryption_key::GrantFor {
-                name: &memory_id,
-                resource_arn: &arn,
-                context_key: crate::state::memory_encryption_key::MEMORY_ARN_CONTEXT_KEY,
-                // This service's own regional endpoint name at the key's Region, which the call
-                // resolves: a memory's key may live in another Region than the request.
-                grantee_service_principal: None,
-                // Exactly what wrapping and unwrapping the memory's data needs.
-                operations: &crate::state::memory_encryption_key::GRANT_OPERATIONS,
-            },
-        )
-        .await
-        {
-            Ok(grants) => grants,
-            Err(refusal) => {
-                // Which modelled error words it is what KMS answered: a caller whose own
-                // permissions do not reach the key is this operation's authorization refusal,
-                // carrying the sentence KMS worded for it, and everything else KMS said about
-                // the key fails the value the request carried
-                // (`crate::state::memory_encryption_key::KeyGrantRefusal::stated_message`).
-                return Err(if refusal.unauthorized() {
-                    CreateMemoryErrorModeled::AccessDeniedException(AccessDeniedException {
-                        message: Some(refusal.stated),
-                    })
-                } else {
-                    CreateMemoryErrorModeled::ValidationException(
-                        crate::state::memory_encryption_key::memory_key_rejected(
-                            refusal.stated_message().to_string(),
-                        ),
-                    )
+        // confined to THIS memory — the ARN it acts on behalf of — and NAMED after it, so the
+        // key's grants can be attributed to the memories that hold them.
+        //
+        // A create that names NO key is encrypted under a key AWS owns, which is no key of this
+        // account to take a grant on: it holds none, and there is then no answer about a key for
+        // a refusal to word, which is why the key the request named is in hand here.
+        let grant_name = crate::state::memory_encryption_key::grant_name(&memory_id);
+        let mut kms_grants = Vec::new();
+        if let Some(requested) = requested_key_arn {
+            kms_grants = match crate::state::memory_encryption_key::take(
+                &*self.engine,
+                ctx,
+                &region,
+                Some(requested),
+                crate::state::memory_encryption_key::GrantFor {
+                    name: &grant_name,
+                    resource_arn: &arn,
+                    context_key: crate::state::memory_encryption_key::MEMORY_ARN_CONTEXT_KEY,
+                    // This service's own regional endpoint name at the key's Region, which the
+                    // call resolves: a memory's key may live in another Region than the request.
+                    grantee_service_principal: None,
+                    // Exactly what wrapping and unwrapping the memory's data needs.
+                    operations: &crate::state::memory_encryption_key::GRANT_OPERATIONS,
+                },
+            )
+            .await
+            {
+                Ok(grants) => grants,
+                Err(refusal) => {
+                    // Which modelled error words it is what KMS answered: a caller whose own
+                    // permissions do not reach the key is this operation's authorization
+                    // refusal, carrying the sentence KMS worded for it, and every other answer
+                    // about the key is this create failing to take the grant the memory needs on
+                    // the value the request carried — the one sentence this family states such a
+                    // key with (`crate::state::memory_encryption_key::memory_key_rejected`), the
+                    // same one the gate above states.
+                    return Err(if refusal.unauthorized() {
+                        CreateMemoryErrorModeled::AccessDeniedException(AccessDeniedException {
+                            message: Some(refusal.stated),
+                        })
+                    } else {
+                        CreateMemoryErrorModeled::ValidationException(
+                            crate::state::memory_encryption_key::memory_key_rejected(
+                                Self::NAME,
+                                requested,
+                            ),
+                        )
+                    }
+                    .into());
                 }
-                .into());
-            }
-        };
+            };
+        }
 
         // The name was free when the id above was minted; a create that LOST it in between
         // writes no memory, so the authorization just taken is given back rather than left on

@@ -28,9 +28,10 @@
 //!   for `sts:AssumeRoleWithSAML` with the `saml:` condition keys the response answers for;
 //!   otherwise `AccessDenied`.
 //!
-//! The inline session policy is parsed BEFORE any of that: it is a member of the request,
-//! so a document that is not a JSON policy document is refused with
-//! `MalformedPolicyDocument` and the parser's own diagnostic rather than as a defect of the
+//! The request's OWN members are read BEFORE any of that: the two ARNs it names, the inline
+//! session policy — a document that is not a JSON policy document is refused with
+//! `MalformedPolicyDocument` and the parser's own diagnostic — and the managed session policy
+//! ARNs it names, each refused as a defect of the request rather than as a defect of the
 //! response the request presents.
 //!
 //! ## Shape of an operation
@@ -322,7 +323,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = ctx.credential_store();
 
         // The two ARN members of this exchange are read FIRST, each against the form its own
-        // member documents, and each refusal states AWS's fixed sentence for that member:
+        // member documents, and each refusal states AWS's fixed sentence for that class:
         // the ROLE ARN decides the account the session belongs to and the role name the
         // assumed-role ARN carries ("the Amazon Resource Name (ARN) of the role that the
         // caller is assuming"), and the PRINCIPAL ARN is "the ARN of the SAML provider in IAM
@@ -357,6 +358,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 MalformedPolicyDocumentException { message: Some(why) },
             )
             .into());
+        }
+
+        // The managed session policies the request names are members of the REQUEST too, so
+        // they are read with the rest of them — ahead of the provider lookup and the response,
+        // because a caller that named a bad session-policy ARN is told to fix that ARN rather
+        // than to establish its federation again.
+        //
+        // The count a mint may name is capped by the operation's documentation, not by the
+        // model's list shape, so the refusal is STS's own sentence about that cap rather than
+        // the generic member-constraint rendering.
+        let named_policy_arns = crate::state::policy_arns(input.policy_arns.as_deref());
+        if named_policy_arns.len() > MAX_MANAGED_SESSION_POLICIES {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::policy_arns_over_limit_message(),
+            ));
+        }
+
+        // WHAT a named managed session policy has to be: "the ARN of the IAM managed policy
+        // to use as a session policy" (`PolicyDescriptorType$arn`), the same reading every
+        // operation carrying `PolicyArns` makes of it, refused in the sentence AWS words for
+        // the class the value falls in (`crate::state::PolicyArnDefect`).
+        if let Some(defect) = crate::state::policy_arn_defect(&named_policy_arns) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                defect.message(),
+            ));
         }
 
         // The RESPONSE is what this caller is, and it is decided next: it is verified against
@@ -414,26 +440,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 SAML_NOT_AUTHORIZED_MESSAGE,
             ));
         };
-
-        // The managed session policies a mint may name are capped by the operation's
-        // documentation, not by the model's list shape, so the refusal is STS's own sentence
-        // about that cap rather than the generic member-constraint rendering.
-        let named_policy_arns = crate::state::policy_arns(input.policy_arns.as_deref());
-        if named_policy_arns.len() > MAX_MANAGED_SESSION_POLICIES {
-            return Err(crate::scaffolded::Scaffolded::validation_error(
-                crate::state::policy_arns_over_limit_message(),
-            ));
-        }
-
-        // WHAT a named managed session policy has to be: "the ARN of the IAM managed policy
-        // to use as a session policy" (`PolicyDescriptorType$arn`), the same reading every
-        // operation carrying `PolicyArns` makes of it
-        // (`crate::state::names_a_non_managed_policy`).
-        if crate::state::names_a_non_managed_policy(&named_policy_arns) {
-            return Err(crate::scaffolded::Scaffolded::validation_error(
-                crate::state::NOT_A_MANAGED_POLICY_ARN_MESSAGE,
-            ));
-        }
 
         // The packed-token rule this service applies to every mint: the measured size of the
         // session policies and session tags (this operation carries no session tags),

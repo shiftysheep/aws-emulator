@@ -45,6 +45,12 @@ mod documented_bound_edges;
 #[path = "suite_lifecycle/device_role_resolution.rs"]
 mod device_role_resolution;
 
+/// The THING a suite run's primary device names is resolved against the plane that owns thing
+/// records, so that suite mounts the AWS IoT control plane beside this service and lives
+/// beside this one, declared the same way [`execution_window`] is.
+#[path = "suite_lifecycle/primary_device_thing_registry.rs"]
+mod primary_device_thing_registry;
+
 /// `SuiteDefinitionConfiguration$devicePermissionRoleArn` is `len 20..2048`; this is the
 /// role every row below points at.
 pub(crate) const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/DeviceAdvisorRole";

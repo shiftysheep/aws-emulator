@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateTLSInspectionConfiguration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateTLSInspectionConfiguration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateTLSInspectionConfiguration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Replaces a stored TLS inspection configuration's document and settings, under
+//! the optimistic-locking token the caller read it at.
 //!
 //! ## Shape of an operation
 //!
@@ -199,18 +192,140 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateTLSInspectionConfiguration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateTLSInspectionConfigurationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateTLSInspectionConfiguration"))
+        // An update mints no ARN and reads nothing off the request's credential
+        // scope: the configuration it edits is the one already stored.
+        let _ = ctx;
+
+        // The checks that read only the SUBMITTED DOCUMENT run first, before the
+        // store is reached at all — the same two the create runs, in the same
+        // order, so one document is held to one set of rules whichever call
+        // carries it. Both run before the record is touched, so a refused update
+        // leaves the stored configuration and its token exactly as they were.
+        if let Some(breach) =
+            crate::state::tls_inspection_configurations::server_certificate_configurations_breach(
+                &input.tls_inspection_configuration,
+            )
+        {
+            return Err(
+                UpdateTLSInspectionConfigurationErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(breach),
+                    },
+                )
+                .into(),
+            );
+        }
+        if let Some(breach) = crate::state::tls_inspection_configurations::document_breach(
+            &input.tls_inspection_configuration,
+        ) {
+            // This operation's model declares no limit error, so a document past
+            // what this emulator retains is refused as the bad request it is:
+            // `InvalidRequestException` covers "an unsupported parameter name or
+            // value".
+            return Err(
+                UpdateTLSInspectionConfigurationErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(breach),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                UpdateTLSInspectionConfigurationErrorModeled::InternalServerError(
+                    InternalServerError {
+                        message: Some(
+                            "the TLS inspection configuration store is unavailable".to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+        let mut state = state.lock();
+
+        // "You must specify the ARN or the name, and you can specify both", so the
+        // configuration this call edits is identified exactly the way every other
+        // operation on one identifies it.
+        let key = state
+            .resolve_tls_inspection_configuration(
+                input.tls_inspection_configuration_name.as_deref(),
+                input.tls_inspection_configuration_arn.as_deref(),
+            )
+            .map_err(update_lookup_error)?;
+        let Some(record) = state.tls_inspection_configurations.get_mut(&key) else {
+            return Err(
+                UpdateTLSInspectionConfigurationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // `UpdateToken` is required here: the token "marks the state of the TLS
+        // inspection configuration resource at the time of the request", so an
+        // update is always conditional on the caller having read the configuration
+        // it is editing, and one holding a stale token is refused rather than
+        // overwriting the change it never saw.
+        if input.update_token != record.update_token {
+            return Err(
+                UpdateTLSInspectionConfigurationErrorModeled::InvalidTokenException(
+                    InvalidTokenException {
+                        message: Some(crate::state::INVALID_TOKEN_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The document the request carries REPLACES the stored one, which is what
+        // makes the documented edit cycle — describe the configuration, change the
+        // object, send it back — mean what it says. The name cannot change ("you
+        // can't change the name of a TLS inspection configuration after you create
+        // it"), and the two optional members replace what was stored only when the
+        // request carries them.
+        record.configuration = input.tls_inspection_configuration;
+        if input.description.is_some() {
+            record.description = input.description;
+        }
+        if input.encryption_configuration.is_some() {
+            record.encryption_configuration = Some(
+                crate::state::effective_encryption_configuration(input.encryption_configuration),
+            );
+        }
+        let now = ::std::time::SystemTime::now();
+        record.update_token = crate::state::new_uuid();
+        record.last_modified_time = now;
+        let updated = record.clone();
+
+        let associations =
+            state.tls_inspection_configuration_associations(&updated.configuration_arn);
+
+        // The replaced document may name other certificates than the one it
+        // replaced, so the record the service holding them reads is rewritten from
+        // what this store now holds: a reference this configuration no longer
+        // makes cannot survive the update.
+        crate::state::certificate_consumers::record_certificate_consumers(
+            &*self.engine,
+            &state,
+            &updated.configuration_arn,
+            now,
+        );
+
+        Ok(UpdateTLSInspectionConfigurationOutput {
+            update_token: updated.update_token.clone(),
+            tls_inspection_configuration_response: updated.to_response(associations),
+        })
     }
 }
+
+crate::state::impl_resolve_error!(
+    update_lookup_error -> UpdateTLSInspectionConfigurationError,
+    UpdateTLSInspectionConfigurationErrorModeled,
+    name_member = "TLSInspectionConfigurationName",
+    arn_member = "TLSInspectionConfigurationArn"
+);

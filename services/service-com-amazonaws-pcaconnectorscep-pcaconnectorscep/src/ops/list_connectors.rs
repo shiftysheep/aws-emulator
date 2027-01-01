@@ -182,7 +182,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let token_key = store.page_token_key();
         let scope = crate::state::cursor_scope_connectors(&region);
         let after = crate::state::decode_cursor(&token_key, &scope, input.next_token.as_deref())
-            .map_err(unminted_pagination_token)?;
+            .map_err(|failure| {
+                unminted_pagination_token(
+                    failure,
+                    Self::NAME,
+                    input.next_token.as_deref().unwrap_or_default(),
+                )
+            })?;
 
         let ordered: Vec<(String, ConnectorSummary)> = store
             .connectors_in(&region)
@@ -210,9 +216,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// ([`crate::state::unminted_pagination_token_message`]), so this is purely the lift into
 /// this operation's error channel: nothing about which tokens are refused, or about how that
 /// refusal is worded, is decided here.
-fn unminted_pagination_token(failure: crate::state::MalformedCursor) -> ListConnectorsError {
+fn unminted_pagination_token(
+    failure: crate::state::MalformedCursor,
+    operation: &str,
+    next_token: &str,
+) -> ListConnectorsError {
     ListConnectorsErrorModeled::ValidationException(ValidationException {
-        message: crate::state::unminted_pagination_token_message(failure),
+        message: crate::state::unminted_pagination_token_message(failure, operation, next_token),
         // "The service doesn't return a reason for every validation exception" (`Reason`'s
         // own doc), and `ValidationExceptionReason` carries no value for a pagination token:
         // its values are about the state and the type of a resource the call names.

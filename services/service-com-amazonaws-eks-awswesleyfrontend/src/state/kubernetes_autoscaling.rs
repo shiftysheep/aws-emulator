@@ -77,6 +77,14 @@
 //! autoscaler over a workload reads that workload's own replica count back rather than
 //! the lower bound, however idle its pods are.
 //!
+//! The interval a rule states none of is the CONTROLLER's own, and is held in the units
+//! the rest of this controller's work is: the published window counted in the syncs this
+//! controller takes ([`CONTROLLER_SCALE_DOWN_STABILIZATION_WINDOW`]), so the algorithm
+//! looks over the published number of previously computed states and a client that
+//! drives a target's load up and then stops it reads the count come back inside the
+//! session it is driving. A window the manifest STATES is a wait that client asked for
+//! and is held to exactly what it states.
+//!
 //! The recommendations are held on the object with the instant each was computed
 //! ([`AutoscalerObject::recommendations`]), so the window is read off stored instants
 //! and nothing sleeps for it; a manifest that states a window of its own is held to it
@@ -143,14 +151,45 @@ pub const DEFAULT_MIN_REPLICAS: u64 = 1;
 /// nothing sleeps for it.
 pub const AUTOSCALER_SYNC_PERIOD: Duration = Duration::from_millis(500);
 
+/// How often the controller of a real cluster decides again: the period this one's own
+/// ([`AUTOSCALER_SYNC_PERIOD`]) stands in for — "the default is 15 seconds" for the
+/// controller's sync period, which is also the resolution the add-on serving the metrics
+/// API scrapes at ([`super::kubernetes_container_usage::USAGE_WINDOW`]).
+const PUBLISHED_AUTOSCALER_SYNC_PERIOD: Duration = Duration::from_secs(15);
+
 /// How long a recommendation to scale IN is held before the controller acts on it, for
-/// an object that states no window of its own.
+/// an object that states no window of its own, as the member is PUBLISHED.
 ///
 /// PUBLISHED, not chosen: `HPAScalingRules$stabilizationWindowSeconds` "defaults to 300"
 /// for `behavior.scaleDown` — "the default stabilization window for scale down is 300
 /// seconds (5 minutes)" — so a workload is not taken down to its lower bound by the
-/// first measurement that asks for it.
-pub const DEFAULT_SCALE_DOWN_STABILIZATION_WINDOW: Duration = Duration::from_secs(300);
+/// first measurement that asks for it. It is what a window is published as; the window
+/// THIS controller holds a recommendation for is that window counted in this
+/// controller's own syncs ([`CONTROLLER_SCALE_DOWN_STABILIZATION_WINDOW`]), which is what
+/// a rule stating no window of its own is held to.
+pub const PUBLISHED_SCALE_DOWN_STABILIZATION_WINDOW: Duration = Duration::from_secs(300);
+
+/// How many of the controller's own syncs the published scale-in window spans: the
+/// published window over the published sync period, which is the number of "previously
+/// computed desired states" the algorithm looks over.
+const SCALE_DOWN_STABILIZATION_SYNCS: u32 = (PUBLISHED_SCALE_DOWN_STABILIZATION_WINDOW.as_secs()
+    / PUBLISHED_AUTOSCALER_SYNC_PERIOD.as_secs())
+    as u32;
+
+/// How long THIS cluster's controller holds a recommendation to scale IN for, for an
+/// object that states no window of its own.
+///
+/// The published window is a span of the CONTROLLER's own work rather than one a caller
+/// asked for, so it is held in the same units the rest of that work is: this controller
+/// decides every [`AUTOSCALER_SYNC_PERIOD`] rather than every
+/// [`PUBLISHED_AUTOSCALER_SYNC_PERIOD`], and the window is the same number of its syncs
+/// long ([`SCALE_DOWN_STABILIZATION_SYNCS`]) — so the algorithm looks over the published
+/// number of previously computed states, and a client that drives a target's load up and
+/// then stops it reads the count come back inside the session it is driving rather than
+/// five minutes after it has gone. A window the object STATES is a wait that client asked
+/// for and is held to exactly what it states ([`stabilization_windows`]).
+pub const CONTROLLER_SCALE_DOWN_STABILIZATION_WINDOW: Duration =
+    AUTOSCALER_SYNC_PERIOD.saturating_mul(SCALE_DOWN_STABILIZATION_SYNCS);
 
 /// The same for scaling OUT, which the same member "defaults to 0" for on
 /// `behavior.scaleUp`: a recommendation to add replicas is acted on at once.
@@ -269,7 +308,9 @@ pub struct AutoscalerObject {
     pub next_sync_at: SystemTime,
     /// The replica counts this autoscaler's controller has RECOMMENDED, oldest first,
     /// each with the instant it recommended it: the "previously computed desired
-    /// states" a scale IN is held against ([`DEFAULT_SCALE_DOWN_STABILIZATION_WINDOW`]).
+    /// states" a scale IN is held against — over the window the object states, or the
+    /// one this controller holds such a move for where it states none
+    /// ([`CONTROLLER_SCALE_DOWN_STABILIZATION_WINDOW`]).
     ///
     /// Empty for an autoscaler no sync has reached yet; the first sync records the count
     /// the target was already running beside its own recommendation, so the window a
@@ -503,13 +544,15 @@ fn stated_count(
 /// each defaults to: the moves they govern are a scale OUT and a scale IN.
 const SCALING_RULES: [(&str, Duration); 2] = [
     ("scaleUp", DEFAULT_SCALE_UP_STABILIZATION_WINDOW),
-    ("scaleDown", DEFAULT_SCALE_DOWN_STABILIZATION_WINDOW),
+    ("scaleDown", CONTROLLER_SCALE_DOWN_STABILIZATION_WINDOW),
 ];
 
 /// How long a recommendation to move the count UP, and how long one to move it DOWN, is
 /// held before the controller acts on it: the window the object's own
-/// `behavior.<rule>.stabilizationWindowSeconds` states, and the published default for a
-/// rule that states none.
+/// `behavior.<rule>.stabilizationWindowSeconds` states — a wait the client that wrote
+/// the manifest asked for, held to exactly what it states — and, for a rule that states
+/// none, the window this controller holds that move for in its own syncs
+/// ([`CONTROLLER_SCALE_DOWN_STABILIZATION_WINDOW`]).
 #[must_use]
 fn stabilization_windows(spec: &::serde_json::Value) -> (Duration, Duration) {
     let window = |rule: &str, default: Duration| {

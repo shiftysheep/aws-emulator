@@ -65,17 +65,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-arcregionswitch-arcregi
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
 // The operation's MODELED errors. `ListPlans` declares none, so `InternalServerException`
-// and `IllegalArgumentException` — shapes the SERVICE models — are widened in through
-// `extra_errors`, giving this handler a modelled server failure to answer with if the
-// shared store is unreachable, and the shape this service models for an invalid argument
-// ("the request processing has an invalid argument") for a `nextToken` it never issued.
+// — a shape the SERVICE models — is widened in through `extra_errors`, giving this handler a
+// modelled server failure to answer with if the shared store is unreachable. A `nextToken`
+// this service never issued is refused through the shared page-marker refusal, which is not
+// one of this operation's modelled shapes.
 #[smithy_macros::operation_error(
     "com.amazonaws.arcregionswitch#ListPlans",
-    extra_errors = ["IllegalArgumentException", "InternalServerException"]
+    extra_errors = ["InternalServerException"]
 )]
 #[derive(Debug)]
 pub enum ListPlansErrorModeled {
-    IllegalArgumentException(IllegalArgumentException),
     InternalServerException(InternalServerException),
 }
 
@@ -145,15 +144,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_size = crate::state::page_size(input.max_results);
 
         // The token names the plan the walk last served; a value this service did not
-        // serialise carries no such plan, so it is an invalid argument, refused with the
-        // shape this service models for one, in this service's one wording for that.
-        let resume_after = crate::state::next_token_key(input.next_token.as_deref()).map_err(
-            |message| {
-                ListPlansErrorModeled::IllegalArgumentException(IllegalArgumentException {
-                    message,
-                })
-            },
-        )?;
+        // serialise carries no such plan, so it is refused as every paginated operation of
+        // this service refuses an unusable page marker.
+        let resume_after = crate::state::resume_after(input.next_token.as_deref())?;
 
         // `@readonly`: the only write is `settle`, which materialises the state changes the
         // clock already made due — owed at the same instant whether or not anybody called.

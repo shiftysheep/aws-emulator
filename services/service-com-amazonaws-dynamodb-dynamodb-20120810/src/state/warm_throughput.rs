@@ -160,14 +160,20 @@ const ON_DEMAND_INITIAL_THROUGHPUT_DOC: &str = "https://docs.aws.amazon.com/amaz
                                                 latest/developerguide/on-demand-capacity-mode\
                                                 .html#on-demand-capacity-mode-initial";
 
-/// Hold a `WarmThroughput` a request names for an ON-DEMAND table to the throughput such a
-/// table starts with ([`ON_DEMAND_INITIAL_THROUGHPUT_DOC`]).
+/// Hold a `WarmThroughput` a request names for a resource of an ON-DEMAND table to the
+/// throughput such a table starts with ([`ON_DEMAND_INITIAL_THROUGHPUT_DOC`]).
 ///
-/// `provisioned` is the capacity the table is being created with, which is `None` exactly for
-/// the on-demand capacity mode: a PROVISIONED table keeps its own capacity warm
-/// ([`derived_warm_throughput`]) and has no on-demand initial throughput to be held to, so the
-/// rule applies to the on-demand table alone. A member the request leaves out names no value
-/// to be below the floor.
+/// `provisioned` is the capacity the resource is being created with, which is `None` exactly
+/// for the on-demand capacity mode: a PROVISIONED table and its indexes keep their own
+/// capacity warm ([`derived_warm_throughput`]) and have no on-demand initial throughput to be
+/// held to, so the rule applies to the on-demand resource alone. A member the request leaves
+/// out names no value to be below the floor.
+///
+/// `resource` is the resource the pair was asked for, as the refusal names it
+/// ([`WARM_THROUGHPUT_TABLE`] for the table itself, [`warm_throughput_index`] for one of its
+/// secondary indexes): a table and every index it carries declare the same member and an
+/// index's capacity mode is its table's, so one rule covers both and the sentence says which
+/// resource was too low.
 ///
 /// The two members are read in the order the model declares them — the read units and then the
 /// write units (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#WarmThroughput")`)
@@ -176,6 +182,7 @@ const ON_DEMAND_INITIAL_THROUGHPUT_DOC: &str = "https://docs.aws.amazon.com/amaz
 pub fn check_warm_throughput_over_on_demand_initial(
     requested: Option<&WarmThroughput>,
     provisioned: Option<&ProvisionedThroughput>,
+    resource: &str,
 ) -> Result<(), RequestError> {
     let (Some(requested), None) = (requested, provisioned) else {
         return Ok(());
@@ -194,13 +201,22 @@ pub fn check_warm_throughput_over_on_demand_initial(
     ] {
         if named.is_some_and(|named| named < initial) {
             return Err(RequestError::Validation(format!(
-                "{INVALID_PARAMETER_CLAUSE}: Requested {member} for WarmThroughput for table is \
-                 lower than initial throughput for OnDemand. See: \
+                "{INVALID_PARAMETER_CLAUSE}: Requested {member} for WarmThroughput for \
+                 {resource} is lower than initial throughput for OnDemand. See: \
                  {ON_DEMAND_INITIAL_THROUGHPUT_DOC}"
             )));
         }
     }
     Ok(())
+}
+
+/// How the refusal above names the TABLE itself.
+pub const WARM_THROUGHPUT_TABLE: &str = "table";
+
+/// How it names one of the table's SECONDARY INDEXES: the index, by the name the request
+/// declared it under.
+pub fn warm_throughput_index(index_name: &str) -> String {
+    format!("index {index_name}")
 }
 
 /// The warm throughput a resource that no request has named one for keeps warm.

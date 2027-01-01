@@ -69,6 +69,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::service::authorization as authz;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -138,6 +140,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        let region = crate::state::request_region(ctx.parts());
+        // THE AUTHORIZATION GATE, taken before anything is deleted, for the reason stated in
+        // `crate::service::authorization`: a caller whose identity-based policies do not
+        // allow this action is told it is not authorized and the lexicon is left standing.
+        authz::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &authz::lexicon_arn(&region, &input.name),
+            authz::RequestContext::default(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::access_denied)?;
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteLexiconErrorModeled::ServiceFailureException(
                 crate::service::errors::service_failure(),
@@ -146,7 +161,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The delete reaches only the Region this request was signed for: a lexicon of
         // another Region is not found here, and is left standing.
-        let region = crate::state::request_region(ctx.parts());
         // `remove_lexicon` returning `None` is the 404: the name named nothing to
         // delete in this Region.
         state

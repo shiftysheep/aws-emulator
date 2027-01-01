@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetAssessment
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetAssessment`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetAssessment::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports one assessment record of a project — the run the request names, of the
+//! control it names — materialising first the outcome of every run this environment's clock has
+//! already made due ([`crate::state::assessments`]), so a run that has finished reports what it
+//! found and one still running reports that it is running. An environment, a framework version, a
+//! project, a control or an assessment nothing created is the modelled
+//! `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -187,20 +184,101 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetAssessment` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetAssessmentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetAssessment"))
+        use crate::state::assessments;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetAssessmentErrorModeled::InternalServerException(InternalServerException {
+                message: crate::state::no_store_message(),
+            })
+        })?;
+
+        let not_found = |message: String| -> GetAssessmentError {
+            GetAssessmentErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message,
+            })
+            .into()
+        };
+
+        // The instant this emulator's owed transitions are measured against, read before the store
+        // is locked.
+        let now = ::service_common::clock::now(&*self.engine);
+        let at = crate::state::now();
+        let mut store = state.lock();
+        let environment = store
+            .environment_mut(&input.environment_arn)
+            .ok_or_else(|| {
+                not_found(crate::state::environment_not_found_message(
+                    &input.environment_arn,
+                ))
+            })?;
+        // A read of what a run produced materialises every run the clock has already made due:
+        // that transition was owed at its own instant whether or not this call ever came.
+        environment.settle_due_assessments(now, at);
+        let environment = &*environment;
+        let environment_id = environment.id().to_string();
+
+        // An assessment is of a control of one version of one framework name, run for a project,
+        // so each owner is resolved before the record is: there is nothing to report otherwise.
+        let framework = environment
+            .framework(&input.framework, &input.framework_version)
+            .ok_or_else(|| {
+                not_found(crate::state::framework_version_not_found_message(
+                    &input.framework,
+                    &input.framework_version,
+                ))
+            })?;
+        if !framework.controls.contains_key(&input.control_id) {
+            return Err(not_found(crate::state::control_not_found_message(
+                &input.framework,
+                &input.control_id,
+            )));
+        }
+        let project = environment
+            .projects
+            .get(&input.project)
+            .ok_or_else(|| not_found(crate::state::project_not_found_message(&input.project)))?;
+        let assessment = project
+            .assessments
+            .get(&assessments::assessment_key(
+                &input.framework,
+                &input.framework_version,
+                &input.control_id,
+                &input.assessment_id,
+            ))
+            .ok_or_else(|| {
+                not_found(assessments::assessment_not_found_message(
+                    &input.assessment_id,
+                ))
+            })?;
+
+        // The record as the run left it: the identity it was addressed by, the state it is in and
+        // the score it calculated — absent while it is still running, and absent for a run that
+        // produced no outcome at all.
+        Ok(GetAssessmentOutput {
+            assessment_id: assessment.assessment_id.clone(),
+            environment: environment_id,
+            framework: input.framework,
+            framework_version: input.framework_version,
+            control_id: input.control_id,
+            project: input.project,
+            status: assessment.status.clone(),
+            // "The detailed result of the assessment" (`GetAssessmentOutput$result`): no modelled
+            // member and no document states what that text holds, and a run of this emulator
+            // produces its outcome per requirement — `GetControlStatus` reports each one's
+            // explanation — so there is no detailed result to report beside them.
+            result: None,
+            outcome_percentage: assessment.outcome_percentage,
+            context: assessment.context.clone(),
+            created_at: assessment.created_at,
+            updated_at: assessment.updated_at,
+            // "Omitted for single-account assessments"
+            // (`GetAssessmentOutput$organizationSummary`): a run scores the state of ONE project of
+            // one environment and no member account was evaluated for it, so there is no
+            // multi-account summary to report.
+            organization_summary: None,
+            trigger: Some(assessment.trigger.clone()),
+        })
     }
 }

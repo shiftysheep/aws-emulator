@@ -44,6 +44,15 @@ pub fn replacement_deletes_first(resource_type: &str) -> bool {
         // putting the one that replaces it on, so no datapoint is ever counted by two filters
         // of one logical resource.
         || resource_type == crate::state::provisioning::logs_resources::LOGS_METRIC_FILTER
+        // An Agent Registry REGISTRY is the case where the NAME is what the service cannot hold
+        // twice: a registry's name identifies it within the account, so a second registry cannot
+        // take a name a live registry already holds — and a declaration that STATES the name
+        // keeps it across the replacement, there being no generated name for the replacement to
+        // be given instead ([`crate::state::replacing_update::rename_replacements`]). So the
+        // replacement would have to be created under a name the registry it replaces still
+        // holds, which that service refuses: the registry is taken down first, and the create
+        // that follows is one it admits.
+        || resource_type == crate::state::provisioner::agent_registry_resources::AGENT_REGISTRY_REGISTRY
 }
 
 /// The properties of this type a resource cannot take a NEW VALUE for while it goes on
@@ -764,6 +773,17 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // takes every property of its type but the name.)
         crate::state::provisioner::transcribe_resources::TRANSCRIBE_VOCABULARY_FILTER => {
             &["LanguageCode"]
+        }
+        // A trained DOCUMENT CLASSIFIER keeps everything its training was fitted from: Amazon
+        // Comprehend publishes no update of a classifier at all — the calls on one after its
+        // create are its read, its delete, the resource-policy calls and the tagging calls — so a
+        // declaration restating the data it was trained from, the role that read it, the language
+        // or the mode asks for a DIFFERENT classifier, which CloudFormation replaces. (Its own
+        // name and its `VersionName` are in that position through [`name_is_create_only`] and the
+        // identity those two build, and its `Tags` are reconciled through that service's own
+        // tagging calls.)
+        crate::state::provisioner::comprehend_document_classifier::COMPREHEND_DOCUMENT_CLASSIFIER => {
+            crate::state::provisioner::comprehend_document_classifier::DOCUMENT_CLASSIFIER_REPLACEMENT_PROPERTIES
         }
         // An Amazon Managed Service for Prometheus WORKSPACE keeps the customer managed key its
         // data is encrypted with: `CreateWorkspace` takes the `kmsKeyArn` and no call of that
@@ -1952,6 +1972,18 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
                 crate::state::provisioning::lambda_resource_grants::create_only_properties,
             )
         }
+        // A SIGNING PROFILE cannot be changed: AWS Signer publishes no call that edits one, and
+        // `PutSigningProfile` under a name the endpoint already holds is refused rather than
+        // changing the profile stored — so the platform it signs under and the validity period its
+        // signatures carry are fixed when it is created, and a declaration restating either asks
+        // for a DIFFERENT profile, which CloudFormation replaces by creating one
+        // ([`crate::state::provisioning::code_signing`]). Its tags are not among them: they are
+        // the one part of such a profile that service's own tagging calls change. (A CODE SIGNING
+        // CONFIGURATION has no create-only property at all: `UpdateCodeSigningConfig` takes every
+        // input member of that type.)
+        crate::state::provisioning::code_signing::SIGNER_SIGNING_PROFILE => {
+            crate::state::provisioning::code_signing::PROFILE_CREATE_ONLY_PROPERTIES
+        }
         // A FUNCTION VERSION is the same case for the members the PUBLISH itself is made of:
         // `PublishVersion` "creates a version from the current code and configuration of a
         // function" and AWS Lambda publishes no call that edits the snapshot it took, so the
@@ -2472,6 +2504,19 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // creating it again. Its `Tags` reach that service through its own tagging calls
         // ([`crate::state::provisioner::resource_explorer`]).
         crate::state::provisioner::resource_explorer::RESOURCE_EXPLORER_VIEW => &["Scope"],
+        // A license CONFIGURATION keeps the DIMENSION it counts the license inventory by:
+        // `UpdateLicenseConfiguration` takes its name, description, counts, rules, product
+        // information and discovery setting and NOTHING else
+        // (`smithy_query(query="operation",operation="UpdateLicenseConfiguration")` of that
+        // service's model), so a declaration stating another counting type asks for a
+        // configuration this stack can only make by creating it again. Its `Tags` reach that
+        // service through its own tagging calls, as every other family's do
+        // ([`crate::state::provisioner::license_manager::LICENSE_CONFIGURATION_REPLACEMENT_PROPERTIES`],
+        // read here rather than copied, so the replacement decision and that family's own update
+        // arm cannot disagree).
+        crate::state::provisioner::license_manager::LICENSEMANAGER_LICENSE_CONFIGURATION => {
+            crate::state::provisioner::license_manager::LICENSE_CONFIGURATION_REPLACEMENT_PROPERTIES
+        }
         _ => service_catalog_replacement_properties(resource_type)
             .unwrap_or_else(|| composite_identity_properties(resource_type)),
     }

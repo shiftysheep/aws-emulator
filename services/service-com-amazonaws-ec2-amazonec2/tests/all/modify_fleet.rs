@@ -344,6 +344,12 @@ async fn created_fleet(
             "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId",
             template_id.clone(),
         ),
+        // "You must specify a value, otherwise the request fails"
+        // (`FleetLaunchTemplateSpecificationRequest$Version`).
+        p(
+            "LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version",
+            "$Default",
+        ),
         p(
             "TargetCapacitySpecification.TotalTargetCapacity",
             row.target_capacity.to_string(),
@@ -524,6 +530,10 @@ async fn the_launch_template_configurations_a_modification_names_become_the_flee
             p(
                 "LaunchTemplateConfig.1.LaunchTemplateSpecification.LaunchTemplateId",
                 second_template.clone(),
+            ),
+            p(
+                "LaunchTemplateConfig.1.LaunchTemplateSpecification.Version",
+                "$Default",
             ),
             p("TargetCapacitySpecification.TotalTargetCapacity", "2"),
         ],
@@ -706,6 +716,10 @@ async fn refusal_fleet(case: &str, router: &MultiServiceRouter, fleet_type: Opti
         p(
             "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId",
             template_id,
+        ),
+        p(
+            "LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version",
+            "$Default",
         ),
         p("TargetCapacitySpecification.TotalTargetCapacity", "1"),
     ];

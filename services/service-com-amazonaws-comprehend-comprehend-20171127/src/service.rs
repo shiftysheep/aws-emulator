@@ -62,6 +62,11 @@ mod text_encoding;
 /// framework renders a codec failure and a constraint break in the same error class.
 mod unreadable_values;
 
+/// Whether IAM lets the caller hand this service the data-access role its request names:
+/// the `iam:PassRole` decision every operation that takes a `DataAccessRoleArn` takes
+/// before it creates or starts anything.
+pub mod pass_role;
+
 /// The error code this service answers an input-constraint violation with — the
 /// same code (and HTTP 400) the framework would otherwise have named, restated
 /// here because `override_refusal` replaces the code and the message together.

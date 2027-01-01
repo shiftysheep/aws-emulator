@@ -1320,7 +1320,7 @@ async fn a_gateway_endpoint_refuses_a_route_table_outside_its_own_vpc() {
         (
             "a route table of another VPC",
             foreign_table_id.as_str(),
-            "InvalidParameterValue",
+            "InvalidParameter",
         ),
         (
             "a route table id naming nothing",

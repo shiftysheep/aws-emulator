@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! `ComposeEnvironments` CREATES OR UPDATES NOTHING: a composition naming an
-//! environment this account already holds leaves that environment exactly as it
-//! stands.
+//! `ComposeEnvironments` CREATES OR UPDATES: a composition naming an
+//! environment this account already holds DEPLOYS to that environment instead
+//! of launching a second one beside it.
 //!
-//! The rule under test: the composition performs no part of "create or update a
-//! group of environments" — it launches no environment for a manifest name
-//! nothing holds, and it deploys neither the version its manifest came out of nor
-//! the configuration that manifest declares to an environment already carrying
-//! that name. So an environment a client created itself goes on running the
-//! version it was launched on, in the status it was in, and the account holds
-//! exactly the environments that client created.
+//! The rule under test: "create or update a group of environments that each run
+//! a separate component of a single application. Takes a list of version labels
+//! that specify application source bundles for each of the environments to
+//! create or update" — so a label whose manifest declares a name nothing holds
+//! launches an environment, and a label whose manifest declares a name an
+//! environment already carries deploys the version that label names to THAT
+//! environment: the record keeps its `EnvironmentId`, reports the newly
+//! composed `VersionLabel`, and the account goes on holding one environment per
+//! manifest name rather than two.
 //!
 //! The rows span what the manifest can ask for: a plain environment name and one
 //! the request's `GroupName` completes.
@@ -63,9 +65,10 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// RULE: a composition naming a standing environment deploys nothing to it.
+/// RULE: a composition naming a standing environment deploys the version its
+/// label names to that very environment.
 #[tokio::test]
-async fn a_composition_updates_no_standing_environment() {
+async fn a_composition_updates_the_standing_environment() {
     let emulator = Emulator::with_object_storage();
     given_application(&emulator, "setup").await;
     let stack = SOLUTION_STACK.as_str().to_string();
@@ -114,23 +117,34 @@ async fn a_composition_updates_no_standing_environment() {
         wait_for_status(&emulator, case, row.composed_name, eb::state::STATUS_READY).await;
 
         // A composition naming ANOTHER version whose manifest declares that very
-        // environment name deploys nothing to it.
+        // environment name deploys that version to it.
         let composed = compose(&emulator, row.group_name, &[row.composed_label]).await;
         assert_eq!(
             composed.status, 200,
             "case {case:?}: expected HTTP 200 from ComposeEnvironments, got {} and body {}",
             composed.status, composed.body
         );
-        assert!(
-            composed_environment_names(&composed).is_empty(),
-            "case {case:?}: expected no environment to be reported, got {:?} and body {}",
+        assert_eq!(
             composed_environment_names(&composed),
+            vec![row.composed_name.to_string()],
+            "case {case:?}: expected the standing environment to be reported, got {:?} and body \
+             {}",
+            composed_environment_names(&composed),
+            composed.body
+        );
+        assert_eq!(
+            composed.value("Environments/member/EnvironmentId"),
+            Some(launched_id.as_str()),
+            "case {case:?}: expected the composition to report the environment the client \
+             launched, got body {}",
             composed.body
         );
 
         // The STORED record is the proof: the client's environment still carries
-        // its own id, still runs the version it was launched on, and is still
-        // available for an action rather than taking a deployment.
+        // its own id and now runs the version the composition deployed. The
+        // deployment settles on the clock, so the version is read once the
+        // environment is available for an action again.
+        wait_for_status(&emulator, case, row.composed_name, eb::state::STATUS_READY).await;
         let stored = wait_for_described_environment(&emulator, case, row.composed_name).await;
         assert_eq!(
             (
@@ -140,32 +154,34 @@ async fn a_composition_updates_no_standing_environment() {
             ),
             (
                 Some(launched_id.as_str()),
-                Some(row.launched_label),
+                Some(row.composed_label),
                 Some(eb::state::STATUS_READY),
             ),
-            "case {case:?}: expected the standing environment to be untouched, got body {}",
+            "case {case:?}: expected the standing environment to carry the composed version, got \
+             body {}",
             stored.body
         );
     }
 
-    // One environment per row, every one of them the client's own launch.
+    // One environment per row: the composition deployed to the client's own
+    // launch rather than launching a second environment under its name.
     let (environments, described) =
         described_environments(&emulator, "the application's environments").await;
     assert_eq!(
         environments.len(),
         rows.len(),
-        "case \"the application's environments\": expected only the launched environments, got \
-         {:?} and body {}",
+        "case \"the application's environments\": expected one environment per row, got {:?} and \
+         body {}",
         composed_environment_names(&described),
         described.body
     );
 }
 
 /// RULE, within ONE call: two version labels whose manifests declare the SAME
-/// environment name ask for one environment, and the composition creates neither
-/// that one nor two.
+/// environment name name ONE component, so the composition composes one
+/// environment out of the first source bundle the request listed for it.
 #[tokio::test]
-async fn two_components_naming_one_environment_compose_no_environment() {
+async fn two_components_naming_one_environment_compose_one_environment() {
     let case = "two manifests declaring one environment name";
     let emulator = Emulator::with_object_storage();
     given_application(&emulator, case).await;
@@ -191,19 +207,29 @@ async fn two_components_naming_one_environment_compose_no_environment() {
         composed.status, composed.body
     );
     let ids: Vec<&str> = composed.values_at("Environments/member/EnvironmentId");
-    assert!(
-        ids.is_empty(),
-        "case {case:?}: expected no environment to be reported for either label, got {ids:?} and \
-         body {}",
+    assert_eq!(
+        ids.len(),
+        1,
+        "case {case:?}: expected the two labels to compose one environment, got {ids:?} and body \
+         {}",
+        composed.body
+    );
+    assert_eq!(
+        composed.value("Environments/member/VersionLabel"),
+        Some(labels[0]),
+        "case {case:?}: expected the first source bundle the request listed to be the one \
+         composed, got body {}",
         composed.body
     );
 
-    // And the account holds no environment under that name.
+    // And the account holds exactly that one environment under that name.
     let (environments, described) = described_environments(&emulator, case).await;
-    assert!(
-        environments.is_empty(),
-        "case {case:?}: expected no environment under the shared name, got {:?} and body {}",
+    assert_eq!(
         composed_environment_names(&described),
+        vec!["cgu-twin".to_string()],
+        "case {case:?}: expected one environment under the shared name, got {} element(s) and \
+         body {}",
+        environments.len(),
         described.body
     );
 }

@@ -184,6 +184,8 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+use crate::service::authorization as authz;
 // The hand-written envelope the creation response carries, declared outside the
 // `@generated` type modules (see `crate::service::types_local`).
 use crate::service::types_local::StartedSynthesisTask;
@@ -347,6 +349,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // THE AUTHORIZATION GATE, taken before the request is judged and before any task is
+        // minted: the asynchronous path applies the lexicons the request names exactly as the
+        // synchronous one does, so the action is authorized once per named lexicon (and on
+        // the resource-less form when it names none), and a refused request records nothing.
+        authz::authorize_each_lexicon(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            input.lexicon_names.as_deref().unwrap_or_default(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::access_denied)?;
         let output_format = input.output_format.as_str();
         // What a `LanguageCode` may name is the service's own domain — a language it
         // speaks, in any region spelling — which is wider than the enum the model

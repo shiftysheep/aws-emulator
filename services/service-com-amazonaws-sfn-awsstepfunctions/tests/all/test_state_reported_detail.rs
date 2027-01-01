@@ -145,6 +145,10 @@ async fn every_inspection_stage_reports_the_document_as_it_was_given() {
             ],
         },
         StageCase {
+            // The members a template RESOLVES are placed after the ones it writes as
+            // literals, whatever order the template writes them in: the service builds
+            // the document by writing the template's own members and then putting each
+            // resolved one, which moves it behind them.
             case: "a document a Parameters template built is reported as built",
             definition: r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{"Payload.$":"$.n","FunctionName":"greet"},"End":true}"#,
             input: r#"{"n": 42}"#,
@@ -152,7 +156,7 @@ async fn every_inspection_stage_reports_the_document_as_it_was_given() {
             stages: &[
                 ("input", Some(r#"{"n": 42}"#)),
                 ("afterInputPath", Some(r#"{"n": 42}"#)),
-                ("afterParameters", Some(r#"{"Payload":42,"FunctionName":"greet"}"#)),
+                ("afterParameters", Some(r#"{"FunctionName":"greet","Payload":42}"#)),
                 ("result", Some(r#"{"ok":true}"#)),
             ],
         },

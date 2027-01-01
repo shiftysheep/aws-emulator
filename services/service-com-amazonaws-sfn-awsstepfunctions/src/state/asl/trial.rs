@@ -416,7 +416,10 @@ impl Interpreter<'_> {
         // iterations went past the threshold it declared fails with the BREACH of that
         // threshold, which supersedes whatever the iterations themselves failed with —
         // weighed with the same reading of the two members an execution's `Map` state
-        // weighs its items by ([`super::super::within_tolerated_failures`]).
+        // weighs its items by ([`MapBounds::admits`]). A state whose threshold admits no
+        // failed iteration at all has no budget for one to go past, so what ends it is the
+        // failure its ITERATION raised, which the mock standing in for that iteration
+        // names ([`MapBounds::breached`]).
         if let Some(failure) = bounds.breached(test.map_iteration_failures) {
             // The state's own error handling is still REPORTED for that error — the
             // `Retry` entry that answers for it, and the `Catch` entry that would have
@@ -598,6 +601,7 @@ impl Interpreter<'_> {
         inspection.tolerated_failure_percentage = tolerated_percentage.map(|share| share as f32);
         let mut bounds = MapBounds {
             iterations: None,
+            items: None,
             tolerated_count: tolerated_count.unwrap_or(0.0),
             tolerated_percentage: tolerated_percentage.unwrap_or(0.0),
             // This operation starts no Map Run and iterates nothing: it tests ONE state
@@ -681,6 +685,7 @@ impl Interpreter<'_> {
         // the TEXT it is reported in, so neither the text nor what is held to build it
         // grows with how many items a caller's array holds past what the member carries.
         bounds.iterations = Some(items.len());
+        bounds.items = Some(items.len());
         let selector = state.get("ItemSelector").or_else(|| state.get("Parameters"));
         let mut iterated = Listed::default();
         for (index, item) in items.iter().enumerate() {
@@ -1290,6 +1295,14 @@ struct MapBounds {
     /// an `ItemBatcher` — or `None` where they are not this state's own input to
     /// derive.
     iterations: Option<usize>,
+    /// How many ITEMS the state iterates, which a batched state holds more of than it
+    /// has iterations, and `None` where they are not this state's own input to derive.
+    ///
+    /// Held beside the iteration count because the two figures answer different
+    /// questions: how many iterations there are is what a failed-iteration count is
+    /// weighed against, and how many ITEMS there are is what a tolerated-failure SHARE is
+    /// a share of ([`MapBounds::breached`]).
+    items: Option<usize>,
     /// `ToleratedFailureCount` as the state resolved it.
     tolerated_count: f64,
     /// `ToleratedFailurePercentage` as the state resolved it.
@@ -1303,6 +1316,7 @@ impl MapBounds {
     fn none() -> Self {
         Self {
             iterations: None,
+            items: None,
             tolerated_count: 0.0,
             tolerated_percentage: 0.0,
             tolerant: false,
@@ -1315,27 +1329,46 @@ impl MapBounds {
     /// "ToleratedFailureCount [...] the maximum number of failed items" and
     /// "ToleratedFailurePercentage [...] the maximum percentage of failed items" are
     /// weighed exactly as an execution's Map Run weighs them
-    /// ([`super::super::within_tolerated_failures`]), so one `Map` state never reports
-    /// its failure budget two ways.
+    /// ([`MapBounds::admits`]), so one `Map` state never reports its failure budget two
+    /// ways.
+    ///
+    /// What the threshold's own error reports is a budget that was EXCEEDED, and a budget
+    /// admitting no failed iteration at all is none to exceed: a state whose threshold
+    /// tolerates nothing — the figure zero, a share no item of this state fits inside, a
+    /// member the definition never wrote — ends at the failure its ITERATION raised, under
+    /// that iteration's own error and cause, which is what a `Retry` and a `Catch` of the
+    /// state are matched against. Only a state that was allowed to go ON past a failed
+    /// iteration reports the BREACH of what allowed it.
     fn breached(&self, failures: Option<u64>) -> Option<Failure> {
         let failures = failures.filter(|failures| *failures > 0)?;
         if !self.tolerant {
             return None;
         }
-        let total = self.iterations.unwrap_or(0);
-        let within = super::super::within_tolerated_failures(
+        // The budget has to admit a failure before one can go past it, and it has to not
+        // admit the ones the request counted.
+        if !self.admits(1) || self.admits(failures) {
+            return None;
+        }
+        Some(named(
+            TOLERATED_FAILURE_ERROR,
+            TOLERATED_FAILURE_CAUSE.to_string(),
+        ))
+    }
+
+    /// Whether the thresholds this state declared tolerate `failures` failed iterations,
+    /// read exactly as an execution's Map Run reads them
+    /// ([`super::super::within_tolerated_failures`]).
+    ///
+    /// The SHARE is a share of the state's ITEMS — "the maximum percentage of failed
+    /// items" — which a batched state holds more of than it has iterations, and which is
+    /// the total an execution's run reads it off as well ([`super::map_items::item_total`]).
+    fn admits(&self, failures: u64) -> bool {
+        super::super::within_tolerated_failures(
             i64::try_from(failures).unwrap_or(i64::MAX),
-            i64::try_from(total).unwrap_or(i64::MAX),
+            i64::try_from(self.items.unwrap_or(0)).unwrap_or(i64::MAX),
             self.tolerated_count as i64,
             self.tolerated_percentage,
-        );
-        match within {
-            true => None,
-            false => Some(named(
-                TOLERATED_FAILURE_ERROR,
-                TOLERATED_FAILURE_CAUSE.to_string(),
-            )),
-        }
+        )
     }
 }
 

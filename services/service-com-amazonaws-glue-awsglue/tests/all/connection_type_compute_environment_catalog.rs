@@ -134,12 +134,16 @@ const ENVIRONMENT_ROWS: &[EnvironmentRow] = &[
         own_options: &[],
         renamed: &[],
         excluded: &[],
+        // Beside the export location and the framework's spill, the connector that query reads
+        // a DATABASE through takes the engine's own version and the scale of a decimal value.
         own_properties: &[
             "export_bucket",
             "spill_bucket",
             "spill_prefix",
             "spill_kms_key_id",
             "disable_spill_encryption",
+            "database_version",
+            "default_scale",
         ],
     },
     EnvironmentRow {

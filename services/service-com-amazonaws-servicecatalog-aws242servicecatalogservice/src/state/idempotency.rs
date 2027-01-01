@@ -22,6 +22,13 @@
 //! A fingerprint is a DIGEST rather than a copy of the request: the store keeps one per live
 //! resource, and a request's members run to thousands of characters each, so what is kept per
 //! token is a fixed-width value and not the body that was served.
+//!
+//! ONE operation's token is not a replay key at all: `UpdateProvisionedProductProperties`
+//! requires its token to be unused for the provisioned product it names, and REFUSES a repeat
+//! ([`PROPERTIES_TOKEN_ALREADY_SPENT`]) rather than answering the record it opened — so nothing
+//! of the request it was spent on has to be recognised, and the store keeps the record id
+//! alone for it (this service's state struct answers
+//! `provisioned_product_properties_token_spent` from it).
 
 use std::collections::HashMap;
 
@@ -33,6 +40,20 @@ use std::collections::HashMap;
 pub const TOKEN_PARAMETER_MISMATCH: &str =
     "Specified client token was used with different request parameters within the idempotency \
      window";
+
+/// The sentence `UpdateProvisionedProductProperties` refuses a token already spent on a
+/// property update of the SAME provisioned product with, whatever parameters the later request
+/// carries.
+///
+/// That operation's token is not a replay key but a uniqueness requirement per provisioned
+/// product: RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, check
+/// `servicecatalog.update-provisioned-product-properties-reused-token-rejected`), where the
+/// repeat of an accepted update is refused rather than answered with the record it opened. All
+/// fixed text: it names neither the token nor the provisioned product, and it is what the
+/// caller is told to do about it.
+pub const PROPERTIES_TOKEN_ALREADY_SPENT: &str =
+    "Idempotency token has been used before for this provisioned product. Please specify a new \
+     token";
 
 /// One spent idempotency token: what the request that spent it minted, and a fingerprint of
 /// the parameters that request carried.

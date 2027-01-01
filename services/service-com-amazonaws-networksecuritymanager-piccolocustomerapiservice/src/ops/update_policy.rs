@@ -219,6 +219,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_deref()
             .map(|token| crate::state::idempotency_key(Self::NAME, token));
 
+        // The members this request spends its `clientToken` on: every input member but the
+        // token itself, `updateToken` included — a genuine retry resends the whole request,
+        // the stale token the first attempt rotated with it.
+        let request_fingerprint = crate::state::RequestFingerprint::new()
+            .member("policyIdentifier", &input.policy_identifier)
+            .member("updateToken", &input.update_token)
+            .member("policyDescription", &input.policy_description)
+            .member("priority", &input.priority)
+            .member(
+                crate::state::ASSOCIATION_LIST_MEMBER,
+                &input.associated_template_and_rule_list,
+            )
+            .member(
+                crate::state::POLICY_CONFIGURATION_MEMBER,
+                &input.policy_configuration,
+            )
+            .member("isPublished", &input.is_published)
+            .finish();
+
         let mut store = state.lock();
 
         let Some(policy_id) = store.resolve_policy_id(&input.policy_identifier) else {
@@ -240,18 +259,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // attempt rotated the `updateToken` the retry still carries — and only while the
         // stored record IS still what that call left behind, so an intervening update is
         // never reported as this call's result (the retry then carries a stale
-        // `updateToken` and is refused below).
-        if let Some(applied) = idempotency_key
-            .as_deref()
-            .and_then(|key| store.idempotent_call(key))
+        // `updateToken` and is refused below). A call reusing the token with any OTHER
+        // parameters is not that retry: it is refused, and changes nothing.
+        let replayed = store
+            .replayable_call(idempotency_key.as_deref(), &request_fingerprint)
+            .map_err(|message| {
+                UpdatePolicyErrorModeled::ValidationException(ValidationException {
+                    reason: Some(crate::state::VALIDATION_REASON_OTHER.to_string()),
+                    field_list: None,
+                    message: message.to_string(),
+                })
+            })?
             .filter(|call| call.resource_id == policy_id)
-            .and_then(|call| {
-                store
-                    .policies
-                    .get(&call.resource_id)
-                    .filter(|policy| policy.version == call.version)
-            })
-        {
+            .map(|call| call.version);
+        if let Some(applied) = replayed.and_then(|version| {
+            store
+                .policies
+                .get(&policy_id)
+                .filter(|policy| policy.version == version)
+        }) {
             return Ok(output_of(applied));
         }
 
@@ -376,7 +402,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let output = output_of(policy);
         let applied_version = policy.version;
         if let Some(key) = idempotency_key {
-            store.remember_idempotent_call(key, policy_id, applied_version);
+            store.remember_idempotent_call(key, policy_id, applied_version, request_fingerprint);
         }
         Ok(output)
     }

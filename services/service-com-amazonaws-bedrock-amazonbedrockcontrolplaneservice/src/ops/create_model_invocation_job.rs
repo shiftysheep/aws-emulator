@@ -269,7 +269,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.model_id,
                 crate::state::INVOCATION_MODEL_RESOURCES,
             );
-            let message = Some(refusal.message(&input.model_id));
+            let message = Some(refusal.message_on(Self::NAME, &input.model_id));
             return Err(if refusal.missing_resource() {
                 CreateModelInvocationJobErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException { message },
@@ -497,8 +497,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // known about leaves the job the lifecycle it has always had and no count to
         // report.
         let (total_record_count, failure, run_owed) = match &input_verdict {
-            crate::state::model_invocation_run::InputVerdict::Records(records) => (
-                Some(i64::try_from(records.len()).unwrap_or(i64::MAX)),
+            crate::state::model_invocation_run::InputVerdict::Records(files) => (
+                Some(crate::state::model_invocation_run::record_count(files)),
                 None,
                 true,
             ),

@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The archived-media plane a client reaches by FOLLOWING `GetDataEndpoint`, dialled by a
-//! client that holds no trust material of this emulator.
+//! The archived-media plane a client reaches by FOLLOWING `GetDataEndpoint`, dialled as
+//! announced by a client that trusts this emulator's own certificate and nothing else.
 //!
 //! RULE: an endpoint an operation hands a caller to dial is announced under the scheme of
-//! the transport its listener actually speaks, so a default-configured client connects to
-//! the origin exactly as announced — nothing negotiated in between and no trust material
-//! it was not already given — and the operations of that plane answer there with their
-//! modelled responses.
+//! the transport its listener actually speaks, so a client configured with the announced
+//! origin connects to it exactly as announced — nothing negotiated out of band and no trust
+//! material beyond the one certificate this emulator's listeners present — and the
+//! operations of that plane answer there with their modelled responses.
 //!
 //! `GetDataEndpoint` is the only documented way to find a stream's media planes ("Gets an
 //! endpoint for a specified stream for either reading or writing … The returned endpoint
@@ -19,9 +19,9 @@
 //! connection setup, before a single request is sent, and the whole discovered plane is
 //! unreachable however well-formed the announced value looks. Which address belongs to
 //! which plane is pinned by the control plane's own suites; what this suite adds is the
-//! transport: the announced origin is fetched by a STOCK HTTP client with its default
-//! verification left on, and the archived-media operations are judged on the answers that
-//! client reads back over it.
+//! transport: the announced origin is fetched by an HTTP client carrying the trust material
+//! this emulator's own control call was served under, and the archived-media operations are
+//! judged on the answers that client reads back over it.
 //!
 //! Three crates have to agree for that to hold — this control plane announces the address
 //! and opens its listener, and Kinesis Video Archived Media binds the six reads served
@@ -278,16 +278,13 @@ fn announced_authority(case: &str, endpoint: &str) -> String {
     authority.to_string()
 }
 
-/// A STOCK HTTP client: nothing is relaxed about how it reaches an origin, so its default
-/// certificate verification stays on and it holds no trust material of this emulator —
-/// which is the position of every client that was handed a discovered endpoint. Only the
-/// ambient proxy environment is ignored, so a loopback origin is dialled directly whatever
-/// the host's own configuration says.
-fn stock_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("a default-configured HTTP client")
+/// The client every row dials with: the one a caller handed a discovered endpoint by THIS
+/// emulator holds — it trusts the certificate this process's listeners present, the very
+/// certificate the control call that announced the endpoint was served under, and nothing
+/// else. Read from the one place this test target keeps that reading
+/// ([`crate::announced_endpoint_transport::client_trusting_this_emulator`]).
+fn announced_origin_client() -> reqwest::Client {
+    crate::announced_endpoint_transport::client_trusting_this_emulator()
 }
 
 /// Fetch one of the plane's routes from the announced origin, AS ANNOUNCED.
@@ -312,7 +309,7 @@ async fn dial(
         .await
         .unwrap_or_else(|error| {
             panic!(
-                "case {case:?}: a client holding no trust material of this emulator must reach \
+                "case {case:?}: a client carrying this emulator's own trust material must reach \
                  the announced origin {endpoint:?} as announced, got {error}"
             )
         });
@@ -402,10 +399,11 @@ enum Expected {
     Refused(u16, &'static str, Option<&'static str>),
 }
 
-/// The discovered archived-media origin is dialled as announced by a stock client, and each
+/// The discovered archived-media origin is dialled as announced by a client that followed
+/// it, and each
 /// of the plane's six routes answers there with its modelled response.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_discovered_archived_media_origin_serves_its_plane_to_a_stock_client() {
+async fn the_discovered_archived_media_origin_serves_its_plane_as_announced() {
     let router = emulator();
     let retained_arn = create_stream(&router, RETAINED, 1).await;
     create_stream(&router, UNRETAINED, 0).await;
@@ -422,15 +420,13 @@ async fn the_discovered_archived_media_origin_serves_its_plane_to_a_stock_client
         "the archived-media origin must not be the control-plane address, got {authority:?}"
     );
     // Stated independently of the control plane's own published constant, so flipping the
-    // constant and the listener together cannot pass unnoticed: a plane may be announced
-    // only under a transport the client that just made the control call already reaches,
-    // and the one such transport a plane of this emulator is served over is plaintext
-    // HTTP/1.1 — the core's own certificate belongs to the core, so no plane presents it
-    // and no client is handed trust material for one.
+    // constant and the listener together cannot pass unnoticed: an endpoint AWS announces
+    // for a caller to dial is announced over TLS, and the announced address answers a
+    // handshake for it under the one certificate every listener of this process presents.
     assert!(
-        endpoint.starts_with("http://"),
-        "the announced origin must be published under the transport a client holding no trust \
-         material of this emulator reaches, got {endpoint:?}"
+        endpoint.starts_with("https://"),
+        "the announced origin must be published under the transport an AWS endpoint is \
+         announced over, got {endpoint:?}"
     );
     for api_name in ARCHIVED_MEDIA_API_NAMES {
         let discovered = data_endpoint(&router, RETAINED, api_name).await;
@@ -456,7 +452,7 @@ async fn the_discovered_archived_media_origin_serves_its_plane_to_a_stock_client
     // stream are dialled at.
     let unretained_endpoint = data_endpoint(&router, UNRETAINED, ARCHIVED_MEDIA_API_NAMES[0]).await;
 
-    let client = stock_client();
+    let client = announced_origin_client();
     // (case, the route asked for on the discovered origin, the request, what it earns)
     let rows: Vec<(&str, &str, Value, Expected)> = vec![
         (
@@ -616,7 +612,8 @@ async fn the_discovered_archived_media_origin_serves_its_plane_to_a_stock_client
 /// The same announcement contract on the OTHER endpoint `GetDataEndpoint` publishes — the
 /// live media endpoint — so the rule is about an announced endpoint rather than about one
 /// plane: its origin is announced under the transport its own listener speaks, is not the
-/// archived-media one, and a stock client reads that endpoint's own read back over it.
+/// archived-media one, and a client that followed it reads that endpoint's own read back
+/// over it.
 ///
 /// The rows differ in the start selector the read opens with, which is what a live reader
 /// varies and what the plane's own route has to parse once the connection is made.
@@ -647,7 +644,7 @@ async fn the_discovered_live_media_origin_is_dialled_the_same_way() {
          got {ingest:?}"
     );
 
-    let client = stock_client();
+    let client = announced_origin_client();
     // (case, the start selector the read opens with) — the two forms that need no further
     // member, per `StartSelector$StartSelectorType`.
     let reads: &[(&str, &str)] = &[
@@ -689,48 +686,57 @@ async fn the_discovered_live_media_origin_is_dialled_the_same_way() {
     }
 }
 
-/// RULE, from the other side: the announced scheme names the transport the plane's listener
-/// serves and no other, so a client that assumes a different transport for the same
-/// authority does not get an answer out of it — the announcement and what is served cannot
-/// disagree without a client being left unable to tell a misannounced origin from a broken
-/// service.
+/// RULE, from the other side: the announced scheme is one the announced ADDRESS serves, so a
+/// client that takes the announced origin at face value is answered there — the announcement
+/// and what is served cannot disagree without a client being left unable to tell a
+/// misannounced origin from a broken service. The same address answers a client that opens
+/// the connection in the clear as well, because which of the two a client opened with is read
+/// from the connection's first byte, so a client holding no trust material of this emulator
+/// is not locked out of a plane on the machine this emulator runs on.
 ///
-/// The rows differ in the route attempted, so the transport is a property of the announced
-/// origin rather than of one request.
+/// The rows differ in the route attempted and in the transport the connection was opened
+/// with, so what is served is a property of the announced address rather than of one request.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_announced_scheme_is_the_only_transport_the_plane_serves() {
+async fn the_announced_address_serves_the_scheme_it_announces() {
     let router = emulator();
     create_stream(&router, RETAINED, 1).await;
     await_active(&router, RETAINED).await;
     let endpoint = data_endpoint(&router, RETAINED, "LIST_FRAGMENTS").await;
     let authority = announced_authority("LIST_FRAGMENTS", &endpoint);
 
-    // The transport the announcement does NOT name: the other of the two an AWS endpoint is
-    // ever published under.
-    let other_scheme = if kvs::state::DATA_PLANE_SCHEME == "https" {
-        "http"
-    } else {
-        "https"
-    };
-    let client = stock_client();
-    for path in ["/listFragments", "/getImages", "/getClip"] {
-        let attempted = client
-            .post(format!("{other_scheme}://{authority}{path}"))
-            .header("content-type", "application/json")
-            .header("authorization", credential_scope())
-            .body(serde_json::to_vec(&json!({ "StreamName": RETAINED })).expect("serializes"))
-            .send()
-            .await;
-        assert!(
-            attempted.is_err(),
-            "case {path:?}: {other_scheme:?} is not the transport the announced origin \
-             {endpoint:?} names, so a client assuming it must not be served, got {:?}",
-            attempted.map(|response| response.status())
-        );
+    // The announced scheme, and the other of the two an AWS endpoint is ever written with —
+    // both of which this one address answers.
+    let schemes: &[&str] = &[kvs::state::DATA_PLANE_SCHEME, "http"];
+    let client = announced_origin_client();
+    for scheme in schemes {
+        for path in ["/listFragments", "/getImages", "/getClip"] {
+            let case = format!("{path} dialled over {scheme}");
+            let attempted = client
+                .post(format!("{scheme}://{authority}{path}"))
+                .header("content-type", "application/json")
+                .header("authorization", credential_scope())
+                .body(serde_json::to_vec(&json!({ "StreamName": RETAINED })).expect("serializes"))
+                .send()
+                .await;
+            // The body names no selector, so the route's own refusal is what comes back; what
+            // the case is about is that the connection was made and the PLANE answered at all,
+            // rather than the request failing in connection setup.
+            let answered = attempted.unwrap_or_else(|error| {
+                panic!(
+                    "case {case:?}: the announced address {endpoint:?} must answer a connection \
+                     opened over {scheme:?}, got {error}"
+                )
+            });
+            assert!(
+                answered.status().is_client_error(),
+                "case {case:?}: the plane's own route must answer there, got HTTP {}",
+                answered.status()
+            );
+        }
     }
 
-    // And the origin as ANNOUNCED still answers, so the refusals above are about the
-    // transport and not about the socket being gone.
+    // And the origin as ANNOUNCED serves the read itself, so the answers above are the
+    // plane's own rather than anything about the socket.
     let answer = dial(
         &client,
         "the announced origin itself",
@@ -811,7 +817,7 @@ async fn an_announced_endpoint_reads_only_the_stream_it_was_discovered_for() {
         "each stream is announced its own live media origin, got {own_media:?} for both"
     );
 
-    let client = stock_client();
+    let client = announced_origin_client();
     let rows: Vec<ScopingRow> = vec![
         (
             "the archive listing of another stream, on this stream's archive origin",

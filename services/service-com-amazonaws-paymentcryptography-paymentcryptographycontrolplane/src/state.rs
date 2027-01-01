@@ -951,6 +951,23 @@ impl ComAmazonawsPaymentcryptographyPaymentcryptographycontrolplaneState {
         self.keys.get(&arn)
     }
 
+    /// Whether `identifier` names an alias this registry HOLDS whose binding is unset: the
+    /// alias resolves, and the key it resolves to is null.
+    ///
+    /// The one state [`Self::resolve_key_arn`] cannot tell apart from an identifier that
+    /// names nothing at all, and the two are different refusals: `KeyArn` is optional on
+    /// `CreateAlias` and `UpdateAlias` naming no key removes a binding
+    /// (`smithy_query(query="operation",operation="CreateAlias,UpdateAlias")`), so an alias
+    /// bound to nothing is a reachable configuration the caller fixes by binding the alias,
+    /// while an identifier that resolves to no alias and no key is a resource that is not
+    /// there.
+    pub fn names_an_unbound_alias(&self, identifier: &str) -> bool {
+        match alias_name_from_identifier(identifier) {
+            Some(name) => matches!(self.aliases.get(&name), Some(None)),
+            None => false,
+        }
+    }
+
     /// The key `identifier` names, for an operation the spec says mutates it.
     ///
     /// `key_arn` is this record's identity and the store's key, so it must never be

@@ -1145,29 +1145,28 @@ fn object_rows() -> Vec<ObjectRow> {
         // where Amazon S3 takes that ACL at all. A bucket left at its own default ownership
         // setting DISABLES ACLs, and such a bucket "only accept[s] PUT requests that don't
         // specify an ACL or PUT requests that specify bucket owner full control ACLs, such as
-        // the bucket-owner-full-control canned ACL" (`PutObjectRequest$ACL`): one row per value
-        // of `CannedAccessControlList`
+        // the bucket-owner-full-control canned ACL" (`PutObjectRequest$ACL`) — the setting makes
+        // the bucket owner the owner of every object written into it, so what it refuses is an
+        // ACL reaching past that owner. One row per value of `CannedAccessControlList`
         // (smithy_query(query="shape",shape="CannedAccessControlList")) that such a bucket takes,
         // and one per value it does not, which Amazon S3 refuses and so stores nothing for.
         ObjectRow::new("an action naming the private canned ACL", LITERAL_KEY, LITERAL_KEY)
-            .with_acl("private")
-            .storing_nothing(),
+            .with_acl("private"),
         ObjectRow::new(
             "an action naming the bucket-owner-full-control canned ACL",
             LITERAL_KEY,
             LITERAL_KEY,
         )
         .with_acl("bucket-owner-full-control"),
-        // The one ACL that bucket takes is the canned ACL the sentence above names, so this
-        // value — which grants the bucket owner READ beside the object owner's FULL_CONTROL — is
-        // another ACL, and the write is refused.
+        // This value grants the bucket owner READ beside the object owner's FULL_CONTROL, and
+        // with ACLs disabled those are one and the same account, so it too reaches nobody but
+        // that owner and the write is served.
         ObjectRow::new(
             "an action naming the bucket-owner-read canned ACL",
             LITERAL_KEY,
             LITERAL_KEY,
         )
-        .with_acl("bucket-owner-read")
-        .storing_nothing(),
+        .with_acl("bucket-owner-read"),
         ObjectRow::new(
             "an action whose role grants another action on the object",
             LITERAL_KEY,

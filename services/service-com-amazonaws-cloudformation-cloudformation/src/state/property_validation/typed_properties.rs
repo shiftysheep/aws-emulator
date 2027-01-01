@@ -44,15 +44,26 @@ use super::{
     PropertyFailure, StoredResource,
 };
 
+/// The Amazon EBS VOLUME type, whose properties the rows below hold to the types its schema
+/// states ([`crate::state::template::EC2_VOLUME`] is the one spelling of that type name).
+use crate::state::template::EC2_VOLUME;
+
 /// The type a property's schema states for its value, over the types this stage judges.
 ///
 /// The token each renders in a refusal ([`PropertyType::schema_type`]) is the one
-/// CloudFormation's own property validator puts in that sentence: the SCHEMA's type for the
-/// property rather than the prose spelling its reference documents, so a whole-number property
-/// ("Type: Integer" in the reference) is reported as `Number`.
+/// CloudFormation's own property validator puts in that sentence: the KEYWORD the type's
+/// registry schema states for the property, rather than the prose spelling its reference
+/// documents. A whole-number property is written with either of JSON Schema's two numeric
+/// keywords, and the sentence renders the one the schema states — so which of the two a
+/// property is, is a fact of its own type's schema and is stated per row
+/// ([`TYPED_PROPERTIES`]) rather than derived from the reference's "Type: Integer".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PropertyType {
-    /// A whole number ("Type: Integer" in the property reference).
+    /// A whole number whose schema states it with the `number` keyword, which the validator's
+    /// sentence renders `Number`.
+    Number,
+    /// A whole number whose schema states it with the `integer` keyword, which that sentence
+    /// renders `Integer`.
     Integer,
     /// A flag ("Type: Boolean").
     Boolean,
@@ -62,7 +73,8 @@ impl PropertyType {
     /// The type's token, as the validator's sentence renders it.
     pub fn schema_type(self) -> &'static str {
         match self {
-            Self::Integer => "Number",
+            Self::Number => "Number",
+            Self::Integer => "Integer",
             Self::Boolean => "Boolean",
         }
     }
@@ -79,7 +91,8 @@ impl PropertyType {
             Value::Null | Value::Array(_) | Value::Object(_) => true,
             // A whole number, written as one...
             Value::Number(number) => {
-                self == Self::Integer && (number.is_i64() || number.is_u64())
+                matches!(self, Self::Number | Self::Integer)
+                    && (number.is_i64() || number.is_u64())
             }
             // A `Boolean` is a flag, written as one...
             Value::Bool(_) => self == Self::Boolean,
@@ -94,7 +107,7 @@ impl PropertyType {
                 match self {
                     // The text of a whole number, which is how a quoted value and one that
                     // travelled through a template parameter reach such a property.
-                    Self::Integer => text.trim().parse::<i64>().is_ok(),
+                    Self::Number | Self::Integer => text.trim().parse::<i64>().is_ok(),
                     // ...and the text `true`/`false` — the spelling the reference publishes for
                     // a boolean property, read however the author cased it, since a template
                     // that spells the flag out states the flag.
@@ -145,7 +158,7 @@ pub const TYPED_PROPERTIES: &[TypedProperty] = &[
     TypedProperty {
         resource_type: "AWS::SQS::Queue",
         property: "DelaySeconds",
-        declared_type: PropertyType::Integer,
+        declared_type: PropertyType::Number,
     },
     TypedProperty {
         resource_type: "AWS::SQS::Queue",
@@ -155,22 +168,22 @@ pub const TYPED_PROPERTIES: &[TypedProperty] = &[
     TypedProperty {
         resource_type: "AWS::SQS::Queue",
         property: "KmsDataKeyReusePeriodSeconds",
-        declared_type: PropertyType::Integer,
+        declared_type: PropertyType::Number,
     },
     TypedProperty {
         resource_type: "AWS::SQS::Queue",
         property: "MaximumMessageSize",
-        declared_type: PropertyType::Integer,
+        declared_type: PropertyType::Number,
     },
     TypedProperty {
         resource_type: "AWS::SQS::Queue",
         property: "MessageRetentionPeriod",
-        declared_type: PropertyType::Integer,
+        declared_type: PropertyType::Number,
     },
     TypedProperty {
         resource_type: "AWS::SQS::Queue",
         property: "ReceiveMessageWaitTimeSeconds",
-        declared_type: PropertyType::Integer,
+        declared_type: PropertyType::Number,
     },
     TypedProperty {
         resource_type: "AWS::SQS::Queue",
@@ -180,14 +193,14 @@ pub const TYPED_PROPERTIES: &[TypedProperty] = &[
     TypedProperty {
         resource_type: "AWS::SQS::Queue",
         property: "VisibilityTimeout",
-        declared_type: PropertyType::Integer,
+        declared_type: PropertyType::Number,
     },
     // `AWS::Logs::LogGroup`'s `RetentionInDays` is `PutRetentionPolicy$retentionInDays`, "the
     // number of days to retain the log events", which that API declares an integer.
     TypedProperty {
         resource_type: "AWS::Logs::LogGroup",
         property: "RetentionInDays",
-        declared_type: PropertyType::Integer,
+        declared_type: PropertyType::Number,
     },
     // `AWS::Lambda::Function`'s `MemorySize` and `Timeout` are `CreateFunction$MemorySize` ("the
     // amount of memory available to the function at runtime") and `CreateFunction$Timeout` ("the
@@ -196,12 +209,12 @@ pub const TYPED_PROPERTIES: &[TypedProperty] = &[
     TypedProperty {
         resource_type: "AWS::Lambda::Function",
         property: "MemorySize",
-        declared_type: PropertyType::Integer,
+        declared_type: PropertyType::Number,
     },
     TypedProperty {
         resource_type: "AWS::Lambda::Function",
         property: "Timeout",
-        declared_type: PropertyType::Integer,
+        declared_type: PropertyType::Number,
     },
     // `AWS::SNS::Subscription`'s `RawMessageDelivery` is the `RawMessageDelivery` subscription
     // attribute, "enables raw message delivery", whose published values are `true` and `false`.
@@ -209,6 +222,50 @@ pub const TYPED_PROPERTIES: &[TypedProperty] = &[
         resource_type: "AWS::SNS::Subscription",
         property: "RawMessageDelivery",
         declared_type: PropertyType::Boolean,
+    },
+    // `AWS::EC2::Volume`'s scalar properties ARE the members `CreateVolume` takes for the
+    // volume: `Size` ("the size of the volume, in GiBs"), `Iops` and `Throughput` are that
+    // call's own integers, and `Encrypted`, `MultiAttachEnabled` and `AutoEnableIO` its own
+    // flags (`smithy_query(query="operation",operation="CreateVolume",
+    // model_path="services/service-com-amazonaws-ec2-amazonec2/smithy-model/\
+    // com-amazonaws-ec2-amazonec2.json")`). The same property set and the same types are what
+    // this emulator's own record of the type's configuration carries
+    // (`AWS::EC2::Volume`'s rows in
+    // `services/service-com-amazonaws-configservice-starlingdoveservice/src/state/\
+    // resource_configuration_schema.rs`), so the two cannot drift about what the type's schema
+    // states. The three numbers are stated with the schema's `integer` keyword, which the
+    // validator's sentence renders `Integer` rather than the `Number` the properties above
+    // carry; `AvailabilityZone`, `KmsKeyId`, `OutpostArn`, `SnapshotId` and `VolumeType` are
+    // text and no row, and `Tags` is a list this stage does not judge.
+    TypedProperty {
+        resource_type: EC2_VOLUME,
+        property: "AutoEnableIO",
+        declared_type: PropertyType::Boolean,
+    },
+    TypedProperty {
+        resource_type: EC2_VOLUME,
+        property: "Encrypted",
+        declared_type: PropertyType::Boolean,
+    },
+    TypedProperty {
+        resource_type: EC2_VOLUME,
+        property: "Iops",
+        declared_type: PropertyType::Integer,
+    },
+    TypedProperty {
+        resource_type: EC2_VOLUME,
+        property: "MultiAttachEnabled",
+        declared_type: PropertyType::Boolean,
+    },
+    TypedProperty {
+        resource_type: EC2_VOLUME,
+        property: "Size",
+        declared_type: PropertyType::Integer,
+    },
+    TypedProperty {
+        resource_type: EC2_VOLUME,
+        property: "Throughput",
+        declared_type: PropertyType::Integer,
     },
 ];
 
@@ -295,7 +352,7 @@ mod tests {
                 "a queue whose visibility timeout is text that spells no number",
                 "AWS::SQS::Queue",
                 json!({"QueueName": "q", "VisibilityTimeout": "not-a-number"}),
-                Some(("VisibilityTimeout", PropertyType::Integer)),
+                Some(("VisibilityTimeout", PropertyType::Number)),
             ),
             (
                 "a queue whose visibility timeout is the TEXT of a number",
@@ -313,13 +370,13 @@ mod tests {
                 "a queue whose retention period is a fraction",
                 "AWS::SQS::Queue",
                 json!({"QueueName": "q", "MessageRetentionPeriod": 60.5}),
-                Some(("MessageRetentionPeriod", PropertyType::Integer)),
+                Some(("MessageRetentionPeriod", PropertyType::Number)),
             ),
             (
                 "a queue whose delay is a flag",
                 "AWS::SQS::Queue",
                 json!({"QueueName": "q", "DelaySeconds": true}),
-                Some(("DelaySeconds", PropertyType::Integer)),
+                Some(("DelaySeconds", PropertyType::Number)),
             ),
             (
                 "a queue whose FIFO flag is a number",
@@ -375,7 +432,7 @@ mod tests {
                 "a log group whose retention is text that spells no number",
                 "AWS::Logs::LogGroup",
                 json!({"LogGroupName": "/g", "RetentionInDays": "a fortnight"}),
-                Some(("RetentionInDays", PropertyType::Integer)),
+                Some(("RetentionInDays", PropertyType::Number)),
             ),
             (
                 "a log group whose retention is the text of a number",
@@ -393,7 +450,7 @@ mod tests {
                 "a function whose timeout is text that spells no number",
                 "AWS::Lambda::Function",
                 json!({"Timeout": "3s", "Role": "arn:aws:iam::000000000000:role/r"}),
-                Some(("Timeout", PropertyType::Integer)),
+                Some(("Timeout", PropertyType::Number)),
             ),
             (
                 "a subscription whose raw delivery flag is a number",
@@ -414,6 +471,30 @@ mod tests {
                 "AWS::SNS::Topic",
                 json!({"FifoTopic": "neither true nor false"}),
                 None,
+            ),
+            (
+                "a volume whose size is text that spells no number",
+                EC2_VOLUME,
+                json!({"AvailabilityZone": "us-east-1a", "Size": "not-a-number"}),
+                Some(("Size", PropertyType::Integer)),
+            ),
+            (
+                "a volume whose size is the TEXT of a number",
+                EC2_VOLUME,
+                json!({"AvailabilityZone": "us-east-1a", "Size": "8"}),
+                None,
+            ),
+            (
+                "a volume whose provisioned throughput is a fraction",
+                EC2_VOLUME,
+                json!({"AvailabilityZone": "us-east-1a", "Throughput": 125.5}),
+                Some(("Throughput", PropertyType::Integer)),
+            ),
+            (
+                "a volume whose encryption flag is text that spells no flag",
+                EC2_VOLUME,
+                json!({"AvailabilityZone": "us-east-1a", "Encrypted": "yes"}),
+                Some(("Encrypted", PropertyType::Boolean)),
             ),
         ];
         for (case, resource_type, properties, reported) in rows {
@@ -482,6 +563,20 @@ mod tests {
                 "AWS::Logs::LogGroup",
                 json!({"LogGroupName": "/g", "RetentionInDays": true}),
                 "Property [RetentionInDays] expected type: Number, found: Boolean",
+            ),
+            // The two tokens side by side: a whole-number property whose schema states the
+            // `integer` keyword renders `Integer`, where every row above renders `Number`.
+            (
+                "a volume whose size is text that spells no number",
+                EC2_VOLUME,
+                json!({"AvailabilityZone": "us-east-1a", "Size": "not-a-number"}),
+                "Property [Size] expected type: Integer, found: String",
+            ),
+            (
+                "a volume whose IOPS is a fraction",
+                EC2_VOLUME,
+                json!({"AvailabilityZone": "us-east-1a", "Iops": 3000.5}),
+                "Property [Iops] expected type: Integer, found: Double",
             ),
         ];
         for (case, resource_type, properties, reason) in rows {

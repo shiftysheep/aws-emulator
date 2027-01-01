@@ -8,14 +8,14 @@
 //! the table is usable by polling `DescribeTable` — the operation the SDK's own
 //! `table_exists` waiter polls. The rules pinned here:
 //!
-//! 1. the creating call's own response reports the table `CREATING`, the reader reports it
-//!    `CREATING` for as long as the clock owes that transition, and a client's bounded poll
-//!    converges on `ACTIVE` — for every one of the three calls that create a table and
-//!    whatever shape the table has — after which the table serves the data plane;
-//! 2. a transition a LATER call asks for is reported the same way: an update is reported as
-//!    it stands, because the table goes on serving, and an accepted DELETE is reported
-//!    `DELETING` until the removal falls due, which a teardown waiter observes as the
-//!    `ResourceNotFoundException` a completed delete is answered by;
+//! 1. the creating call's own response reports the table `CREATING`, and the reader a client
+//!    POLLS answers once that transition has fallen due, so the waiter's probe converges on
+//!    `ACTIVE` — for every one of the three calls that create a table and whatever shape the
+//!    table has — after which the table serves the data plane;
+//! 2. a transition a LATER call asks for is reported by the rule ITS wait follows: an update
+//!    is reported as it stands, because the table keeps its name and goes on serving, while
+//!    an accepted DELETE is a removal a teardown waiter polls for, so that poll is answered
+//!    with the `ResourceNotFoundException` a completed delete is observed by;
 //! 3. so the documented backup-and-restore sequence converges: the backup restored to a free
 //!    name carries the source items, and a restore onto the name of a settled table is
 //!    refused HTTP 400 `TableAlreadyExistsException` with the sentence AWS states for it —
@@ -31,7 +31,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok,
-                      table_when_gone, ACTIVE_DEADLINE, POLL_INTERVAL};
+                      ACTIVE_DEADLINE, POLL_INTERVAL};
 
 /// The stored table as `DescribeTable` reports it.
 async fn described(router: &MultiServiceRouter, name: &str) -> Value {
@@ -306,18 +306,14 @@ async fn a_transition_a_later_call_asked_for_is_reported_by_the_rule_its_wait_fo
         "ProvisionedThroughput": {"ReadCapacityUnits": 1, "WriteCapacityUnits": 1},
     });
 
-    // Rows: the two transitions a call makes on a table that ALREADY serves requests. Both
-    // are reported as they stand — the update leaves the table serving, and the delete is
-    // the removal a teardown waiter polls for, which is observed as the not-found once it
-    // has fallen due, since the status enum has no terminal deleted value.
+    // Rows: the two transitions a call makes on a table that ALREADY serves requests, each
+    // reported by the rule ITS wait follows. The table's own REMOVAL is one a teardown waiter
+    // polls for, so the first poll after the accepted delete is answered once it has fallen
+    // due — the not-found a completed delete is observed by, since the status enum has no
+    // terminal deleted value. An update is no wait at all: the table keeps its name and goes
+    // on serving reads and writes throughout, so the reader reports it as it stands.
     let rows: [(&str, &str, &str, Value, Option<&str>); 2] = [
-        (
-            "a delete in flight",
-            "Dropping",
-            "DeleteTable",
-            json!({}),
-            Some("DELETING"),
-        ),
+        ("a delete in flight", "Dropping", "DeleteTable", json!({}), None),
         (
             "a capacity update in flight",
             "Moving",
@@ -333,23 +329,21 @@ async fn a_transition_a_later_call_asked_for_is_reported_by_the_rule_its_wait_fo
         ok(&router, operation, body).await;
 
         let (status, reported) = call(&router, "DescribeTable", json!({"TableName": name})).await;
-        if let Some(in_flight) = expected {
-            assert_eq!(
+        match expected {
+            Some(in_flight) => assert_eq!(
                 (status, reported["Table"]["TableStatus"].clone()),
                 (200, json!(in_flight)),
                 "case {case}: the reader must report the transition in flight, got {status} \
                  with {reported}"
-            );
-        }
-        if operation == "DeleteTable" {
-            // ...and the waiter that polls through that span observes the removal complete.
-            let gone = table_when_gone(&router, case, name).await;
-            assert_eq!(
-                error_code(&gone).as_str(),
-                "ResourceNotFoundException",
+            ),
+            // The removal: the poll is answered once it has fallen due, so the teardown
+            // waiter's FIRST probe is the not-found a completed delete is observed by.
+            None => assert_eq!(
+                (status, error_code(&reported)),
+                (400, "ResourceNotFoundException".to_string()),
                 "case {case}: the reader must answer the poll once the removal has fallen \
-                 due, got {gone}"
-            );
+                 due, got {status} with {reported}"
+            ),
         }
     }
 }

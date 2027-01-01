@@ -60,6 +60,7 @@ fn private_key_material() -> String {
     crate::saml_private_key_form::a_private_key()
 }
 
+
 /// The tag set every fixture provider is expected to keep reporting.
 fn fixture_tags() -> BTreeMap<String, String> {
     BTreeMap::from([(FIXTURE_TAG.0.to_string(), FIXTURE_TAG.1.to_string())])

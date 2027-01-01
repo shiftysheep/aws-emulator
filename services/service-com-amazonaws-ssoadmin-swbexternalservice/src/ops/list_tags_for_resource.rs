@@ -181,16 +181,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The cursor is scoped to THIS enumeration: the operation and the resource whose
         // tags it walks.
         let scope = crate::state::cursor_tags(&input.resource_arn);
-        let after = crate::state::cursor_after(&scope, input.next_token.as_deref()).map_err(
-            |message| {
-                ListTagsForResourceErrorModeled::ValidationException(ValidationException {
-                    message: Some(message.to_string()),
-                    // The model's `ValidationExceptionReason` enum carries only KMS key
-                    // states, none of which this refusal is.
-                    reason: None,
-                })
-            },
-        )?;
 
         let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
@@ -230,6 +220,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                 }
             })?;
+
+        // The cursor is read only once the enumeration it belongs to is known to be SERVED:
+        // a `NextToken` is a position WITHIN this enumeration, so the resolution above is
+        // what answers a request whose resource is absent, whatever the token says, and a
+        // caller that re-mints its cursor still learns why it was refused.
+        let after = crate::state::cursor_after(&scope, input.next_token.as_deref()).map_err(
+            |message| {
+                ListTagsForResourceErrorModeled::ValidationException(ValidationException {
+                    message: Some(message.to_string()),
+                    // The model's `ValidationExceptionReason` enum carries only KMS key
+                    // states, none of which this refusal is.
+                    reason: None,
+                })
+            },
+        )?;
 
         // The operation models no `MaxResults`, so the page size is this service's own
         // default ceiling.

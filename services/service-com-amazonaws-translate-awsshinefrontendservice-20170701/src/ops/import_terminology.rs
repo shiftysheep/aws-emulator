@@ -7,6 +7,11 @@
 //! merge strategy (`OVERWRITE`) replaces the stored terms and moves
 //! `LastUpdatedAt` on rather than creating a second resource.
 //!
+//! An import whose `EncryptionKey` names a customer managed key takes the KMS
+//! grant that key's use needs before it stores anything, so a key KMS will not
+//! authorize this service on leaves no terminology behind
+//! ([`crate::state::customer_key`]).
+//!
 //! It also puts the file itself where this resource's reported locations name
 //! it, in this account's object store, so the presigned location a read hands
 //! back serves the bytes this import accepted; the one builder of those
@@ -82,10 +87,11 @@
 use super::types::*;
 
 use crate::state::{
-    auxiliary_data_location, content_revision, counted, invalid_parameter_value, request_region,
-    service_state, store_terminology_files, terminology_arn, terminology_properties,
-    too_many_tags, Terminology, MAX_STORED_TERMINOLOGIES, MAX_TAGS_PER_RESOURCE,
-    MAX_TERMINOLOGY_FILE_BYTES, MAX_TERMS_PER_TERMINOLOGY, MAX_TERM_TEXT_CHARS,
+    auxiliary_data_location, content_revision, counted, invalid_parameter_value, named_key,
+    request_region, retire_key_grant, service_state, store_terminology_files, take_key_grant,
+    terminology_arn, terminology_properties, too_many_tags, unable_to_create_grant, Terminology,
+    MAX_STORED_TERMINOLOGIES, MAX_TAGS_PER_RESOURCE, MAX_TERMINOLOGY_FILE_BYTES,
+    MAX_TERMS_PER_TERMINOLOGY, MAX_TERM_TEXT_CHARS,
 };
 
 /// The custom terminology's own input-file quotas, over this service's one
@@ -252,11 +258,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let revision = content_revision(&file);
+        let arn = terminology_arn(&region, &input.name, &revision);
+
+        // The resource's data is sealed under the key the request named, and
+        // this service may only encrypt under that key once KMS has authorized
+        // it to: the grant is taken BEFORE anything is stored, so a key KMS will
+        // not grant on leaves no terminology behind
+        // (`crate::state::customer_key`).
+        let mut key_grant = None;
+        if let Some(key) = named_key(input.encryption_key.as_ref()) {
+            match take_key_grant(ctx, &region, key, &input.name, &arn).await {
+                Ok(taken) => key_grant = taken,
+                Err(cause) => {
+                    ::tracing::info!(
+                        kms_key = ?key,
+                        cause = %cause,
+                        "no grant could be taken on the key this import names, so no \
+                         terminology was created"
+                    );
+                    return Err(
+                        ImportTerminologyErrorModeled::InvalidParameterValueException(
+                            unable_to_create_grant(key),
+                        )
+                        .into(),
+                    );
+                }
+            }
+        }
+
         // The store's guard lives in THIS block alone: the files behind the
         // resource's announced locations are written below, over the in-process
         // callback into another service, and no lock of this one is held across
         // that await.
-        let stored = {
+        let (stored, replaced_grant) = {
             let mut store = state.lock();
             let existing = store.terminologies.get(&input.name);
 
@@ -280,7 +314,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let record = Terminology {
                 name: input.name.clone(),
                 description: input.description,
-                arn: terminology_arn(&region, &input.name, &revision),
+                arn,
                 revision,
                 source_language_code: (*source_language_code).to_string(),
                 target_language_codes: target_language_codes
@@ -290,6 +324,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 format,
                 directionality: input.terminology_data.directionality,
                 encryption_key: input.encryption_key,
+                key_grant,
                 size_bytes: counted(file.len()),
                 term_count: counted(parsed.entries.len()),
                 skipped_term_count: counted(parsed.skipped),
@@ -307,9 +342,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }),
                 terms: parsed.entries,
             };
+            // An overwrite replaces the authorization the previous import held,
+            // which is retired below once the new record is the stored one.
+            let replaced_grant = existing.and_then(|previous| previous.key_grant.clone());
             store.terminologies.insert(input.name.clone(), record);
 
-            store
+            let stored = store
                 .terminologies
                 .get(&input.name)
                 .cloned()
@@ -321,8 +359,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             ),
                         },
                     )
-                })?
+                })?;
+            (stored, replaced_grant)
         };
+
+        // The grant the replaced import held is not the one this resource is
+        // sealed under any more, so nothing keeps it on the key.
+        if let Some(replaced) = replaced_grant {
+            if Some(&replaced) != stored.key_grant.as_ref() {
+                retire_key_grant(ctx, &region, &replaced).await;
+            }
+        }
 
         // The locations a read of this resource announces name real objects of
         // this account's object store, which the import is what puts there.

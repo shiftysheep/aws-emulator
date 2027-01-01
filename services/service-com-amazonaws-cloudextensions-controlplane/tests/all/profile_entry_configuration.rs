@@ -154,7 +154,19 @@ async fn a_version_policy_selects_the_highest_release_its_selector_admits() {
         );
         assert_eq!(
             entry["versionPolicy"],
-            policy,
+            // A request that states no policy is created under the service's own: automatic
+            // updates within the MAJOR of the release the entry resolved.
+            if policy.is_null() {
+                json!({
+                    "updateStrategy": "AUTOMATIC",
+                    "versionSelector": format!(
+                        "{}.x.x",
+                        resolved.split('.').next().unwrap_or_default()
+                    ),
+                })
+            } else {
+                policy.clone()
+            },
             "case {case:?}: the policy in force is reported, got {entry}"
         );
 

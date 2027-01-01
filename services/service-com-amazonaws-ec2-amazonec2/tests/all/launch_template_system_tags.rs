@@ -249,8 +249,13 @@ const ROWS: &[Row] = &[
         overrides_subnet: false,
     },
     Row {
-        case: "an instant fleet naming no version at all",
-        launcher: Launcher::OnDemandFleet,
+        // A launch's own `LaunchTemplateSpecification$Version` documents "Default: The default
+        // version of the launch template", so a launch that names none follows that pointer.
+        // The FLEET surfaces name no such default — "you must specify a value, otherwise the
+        // request fails" (`FleetLaunchTemplateSpecificationRequest$Version`) — so a fleet
+        // naming no version is a request this API refuses rather than a launch to resolve.
+        case: "RunInstances naming no version at all",
+        launcher: Launcher::RunInstances,
         version: None,
         resolved: "2",
         instance_type: SECOND_TYPE,

@@ -8,6 +8,27 @@ use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
 
+/// WHICH Regions exist and WHICH partition this endpoint answers in — the facts the Region
+/// checks below are decided by. Re-exported like the checks themselves, so a handler and a
+/// test reach them as `crate::state::<item>`.
+mod partition_regions;
+pub use partition_regions::*;
+
+/// The checks this service makes about a request's VALUES before it consults the
+/// store — a Region that names no Region, a pagination token this service did not
+/// issue — and the refusals they answer with. Re-exported, so a handler reaches
+/// them as `crate::state::<item>` like every other primitive here.
+mod input_validation;
+pub use input_validation::*;
+
+/// The tag keys a caller may not set, and the sentence that refusal states. See
+/// [`reserved_tag_keys`].
+pub mod reserved_tag_keys;
+
+/// The tag map a request SETS, judged against the key rule the validating walk cannot
+/// evaluate. See [`added_tags`].
+pub mod added_tags;
+
 /// `ACTIVE`, the `NotificationConfigurationStatus` of a configuration every one
 /// of whose `EventRule`s is `ACTIVE`: "All of the EventRules are in ACTIVE
 /// Status."
@@ -1969,6 +1990,24 @@ pub fn tagged_resource_not_found<E>() -> crate::scaffolded::Scaffolded<E> {
         TAGGED_RESOURCE_NOT_FOUND_CODE,
         TAGGED_RESOURCE_NOT_FOUND_STATUS,
         TAGGED_RESOURCE_NOT_FOUND_MESSAGE,
+    )
+}
+
+/// The refusal that same plane answers a request IT judged invalid with, carrying `message`:
+/// its own bad-request class at its own status
+/// ([`::service_common::tagging_refusal`]), which is not the name of any shape this model
+/// declares either.
+///
+/// The plane decides two things about a tag write for itself — whether the keys it is asked
+/// to set are keys a caller may set at all, and whether they are keys the tag shape admits —
+/// and words both in this class rather than in the serving model's `ValidationException`,
+/// which is why it is built here beside the not-found one above rather than per handler. See
+/// [`reserved_tag_keys`] and [`added_tags`] for the two sentences it carries.
+pub fn tagged_request_refused<E>(message: impl Into<String>) -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::wire_coded(
+        ::service_common::tagging_refusal::TAG_BAD_REQUEST_ERROR_CODE,
+        ::service_common::tagging_refusal::TAG_BAD_REQUEST_STATUS,
+        message,
     )
 }
 

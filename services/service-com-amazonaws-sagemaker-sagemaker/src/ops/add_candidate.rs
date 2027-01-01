@@ -170,6 +170,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
 
+        // "Dimensions supports the following keys. If you specify another key, AddCandidate
+        // returns a ValidationException error" — and the same for the pairing, the value forms
+        // and the at-most-once rule its shape documents. Dimensions are part of a candidate's
+        // identity, so a set that breaks any of those rules is refused BEFORE the store is
+        // reached: nothing of the call is written, so a refused add leaves the leaderboard and
+        // the candidate its configuration would have named exactly as they were.
+        if let Err(refusal) = crate::state::validate_leaderboard_candidate_dimensions(
+            &input.candidate_config,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
+
         // The Region the request signed for decides which leaderboard ARNs resolve at all,
         // exactly as it does for the family's own reader.
         let region = crate::state::request_region(ctx);

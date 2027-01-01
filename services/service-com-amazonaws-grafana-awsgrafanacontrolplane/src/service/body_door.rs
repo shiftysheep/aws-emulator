@@ -9,6 +9,11 @@
 //! request BODY against the operation's schema and refuses a body that fails it with the
 //! unmodelled code [`BAD_REQUEST_EXCEPTION`] and the fixed sentence
 //! [`INVALID_REQUEST_BODY`] — the sentence names the body because the body is what it read.
+//! One class of body is reported rather than named that way: a TAG COLLECTION carrying an
+//! entry outside the window the model publishes for it, which that layer refuses in the same
+//! class with the framework's constraint-violation REPORT about the collection
+//! ([`crate::service::tag_entry_bounds`], over the one report builder this service states such
+//! a refusal through).
 //! A value the request carries OUTSIDE its body — an `@httpLabel` path segment, an
 //! `@httpQuery` parameter, an `@httpHeader` — is not part of what that validator read, so
 //! its refusal stays the service's own: the modelled `ValidationException`, carrying the
@@ -52,7 +57,8 @@
 //! answers a value refused outside one with, and the table of operations served behind the
 //! door.
 
-use ::aws_smithy_runtime_api::http::Response as RtResponse;
+use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
+use ::aws_smithy_schema::Schema;
 use ::service_common::front_door::{FrontDoor, BAD_REQUEST_EXCEPTION, INVALID_REQUEST_BODY};
 use ::service_common::validation::SubmittedEcho;
 use ::smithy_server_runtime::{
@@ -102,6 +108,25 @@ fn body_refusal(refused: &[(Violation, SubmittedEcho)]) -> Option<Refused> {
         code: BAD_REQUEST_EXCEPTION.to_string(),
         message: INVALID_REQUEST_BODY.to_string(),
     })
+}
+
+/// How this service's request validator words a BODY it refused, over the whole request: the
+/// REPORT the resource-tagging layer states for a tag collection carrying an entry outside the
+/// window the model publishes for it ([`crate::service::tag_entry_bounds`]), else the fixed
+/// sentence [`body_refusal`] states for every other refused body.
+///
+/// A report rather than a wording because that layer's clause quotes the whole collection the
+/// request carried, which the violations alone cannot state: the walk reports one ENTRY with
+/// the one bound it broke. The rule is the SERVICE's — which member a finding is about is read
+/// off the request and the model, not from a list of operations — so it is attached to every
+/// door of the table.
+fn body_report(
+    refused: &[(Violation, SubmittedEcho)],
+    req: &RtRequest,
+    _input_schema: &'static Schema,
+) -> Option<Refused> {
+    crate::service::tag_entry_bounds::tag_entry_refusal(refused, req)
+        .or_else(|| body_refusal(refused))
 }
 
 /// The modelled `ValidationException` this service states for a value the request carried
@@ -207,7 +232,7 @@ fn serve<O: Operation + ErasedOperation + 'static, Eng: Send + Sync + 'static>(
     engine: &Arc<Eng>,
     operation: O,
 ) {
-    let door = FrontDoor::worded(operation, body_refusal).answering_uri(uri_refusal);
+    let door = FrontDoor::reporting(operation, body_report).answering_uri(uri_refusal);
     table.add_operation(
         O::NAME,
         Box::new(crate::service::identity_gate::IdentityGate::new(
@@ -226,7 +251,7 @@ fn serve_unpaged<O: Operation + ErasedOperation + 'static, Eng: Send + Sync + 's
     engine: &Arc<Eng>,
     operation: O,
 ) {
-    let door = FrontDoor::worded(operation, body_refusal).answering_uri(uri_refusal);
+    let door = FrontDoor::reporting(operation, body_report).answering_uri(uri_refusal);
     let unpaged = crate::service::ignored_page_size::IgnoredPageSize::new(door);
     table.add_operation(
         O::NAME,

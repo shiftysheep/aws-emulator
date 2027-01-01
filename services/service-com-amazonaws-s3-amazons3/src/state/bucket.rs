@@ -755,6 +755,7 @@ impl Bucket {
         if let Some(tags) = self.resource_tag_conditions() {
             context.extend(tags);
             published.push(RESOURCE_TAG_CONDITION_KEY_FAMILY);
+            published.push(BUCKET_TAG_CONDITION_KEY_FAMILY);
         }
         let outcome = ::service_common::iam_authorization::resource_outcome_prepared(
             &::service_common::iam_authorization::PreparedDocument::read(policy),
@@ -850,25 +851,28 @@ impl Bucket {
     }
 
     /// The condition keys naming this bucket's own TAGS, which a statement conditioned on
-    /// [`RESOURCE_TAG_CONDITION_KEY_FAMILY`] is decided against: one pair per tag the bucket
-    /// holds while ABAC is enabled on it, and `None` for a bucket whose tags decide nothing,
-    /// where a clause over one of those keys stays undecided and so grants nothing.
+    /// [`RESOURCE_TAG_CONDITION_KEY_FAMILY`] or on S3's own spelling
+    /// ([`BUCKET_TAG_CONDITION_KEY_FAMILY`]) is decided against: one pair per family per
+    /// tag the bucket holds while ABAC is enabled on it, and `None` for a bucket whose tags
+    /// decide nothing, where a clause over one of those keys stays undecided and so grants
+    /// nothing.
     ///
     /// ONE reading, so the full authorization gate
     /// ([`crate::service::request_authorization::AddressedTags`]) and the bucket-policy
-    /// deny this module decides ([`Bucket::caller_is_denied`]) answer the family alike. A
-    /// bucket under ABAC that holds NO tag answers the family with no pair at all, which is
-    /// not the same as not answering it: a clause over a tag key it does not carry is then
+    /// deny this module decides ([`Bucket::caller_is_denied`]) answer the families alike. A
+    /// bucket under ABAC that holds NO tag answers them with no pair at all, which is
+    /// not the same as not answering them: a clause over a tag key it does not carry is then
     /// decided as absent.
     pub fn resource_tag_conditions(&self) -> Option<Vec<(String, String)>> {
         self.abac_enabled().then(|| {
             self.tags()
                 .iter()
-                .map(|tag| {
-                    (
-                        format!("{RESOURCE_TAG_CONDITION_KEY_FAMILY}{}", tag.key),
-                        tag.value.clone(),
-                    )
+                .flat_map(|tag| {
+                    [
+                        RESOURCE_TAG_CONDITION_KEY_FAMILY,
+                        BUCKET_TAG_CONDITION_KEY_FAMILY,
+                    ]
+                    .map(|family| (format!("{family}{}", tag.key), tag.value.clone()))
                 })
                 .collect()
         })

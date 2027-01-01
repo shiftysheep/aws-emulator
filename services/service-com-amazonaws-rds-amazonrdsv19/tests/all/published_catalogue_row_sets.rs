@@ -39,9 +39,9 @@ const OPTIONS_ACTION: &str = "DescribeOptionGroupOptions";
 /// The engines whose platform releases the report publishes, in the order it groups them: the
 /// two Aurora engines this operation's `Engine` member names
 /// (`smithy_query(query="doc",shape="DescribeServerlessV2PlatformVersionsMessage",member="Engine")`)
-/// and the graph engine of the sibling control plane this one front door also answers for,
-/// whose serverless clusters run a platform version this door reports for them.
-const PLATFORM_ENGINES: [&str; 3] = ["aurora-postgresql", "aurora-mysql", "neptune"];
+/// and the document and graph engines of the sibling control planes this one front door also
+/// answers for, whose serverless clusters run a platform version this door reports for them.
+const PLATFORM_ENGINES: [&str; 4] = ["aurora-postgresql", "aurora-mysql", "docdb", "neptune"];
 
 /// The engines whose releases publish the AURORA capacity window, which is the window the
 /// platform release itself publishes rather than the engine's own.

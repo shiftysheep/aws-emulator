@@ -281,22 +281,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // WHO this request speaks for, resolved before this service's store is locked, and
-        // whether the policies in force on that caller let it attach a policy to this
-        // table: a policy-management call is decided on the caller's identity-based
-        // documents ([`crate::state::authorization`]), because what the table's OWN policy
-        // says about managing it is read by the lock-out rule above.
+        // WHO this request speaks for, resolved before this service's store is locked. Whether
+        // the policies in force let it attach a policy to this resource is decided below,
+        // once the document IN FORCE on that resource is known: a resource-based policy
+        // decides the calls that manage it like any other call on the resource
+        // ([`crate::state::authorization::policy_management_denial`]), which is what holds a
+        // caller to a self-lockout it confirmed.
         let caller = crate::state::request_caller(&*self.engine, ctx);
-        if let Some(denial) = crate::state::authorization::identity_only_denial(
+
+        let mut store = state.lock();
+        store.apply_due_transitions(now);
+        // Whether the policies in force let this caller attach a policy to this resource,
+        // decided against the document the resource carries at this instant — the revision in
+        // force, which inside the span of a write still being applied is the one the resource
+        // carried before it ([`crate::state::ResourcePolicySlot::visible`]) — together with
+        // the caller's own documents and the scope its credential was minted with. A resource
+        // whose document denies the caller `dynamodb:PutResourcePolicy` refuses this write,
+        // and nothing is attached.
+        if let Some(denial) = crate::state::authorization::policy_management_denial(
             &caller,
+            store
+                .table_for_policy(&resource)
+                .map_err(lift)?
+                .policy_slot(&resource)
+                .map_err(lift)?
+                .visible(now),
             "dynamodb:PutResourcePolicy",
             &resource.arn,
         ) {
             return Err(crate::scaffolded::Scaffolded::access_denied(denial));
         }
-
-        let mut store = state.lock();
-        store.apply_due_transitions(now);
         let table = store.table_for_policy_mut(&resource).map_err(lift)?;
         // No status requirement: `CreateTable$ResourcePolicy` attaches a policy to a
         // table that is still `CREATING`, so a policy is not something only an ACTIVE

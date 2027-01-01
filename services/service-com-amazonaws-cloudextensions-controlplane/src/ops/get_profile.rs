@@ -164,7 +164,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `reason`, and the `fieldConstraint` naming the member, the bound and the value —
         // rather than by the centralized walk, which states no `reason` and no `errors`.
         if let Some(refusal) = crate::state::field_refusal(vec![
-            crate::state::IDENTIFIER.violation(&input.identifier)
+            crate::state::IDENTIFIER.violations(&input.identifier)
         ]) {
             return Err(GetProfileErrorModeled::ValidationException(refusal).into());
         }

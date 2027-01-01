@@ -7,11 +7,12 @@
 //! modelled type admits — a value outside its character class is refused by the boundary walk,
 //! which states the constraint clause naming that member and the requirement it failed — and
 //! then against the resource form each member documents, where a value the type admits that
-//! names no resource of that form is refused with the fixed sentence AWS words for THAT
-//! member. Both refusals are HTTP 400 `ValidationError`, and both are answered ahead of
-//! resolving the SAML provider and ahead of reading the presented authentication response, so
-//! a value that is no ARN is never reported as the absent-provider class or as identity
-//! material the exchange could not act on.
+//! names no resource of that form is refused with the fixed sentence AWS words for that class:
+//! one sentence for the provider the request names, and the sentence about the request's own
+//! ARN for a value that names no role. Both refusals are HTTP 400 `ValidationError`, and both
+//! are answered ahead of resolving the SAML provider and ahead of reading the presented
+//! authentication response, so a value that is no ARN is never reported as the absent-provider
+//! class or as identity material the exchange could not act on.
 //!
 //! The rows differ along what the rule generalises over: WHICH character the value carries and
 //! which side of the modelled class it is on (the C0 controls the class does not name, against
@@ -44,10 +45,9 @@ const CLIENT_ERROR_STATUS: u16 = 400;
 /// an absent provider earns, and the one no malformed ARN may earn.
 const INVALID_IDENTITY_TOKEN: &str = "InvalidIdentityToken";
 
-/// The fixed sentence AWS words each ARN member's refusal with: one sentence per member,
-/// quoting nothing of the request.
+/// The fixed sentence AWS words each of these classes with: one sentence for the provider ARN
+/// the request names, and one about the request's ARN for a value that names no role.
 const INVALID_PRINCIPAL_ARN: &str = "Principal ARN is invalid";
-const INVALID_ROLE_ARN: &str = "Role ARN is invalid";
 const INVALID_REQUEST_ARN: &str = "Request ARN is invalid";
 
 /// The member paths the boundary walk names these two members by, in the model's own member
@@ -237,7 +237,7 @@ async fn the_saml_exchange_reads_its_arn_members_before_it_resolves_the_provider
             format!("a role name ending in {why} (U+{code_point:04X})"),
             format!("{role_arn}{character}"),
             provider_arn.clone(),
-            Expected::Sentence(INVALID_ROLE_ARN),
+            Expected::Sentence(INVALID_REQUEST_ARN),
         ));
     }
 
@@ -245,9 +245,8 @@ async fn the_saml_exchange_reads_its_arn_members_before_it_resolves_the_provider
     // addresses are read as well, so a value carrying one outside the trailing name is refused
     // on the input just the same — a SAML provider is a resource an account registers, so its
     // ARN's account field is an account id, and a value whose account field is not one names no
-    // provider any account could hold. A value that addresses no role AT ALL is the request
-    // ARN's own class, which the role member states instead of the one it states for a role
-    // name it cannot hold.
+    // provider any account could hold. Whichever way a role ARN fails to name a role, the
+    // sentence is the one about the request's ARN.
     let del = '\u{7F}';
     rows.extend([
         (
@@ -282,7 +281,7 @@ async fn the_saml_exchange_reads_its_arn_members_before_it_resolves_the_provider
             "both ARN members carrying an admitted control character".to_string(),
             format!("{role_arn}{del}"),
             format!("{provider_arn}{del}"),
-            Expected::Sentence(INVALID_ROLE_ARN),
+            Expected::Sentence(INVALID_REQUEST_ARN),
         ),
     ]);
 

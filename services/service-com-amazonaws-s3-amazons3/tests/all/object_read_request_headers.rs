@@ -235,16 +235,13 @@ async fn a_read_resolves_the_span_it_asks_for_before_the_key_it_presents() {
 
     // (case, the read, the range it asks for, the status and code it earns). The rows differ
     // along whether the span can be served at all and which of the two refusals the request
-    // earns, over both readers — and a METADATA read whose parameters do not DESCRIBE the
-    // version it addressed answers as a read of something that is not there, its response
-    // carrying no document to say which description was asked for
+    // earns, over both readers — and a METADATA read of the WHOLE version answers the status the
+    // comparison against that version earns, the same one the GET of the address carries, its
+    // response carrying no document to state the code in
     // ([`super::access_checks_before_encryption_keys`] pins that rule over its own table).
     for read in [Read::Object, Read::Metadata] {
         let unsatisfiable = format!("bytes={}-{}", BODY.len() + 10, BODY.len() + 20);
-        let inapplicable = match read {
-            Read::Metadata => (404, ""),
-            _ => (400, "InvalidRequest"),
-        };
+        let inapplicable = (400, "InvalidRequest");
         let rows: [(&str, &str, u16, &str); 2] = [
             (
                 "a range outside the object, beside a key the object has nothing to do with",

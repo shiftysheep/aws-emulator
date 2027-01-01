@@ -165,6 +165,37 @@ fn ledger_instants(engine: &engine::InMemoryEngine) -> Vec<i64> {
         .collect()
 }
 
+/// Whether the BILLING CYCLE refuses `timestamp` as of `now`, whatever the backdating band
+/// this row drives says.
+///
+/// `UsageRecord$Timestamp`: "At the end of each billing cycle, you have a 6-hour grace
+/// period to submit usage records for the previous billing month before 06:00 UTC on the
+/// first day of the next month" — a rule `BatchMeterUsage`'s window carries and
+/// `MeterUsage`'s does not, asserted on its own in this crate's window tests. It is written
+/// out from that sentence here, rather than asked of the code under test, so a row whose
+/// instant happens to fall in the month before the one the suite runs in still states what
+/// the documented rules TOGETHER give: for most of a month nothing here changes, and in the
+/// hours after a month turns over an instant a day old belongs to a month that has closed.
+fn past_the_billing_grace(operation: &str, timestamp: i64, now: i64) -> bool {
+    use ::chrono::Datelike;
+
+    if operation != "BatchMeterUsage" {
+        return false;
+    }
+    let Some(month_start) = ::chrono::DateTime::from_timestamp(now, 0)
+        .and_then(|at| at.date_naive().with_day(1))
+        .map(|first| {
+            first
+                .and_time(::chrono::NaiveTime::MIN)
+                .and_utc()
+                .timestamp()
+        })
+    else {
+        return false;
+    };
+    timestamp < month_start && now >= month_start + BILLING_CYCLE_GRACE_SECS
+}
+
 /// A reported instant is accepted up to the end of its OWN operation's band and refused
 /// from there on, with the end of the band decided by how that operation's model words
 /// it — so the edge second is metered by `MeterUsage` and answered
@@ -179,8 +210,12 @@ async fn each_band_ends_where_its_own_operation_documents_it() {
         .await;
         let timestamp = answered.now - row.age_secs;
         let body = &answered.body;
+        // The band is what the row drives, and the billing cycle is a second rule over the
+        // same instant: an instant inside the band still belongs to a month that may have
+        // closed, which is a refusal whatever the band says.
+        let refused = row.refused || past_the_billing_grace(row.operation, timestamp, answered.now);
 
-        if row.refused {
+        if refused {
             assert_eq!(
                 answered.status, 400,
                 "case {case:?}: expected HTTP 400, got {}: {body}",

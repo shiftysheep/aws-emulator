@@ -184,12 +184,11 @@ pub fn environment_blueprint_path(domain_id: &str, blueprint_id: &str) -> String
 /// path.
 ///
 /// A blueprint's `provisioningProperties` has to report a template location
-/// ([`EnvironmentBlueprint::provisioning_properties`]), and a URL a response hands out has
-/// to lead back to where the caller is already talking rather than to a host this emulator
-/// does not answer on — the rule every address this service publishes follows (the same
-/// one [`super::data_portal_url`] applies). This emulator provisions from the blueprint
-/// record it stores rather than from an object in storage, so the location reported is
-/// that record's own address, which this service serves.
+/// ([`EnvironmentBlueprint::provisioning_properties`]), and a URL a response hands out for a
+/// caller to FETCH out of this emulator has to lead back to where the caller is already
+/// talking rather than to a host this emulator does not answer on. This emulator provisions
+/// from the blueprint record it stores rather than from an object in storage, so the location
+/// reported is that record's own address, which this service serves.
 #[must_use]
 pub fn environment_blueprint_template_url(
     endpoint_base: &str,

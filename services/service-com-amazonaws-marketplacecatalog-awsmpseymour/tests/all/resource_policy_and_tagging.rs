@@ -15,11 +15,11 @@
 //! tags and the policy an operation reports are the ones the store holds and nothing else.
 //!
 //! The existence step binds an operation to the catalog's own record of the resource — the
-//! tagging surface throughout, and `PutResourcePolicy` — while reporting and clearing a
-//! resource POLICY are addressed by the ARN alone (`resource_policy_lifecycle.rs`), since
-//! a policy is recorded per ARN rather than on that record. Which resource KINDS an
-//! operation acts on at all is its own: the tagging surface acts on an entity or a change
-//! set, the resource-policy surface on an entity alone
+//! tagging surface throughout — while the resource-POLICY operations are addressed by the
+//! ARN alone (`resource_policy_lifecycle.rs`), since a policy is recorded per ARN rather
+//! than on that record: all three of them serve an ARN this catalog holds no record of.
+//! Which resource KINDS an operation acts on at all is its own: the tagging surface acts on
+//! an entity or a change set, the resource-policy surface on an entity alone
 //! (`resource_policy_entity_only.rs`).
 //!
 //! The rows differ along what that rule generalises over: which operation, which resource
@@ -749,16 +749,17 @@ async fn a_resource_policy_is_reported_from_what_was_attached() {
     }
 }
 
-/// Attaching a policy binds to the catalog's own record: `PutResourcePolicy` refuses an
-/// ARN of this catalog naming a resource the store holds no record of with the modelled
-/// `ResourceNotFoundException`, naming the resource that was asked for — while reporting
-/// and clearing a policy, which are addressed by the ARN alone, answer the resource's
-/// (absent) policy instead.
+/// A resource-based policy is recorded against the entity resource an ARN names and not
+/// against this catalog's own record of it, and those records are only the resources this
+/// run's change sets created — so an ARN of this catalog naming an entity the store holds
+/// no record of contradicts nothing and is served by all three policy operations alike:
+/// the attach records the document, the report answers it back, and the clear returns the
+/// report to the empty policy document.
 ///
 /// The rows differ along the entity type and id named by an ARN the store holds no record
 /// for.
 #[tokio::test]
-async fn attaching_a_policy_refuses_a_resource_the_catalog_does_not_hold() {
+async fn attaching_a_policy_serves_a_resource_the_catalog_holds_no_record_of() {
     // (case, entity type, entity id) — ids of `ResourceId`'s `^[\w\-]+$` that no change
     // set in this emulator ever created.
     let rows: [(&str, &str, &str); 3] = [
@@ -772,37 +773,53 @@ async fn attaching_a_policy_refuses_a_resource_the_catalog_does_not_hold() {
         let arn =
             format!("arn:aws:aws-marketplace:{REGION}:{ACCOUNT}:{CATALOG}/{entity_type}/{entity_id}");
 
+        let fresh = get_resource_policy(&router, &arn).await;
+        assert_eq!(
+            (fresh.status, fresh.text("/Policy")),
+            (200, EMPTY_POLICY_DOCUMENT.to_string()),
+            "case {case:?}: GetResourcePolicy must report the empty policy document for an \
+             ARN nothing is attached to, got {} with {:?}",
+            fresh.status,
+            fresh.body
+        );
+
         let attached = put_resource_policy(&router, &arn, MINIMAL_POLICY_DOCUMENT).await;
         assert_eq!(
-            (
-                attached.status,
-                attached.error_code(),
-                attached.content_type.as_str(),
-                attached.errortype.as_str(),
-                attached.message(),
-            ),
-            (
-                404,
-                "ResourceNotFoundException",
-                JSON,
-                "ResourceNotFoundException",
-                format!("Requested entity '{entity_id}' does not exist."),
-            ),
-            "case {case:?}: PutResourcePolicy must refuse an entity the catalog does not \
-             hold with 404 ResourceNotFoundException naming it, got {} {:?} with {:?}",
+            (attached.status, attached.content_type.as_str()),
+            (200, JSON),
+            "case {case:?}: PutResourcePolicy must serve an ARN this catalog holds no \
+             record of with 200 application/json, got {} {:?} with {:?}",
             attached.status,
-            attached.error_code(),
+            attached.content_type,
             attached.body
         );
 
         let read = get_resource_policy(&router, &arn).await;
         assert_eq!(
             (read.status, read.text("/Policy")),
-            (200, EMPTY_POLICY_DOCUMENT.to_string()),
-            "case {case:?}: GetResourcePolicy must report the empty policy document for an \
-             ARN nothing is attached to, got {} with {:?}",
+            (200, MINIMAL_POLICY_DOCUMENT.to_string()),
+            "case {case:?}: GetResourcePolicy must report the document that was attached, \
+             got {} with {:?}",
             read.status,
             read.body
+        );
+
+        // Attaching a policy records a POLICY and not the resource: the catalog still
+        // holds no record of the entity the ARN names.
+        let described = call(
+            &router,
+            "GET",
+            &format!("/DescribeEntity?catalog={CATALOG}&entityId={entity_id}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (described.status, described.error_code()),
+            (404, "ResourceNotFoundException"),
+            "case {case:?}: attaching a policy must not make the entity exist, got {} with \
+             {:?}",
+            described.status,
+            described.body
         );
 
         let cleared = delete_resource_policy(&router, &arn).await;
@@ -810,10 +827,20 @@ async fn attaching_a_policy_refuses_a_resource_the_catalog_does_not_hold() {
             (cleared.status, cleared.content_type.as_str(), &cleared.body),
             (200, JSON, &json!({})),
             "case {case:?}: DeleteResourcePolicy must answer an empty 200 for an ARN \
-             nothing is attached to, got {} {:?} with {:?}",
+             this catalog holds no record of, got {} {:?} with {:?}",
             cleared.status,
             cleared.content_type,
             cleared.body
+        );
+
+        let after_clear = get_resource_policy(&router, &arn).await;
+        assert_eq!(
+            (after_clear.status, after_clear.text("/Policy")),
+            (200, EMPTY_POLICY_DOCUMENT.to_string()),
+            "case {case:?}: a cleared ARN must report the empty policy document again, got \
+             {} with {:?}",
+            after_clear.status,
+            after_clear.body
         );
     }
 }
@@ -825,9 +852,10 @@ async fn attaching_a_policy_refuses_a_resource_the_catalog_does_not_hold() {
 /// ARN before anything is looked up; and an ARN of this catalog's own form naming a
 /// resource the store holds no record for is `ResourceNotFoundException` naming that
 /// resource — from every operation whose answer IS that record: the tagging surface's read
-/// (`ListTagsForResource`) as much as its writes, and `PutResourcePolicy`. Reporting and
-/// clearing a resource POLICY are addressed by the ARN alone, so that last step does not
-/// apply to them and they answer the resource's (absent) policy instead.
+/// (`ListTagsForResource`) as much as its writes. The resource-POLICY operations are
+/// addressed by the ARN alone — a policy is recorded against the resource the ARN names,
+/// not against this catalog's own record of it — so that last step does not apply to any of
+/// the three, which answer the resource's policy instead.
 ///
 /// The rows differ along the operation, its HTTP binding (query-bound or body-bound ARN)
 /// and the class of ARN.
@@ -956,13 +984,16 @@ async fn a_resource_arn_is_refused_by_syntax_then_authorization_then_existence()
 
         let answered = invoke(absent.clone()).await;
         // The existence step belongs to the operations whose answer IS the catalog's
-        // record of the resource; the policy report and clear are addressed by the ARN
-        // alone, so for them an ARN the store holds no record of is served.
-        if matches!(operation, "GetResourcePolicy" | "DeleteResourcePolicy") {
+        // record of the resource; the three resource-policy operations are addressed by
+        // the ARN alone, so for them an ARN the store holds no record of is served.
+        if matches!(
+            operation,
+            "PutResourcePolicy" | "GetResourcePolicy" | "DeleteResourcePolicy"
+        ) {
             assert_eq!(
                 (answered.status, answered.content_type.as_str()),
                 (200, JSON),
-                "case {operation} {absent:?}: a policy report or clear is addressed by the \
+                "case {operation} {absent:?}: a resource-policy call is addressed by the \
                  ARN alone and must be served 200 application/json, got {} {:?} with {:?}",
                 answered.status,
                 answered.content_type,

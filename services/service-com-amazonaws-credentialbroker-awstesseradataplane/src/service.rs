@@ -177,13 +177,62 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 ///   rather than by the workload that started the session;
 /// * `customState`, which the model marks `@sensitive`
 ///   (`smithy_query(query="operation", operation="StartOAuthSession")`) — the model saying the
-///   same thing about the value the caller round-trips through the consent flow.
+///   same thing about the value the caller round-trips through the consent flow;
+/// * `customParameters`, whose map VALUE shape the model marks `@sensitive` too
+///   (`smithy_query(query="shape", shape="CustomParameters")`) — the same trait on the other
+///   value a request carries through to the authorization server. A clause about one ENTRY of
+///   that map is withheld whichever half it is about: a refusal path carries member names and
+///   collection steps, not which half of an entry it reached, so a key clause cannot be told
+///   from a value clause — the reading
+///   [`::service_common::sensitive_members`] states for every service.
 ///
 /// Every other member keeps the value half the framework writes, so a refusal still says which
 /// value was refused wherever naming it discloses nothing.
 pub(crate) fn withholds_submitted_value(member_path: &str) -> bool {
-    // A path names the member inside the structures that hold it, so the member itself is its
-    // last step.
-    let member = member_path.rsplit('.').next().unwrap_or(member_path);
-    matches!(member, "sessionUri" | "customState")
+    // A path names the member inside the structures that hold it, and a clause about what sits
+    // UNDER one of these members is a clause about that member's own value — a map entry is
+    // named by the map member and then by its own step — so any step of the path decides, not
+    // only the last one.
+    member_path
+        .split('.')
+        .any(|step| matches!(step, "sessionUri" | "customState" | "customParameters"))
+}
+
+#[cfg(test)]
+mod withholding_tests {
+    use super::withholds_submitted_value;
+
+    /// RULE: a refusal states no value for a member whose value the model marks `@sensitive`
+    /// and for the session handle, at whatever depth the path names it — a custom parameter is
+    /// named through the map member, so a clause about either half of one entry is withheld
+    /// too — and keeps the value half for every other member.
+    #[test]
+    fn a_sensitive_member_is_withheld_at_whatever_depth_its_path_names_it() {
+        // Rows span the shapes a refusal path takes: a top-level member, a member inside the
+        // structure that holds it, both halves of a map entry, a collection element, and a
+        // member whose NAME merely ends in or begins with a withheld one.
+        let rows: &[(&str, bool)] = &[
+            ("sessionUri", true),
+            ("customState", true),
+            ("customParameters", true),
+            ("customParameters.vendorFlow", true),
+            ("customParameters.1.member.key", true),
+            ("session.sessionUri", true),
+            ("credentialProviderArn", false),
+            ("grantType", false),
+            ("sessionBindingUrl", false),
+            ("scopes.1.member", false),
+            ("callerSessionUri", false),
+            ("customStateMachine", false),
+        ];
+
+        for (path, withheld) in rows {
+            assert_eq!(
+                withholds_submitted_value(path),
+                *withheld,
+                "case {path:?}: expected withholds_submitted_value to be {withheld}, got {}",
+                withholds_submitted_value(path)
+            );
+        }
+    }
 }

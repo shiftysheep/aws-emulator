@@ -236,8 +236,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // with the modelled `UnmodifiableEntityException`, stated in the one sentence
         // this service words that protection with
         // (`crate::state::protected_role_message`). The path it is decided on is the one
-        // read above, so a role name AWS PUBLISHES for a service — the one that service
-        // keeps provisioned, which `GetRole` reports — is protected here too.
+        // read above, so every role the account holds under the path IAM reserves for a
+        // service-linked role is protected here.
         if addressed_path
             .as_deref()
             .is_some_and(crate::state::is_service_linked_role_path)

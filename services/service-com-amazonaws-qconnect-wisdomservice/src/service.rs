@@ -94,9 +94,9 @@ mod data_plane;
 /// the table of operations served behind it.
 pub mod body_door;
 
-/// The layer that decides WHO is calling a content path before anything reads what the
-/// call says.
-pub mod content_route;
+/// The layer that decides WHO is calling a route addressing a resource inside another,
+/// before anything reads what the call says.
+pub mod nested_route;
 
 /// What the TAGS a request carries have to satisfy, and how the resource-tagging layer in
 /// front of this endpoint states a refusal of one whose value is past its bound.
@@ -597,6 +597,16 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         let routing_key = self.definition().protocol().routing_key(req).ok()?;
         if self.create_session_authorization.refuses(routing_key, req) {
             return Some(&self.create_session_authorization as &dyn ErasedOperation);
+        }
+        // The front door authorizes the call against the resource its path names before
+        // anything behind it reads the call: a route addressing a resource INSIDE another,
+        // whose path carries a segment that is no identifier of this service, names no
+        // resource to authorize and is refused here. `CreateSession`'s own decision above is
+        // asked first, because that operation models the error and decides the half this
+        // stage does not — a label the identifier grammar admits that still names no resource
+        // of this account. See `nested_route`.
+        if let Some(refusal) = nested_route::refusal(path) {
+            return Some(refusal);
         }
         // NOT a re-route: the key is the one the generated table's own protocol resolves,
         // and the operation it names is the one served — behind the layer that validates the

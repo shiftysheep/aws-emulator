@@ -370,7 +370,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 GetRevocationStatusErrorModeled::InternalServiceErrorException(
                     InternalServiceErrorException {
                         message: Some("the signer revocation store is unavailable".to_string()),
-                        code: Some(crate::state::ERROR_CODE_INTERNAL_SERVICE_ERROR.to_string()),
+                        // `code` unset, for the reason [`validation`] states.
+                        code: None,
                     },
                 )
                 .into(),
@@ -446,13 +447,20 @@ const JOB_ARN_QUERY: &str = "jobArn";
 /// names, or a `certificateHashes` carrying nothing, too many entries, or one
 /// that identifies no certificate.
 ///
-/// `code` is the modelled shape's own name — a refusal of the request's own
-/// values, which is what that shape already says (see
-/// [`crate::state::ERROR_CODE_VALIDATION`]).
+/// The body carries `message` and NOTHING else: a refusal this READ words itself states
+/// what was wrong in that member, and the error's TYPE travels where the protocol puts it
+/// — the `x-amzn-errortype` header and the envelope's `__type` — so the `code` member the
+/// model also declares on the shape is left unset rather than filled with the shape's own
+/// name, which would restate the type inside the body and show a client a member no answer
+/// of this route carries. It is a rule of the ROUTE, not of this service: the data plane's
+/// endpoint of `GET /revocations` words its own refusals the same way, so one request reads
+/// alike at either of them, while every other operation of this service keeps the body its
+/// own refusals carry. The authorization refusal is the one gate every operation here
+/// shares (`crate::authorize!`), so it keeps that gate's body too.
 fn validation(message: String) -> GetRevocationStatusError {
     GetRevocationStatusErrorModeled::ValidationException(ValidationException {
         message: Some(message),
-        code: Some(crate::state::ERROR_CODE_VALIDATION.to_string()),
+        code: None,
     })
     .into()
 }

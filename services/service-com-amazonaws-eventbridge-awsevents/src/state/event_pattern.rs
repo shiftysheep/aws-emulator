@@ -306,6 +306,20 @@ const OR_RELATED_OBJECTS: usize = 2;
 /// term list it is (see [`validate_object`]).
 const OR_NEEDS_TWO_OBJECTS: &str = "There must have at least 2 Objects in $or relationship.";
 
+/// The reason a `$or` whose value is not a LIST at all is refused with, in the
+/// service's own wording.
+///
+/// `$or` relates pattern objects to one another, and what states a relationship
+/// is the LIST of the objects it relates: a value of any other type names no
+/// sequence of branches, so the reader refuses it for the form the member takes
+/// rather than for anything inside it — which is why the position reported is
+/// the value's opening token ([`Read::Opening`]) and the reason names no branch.
+/// The sentence names the relationship as the pattern spells it
+/// ([`OR_RELATIONSHIP`]), so one spelling travels through every reason about it.
+fn or_not_an_array() -> String {
+    format!("It must be an Array followed with {OR_RELATIONSHIP}.")
+}
+
 /// The most rule combinations the `$or` relationships of one pattern may
 /// produce for the pattern to be COMPILED into rules.
 ///
@@ -1039,10 +1053,7 @@ fn validate_object(
         let at = at.key(key);
         if key == OR_RELATIONSHIP {
             let Some(branches) = spec.as_array() else {
-                return Err(at.refuse(
-                    Read::Opening,
-                    format!("\"{key}\" must be an array of patterns"),
-                ));
+                return Err(at.refuse(Read::Opening, or_not_an_array()));
             };
             if branches.is_empty() {
                 return Err(at.refuse(Read::Whole, EMPTY_ARRAY));

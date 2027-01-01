@@ -2457,6 +2457,12 @@ pub fn ipam_internet_registry_association_state_message(state: &str) -> Option<&
         IPAM_INTERNET_REGISTRY_ASSOCIATION_STATE_PENDING_ENABLE => {
             Some(IPAM_INTERNET_REGISTRY_ASSOCIATION_PENDING_ENABLE_MESSAGE)
         }
+        IPAM_INTERNET_REGISTRY_ASSOCIATION_STATE_ENABLE_IN_PROGRESS => {
+            Some(IPAM_INTERNET_REGISTRY_ASSOCIATION_ENABLE_IN_PROGRESS_MESSAGE)
+        }
+        IPAM_INTERNET_REGISTRY_ASSOCIATION_STATE_ENABLE_COMPLETE => {
+            Some(IPAM_INTERNET_REGISTRY_ASSOCIATION_ENABLE_COMPLETE_MESSAGE)
+        }
         IPAM_INTERNET_REGISTRY_ASSOCIATION_STATE_DELETE_IN_PROGRESS => {
             Some(IPAM_INTERNET_REGISTRY_ASSOCIATION_DELETE_IN_PROGRESS_MESSAGE)
         }
@@ -2484,6 +2490,16 @@ pub const IPAM_ROUTING_POLICY_REGISTRATION_STATE_CREATE_COMPLETE: &str = "create
 /// `create-in-progress` member, the TRANSIENT state a create answers with before the clock
 /// owes it [`IPAM_ROUTING_POLICY_REGISTRATION_STATE_CREATE_COMPLETE`].
 pub const IPAM_ROUTING_POLICY_REGISTRATION_STATE_CREATE_IN_PROGRESS: &str = "create-in-progress";
+
+/// A registration whose CHANGE has been asked for and is not finished: that catalog's
+/// `update-in-progress` member, the TRANSIENT state a write that re-publishes an authorization
+/// the association already holds answers with, before the clock owes it
+/// [`IPAM_ROUTING_POLICY_REGISTRATION_STATE_UPDATE_COMPLETE`].
+pub const IPAM_ROUTING_POLICY_REGISTRATION_STATE_UPDATE_IN_PROGRESS: &str = "update-in-progress";
+
+/// A registration whose change is published: that catalog's `update-complete` member, which
+/// the clock owes every registration a change has started on.
+pub const IPAM_ROUTING_POLICY_REGISTRATION_STATE_UPDATE_COMPLETE: &str = "update-complete";
 
 /// A registration whose deletion has been asked for and is not finished: that catalog's
 /// `delete-in-progress` member, the TRANSIENT state a delete answers with.
@@ -2749,6 +2765,30 @@ pub fn ipam_internet_registry_association_payload_bytes(
         .saturating_add(view.state_message.as_deref().map_or(0, str::len))
 }
 
+/// Whether a routing policy registration in `state` is a Route Origin Authorization the RPKI
+/// currently PUBLISHES.
+///
+/// "Contains information about a Route Origin Authorization (ROA) currently published in the
+/// RPKI" (`IpamRouteOriginAuthorizationInfo`): an authorization is in the RPKI from the moment
+/// its publication finishes until its withdrawal does — so the states that count are the two
+/// where a write has SETTLED ([`IPAM_ROUTING_POLICY_REGISTRATION_STATE_CREATE_COMPLETE`],
+/// [`IPAM_ROUTING_POLICY_REGISTRATION_STATE_UPDATE_COMPLETE`]) and the one where a withdrawal
+/// has been asked for but has not taken effect yet
+/// ([`IPAM_ROUTING_POLICY_REGISTRATION_STATE_DELETE_IN_PROGRESS`]). Left out are the states
+/// where nothing has been published yet (`create-in-progress`, `update-in-progress`,
+/// `pending-activate`, `activate-failed`) and the ones where the authorization is gone
+/// (`delete-complete`, `disable-complete`). Every word compared here is a member of the model's
+/// own `IpamRoutingPolicyRegistrationState` catalog
+/// (`crate::ops::types::IPAM_ROUTING_POLICY_REGISTRATION_STATE_VALUES`).
+pub fn ipam_routing_policy_registration_is_published(state: &str) -> bool {
+    matches!(
+        state,
+        IPAM_ROUTING_POLICY_REGISTRATION_STATE_CREATE_COMPLETE
+            | IPAM_ROUTING_POLICY_REGISTRATION_STATE_UPDATE_COMPLETE
+            | IPAM_ROUTING_POLICY_REGISTRATION_STATE_DELETE_IN_PROGRESS
+    )
+}
+
 /// One routing policy registration delta: the modelled
 /// [`IpamRoutingPolicyRegistrationDelta`] the write that minted it answered with, plus which
 /// registration it changed and the publication the clock owes it.
@@ -2764,8 +2804,14 @@ pub struct IpamRoutingPolicyRegistrationDeltaRecord {
     pub view: IpamRoutingPolicyRegistrationDelta,
     /// The association the changed registration belongs to.
     pub ipam_internet_registry_association_id: String,
-    /// The canonical CIDR prefix of the changed registration.
-    pub cidr: String,
+    /// The canonical CIDR prefixes of the registrations this delta changed — one for a write
+    /// that changed one registration, several for a batch.
+    pub cidrs: Vec<String>,
+    /// When the delta was minted, which is what an ordered report of the deltas of one
+    /// association reads its chronology off (`GetIpamRoutingPolicyRegistrationDeltas`' own
+    /// `StartTime`, `EndTime` and `ChronologicalOrder`). This service's own reading of the wall
+    /// clock at the write, never a value a request carried.
+    pub created_at: ::aws_smithy_types::DateTime,
     /// The move to `published` a delta owes while it is still `pending`; `None` once it has
     /// been applied.
     pub pending: Option<PendingStateMove>,
@@ -2779,8 +2825,8 @@ pub struct IpamRoutingPolicyRegistrationDeltaRecord {
 pub struct IpamRoutingPolicyRegistrationDeltaSpec {
     /// The association whose registration changed.
     pub ipam_internet_registry_association_id: String,
-    /// The canonical CIDR prefix of the registration that changed.
-    pub cidr: String,
+    /// The canonical CIDR prefixes of the registrations that changed.
+    pub cidrs: Vec<String>,
     /// "The JSON specification describing the changes applied in this delta"
     /// (`IpamRoutingPolicyRegistrationDelta$DeltaJson`), built by the operation that made
     /// the change from the registration it changed.
@@ -2817,4 +2863,43 @@ pub fn ipam_routing_policy_registration_delta_payload_bytes(
     STORED_RECORD_OVERHEAD_BYTES
         .saturating_add(view.delta_json.as_deref().map_or(0, str::len))
         .saturating_add(view.state_message.as_deref().map_or(0, str::len))
+}
+
+impl ComAmazonawsEc2Amazonec2State {
+    /// The ASNs the account is ANNOUNCING the prefix `cidr` under that `asns` would not
+    /// authorize.
+    ///
+    /// "Forces the creation of the routing policy registration even if it conflicts with an
+    /// announced route. Default: false"
+    /// (`CreateIpamRoutingPolicyRegistrationRequest$Force`): the announcements this emulator
+    /// knows of are the account's own BYOIP address ranges in the `advertised` state, announced
+    /// under the ASNs those ranges hold an association for — so a Route Origin Authorization
+    /// that leaves one of those ASNs out would invalidate a live announcement, which is exactly
+    /// the conflict that sentence names.
+    ///
+    /// The ONE reading of that question, so every write that publishes an authorization — one
+    /// registration at a time or a whole batch — asks it of the same state and refuses the same
+    /// requests. An empty answer means there is no conflict to force past.
+    pub fn unauthorized_announced_asns(&self, cidr: &str, asns: &[String]) -> Vec<String> {
+        self.byoip_cidrs
+            .get(cidr)
+            .filter(|range| range.state() == BYOIP_CIDR_STATE_ADVERTISED)
+            .map(|range| {
+                range
+                    .byoip_cidr
+                    .asn_associations
+                    .iter()
+                    .flatten()
+                    .filter(|association| {
+                        association
+                            .state
+                            .as_deref()
+                            .is_some_and(asn_association_is_held)
+                    })
+                    .filter_map(|association| association.asn.clone())
+                    .filter(|asn| !asns.contains(asn))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
 }

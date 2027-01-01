@@ -93,6 +93,12 @@ service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 # Spark program wrote are read back with it, so what the suite asserts of them is that an
 # independent reader of the format parses the bytes this emulator's Spark left.
 parquet = { version = "60.2", default-features = false, features = ["snap"] }
+# IAM and STS, mounted beside this service on ONE engine for the suite that asserts WHICH runtime
+# roles may publish a data quality result: the gate reads the documents `iam:PutRolePolicy` wrote
+# for the run's own role, resolved through STS's record of the credential the run signs with, so
+# without both mounted no role's policies can be read at all.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 
 [lints]
 workspace = true

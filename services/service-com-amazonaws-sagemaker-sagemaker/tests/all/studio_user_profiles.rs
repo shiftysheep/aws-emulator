@@ -123,7 +123,9 @@ pub(crate) fn seed_studio_domain(emulator: &Emulator, region: &str, domain_id: &
             // `CreateDomain`, which is where the volume is provisioned.
             home_efs_file_system_id: None,
             home_efs_uids_allocated: 0,
-            tag_propagation: state::DEFAULT_TAG_PROPAGATION.to_string(),
+            // Seeded with no tag propagation setting, which is what a domain whose writes
+            // never named one holds.
+            tag_propagation: None,
             // Seeded already `InService`, so the clock owes this domain no transition.
             status: DOMAIN_STATUS_IN_SERVICE.to_string(),
             failure_reason: None,

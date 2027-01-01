@@ -170,9 +170,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     async fn handle(
         &self,
-        mut input: Self::Input,
+        input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The store lock is taken and dropped inside `restore`, so the publication below
+        // reaches EventBridge with no lock of this service held.
+        let output = self.restore(input, ctx)?;
+        crate::state::publish_service_events(ctx, &self.engine).await;
+        Ok(output)
+    }
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RestoreFHIRDatastore<Eng> {
+    /// Mint the restored data store and record it, answering what this operation reports.
+    fn restore(
+        &self,
+        mut input: RestoreFHIRDatastoreInput,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+    ) -> Result<RestoreFHIRDatastoreOutput, RestoreFHIRDatastoreError> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(RestoreFHIRDatastoreErrorModeled::InternalServerException(
                 InternalServerException {
@@ -435,6 +450,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(token) = input.client_token {
             store.record_client_token(token, &id, fingerprint);
         }
+        // The restored data store enters the lifecycle exactly as a created one
+        // does, so the status this call answers with is published as it entering
+        // that status and the clock pump publishes the transition still owed.
+        store.queue_datastore_event(&id, now);
         Ok(output)
     }
 }

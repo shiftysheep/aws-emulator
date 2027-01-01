@@ -49,9 +49,10 @@ fn spark_option<'a>(read: &'a Value, option: &str, case: &str) -> &'a Value {
 }
 
 /// The statement a Spark read of a relational source is addressed by is published as due of
-/// that read, and the table a job names instead stays optional — for a connector whose options
-/// are the ones every source reached that way publishes and for one whose own row records that
-/// environment's option set alike.
+/// that read, and the TABLE a job addresses instead is published as the catalog records it —
+/// due of the job, under the catalog's own label and in the template its value is written in —
+/// for a connector whose options are the ones every source reached that way publishes and for
+/// one whose own row records that environment's option set alike.
 #[tokio::test]
 async fn the_spark_read_of_a_relational_source_requires_the_statement_it_runs() {
     let router = emulator();
@@ -84,11 +85,24 @@ async fn the_spark_read_of_a_relational_source_requires_the_statement_it_runs() 
              position of its own, got {query}"
         );
 
+        // RECORDED: the TABLE such a driver reads or writes is published as due of the job and
+        // written in the template the catalog publishes for it, which is what a client composes
+        // the value from.
         let table = spark_option(&read, "dbtable", case);
         assert_eq!(
             table.get("Required").and_then(Value::as_bool),
-            Some(false),
-            "case {case:?}: the table a job names instead is not due of every read, got {table}"
+            Some(true),
+            "case {case:?}: the table the driver addresses is due of the job, got {table}"
+        );
+        assert_eq!(
+            table.get("Format").and_then(Value::as_str),
+            Some("${schema}.${table}"),
+            "case {case:?}: it is written in the template the catalog publishes, got {table}"
+        );
+        assert_eq!(
+            table.get("DisplayName").and_then(Value::as_str),
+            Some("Table"),
+            "case {case:?}: published under the label the catalog records, got {table}"
         );
     }
 }

@@ -22,6 +22,13 @@
 //! with — and what it reports is translated into the description the relaying engine states
 //! for that class of fault.
 //!
+//! One fault, TWO statement forms, because the engines behind these APIs' pattern languages
+//! word one differently: the form above places the fault at an INDEX into the expression and
+//! draws a caret under it ([`PatternFault::stated_in`]), while the other names the
+//! sub-expression the compile stopped IN and quotes it ([`quoted_pattern_fault`]). Which form
+//! a refusal carries is the relaying surface's, not this module's, so a service states the one
+//! its own API is recorded relaying.
+//!
 //! WHAT BOUNDS IT: the expression is PARSED and never built into a matcher here or run over
 //! any data, so what one call costs is the length of the expression, and the parser's own
 //! nest limit bounds how deeply the groups of one expression may nest.
@@ -172,6 +179,113 @@ pub fn pattern_fault(pattern: &str) -> Option<PatternFault> {
     Some(PatternFault { description, index })
 }
 
+/// Why `pattern` is not a regular expression, as the OTHER statement form words it: what is
+/// wrong with the expression, and then the text the compile stopped in, quoted. `None` for a
+/// text that IS an expression.
+///
+/// The whole statement is returned, its own opening account of what it is a statement about
+/// included, because that is what a service relaying it relays: the relaying surface prefixes
+/// its own sentence and interpolates nothing, so every variable part of the statement is read
+/// off the caller's own expression.
+///
+/// WHICH text is quoted is what this form quotes for that class of fault: the operator, escape
+/// or group opener a fault sits on for the faults that name a token; the text from an unclosed
+/// bracket onwards for a character class the expression never closes; and the WHOLE expression
+/// for a fault about its parentheses, which are read across all of it, or for one found at its
+/// very end.
+///
+/// A look-around and a back-reference are faults HERE, where [`pattern_fault`] reports none:
+/// this statement is the one made by an engine that reads neither construct, so an expression
+/// using one is no expression to it.
+#[must_use]
+pub fn quoted_pattern_fault(pattern: &str) -> Option<String> {
+    let error = ::regex_syntax::ast::parse::Parser::new().parse(pattern).err()?;
+    let span = error.span();
+    // The three texts this form quotes, by byte offsets the parser places at character
+    // boundaries: the span the parse stopped on, that span and everything after it, and the
+    // whole expression.
+    let at_span = token_at(pattern, span);
+    let from_span = pattern.get(span.start.offset..).unwrap_or(pattern);
+    let (description, quoted) = match error.kind() {
+        // A quantifier with nothing to quantify names the operator left dangling.
+        ::regex_syntax::ast::ErrorKind::RepetitionMissing => {
+            ("missing argument to repetition operator", at_span)
+        }
+        ::regex_syntax::ast::ErrorKind::RepetitionCountInvalid
+        | ::regex_syntax::ast::ErrorKind::RepetitionCountDecimalEmpty
+        | ::regex_syntax::ast::ErrorKind::RepetitionCountUnclosed => {
+            ("invalid repeat count", at_span)
+        }
+        // The parentheses of an expression are read across the whole of it, so a statement
+        // about them names the whole expression rather than one of its characters.
+        ::regex_syntax::ast::ErrorKind::GroupUnclosed => ("missing closing )", pattern),
+        ::regex_syntax::ast::ErrorKind::GroupUnopened => ("unexpected )", pattern),
+        // A character class the expression never closes is named from its opening bracket to
+        // the end of the expression, that being the text the class was read over.
+        ::regex_syntax::ast::ErrorKind::ClassUnclosed => ("missing closing ]", from_span),
+        ::regex_syntax::ast::ErrorKind::ClassRangeInvalid
+        | ::regex_syntax::ast::ErrorKind::ClassRangeLiteral => {
+            ("invalid character class range", at_span)
+        }
+        // A backslash the expression stops in the middle of has no text after it to quote, so
+        // the statement quotes nothing.
+        ::regex_syntax::ast::ErrorKind::EscapeUnexpectedEof => {
+            ("trailing backslash at end of expression", "")
+        }
+        ::regex_syntax::ast::ErrorKind::EscapeUnrecognized
+        | ::regex_syntax::ast::ErrorKind::ClassEscapeInvalid
+        | ::regex_syntax::ast::ErrorKind::EscapeHexEmpty
+        | ::regex_syntax::ast::ErrorKind::EscapeHexInvalid
+        | ::regex_syntax::ast::ErrorKind::EscapeHexInvalidDigit
+        | ::regex_syntax::ast::ErrorKind::UnsupportedBackreference => {
+            ("invalid escape sequence", at_span)
+        }
+        ::regex_syntax::ast::ErrorKind::GroupNameEmpty
+        | ::regex_syntax::ast::ErrorKind::GroupNameInvalid
+        | ::regex_syntax::ast::ErrorKind::GroupNameUnexpectedEof => {
+            ("invalid named capture", at_span)
+        }
+        ::regex_syntax::ast::ErrorKind::NestLimitExceeded(_) => {
+            ("expression nests too deeply", pattern)
+        }
+        // Every other fault of this form is one about a construct the engine stating it does
+        // not read — an inline modifier it has no flag for, a look-around — which it names as
+        // the syntax of another engine's flavour.
+        _ => ("invalid or unsupported Perl syntax", at_span),
+    };
+    Some(quoted_statement(description, quoted))
+}
+
+/// The statement that same form makes about an expression it PARSED and will build no matcher
+/// for, the matcher being larger than the service compiling it admits: the expression is too
+/// large, and the statement names it.
+#[must_use]
+pub fn quoted_pattern_too_large(pattern: &str) -> String {
+    quoted_statement("expression too large", pattern)
+}
+
+/// One statement of that form: what is wrong with the expression, and the text it is wrong in,
+/// quoted — the layout being fixed text around those two.
+fn quoted_statement(description: &str, quoted: &str) -> String {
+    format!("error parsing regexp: {description}: `{quoted}`")
+}
+
+/// The text of `pattern` the parse stopped ON: the characters `span` covers, or — for a fault
+/// the parser places BETWEEN two characters, as it does a repetition operator that had nothing
+/// before it to repeat — the one character it stopped at.
+fn token_at<'a>(pattern: &'a str, span: &::regex_syntax::ast::Span) -> &'a str {
+    let tail = pattern.get(span.start.offset..).unwrap_or(pattern);
+    if span.end.offset > span.start.offset {
+        return pattern
+            .get(span.start.offset..span.end.offset)
+            .unwrap_or(tail);
+    }
+    tail.char_indices()
+        .nth(1)
+        .and_then(|(after_first, _)| tail.get(..after_first))
+        .unwrap_or(tail)
+}
+
 /// How many characters of `pattern` come before its byte offset `byte`, which is the index a
 /// fault at that offset is placed at. A byte offset past the expression's last character — as
 /// the end of a parse that ran out of text is — counts every character of it.
@@ -184,7 +298,7 @@ fn char_index(pattern: &str, byte: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{pattern_fault, PatternFault};
+    use super::{pattern_fault, quoted_pattern_fault, PatternFault};
 
     /// One row of the table below: the expression, and the fault's own account with the index
     /// it was found at — `None` for an expression that IS an expression.
@@ -335,6 +449,81 @@ mod tests {
                 marked,
                 Some(expected),
                 "case {case:?}: expected the caret under {expected:?}, got {marked:?}"
+            );
+        }
+    }
+
+    /// The OTHER statement form names the fault and QUOTES the text the compile stopped in,
+    /// placing no index and drawing no caret.
+    ///
+    /// The rows differ along the class of fault — a dangling quantifier, an unclosed group,
+    /// bracket and repetition, an impossible range, an escape naming nothing, a construct the
+    /// engine stating it does not read — and along which text that class names: the token, the
+    /// text from the opening bracket, or the whole expression.
+    #[test]
+    fn the_quoted_form_names_the_text_the_compile_stopped_in() {
+        // (case, the expression, the statement it carries — `None` for an expression)
+        let cases: [(&str, &str, Option<&str>); 12] = [
+            ("an expression", r"events_\d+", None),
+            ("an expression with a class", "[a-z_]+", None),
+            (
+                "a quantifier with nothing to repeat",
+                "*",
+                Some("error parsing regexp: missing argument to repetition operator: `*`"),
+            ),
+            (
+                "a quantifier with nothing to repeat inside the expression",
+                "events|*",
+                Some("error parsing regexp: missing argument to repetition operator: `*`"),
+            ),
+            (
+                "a group the expression never closes",
+                "(events",
+                Some("error parsing regexp: missing closing ): `(events`"),
+            ),
+            (
+                "a closing parenthesis nothing opened",
+                "events)",
+                Some("error parsing regexp: unexpected ): `events)`"),
+            ),
+            (
+                "a character class the expression never closes",
+                "events[0-9",
+                Some("error parsing regexp: missing closing ]: `[0-9`"),
+            ),
+            (
+                "a range whose bounds run backwards",
+                "t[b-a]",
+                Some("error parsing regexp: invalid character class range: `b-a`"),
+            ),
+            (
+                "a counted repetition whose bounds run backwards",
+                "e{2,1}",
+                Some("error parsing regexp: invalid repeat count: `{2,1}`"),
+            ),
+            (
+                "an escape the expression stops in the middle of",
+                "events\\",
+                Some("error parsing regexp: trailing backslash at end of expression: ``"),
+            ),
+            (
+                // A construct the engine stating this form reads as another flavour's syntax.
+                "a look-ahead",
+                "events(?=_raw)",
+                Some("error parsing regexp: invalid or unsupported Perl syntax: `(?=`"),
+            ),
+            (
+                "a back-reference",
+                r"(a)\1",
+                Some(r"error parsing regexp: invalid escape sequence: `\1`"),
+            ),
+        ];
+        for (case, pattern, expected) in cases {
+            let stated = quoted_pattern_fault(pattern);
+            assert_eq!(
+                stated.as_deref(),
+                expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
             );
         }
     }

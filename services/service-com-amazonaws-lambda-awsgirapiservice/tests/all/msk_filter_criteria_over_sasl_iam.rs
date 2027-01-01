@@ -28,6 +28,13 @@
 //! nested under another, one that is plain text and no document at all, and a record carrying a
 //! key beside one that carries none — and, beside the table, the three criteria the mapping is
 //! held to in turn: a list holding one pattern, a list holding none, and no criteria at all.
+//!
+//! Every row is produced to EVERY PARTITION of the topic, which is the other thing the rule
+//! generalises over: "Topics is the name of the Kafka topic" and a topic's records are divided
+//! over its partitions, each read from a position of its own, so the criteria decide each
+//! partition's records on their own and the position the mapping commits moves past the rejected
+//! records of EACH partition. A topic of one partition cannot tell a mapping that filters every
+//! partition from one that filters the first and withholds the rest.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -53,6 +60,11 @@ const DELIVERY_BUDGET: Duration = Duration::from_secs(90);
 /// (`AmazonManagedKafkaEventSourceConfig$ConsumerGroupId`), which is the group the position it
 /// commits is read back from.
 const CONSUMER_GROUP: &str = "filter-criteria-consumer-group";
+
+/// How many partitions the topic the mapping names is created with: more than one, so that what
+/// the criteria admit and what the position passes are asserted per partition rather than for a
+/// log that has only one.
+const PARTITIONS: i32 = 3;
 
 /// The pattern the mapping's one filter carries: a clause on the member a Kafka record's own
 /// `value` spells, which is the document Lambda's filtering reads that record by.
@@ -115,6 +127,19 @@ const DISCARDED: &str = r#"{"department":"finance","id":"discarded"}"#;
 /// rejected, so its delivery is the deletion taking effect and nothing else.
 const RELEASED: &str = r#"{"department":"retail","id":"released"}"#;
 
+/// One record's value as it is produced to `partition`, told apart from the same record on every
+/// other partition so that what the sink holds names the partition it came from.
+///
+/// A document carries the partition as a member of its own — which the pattern decides nothing by,
+/// since the clause it carries is about another member — and a value that is no document at all
+/// carries it as text, because there is no document to put a member in.
+fn on_partition(value: &str, partition: i32) -> String {
+    match value.strip_prefix('{') {
+        Some(rest) => format!("{{\"partition\":{partition},{rest}"),
+        None => format!("{value} on partition {partition}"),
+    }
+}
+
 /// Lambda, Amazon MSK, Amazon SQS and CloudWatch Logs over ONE shared engine, the shape
 /// `core/router/src/lib.rs` mounts them in — brought up through the sibling MSK delivery suite's
 /// own bring-up rather than a second copy of it.
@@ -136,8 +161,14 @@ async fn the_criteria_decide_each_record_and_deleting_them_releases_the_rest() {
     let address = published_sasl_iam(&router, case, &cluster).await;
     let mut client = Client::connect(case, &address).await;
     let topic = format!("{slug}-topic");
-    client.create_topic(case, &topic, 1).await;
-    client.await_topic(case, &topic, 1).await;
+    client.create_topic(case, &topic, PARTITIONS).await;
+    client
+        .await_topic(
+            case,
+            &topic,
+            usize::try_from(PARTITIONS).expect("the partition count fits in a usize"),
+        )
+        .await;
     let (sink, _arn) = create_queue(&router, case, &format!("{slug}-sink"), &json!({})).await;
     let function = format!("{slug}-fn");
     create_running_function(
@@ -180,40 +211,56 @@ async fn the_criteria_decide_each_record_and_deleting_them_releases_the_rest() {
     });
     await_mapping_state(&router, case, &uuid, STATE_ENABLED).await;
 
-    // The ONE client action: the records are produced where a Kafka client produces them.
+    // The ONE client action: the records are produced where a Kafka client produces them — every
+    // row to every partition, so each partition's log holds the same mix of records the criteria
+    // admit and reject.
     let table = rows();
-    let batch: Vec<(Option<&str>, Option<&str>)> = table
-        .iter()
-        .map(|row| (row.key, Some(row.value)))
-        .collect();
-    client.produce(case, &topic, 0, &batch).await;
+    for partition in 0..PARTITIONS {
+        let values: Vec<String> = table
+            .iter()
+            .map(|row| on_partition(row.value, partition))
+            .collect();
+        let batch: Vec<(Option<&str>, Option<&str>)> = table
+            .iter()
+            .zip(values.iter())
+            .map(|(row, value)| (row.key, Some(value.as_str())))
+            .collect();
+        client.produce(case, &topic, partition, &batch).await;
+    }
 
-    let admitted: Vec<String> = table
-        .iter()
-        .filter(|row| row.admitted)
-        .map(|row| row.value.to_string())
+    let admitted: Vec<String> = (0..PARTITIONS)
+        .flat_map(|partition| {
+            table
+                .iter()
+                .filter(|row| row.admitted)
+                .map(move |row| on_partition(row.value, partition))
+        })
         .collect();
     // Every record the sink has been handed, gathered as the reads below hand them over: a
     // receive hides what it answered, so each reading is MERGED rather than taken as the whole.
     let mut held: BTreeMap<String, Value> = BTreeMap::new();
     held.extend(forwarded_records_named(&router, &sink, &admitted, DELIVERY_BUDGET).await);
-    for row in table.iter().filter(|row| row.admitted) {
-        assert!(
-            held.contains_key(row.value),
-            "case {case:?} / {}: the record {:?} the pattern matches must be delivered, got {:?}; \
-             the mapping reports {}",
-            row.case,
-            row.value,
-            held.keys().collect::<Vec<&String>>(),
-            get_mapping(&router, &uuid).await.text()
-        );
+    for partition in 0..PARTITIONS {
+        for row in table.iter().filter(|row| row.admitted) {
+            let value = on_partition(row.value, partition);
+            assert!(
+                held.contains_key(&value),
+                "case {case:?} / {} on partition {partition}: the record {value:?} the pattern \
+                 matches must be delivered, got {:?}; the mapping reports {}",
+                row.case,
+                held.keys().collect::<Vec<&String>>(),
+                get_mapping(&router, &uuid).await.text()
+            );
+        }
     }
 
-    // The position the mapping committed into its group has passed EVERY record of the batch,
-    // the rejected ones included: a committed offset is the one a consumer reads from next, so a
-    // batch of this many records leaves the group at that count.
+    // The position the mapping committed into its group has passed EVERY record of EVERY
+    // partition, the rejected ones included: a committed offset is the one a consumer reads from
+    // next, so a batch of this many records leaves each partition of the group at that count.
     let past_them = i64::try_from(table.len()).unwrap_or_default();
-    await_committed_offset(&mut client, case, &topic, past_them).await;
+    for partition in 0..PARTITIONS {
+        await_committed_offset(&mut client, case, &topic, partition, past_them).await;
+    }
 
     // The criteria are replaced by a list holding NO filter, which is criteria the mapping
     // carries and no record satisfies: what is produced under them reaches no invocation, and
@@ -235,12 +282,22 @@ async fn the_criteria_decide_each_record_and_deleting_them_releases_the_rest() {
     // The update is asynchronous, so the record produced for it is produced once the mapping
     // reports the criteria in force.
     await_mapping_state(&router, case, &uuid, STATE_ENABLED).await;
-    client
-        .produce(case, &topic, 0, &[(Some("key-f"), Some(DISCARDED))])
-        .await;
+    for partition in 0..PARTITIONS {
+        let discarded = on_partition(DISCARDED, partition);
+        client
+            .produce(
+                case,
+                &topic,
+                partition,
+                &[(Some("key-f"), Some(discarded.as_str()))],
+            )
+            .await;
+    }
     // The position passing it is what says the pass HANDLED it, with no invocation made.
     let past_discarded = past_them + 1;
-    await_committed_offset(&mut client, case, &topic, past_discarded).await;
+    for partition in 0..PARTITIONS {
+        await_committed_offset(&mut client, case, &topic, partition, past_discarded).await;
+    }
 
     // The criteria are DELETED, and NOTHING reads the mapping afterwards: what resumes the
     // delivery is its own poller.
@@ -258,34 +315,43 @@ async fn the_criteria_decide_each_record_and_deleting_them_releases_the_rest() {
         cleared.status,
         cleared.text()
     );
-    client
-        .produce(case, &topic, 0, &[(None, Some(RELEASED))])
-        .await;
-    let released = vec![RELEASED.to_string()];
+    for partition in 0..PARTITIONS {
+        let released = on_partition(RELEASED, partition);
+        client
+            .produce(case, &topic, partition, &[(None, Some(released.as_str()))])
+            .await;
+    }
+    let released: Vec<String> = (0..PARTITIONS)
+        .map(|partition| on_partition(RELEASED, partition))
+        .collect();
     held.extend(forwarded_records_named(&router, &sink, &released, DELIVERY_BUDGET).await);
-    assert!(
-        held.contains_key(RELEASED),
-        "case {case:?}: a record produced after the criteria were deleted must be delivered, got \
-         {:?}; the mapping reports {}",
-        held.keys().collect::<Vec<&String>>(),
-        get_mapping(&router, &uuid).await.text()
-    );
+    for value in &released {
+        assert!(
+            held.contains_key(value),
+            "case {case:?}: the record {value:?} produced after the criteria were deleted must be \
+             delivered, got {:?}; the mapping reports {}",
+            held.keys().collect::<Vec<&String>>(),
+            get_mapping(&router, &uuid).await.text()
+        );
+    }
 
     // And the records the criteria rejected while they were in force reached no invocation at
     // all, which the whole run has now had the patience to show: the ones no pattern matched,
     // and the one produced while the criteria held no filter to match it with.
     held.extend(forwarded_so_far(&router, &sink).await);
-    let rejected = table
-        .iter()
-        .filter(|row| !row.admitted)
-        .map(|row| (row.case, row.value))
-        .chain(std::iter::once((
-            "a record produced while the criteria held no filter",
-            DISCARDED,
-        )));
+    let rejected = (0..PARTITIONS).flat_map(|partition| {
+        table
+            .iter()
+            .filter(|row| !row.admitted)
+            .map(move |row| (row.case, on_partition(row.value, partition)))
+            .chain(std::iter::once((
+                "a record produced while the criteria held no filter",
+                on_partition(DISCARDED, partition),
+            )))
+    });
     for (row, value) in rejected {
         assert!(
-            !held.contains_key(value),
+            !held.contains_key(&value),
             "case {case:?} / {row}: the record {value:?} satisfied no filter and must reach no \
              invocation, got {:?}",
             held.keys().collect::<Vec<&String>>()
@@ -294,18 +360,27 @@ async fn the_criteria_decide_each_record_and_deleting_them_releases_the_rest() {
 }
 
 /// Wait until the consumer group the mapping consumes the cluster as reports `wanted` as its
-/// committed position for the topic's one partition, read over the brokers' own `OffsetFetch`.
-async fn await_committed_offset(client: &mut Client, case: &str, topic: &str, wanted: i64) {
+/// committed position for one partition of the topic, read over the brokers' own `OffsetFetch`.
+async fn await_committed_offset(
+    client: &mut Client,
+    case: &str,
+    topic: &str,
+    partition: i32,
+    wanted: i64,
+) {
     let deadline = Instant::now() + DELIVERY_BUDGET;
     loop {
-        let committed = client.committed_offset(case, CONSUMER_GROUP, topic, 0).await;
+        let committed = client
+            .committed_offset(case, CONSUMER_GROUP, topic, partition)
+            .await;
         if committed == Some(wanted) {
             return;
         }
         assert!(
             Instant::now() < deadline,
             "case {case:?}: the group {CONSUMER_GROUP:?} must report a committed offset of \
-             {wanted} for {topic}-0 once every record of the batch was handled, got {committed:?}"
+             {wanted} for {topic}-{partition} once every record of the batch was handled, got \
+             {committed:?}"
         );
         tokio::time::sleep(LOOK_AGAIN).await;
     }

@@ -12,12 +12,18 @@
 //! > refused `AccessDeniedException` (HTTP 403) with the sentence naming the principal
 //! > alone, whatever the registry holds for it. (2) The identity-based policies in force on
 //! > the principal the request's credential names, on the action `personalize:<Operation>`
-//! > and the campaign or recommender the request addresses: a call no statement allows
+//! > and the resource that action is published for: a call no statement allows
 //! > (IAM's default deny) and one an explicit `Deny` covers are both refused the same status
 //! > and code, with the sentence naming the principal, the action, that resource and which
 //! > of IAM's rules refused it. A request that passes both reaches business logic, where an
 //! > ARN the registry cannot resolve is `InvalidInputException` (HTTP 400) — so the two
 //! > codes are never interchanged and neither can be used to probe what exists.
+//!
+//! WHICH resource the second half is decided against is a fact about the ACTION: an action
+//! published with resource-level permissions is judged against the campaign or recommender
+//! the request addresses, and one published WITHOUT them against no resource at all — so a
+//! statement scoped to a resource ARN withholds it, and its refusal closes after the action
+//! ([`WITHOUT_RESOURCE_LEVEL_PERMISSIONS`]).
 //!
 //! The rows span what the rule generalises over: every operation, every request member that
 //! names a resource ARN (`campaignArn`, `recommenderArn`, `filterArn`, a promotion's own
@@ -80,6 +86,23 @@ const FILTER_ACTIONS_NAME: &str = "authorized-action-filter";
 /// The resource name no seam registered in any account, which is what tells the
 /// authorization refusal apart from the business logic's unresolvable-resource refusal.
 const UNREGISTERED_NAME: &str = "never-created";
+
+/// The operations whose IAM action this service publishes WITHOUT resource-level
+/// permissions: a grant of one cannot be scoped to a resource, so the refusal of a caller
+/// that holds no grant of it names no resource. Spelled out here rather than read from the
+/// crate, so the expectation is independent of the implementation's own list.
+const WITHOUT_RESOURCE_LEVEL_PERMISSIONS: [&str; 1] = ["GetActionRecommendations"];
+
+/// The clause a refusal of `operation` names the resource the request addressed in: present
+/// only for an action a grant can be scoped to a resource of, and empty for one published
+/// without resource-level permissions, whose sentence closes after the action.
+fn on_resource(operation: &str, resource: &str) -> String {
+    if WITHOUT_RESOURCE_LEVEL_PERMISSIONS.contains(&operation) {
+        String::new()
+    } else {
+        format!(" on resource: {resource}")
+    }
+}
 
 /// A Personalize resource ARN of `account`.
 fn arn(account: &str, resource: &str) -> String {
@@ -600,8 +623,9 @@ struct Row {
 }
 
 /// An inference call is served only to a principal whose identity-based policies allow the
-/// action on the resource the request addresses; everyone else gets 403
-/// `AccessDeniedException` naming the principal, the action and that resource.
+/// action on the resource that action is published for; everyone else gets 403
+/// `AccessDeniedException` naming the principal, the action and — where the action takes one
+/// — that resource.
 #[tokio::test]
 async fn an_inference_call_is_served_only_to_a_principal_iam_permits() {
     let harness = Harness::new();
@@ -629,7 +653,10 @@ async fn an_inference_call_is_served_only_to_a_principal_iam_permits() {
             )),
             recommendations_status: 200,
             ranking_status: 200,
-            actions_status: 200,
+            // The one action of the three that is published without resource-level
+            // permissions is judged against no resource, so a statement scoped to campaigns
+            // states nothing about it.
+            actions_status: DENIED_STATUS,
             explicitly_denied: false,
         },
         Row {
@@ -782,8 +809,8 @@ async fn an_inference_call_is_served_only_to_a_principal_iam_permits() {
             assert_eq!(
                 error_message(&answered),
                 format!(
-                    "User: {principal} is not authorized to perform: {action} on resource: \
-                     {resource} {reason}"
+                    "User: {principal} is not authorized to perform: {action}{} {reason}",
+                    on_resource(operation, resource)
                 ),
                 "case {case:?}: {operation} expected IAM's wording, got {answered}"
             );
@@ -808,6 +835,137 @@ async fn an_inference_call_is_served_only_to_a_principal_iam_permits() {
         status, 200,
         "case \"the account's own credential\": expected HTTP 200, got {status} with {answered}"
     );
+}
+
+/// One policy row, and what each of the three operations owes a caller holding it.
+struct ScopeRow {
+    /// How the row reads in an assertion message.
+    case: &'static str,
+    /// The role the row's policy is attached to.
+    role: &'static str,
+    /// The `Resource` element of the row's one `Allow`, which names every one of the three
+    /// actions.
+    resources: Vec<String>,
+    /// The status `GetRecommendations`, `GetPersonalizedRanking` and
+    /// `GetActionRecommendations` owe that caller, in that order.
+    expected: [u16; 3],
+}
+
+/// Whether a grant can be scoped to a resource is a fact about the ACTION: a statement
+/// scoped to a campaign ARN grants the two actions published with resource-level permissions
+/// and withholds the one published without them — which only an `Allow` covering every
+/// resource grants — and the refusal of that action names no resource.
+///
+/// The rows span what the rule generalises over: a `Resource` element naming each campaign
+/// the requests address, the same campaigns by wildcard, every resource there is, and a
+/// campaign none of the requests name; each against all three operations.
+#[tokio::test]
+async fn a_resource_scoped_grant_reaches_only_the_actions_published_for_a_resource() {
+    let harness = Harness::new();
+    seeded(&harness, ACCOUNT);
+    let campaign_user = campaign_arn(ACCOUNT, CAMPAIGN_USER_NAME);
+    let campaign_ranking = campaign_arn(ACCOUNT, CAMPAIGN_RANKING_NAME);
+    let campaign_actions = campaign_arn(ACCOUNT, CAMPAIGN_ACTIONS_NAME);
+    let every_action = [
+        "personalize:GetRecommendations",
+        "personalize:GetPersonalizedRanking",
+        "personalize:GetActionRecommendations",
+    ];
+
+    let rows = vec![
+        ScopeRow {
+            case: "an allow scoped to each campaign the requests name",
+            role: "scoped-to-each-campaign",
+            resources: vec![
+                campaign_user.clone(),
+                campaign_ranking.clone(),
+                campaign_actions.clone(),
+            ],
+            expected: [200, 200, DENIED_STATUS],
+        },
+        ScopeRow {
+            case: "an allow scoped to every campaign of the account",
+            role: "scoped-to-every-campaign",
+            resources: vec![campaign_arn(ACCOUNT, "*")],
+            expected: [200, 200, DENIED_STATUS],
+        },
+        ScopeRow {
+            case: "an allow covering every resource there is",
+            role: "scoped-to-everything",
+            resources: vec!["*".to_string()],
+            expected: [200, 200, 200],
+        },
+        ScopeRow {
+            case: "an allow scoped to a campaign no request names",
+            role: "scoped-elsewhere",
+            resources: vec![campaign_arn(ACCOUNT, "elsewhere")],
+            expected: [DENIED_STATUS, DENIED_STATUS, DENIED_STATUS],
+        },
+    ];
+
+    for row in &rows {
+        let case = row.case;
+        let elements: Vec<&str> = row.resources.iter().map(String::as_str).collect();
+        let key = harness
+            .assumed_role_key(row.role, Some(&policy("Allow", &every_action, &elements)))
+            .await;
+        let principal = harness.principal(&key).await;
+
+        // (the operation, its route, the body, the resource the action is performed on)
+        let calls: Vec<(&str, &str, Value, &str)> = vec![
+            (
+                "GetRecommendations",
+                RECOMMENDATIONS,
+                json!({ "campaignArn": campaign_user, "userId": "user-1", "numResults": 3 }),
+                campaign_user.as_str(),
+            ),
+            (
+                "GetPersonalizedRanking",
+                PERSONALIZE_RANKING,
+                json!({
+                    "campaignArn": campaign_ranking,
+                    "userId": "user-1",
+                    "inputList": ["item-1", "item-2"],
+                }),
+                campaign_ranking.as_str(),
+            ),
+            (
+                "GetActionRecommendations",
+                ACTION_RECOMMENDATIONS,
+                json!({ "campaignArn": campaign_actions, "userId": "user-1", "numResults": 2 }),
+                campaign_actions.as_str(),
+            ),
+        ];
+
+        for ((operation, route, body, resource), expected) in
+            calls.into_iter().zip(row.expected)
+        {
+            let (status, answered) = harness.inference(&key, route, &body).await;
+            assert_eq!(
+                status, expected,
+                "case {case:?}: {operation} expected HTTP {expected}, got {status} with \
+                 {answered}"
+            );
+            if expected != DENIED_STATUS {
+                continue;
+            }
+            assert_eq!(
+                error_code(&answered).as_str(),
+                DENIED_CODE,
+                "case {case:?}: {operation} expected {DENIED_CODE}, got {answered}"
+            );
+            let action = format!("personalize:{operation}");
+            assert_eq!(
+                error_message(&answered),
+                format!(
+                    "User: {principal} is not authorized to perform: {action}{} because no \
+                     identity-based policy allows the {action} action",
+                    on_resource(operation, resource)
+                ),
+                "case {case:?}: {operation} expected IAM's wording, got {answered}"
+            );
+        }
+    }
 }
 
 /// One request shape, and what each of the two callers of
@@ -1023,8 +1181,9 @@ async fn an_identity_refusal_precedes_every_lookup_and_every_request_check() {
         assert_eq!(
             error_message(&answered),
             format!(
-                "User: {principal} is not authorized to perform: {action} on resource: \
-                 {resource} because no identity-based policy allows the {action} action"
+                "User: {principal} is not authorized to perform: {action}{} because no \
+                 identity-based policy allows the {action} action",
+                on_resource(row.operation, resource)
             ),
             "case {case:?}: expected IAM's identity-denial wording, got {answered}"
         );

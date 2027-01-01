@@ -1768,4 +1768,112 @@ mod identity_authorization {
             );
         }
     }
+
+    /// RULE: the resource a refusal NAMES is the one the REQUEST addressed, in the
+    /// `<type>/<id>` resource-portion form this service reports a resource in — never the
+    /// pattern the decision happened to be taken over, which is a policy's shape and not the
+    /// subject of the call. An operator reading the denial can then tell WHICH resource was
+    /// denied.
+    ///
+    /// The rows span the mechanisms of `ImportKey`'s key-material union that name a key: each
+    /// names its key through a different member, and the refusal names that member's own
+    /// resource.
+    #[tokio::test]
+    async fn an_import_refusal_names_the_key_the_request_addressed() {
+        let router = emulator();
+        let wrapping = account_key(&router).await;
+        let authority = account_key(&router).await;
+        // The resource portion of each: what the service reports for a key, the way it
+        // reports `alias/<name>` for an alias.
+        let wrapping_resource = wrapping
+            .rsplit(':')
+            .next()
+            .expect("a KeyArn carries a resource portion")
+            .to_string();
+        let authority_resource = authority
+            .rsplit(':')
+            .next()
+            .expect("a KeyArn carries a resource portion")
+            .to_string();
+        // A role that may call this service and may NOT import a key.
+        let (session_key, session_arn) = assumed_role(
+            &router,
+            "pc-import-scope",
+            vec![allow(&["payment-cryptography:CreateAlias"], "*")],
+        )
+        .await;
+        // A block of the form the modelled `Tr31WrappedKeyBlock` admits: the call is refused
+        // at the permission check, ahead of any material being read.
+        let block = format!("D0144D0AB00E0000{}", "FEDCBA9876543210".repeat(8));
+        let certificate = "-----BEGIN CERTIFICATE-----\nMA==\n-----END CERTIFICATE-----";
+
+        // (case, the key material the request carries, the resource the refusal must name)
+        let rows: Vec<(&str, Value, &str)> = vec![
+            (
+                "a TR-31 key block naming its wrapping key",
+                json!({"Tr31KeyBlock": {
+                    "WrappingKeyIdentifier": wrapping,
+                    "WrappedKeyBlock": block,
+                }}),
+                wrapping_resource.as_str(),
+            ),
+            (
+                "an AS 2805 key cryptogram naming its wrapping key",
+                json!({"As2805KeyCryptogram": {
+                    "As2805KeyVariant": "TERMINAL_MAJOR_KEY_VARIANT_00",
+                    "KeyModesOfUse": {"Wrap": true, "Unwrap": true},
+                    "KeyAlgorithm": "TDES_3KEY",
+                    "Exportable": false,
+                    "WrappingKeyIdentifier": wrapping,
+                    "WrappedKeyCryptogram": "0123456789ABCDEF",
+                }}),
+                wrapping_resource.as_str(),
+            ),
+            (
+                "a trusted certificate naming its certificate authority",
+                json!({"TrustedCertificatePublicKey": {
+                    "KeyAttributes": {
+                        "KeyUsage": "TR31_S0_ASYMMETRIC_KEY_FOR_DIGITAL_SIGNATURE",
+                        "KeyClass": "PUBLIC_KEY",
+                        "KeyAlgorithm": "RSA_2048",
+                        "KeyModesOfUse": {"Verify": true},
+                    },
+                    "PublicKeyCertificate": certificate,
+                    "CertificateAuthorityPublicKeyIdentifier": authority,
+                }}),
+                authority_resource.as_str(),
+            ),
+        ];
+
+        for (case, key_material, named) in &rows {
+            let answer = control(
+                &router,
+                &session_key,
+                "ImportKey",
+                &json!({"KeyMaterial": key_material}),
+            )
+            .await;
+            assert!(
+                answer.refused(),
+                "case {case:?}: expected {ACCESS_DENIED} at {CLIENT_ERROR_STATUS}, got {answer:?}"
+            );
+            assert_eq!(
+                answer.message(),
+                format!(
+                    "User: {session_arn} is not authorized to perform: \
+                     {PAYMENT_CRYPTOGRAPHY}:ImportKey on resource: {named} because no \
+                     identity-based policy allows the {PAYMENT_CRYPTOGRAPHY}:ImportKey action"
+                ),
+                "case {case:?}: the refusal must name the resource the request addressed, got \
+                 {answer:?}"
+            );
+        }
+
+        // Nothing was imported: the account still holds the two setup keys alone.
+        assert_eq!(
+            key_count(&router).await,
+            2,
+            "a refused import must store no key"
+        );
+    }
 }

@@ -3569,7 +3569,7 @@ impl ComAmazonawsCloudformationCloudformationState {
     /// Scoped to the Region the request was signed for, like the stacks the change sets
     /// belong to ([`Self::resolve`]): a change set of another Region's stack names nothing
     /// here. A record a `DeleteChangeSet` has discarded names nothing here either
-    /// ([`Self::discarded_change_set`] is the one lookup that asks for one).
+    /// ([`Self::executed_change_set`] is the one lookup that asks for one).
     pub fn resolve_change_set(
         &self,
         region: &str,
@@ -3622,19 +3622,6 @@ impl ComAmazonawsCloudformationCloudformationState {
             })
     }
 
-    /// The DISCARDED record a request names, for the one caller that must still answer on one:
-    /// `ExecuteChangeSet`, which refuses a change set whose execution was already carried out
-    /// on that execution rather than as a change set that never existed.
-    pub fn discarded_change_set(
-        &self,
-        region: &str,
-        name_or_id: &str,
-        stack_name_or_id: Option<&str>,
-    ) -> Option<&StoredChangeSet> {
-        self.change_set_position(region, name_or_id, stack_name_or_id, Records::Discarded)
-            .map(|index| &self.change_sets[index])
-    }
-
     /// [`Self::resolve_change_set`], for a caller that mutates the change set it resolved.
     pub fn resolve_change_set_mut(
         &mut self,
@@ -3657,16 +3644,22 @@ impl ComAmazonawsCloudformationCloudformationState {
         stack_name_or_id: Option<&str>,
         records: Records,
     ) -> Option<usize> {
-        let considered = |change_set: &StoredChangeSet| match records {
-            Records::Held => !change_set.discarded,
-            Records::Discarded => change_set.discarded,
+        // Which records this lookup considers, and whether a NAME reaches one of them: a name
+        // addresses a record for as long as its stack has a change set under it, while the
+        // record of an execution already applied is reached by every identifier the request may
+        // carry, the retired name among them ([`Self::executed_change_set`]).
+        let considered = |change_set: &StoredChangeSet, by_name: bool| match records {
+            Records::Held => {
+                !change_set.discarded && (!by_name || change_set.name_addresses_it())
+            }
+            Records::ExecutionBegun => change_set.execution_began(),
         };
         // The change set's own ARN identifies it; a stack named beside it must be the
         // stack it belongs to, or the pair names nothing — the one reading of that, shared
         // with the lookup that answers for a RETIRED record
         // ([`StoredChangeSet::addressed_by`]).
         if let Some(index) = self.change_sets.iter().rposition(|change_set| {
-            change_set.change_set_id == name_or_id && considered(change_set)
+            change_set.change_set_id == name_or_id && considered(change_set, false)
         }) {
             let change_set = &self.change_sets[index];
             // The change set is this Region's only where the stack it plans changes for
@@ -3689,8 +3682,7 @@ impl ComAmazonawsCloudformationCloudformationState {
         self.change_sets.iter().rposition(|change_set| {
             change_set.stack_id == stack_id
                 && change_set.change_set_name == name_or_id
-                && change_set.name_addresses_it()
-                && considered(change_set)
+                && considered(change_set, true)
         })
     }
 
@@ -4733,56 +4725,18 @@ pub fn stack_cannot_be_rolled_back() -> String {
     )
 }
 
-/// The operation the CALLER invokes to continue a rollback, and the name CloudFormation's
-/// own control plane dispatches it as.
-const CONTINUE_UPDATE_ROLLBACK_CALL: &str = "ContinueUpdateRollback";
-
-/// The statuses in which a stack's FAILED UPDATE is still awaiting its rollback: the one a
-/// continuation is served from, where the rollback ran and failed, and the one where the
-/// failed update's rollback has not been performed at all.
+/// The message CloudFormation answers when `ContinueUpdateRollback` names a stack whose
+/// current status is not one a rollback can be continued from — whatever that status is.
 ///
-/// These are the statuses CloudFormation's update-rollback machinery takes the call for; a
-/// stack whose rollback is already running, already finished, or was never owed one has
-/// nothing for a continuation to resume, and the call never reaches that machinery
-/// ([`cannot_continue_update_rollback`]).
-pub const UPDATE_ROLLBACK_RECOVERY_STATUSES: [&str; 2] =
-    [status::UPDATE_ROLLBACK_FAILED, status::UPDATE_FAILED];
-
-/// The sentence the control plane's own status gate answers for the internal operation it
-/// dispatches `ContinueUpdateRollback` as: entirely FIXED text, naming that operation and
-/// saying the stack's current status is not one the call can be made from. Neither the
-/// status nor the stack reaches any part of it — the same shape
-/// `crate::ops::cancel_update_stack::CANNOT_CANCEL_UPDATE_STACK` has for the call that
-/// cancels an update.
+/// Entirely FIXED text, the shape every status gate of this family words its refusal in (the
+/// sibling `crate::ops::cancel_update_stack::CANNOT_CANCEL_UPDATE_STACK`): it names the
+/// INTERNAL operation the control plane dispatches the public call as, and says the stack's
+/// current status is not one the call can be made from without saying which status that is.
+/// No part of the request and no part of this run's state reaches it — neither the stack's
+/// id, nor the name the request spelled, nor the status it is really in, which is what
+/// `DescribeStacks` reports.
 pub const CANNOT_CONTINUE_UPDATE_ROLLBACK: &str =
     "RollbackUpdatedStack cannot be called from current stack status";
-
-/// The message CloudFormation answers when `ContinueUpdateRollback` names a stack whose
-/// current status is not one a rollback can be continued from.
-///
-/// WHICH sentence that is depends on which gate refused the call, and the two gates word
-/// their refusals differently:
-///
-/// * a stack whose failed update is still AWAITING its rollback is one the update-rollback
-///   machinery takes the call for ([`UPDATE_ROLLBACK_RECOVERY_STATUSES`]), so what refuses
-///   it is this operation's own precondition — continuing is defined only from
-///   `UPDATE_ROLLBACK_FAILED`, the one of those statuses where a rollback was attempted —
-///   and that refusal names the operation the CALLER invoked and the status the stack is in,
-///   which is the status a client recovering a stuck stack branches on;
-/// * a stack outside those statuses has no rollback for a continuation to resume, so the
-///   control plane's status gate for the internal operation refuses the call before it
-///   reaches that machinery, with that gate's invariant sentence
-///   ([`CANNOT_CONTINUE_UPDATE_ROLLBACK`]).
-///
-/// Neither sentence carries the stack's id or the name the request spelled.
-pub fn cannot_continue_update_rollback(status: &str) -> String {
-    if UPDATE_ROLLBACK_RECOVERY_STATUSES.contains(&status) {
-        return format!(
-            "{CONTINUE_UPDATE_ROLLBACK_CALL} cannot be called from stack with {status} status."
-        );
-    }
-    CANNOT_CONTINUE_UPDATE_ROLLBACK.to_string()
-}
 
 /// `Err(message)` for a request that names a change set by NAME without the stack it
 /// belongs to.

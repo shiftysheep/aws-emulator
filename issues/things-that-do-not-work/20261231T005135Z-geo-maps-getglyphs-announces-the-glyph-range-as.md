@@ -43,3 +43,39 @@ Because the check asserts ContentType before it inspects the payload, the remain
 4. Read resp["ContentType"]: it is 'application/protobuf' instead of 'binary/octet-stream'.
 5. Then read resp["ETag"] and decode resp["Blob"].read() as a glyph PBF and confirm the stack name/range and the 0-255 glyph set (including a glyph for 'A' with a bitmap and non-zero extent) — those assertions were never reached in this run.
 6. Re-replay geo-maps.glyphs-returns-nonempty-glyph-blob to confirm the fix.
+
+## Reconciliation, 20261231 — this cause is settled the other way; close it, do not flip the header
+
+The `Content-Type` of the glyph and sprite assets had been flipped between the generic object
+media type and the media type of the document each response carries several times, once per
+report, because the two corpora record it differently. It is now settled, as
+`20261231T100159Z-maps-geo-getglyphs-getsprites-getstaticmap-announce-the-wrong.md` required
+before either direction could be closed: the emulator announces the FORMAT of the document in
+the payload — `application/protobuf` for a glyph range, `image/png` for a sprite sheet,
+`application/json` for a sprite index — which is what this crate's state and handlers now
+carry.
+
+What settled it, in order of weight:
+
+1. The modelled contract, the only evidence that is not one recording: `ContentType` is
+   "Header that represents the format of the response" on `GetGlyphsResponse`,
+   `GetSpritesResponse` and `GetStaticMapResponse` alike, and `GetSpritesResponse$Blob`
+   names the formats that header takes — "image/png or application/json, depending on
+   input". A generic octet-stream type names no format and appears nowhere in the model.
+2. The wire corpus is not self-consistent, and its majority is the typed reading: it records
+   the typed values on seven steps across three fixtures that address the glyph and sprite
+   endpoints directly (`geo-maps-glyphs-fontstack-unicode-ranges` #task#1-3,
+   `geo-maps-sprites-style-color-variants` #task#1-2 and #task#3,
+   `geo-maps-sprites-variant-case-sensitive` #task#1) against the three steps of
+   `geo-maps-vector-basemap-style-workflow` that record the generic one. No member of either
+   request distinguishes the two groups, so no rule can satisfy both: the glyph range carries
+   one media type, whichever stack or range addressed it.
+
+This report's single cause is therefore not a defect of the emulator as it now stands, and the
+behavioral check it is grounded in cannot be satisfied at the same time as the wire steps
+above. Whoever picks this report up should close it as not-a-defect against the two points
+here rather than flipping the header back — the assertions the check never reached (a
+non-empty `ETag`, and the blob decoding as a glyph PBF with one stack entry naming the
+requested stack and range, carrying glyph 65 with an SDF bitmap and a non-zero extent) are
+pinned on the wire in
+`services/service-com-amazonaws-geomaps-mapsservice/tests/all/asset_media_types.rs`.

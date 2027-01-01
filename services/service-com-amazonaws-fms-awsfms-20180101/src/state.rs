@@ -1213,8 +1213,9 @@ pub struct PolicyViolationRecord {
     /// The tags the violating resource carried when the violation was recorded
     /// (`ViolationDetail$ResourceTags`). `None` when the evaluation recorded
     /// none: the violating resource belongs to another service, so its tags are
-    /// not this store's own tag index ([`ComAmazonawsFmsAwsfms20180101State::tags_by_arn`],
-    /// which holds the tags of FIREWALL MANAGER resources).
+    /// not the tags this store keeps
+    /// ([`ComAmazonawsFmsAwsfms20180101State::tags_for_arn`] reads those off the
+    /// record of a FIREWALL MANAGER resource).
     pub resource_tags: Option<Vec<Tag>>,
     /// The "brief description for the requested resource"
     /// (`ViolationDetail$ResourceDescription`) the evaluation recorded, or `None`
@@ -1291,24 +1292,6 @@ pub struct ComAmazonawsFmsAwsfms20180101State {
     pub organization_admins: BTreeMap<String, OrganizationAdminRecord>,
     /// Stored policies, keyed by the `PolicyId` this service minted.
     pub policies: BTreeMap<String, PolicyRecord>,
-    /// Tags of every Firewall Manager resource, keyed by its ARN: the ARN-keyed
-    /// INDEX the tagging operations (`ListTagsForResource`, `TagResource`,
-    /// `UntagResource`) work from, since they name a resource by ARN rather than
-    /// by the id of its own kind.
-    ///
-    /// Which copy wins: the TAGS ON THE RECORD of the resource are authoritative
-    /// ([`PolicyRecord::tags`], [`ResourceSetRecord::tags`],
-    /// [`AppsListRecord::tags`], [`ProtocolsListRecord::tags`]) and this map is
-    /// maintained from them by ONE writer,
-    /// [`ComAmazonawsFmsAwsfms20180101State::refresh_tag_index`]: every writer
-    /// and deleter of a taggable resource calls it with the record's ARN once the
-    /// record is written, and it reads the entry's value back off that record, so
-    /// the two cannot disagree. A tag write therefore goes through
-    /// [`ComAmazonawsFmsAwsfms20180101State::set_tags`], which writes the record
-    /// and then refreshes this entry from it; a tag read goes through
-    /// [`ComAmazonawsFmsAwsfms20180101State::tags_for_arn`], which reads the
-    /// authoritative record rather than this index.
-    pub tags_by_arn: HashMap<String, Vec<Tag>>,
     /// Stored resource sets, keyed by the `Base62Id` this service minted. A
     /// `BTreeMap` for the same reason as `policies`: a page boundary is a key in
     /// a total order.
@@ -1561,72 +1544,44 @@ impl ComAmazonawsFmsAwsfms20180101State {
     ///
     /// An existing resource that carries no tags answers an EMPTY list: it exists
     /// and holds nothing, which is not the same as nothing being known about it.
+    ///
+    /// The tags come off the resource's own record, the ONE place this store
+    /// keeps them ([`Self::set_tags`] is where they are written): a tag read and
+    /// a tag write therefore cannot disagree, and the tags of a resource cannot
+    /// outlive the record they belong to.
     pub fn tags_for_arn(&self, arn: &str) -> Option<Vec<Tag>> {
         self.tagged_resource_for_arn(arn)
             .map(|(_, tags)| tags.to_vec())
     }
 
-    /// Make the ARN-keyed tag index agree with the AUTHORITATIVE record for
-    /// `arn`: the entry becomes exactly the tags the stored resource carrying
-    /// that ARN holds — of whichever taggable kind it is — and is removed when
-    /// this store holds no such resource any more.
-    ///
-    /// This is the ONE writer of [`Self::tags_by_arn`]: every writer and deleter
-    /// of a taggable resource calls it AFTER writing the record, so the rule
-    /// "the index entry equals the record's tags, keyed by the record's own ARN"
-    /// is stated here and nowhere else. Because it reads the tags through
-    /// [`Self::tags_for_arn`] — off the record that owns them — an index entry
-    /// that disagrees with the record it mirrors is not expressible, and a fifth
-    /// taggable kind needs no new copy of the maintenance step.
-    pub fn refresh_tag_index(&mut self, arn: &str) {
-        match self.tags_for_arn(arn) {
-            // A stored resource: the entry is its own tags.
-            Some(tags) => {
-                self.tags_by_arn.insert(arn.to_string(), tags);
-            }
-            // No record, so no entry — the tags of a removed resource do not
-            // outlive it.
-            None => {
-                self.tags_by_arn.remove(arn);
-            }
-        }
-    }
-
     /// Make `tags` the tag set `resource` carries, for a resource of ANY taggable
     /// kind.
     ///
-    /// The record is written first and [`Self::tags_by_arn`] refreshed from it
-    /// through [`Self::refresh_tag_index`], so the authoritative copy and the
-    /// index can never disagree. Answers whether the resource was still there to
-    /// write to.
+    /// The tags are written to the resource's OWN record ([`PolicyRecord::tags`],
+    /// [`ResourceSetRecord::tags`], [`AppsListRecord::tags`],
+    /// [`ProtocolsListRecord::tags`]), which is the one place this store keeps
+    /// them and the one place [`Self::tags_for_arn`] reads them from, so a tag
+    /// write and a tag read cannot disagree and the tags of a resource never
+    /// outlive the record they belong to. Answers whether the resource was still
+    /// there to write to.
     pub fn set_tags(&mut self, resource: &TaggedResource, tags: Vec<Tag>) -> bool {
-        let arn = match resource {
+        let written = match resource {
             TaggedResource::Policy(id) => self.policies.get_mut(id).map(|record| {
                 record.tags = tags;
-                record.policy_arn.clone()
             }),
             TaggedResource::ResourceSet(id) => self.resource_sets.get_mut(id).map(|record| {
                 record.tags = tags;
-                record.arn.clone()
             }),
             TaggedResource::AppsList(id) => self.apps_lists.get_mut(id).map(|record| {
                 record.tags = tags;
-                record.list_arn.clone()
             }),
             TaggedResource::ProtocolsList(id) => {
                 self.protocols_lists.get_mut(id).map(|record| {
                     record.tags = tags;
-                    record.list_arn.clone()
                 })
             }
         };
-        match arn {
-            Some(arn) => {
-                self.refresh_tag_index(&arn);
-                true
-            }
-            None => false,
-        }
+        written.is_some()
     }
 
     /// Every Firewall Manager administrator account this organisation holds,
@@ -2569,9 +2524,9 @@ impl ComAmazonawsFmsAwsfms20180101State {
         namespaced_list_in_namespace(&self.protocols_lists, list_id, default_list)
     }
 
-    /// Remove the CUSTOMER applications list `list_id` names, dropping its
-    /// entry in the ARN-keyed tag index with it, and answer whether there was
-    /// such a list — `false` leaves the store untouched.
+    /// Remove the CUSTOMER applications list `list_id` names, taking the tags
+    /// its record carries with it, and answer whether there was such a list —
+    /// `false` leaves the store untouched.
     ///
     /// The delete rule is [`delete_customer_namespaced_list`]'s, held once for
     /// every list collection; this is that removal over the applications lists.
@@ -2594,8 +2549,8 @@ impl ComAmazonawsFmsAwsfms20180101State {
     /// Two different things go in a policy delete, and the request's cleanup
     /// selector decides only the second:
     ///
-    /// * the POLICY itself — its record and its entry in the ARN-keyed tag index
-    ///   — always, since that is what the delete is for;
+    /// * the POLICY itself — its record, and with it the tags that record
+    ///   carries — always, since that is what the delete is for;
     /// * the objects Firewall Manager holds BECAUSE of the policy, which the
     ///   cleanup selector governs: a delete that asks for the cleanup takes them
     ///   with the policy, and a delete that does not leaves them in place. Here
@@ -2621,9 +2576,9 @@ impl ComAmazonawsFmsAwsfms20180101State {
         policy_id: &str,
         delete_all_resources: bool,
     ) -> Option<PolicyRecord> {
+        // The record owns the policy's tags, so removing it takes them with the
+        // policy rather than leaving a copy behind.
         let removed = self.policies.remove(policy_id)?;
-        // The record is gone, so the single index writer drops its entry.
-        self.refresh_tag_index(&removed.policy_arn);
         if delete_all_resources {
             self.policy_violations
                 .retain(|_, violation| violation.policy_id != policy_id);

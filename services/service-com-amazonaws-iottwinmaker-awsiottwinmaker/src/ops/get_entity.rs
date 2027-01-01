@@ -4,20 +4,20 @@
 //! Reads a stored entity back. Every required output member comes from the
 //! stored record or is derived from it: `hasChildEntities` by scanning the
 //! workspace for entities that name this one as parent, and `status.state` from
-//! the state the stored record carries, with the transition the clock has
-//! already made due applied (an update in flight is reported `UPDATING` until
-//! its span has elapsed; see `crate::state::Entity::state_at`). The
+//! the state the stored record carries. The
 //! `components` map is truncated at the documented limits
 //! (`crate::state::MAX_COMPONENTS_RETURNED` components, and
 //! `crate::state::MAX_PROPERTIES_RETURNED` properties per component), with
 //! `areAllComponentsReturned` / `areAllPropertiesReturned` reporting whether it
-//! had to be. A component's `compositeComponents` are the composite components
-//! stored inside it, keyed by their own name and each carrying the
-//! `componentPath` its create addressed it by. A component's SCHEMA is resolved
+//! had to be. A component's `compositeComponents` are every composite component
+//! it HAS — the ones stored inside it and the ones the component type it
+//! instantiates DECLARES (`crate::state::component_composite_components`) —
+//! keyed by their own name and each carrying the `componentPath` it is addressed
+//! by. A component's SCHEMA is resolved
 //! against the component type it instantiates: every property and property
 //! group that type (or a type it extends) defines is reported on the component,
-//! marked `isInherited` because it reaches the component through that type
-//! whether or not the entity also restated it, and `definedIn`
+//! marked `isInherited` only when a type the instantiated type EXTENDS declares
+//! it, and `definedIn`
 //! names the component type the inherited definition set came from.
 //! The `status.error` structure and the `description` string are
 //! reported PRESENT-but-empty for an entity that carries no error and no
@@ -226,12 +226,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // `status` carries BOTH its modelled members: the entity's state as of
-        // now — the stored state with the transition the clock has already made
-        // due applied, which a read reports rather than writes back — and the
-        // `error` structure every reported status carries (empty while nothing
-        // has failed). See `crate::state::Entity::state_at`.
-        let status = entity.status(::std::time::SystemTime::now());
+        // `status` carries BOTH its modelled members: the entity's stored state
+        // — a create and an update alike leave the entity settled, so a read
+        // reports what the last writer stored rather than materialising a
+        // transition — and the `error` structure every reported status carries
+        // (empty while nothing has failed). See `crate::state::status`.
+        let status = entity.status();
 
         Ok(GetEntityOutput {
             entity_id: entity.entity_id.clone(),
@@ -289,15 +289,26 @@ fn components_response(
             // Keyed by each composite component's own NAME, because
             // `CompositeComponentResponse`'s key is a `Name`, whose pattern
             // admits no `/`; the whole path travels on the summary's
-            // `componentPath` instead. The store is keyed by path and walked in
-            // path order, so when two composite components of one component sit
-            // at different depths under the same name only one of them fits the
-            // map — the same one on every read — and the flag below reports
-            // that not all of them were returned.
+            // `componentPath` instead. The set is every composite component the
+            // component HAS — the ones stored inside it and the ones the
+            // component type it instantiates declares
+            // (`crate::state::component_composite_components`) — so when two of
+            // them sit at different depths under the same name only one fits the
+            // map and the flag below reports that not all of them were returned.
+            // The STORED record wins such a collision (it is reported last
+            // below), because it carries what a caller set on it, where a
+            // declared one carries only the declaration.
+            let held = crate::state::component_composite_components(
+                &workspace.component_types,
+                component,
+            );
+            let (stored, declared): (Vec<_>, Vec<_>) = held
+                .values()
+                .partition(|composite| matches!(composite, ::std::borrow::Cow::Borrowed(_)));
             let composite_components: ::std::collections::HashMap<String, ComponentSummary> =
-                component
-                    .composite_components
-                    .values()
+                declared
+                    .into_iter()
+                    .chain(stored)
                     .map(|composite| {
                         (
                             composite.component_name.clone(),
@@ -305,8 +316,7 @@ fn components_response(
                         )
                     })
                     .collect();
-            let are_all_composite_components_returned =
-                composite_components.len() == component.composite_components.len();
+            let are_all_composite_components_returned = composite_components.len() == held.len();
             // Every property the component HAS — the ones it declared inline
             // and the ones the component type it instantiates gives it — in
             // name order, so a truncated map carries the same properties on
@@ -417,8 +427,8 @@ fn composite_component_summary(
 /// here as it does through `ListProperties` and `GetPropertyValue`: the
 /// definition that gives the property its meaning —
 /// the component's own where it declared one, else the one it inherits from the
-/// component type it instantiates, marked `isInherited` whenever the type it
-/// instantiates or a type that type extends declares the property
+/// component type it instantiates, marked `isInherited` only where a type the
+/// instantiated type EXTENDS declares the property
 /// ([`crate::state::Workspace::property_definition_is_inherited`]) — the value the
 /// property reads as ([`crate::state::latest_property_value`]), and whether
 /// every value of a list- or map-typed one was reported

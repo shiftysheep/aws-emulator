@@ -404,6 +404,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(Scaffolded::dry_run_operation());
         }
 
+        // "The launch template version number, `$Latest`, or `$Default`. You must specify a
+        // value, otherwise the request fails"
+        // (`FleetLaunchTemplateSpecificationRequest$Version`): read after the dry run and
+        // before the first write, the order the create of this resource keeps
+        // ([`crate::ops::create_fleet`]), so a configuration naming no version modifies
+        // nothing.
+        if resolved
+            .as_ref()
+            .is_some_and(|resolved| resolved.names_no_version)
+        {
+            return Err(crate::state::fleet_version_missing());
+        }
+
         let change = FleetModification {
             target_capacity_specification,
             excess_capacity_termination_policy,

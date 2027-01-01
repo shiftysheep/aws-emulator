@@ -9,10 +9,10 @@
 //! which `GetObjectOutput$Metadata` and `HeadObjectOutput$Metadata` report back under the same
 //! prefix.
 //!
-//! RULE: whichever write stored the pairs, a read reports the value that write stored byte for
-//! byte — an RFC 2047 encoded word included, since `x-amz-meta-*` is an OPAQUE byte channel and
-//! nothing here reads the word. So the `B` and the `Q` spellings of one text stay two values, and
-//! each comes back exactly as the form submitted it.
+//! RULE: whichever write stored the pairs, a read states the TEXT that write's value carried —
+//! the text an RFC 2047 encoded word spells included, since the encoding is how the text travelled
+//! over a channel that carries only ASCII and not part of it. So the `B` and the `Q` spelling of
+//! one text are ONE value, and each comes back as the one word a read states that text in.
 //!
 //! What this suite adds to the ones beside it is the WRITE: the same rule through the `PUT`, the
 //! copy and the multipart completion is pinned by [`super::object_user_metadata_encoded_words`],
@@ -26,7 +26,7 @@
 use base64::Engine;
 
 use super::object_event_notifications::{Answer, Emulator};
-use super::object_user_metadata_opaque_values::{b_word, q_word, TEXT};
+use super::object_user_metadata_opaque_values::{b_word, q_word, reported_word, TEXT};
 use super::post_object_form_upload::{
     authentication_fields, form_document, form_media_type, permissive_policy_over,
 };
@@ -48,7 +48,8 @@ const DEFAULT_UPLOAD_STATUS: u16 = 204;
 const OTHER_TEXT: &str = "naïve";
 
 /// One row: the case, the value the form's `x-amz-meta-label` field carries, the value every
-/// read must report for it, and the text that value states when it is a `B` word at all.
+/// read must report for it, and the text that value states when a `B` word is what a read
+/// states it as at all.
 struct Row {
     case: &'static str,
     sent: String,
@@ -57,7 +58,7 @@ struct Row {
 }
 
 /// RULE: a form upload's `x-amz-meta-*` fields are the object's user metadata, and a read reports
-/// each value byte for byte as the form submitted it — an encoded word among them.
+/// the text each field's value states — an encoded word's own text among them.
 ///
 /// The rows differ along what the rule generalises over: the ENCODING (`B` and `Q` words of one
 /// text), the case of the CHARSET label, the TEXT itself, ordinary US-ASCII text, and a base64
@@ -72,25 +73,25 @@ async fn a_form_upload_stores_metadata_a_read_reports_as_submitted() {
         Row {
             case: "the B word of text outside US-ASCII",
             sent: b_word(TEXT),
-            expected: b_word(TEXT),
+            expected: reported_word(TEXT),
             text: Some(TEXT),
         },
         Row {
             case: "the Q word of that same text",
             sent: q_word("UTF-8", TEXT),
-            expected: q_word("UTF-8", TEXT),
-            text: None,
+            expected: reported_word(TEXT),
+            text: Some(TEXT),
         },
         Row {
             case: "a lower-cased charset label, whose word states the same text",
             sent: b_word(TEXT).replace("UTF-8", "utf-8"),
-            expected: b_word(TEXT).replace("UTF-8", "utf-8"),
-            text: None,
+            expected: reported_word(TEXT),
+            text: Some(TEXT),
         },
         Row {
             case: "the B word of another text",
             sent: b_word(OTHER_TEXT),
-            expected: b_word(OTHER_TEXT),
+            expected: reported_word(OTHER_TEXT),
             text: Some(OTHER_TEXT),
         },
         Row {
@@ -163,13 +164,12 @@ async fn a_form_upload_stores_metadata_a_read_reports_as_submitted() {
         reported.extend(carried);
     }
 
-    // The invariant the rule exists for: each spelling is its own value, so a client that
-    // compares what it reads with what it wrote finds its own bytes — and two texts do not
-    // collapse onto one value either.
+    // The invariant the rule exists for: one text is one value whichever spelling the form
+    // submitted, and two texts do not collapse onto one value.
     let (b_spelling, q_spelling, other) = (&reported[0], &reported[1], &reported[3]);
-    assert_ne!(
+    assert_eq!(
         q_spelling, b_spelling,
-        "case \"one text in two spellings\": each spelling must come back as itself, got \
+        "case \"one text in two spellings\": both spellings state one text, so one value, got \
          {q_spelling:?} against {b_spelling:?}"
     );
     assert_ne!(
@@ -204,13 +204,30 @@ async fn post_form(emulator: &Emulator, bucket: &str, key: &str, label: &str) ->
         .await
 }
 
-/// The text an RFC 2047 `B` word over UTF-8 carries, or `None` for a value that is no such word
+/// The text an RFC 2047 `Q` word over UTF-8 carries, or `None` for a value that is no such word
 /// — read here, in the test, so what a row checks is the word RFC 2047 defines rather than
-/// whatever the crate under test decodes with.
+/// whatever the crate under test decodes with: `_` states the space and `=` with two hexadecimal
+/// digits states one byte (RFC 2047, *The "Q" encoding*).
 fn decoded_word(value: &str) -> Option<String> {
-    let encoded = value.strip_prefix("=?UTF-8?B?")?.strip_suffix("?=")?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .ok()?;
+    let encoded = value.strip_prefix("=?UTF-8?Q?")?.strip_suffix("?=")?;
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut rest = encoded.as_bytes();
+    while let Some((head, tail)) = rest.split_first() {
+        match head {
+            b'=' => {
+                let (digits, after) = tail.split_at_checked(2)?;
+                bytes.push(u8::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()?);
+                rest = after;
+            }
+            b'_' => {
+                bytes.push(b' ');
+                rest = tail;
+            }
+            byte => {
+                bytes.push(*byte);
+                rest = tail;
+            }
+        }
+    }
     String::from_utf8(bytes).ok()
 }

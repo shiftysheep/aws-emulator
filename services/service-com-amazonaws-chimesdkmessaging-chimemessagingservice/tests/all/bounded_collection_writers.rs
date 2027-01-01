@@ -16,8 +16,8 @@
 //! administrator's delete and a channel flow's denial; for the channel map, the create, the
 //! caller's delete and the deletion a channel's own expiration settings owe; for the
 //! memberships, the single add, the batch add, the seeds a create carries, the removal and
-//! the ban; for the moderators, the create's bearer, the moderators a create seeds, the
-//! promotion, the withdrawal and the ban.
+//! the ban; for the moderators, the moderators a create seeds, the promotion, the withdrawal
+//! and the ban.
 //!
 //! The expiry row's interval is measured in DAYS, so no case waits for one: the stored
 //! channel's own creation instant is placed in the past (nothing in the API moves it), which
@@ -411,8 +411,8 @@ async fn every_writer_of_a_channels_membership_set_writes_the_set_the_bound_coun
     let removed = member(6);
     let banned = member(7);
 
-    // `CreateChannel`: its bearer is the channel's first member, and each `MemberArns` entry
-    // the create seeds is written by the same membership write the adds below reach.
+    // `CreateChannel`: the roster it mints is the `MemberArns` it was asked for, and each
+    // entry is written by the same membership write the adds below reach.
     let case = "the members a create seeds";
     let channel = create_channel(
         &emulator,
@@ -421,8 +421,7 @@ async fn every_writer_of_a_channels_membership_set_writes_the_set_the_bound_coun
         &[("MemberArns", json!(seeded))],
     )
     .await;
-    let mut expected = vec![CREATOR.to_string()];
-    expected.extend(seeded.iter().cloned());
+    let mut expected: Vec<String> = seeded.to_vec();
     assert_entries(
         case,
         "the membership set a create seeded",
@@ -517,8 +516,8 @@ async fn every_writer_of_a_channels_membership_set_writes_the_set_the_bound_coun
 }
 
 #[tokio::test]
-/// RULE: a channel's moderator set has more than one writer — `CreateChannel` records its
-/// bearer and each moderator it seeds, and `CreateChannelModerator` promotes one — while
+/// RULE: a channel's moderator set has more than one writer — `CreateChannel` records the
+/// moderators it is asked for, and `CreateChannelModerator` promotes one — while
 /// `DeleteChannelModerator` withdraws a moderation and `CreateChannelBan` takes one away with
 /// the rest of the banned identity's roles — and every one of them writes the ONE set the
 /// per-channel moderator bound counts.
@@ -528,8 +527,8 @@ async fn every_writer_of_a_channels_moderator_set_writes_the_set_the_bound_count
     let promoted = member(12);
     let banned = member(13);
 
-    // `CreateChannel`: its bearer moderates the channel it created, and each `ModeratorArns`
-    // entry is recorded beside it.
+    // `CreateChannel`: the moderator set it mints is the `ModeratorArns` it was asked for, so
+    // the writes below are asked for as one of those moderators rather than as the creator.
     let case = "the moderators a create seeds";
     let channel = create_channel(
         &emulator,
@@ -538,7 +537,7 @@ async fn every_writer_of_a_channels_moderator_set_writes_the_set_the_bound_count
         &[("ModeratorArns", json!([seeded, banned]))],
     )
     .await;
-    let mut expected = vec![CREATOR.to_string(), seeded.clone(), banned.clone()];
+    let mut expected = vec![seeded.clone(), banned.clone()];
     assert_entries(
         case,
         "the moderator set a create seeded",
@@ -556,7 +555,7 @@ async fn every_writer_of_a_channels_moderator_set_writes_the_set_the_bound_count
         "case {case:?}: seeding the promoted identity's membership must answer 201, got {} {:?}",
         joined.status, joined.body
     );
-    let promotion = emulator.add_moderator(CREATOR, &channel, &promoted).await;
+    let promotion = emulator.add_moderator(&seeded, &channel, &promoted).await;
     assert_eq!(
         promotion.status, 201,
         "case {case:?}: CreateChannelModerator must answer 201, got {} {:?}",
@@ -574,7 +573,7 @@ async fn every_writer_of_a_channels_moderator_set_writes_the_set_the_bound_count
     let case = "the withdrawal";
     let withdrawn = emulator
         .call(
-            CREATOR,
+            &seeded,
             "DELETE",
             &format!(
                 "/channels/{}/moderators/{}",
@@ -599,7 +598,7 @@ async fn every_writer_of_a_channels_moderator_set_writes_the_set_the_bound_count
 
     // `CreateChannelBan`: the ban takes the banned identity's moderation away too.
     let case = "the ban";
-    let ban = emulator.ban(CREATOR, &channel, &banned).await;
+    let ban = emulator.ban(&seeded, &channel, &banned).await;
     assert_eq!(
         ban.status, 201,
         "case {case:?}: CreateChannelBan must answer 201, got {} {:?}",

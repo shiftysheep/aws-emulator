@@ -175,10 +175,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // walk's. The tags it carries are the tagging layer's, reported in that layer's own
         // class.
         if let Some(refusal) = crate::state::field_refusal(vec![
-            crate::state::NAME.violation(&input.name),
-            crate::state::DESCRIPTION.violation_in(input.description.as_deref()),
-            crate::state::CLIENT_TOKEN.violation_in(input.client_token.as_deref()),
-            crate::state::DEFAULT_EXECUTION_ROLE.violation_in(
+            crate::state::NAME.violations(&input.name),
+            crate::state::DESCRIPTION.violations_in(input.description.as_deref()),
+            crate::state::CLIENT_TOKEN.violations_in(input.client_token.as_deref()),
+            crate::state::DEFAULT_EXECUTION_ROLE.violations_in(
                 input
                     .extension_defaults
                     .as_ref()

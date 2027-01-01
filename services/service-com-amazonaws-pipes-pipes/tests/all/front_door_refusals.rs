@@ -367,21 +367,31 @@ const MAX_LOG_GROUP_ARN: usize = 1600;
 const MAX_ENDPOINT_ID: usize = 50;
 const MIN_ENDPOINT_ID: usize = 1;
 const MAX_DETAIL_TYPE: usize = 128;
+
+/// `EventBridgeEventBusParameters$DetailType`'s own `@length` minimum
+/// (`smithy_query(query="operation",operation="CreatePipe")` -> len 1..128): the member
+/// declares no expression, so a value under this bound breaks that bound alone.
+const MIN_DETAIL_TYPE: usize = 1;
 const MAX_SOURCE: usize = 1600;
 
 /// The modelled `@pattern` of `JsonPath`, the shape of the `Time` member of the same
-/// target-parameters structure, and the `@length` maxima of the two members a row below pairs
+/// target-parameters structure, and the `@length` maxima of the members a row below pairs
 /// it with. Source:
 /// `smithy_query(query="shape",shape="JsonPath,ArnOrJsonPath")` and the `CreatePipe` input
 /// over
 /// `services/service-com-amazonaws-pipes-pipes/smithy-model/com-amazonaws-pipes-pipes.json`
 /// — `JsonPath` `@length(1, 256)`, `ArnOrJsonPath` `@length(1, 1600)` (the element shape of
-/// `EventBridgeEventResourceList`), `OptionalArn` `@length(0, 1600)` (`Enrichment`).
+/// `EventBridgeEventResourceList`).
 const JSON_PATH_PATTERN: &str = r"^\$(\.[\w/_-]+(\[(\d+|\*)\])*)*$";
 const RESOURCE_PATTERN: &str = r"^arn:(aws[a-zA-Z0-9-]*):([a-zA-Z0-9\-]+):([a-z]{2,4}((-gov)|(-de)|(-iso([a-z]?)))?-[a-z]+(-\d{1})?)?:(\d{12})?:(.+)|(\$(\.[\w/_-]+(\[(\d+|\*)\])*)*)$";
 const MAX_RESOURCE: usize = 1600;
 const MIN_RESOURCE: usize = 1;
-const MAX_ENRICHMENT: usize = 1600;
+
+/// The modelled `@pattern` of `OptionalArn`, the shape of the top-level `Enrichment` member:
+/// the ARN of the resource that enriches an event, or nothing at all. Source:
+/// `smithy_query(query="shape",shape="OptionalArn")` — `@length(0, 1600)` and this expression,
+/// which is why an enrichment that is neither is reported by its expression alone.
+const ENRICHMENT_PATTERN: &str = r"^$|arn:(aws[a-zA-Z0-9-]*):([a-zA-Z0-9\-]+):([a-z]{2,4}((-gov)|(-de)|(-iso([a-z]?)))?-[a-z]+(-\d{1})?)?:(\d{12})?:(.+)$";
 
 /// A value the expression above does not admit: a path that does not open on the event's root.
 const BAD_PATH: &str = "x";
@@ -460,14 +470,20 @@ async fn the_findings_of_one_refusal_follow_the_order_the_walk_reaches_the_value
     let far_past_endpoint_id = "endpoint".repeat(MAX_ENDPOINT_ID);
     let long_source = "orders".repeat(MAX_SOURCE);
     let long_detail_type = "d".repeat(MAX_DETAIL_TYPE + 1);
+    // One character past the endpoint id's maximum and INSIDE the expression its member
+    // declares, so that value's only finding is the maximum it is past.
+    let long_well_formed_endpoint_id = format!(
+        "{}.{}",
+        "a".repeat(MAX_ENDPOINT_ID / 2),
+        "b".repeat(MAX_ENDPOINT_ID - MAX_ENDPOINT_ID / 2)
+    );
     let long_resource = format!(
         "arn:aws:sqs:us-west-2:000000000000:{}",
         "q".repeat(MAX_RESOURCE + 1 - "arn:aws:sqs:us-west-2:000000000000:".len())
     );
-    let long_enrichment = format!(
-        "arn:aws:lambda:us-west-2:000000000000:function:{}",
-        "f".repeat(MAX_ENRICHMENT + 1 - "arn:aws:lambda:us-west-2:000000000000:function:".len())
-    );
+    // One character past its own maximum and INSIDE the expression its member declares, so
+    // that value's only finding is the maximum it is past.
+    let long_kms_key = "k".repeat(MAX_KMS_KEY + 1);
 
     let rows = vec![
         ManyBroken {
@@ -535,6 +551,24 @@ async fn the_findings_of_one_refusal_follow_the_order_the_walk_reaches_the_value
             ],
         },
         ManyBroken {
+            // The other side of that pair: the detail type is EMPTY and its member declares no
+            // expression to be outside of, so being under its minimum is the only thing wrong
+            // with it — and it is stated BEFORE the endpoint id past its own maximum, which is
+            // the order the walk reaches the two members in. (Where the empty value is also
+            // outside its member's expression it is stated last instead, which
+            // `emptyresourceentrybesideabadtimepath` pins.)
+            case: "emptydetailtypebesidealongendpointid",
+            source: SOURCE_SQS.to_string(),
+            body: json!({"TargetParameters": {"EventBridgeEventBusParameters": {
+                "DetailType": "",
+                "EndpointId": long_well_formed_endpoint_id,
+            }}}),
+            findings: vec![
+                too_short("", MIN_DETAIL_TYPE),
+                too_long(&long_well_formed_endpoint_id, MAX_ENDPOINT_ID),
+            ],
+        },
+        ManyBroken {
             case: "sourcepastitsmaximum",
             source: long_source.clone(),
             body: json!({}),
@@ -573,17 +607,21 @@ async fn the_findings_of_one_refusal_follow_the_order_the_walk_reaches_the_value
             ],
         },
         ManyBroken {
-            // Across TOP-LEVEL members: the enrichment past its maximum and the path inside
-            // the target parameters outside its expression, the maximum first.
-            case: "longenrichmentbesideabadtimepath",
+            // Across two TOP-LEVEL members: the key identifier past its maximum and the
+            // enrichment outside its expression, the maximum first — though the walk reaches
+            // the enrichment first, its member's name sorting ahead. (A top-level member and a
+            // value inside the parameter structures is NOT this table's case: the top-level
+            // finding hides the nested one, which
+            // [`a_top_level_finding_hides_the_findings_about_nested_values`] pins.)
+            case: "longkmskeybesideabadenrichment",
             source: SOURCE_SQS.to_string(),
             body: json!({
-                "Enrichment": long_enrichment,
-                "TargetParameters": {"EventBridgeEventBusParameters": {"Time": BAD_PATH}},
+                "Enrichment": BAD_PATH,
+                "KmsKeyIdentifier": long_kms_key,
             }),
             findings: vec![
-                too_long(&long_enrichment, MAX_ENRICHMENT),
-                no_match(JSON_PATH_PATTERN, BAD_PATH),
+                too_long(&long_kms_key, MAX_KMS_KEY),
+                no_match(ENRICHMENT_PATTERN, BAD_PATH),
             ],
         },
         ManyBroken {
@@ -1925,10 +1963,16 @@ fn credentials_rows() -> Vec<Credentials> {
 }
 
 /// The clause the body-schema validator states for a value that is none of the alternatives a
-/// union declares, written out here rather than read off the crate: the fixed sentence of the
-/// class with the count of alternatives the value was matched against.
+/// union declares, as a whole refusal carrying nothing else.
 fn no_alternative_matched(alternatives: usize) -> String {
-    format!("[instance failed to match exactly one schema (matched 0 out of {alternatives})]")
+    format!("[{}]", choice_finding(alternatives))
+}
+
+/// That same clause WITHOUT the brackets a whole refusal carries, written out here rather than
+/// read off the crate: the fixed sentence of the class with the count of alternatives the value
+/// was matched against. Bare, so a row can state it beside another finding.
+fn choice_finding(alternatives: usize) -> String {
+    format!("instance failed to match exactly one schema (matched 0 out of {alternatives})")
 }
 
 /// The `CreatePipe` body of one credentials row, carrying `credentials` under the source's own
@@ -2033,5 +2077,520 @@ async fn credentials_that_are_one_alternative_are_accepted_and_read_back() {
                 described.member("SourceParameters")
             );
         }
+    }
+}
+
+/// An MSK source ARN, for the ordering row whose two findings are about members of one
+/// parameters object.
+const SOURCE_MSK: &str = "arn:aws:kafka:us-west-2:000000000000:cluster/ledger/0a1b2c3d-4e5f";
+
+/// The modelled `@pattern` of `ConsumerGroupID`, which targets `URI`. Source:
+/// `smithy_query(query="shape",shape="PipeSourceManagedStreamingKafkaParameters")`.
+const CONSUMER_GROUP_PATTERN: &str = r"^[a-zA-Z0-9-\/*:_+=.@-]*$";
+
+/// The whole value set of the enumerated type the first ordering row gets wrong, in the order
+/// the type declares its members. Source:
+/// `smithy_query(query="shape",shape="MSKStartPosition")`.
+const MSK_START_POSITION: &[&str] = &["TRIM_HORIZON", "LATEST"];
+
+/// The finding the body-schema validator states for a value outside the set its member's shape
+/// enumerates, WITHOUT the brackets a whole refusal carries, so a row can state it beside
+/// another finding.
+fn enum_finding(value: &str, permitted: &[&str]) -> String {
+    let quoted: Vec<String> = permitted
+        .iter()
+        .map(|admitted| format!("\"{admitted}\""))
+        .collect();
+    format!(
+        "instance value (\"{value}\") not found in enum (possible values: [{}])",
+        quoted.join(",")
+    )
+}
+
+/// The finding it states for a value outside its member's expression, likewise bare.
+fn pattern_finding(pattern: &str, value: &str) -> String {
+    format!("ECMA 262 regex \"{pattern}\" does not match input string \"{value}\"")
+}
+
+/// One refused `CreatePipe` whose values broke two different constraint classes: the body it
+/// carries and the two findings the refusal states, the enumerated one first.
+struct FindingOrderRow {
+    /// Also the pipe's name, so every row is independent.
+    case: &'static str,
+    source: &'static str,
+    /// The members merged into the request body beside the required three.
+    body: fn() -> Value,
+    out_of_enum: String,
+    out_of_pattern: String,
+}
+
+/// RULE: a value outside the set its type ENUMERATES is stated BEFORE a value stated only as
+/// outside its `@pattern`, whichever of the two members the validating walk takes first.
+///
+/// The rows span three enumerated types and three patterned members, members one and two
+/// structures down in the source, the log and the target halves of the request, and in every row
+/// the PATTERNED member is the one the walk takes first — its path sorts ahead of the enumerated
+/// member's — so what is asserted is the class order and not the walk's.
+#[tokio::test]
+async fn an_enumerated_value_is_stated_before_a_value_outside_its_expression() {
+    let rows: Vec<FindingOrderRow> = vec![
+        FindingOrderRow {
+            // Two structures down, both findings about members of ONE parameters object:
+            // `consumerGroupID` is the member the walk takes first.
+            case: "mskconsumergroupandstartingposition",
+            source: SOURCE_MSK,
+            body: || {
+                json!({"SourceParameters": {"ManagedStreamingKafkaParameters": {
+                    "TopicName": "ledger",
+                    "ConsumerGroupID": "ledger readers",
+                    "StartingPosition": "NEWEST",
+                }}})
+            },
+            out_of_enum: enum_finding("NEWEST", MSK_START_POSITION),
+            out_of_pattern: pattern_finding(CONSUMER_GROUP_PATTERN, "ledger readers"),
+        },
+        FindingOrderRow {
+            // A patterned member and an enumerated member of the SAME log configuration, one
+            // structure down: `cloudwatchLogsLogDestination` is the member the walk takes
+            // first. (A TOP-LEVEL patterned member beside a nested enumerated one is not this
+            // table's case: the top-level finding hides the nested one, which
+            // [`a_top_level_finding_hides_the_findings_about_nested_values`] pins.)
+            case: "loggrouparnandloglevel",
+            source: SOURCE_SQS,
+            body: || {
+                json!({
+                    "LogConfiguration": {
+                        "Level": "DEBUG",
+                        "CloudwatchLogsLogDestination": {"LogGroupArn": BAD_PATH},
+                    },
+                })
+            },
+            out_of_enum: enum_finding("DEBUG", LOG_LEVEL),
+            out_of_pattern: pattern_finding(LOG_GROUP_ARN_PATTERN, BAD_PATH),
+        },
+        FindingOrderRow {
+            // Two structures down in the TARGET half of the request, the two findings about
+            // members of two different parameters objects.
+            case: "timepathandinvocationtype",
+            source: SOURCE_SQS,
+            body: || {
+                json!({
+                    "TargetParameters": {
+                        "EventBridgeEventBusParameters": {"Time": BAD_PATH},
+                        "LambdaFunctionParameters": {"InvocationType": "ASYNC"},
+                    },
+                })
+            },
+            out_of_enum: enum_finding("ASYNC", TARGET_INVOCATION_TYPE),
+            out_of_pattern: pattern_finding(JSON_PATH_PATTERN, BAD_PATH),
+        },
+    ];
+
+    for row in rows {
+        let case = row.case;
+        let router = router();
+        let mut body = minimal_body(row.source, TARGET_LAMBDA);
+        for (member, value) in (row.body)()
+            .as_object()
+            .expect("the extra members are an object")
+        {
+            body[member.clone()] = value.clone();
+        }
+        let refused = create(&router, case, body).await;
+        assert_refused(
+            case,
+            &refused,
+            &format!("[{}, {}]", row.out_of_enum, row.out_of_pattern),
+        );
+        let described = describe(&router, case).await;
+        assert_eq!(
+            described.status, 404,
+            "case {case:?}: a refused CreatePipe must have stored no pipe, got {described:?}"
+        );
+    }
+}
+
+/// A self-managed Apache Kafka source, whose credentials carry the four-alternative union, so a
+/// row below can state the choice with another count.
+const SOURCE_SELF_MANAGED_KAFKA: &str = "smk://broker.example:9092";
+
+/// The published maximum of every `BatchSize` member, from the `LimitMax10000` shape they target
+/// (`smithy_query(query="shape",shape="PipeSourceManagedStreamingKafkaParameters")`,
+/// `@range(min: 1, max: 10000)`). [`MIN_BATCH_SIZE`] is the other half.
+const MAX_BATCH_SIZE: i64 = 10_000;
+
+/// The finding the body-schema validator states for a number past the maximum of the `@range`
+/// its member's shape declares — the mirror of [`below_minimum`].
+fn above_maximum(found: &str, max: i64) -> String {
+    format!(
+        "numeric instance is greater than the required maximum (maximum: {max}, found: {found})"
+    )
+}
+
+/// One refused `CreatePipe` that breaks the CHOICE a union-valued member is and a constraint on
+/// one or more values besides: the body it carries, the count of alternatives the broken union
+/// declares, and the findings stated after the choice.
+struct ChoiceAndValues {
+    /// Also the pipe's name, so every row is independent.
+    case: &'static str,
+    source: &'static str,
+    /// The members merged into the request body beside the required three — the source
+    /// parameters whose credentials are none of their union's alternatives among them.
+    body: Value,
+    /// How many alternatives the union at that position declares.
+    alternatives: usize,
+    /// The findings the refusal states AFTER the choice, in the order it states them.
+    then: Vec<String>,
+}
+
+/// RULE: the verdict about a UNION-valued member — which of the alternatives the instance is —
+/// is stated BEFORE every finding about a value judged against a constraint of its own,
+/// whichever class that constraint belongs to and whichever of the two the validating walk
+/// reaches first; the findings about the values keep their own order behind it.
+///
+/// The rows differ along the class the value beside the choice broke (a number under its
+/// `@range` minimum, a number past that range's maximum, a value outside its `@pattern`, a value
+/// outside the set its type enumerates, a value under its `@length` minimum that is outside its
+/// expression too), along how many alternatives the broken union declares (two for an MSK
+/// cluster's credentials, four for a self-managed cluster's), along where the other value sits
+/// relative to the union — a member of the same parameters object whose name the walk takes
+/// FIRST (`batchSize`, `consumerGroupID`) and one it takes after (`startingPosition`), and a
+/// member in the target half of the request altogether — and along how many values break a rule
+/// beside the choice.
+#[tokio::test]
+async fn a_failed_choice_is_stated_before_every_finding_about_a_value() {
+    // The credentials every row sends: an alternative carrying text that is no secret ARN, so
+    // the union matches none of its alternatives.
+    let msk = json!({"ClientCertificateTlsAuth": "not-an-arn"});
+    let self_managed = json!({"SaslScram256Auth": "not-an-arn"});
+    let rows: Vec<ChoiceAndValues> = vec![
+        ChoiceAndValues {
+            // The recorded class: the number sits at `batchSize`, which the walk reaches before
+            // `credentials`, and the choice is stated first all the same.
+            case: "mskchoicebesideabatchsizeundertheminimum",
+            source: SOURCE_MSK,
+            body: json!({"SourceParameters": {"ManagedStreamingKafkaParameters": {
+                "TopicName": "ledger",
+                "BatchSize": 0,
+                "Credentials": msk.clone(),
+            }}}),
+            alternatives: 2,
+            then: vec![below_minimum("0", MIN_BATCH_SIZE)],
+        },
+        ChoiceAndValues {
+            // The other bound of the same range.
+            case: "mskchoicebesideabatchsizepastthemaximum",
+            source: SOURCE_MSK,
+            body: json!({"SourceParameters": {"ManagedStreamingKafkaParameters": {
+                "TopicName": "ledger",
+                "BatchSize": MAX_BATCH_SIZE + 1,
+                "Credentials": msk.clone(),
+            }}}),
+            alternatives: 2,
+            then: vec![above_maximum(&(MAX_BATCH_SIZE + 1).to_string(), MAX_BATCH_SIZE)],
+        },
+        ChoiceAndValues {
+            // A value outside its expression, at a member the walk also reaches before
+            // `credentials`.
+            case: "mskchoicebesideaconsumergroupoutsideitspattern",
+            source: SOURCE_MSK,
+            body: json!({"SourceParameters": {"ManagedStreamingKafkaParameters": {
+                "TopicName": "ledger",
+                "ConsumerGroupID": "ledger readers",
+                "Credentials": msk.clone(),
+            }}}),
+            alternatives: 2,
+            then: vec![pattern_finding(CONSUMER_GROUP_PATTERN, "ledger readers")],
+        },
+        ChoiceAndValues {
+            // A value outside the set its type enumerates, at a member the walk reaches AFTER
+            // `credentials`: the choice is stated first in that direction too.
+            case: "mskchoicebesideastartingpositionoutsideitsenum",
+            source: SOURCE_MSK,
+            body: json!({"SourceParameters": {"ManagedStreamingKafkaParameters": {
+                "TopicName": "ledger",
+                "StartingPosition": "NEWEST",
+                "Credentials": msk.clone(),
+            }}}),
+            alternatives: 2,
+            then: vec![enum_finding("NEWEST", MSK_START_POSITION)],
+        },
+        ChoiceAndValues {
+            // TWO values beside the choice, of two different classes: the choice goes ahead of
+            // both and the two keep the order they have without it.
+            case: "mskchoicebesideabatchsizeandaconsumergroup",
+            source: SOURCE_MSK,
+            body: json!({"SourceParameters": {"ManagedStreamingKafkaParameters": {
+                "TopicName": "ledger",
+                "BatchSize": 0,
+                "ConsumerGroupID": "ledger readers",
+                "Credentials": msk.clone(),
+            }}}),
+            alternatives: 2,
+            then: vec![
+                below_minimum("0", MIN_BATCH_SIZE),
+                pattern_finding(CONSUMER_GROUP_PATTERN, "ledger readers"),
+            ],
+        },
+        ChoiceAndValues {
+            // A value in the TARGET half of the request, under its `@length` minimum and
+            // outside its expression both — the classes stated last of all — beside the choice.
+            case: "mskchoicebesideanemptyendpointid",
+            source: SOURCE_MSK,
+            body: json!({
+                "SourceParameters": {"ManagedStreamingKafkaParameters": {
+                    "TopicName": "ledger",
+                    "Credentials": msk.clone(),
+                }},
+                "TargetParameters": {"EventBridgeEventBusParameters": {"EndpointId": ""}},
+            }),
+            alternatives: 2,
+            then: vec![
+                too_short("", MIN_ENDPOINT_ID),
+                pattern_finding(ENDPOINT_ID_PATTERN, ""),
+            ],
+        },
+        ChoiceAndValues {
+            // Another union at another position, declaring FOUR alternatives: the count is the
+            // union's own and the order is the same.
+            case: "selfmanagedkafkachoicebesideabatchsize",
+            source: SOURCE_SELF_MANAGED_KAFKA,
+            body: json!({"SourceParameters": {"SelfManagedKafkaParameters": {
+                "TopicName": "ledger",
+                "BatchSize": 0,
+                "Credentials": self_managed.clone(),
+            }}}),
+            alternatives: 4,
+            then: vec![below_minimum("0", MIN_BATCH_SIZE)],
+        },
+    ];
+
+    for row in rows {
+        let case = row.case;
+        let router = router();
+        let refused = create(
+            &router,
+            case,
+            create_body(row.source, TARGET_LAMBDA, row.body.clone()),
+        )
+        .await;
+        let mut findings = vec![choice_finding(row.alternatives)];
+        findings.extend(row.then.clone());
+        assert_refused(case, &refused, &format!("[{}]", findings.join(", ")));
+        let described = describe(&router, case).await;
+        assert_eq!(
+            described.status, 404,
+            "case {case:?}: a refused CreatePipe must have stored no pipe, got {described:?}"
+        );
+    }
+}
+
+/// The credentials a row below carries at a union-valued member: an alternative carrying text
+/// that is no secret ARN, so the union matches none of its alternatives.
+fn no_alternative() -> Value {
+    json!({"ClientCertificateTlsAuth": "not-an-arn"})
+}
+
+/// RULE: a value the body states at one of its TOP-LEVEL members that the request got wrong
+/// HIDES every finding about a value nested inside one of the body's structures: the refusal
+/// states the findings about the top-level values alone. A request whose values are all nested
+/// is reported by every one of their findings.
+///
+/// The rows differ along the class the top-level value broke (its expression, a `@length`
+/// maximum, a `@length` minimum), along the class of the nested finding that is hidden (an
+/// expression, an enumerated set, a numeric range, the choice a union-valued member is), along
+/// which half of the request the hidden finding sits in (the source, the target), and the last
+/// row is the converse: nothing wrong at the top level, so both nested findings are stated.
+#[tokio::test]
+async fn a_top_level_finding_hides_the_findings_about_nested_values() {
+    let long_kms_key = "k".repeat(MAX_KMS_KEY + 1);
+    // (the case and pipe name, the source the body names, the members merged into it, the
+    // findings the refusal states)
+    let rows: Vec<(&str, &str, Value, Vec<String>)> = vec![
+        (
+            // The recorded class: a top-level member outside its expression beside a path in
+            // the target parameters outside its own.
+            "badenrichmentbesideabadtimepath",
+            SOURCE_SQS,
+            json!({
+                "Enrichment": BAD_PATH,
+                "TargetParameters": {"EventBridgeEventBusParameters": {"Time": BAD_PATH}},
+            }),
+            vec![no_match(ENRICHMENT_PATTERN, BAD_PATH)],
+        ),
+        (
+            // The hidden finding is about a value outside the set its type enumerates, in the
+            // SOURCE half of the request.
+            "badkmskeybesideabadstartingposition",
+            SOURCE_MSK,
+            json!({
+                "KmsKeyIdentifier": "alias/pipes key",
+                "SourceParameters": {"ManagedStreamingKafkaParameters": {
+                    "TopicName": "ledger",
+                    "StartingPosition": "NEWEST",
+                }},
+            }),
+            vec![no_match(KMS_KEY_PATTERN, "alias/pipes key")],
+        ),
+        (
+            // A top-level value past a `@length` maximum hides a number outside its `@range`.
+            "longkmskeybesideabadbatchsize",
+            SOURCE_SQS,
+            json!({
+                "KmsKeyIdentifier": long_kms_key,
+                "SourceParameters": {"SqsQueueParameters": {"BatchSize": 0}},
+            }),
+            vec![too_long(&long_kms_key, MAX_KMS_KEY)],
+        ),
+        (
+            // A top-level value UNDER its minimum hides the nested finding too — and the
+            // minimum it is under is still stated after its expression (see
+            // [`the_minimum_a_top_level_value_is_under_is_stated_last`]).
+            "emptyrolearnbesideabadtimepath",
+            SOURCE_SQS,
+            json!({
+                "RoleArn": "",
+                "TargetParameters": {"EventBridgeEventBusParameters": {"Time": BAD_PATH}},
+            }),
+            vec![no_match(ROLE_ARN_PATTERN, ""), too_short("", MIN_ROLE_ARN)],
+        ),
+        (
+            // The hidden finding is the CHOICE a union-valued member is: every union of this
+            // model sits inside a parameters structure.
+            "badenrichmentbesidecredentialsthatarenoalternative",
+            SOURCE_MSK,
+            json!({
+                "Enrichment": BAD_PATH,
+                "SourceParameters": {"ManagedStreamingKafkaParameters": {
+                    "TopicName": "ledger",
+                    "Credentials": no_alternative(),
+                }},
+            }),
+            vec![no_match(ENRICHMENT_PATTERN, BAD_PATH)],
+        ),
+        (
+            // The CONVERSE: nothing wrong at the top level, so both nested findings are
+            // stated — the number outside its range first, as its class ranks.
+            "badbatchsizebesideabadtimepath",
+            SOURCE_MSK,
+            json!({
+                "SourceParameters": {"ManagedStreamingKafkaParameters": {
+                    "TopicName": "ledger",
+                    "BatchSize": 0,
+                }},
+                "TargetParameters": {"EventBridgeEventBusParameters": {"Time": BAD_PATH}},
+            }),
+            vec![
+                below_minimum("0", MIN_BATCH_SIZE),
+                no_match(JSON_PATH_PATTERN, BAD_PATH),
+            ],
+        ),
+    ];
+
+    for (case, source, body, findings) in rows {
+        let router = router();
+        let refused = create(&router, case, create_body(source, TARGET_LAMBDA, body)).await;
+        assert_refused(case, &refused, &format!("[{}]", findings.join(", ")));
+        let described = describe(&router, case).await;
+        assert_eq!(
+            described.status, 404,
+            "case {case:?}: a refused CreatePipe must have stored no pipe, got {described:?}"
+        );
+    }
+}
+
+/// `RoleArn`'s, `Source`'s and `Target`'s own `@length` minimum, which every top-level member of
+/// this input that declares one declares as the same bound. Source:
+/// `smithy_query(query="operation",operation="CreatePipe")` — `RoleArn`, `ArnOrUrl` and `Arn`
+/// are each `@length(1, 1600)`.
+const MIN_ROLE_ARN: usize = 1;
+
+/// `CloudwatchLogGroupArn`'s own `@length` minimum, for the nested contrast row. Source: the
+/// same model (`@length(1, 1600)`).
+const MIN_LOG_GROUP_ARN: usize = 1;
+
+/// RULE: a value at a TOP-LEVEL member of the body that is EMPTY where its `@length` requires at
+/// least one character is reported by two findings the refusal does NOT state together: the
+/// expression the empty value is outside is stated where the values that broke a bound are
+/// stated — so before a value whose only fault is its own expression — and the minimum the value
+/// is under is stated after every other finding of the refusal. A value nested inside a
+/// structure or a collection keeps both of its findings together, the minimum first.
+///
+/// The rows differ along which top-level member carries the empty value and so which expression
+/// it is outside (the role ARN, the source, the target), along whether anything else about the
+/// request is wrong, and the last two rows are the nested contrast — a value one and three
+/// structures down, whose two findings stay together.
+#[tokio::test]
+async fn the_minimum_a_top_level_value_is_under_is_stated_last() {
+    // (the case and pipe name, the members merged into the body, the findings in order)
+    let rows: Vec<(&str, Value, Vec<String>)> = vec![
+        (
+            // The recorded class: an empty top-level member beside another top-level member
+            // outside its own expression — the empty value's expression first, the other's
+            // second, the minimum last of the three.
+            "emptyrolearnbesideabadenrichment",
+            json!({"RoleArn": "", "Enrichment": BAD_PATH}),
+            vec![
+                no_match(ROLE_ARN_PATTERN, ""),
+                no_match(ENRICHMENT_PATTERN, BAD_PATH),
+                too_short("", MIN_ROLE_ARN),
+            ],
+        ),
+        (
+            "emptysourcebesideabadenrichment",
+            json!({"Source": "", "Enrichment": BAD_PATH}),
+            vec![
+                no_match(ARN_OR_URL_PATTERN, ""),
+                no_match(ENRICHMENT_PATTERN, BAD_PATH),
+                too_short("", MIN_ROLE_ARN),
+            ],
+        ),
+        (
+            "emptytargetbesideabadenrichment",
+            json!({"Target": "", "Enrichment": BAD_PATH}),
+            vec![
+                no_match(ARN_PATTERN, ""),
+                no_match(ENRICHMENT_PATTERN, BAD_PATH),
+                too_short("", MIN_ROLE_ARN),
+            ],
+        ),
+        (
+            // The empty value ALONE: its expression is still stated before the minimum.
+            "emptyrolearn",
+            json!({"RoleArn": ""}),
+            vec![no_match(ROLE_ARN_PATTERN, ""), too_short("", MIN_ROLE_ARN)],
+        ),
+        (
+            // The CONTRAST, two structures down: the minimum comes first and the two findings
+            // about the value stay together.
+            "emptydestinationloggrouparn",
+            json!({"LogConfiguration": {
+                "Level": "INFO",
+                "CloudwatchLogsLogDestination": {"LogGroupArn": ""},
+            }}),
+            vec![
+                too_short("", MIN_LOG_GROUP_ARN),
+                no_match(LOG_GROUP_ARN_PATTERN, ""),
+            ],
+        ),
+        (
+            // The same at an ELEMENT of a list three structures down.
+            "emptyeventresourceentry",
+            json!({"TargetParameters": {"EventBridgeEventBusParameters": {
+                "Resources": [""],
+            }}}),
+            vec![too_short("", MIN_RESOURCE), no_match(RESOURCE_PATTERN, "")],
+        ),
+    ];
+
+    for (case, body, findings) in rows {
+        let router = router();
+        let refused = create(&router, case, create_body(SOURCE_SQS, TARGET_LAMBDA, body)).await;
+        assert_refused(case, &refused, &format!("[{}]", findings.join(", ")));
+        let described = describe(&router, case).await;
+        assert_eq!(
+            described.status, 404,
+            "case {case:?}: a refused CreatePipe must have stored no pipe, got {described:?}"
+        );
     }
 }

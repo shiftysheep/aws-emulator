@@ -3,26 +3,28 @@
 //! What `StartLiveTail` admits as its `logEventFilterPattern`: the terms of an unstructured
 //! filter pattern, end to end.
 //!
-//! RULE: a bare unquoted term of the filter-and-pattern syntax is matched as a substring of
-//! the log event's message and is spelled with the syntax's ordinary word characters — the
-//! alphanumerics, `_` and the `-` a word carries inside it — the hyphen being special only
-//! where a term STARTS, as the exclusion marker of a `-term`; a pattern whose terms are
-//! spelled that way is therefore admitted by every member that takes a `FilterPattern` under
-//! the modelled `@length(0..1024)` bound alone (source: `smithy_query(query="shape",
-//! shape="FilterPattern")` — a plain string with that length and no `@pattern`), so
-//! `StartLiveTail` answers one with HTTP 200 and a session that simply delivers the events
-//! the pattern matches — none at all, for a term no event carries, which is the open idle
-//! session a caller tails to watch for FUTURE events. Only a term carrying a character the
-//! grammar admits nowhere, or a pattern past the modelled ceiling, is refused, as
-//! `InvalidParameterException` at HTTP 400.
+//! RULE: a bare unquoted term of the filter-and-pattern syntax is matched against the WORDS
+//! of the log event's message — its runs of alphanumerics and underscores — and is spelled
+//! with the syntax's ordinary word characters, which include the `-` a word carries inside it
+//! (the hyphen being special only where a term STARTS, as the exclusion marker of a `-term`);
+//! so a hyphenated bare term is ADMITTED and equals no word of any message, while the same
+//! term in double quotes is the text it spells and matches every message carrying it. A
+//! pattern whose terms are spelled that way is therefore admitted by every member that takes
+//! a `FilterPattern` under the modelled `@length(0..1024)` bound alone (source:
+//! `smithy_query(query="shape", shape="FilterPattern")` — a plain string with that length and
+//! no `@pattern`), so `StartLiveTail` answers one with HTTP 200 and a session that simply
+//! delivers the events the pattern matches — none at all, for a term no event carries, which
+//! is the open idle session a caller tails to watch for FUTURE events. Only a term carrying a
+//! character the grammar admits nowhere, or a pattern past the modelled ceiling, is refused,
+//! as `InvalidParameterException` at HTTP 400.
 //!
 //! The rows of the tables below differ along what the rule generalises over: where in a term
 //! the hyphen sits (inside a word, between words, between a word and digits, through a dashed
-//! identifier), which prefix the term carries (none, the `-` exclusion marker, the `?`
-//! alternative marker), how many terms the pattern names, which other ordinary character the
-//! term carries (`_`, digits), how much of the modelled length bound the pattern uses (one
-//! character, the whole ceiling, one past it), and — for the refused rows — which character
-//! the syntax admits in no bare term.
+//! identifier), whether the term is quoted, which prefix the term carries (none, the `-`
+//! exclusion marker, the `?` alternative marker), how many terms the pattern names, which
+//! other ordinary character the term carries (`_`, digits), how much of the modelled length
+//! bound the pattern uses (one character, the whole ceiling, one past it), and — for the
+//! refused rows — which character the syntax admits in no bare term.
 //!
 //! The sibling suites cover the same syntax where it is already pinned: `FilterLogEvents` and
 //! `TestMetricFilter` run the term table in `filter_log_events_search_reporting`, and
@@ -116,40 +118,45 @@ fn longest_admissible_term() -> String {
 }
 
 /// The admitted-pattern table.
-static ROWS: [Row; 9] = [
+static ROWS: [Row; 10] = [
     Row {
         case: "a single hyphenated term no message carries, which is the idle session",
         pattern: Pattern::Written("absent-from-every-message"),
         delivered: &[],
     },
     Row {
-        case: "a hyphenated term two messages carry inside a longer word",
+        case: "a hyphenated term two messages carry, which is a word of neither",
         pattern: Pattern::Written("order-service"),
+        delivered: &[],
+    },
+    Row {
+        case: "the same hyphenated term quoted, which is the text it spells",
+        pattern: Pattern::Written("\"order-service\""),
         delivered: &[0, 1],
     },
     Row {
-        case: "a hyphenated term ending in digits",
-        pattern: Pattern::Written("order-service-7"),
+        case: "a quoted hyphenated term ending in digits",
+        pattern: Pattern::Written("\"order-service-7\""),
         delivered: &[0, 1],
     },
     Row {
-        case: "a dashed identifier one message carries",
-        pattern: Pattern::Written("4f8c2a1e-0b71-4a6e-9f3a-2d5c1b7e8a90"),
+        case: "a quoted dashed identifier one message carries",
+        pattern: Pattern::Written("\"4f8c2a1e-0b71-4a6e-9f3a-2d5c1b7e8a90\""),
         delivered: &[2],
     },
     Row {
-        case: "a hyphenated term and a plain one, both required",
-        pattern: Pattern::Written("order-service-7 halted"),
+        case: "a quoted hyphenated term and a plain word, both required",
+        pattern: Pattern::Written("\"order-service-7\" halted"),
         delivered: &[1],
     },
     Row {
-        case: "a leading hyphen excluding a hyphenated term",
-        pattern: Pattern::Written("-order-service"),
+        case: "a leading hyphen excluding a quoted hyphenated term",
+        pattern: Pattern::Written("-\"order-service\""),
         delivered: &[2, 3],
     },
     Row {
-        case: "the alternative prefix on a hyphenated and an underscored term",
-        pattern: Pattern::Written("?order-service ?cache_warm"),
+        case: "the alternative prefix on a quoted hyphenated and an underscored term",
+        pattern: Pattern::Written("?\"order-service\" ?cache_warm"),
         delivered: &[0, 1, 3],
     },
     Row {

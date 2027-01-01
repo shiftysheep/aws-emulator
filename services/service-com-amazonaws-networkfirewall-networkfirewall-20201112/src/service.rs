@@ -43,8 +43,52 @@
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
+//!
+//! # Naming the request a response answers
+//!
+//! Every response this front door sends names the request it answered, in the response header
+//! AWS reports that id in (`x-amzn-RequestId`) — a success, a modelled error and a refusal
+//! alike, each under a freshly minted id of its own. It is a property of the RESPONSE and not
+//! of any modelled shape: no output or error shape of this model declares it, so no handler
+//! can set it, and the framework's RPC renderers do not write it. A client reads it as the id
+//! of the call it made, which is what lets that call be named in a support case or joined to
+//! the audit record of it — the record carries that same value as its `requestID`.
+//!
+//! That rule is not stated here: `service_common::query_error_envelope` owns it for every
+//! emulated service, and this file only chooses the report this protocol takes (the header
+//! alone — an RPC JSON envelope has no element for the id) and wires it at the two layers
+//! every response passes through:
+//!
+//! * [`RequestIdReportingOperation::header`] composed around the layer every modelled
+//!   operation is served through ([`served_operation`]), so the report covers everything that
+//!   layer answers — a success, a modelled error, and a constraint refusal raised while the
+//!   operation was being served (the audit recorder inside it names the request on an
+//!   operation's own answer, and records that same id);
+//! * [`RequestIdEnvelopeDefinition::header_only`], the definition wrapper
+//!   [`Service::definition`] hands back, which covers a response NO operation produced: a
+//!   routing failure, a transport failure detected up front, and a pre-dispatch
+//!   authentication refusal.
+//!
+//! Nothing else about a response changes: the status, the other headers and every byte of the
+//! body stay as the renderer wrote them.
+//!
+//! # Every call this front door serves is audited
+//!
+//! A control-plane call of an account is a management event, so each operation is served
+//! through the audit recorder ([`management_events`]) and the call is recorded in the
+//! account's event history, where CloudTrail's `LookupEvents` reports it — a refused call as
+//! well as an accepted one. That is wired where the operations are built
+//! ([`management_events::audited_table`]), which is the routing table this service's definition
+//! answers with and the table the layer above resolves an operation from, so no request can be
+//! served by a path that records nothing.
 
-use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
+use service_common::audited_operation::AuditedDefinition;
+use service_common::query_error_envelope::{
+    RequestIdEnvelopeDefinition, RequestIdReportingOperation,
+};
+use smithy_server_runtime::{
+    http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,
+};
 use std::sync::Arc;
 
 /// How this service words a boundary refusal. Private: it is reached through
@@ -60,13 +104,27 @@ mod error_message_member;
 /// `override_operation` and `override_refusal` below.
 mod served_operation;
 
+/// The record CloudTrail reports for every call this front door serves.
+pub mod management_events;
+
 /// The `com-amazonaws-networkfirewall-networkfirewall-20201112` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated entry, routing through this service's AUDITED operations and with its
+    /// framework-level error renderers wrapped so a response NO operation produced still names
+    /// the request it answers (see the module docs).
+    entry: RequestIdEnvelopeDefinition<AuditedDefinition<crate::ServiceDefinition<Eng>>>,
+    /// The layer every modelled operation of this service is served through
+    /// ([`served_operation`]), composed inside the shared request-id report so whatever that
+    /// layer answers names the request it answered. Held on the service because
+    /// [`Service::override_operation`] hands back a borrow of it and must never build one per
+    /// request.
+    served: RequestIdReportingOperation<
+        ::service_common::restated_refusal::RestatedRefusalOperation,
+    >,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -82,8 +140,15 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// out of that register rather than holding a copy of the rules.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         crate::state::packet_inspection::register_as_the_endpoint_packet_filter(&*engine);
+        // Every operation of this service is served through the audited table, so the record a
+        // call leaves is the same for all of them (see [`management_events::audited_table`]).
+        let audited = management_events::audited_table(&engine);
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            entry: RequestIdEnvelopeDefinition::header_only(AuditedDefinition::new(
+                crate::ServiceDefinition::new(engine),
+                audited,
+            )),
+            served: RequestIdReportingOperation::header(served_operation::SERVED_OPERATION_LAYER),
         }
     }
 }
@@ -118,8 +183,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // overridden: the key is resolved by the model's own protocol, and a request the table
         // cannot serve is declined here so the framework's routing-error path stays exactly as
         // it was.
+        //
+        // The layer is composed inside the shared request-id report, so whatever it answers
+        // names the request it answered (see the module docs).
         ::service_common::restated_refusal::routes(self.definition(), req)
-            .then_some(&served_operation::SERVED_OPERATION_LAYER as &dyn ErasedOperation)
+            .then_some(&self.served as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

@@ -331,10 +331,17 @@ pub fn serve(key: &EnvironmentKey, served: Served) -> Finished {
             }
         };
         let (answered, answer) = channel();
-        if let Err(SendError(job)) = standing.jobs.send(Job {
+        if let Err(SendError(job)) = standing.jobs.send(Job::Invocation(Invocation {
             served,
             answer: answered,
-        }) {
+        })) {
+            let Job::Invocation(job) = job else {
+                // Unreachable: the job just sent is the one handed back, and this sends an
+                // invocation.
+                return reported(
+                    "the execution environment did not take the invocation".to_string(),
+                );
+            };
             served = job.served;
             continue;
         }
@@ -358,6 +365,118 @@ pub fn serve(key: &EnvironmentKey, served: Served) -> Finished {
         };
     }
     reported("the execution environment did not take the invocation".to_string())
+}
+
+/// ONE PROGRAM of a machine's guest, as it travels to the environment that serves it.
+///
+/// Owned rather than borrowed, for the reason [`Served`] is: it crosses to that environment's
+/// own thread. It carries what a program of a MACHINE brings beyond what an invocation of a
+/// function does — where the machine's own storage is served and the seams of the machine
+/// itself ([`python::GuestEnvironment`]) — and nothing of a function: no request id, no ARN, no
+/// client context, no durable execution and no Amazon Cognito identity, none of which a program
+/// of a machine is run with.
+pub struct GuestServed {
+    /// The modules the run resolves: the host's own kernel and the layers under it.
+    pub modules: Vec<PackageModule>,
+    /// The entry point in them the run is driven through.
+    pub handler: String,
+    /// The variables the program runs with.
+    pub environment: BTreeMap<String, String>,
+    /// The instruction set the environment reports as its machine's.
+    pub architecture: String,
+    /// What the kernel is handed: the program and what the machine holds.
+    pub event: Option<String>,
+    /// What this run may spend.
+    pub budget: Budget,
+    /// How the program reaches the rest of this emulator through the SDK the interpreter
+    /// supplies, and `None` for a machine this emulator can sign no call for.
+    pub aws: Option<AwsAccess>,
+    /// The filesystems the machine has MOUNTED, served live to the program.
+    pub file_systems: Vec<crate::state::FileSystemMount>,
+    /// Where the run's own writable storage is served: the machine's own root.
+    pub storage_root: String,
+    /// The seams of the machine: the programs a child of this run resolves against, the
+    /// network its requests travel on, the console its writes are delivered to and the writable
+    /// filesystems it has mounted.
+    pub guest: python::GuestEnvironment,
+    /// The clock this run's time-based bounds are read against.
+    pub clock: Clock,
+}
+
+impl GuestServed {
+    /// This program as the run the interpreter is handed.
+    fn as_run(&self) -> python::Run<'_> {
+        python::Run {
+            modules: &self.modules,
+            handler: &self.handler,
+            environment: &self.environment,
+            architecture: &self.architecture,
+            event: self.event.as_deref(),
+            // None of these is a program of a machine's: it is no invocation of a function,
+            // made by no caller of one and the run of no durable execution.
+            request_id: "",
+            invoked_function_arn: "",
+            client_context: None,
+            tenant_id: None,
+            cognito_identity: None,
+            budget: self.budget,
+            aws: self.aws.as_ref(),
+            durable: None,
+            file_systems: &self.file_systems,
+        }
+    }
+}
+
+/// Serve one program of a machine's guest, in a BLANK environment this process already has
+/// standing where there is one.
+///
+/// Standing an execution environment up is by far the larger half of what a run costs and none
+/// of it depends on what is run in it ([`python::Blank`]), so a program this emulator has an
+/// environment ready for pays its own run alone — and the pool is refilled as it is drawn from,
+/// which is what keeps one ready for the program after it. A program that finds none standing
+/// builds its own exactly as it did before, on the CALLER's own thread, and asks for one to
+/// stand ahead of the next program.
+///
+/// Called on a thread of its own with no state guard of the calling service held, because the
+/// interpreter is synchronous and CPU-bound — the same contract [`python::run`] states.
+#[must_use]
+pub fn serve_program(served: GuestServed) -> Finished {
+    let Some(standing) = adopted_blank() else {
+        // Nothing is standing and nothing is on its way: this program builds its own
+        // environment, and one is asked for so the next program does not have to.
+        stand_one_up_ahead();
+        return served_here(&served);
+    };
+    let (answered, answer) = channel();
+    if let Err(SendError(job)) = standing.jobs.send(Job::Program(GuestJob {
+        served,
+        answer: answered,
+    })) {
+        // That environment's thread has gone, so this program builds its own.
+        let Job::Program(job) = job else {
+            return reported("the execution environment did not take the program".to_string());
+        };
+        return served_here(&job.served);
+    }
+    match answer.recv() {
+        Ok(answered) => answered.finished,
+        // The environment's thread ended without answering, so nothing of the run can be
+        // reported: the caller reports the program as one that did not run.
+        Err(_) => {
+            reported("the execution environment ended without reporting the program".to_string())
+        }
+    }
+}
+
+/// [`serve_program`] for a program no standing environment took: the whole build and the run on
+/// the caller's own thread, which is what every such program did before this pool served them.
+fn served_here(served: &GuestServed) -> Finished {
+    python::run_against_rooted_within(
+        &served.as_run(),
+        &served.clock,
+        &served.storage_root,
+        &served.guest,
+    )
 }
 
 /// Charge the INIT phase of the environment that served this invocation to WHOEVER it was
@@ -427,10 +546,28 @@ struct Standing {
     jobs: Sender<Job>,
 }
 
+/// One piece of work handed to an environment's thread.
+enum Job {
+    /// One INVOCATION of a function, served in an environment of that function's own key.
+    Invocation(Invocation),
+    /// One PROGRAM of a MACHINE's guest, served in a BLANK this pool stood up
+    /// ([`serve_program`]): such an environment has adopted no function, so it is the
+    /// adopting program's own from the instant it takes it and is torn down with it.
+    Program(GuestJob),
+}
+
 /// One invocation handed to an environment, with where its answer goes.
-struct Job {
+struct Invocation {
     /// The invocation to serve.
     served: Served,
+    /// Where what the run came to is sent back.
+    answer: Sender<Answered>,
+}
+
+/// One guest program handed to a blank environment, with where its answer goes.
+struct GuestJob {
+    /// The program to serve.
+    served: GuestServed,
     /// Where what the run came to is sent back.
     answer: Sender<Answered>,
 }
@@ -571,7 +708,11 @@ fn stand_up_blank(claim: BlankClaim, incoming: Receiver<Job>) {
                     // as no invocation holds a handle on this channel.
                     drop(claim);
                     while let Ok(job) = incoming.recv() {
-                        let _ = job.answer.send(Answered {
+                        let answer = match job {
+                            Job::Invocation(job) => job.answer,
+                            Job::Program(job) => job.answer,
+                        };
+                        let _ = answer.send(Answered {
                             finished: reported(why.clone()),
                             reusable: false,
                             grown: 0,
@@ -667,6 +808,12 @@ fn serve_node_jobs(jobs: Receiver<Job>, key: &EnvironmentKey) {
         // down. Nothing was built, so there is nothing to tear down.
         return;
     };
+    // A JavaScript environment serves the invocations of its function's key and nothing else:
+    // only a BLANK interpreter environment is ever handed a machine's program
+    // ([`serve_program`]).
+    let Job::Invocation(first) = first else {
+        return;
+    };
     // The log STREAM this execution environment writes to: one stream per environment, which
     // is what makes the invocations a standing environment serves share a stream and a new
     // environment open one of its own.
@@ -745,10 +892,12 @@ fn serve_node_jobs(jobs: Receiver<Job>, key: &EnvironmentKey) {
             break;
         }
         match jobs.recv() {
-            Ok(next) => {
+            Ok(Job::Invocation(next)) => {
                 budget = next.served.budget;
                 job = next;
             }
+            // Nothing but this function's invocations is served here.
+            Ok(Job::Program(_)) => break,
             // The pool dropped this environment: its idle span ran out, it was retired to
             // make room, or this process is going down.
             Err(_) => break,
@@ -771,7 +920,11 @@ fn serve_jobs(jobs: Receiver<Job>) {
             // No environment could be stood up at all. The invocation on its way here is
             // answered that, because nothing of it ran.
             if let Ok(first) = jobs.recv() {
-                let _ = first.answer.send(Answered {
+                let answer = match first {
+                    Job::Invocation(job) => job.answer,
+                    Job::Program(job) => job.answer,
+                };
+                let _ = answer.send(Answered {
                     finished: reported(why),
                     reusable: false,
                     grown: 0,
@@ -781,8 +934,10 @@ fn serve_jobs(jobs: Receiver<Job>) {
     }
 }
 
-/// One execution environment's whole life once its blank half is STANDING: the first
-/// invocation that arrives adopts it, and it then serves invocation after invocation.
+/// One execution environment's whole life once its blank half is STANDING: the first piece of
+/// work that arrives adopts it — an invocation of a function, which it then serves invocation
+/// after invocation, or ONE program of a machine's guest, after which it is torn down
+/// ([`serve_one_program`]).
 ///
 /// `building` is when the build of that half began, for an invocation that waited for it, and
 /// `None` for an environment that was already standing when the invocation arrived — which is
@@ -793,6 +948,15 @@ fn serve_in(jobs: Receiver<Job>, blank: python::Blank, clock: &Clock, building: 
         // down. It is torn down rather than left standing.
         blank.discard();
         return;
+    };
+    let first = match first {
+        Job::Invocation(first) => first,
+        // A machine's PROGRAM adopts this environment for itself alone: it is torn down with
+        // the program, because an environment a guest program has run in has run guest code.
+        Job::Program(program) => {
+            serve_one_program(blank, program);
+            return;
+        }
     };
     let initializing = building.unwrap_or_else(Instant::now);
     // The log STREAM this execution environment writes to: one stream per environment, which
@@ -812,6 +976,8 @@ fn serve_in(jobs: Receiver<Job>, blank: python::Blank, clock: &Clock, building: 
     let prepared = match blank.adopt(
         &first.served.as_run(),
         clock,
+        python::LAMBDA_STORAGE_ROOT,
+        &python::GuestEnvironment::default(),
         first.served.as_snapshot_phase(),
     ) {
         Ok(prepared) => prepared,
@@ -925,16 +1091,53 @@ fn serve_in(jobs: Receiver<Job>, blank: python::Blank, clock: &Clock, building: 
             break;
         }
         match jobs.recv() {
-            Ok(next) => {
+            Ok(Job::Invocation(next)) => {
                 budget = next.served.budget;
                 job = next;
             }
+            // An environment that has served a function's invocation is that function's, so
+            // no machine's program is served in it.
+            Ok(Job::Program(_)) => break,
             // The pool dropped this environment: its idle span ran out, it was retired to
             // make room, or this process is going down.
             Err(_) => break,
         }
     }
     prepared.finalize(budget, clock);
+}
+
+/// Serve ONE program of a machine's guest in the blank environment `job` adopted, and tear that
+/// environment down again.
+///
+/// A blank has run no guest code at all — it is the interpreter, its narrowed native surface
+/// and this emulator's own runtime source ([`python::Blank`]) — so adopting one for a program
+/// carries nothing of another machine into it, and it is NOT kept afterwards: an environment a
+/// guest program has run in holds that program's own state, which belongs to no other program.
+/// What the program is answered is therefore exactly what a run that built its whole environment
+/// on its own path is answered ([`python::run_against_rooted_within`]), and what it reports as
+/// its duration is the whole wait — the adoption and the run — as that path reports it too.
+fn serve_one_program(blank: python::Blank, job: GuestJob) {
+    let GuestJob { served, answer } = job;
+    let started = Instant::now();
+    let finished = match blank.adopt(
+        &served.as_run(),
+        &served.clock,
+        &served.storage_root,
+        &served.guest,
+        // No SnapStart phase: a machine's program is no published function version's run, so
+        // there is no snapshot to take or restore.
+        None,
+    ) {
+        Ok(prepared) => prepared.serve_once(&served.as_run(), &served.clock),
+        Err(failed) => *failed,
+    };
+    let mut finished = finished;
+    finished.elapsed = started.elapsed();
+    let _ = answer.send(Answered {
+        finished,
+        reusable: false,
+        grown: 0,
+    });
 }
 
 /// Whether the environment that served an invocation may serve another.

@@ -327,10 +327,21 @@ pub(crate) const HOST_KEY_PAIR_NAME: &str = "evs-key";
 /// an Amazon EC2 resource of ONE Region, so the fixture pair belongs to the Region whose
 /// endpoint the create that names it reaches.
 pub(crate) fn register_key_pair(engine: &engine::InMemoryEngine, key_name: &str) {
+    register_key_pair_in_region(engine, REGION, key_name);
+}
+
+/// The Region-addressed form of [`register_key_pair`], for a suite whose host create is
+/// signed for some other Region: a key pair is an Amazon EC2 resource of ONE Region, so a
+/// host added at another endpoint needs the pair its `keyName` names in THAT Region.
+pub(crate) fn register_key_pair_in_region(
+    engine: &engine::InMemoryEngine,
+    region: &str,
+    key_name: &str,
+) {
     let ec2_state = ec2::state::service_state(engine)
         .expect("the in-memory engine carries the account's EC2 store");
     let mut store = ec2_state.lock();
-    if store.key_pair_id_for_name(REGION, key_name).is_some() {
+    if store.key_pair_id_for_name(region, key_name).is_some() {
         return;
     }
     let key_type = ec2::state::KEY_TYPE_ED25519;
@@ -339,7 +350,7 @@ pub(crate) fn register_key_pair(engine: &engine::InMemoryEngine, key_name: &str)
     store
         .insert_key_pair(ec2::state::KeyPairSpec {
             key_name: key_name.to_string(),
-            region: REGION.to_string(),
+            region: region.to_string(),
             key_type,
             key_fingerprint: generated.key_fingerprint,
             public_key: generated.public_key,

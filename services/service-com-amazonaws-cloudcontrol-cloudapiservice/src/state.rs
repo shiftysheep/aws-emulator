@@ -551,14 +551,33 @@ impl RequestRecord {
     ///
     /// "FAIL: this will fail the Hook invocation and the request associated with it"
     /// (`HookProgressEvent$FailureMode`): the request owes no work — a resource a Hook vetoed
-    /// is never created anywhere — so it is recorded in its terminal status, carrying the
-    /// handler error code for a resource model the handler may not act on and the reason the
-    /// Hook reported.
+    /// is never created anywhere — so it is recorded in its terminal status, reporting the
+    /// reason the Hook gave and NOTHING a resource type's handler would have produced.
+    ///
+    /// A Hook refuses the request at `PRE_PROVISION`, "before resource provisioning"
+    /// (`HookInvocationPoint`), so the handler contract is never entered and the request has no
+    /// handler verdict to report:
+    ///
+    /// * `ErrorCode` stays unset. It targets `HandlerErrorCode` and reports "for requests with
+    ///   a status of FAILED, the associated error code … see Handler error codes", which is the
+    ///   code a RESOURCE TYPE HANDLER returned; a policy veto is not one, and the reason lives
+    ///   in `StatusMessage` and in the invocation results instead.
+    /// * A CREATE provisioned nothing, so the request names no resource: `Identifier` is "the
+    ///   primary identifier for the resource", and there is no resource for one to identify.
+    ///   A request acting on a resource that already EXISTS keeps the identifier it resolved —
+    ///   that resource is still there, untouched.
+    /// * No `ResourceModel` is reported. The model a request SUBMITTED was never applied, so
+    ///   reporting it would claim a change nothing made, exactly as it would for a request
+    ///   whose work a cancel abandoned ([`ServiceStore::materialise_due`]).
     #[must_use]
     pub fn vetoed(mut self, reason: String) -> Self {
         self.operation_status = STATUS_FAILED.to_string();
-        self.error_code = Some(native::HANDLER_ERROR_INVALID_REQUEST.to_string());
         self.status_message = Some(reason);
+        self.error_code = None;
+        if self.operation == OPERATION_CREATE {
+            self.identifier = None;
+        }
+        self.resource_model = None;
         // Nothing is owed and nothing is coming: there is no later status to poll for.
         self.retry_after = None;
         self.pending = None;

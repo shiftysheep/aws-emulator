@@ -541,6 +541,110 @@ fn recorded_identity(execution: &DurableExecutionRecord, id: &str) -> RecordedId
     carried
 }
 
+/// The durable executions the chained invocations of `execution` that were CUT OFF had started,
+/// as the handles each of their start events recorded.
+///
+/// A chained invocation of a durable function IS an execution of that function
+/// (`ChainedInvokeStartedDetails$DurableExecutionArn`, named onto the start event when the child
+/// registers — [`name_chained_child`]), so a chained invocation that something cut off leaves a
+/// CHILD execution behind: the work the parent was waiting on, which nothing of the parent can
+/// close any more. These are the handles of those children, read off the history alone.
+///
+/// Only the legs recorded as STOPPED are reported: a leg that answered, failed or timed out
+/// settled its child itself.
+#[must_use]
+pub fn chained_children_cut_off(execution: &DurableExecutionRecord) -> Vec<String> {
+    let mut stopped: Vec<&str> = Vec::new();
+    for event in &execution.history {
+        if event.event_type.as_deref() == Some(EVENT_TYPE_CHAINED_INVOKE_STOPPED) {
+            if let Some(id) = event.id.as_deref() {
+                stopped.push(id);
+            }
+        }
+    }
+    execution
+        .history
+        .iter()
+        .filter(|event| event.id.as_deref().is_some_and(|id| stopped.contains(&id)))
+        .filter_map(|event| {
+            event
+                .chained_invoke_started_details
+                .as_ref()
+                .and_then(|details| details.durable_execution_arn.clone())
+        })
+        .collect()
+}
+
+/// Close every operation of `execution` that was still OPEN when the execution ended, at the
+/// instant `at` it ended, recording `error` as the reason for the operations whose own event
+/// carries one.
+///
+/// "Stops a running durable execution. […] Any in-progress operations are terminated"
+/// (`StopDurableExecution`): an operation the run had started and nothing had closed is cut off
+/// by the ending, so the history records the cut-off at that instant rather than leaving the
+/// operation open for an event nothing can append once the execution is terminal — a run still
+/// blocked on work outside itself can no longer close anything
+/// ([`append_checkpoint`] takes nothing on an execution that has ended), so an operation left
+/// open here would stay open for ever.
+///
+/// WHICH operations take one is the MODEL's: a wait and a chained invocation each have an event
+/// for being cut off by something outside the operation — `WaitCancelled` ("details about why
+/// the wait operation was cancelled") and `ChainedInvokeStopped` ("details about a chained
+/// invocation that was stopped"), the latter carrying the reason as its REQUIRED error — while a
+/// step, a context and a callback have no event for one nothing finished, so each of those stays
+/// as its own last event left it.
+///
+/// Called BEFORE the execution moves into its terminal status, because the events are of the
+/// execution that was still running when the stop reached it.
+pub fn terminate_open_operations(
+    execution: &mut DurableExecutionRecord,
+    error: Option<&ErrorObject>,
+    at: SystemTime,
+) {
+    // Where each operation of this execution stands, and which family it belongs to, read off
+    // the one record of what happened to it: its own history events, in the order they were
+    // appended, so the operations are closed in the order they were opened.
+    let mut standing: Vec<(String, &'static str, OperationState)> = Vec::new();
+    for event in &execution.history {
+        let Some(id) = event.id.as_deref() else {
+            continue;
+        };
+        let Some(left) = event_leaves_operation(event) else {
+            continue;
+        };
+        let family = match event.event_type.as_deref() {
+            Some(EVENT_TYPE_WAIT_STARTED) => Some(WAIT_TYPE),
+            Some(EVENT_TYPE_CHAINED_INVOKE_STARTED) => Some(CHAINED_INVOKE_TYPE),
+            _ => None,
+        };
+        match standing.iter_mut().find(|(held, _, _)| held == id) {
+            Some((_, held, state)) => {
+                *state = left;
+                if let Some(family) = family {
+                    *held = family;
+                }
+            }
+            None => standing.push((id.to_string(), family.unwrap_or_default(), left)),
+        }
+    }
+    for (id, family, _) in standing
+        .iter()
+        .filter(|(_, family, state)| !family.is_empty() && *state == OperationState::Open)
+    {
+        let checkpoint = Checkpoint {
+            operation: (*family).to_string(),
+            action: CANCEL_ACTION.to_string(),
+            id: Some(id.clone()),
+            attempt: 1,
+            // The reason the operation was cut off, for the event whose own details carry one;
+            // the event that carries none drops it ([`append_checkpoint`]).
+            error: error.cloned(),
+            ..Checkpoint::default()
+        };
+        append_checkpoint(execution, &checkpoint, at);
+    }
+}
+
 /// Append the history event `checkpoint` is to `execution`, at the instant `now` it
 /// happened, and report whether one was appended.
 ///

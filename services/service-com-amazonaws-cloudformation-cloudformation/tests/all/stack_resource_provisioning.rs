@@ -202,7 +202,11 @@ pub(crate) async fn stage_code_objects_in(
 /// The `CreateBucket` body that puts a bucket in `region`: "buckets in Region us-east-1 have a
 /// LocationConstraint of null", so the default Region is asked for with no body at all and every
 /// other Region with its own name as the constraint.
-fn created_in(region: &str) -> String {
+///
+/// `pub(crate)` so a suite that stages its own objects in a Region's bucket
+/// ([`crate::appsync_code_location_read_in_the_stacks_region`]) asks for the bucket the same way
+/// rather than spelling the document again.
+pub(crate) fn created_in(region: &str) -> String {
     match region == REGION {
         true => String::new(),
         false => format!(

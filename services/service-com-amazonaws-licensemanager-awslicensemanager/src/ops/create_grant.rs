@@ -177,6 +177,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // handler runs. What is checked here is this service's own: the length of
         // the strings it stores, the Region shape of the value that lands in the
         // minted ARN, and the enum catalogs.
+        // The reserved tag namespace is closed to a CALLER and open to the in-process
+        // path another emulated service's own provisioning request arrives on, which is
+        // where the records such a service keeps about a resource it created come from.
+        let tag_origin = crate::state::tag_key_origin(ctx.parts());
         if let Some(why) = crate::state::grant_input_rejection(&crate::state::GrantInput {
             grant_name: Some(&input.grant_name),
             home_region: Some(&input.home_region),
@@ -185,6 +189,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             grant_type: input.grant_type.as_deref(),
             options: input.options.as_ref(),
             tags: input.tags.as_deref(),
+            tag_origin,
         }) {
             return Err(invalid_parameter(why));
         }
@@ -268,7 +273,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // already bounded above and the grant is now stored, so the only way this
         // can be refused is a bound; the half-made grant goes with it.
         if let Some(tags) = input.tags {
-            if let Err(why) = store.merge_tags(&arn, &tags) {
+            if let Err(why) = store.merge_tags_from(&arn, &tags, tag_origin) {
                 store.remove_grant(&arn);
                 return Err(invalid_parameter(why));
             }

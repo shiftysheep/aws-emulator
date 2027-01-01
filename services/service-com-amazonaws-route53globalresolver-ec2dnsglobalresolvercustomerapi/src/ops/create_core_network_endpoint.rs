@@ -229,6 +229,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let tags: ::std::collections::BTreeMap<String, String> =
             input.tags.clone().unwrap_or_default().into_iter().collect();
 
+        // The core network the endpoint attaches to is resolved BEFORE the resolver the
+        // endpoint hangs off: an endpoint connects one to the other, and the Cloud WAN side of
+        // that pair is another service's resource, so a reference naming no core network is
+        // refused as the bad VALUE it is (the modelled `ValidationException`, HTTP 400) rather
+        // than reported as a missing Global Resolver. The resolution is the owning service's
+        // ([`crate::state::core_network_absent`]).
+        if crate::state::core_network_absent(&*self.engine, &input.core_network_arn) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::core_network_not_found(&input.core_network_arn),
+            ));
+        }
+
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
         let mut state = state.lock();

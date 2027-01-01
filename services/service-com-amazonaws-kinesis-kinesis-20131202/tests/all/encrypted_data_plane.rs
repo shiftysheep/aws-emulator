@@ -677,7 +677,7 @@ fn no_resource_policy_sentence(principal: &str, action: &str, key_arn: &str) -> 
 fn resource_policy_deny_sentence(principal: &str, action: &str, key_arn: &str) -> String {
     format!(
         "User: {principal} is not authorized to perform: {action} on resource: {key_arn} \
-         with an explicit deny in a resource-based policy."
+         with an explicit deny in a resource-based policy"
     )
 }
 

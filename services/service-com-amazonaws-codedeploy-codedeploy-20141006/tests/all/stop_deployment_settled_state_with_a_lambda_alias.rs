@@ -249,9 +249,40 @@ async fn given_function(router: &MultiServiceRouter, function: &str, versions: u
     }
 
     for version in 1..=versions {
-        // A description per version: Lambda publishes no version when the function's
-        // configuration and code have not changed since the last one, and the description
-        // is part of that configuration.
+        // Each version past the first follows a change to the FUNCTION: Lambda publishes no
+        // version when the function's configuration and code have not changed since the last
+        // one, and a description the PUBLISH request states overrides only the description of
+        // a version that call publishes. The settle the change needs is waited for on the
+        // function's own report.
+        if version > 1 {
+            let deadline = Instant::now() + DEADLINE;
+            loop {
+                let (_, reported) = lambda(
+                    router,
+                    "GET",
+                    &format!("/2015-03-31/functions/{function}/configuration"),
+                    &Value::Null,
+                )
+                .await;
+                if reported["LastUpdateStatus"].as_str() != Some("InProgress") {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "setup: Lambda never settled the update of {function:?} within \
+                     {DEADLINE:?}, last {reported}"
+                );
+                tokio::time::sleep(POLL).await;
+            }
+            lambda_ok(
+                router,
+                "PUT",
+                &format!("/2015-03-31/functions/{function}/configuration"),
+                &json!({"Description": format!("version {version}")}),
+                200,
+            )
+            .await;
+        }
         let published = lambda_ok(
             router,
             "POST",

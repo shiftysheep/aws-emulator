@@ -71,11 +71,14 @@ const CREDIT_STATUS_ENABLED: &str = "ENABLED";
 /// (`partner_state::ALLOCATION_CURRENCY`).
 const CURRENCY_CODE: &str = "USD";
 
-/// The refusals the operation words, one per state a presented code can be in.
-const NOT_ISSUED_MESSAGE: &str = "The promotional code you entered is not valid";
-const ALREADY_REDEEMED_MESSAGE: &str =
+/// The whole sentence every refusal of an unredeemable code carries: the redemption,
+/// reported as having failed. Which member could not be redeemed, and why, is the
+/// `fieldList` entry beside it, one per state a presented code can be in.
+pub(crate) const REDEMPTION_UNSUCCESSFUL_MESSAGE: &str = "Redemption was unsuccessful";
+pub(crate) const NOT_ISSUED_DETAIL: &str = "Invalid promotion code";
+pub(crate) const ALREADY_REDEEMED_DETAIL: &str =
     "The promotional code you entered has already been redeemed";
-const EXPIRED_MESSAGE: &str = "The promotional code you entered has expired";
+pub(crate) const EXPIRED_DETAIL: &str = "The promotional code you entered has expired";
 
 /// How close two instants must be to count as the same one: the ledger keeps an instant
 /// to the second-with-fraction the wire carries, the code registry to the millisecond.
@@ -428,9 +431,10 @@ fn minted_credit(case: &str, before: &[Value], after: &[Value]) -> Value {
     minted.into_iter().next().expect("one minted credit")
 }
 
-/// Refuse-and-change-nothing: `RedeemCredits` answers 400 `ValidationException` with
-/// `expected_message`, naming `promoCode`, and the ledger is exactly what it was.
-async fn refused(emulator: &Emulator, case: &str, promo_code: &str, expected_message: &str) {
+/// Refuse-and-change-nothing: `RedeemCredits` answers 400 `ValidationException`
+/// reporting the redemption as unsuccessful, with `expected_detail` naming why under
+/// `promoCode`, and the ledger is exactly what it was.
+async fn refused(emulator: &Emulator, case: &str, promo_code: &str, expected_detail: &str) {
     let before = emulator.credits(case).await;
     let (status, body) = emulator.redeem(promo_code).await;
     assert_eq!(
@@ -444,8 +448,9 @@ async fn refused(emulator: &Emulator, case: &str, promo_code: &str, expected_mes
     );
     assert_eq!(
         body["message"].as_str().unwrap_or_default(),
-        expected_message,
-        "case {case:?}: expected the refusal to say why, got {body:?}"
+        REDEMPTION_UNSUCCESSFUL_MESSAGE,
+        "case {case:?}: expected the refusal to report the redemption as unsuccessful, got \
+         {body:?}"
     );
     assert_eq!(
         body["reason"].as_str().unwrap_or_default(),
@@ -456,6 +461,11 @@ async fn refused(emulator: &Emulator, case: &str, promo_code: &str, expected_mes
         body["fieldList"][0]["name"].as_str().unwrap_or_default(),
         "promoCode",
         "case {case:?}: expected the refusal to name the member, got {body:?}"
+    );
+    assert_eq!(
+        body["fieldList"][0]["message"].as_str().unwrap_or_default(),
+        expected_detail,
+        "case {case:?}: expected the member entry to say why, got {body:?}"
     );
     let after = emulator.credits(case).await;
     assert_eq!(
@@ -738,7 +748,7 @@ async fn a_promotional_code_is_redeemable_exactly_once() {
                 &emulator,
                 &format!("{case} attempt {attempt}"),
                 &promotion.code,
-                ALREADY_REDEEMED_MESSAGE,
+                ALREADY_REDEEMED_DETAIL,
             )
             .await;
         }
@@ -799,7 +809,7 @@ async fn only_a_code_issued_to_the_calling_account_is_redeemable() {
     ];
 
     for (case, code) in rows {
-        refused(&emulator, &case, &code, NOT_ISSUED_MESSAGE).await;
+        refused(&emulator, &case, &code, NOT_ISSUED_DETAIL).await;
     }
 
     // The codes themselves are untouched: a refused redemption spends nothing.
@@ -846,7 +856,7 @@ async fn a_code_past_its_validity_period_is_not_redeemable() {
             100_000,
             now_millis() + offset_millis,
         );
-        refused(&emulator, case, &promotion.code, EXPIRED_MESSAGE).await;
+        refused(&emulator, case, &promotion.code, EXPIRED_DETAIL).await;
         assert_eq!(
             emulator.issued_code_status(case, &promotion).await,
             partner_state::ALLOCATION_STATUS_INACTIVE,

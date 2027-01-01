@@ -788,10 +788,11 @@ async fn a_batch_association_of_anything_but_a_comment_creates_nothing() {
 
     // "This operation supports only the Comment related item type": the rows
     // are the other five members of `RelatedItemInputContent`, which
-    // `CreateRelatedItem` accepts one case at a time.
+    // `CreateRelatedItem` accepts one case at a time. Each row is labelled with
+    // the union MEMBER it sets, which is what the refusal names.
     let rows: Vec<(&str, Value)> = vec![
         (
-            "contact content",
+            "contact",
             json!({
                 "contact": {
                     "contactArn": "arn:aws:connect:us-east-1:000000000000:instance/i-1/contact/c-1"
@@ -799,7 +800,7 @@ async fn a_batch_association_of_anything_but_a_comment_creates_nothing() {
             }),
         ),
         (
-            "file content",
+            "file",
             json!({
                 "file": {
                     "fileArn": "arn:aws:connect:us-east-1:000000000000:instance/i-1/file/f-1"
@@ -807,7 +808,7 @@ async fn a_batch_association_of_anything_but_a_comment_creates_nothing() {
             }),
         ),
         (
-            "sla content",
+            "sla",
             json!({
                 "sla": {
                     "slaInputConfiguration": {
@@ -821,11 +822,11 @@ async fn a_batch_association_of_anything_but_a_comment_creates_nothing() {
             }),
         ),
         (
-            "connectCase content",
+            "connectCase",
             json!({ "connectCase": { "caseId": linked } }),
         ),
         (
-            "custom content",
+            "custom",
             json!({
                 "custom": {
                     "fields": [field(&fixture.number_field, json!({ "doubleValue": 3.0 }))]
@@ -834,10 +835,10 @@ async fn a_batch_association_of_anything_but_a_comment_creates_nothing() {
         ),
     ];
 
-    for (label, content) in &rows {
-        let (status, code) = emulator
-            .failure(
-                label,
+    for (member, content) in &rows {
+        let (status, code, message) = emulator
+            .failure_detail(
+                member,
                 "POST",
                 BATCH_CREATE_RELATED_ITEM_PATH,
                 Some(json!({
@@ -850,8 +851,15 @@ async fn a_batch_association_of_anything_but_a_comment_creates_nothing() {
         assert_eq!(
             (status, code.as_str()),
             (400, "ValidationException"),
-            "case {label:?}: only comment content can be associated with several cases at once, \
+            "case {member:?}: only comment content can be associated with several cases at once, \
              got {status} {code}"
+        );
+        // The refusal names the related-item type the request asked for — the union member as
+        // it was sent — rather than stating a rule about batching.
+        let expected = format!("The related item type '{member}' is not supported by this API.");
+        assert_eq!(
+            message, expected,
+            "case {member:?}: expected {expected:?}, got {message:?}"
         );
     }
 

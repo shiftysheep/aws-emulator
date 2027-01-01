@@ -11,8 +11,8 @@
 //!
 //! > A route that requires an API key is served only to a caller whose call presents a value
 //! > the account's records ADMIT, and WHERE that value is read from is the api's own
-//! > `ApiKeySelectionExpression`: an expression naming a member of what the request's
-//! > authorizer published (`$context.authorizer.<member>`) takes the key from THAT authorizer's
+//! > `ApiKeySelectionExpression`: the expression naming the key the request's authorizer
+//! > published (`$context.authorizer.usageIdentifierKey`) takes the key from THAT authorizer's
 //! > answer for THIS call, after it has decided, so a handshake carrying no key field of its
 //! > own is admitted — completing the upgrade and metering the connection, which then serves
 //! > the api's other routes — exactly when the authorizer named an enabled key the records
@@ -25,9 +25,10 @@
 //! WebSocket APIs" (`smithy_query(query="doc", shape="Api",
 //! member="ApiKeySelectionExpression")`) and `Route$ApiKeyRequired` "specifies whether an API
 //! key is required for the route"; `usageIdentifierKey` is the member AWS documents a Lambda
-//! `REQUEST` authorizer returning for metering, which is why an expression naming it and an
-//! expression naming another member of the context the same authorizer published are driven
-//! side by side here. The key, the plan and the mapping between them are the API Gateway
+//! `REQUEST` authorizer returning for metering, and the expression naming it is the one of the
+//! two an api may select a key by that reads the authorizer at all
+//! (`crate::state::api_key_selection_expression`). The key, the plan and the mapping between
+//! them are the API Gateway
 //! control plane's own records (`CreateApiKey`, `CreateUsagePlan` — "used to specify who can
 //! access associated API stages" — and `CreateUsagePlanKey`), which is why THAT service is
 //! mounted beside this one on one engine: every key a row is metered under is one that service
@@ -72,11 +73,10 @@ const OTHER_STAGE: &str = "other";
 /// context parameters").
 const IDENTITY_SOURCE: &str = "route.request.querystring.who";
 
-/// The two `ApiKeySelectionExpression`s driven here, both naming a member of what the
-/// connection request's authorizer published: the member AWS documents an authorizer returning
-/// for metering, and another member of the context that same answer carries.
+/// The `ApiKeySelectionExpression` driven here: the member AWS documents an authorizer
+/// returning for metering, which is the one expression of the two an api may select a key by
+/// that reads the authorizer's own answer (`crate::state::api_key_selection_expression`).
 const USAGE_IDENTIFIER_KEY_EXPRESSION: &str = "$context.authorizer.usageIdentifierKey";
-const PUBLISHED_MEMBER_EXPRESSION: &str = "$context.authorizer.meterKey";
 
 /// The message route an admitted connection then calls, and the frame a client sends to select
 /// it through the api's `RouteSelectionExpression`.
@@ -166,8 +166,8 @@ fn authorizer_uri(function_arn: &str) -> String {
 
 /// The `REQUEST` authorizer's own function: it authorizes every connection request it is given
 /// — `execute-api:Invoke` on the ARN THAT EVENT carried — and publishes, for the caller the
-/// handshake named, the key `keys` maps that caller to, both as the member AWS documents an
-/// answer naming for metering and as a member of the context it publishes.
+/// handshake named, the key `keys` maps that caller to, as the member AWS documents an answer
+/// naming for metering.
 ///
 /// A caller `keys` maps nothing for is authorized and publishes NO key at all, which is the row
 /// whose api reads a member the answer does not carry.
@@ -193,7 +193,6 @@ fn metering_authorizer(keys: &Value) -> String {
          \x20   key = KEYS.get(who)\n\
          \x20   if key is not None:\n\
          \x20       decision[\"usageIdentifierKey\"] = key\n\
-         \x20       decision[\"context\"][\"meterKey\"] = key\n\
          \x20   return decision\n",
         keys = keys,
     )
@@ -638,10 +637,9 @@ async fn a_keyless_connect_is_metered_under_the_key_its_authorizer_published() {
     let case = "a $connect route metered by the key its authorizer published";
     let (emulator, engine) = emulator();
 
-    // Two apis, one per spelling of an expression that reads the authorizer: the member AWS
-    // documents an answer naming for metering, and another member of the context that same
-    // answer carries. Both are fronted by the SAME authorizer and the same route function, so
-    // what tells them apart is the expression alone.
+    // One api, whose expression reads the key the connection request's authorizer published:
+    // the only expression of the two an api may select a key by that reads the authorizer at
+    // all (`crate::state::api_key_selection_expression`).
     let documented = given_api(
         &emulator,
         case,
@@ -650,22 +648,11 @@ async fn a_keyless_connect_is_metered_under_the_key_its_authorizer_published() {
         &[STAGE, OTHER_STAGE],
     )
     .await;
-    let published = given_api(
-        &emulator,
-        case,
-        "metered-by-a-published-member",
-        PUBLISHED_MEMBER_EXPRESSION,
-        &[STAGE],
-    )
-    .await;
 
     let keys = given_keys(
         &emulator,
         case,
-        json!([
-            { "apiId": documented.api_id, "stage": STAGE },
-            { "apiId": published.api_id, "stage": STAGE },
-        ]),
+        json!([{ "apiId": documented.api_id, "stage": STAGE }]),
         json!([{ "apiId": documented.api_id, "stage": OTHER_STAGE }]),
     )
     .await;
@@ -686,7 +673,7 @@ async fn a_keyless_connect_is_metered_under_the_key_its_authorizer_published() {
         ROUTE_HANDLER,
     )
     .await;
-    for api in [&documented, &published] {
+    for api in [&documented] {
         given_routes(&emulator, case, api, &authorizer_function, &route_function).await;
     }
 
@@ -727,17 +714,6 @@ async fn a_keyless_connect_is_metered_under_the_key_its_authorizer_published() {
             refused(row, &documented, who).await;
         }
     }
-
-    // The same reading, for an api whose expression names another member of the context the
-    // authorizer published: the key is that member's value, and nothing about the handshake
-    // changed.
-    drop(admitted("the published member naming the metered key", &published, METERED_CALLER).await);
-    refused(
-        "the published member naming a value no api key carries",
-        &published,
-        UNISSUED_CALLER,
-    )
-    .await;
 
     // An admitted connection is a METERED connection that then serves the api's other routes:
     // the message route answers with the principal the connection's own authorizer named.

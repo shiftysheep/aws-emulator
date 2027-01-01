@@ -74,6 +74,15 @@ impl SourceKind {
         }
     }
 
+    /// The kind whose [`Self::shape_name`] is `shape`, or `None` for a name no
+    /// kind of this service carries — so a caller that reads a kind back out of a
+    /// shape name cannot silently take the other one.
+    pub fn from_shape_name(shape: &str) -> Option<Self> {
+        [Self::Vod, Self::Live]
+            .into_iter()
+            .find(|kind| kind.shape_name() == shape)
+    }
+
     /// How [`source_location_in_use_message`] names one source of this kind: the
     /// hyphenated form MediaTailor states it in, singular — the sentence
     /// pluralises it itself.
@@ -81,6 +90,17 @@ impl SourceKind {
         match self {
             Self::Vod => "Vod-source",
             Self::Live => "Live-source",
+        }
+    }
+
+    /// What [`source_not_found_message`] puts between `SourceLocation` and the
+    /// name of the source location, for this kind: the recorded sentence of the
+    /// VOD source takes a colon there and the recorded sentence of the live
+    /// source takes none, so the two cannot share one template.
+    pub const fn source_location_separator(self) -> &'static str {
+        match self {
+            Self::Vod => ":",
+            Self::Live => "",
         }
     }
 }
@@ -91,16 +111,21 @@ impl SourceKind {
 /// The sentence is the recorded service's own: it states that the request cannot
 /// be completed because the source the request named does not exist in the source
 /// location it was addressed through, and tells the caller to create one under
-/// that name or correct the name. Its variable parts are the kind's own shape
-/// name and the source location the request addressed; the source's own name is
-/// not part of it. Returned through
-/// [`crate::scaffolded::Scaffolded::not_found`], the service's HTTP 404.
+/// that name or correct the name and resubmit. Its variable parts are the kind's
+/// own shape name and the source location the request addressed; the source's own
+/// name is not part of it. The two kinds are punctuated DIFFERENTLY where the
+/// sentence names the source location — the VOD sentence takes a colon after
+/// `SourceLocation` and the live one does not — which is the recorded wording of
+/// each, so the separator travels with the kind ([`SourceKind::source_location_separator`]).
+/// Returned through [`crate::scaffolded::Scaffolded::not_found`], the service's
+/// HTTP 404.
 pub fn source_not_found_message(kind: SourceKind, source_location_name: &str) -> String {
     let shape = kind.shape_name();
+    let separator = kind.source_location_separator();
     format!(
         "Your request can't be completed because the specified {shape} does not exist for \
-         SourceLocation: {source_location_name}. Create a {shape} with this name or correct \
-         the name in your request and try again."
+         SourceLocation{separator} {source_location_name}. Create a {shape} with this name or \
+         correct the name and resubmit your request."
     )
 }
 
@@ -441,7 +466,7 @@ pub fn store_new_source(
     // holds no source location under addresses no container to create it in.
     if !store.source_locations.contains_key(source_location_name) {
         return Err(SourceWriteRefusal::NotFound(
-            source_location_not_found_message(source_location_name),
+            SOURCE_LOCATION_NOT_FOUND_MESSAGE.to_string(),
         ));
     }
     // A source name identifies one source of its kind in its container, so a
@@ -534,4 +559,63 @@ pub fn update_stored_source(
     record.last_modified_time = modified_at;
 
     Ok(record.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    //! The sentences this module words, stated as the recordings carry them.
+
+    use super::*;
+
+    /// Each kind's miss sentence, written out: the two are punctuated DIFFERENTLY where they
+    /// name the source location — the VOD sentence takes a colon after `SourceLocation` and
+    /// the live one takes none — so one template cannot serve both, and a swapped or dropped
+    /// separator is a changed sentence.
+    ///
+    /// The rows are the recorded sentence of each kind, with the source location the only
+    /// part taken from the request; the name here is the test's own.
+    #[test]
+    fn each_source_kind_states_its_own_miss_sentence() {
+        for (case, kind, expected) in [
+            (
+                "a VOD source, whose sentence takes a colon",
+                SourceKind::Vod,
+                "Your request can't be completed because the specified VodSource does not exist \
+                 for SourceLocation: a-location. Create a VodSource with this name or correct \
+                 the name and resubmit your request.",
+            ),
+            (
+                "a live source, whose sentence takes none",
+                SourceKind::Live,
+                "Your request can't be completed because the specified LiveSource does not exist \
+                 for SourceLocation a-location. Create a LiveSource with this name or correct \
+                 the name and resubmit your request.",
+            ),
+        ] {
+            let actual = source_not_found_message(kind, "a-location");
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// A kind read back out of its own shape name is that kind, and a name no kind of this
+    /// service carries is no kind at all.
+    #[test]
+    fn a_shape_name_names_the_kind_it_belongs_to() {
+        for (case, shape, expected) in [
+            ("the VOD shape", "VodSource", Some(SourceKind::Vod)),
+            ("the live shape", "LiveSource", Some(SourceKind::Live)),
+            ("the route's own segment", "vodSource", None),
+            ("a shape of another resource", "SourceLocation", None),
+            ("no name at all", "", None),
+        ] {
+            let actual = SourceKind::from_shape_name(shape);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
 }

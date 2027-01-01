@@ -11,9 +11,12 @@
 //!
 //! * a tag VALUE is held to no length at all — it is stored and read back unchanged, whatever
 //!   its length;
-//! * a tag KEY may not exceed 128 characters, and a longer one is refused 400
-//!   `ValidationException` with the service's own sentence `ECS tag key must not exceed 128
-//!   characters.` — fixed text, with no variable part;
+//! * a tag KEY has to BE something, and an entry whose key is the empty string is refused 400
+//!   `ValidationException` with the service's own sentence `ECS tag key must not be null or
+//!   empty.` — fixed text, with no variable part;
+//! * a tag KEY may not exceed 128 characters either, and a longer one is refused 400
+//!   `ValidationException` with another sentence of the service's own `ECS tag key must not
+//!   exceed 128 characters.`;
 //! * how MANY tags the member takes stays its own modelled bound (`@length max 50`), stated
 //!   in the clause the boundary states one in.
 //!
@@ -21,8 +24,9 @@
 //! missing by name, and the update leaves the stored schedule on the tags the last accepted
 //! write left on it.
 //!
-//! The rows span the class rather than the one recorded request: the key's length either side
-//! of the cap (and far past it), which tag of the list carries the offending key, the value's
+//! The rows span the class rather than the one recorded request: the key's length from none
+//! at all to either side of the cap (and far past it), which tag of the list carries the
+//! offending key, what sits in the same map beside it, the value's
 //! length either side of the bound the model's tag shape declares and well past it, a key and
 //! a value that are both long, and the number of tags either side of the member's own
 //! maximum.
@@ -50,6 +54,9 @@ const TAGS_PATH: &str = "target.ecsParameters.tags";
 
 /// The one sentence this service refuses an over-long tag KEY with.
 const KEY_REFUSAL: &str = "ECS tag key must not exceed 128 characters.";
+
+/// The one sentence this service refuses a tag entry carrying NO key with.
+const EMPTY_KEY_REFUSAL: &str = "ECS tag key must not be null or empty.";
 
 /// One tag, as the member carries one: a map of one key to one value.
 fn tag(key: &str, value: &str) -> Value {
@@ -172,6 +179,37 @@ fn rows() -> Vec<Row> {
             case: "a long key beside a long value".to_string(),
             tags: Value::Array(vec![tag(&long_key, &"v".repeat(257))]),
             refused_with: Some(KEY_REFUSAL.to_string()),
+        },
+        Row {
+            case: "a key of one character, which is not empty".to_string(),
+            tags: Value::Array(vec![tag("k", "team-a")]),
+            refused_with: None,
+        },
+        Row {
+            case: "the only tag's key empty".to_string(),
+            tags: Value::Array(vec![tag("", "some-value")]),
+            refused_with: Some(EMPTY_KEY_REFUSAL.to_string()),
+        },
+        Row {
+            case: "an empty key beside a long value".to_string(),
+            tags: Value::Array(vec![tag("", &"v".repeat(257))]),
+            refused_with: Some(EMPTY_KEY_REFUSAL.to_string()),
+        },
+        Row {
+            case: "a later tag of the list carrying the empty key".to_string(),
+            tags: Value::Array(vec![tag("costcentre", "cc-1"), tag("", "some-value")]),
+            refused_with: Some(EMPTY_KEY_REFUSAL.to_string()),
+        },
+        Row {
+            case: "one map carrying both a named entry and an empty one".to_string(),
+            tags: json!([{ "costcentre": "cc-1", "": "some-value" }]),
+            refused_with: Some(EMPTY_KEY_REFUSAL.to_string()),
+        },
+        Row {
+            // Being something at all comes before being short enough.
+            case: "an empty key in one tag and an over-long key in another".to_string(),
+            tags: Value::Array(vec![tag(&long_key, "team-a"), tag("", "some-value")]),
+            refused_with: Some(EMPTY_KEY_REFUSAL.to_string()),
         },
     ];
 

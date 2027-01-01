@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 
 use service_com_amazonaws_batch_awsbatchv20160810::ops::types::C_R_TYPE_VALUES;
 use service_com_amazonaws_batch_awsbatchv20160810::state;
+use service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_state;
 
 use crate::job_lifecycle::Batch;
 
@@ -455,4 +456,122 @@ async fn an_update_replaces_the_substituted_role_and_keeps_it_otherwise() {
         Some(named.as_str()),
         "case an update naming a role: expected {named}, got {replaced}"
     );
+}
+
+/// RULE: the role a create falls back to is an IAM resource that a service-linked role's own
+/// service has to ESTABLISH — "if the Batch service-linked role doesn't exist in your account,
+/// and no role is specified here, the service attempts to create the Batch service-linked role
+/// in your account" (`CreateComputeEnvironmentRequest$serviceRole`) — so a create that falls
+/// back leaves IAM holding the role the environment reports, under the reserved path of this
+/// service's principal, while a create that names a role of the caller's provisions nothing.
+///
+/// The rows differ along what the rule turns on: whether the create falls back (no `serviceRole`
+/// member, a blank one) or names a role (a MANAGED and an UNMANAGED environment), and along the
+/// compute type behind the fallback.
+#[tokio::test]
+async fn a_create_that_falls_back_provisions_the_service_linked_role_in_iam() {
+    let named = role_arn("AWSBatchServiceRole");
+    // (case, the create's members, whether the create provisions the role in IAM)
+    let rows: Vec<(String, Value, bool)> = vec![
+        (
+            "MANAGED over FARGATE, no serviceRole".to_string(),
+            json!({
+                "type": "MANAGED",
+                "state": "ENABLED",
+                "computeResources": managed_compute_resources("FARGATE"),
+            }),
+            true,
+        ),
+        (
+            "MANAGED over EC2, a serviceRole naming no role".to_string(),
+            json!({
+                "type": "MANAGED",
+                "state": "ENABLED",
+                "computeResources": managed_compute_resources("EC2"),
+                "serviceRole": "   ",
+            }),
+            true,
+        ),
+        (
+            format!("MANAGED over FARGATE, serviceRole {named}"),
+            json!({
+                "type": "MANAGED",
+                "state": "ENABLED",
+                "computeResources": managed_compute_resources("FARGATE"),
+                "serviceRole": named,
+            }),
+            false,
+        ),
+        (
+            format!("UNMANAGED, serviceRole {named}"),
+            json!({"type": "UNMANAGED", "state": "ENABLED", "serviceRole": named}),
+            false,
+        ),
+    ];
+
+    for (index, (case, create, provisions)) in rows.iter().enumerate() {
+        // One emulator per row: whether IAM holds the role is this create's own doing.
+        let batch = Batch::new();
+        let role_key = iam_state::name_key("AWSServiceRoleForBatch");
+
+        // Nothing has provisioned it yet, so IAM holds no role under that name: a
+        // service-linked role exists in an account only once its service created it there.
+        assert!(
+            !batch.iam_store().lock().roles.contains_key(&role_key),
+            "case {case:?}: expected IAM to hold no Batch service-linked role before the create"
+        );
+
+        let name = format!("ce-provisioned-role-{index}");
+        create_environment(&batch, &name, create).await;
+
+        let held = batch.iam_store().lock().roles.get(&role_key).cloned();
+        assert_eq!(
+            held.is_some(),
+            *provisions,
+            "case {case:?}: expected IAM to hold the role == {provisions}, got {held:?}"
+        );
+        let Some(role) = held else {
+            continue;
+        };
+        assert_eq!(
+            role.arn,
+            service_linked_role_arn(),
+            "case {case:?}: expected IAM to hold the role at the ARN the environment reports, \
+             got {:?}",
+            role.arn
+        );
+        assert_eq!(
+            role.path, "/aws-service-role/batch.amazonaws.com/",
+            "case {case:?}: expected the reserved service-linked role path, got {:?}",
+            role.path
+        );
+        let detail = describe(&batch, &name).await;
+        assert_eq!(
+            detail.get("serviceRole").and_then(Value::as_str),
+            Some(role.arn.as_str()),
+            "case {case:?}: expected the environment to report the role IAM holds, got {detail}"
+        );
+        // The trust policy is the role's link to this service: it names the principal the
+        // role is linked to.
+        let trust = role.assume_role_policy_document.clone().unwrap_or_default();
+        assert!(
+            trust.contains("batch.amazonaws.com"),
+            "case {case:?}: expected the trust policy to name this service's principal, got \
+             {trust:?}"
+        );
+
+        // A second create falls back to the SAME role: the service attempts to create it, it
+        // does not replace one, so the record stays as it was.
+        if *provisions {
+            let again = format!("{name}-again");
+            create_environment(&batch, &again, create).await;
+            let second = batch.iam_store().lock().roles.get(&role_key).cloned();
+            assert_eq!(
+                second.map(|held| held.role_id),
+                Some(role.role_id.clone()),
+                "case {case:?}: expected the second create to leave the provisioned role as it \
+                 was"
+            );
+        }
+    }
 }

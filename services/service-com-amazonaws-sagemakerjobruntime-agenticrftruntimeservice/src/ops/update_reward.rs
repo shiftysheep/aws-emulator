@@ -83,14 +83,16 @@
 //! the one sentence a transition the current status does not admit is worded with
 //! ([`crate::state::transition_message`]), carried in the modelled 400
 //! `ValidationException`, the class every refusal by the trajectory's own status is
-//! answered through ([`crate::state::admit_lifecycle_transition`]).
+//! answered through ([`crate::state::admit_lifecycle_call`]).
 //!
-//! The `ClientToken` this operation binds — "a unique, case-sensitive identifier that you
-//! provide to ensure the idempotency of the request" — does not exempt a later submission
-//! from that: it is recorded with the scores it was submitted under, and a call repeating
-//! it still asks a trajectory that has already taken the reward-received transition to take
-//! it again, so it is refused with the lifecycle's sentence exactly as a submission under
-//! any other identifier, or one carrying other scores, is.
+//! The one later submission that is NOT refused is the RETRY of the one the trajectory
+//! holds. The `ClientToken` this operation binds — "a unique, case-sensitive identifier that
+//! you provide to ensure the idempotency of the request" — is recorded with the scores it was
+//! submitted under, and a call carrying that same identifier and repeating those scores asks
+//! for exactly the state the trajectory is already in: it is answered with the success its
+//! own earlier attempt earned and writes nothing, which is what the identifier is bound for.
+//! A submission under any other identifier, under none, or carrying other scores asks for an
+//! effect this trajectory does not hold and is refused with the lifecycle's sentence.
 //! Unlike the `failed` mark of `CompleteRollout`, this operation only SCORES a trajectory,
 //! so a pair this emulator holds no trajectory under names nothing to score and is reported
 //! absent for the account ([`crate::state::MissingTrajectory::Refuse`]). What the submission
@@ -293,16 +295,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let target = crate::state::TrajectoryStatus::RewardReceived;
 
                 // Refused by the trajectory's own status rather than by anything the
-                // submission carries — including the identifier it carries, which records
-                // which call took the transition and does not make a later submission
-                // anything other than a request to take it again — so it is answered through
-                // the class the shared admission puts that refusal in, with the sentence the
-                // lifecycle words a transition it does not admit with.
+                // submission carries — so it is answered through the class the shared
+                // admission puts that refusal in, with the sentence the lifecycle words a
+                // transition it does not admit with.
+                //
+                // The one submission that is not a later one is the RETRY of the submission
+                // this trajectory holds: the identifier that submission was recorded under
+                // is carried again and the scores it recorded are repeated, so the call asks
+                // for exactly the state the trajectory is already in and is answered with the
+                // success that submission earned, writing nothing. A submission under another
+                // identifier, under none, or carrying other scores asks for an effect this
+                // trajectory does not hold and is refused.
                 let current = trajectory.status;
-                crate::state::admit_lifecycle_transition(current, target, || {
-                    crate::state::transition_message(&input.trajectory_id, target, current)
-                })
+                let retries_the_recorded_submission = crate::state::repeats_recorded_identifier(
+                    trajectory.update_reward_token.as_deref(),
+                    input.client_token.as_deref(),
+                ) && trajectory.rewards.as_deref() == Some(input.rewards.as_slice());
+
+                let admitted = crate::state::admit_lifecycle_call(
+                    current,
+                    target,
+                    retries_the_recorded_submission,
+                    || crate::state::transition_message(&input.trajectory_id, target, current),
+                )
                 .map_err(|refused| validation(refused.into_message()))?;
+                if admitted == crate::state::LifecycleCall::Replay {
+                    return Ok(UpdateRewardOutput {});
+                }
 
                 // "Provide one reward value per turn in the trajectory": the submission
                 // carries one score per captured turn or it cannot be attributed to the

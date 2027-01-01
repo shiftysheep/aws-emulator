@@ -164,6 +164,8 @@ async fn the_wire_serves_the_rows_a_completed_run_projects() {
             .start_query(&session, &query_string)
             .await
             .unwrap_or_else(|error| panic!("case {case:?}: the query is admitted: {error:?}"));
+        // The wire serves what the RUN produced, so the read is taken once it has settled.
+        omni.settled(&submitted.query_id).await;
         let read = read_over_the_wire(&omni, case, &submitted.query_id, None, None).await;
         assert_eq!(
             read.status, QUERY_STATUS_COMPLETE,
@@ -196,6 +198,8 @@ async fn the_wire_pages_one_result_set_into_the_whole_set_in_order() {
         .iter()
         .map(|value| row(&[("v", value)]))
         .collect();
+    // The pages are of what the RUN produced, so they are read once it has settled.
+    omni.settled(&submitted.query_id).await;
 
     // Rows differ along the page size asked for, at each published bound of `maxResults`
     // (`@range(min: 1, max: 1000)`) and at sizes that divide the result set and that do not:
@@ -283,6 +287,7 @@ async fn the_wire_serves_a_run_that_produced_no_result_as_the_failure_it_is() {
             .start_query(&session, &query_string)
             .await
             .unwrap_or_else(|error| panic!("case {case:?}: the query is admitted: {error:?}"));
+        omni.settled(&submitted.query_id).await;
 
         // Read TWICE: the outcome is what the run recorded, so a client reads the same thing
         // however often it asks.
@@ -317,6 +322,7 @@ async fn the_wire_serves_a_run_that_produced_no_result_as_the_failure_it_is() {
         .await
         .expect("a query whose divisor is not zero is admitted");
     let case = "a divisor of three";
+    omni.settled(&submitted.query_id).await;
     let read = read_over_the_wire(&omni, case, &submitted.query_id, None, None).await;
     let expected = vec![row(&[("ratio", "2")])];
     assert_eq!(

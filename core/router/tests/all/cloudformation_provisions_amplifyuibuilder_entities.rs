@@ -497,10 +497,16 @@ fn rows() -> Vec<Row> {
                         "name": "RoundTripComponent",
                         "componentType": "Button",
                         "schemaVersion": "1.0",
+                        // Every reported `ComponentProperty` carries its `bindings` map and
+                        // its `concat` list, empty where the declaration stated neither — the
+                        // component's half of what the theme values above state with their
+                        // empty `children` lists.
                         "properties": {
-                            "label": {"value": "Save"},
+                            "label": {"value": "Save", "bindings": {}, "concat": []},
                             "model": {
-                                "bindingProperties": {"property": "item", "field": "title"}
+                                "bindingProperties": {"property": "item", "field": "title"},
+                                "bindings": {},
+                                "concat": []
                             }
                         },
                         "overrides": {"Button": {"fontWeight": "bold"}},
@@ -512,12 +518,20 @@ fn rows() -> Vec<Row> {
                         "children": [{
                             "componentType": "Text",
                             "name": "Caption",
-                            "properties": {"label": {"value": "Saves the item"}}
+                            "properties": {
+                                "label": {
+                                    "value": "Saves the item",
+                                    "bindings": {},
+                                    "concat": []
+                                }
+                            }
                         }],
                         "events": {
                             "onClick": {
                                 "action": "Amplify.Navigation",
-                                "parameters": {"anchor": {"value": "#top"}}
+                                "parameters": {
+                                    "anchor": {"value": "#top", "bindings": {}, "concat": []}
+                                }
                             }
                         }
                     }),

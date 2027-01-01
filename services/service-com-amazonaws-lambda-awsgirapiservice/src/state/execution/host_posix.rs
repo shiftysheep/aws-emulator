@@ -99,10 +99,12 @@ pub(crate) mod module {
         named.call((), vm)
     }
 
-    /// The process id a run sees. One run is one invocation, so it is a constant.
+    /// The process id a run sees. One run is one invocation, so it is a constant: the id the
+    /// environment's own process reports ([`super::super::guest_child_process`]), which is the
+    /// same id a node runtime's `process.pid` carries.
     #[pyfunction]
     fn getpid() -> i32 {
-        1
+        i32::try_from(super::super::guest_child_process::ENVIRONMENT_PROCESS_ID).unwrap_or(1)
     }
 
     /// What the EXECUTION ENVIRONMENT this run is in is, as a POSIX `uname` answers it.

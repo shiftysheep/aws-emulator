@@ -968,8 +968,7 @@ const REFUSED: &[Refused] = &[
         stack_name: "mwaa-environment-bad-fleet",
         name: "airflow-bad-fleet",
         properties: inverted_fleet_properties,
-        sentence: "The minimum number of workers you specify must be less than, or equal to, \
-                   the maximum.",
+        sentence: "MinWorkers must be less than or equal to MaxWorkers.",
     },
 ];
 

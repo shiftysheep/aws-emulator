@@ -563,7 +563,7 @@ async fn delete(router: &MultiServiceRouter, kind: Kind, list_id: &str) -> Strin
 
 /// The tag set `arn` carries, read through `ListTagsForResource`: the tags when
 /// the ARN resolves, the refusal when it resolves to nothing — which is how the
-/// ARN-keyed tag index is observed from the wire.
+/// tags held on a list's record are observed from the wire.
 async fn tags_of(router: &MultiServiceRouter, arn: &str) -> String {
     let (status, code, pairs) = list_tags(router, arn).await;
     if status == 200 {
@@ -585,7 +585,7 @@ fn stored(engine: &Arc<engine::InMemoryEngine>, kind: Kind, list_id: &str) -> St
 /// Walk ONE list collection through the whole namespaced-list store rule: read
 /// the row's managed and customer list in each namespace, then delete each of
 /// them, then delete the customer one again — observing, at every step, the wire
-/// answer, what the store still holds and what the ARN-keyed tag index still
+/// answer, what the store still holds and what tags the list's ARN still
 /// carries.
 ///
 /// The observations name no id, ARN or projection of the collection they were

@@ -190,7 +190,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `page_size` above only bounds the work and the response size.
         let reported_max_items = input.max_items.unwrap_or(DEFAULT_PAGE_SIZE);
         // `Marker` is the id of the LAST health check the previous page served, so this page
-        // resumes after it ([`page_marker`]), and the response echoes it verbatim.
+        // resumes after it ([`page_marker`]), and the response echoes it verbatim. A marker
+        // naming no health check of this listing identifies no page of it and is refused
+        // there.
         let marker = input.marker.clone().unwrap_or_default();
 
         // A pure read: nothing below writes to the store.
@@ -204,7 +206,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .health_checks
                 .values()
                 .map(|check| (check.id.clone(), check));
-            let served = marked_page(matching, &marker, page_size as usize);
+            let served = marked_page(matching, &marker, page_size as usize)
+                .map_err(ListHealthChecksErrorModeled::InvalidInput)?;
             MarkedPage {
                 items: served.items.into_iter().cloned().collect::<Vec<_>>(),
                 next_marker: served.next_marker,

@@ -790,7 +790,7 @@ async fn synced_at_makes_the_list_an_incremental_sync() {
 
     let mut body = scope.list_body();
     body["SyncedAt"] = json!(synced_at);
-    let (status, answer) = list(&router, body.clone()).await;
+    let (status, answer) = list(&router, body).await;
     assert_eq!(status, 200, "expected 200, got {status} with {answer:?}");
     assert_eq!(
         answer["Changed"].as_bool(),
@@ -814,7 +814,13 @@ async fn synced_at_makes_the_list_an_incremental_sync() {
         "expected the create in the same scope to answer 200, got {status} with {answer:?}"
     );
 
-    let (status, answer) = list(&router, body).await;
+    // Synced from BEFORE that create: this service states a sync watermark at whole-second
+    // resolution, so a caller whose watermark is the second the create fell in is one the
+    // service cannot tell from a caller that was already served it — the sync that predates the
+    // write is the second before it.
+    let mut before_the_create = scope.list_body();
+    before_the_create["SyncedAt"] = json!(synced_at - 1.0);
+    let (status, answer) = list(&router, before_the_create).await;
     assert_eq!(status, 200, "expected 200, got {status} with {answer:?}");
     assert_eq!(
         answer["Changed"].as_bool(),

@@ -229,6 +229,45 @@ impl Cloud {
         (arn, secret_arn)
     }
 
+    /// Create a cluster whose master password the REQUEST SUPPLIES, with its Data API
+    /// endpoint on and a writer serving it, and answer its ARN.
+    ///
+    /// Such a cluster publishes no `MasterUserSecret`: no AWS API ever answers a master
+    /// password a request supplied, so nothing the Data API can ask holds the credential of
+    /// that login. That is the position a suite needs when it drives SEVERAL logins of the
+    /// same user — on a cluster whose password the control plane DOES publish, only the one
+    /// login it publishes is authenticated.
+    pub(crate) async fn create_cluster_with_a_supplied_password(
+        &self,
+        identifier: &str,
+        engine: &str,
+    ) -> String {
+        let created = self
+            .rds()
+            .create_db_cluster()
+            .db_cluster_identifier(identifier)
+            .engine(engine)
+            .master_username(MASTER_USER)
+            .master_user_password("Supplied-Pw0rd!")
+            .database_name(DATABASE)
+            .enable_http_endpoint(true)
+            .send()
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "CreateDBCluster {identifier} must be served: {}",
+                    aws_smithy_types::error::display::DisplayErrorContext(&error)
+                )
+            });
+        let arn = created
+            .db_cluster()
+            .and_then(aws_sdk_rds::types::DbCluster::db_cluster_arn)
+            .unwrap_or_else(|| panic!("a created cluster carries its ARN"))
+            .to_string();
+        self.add_writer(identifier, engine).await;
+        arn
+    }
+
     /// Add the cluster's writer DB instance, as a Data API caller does before it runs
     /// anything: `db.serverless` is the class an Aurora Serverless v2 member is created
     /// with (`CreateDBInstance$DBInstanceClass`).
@@ -278,6 +317,51 @@ impl Cloud {
             .arn()
             .unwrap_or_else(|| panic!("a created secret carries its ARN"))
             .to_string()
+    }
+
+    /// The PASSWORD the secret `secret_arn` holds, read through Secrets Manager's own
+    /// `GetSecretValue`.
+    ///
+    /// What a suite needs it for: the Data API authenticates the credentials a call's secret
+    /// carries against the cluster's own login, and the only credential the control plane
+    /// publishes for that login is the secret RDS manages for it — so a secret of a suite's
+    /// own is the cluster's login exactly when it carries the password held in THAT secret.
+    pub(crate) async fn held_password(&self, secret_arn: &str) -> String {
+        let value = self
+            .secrets()
+            .get_secret_value()
+            .secret_id(secret_arn)
+            .send()
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "GetSecretValue {secret_arn} must be served: {}",
+                    aws_smithy_types::error::display::DisplayErrorContext(&error)
+                )
+            })
+            .secret_string()
+            .unwrap_or_else(|| panic!("the managed secret holds a value"))
+            .to_string();
+        let held: Value = serde_json::from_str(&value).expect("the managed secret holds a login");
+        held["password"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the managed secret holds a password: {held}"))
+            .to_string()
+    }
+
+    /// A secret holding the cluster's master user with the password that cluster's own
+    /// managed secret holds — a login of the suite's own that the cluster authenticates.
+    pub(crate) async fn create_secret_for_the_login(
+        &self,
+        name: &str,
+        managed_secret_arn: &str,
+    ) -> String {
+        let password = self.held_password(managed_secret_arn).await;
+        self.create_secret_holding(
+            name,
+            &json!({"username": MASTER_USER, "password": password}).to_string(),
+        )
+        .await
     }
 
     /// One Data API call, signed with `access_key_id` — what names the principal the
@@ -738,18 +822,38 @@ async fn each_single_fault_of_one_call_has_its_own_modelled_class() {
 }
 
 /// RULE: the Data API authenticates to the database with the credentials the secret
-/// holds, so a secret whose user the cluster does not have is refused by the DATABASE:
-/// HTTP 400 `DatabaseErrorException` carrying the engine's own access-denied diagnostic —
-/// the user it tried, the address the Data API connected from, whether a password was
-/// supplied, and the engine's error code and SQL state for an authentication failure.
+/// holds, so a secret that is not the cluster's own login is refused by the DATABASE:
+/// HTTP 400 `DatabaseErrorException` carrying the authentication diagnostic of the engine
+/// the cluster RUNS — which, for an Aurora PostgreSQL cluster, names the user the login
+/// tried and the SQL state of an invalid password, and says nothing about which half of the
+/// credentials was wrong.
 ///
-/// The rows differ along WHOSE credentials the secret holds: the cluster's own master
-/// user (which logs in), another user, and the master user's name in another case.
+/// The rows differ along WHAT the secret holds: the cluster's own master user with the
+/// password the control plane holds for it (in the secret RDS manages and in a secret of the
+/// caller's own, both of which log in), that user with another password, with the password in
+/// another case and with no password at all, another user, and the master user's name in
+/// another case.
 #[tokio::test]
 async fn credentials_that_are_not_the_clusters_are_refused_by_the_database() {
     let cloud = Cloud::new();
     let (cluster, managed) = cloud.create_cluster("login-cluster", true).await;
-    let own = cloud.create_secret("own-credentials", MASTER_USER).await;
+    let own = cloud
+        .create_secret_for_the_login("own-credentials", &managed)
+        .await;
+    let other_password = cloud.create_secret("other-password", MASTER_USER).await;
+    let held = cloud.held_password(&managed).await;
+    let cased_password = cloud
+        .create_secret_holding(
+            "cased-password",
+            &json!({"username": MASTER_USER, "password": held.to_uppercase()}).to_string(),
+        )
+        .await;
+    let no_password = cloud
+        .create_secret_holding(
+            "blank-password",
+            &json!({"username": MASTER_USER, "password": ""}).to_string(),
+        )
+        .await;
     let stranger = cloud.create_secret("other-credentials", "nobody").await;
     let other_case = cloud
         .create_secret("cased-credentials", &MASTER_USER.to_uppercase())
@@ -758,16 +862,31 @@ async fn credentials_that_are_not_the_clusters_are_refused_by_the_database() {
     // (case, the secret the call carries, the refusal it is answered with)
     let rows: Vec<(&str, String, Option<String>)> = vec![
         ("the secret RDS manages for the cluster", managed, None),
-        ("a secret holding the cluster's master user", own, None),
+        ("a secret holding the cluster's own login", own, None),
+        (
+            "a secret holding the cluster's user with another password",
+            other_password,
+            Some(authentication_failed(MASTER_USER)),
+        ),
+        (
+            "a secret holding the password in another case",
+            cased_password,
+            Some(authentication_failed(MASTER_USER)),
+        ),
+        (
+            "a secret holding no password at all",
+            no_password,
+            Some(authentication_failed(MASTER_USER)),
+        ),
         (
             "a secret holding another user",
             stranger,
-            Some(access_denied("nobody", true)),
+            Some(authentication_failed("nobody")),
         ),
         (
             "a secret holding the master user's name in another case",
             other_case,
-            Some(access_denied(&MASTER_USER.to_uppercase(), true)),
+            Some(authentication_failed(&MASTER_USER.to_uppercase())),
         ),
     ];
     for (case, secret_arn, refusal) in rows {
@@ -798,21 +917,17 @@ async fn credentials_that_are_not_the_clusters_are_refused_by_the_database() {
                 assert_eq!(
                     message(&body),
                     expected,
-                    "case {case}: expected the engine's access-denied diagnostic, got {body}"
+                    "case {case}: expected the engine's authentication diagnostic, got {body}"
                 );
             }
         }
     }
 }
 
-/// The engine's own diagnostic for a login it has no user for, as the Data API passes it
-/// through.
-fn access_denied(user: &str, with_password: bool) -> String {
-    format!(
-        "Access denied for user '{user}'@'127.0.0.1' (using password: {}); Error code: 1045; \
-         SQLState: 28000",
-        if with_password { "YES" } else { "NO" }
-    )
+/// The diagnostic an Aurora PostgreSQL cluster words a login it did not authenticate with,
+/// as the Data API passes it through: the user the login tried is its only variable part.
+pub(crate) fn authentication_failed(user: &str) -> String {
+    format!("ERROR: password authentication failed for user \"{user}\"; SQLState: 28P01")
 }
 
 /// RULE: every operation of this service evaluates the identity-based IAM policies in

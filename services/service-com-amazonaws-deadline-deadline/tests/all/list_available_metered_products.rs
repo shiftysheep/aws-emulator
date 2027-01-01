@@ -48,14 +48,27 @@ const MAX_BOUNDED_STRING: usize = 64;
 /// not the bare application name.
 const FAMILY_PREFIX: &str = "product-";
 
+/// One group of applications one vendor publishes beside each other: each of them as
+/// (application, vendor, licence port), and a release every one of them offers.
+type SideBySide = (
+    &'static [(&'static str, &'static str, i64)],
+    &'static [&'static str],
+);
+
 /// Every row this service publishes for metering, in the order it publishes them: the
 /// product id, the family it reports, the vendor that publishes the application, and the
 /// licence-server port its licence client dials. Stated here BY VALUE rather than read out
 /// of the crate's own catalog, so this suite disagrees with a wrong row instead of
-/// repeating it, and spans what the catalog generalises over: six vendors, a release
+/// repeating it, and spans what the catalog generalises over: five vendors, a release
 /// numbered by its vendor as a plain number, as a `<major>.<minor>` number and as a year,
-/// families offered for one release and for several, six ports, and a publication order
+/// families offered for one release and for several, eleven ports, and a publication order
 /// that is not the alphabetical order of the product ids.
+///
+/// Source: the applications, releases and licence-server ports AWS Deadline Cloud publishes
+/// for usage-based licensing (the catalog `crate::state::AVAILABLE_METERED_PRODUCT_FAMILIES`
+/// cites), which the model does not state — `MeteredProductSummary` fixes only each row's
+/// four members and their constraints
+/// (`smithy_query(query="shape", shape="MeteredProductSummary")`).
 const PUBLISHED: &[(&str, &str, &str, i64)] = &[
     ("nuke-13", "product-nuke", "foundry", 6101),
     ("nuke-14", "product-nuke", "foundry", 6101),
@@ -86,13 +99,15 @@ const PUBLISHED: &[(&str, &str, &str, i64)] = &[
     ("mantra-20.5", "product-mantra", "sidefx", 1717),
     ("mantra-21.0", "product-mantra", "sidefx", 1717),
     ("mantra-22.0", "product-mantra", "sidefx", 1717),
-    ("3dsmax-2024", "product-3dsmax", "autodesk", 2702),
-    ("3dsmax-2025", "product-3dsmax", "autodesk", 2702),
-    ("cinema4d-2024", "product-cinema4d", "maxon", 5057),
-    ("cinema4d-2025", "product-cinema4d", "maxon", 5057),
-    ("katana-7", "product-katana", "foundry", 6101),
-    ("redshift-3.5", "product-redshift", "maxon", 5054),
-    ("vray-6", "product-vray", "chaos", 30304),
+    ("3dsmax-2025", "product-3dsmax", "autodesk", 2704),
+    ("3dsmax-2026", "product-3dsmax", "autodesk", 2704),
+    ("redshift-2025", "product-redshift", "maxon", 7054),
+    ("redshift-2026", "product-redshift", "maxon", 7054),
+    ("redshift-2027", "product-redshift", "maxon", 7054),
+    ("cinema4d-2025", "product-cinema4d", "maxon", 7057),
+    ("cinema4d-2026", "product-cinema4d", "maxon", 7057),
+    ("cinema4d-2027", "product-cinema4d", "maxon", 7057),
+    ("redgiant-2025", "product-redgiant", "maxon", 7055),
     ("vray-7", "product-vray", "chaos", 30304),
 ];
 
@@ -295,6 +310,20 @@ async fn every_release_of_an_application_is_listed_under_its_family_and_its_one_
         ("mantra-21", false),
         ("maya-2027", true),
         ("maya-20", false),
+        // The releases of each family are the ones the service offers for it, so a release
+        // short of its line is published and one outside it is not — including an older
+        // numbering a vendor has left behind (Maxon numbers Redshift and Cinema 4D by year).
+        ("3dsmax-2026", true),
+        ("3dsmax-2024", false),
+        ("redshift-2025", true),
+        ("redshift-2027", true),
+        ("redshift-3.5", false),
+        ("cinema4d-2027", true),
+        ("cinema4d-2024", false),
+        ("redgiant-2025", true),
+        ("redgiant-2026", false),
+        ("vray-7", true),
+        ("vray-6", false),
     ];
     for (product_id, want) in expected {
         let found = listed.iter().any(|listed| listed == product_id);
@@ -319,46 +348,65 @@ async fn applications_published_side_by_side_are_separate_families_on_separate_p
 
     // The rule: an application a vendor publishes beside another one of its applications is
     // its own family — its own licence port and its own release line — so a client that
-    // discovers one of them never configures another's port for it. The rows are the
-    // applications one vendor publishes beside each other (a host application and each
-    // renderer published with it), looked up by release numbers all of them publish, so a
+    // discovers one of them never configures another's port for it. The rows are the groups
+    // of applications one vendor publishes beside each other (a host application and each
+    // renderer published with it, and the renderers one vendor licenses on neighbouring
+    // ports), looked up by release numbers every application of the group publishes, so a
     // listing that confused two of them would report the other's port.
-    let side_by_side: &[(&str, &str, i64)] = &[
-        ("houdini", "sidefx", 1715),
-        ("karma", "sidefx", 1716),
-        ("mantra", "sidefx", 1717),
+    let groups: &[SideBySide] = &[
+        (
+            &[
+                ("houdini", "sidefx", 1715),
+                ("karma", "sidefx", 1716),
+                ("mantra", "sidefx", 1717),
+            ],
+            &["19.5", "20.0", "20.5", "21.0", "22.0"],
+        ),
+        (
+            &[
+                ("redshift", "maxon", 7054),
+                ("redgiant", "maxon", 7055),
+                ("cinema4d", "maxon", 7057),
+            ],
+            &["2025"],
+        ),
+        (
+            &[("maya", "autodesk", 2702), ("3dsmax", "autodesk", 2704)],
+            &["2025", "2026"],
+        ),
     ];
-    let shared_releases: &[&str] = &["19.5", "20.0", "20.5", "21.0", "22.0"];
 
-    let mut ports: Vec<i64> = Vec::new();
-    for (application, vendor, port) in side_by_side {
-        for release in shared_releases {
-            let case = format!("{application}-{release}");
-            let row = items
-                .iter()
-                .find(|item| string_at(item, "productId") == case)
-                .unwrap_or_else(|| {
-                    panic!("case {case:?}: expected the listing to publish this release, got {body}")
-                });
-            assert_eq!(
-                (
-                    string_at(row, "family"),
-                    string_at(row, "vendor"),
-                    row.get("port").and_then(Value::as_i64).unwrap_or_default(),
-                ),
-                (
-                    format!("{FAMILY_PREFIX}{application}"),
-                    (*vendor).to_string(),
-                    *port
-                ),
-                "case {case:?}: expected its own family on port {port}, got {row}"
+    for (side_by_side, shared_releases) in groups {
+        let mut ports: Vec<i64> = Vec::new();
+        for (application, vendor, port) in *side_by_side {
+            for release in *shared_releases {
+                let case = format!("{application}-{release}");
+                let row = items
+                    .iter()
+                    .find(|item| string_at(item, "productId") == case)
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: expected the listing to publish this release, got {body}")
+                    });
+                assert_eq!(
+                    (
+                        string_at(row, "family"),
+                        string_at(row, "vendor"),
+                        row.get("port").and_then(Value::as_i64).unwrap_or_default(),
+                    ),
+                    (
+                        format!("{FAMILY_PREFIX}{application}"),
+                        (*vendor).to_string(),
+                        *port
+                    ),
+                    "case {case:?}: expected its own family on port {port}, got {row}"
+                );
+            }
+            assert!(
+                !ports.contains(port),
+                "case {application:?}: expected its own licence port, got {port} twice"
             );
+            ports.push(*port);
         }
-        assert!(
-            !ports.contains(port),
-            "case {application:?}: expected its own licence port, got {port} twice"
-        );
-        ports.push(*port);
     }
 }
 

@@ -542,7 +542,7 @@ const RETAIL_MAC_KEY_BYTES: usize = 16;
 /// * `CMAC` — the CMAC of the key's own block cipher (AES or Triple DES).
 /// * `HMAC` — the HMAC of the hash the key's algorithm selects.
 /// * `HMAC_SHA224` / `HMAC_SHA256` / `HMAC_SHA384` / `HMAC_SHA512` — the HMAC of the
-///   named hash, which the key's algorithm has to be the key for.
+///   named hash, over the material of a key that selects no hash of its own.
 pub fn generate_mac(
     algorithm: &str,
     key_algorithm: &str,
@@ -580,6 +580,24 @@ fn wrong_key(algorithm: &str, key_algorithm: &str) -> MacRefusal {
     ))
 }
 
+/// The `KeyAlgorithm` values of a key that carries a hash of its OWN: the algorithms a
+/// key whose material is an HMAC secret is created under, and the ones the `HMAC` MAC
+/// algorithm takes its hash from — "the hash algorithm is the one set by the key"
+/// (`MacAttributes$Algorithm`).
+const HASH_SELECTING_KEY_ALGORITHMS: &[&str] = &[
+    "HMAC_SHA224",
+    "HMAC_SHA256",
+    "HMAC_SHA384",
+    "HMAC_SHA512",
+];
+
+/// The `KeyAlgorithm` values an explicit `HMAC_SHA*` MAC algorithm is computed under:
+/// "the key algorithm must be `TDES_2KEY`, `TDES_3KEY`, `AES_128`, `AES_192`, or
+/// `AES_256`" (`MacAttributes$Algorithm`) — the keys that carry no hash of their own, so
+/// the MAC algorithm is what names the hash.
+const NAMED_HASH_KEY_ALGORITHMS: &[&str] =
+    &["TDES_2KEY", "TDES_3KEY", "AES_128", "AES_192", "AES_256"];
+
 /// The `KeyAlgorithm` values the modelled `MacAlgorithm` `algorithm` is computed under,
 /// or `None` when the algorithm names no computation here.
 ///
@@ -592,21 +610,41 @@ fn mac_key_algorithms(algorithm: &str) -> Option<&'static [&'static str]> {
         "ISO9797_ALGORITHM1" | "ISO9797_ALGORITHM3" => &["TDES_2KEY", "TDES_3KEY"],
         // CMAC is defined for the algorithms that name a block cipher.
         "CMAC" => &["AES_128", "AES_192", "AES_256", "TDES_2KEY", "TDES_3KEY"],
-        // `HMAC` names whichever hash the KEY selects, so any HMAC key computes it.
-        "HMAC" => &[
-            "HMAC_SHA224",
-            "HMAC_SHA256",
-            "HMAC_SHA384",
-            "HMAC_SHA512",
-        ],
-        // An explicit `HMAC_SHA*` names a hash itself, and has to name the one the key
-        // selects.
-        "HMAC_SHA224" => &["HMAC_SHA224"],
-        "HMAC_SHA256" => &["HMAC_SHA256"],
-        "HMAC_SHA384" => &["HMAC_SHA384"],
-        "HMAC_SHA512" => &["HMAC_SHA512"],
+        // `HMAC` names whichever hash the KEY selects, so a key that selects one computes
+        // it.
+        "HMAC" => HASH_SELECTING_KEY_ALGORITHMS,
+        // An explicit `HMAC_SHA*` names the hash ITSELF, so it is computed under a key
+        // that selects none: "You cannot use these values with an HMAC_SHA* key; use HMAC
+        // instead" (`MacAttributes$Algorithm`).
+        "HMAC_SHA224" | "HMAC_SHA256" | "HMAC_SHA384" | "HMAC_SHA512" => {
+            NAMED_HASH_KEY_ALGORITHMS
+        }
         _ => return None,
     })
+}
+
+/// Whether the modelled `MacAlgorithm` `algorithm` names its own hash, which the
+/// `HMAC_SHA*` values do and `HMAC` does not.
+fn names_its_own_hash(algorithm: &str) -> bool {
+    matches!(
+        algorithm,
+        "HMAC_SHA224" | "HMAC_SHA256" | "HMAC_SHA384" | "HMAC_SHA512"
+    )
+}
+
+/// Refuse an explicit `HMAC_SHA*` MAC algorithm asked for under a key that carries a hash
+/// of its own, as AWS words that refusal: the MAC algorithm the REQUEST named, the
+/// `KeyAlgorithm` the resolved key reports, and the remediation the member's own
+/// documentation gives for this pair — the `HMAC` algorithm, under which the key's hash is
+/// the one that runs.
+///
+/// Nothing of the key's identity appears in it: its ARN is a per-run value AWS's sentence
+/// does not carry.
+fn hash_selecting_key(algorithm: &str, key_algorithm: &str) -> MacRefusal {
+    MacRefusal::Invalid(format!(
+        "Invalid MacAlgorithm {algorithm} used with KeyAlgorithm {key_algorithm}. \
+         Please use HMAC Key with 'HMAC' MacAlgorithm."
+    ))
 }
 
 /// Whether the key `key_algorithm` names may compute the MAC `algorithm` names.
@@ -619,9 +657,17 @@ fn mac_key_algorithms(algorithm: &str) -> Option<&'static [&'static str]> {
 /// algorithm it does not implement rather than as a key that cannot perform it.
 pub fn mac_key_check(algorithm: &str, key_algorithm: &str) -> Result<(), MacRefusal> {
     match mac_key_algorithms(algorithm) {
-        Some(admitted) if !admitted.contains(&key_algorithm) => {
-            Err(wrong_key(algorithm, key_algorithm))
-        }
+        Some(admitted) if !admitted.contains(&key_algorithm) => Err(
+            // A hash named twice — once by the MAC algorithm, once by the key — is the
+            // one pair the documentation answers with a remediation of its own, so it is
+            // worded as that pair rather than as a key of the wrong kind.
+            if names_its_own_hash(algorithm) && HASH_SELECTING_KEY_ALGORITHMS.contains(&key_algorithm)
+            {
+                hash_selecting_key(algorithm, key_algorithm)
+            } else {
+                wrong_key(algorithm, key_algorithm)
+            },
+        ),
         _ => Ok(()),
     }
 }
@@ -703,11 +749,12 @@ fn cmac(key_algorithm: &str, material: &[u8], message: &[u8]) -> Result<Vec<u8>,
     mac.ok_or_else(|| unusable_material("CMAC", key_algorithm))
 }
 
-/// The HMAC of the hash the key's algorithm selects.
+/// The HMAC of the hash the request names, under the key's own working material.
 ///
-/// `HMAC` names whichever hash the KEY selects — "the hash selected at key creation",
-/// as the control plane's `KeyCheckValueAlgorithm` documentation puts it — while an
-/// explicit `HMAC_SHA*` names a hash itself, and has to name the one the key selects.
+/// WHICH hash runs is what the MAC algorithm decides: `HMAC` names whichever hash the KEY
+/// selects — "the hash selected at key creation", as the control plane's
+/// `KeyCheckValueAlgorithm` documentation puts it — while an explicit `HMAC_SHA*` names
+/// the hash itself, and runs over the material of a key that selects none.
 fn hmac(
     algorithm: &str,
     key_algorithm: &str,
@@ -715,7 +762,12 @@ fn hmac(
     message: &[u8],
 ) -> Result<Vec<u8>, MacRefusal> {
     mac_key_check(algorithm, key_algorithm)?;
-    let mac = match key_algorithm {
+    let hash = if names_its_own_hash(algorithm) {
+        algorithm
+    } else {
+        key_algorithm
+    };
+    let mac = match hash {
         "HMAC_SHA224" => <Hmac<Sha224> as Mac>::new_from_slice(material)
             .ok()
             .map(|mac| mac.chain_update(message).finalize().into_bytes().to_vec()),
@@ -1022,6 +1074,7 @@ mod tests {
     #[test]
     fn a_mac_is_refused_for_a_key_that_cannot_compute_it() {
         let aes = working_material("AES_128", "arn:mac", "A1B2C3").expect("material");
+        let hmac_key = working_material("HMAC_SHA256", "arn:hmac", "A1B2C3").expect("material");
         assert!(
             matches!(
                 generate_mac("ISO9797_ALGORITHM1", "AES_128", &aes, b"00"),
@@ -1031,10 +1084,17 @@ mod tests {
         );
         assert!(
             matches!(
-                generate_mac("HMAC_SHA256", "AES_128", &aes, b"00"),
+                generate_mac("HMAC", "AES_128", &aes, b"00"),
                 Err(MacRefusal::Invalid(_))
             ),
-            "an AES key computes no HMAC"
+            "a key that selects no hash computes no HMAC of the hash it selects"
+        );
+        assert!(
+            matches!(
+                generate_mac("HMAC_SHA256", "HMAC_SHA256", &hmac_key, b"00"),
+                Err(MacRefusal::Invalid(_))
+            ),
+            "a key that selects its own hash takes the HMAC algorithm, not a named hash"
         );
         assert!(
             matches!(

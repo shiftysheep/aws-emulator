@@ -179,8 +179,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &stored,
             ::std::time::SystemTime::now(),
         );
+        // The locator follows that same reading of the content: an upload whose content is
+        // stored publishes the address that READS the object back, so what the report hands
+        // out is a locator for the request a client now has to make of it.
+        let locator = crate::state::upload_content::published_upload_url(ctx, &record, &stored);
         Ok(GetUploadOutput {
-            upload: Some(record.to_upload(&processing)),
+            upload: Some(record.to_upload(&processing, locator)),
         })
     }
 }

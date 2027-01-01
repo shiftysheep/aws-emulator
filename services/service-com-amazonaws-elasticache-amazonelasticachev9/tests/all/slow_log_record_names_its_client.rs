@@ -19,9 +19,8 @@
 //! cache's own VPC that states the private address its traffic reaches the cache from (the
 //! vantage point an ElastiCache endpoint is reached from, which is what the code this emulator
 //! runs there opens a connection from), a SECOND such client at another address, and a client
-//! this server is told nothing about, which is what a connection the core accepted on the cache's
-//! own socket is (`vendor/server/src/listeners.rs` hands a handler a byte stream rather than a
-//! peer) — crossed with whether that connection NAMED itself with `CLIENT SETNAME`.
+//! this server is told nothing about, which is what a connection opened with no source stated is
+//! — crossed with whether that connection NAMED itself with `CLIENT SETNAME`.
 //!
 //! The delivered records are read back through CloudWatch Logs' OWN `FilterLogEvents`, because a
 //! log group is that service's resource and a record that never reached its store cannot pass
@@ -37,7 +36,7 @@ use ::std::net::SocketAddr;
 use ::serde_json::{json, Value};
 
 use crate::cache_cluster_lifecycle::{account_subnet_ids, subnet_group_params};
-use crate::cache_data_plane::{command, endpoint_of, open, open_in_vpc_from, Resp, Session};
+use crate::cache_data_plane::{command, endpoint_of, open_in_vpc_from, Resp, Session};
 use crate::cache_slow_log::{recording_parameter_group, EVERY_COMMAND};
 use crate::harness::{params, poll_until, Emulator, LOOK_AGAIN_AFTER, REGION, SETTLE_DEADLINE};
 use crate::slow_log_delivery_into_the_log_group::{asked_for, delivered as delivered_messages};
@@ -74,7 +73,7 @@ const JSON_FORMAT: &str = "json";
 struct Row {
     case: &'static str,
     /// The address the client STATES its traffic reaches the cache from, and `None` for a client
-    /// of this machine's own socket, which states none.
+    /// that states none.
     from: Option<&'static str>,
     /// What the connection calls itself with `CLIENT SETNAME`, and `None` for one that names
     /// itself not at all.
@@ -101,7 +100,7 @@ const ROWS: &[Row] = &[
         key: "record-client-second",
     },
     Row {
-        case: "a client of this machine's own socket, whose peer this server is not told",
+        case: "a client whose peer this server is not told, stating no address at all",
         from: None,
         named: None,
         key: "record-client-unnamed",
@@ -217,13 +216,11 @@ async fn served_cache(emulator: &Emulator) -> (String, String) {
 }
 
 /// Open the connection `row` is issued over: one through the register of the planes this emulator
-/// serves, stating the address the client reaches the cache from, for a client inside the VPC, and
-/// one over an ordinary socket of this machine for the client that states none.
+/// serves — the vantage point a cache endpoint is reached from — stating the address the client
+/// reaches the cache from, or stating none at all for the row whose client this server is told
+/// nothing about.
 async fn session_for(emulator: &Emulator, row: &Row, address: &str, port: &str) -> Session {
-    match row.from {
-        Some(_stated) => open_in_vpc_from(emulator, row.case, address, port, stated(row)).await,
-        None => open(row.case, address, port).await,
-    }
+    open_in_vpc_from(emulator, row.case, address, port, stated(row)).await
 }
 
 /// The records the log group holds, parsed as the configuration's `json` `LogFormat` renders them

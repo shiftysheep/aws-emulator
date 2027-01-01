@@ -64,11 +64,23 @@ mod functions_over_the_wire;
 #[path = "state/source_locations_over_the_wire.rs"]
 mod source_locations_over_the_wire;
 
+/// What the channel listing reports, and what it refuses, driven through the
+/// router with this service mounted on it.
+#[cfg(test)]
+#[path = "state/channel_listing_over_the_wire.rs"]
+mod channel_listing_over_the_wire;
+
 /// What a source create stores and what it refuses, driven through the router
 /// with this service mounted on it.
 #[cfg(test)]
 #[path = "state/source_create_over_the_wire.rs"]
 mod source_create_over_the_wire;
+
+/// How a request that addresses a playback configuration the account does not
+/// hold is refused, driven through the router with this service mounted on it.
+#[cfg(test)]
+#[path = "state/playback_configuration_miss_over_the_wire.rs"]
+mod playback_configuration_miss_over_the_wire;
 
 /// The number of playback configurations this emulator will hold at once.
 ///
@@ -393,15 +405,33 @@ impl ComAmazonawsMediatailorMediatailorState {
 /// through [`crate::scaffolded::Scaffolded::not_found`], the service's HTTP 404.
 pub const CHANNEL_NOT_FOUND_MESSAGE: &str = "The specified channel doesn't exist.";
 
-/// How this service states that `name` addresses no playback configuration this
-/// account holds.
+/// How the playback-configuration WRITE paths state that `name` addresses no
+/// playback configuration this account holds.
 ///
 /// Unlike the channel sentence this one DOES carry the name the request sent:
-/// fixed text around the `Name` / `PlaybackConfigurationName` the caller
-/// addressed. Every playback-configuration route that addresses a stored
-/// configuration by name answers a miss with it, as the service's HTTP 404.
+/// fixed text around the `PlaybackConfigurationName` the caller addressed. It is
+/// the sentence recorded for the log-configuration write's miss, and it is NOT
+/// the one the READ of a configuration answers
+/// ([`playback_configuration_read_not_found_message`]): MediaTailor words the
+/// same resource's miss differently per operation, so each route answers the
+/// sentence recorded for IT, as the service's HTTP 404.
 pub fn playback_configuration_not_found_message(name: &str) -> String {
     format!("PlaybackConfiguration {name} not found")
+}
+
+/// How the playback-configuration READ states that `name` addresses no playback
+/// configuration this account holds.
+///
+/// Two variable parts: the `Name` the caller addressed, and the account the
+/// configuration was looked for in — the caller's own, which is the account
+/// every resource of this emulator belongs to (`engine::EMULATOR_ACCOUNT_ID`),
+/// and which is how a caller tells "no such configuration in THIS account" from
+/// a lookup against another one. Returned as the service's HTTP 404.
+pub fn playback_configuration_read_not_found_message(name: &str) -> String {
+    format!(
+        "configuration {name} not found for awsAccountId: {}",
+        ::engine::EMULATOR_ACCOUNT_ID
+    )
 }
 
 /// How this service states that the ARN a request addresses names no resource
@@ -821,6 +851,51 @@ impl ChannelRecord {
                 log_types: Some(self.log_types.clone()),
             },
             time_shift_configuration,
+            audiences,
+        }
+    }
+
+    /// The stored channel as a LISTING reports it.
+    ///
+    /// `Channel` — the item `ListChannelsResponse$Items` carries — declares the
+    /// read's member set apart from `TimeShiftConfiguration`, which it does not
+    /// declare at all, and declares `Arn`, `ChannelName`, `ChannelState`,
+    /// `Outputs`, `PlaybackMode`, `Tier` and `LogConfiguration` REQUIRED
+    /// (`smithy_query(query="shape",shape="Channel")`). Every stored channel has
+    /// all seven, so they are rendered from the same record unwrapped, and the
+    /// rest is the read's rendering member for member — so what a listing
+    /// reports about a channel is what the read of that channel reports.
+    pub fn list_item(&self, stored_tags: HashMap<String, String>) -> Channel {
+        let DescribeChannelOutput {
+            arn,
+            channel_name,
+            channel_state,
+            creation_time,
+            filler_slate,
+            last_modified_time,
+            outputs,
+            playback_mode,
+            tags,
+            tier,
+            log_configuration,
+            // `Channel` declares no time-shift member, so the listing reports
+            // none: a caller reads a channel's time-shift configuration from
+            // the channel's own read.
+            time_shift_configuration: _,
+            audiences,
+        } = self.describe_output(stored_tags);
+        Channel {
+            arn: arn.unwrap_or_else(|| self.arn.clone()),
+            channel_name: channel_name.unwrap_or_else(|| self.name.clone()),
+            channel_state: channel_state.unwrap_or_else(|| self.channel_state.clone()),
+            creation_time,
+            filler_slate,
+            last_modified_time,
+            outputs: outputs.unwrap_or_default(),
+            playback_mode: playback_mode.unwrap_or_else(|| self.playback_mode.clone()),
+            tags,
+            tier: tier.unwrap_or_else(|| self.tier.clone()),
+            log_configuration,
             audiences,
         }
     }

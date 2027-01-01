@@ -7,10 +7,11 @@
 //! outside the alphabet the member is constrained to is refused with the
 //! constraint-violation template
 //! ([`crate::scaffolded::entity_set_id_constraint_rejection`]); an id of the right form
-//! that names no set at all — one no create minted, one minted under another detector
-//! and one a delete has already taken away
+//! that names no set the detector HOLDS — one no create minted, one minted under
+//! another detector and one whose delete has already been accepted
 //! — is refused with the family's own absence wording in the missing-resource class
-//! ([`crate::state::entity_set_not_found`]).
+//! ([`crate::state::entity_set_not_found`]), so nothing walks a deleted set back into
+//! service.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -229,12 +230,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An id the detector holds no set for is one absence, reported the
         // way BOTH entity-set families report it
         // ([`crate::state::entity_set_not_found`]) rather than as a claim about the
-        // value's form or its owner. A set a delete has already taken away is that
-        // same absence: the detector holds nothing for the id, so there is nothing for
-        // an update to write.
+        // value's form or its owner. A set a delete has already been accepted for is
+        // that same absence: it is no longer a set this detector HOLDS — the record
+        // that survives it is kept only so the read can report the deletion — so there
+        // is nothing for an update to write, and nothing walks a deleted set back into
+        // service.
         let set = detector
             .trusted_entity_sets
-            .get(&input.trusted_entity_set_id);
+            .get(&input.trusted_entity_set_id)
+            .filter(|set| !set.is_deleting());
         let Some(set) = set else {
             return Err(crate::state::entity_set_not_found());
         };

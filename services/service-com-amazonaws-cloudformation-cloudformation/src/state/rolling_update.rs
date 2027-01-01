@@ -38,6 +38,13 @@
 //! the batches the policy is written for, so a group of many instances replaced one at a time
 //! still reaches a terminal status rather than holding its stack in progress for ever.
 //!
+//! Both spans are this emulator's own, not AWS's: a client drives a deploy as a SEQUENCE of
+//! operations it blocks on in turn — the create, the group converging, then one update per
+//! revision — inside one wait of its own, and every one of them is paced by this service's clock
+//! ([`super::STATUS_TRANSITION_DELAY`]). A hold taken from the cadence a client reads a
+//! minutes-long AWS deploy on would spend that whole wait on a single batch, leaving the stack
+//! reporting its update in flight when the client gives up.
+//!
 //! This module is the MODEL of that: what the policy states ([`RollingUpdatePolicy`]), which
 //! of a deployment's resources carry one ([`declared`]), the state one replacement in flight
 //! is carried in ([`RollingUpdate`]) and the one step a pass of it owes
@@ -93,13 +100,21 @@ const DEFAULT_SIGNALLED_PAUSE_TIME: Duration = Duration::from_secs(300);
 
 /// How often a client WATCHING a deploy LOOKS at the group: the cadence a canary, a health
 /// check or a deployment gate reads `DescribeAutoScalingGroups` on while the stack reports its
-/// update in flight, which is seconds — a client watching a fleet being replaced over minutes
-/// looks on the order of ten.
+/// update in flight.
+///
+/// Taken from the deploy THIS emulator carries out rather than from the one AWS does: a client
+/// polls a deploy often enough to get several looks at it, and every operation of a deploy here
+/// is paced by this service's own clock — a stack's status moves on at
+/// [`super::STATUS_TRANSITION_DELAY`], so a whole deployment settles in seconds where AWS takes
+/// minutes, and a client reading one looks on that scale too. A cadence taken from the AWS deploy
+/// instead would make ONE batch of one update outlast the wait a client gives the whole flow
+/// (create, converge, update, each of which the client blocks on in turn), which is a stack that
+/// reaches no terminal status inside that wait.
 ///
 /// It is not a span this emulator waits: it is the measure one batch's hold
 /// ([`BATCH_REPLACEMENT`]) is taken from, and the whole replacement's budget
 /// ([`PACED_REPLACEMENT_WINDOW`]) with it.
-pub const WATCHER_LOOK_INTERVAL: Duration = Duration::from_secs(10);
+pub const WATCHER_LOOK_INTERVAL: Duration = Duration::from_secs(2);
 
 /// How many batches a replacement may take before the budget below starts cutting their holds
 /// short.
@@ -157,15 +172,16 @@ pub const BATCH_REPLACEMENT: Duration = WATCHER_LOOK_INTERVAL;
 pub const PACED_REPLACEMENT_WINDOW: Duration =
     Duration::from_secs(BATCH_REPLACEMENT.as_secs() * BATCHES_HELD_IN_FULL as u64);
 
-/// The SHORTEST one batch is held: the span this emulator gives a transition the CLOCK — rather
-/// than a caller — brings about, which is what one batch is (the composite of its instances
-/// leaving service, their replacements being launched and those coming into service).
+/// The SHORTEST one batch is held: a span of this emulator's own clock, which is what one batch
+/// is (the composite of its instances leaving service, their replacements being launched and
+/// those coming into service) — more than the span this service puts between a stack's statuses
+/// ([`super::STATUS_TRANSITION_DELAY`]), so the dip is a state a reader finds, and never zero.
 ///
 /// A replacement with more batches than the window has shares for is paced at this floor rather
 /// than at an ever smaller share of it, so the dip stays a state a reader can find however many
 /// instances the group holds — and such a replacement is the one case where the whole operation
 /// outlasts the window, exactly as a fleet of that size takes longer on AWS too.
-pub const MIN_BATCH_REPLACEMENT: Duration = Duration::from_secs(3);
+pub const MIN_BATCH_REPLACEMENT: Duration = Duration::from_secs(1);
 
 /// What one `AutoScalingRollingUpdate` states, with every member a declaration leaves out at
 /// the default that member documents.
@@ -208,7 +224,7 @@ impl RollingUpdatePolicy {
                 .and_then(|size| usize::try_from(size).ok())
                 .filter(|size| *size > 0)
                 .unwrap_or(DEFAULT_MAX_BATCH_SIZE),
-            min_instances_in_service: whole_number(policy.get("MinInstancesInService"))
+            min_instances_in_service: whole_number(policy.get(MIN_INSTANCES_IN_SERVICE))
                 .and_then(|size| usize::try_from(size).ok())
                 .unwrap_or(DEFAULT_MIN_INSTANCES_IN_SERVICE),
             min_successful_instances_percent: whole_number(
@@ -291,6 +307,48 @@ pub fn percentage_refusal(policies: &::serde_json::Value) -> Option<String> {
     )?;
     (!MIN_ACTIVE_INSTANCES_PERCENT_RANGE.contains(&stated))
         .then(min_active_instances_percent_out_of_range)
+}
+
+/// The member of this policy that states the COUNT of instances kept in service, and the group
+/// property it is held below: "the maximum size of the group" (`AutoScalingGroup$MaxSize`).
+const MIN_INSTANCES_IN_SERVICE: &str = "MinInstancesInService";
+const MAX_SIZE: &str = "MaxSize";
+
+/// What a group whose declared `MinInstancesInService` is not below its own `MaxSize` fails
+/// with, in the service's own words: the member, and the group property it has to be below —
+/// with nothing of the declaration interpolated into it, since the values are the caller's and
+/// the rule is the same sentence whatever it stated.
+#[must_use]
+pub fn min_instances_in_service_not_below_max_size() -> String {
+    format!("{MIN_INSTANCES_IN_SERVICE} must be less than the autoscaling group's {MAX_SIZE}")
+}
+
+/// Why CloudFormation refuses the batched replacement `policies` asks of a group declared with
+/// `max_size`, or `None` for one it accepts.
+///
+/// "`MinInstancesInService` … the minimum number of instances that must be in service within the
+/// Auto Scaling group while CloudFormation updates old instances. This value must be less than
+/// the `MaxSize` of the Auto Scaling group": a floor at or above the ceiling leaves the
+/// replacement nothing to work with — it may neither take an instance out of service, which
+/// would breach the floor, nor launch one first, which would breach `MaxSize` — so no update
+/// could be carried out under it and the group's update fails before the owning service is asked
+/// for anything, rather than being held until the batch runs out of time.
+///
+/// Judged only where BOTH are stated as whole numbers, exactly as [`percentage_refusal`] judges
+/// its own member: a declaration stating neither value this way states no floor to hold against a
+/// ceiling, and the reading is the same one the batching above makes of the policy's members.
+#[must_use]
+pub fn floor_refusal(
+    policies: &::serde_json::Value,
+    max_size: Option<&::serde_json::Value>,
+) -> Option<String> {
+    let floor = whole_number(
+        policies
+            .get(AUTOSCALING_ROLLING_UPDATE)?
+            .get(MIN_INSTANCES_IN_SERVICE),
+    )?;
+    let ceiling = whole_number(max_size)?;
+    (floor >= ceiling).then(min_instances_in_service_not_below_max_size)
 }
 
 /// `PauseTime` as the declaration states it — "in the ISO8601 duration format" — bounded by

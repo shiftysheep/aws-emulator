@@ -285,6 +285,36 @@ fn check_filter_expression_attribute_map(
     Ok(())
 }
 
+/// Hold the SIZE of every attribute name the VALUES a filtered export's criteria compare
+/// against carry to the bound on an attribute name — the rule of a `FilterSpecification` the
+/// EXPORT surface settles once the source table has been FOUND and ahead of that table's
+/// RECOVERY ([`crate::ops::export_table_to_point_in_time`] states where each rule is asked),
+/// because a name past the bound is settled by reading the name and names nothing of the
+/// table's continuous backups.
+///
+/// Each entry binds a token to a value a criterion compares a stored one against
+/// (`FilterSpecification$ExpressionAttributeValues`), and the attribute names that value
+/// carries INSIDE it — the keys of a map it holds — name members of the value itself, so they
+/// are held to the bound the model declares on an attribute name wherever the value stands
+/// ([`carried_attribute_name_size_refusal`]). The bound is the ONE rule of such a name that is
+/// a rule of the name itself; everything else a bound value is held to — a name of no bytes,
+/// the nesting it may reach, the members it may hold, the cap on what one request binds — is
+/// asked where this surface reads the criteria ([`StatedExportFilter::of`]). The sentence is
+/// this surface's own ([`stated_by_this_surface`]).
+pub fn check_export_filter_value_name_sizes(
+    stated: Option<&FilterSpecification>,
+) -> Result<(), RequestError> {
+    let Some(stated) = stated else {
+        return Ok(());
+    };
+    for (placeholder, value) in stated.expression_attribute_values.iter().flatten() {
+        if let Some(message) = carried_attribute_name_size_refusal(placeholder, value) {
+            return Err(stated_by_this_surface(RequestError::Validation(message)));
+        }
+    }
+    Ok(())
+}
+
 /// What one `FilterSpecification` STATES, read by the languages of the members it states its
 /// criteria in: everything about those criteria that the REQUEST alone decides.
 ///
@@ -341,7 +371,9 @@ impl StatedExportFilter {
     /// — in the order a read of the same table asks them in:
     ///
     /// * the VALUES the criteria compare against, held to the documented rules for their
-    ///   types exactly as a value a read compares against is;
+    ///   types exactly as a value a read compares against is — except the SIZE of the attribute
+    ///   names they carry, which the export surface has already asked ahead of the table's
+    ///   recovery check ([`check_export_filter_value_name_sizes`]);
     /// * each expression, read by the parser of the member it arrived in — so a text none of
     ///   those languages can read is refused before any item is selected;
     /// * both substitution tables, held to the expressions beside them: every token an
@@ -350,7 +382,10 @@ impl StatedExportFilter {
     /// The SIZE of each entry of the expression attribute map is settled before this, ahead of
     /// the table the request addressed ([`check_export_filter_entry_lengths`]): an entry no
     /// expression could write or resolve names nothing whichever expressions were sent beside
-    /// it, and nothing of any table.
+    /// it, and nothing of any table. The SIZE of the attribute names its VALUES carry is settled
+    /// before this too, ahead of that table's RECOVERY
+    /// ([`check_export_filter_value_name_sizes`]), and asked again here so this reading of the
+    /// criteria stands on its own.
     pub fn of(stated: Option<&FilterSpecification>) -> Result<Self, RequestError> {
         let Some(stated) = stated else {
             return Ok(Self::unfiltered());

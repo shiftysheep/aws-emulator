@@ -3,27 +3,31 @@
 //! Which wire error code this service answers a refused ARGUMENT under.
 //!
 //! THE RULE UNDER TEST: a request this service's handlers refuse because an argument it
-//! carries is invalid is answered under the error shape THIS service's model declares for
-//! that — `IllegalArgumentException`, "The request processing has an invalid argument",
-//! HTTP 400 (`smithy_query(query="shape", shape="IllegalArgumentException",
-//! model_path="services/service-com-amazonaws-arcregionswitch-arcregionswitch/smithy-model/com-amazonaws-arcregionswitch-arcregionswitch.json")`)
-//! — whichever operation the client called and whichever member earned the refusal, so a
-//! client branching on `__type` sees ONE code for one class of refusal.
+//! carries is invalid is answered at HTTP 400 under the code the REFUSING OPERATION's own
+//! model binds for that. `StartPlanExecution` is the one operation here whose model
+//! declares `IllegalArgumentException`, "The request processing has an invalid argument"
+//! (`smithy_query(query="digest",
+//! model_path="services/service-com-amazonaws-arcregionswitch-arcregionswitch/smithy-model/com-amazonaws-arcregionswitch-arcregionswitch.json")`),
+//! so it answers that shape; `CreatePlan`, `UpdatePlan` and `TagResource` declare no error
+//! shape for an invalid argument at all, so each of their refusals goes out under the code
+//! this service's request validation answers with, `ValidationException` — the same code
+//! the boundary validator and the shared page-marker refusal carry, so a client branching
+//! on `__type` sees ONE code for one class of refusal per operation.
 //!
 //! The rows span what the rule generalises over: the operation (a create, an update, a
-//! lifecycle call, five paginated reads), the kind of invalid argument (a Region a plan
-//! does not cover, a Region pair that names one Region twice, a tag key outside its
-//! modelled length, more tags than a plan carries, a pagination token the service never
-//! issued) and the member it arrives in (`primaryRegion`, `regions`, a trigger's
-//! `targetRegion`, a workflow's `workflowTargetRegion`, `tags`, `targetRegion`,
-//! `nextToken`).
+//! lifecycle call, a tagging call), the kind of invalid argument (a Region a plan does not
+//! cover, a Region pair that names one Region twice, a tag key outside its modelled length,
+//! more tags than a plan carries) and the member it arrives in (`primaryRegion`, `regions`,
+//! a trigger's `targetRegion`, a workflow's `workflowTargetRegion`, `tags`, `targetRegion`).
 //!
-//! The second test pins the line the rule stops at, so the one code is not simply every
-//! refusal's code: a value the MODEL's own constraints refuse never reaches a handler and
-//! carries the boundary validator's `ValidationException`, a plan the store does not hold
-//! is `ResourceNotFoundException`, and a call the addressed resource's own lifecycle has
-//! moved past is `IllegalStateException`. Each of those keeps the status ITS class carries
-//! too, which is why the rows state the status beside the code.
+//! The second test pins the line the rule stops at: a plan the store does not hold is
+//! `ResourceNotFoundException`, and a call the addressed resource's own lifecycle has moved
+//! past is `IllegalStateException`. A value the MODEL's own constraints refuse never
+//! reaches a handler and carries the boundary validator's `ValidationException`, and a page
+//! marker this service could not have issued is refused under that same validation code
+//! (see [`crate::pagination_token_refusal`]) — which is the code a handler's own argument
+//! refusal carries too. Each keeps the status ITS class carries, which is why the rows
+//! state the status beside the code.
 //!
 //! The request/response helpers are shared with [`crate::plan_lifecycle`]: every case
 //! drives the emulator through the same `MultiServiceRouter::dispatch` the router serves on
@@ -43,11 +47,16 @@ use crate::plan_lifecycle::{
 const PLAN_REGIONS: [&str; 2] = ["us-east-1", "us-west-2"];
 const UNCOVERED_REGION: &str = "eu-west-1";
 
-/// The code this service's model declares for a request carrying an invalid argument.
-const INVALID_ARGUMENT: &str = "IllegalArgumentException";
+/// The code this service answers a request its own validation will not act on with — what
+/// an operation whose model declares no shape for an invalid argument refuses one under.
+const VALIDATION: &str = "ValidationException";
 
-/// A `nextToken` no page of this service ever handed out: its tokens are positions inside a
-/// listing, and this is not one.
+/// The shape the model declares for an invalid argument, answered by the operations whose
+/// own model declares it — of the operations below, `StartPlanExecution` alone.
+const MODELLED_INVALID_ARGUMENT: &str = "IllegalArgumentException";
+
+/// A `nextToken` no page of this service ever handed out: its tokens are values it
+/// serialises itself, and this is not one.
 const UNISSUED_TOKEN: &str = "forged-page-token-never-issued";
 
 /// One trigger designating `region`, in the form `TriggerList`'s member takes
@@ -99,8 +108,9 @@ fn update_plan_request(arn: &str, break_one: impl FnOnce(&mut Value)) -> Value {
 }
 
 /// Every refusal of an invalid argument this service can be asked for from a store holding
-/// one plan: the case, the operation, and the request that earns it.
-fn invalid_argument_rows(arn: &str) -> Vec<(&'static str, &'static str, Value)> {
+/// one plan: the case, the operation, the request that earns it, and the code that
+/// operation's own model binds for it.
+fn invalid_argument_rows(arn: &str) -> Vec<(&'static str, &'static str, Value, &'static str)> {
     let too_long_key = "k".repeat(TAG_KEY_MAX_LENGTH + 1);
     vec![
         (
@@ -109,6 +119,7 @@ fn invalid_argument_rows(arn: &str) -> Vec<(&'static str, &'static str, Value)> 
             create_plan_request("uncovered-primary", |request| {
                 request["primaryRegion"] = json!(UNCOVERED_REGION);
             }),
+            VALIDATION,
         ),
         (
             "CreatePlan with a Region pair that names one Region twice",
@@ -116,6 +127,7 @@ fn invalid_argument_rows(arn: &str) -> Vec<(&'static str, &'static str, Value)> 
             create_plan_request("duplicate-pair", |request| {
                 request["regions"] = json!([PLAN_REGIONS[0], PLAN_REGIONS[0]]);
             }),
+            VALIDATION,
         ),
         (
             "CreatePlan with a trigger targeting a Region the plan does not cover",
@@ -123,6 +135,7 @@ fn invalid_argument_rows(arn: &str) -> Vec<(&'static str, &'static str, Value)> 
             create_plan_request("uncovered-trigger", |request| {
                 request["triggers"] = trigger_targeting(UNCOVERED_REGION);
             }),
+            VALIDATION,
         ),
         (
             "CreatePlan with a workflow targeting a Region the plan does not cover",
@@ -130,6 +143,7 @@ fn invalid_argument_rows(arn: &str) -> Vec<(&'static str, &'static str, Value)> 
             create_plan_request("uncovered-workflow", |request| {
                 request["workflows"] = workflow_targeting(UNCOVERED_REGION);
             }),
+            VALIDATION,
         ),
         (
             "CreatePlan with a tag key one character past its modelled length",
@@ -137,6 +151,7 @@ fn invalid_argument_rows(arn: &str) -> Vec<(&'static str, &'static str, Value)> 
             create_plan_request("long-tag-key", |request| {
                 request["tags"] = json!({ too_long_key.clone(): "value" });
             }),
+            VALIDATION,
         ),
         (
             "CreatePlan with one tag more than a plan carries",
@@ -144,6 +159,7 @@ fn invalid_argument_rows(arn: &str) -> Vec<(&'static str, &'static str, Value)> 
             create_plan_request("too-many-tags", |request| {
                 request["tags"] = bulk_tags(MAX_TAGS_PER_PLAN + 1);
             }),
+            VALIDATION,
         ),
         (
             "UpdatePlan with a workflow targeting a Region the plan does not cover",
@@ -151,53 +167,31 @@ fn invalid_argument_rows(arn: &str) -> Vec<(&'static str, &'static str, Value)> 
             update_plan_request(arn, |request| {
                 request["workflows"] = workflow_targeting(UNCOVERED_REGION);
             }),
+            VALIDATION,
         ),
         (
             "StartPlanExecution targeting a Region the plan does not cover",
             "StartPlanExecution",
             json!({"planArn": arn, "targetRegion": UNCOVERED_REGION, "action": "activate"}),
+            MODELLED_INVALID_ARGUMENT,
         ),
         (
             "TagResource with a tag key one character past its modelled length",
             "TagResource",
             json!({"arn": arn, "tags": { too_long_key.clone(): "value" }}),
-        ),
-        (
-            "ListPlans with a nextToken it never issued",
-            "ListPlans",
-            json!({"nextToken": UNISSUED_TOKEN}),
-        ),
-        (
-            "ListPlansInRegion with a nextToken it never issued",
-            "ListPlansInRegion",
-            json!({"nextToken": UNISSUED_TOKEN}),
-        ),
-        (
-            "ListPlanExecutions with a nextToken it never issued",
-            "ListPlanExecutions",
-            json!({"planArn": arn, "nextToken": UNISSUED_TOKEN}),
-        ),
-        (
-            "GetPlanEvaluationStatus with a nextToken it never issued",
-            "GetPlanEvaluationStatus",
-            json!({"planArn": arn, "nextToken": UNISSUED_TOKEN}),
-        ),
-        (
-            "ListServiceQuotaWarnings with a nextToken it never issued",
-            "ListServiceQuotaWarnings",
-            json!({"nextToken": UNISSUED_TOKEN}),
+            VALIDATION,
         ),
     ]
 }
 
-/// RULE: every refusal of an invalid argument carries HTTP 400 and the ONE code this
-/// service models for that, whichever operation and member earned it.
+/// RULE: every refusal of an invalid argument carries HTTP 400 and the code the refusing
+/// operation's own model binds for that, whichever member earned it.
 #[tokio::test]
-async fn every_refused_argument_carries_the_services_invalid_argument_code() {
+async fn every_refused_argument_carries_the_code_its_operation_binds() {
     let router = router();
     let arn = create_plan(&router, "argument-code", PLAN_REGIONS).await;
 
-    for (case, operation, request) in invalid_argument_rows(&arn) {
+    for (case, operation, request, expected_code) in invalid_argument_rows(&arn) {
         let (status, body) = call(&router, operation, &request).await;
         assert_eq!(
             status, 400,
@@ -205,8 +199,8 @@ async fn every_refused_argument_carries_the_services_invalid_argument_code() {
         );
         let code = error_code(&body);
         assert_eq!(
-            code, INVALID_ARGUMENT,
-            "case {case:?}: {operation} expected {INVALID_ARGUMENT}, got {code:?} in {body}"
+            code, expected_code,
+            "case {case:?}: {operation} expected {expected_code}, got {code:?} in {body}"
         );
         let message = error_message(&body);
         assert!(
@@ -256,9 +250,9 @@ async fn every_refused_argument_carries_the_services_invalid_argument_code() {
     );
 }
 
-/// RULE, the other side: the one code is the code for an invalid ARGUMENT, so a refusal of
-/// another class keeps the code ITS class carries — a value the model's own constraints
-/// refuse never reaches a handler at all.
+/// RULE, the other side: the validation code is the code for a request this service's own
+/// validation will not act on, so a refusal of another class keeps the code ITS class
+/// carries — and a value the model's own constraints refuse never reaches a handler at all.
 #[tokio::test]
 async fn a_refusal_of_another_class_keeps_its_own_code() {
     let router = router();
@@ -295,6 +289,20 @@ async fn a_refusal_of_another_class_keeps_its_own_code() {
             "a tag value one character past its modelled length",
             "TagResource",
             json!({"arn": &arn, "tags": {"key": "v".repeat(TAG_VALUE_MAX_LENGTH + 1)}}),
+            400,
+            "ValidationException",
+        ),
+        (
+            "a page marker no page of this service ever handed out",
+            "ListPlanExecutions",
+            json!({"planArn": &arn, "nextToken": UNISSUED_TOKEN}),
+            400,
+            "ValidationException",
+        ),
+        (
+            "the same marker on an account-wide listing",
+            "ListPlans",
+            json!({"nextToken": UNISSUED_TOKEN}),
             400,
             "ValidationException",
         ),

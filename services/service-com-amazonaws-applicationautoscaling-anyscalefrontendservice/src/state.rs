@@ -1009,25 +1009,21 @@ pub fn scaling_policy_arn(key: &PolicyKey) -> String {
 /// A scheduled action's ARN, in the shape Application Auto Scaling documents:
 /// `arn:aws:autoscaling:<region>:<account>:scheduledAction:<id>:resource/<namespace>/<resource id>:scheduledActionName/<name>`.
 ///
-/// Derived from the action's identity for the same reason the policy ARN is: re-putting
-/// the same scheduled action must not hand the caller a second ARN.
-pub fn scheduled_action_arn(key: &ScheduledActionKey) -> String {
-    let id = uuid_shaped_id(
-        &[
-            "scheduledAction",
-            &key.target.region,
-            &key.target.service_namespace,
-            &key.target.resource_id,
-            &key.target.scalable_dimension,
-            &key.scheduled_action_name,
-        ]
-        .join("\u{1f}"),
-    );
+/// The id segment is the SCALABLE TARGET's own identifier, read off the ARN that target
+/// holds ([`scalable_target_id`]), because that segment sits before the resource the action
+/// belongs to and names it rather than the action: the action itself is named by the
+/// `scheduledActionName` segment at the end. So every scheduled action of one target carries
+/// the same segment, two dimensions of one resource carry different ones (they are different
+/// targets, each with its own ARN), and the segment is unchanged by anything that happens to
+/// the actions themselves — an upsert, a sibling's delete, or a re-put under a deleted name.
+/// It is the same identifier a refusal about one of the target's scheduled actions quotes
+/// ([`scheduled_action_not_found_message`]).
+pub fn scheduled_action_arn(key: &ScheduledActionKey, scalable_target_id: &str) -> String {
     ::emulator_server::emulator_arn(
         "autoscaling",
         &key.target.region,
         &format!(
-            "scheduledAction:{id}:resource/{}/{}:scheduledActionName/{}",
+            "scheduledAction:{scalable_target_id}:resource/{}/{}:scheduledActionName/{}",
             key.target.service_namespace, key.target.resource_id, key.scheduled_action_name
         ),
     )
@@ -1528,6 +1524,30 @@ pub fn reported_suspended_state(stored: Option<&SuspendedState>) -> SuspendedSta
     }
 }
 
+/// The `TargetTrackingScalingPolicyConfiguration` a report of a policy carries: the
+/// configuration as it was put, with its customized metric specification's `Dimensions`
+/// PRESENT.
+///
+/// `CustomizedMetricSpecification$Dimensions` is a plain list member — no sparseness and no
+/// default — and a list member of a reported structure is reported as the list it is: a
+/// specification naming no dimension carries the EMPTY one, not nothing at all. A client that
+/// reads the member unconditionally, or round-trips a described configuration straight back
+/// into a put, would otherwise be handed an absent member where the service reports a
+/// collection.
+///
+/// Only the specification's own dimension list is filled in: the dimensions of a metric a query
+/// set names are that query's own ([`metric_math_policy`]) and are reported exactly as the
+/// query carried them.
+fn reported_target_tracking_config(
+    stored: &TargetTrackingScalingPolicyConfiguration,
+) -> TargetTrackingScalingPolicyConfiguration {
+    let mut reported = stored.clone();
+    if let Some(customized) = reported.customized_metric_specification.as_mut() {
+        customized.dimensions.get_or_insert_with(Vec::new);
+    }
+    reported
+}
+
 /// The `ScalingPolicy` a `Describe` returns for a stored record.
 ///
 /// `Alarms` is left for the READER to fill in: the alarms associated with a policy are the ones
@@ -1542,7 +1562,10 @@ pub fn scaling_policy_of(key: &PolicyKey, record: &ScalingPolicyRecord) -> Scali
         scalable_dimension: key.target.scalable_dimension.clone(),
         policy_type: record.policy_type.clone(),
         step_scaling_policy_configuration: record.step_config.clone(),
-        target_tracking_scaling_policy_configuration: record.target_tracking_config.clone(),
+        target_tracking_scaling_policy_configuration: record
+            .target_tracking_config
+            .as_ref()
+            .map(reported_target_tracking_config),
         predictive_scaling_policy_configuration: record.predictive_config.clone(),
         alarms: None,
         creation_time: timestamp_of(record.creation_time),
@@ -1896,9 +1919,13 @@ pub fn take_page<T>(
 /// Cut `items` down to one page whose `NextToken` only the SERVICE's own cap hands out.
 ///
 /// The same page as [`take_page`], and a token only where the listing was cut by `cap`
-/// rather than by a smaller `MaxResults` the caller asked for: recorded behaviour of the
-/// scheduled-action listing, where four stored actions read at `MaxResults=1` answer one
-/// action and NO token, so a page the caller's own page size truncated ENDS the listing.
+/// rather than by a smaller `MaxResults` the caller asked for: a page size BELOW the
+/// service's own is a cut rather than a page boundary, so the call answers at most that many
+/// items and nothing resumes it, while a page the service's own size filled carries the token
+/// that resumes after its last item. Recorded behaviour of this service's listings — four
+/// stored scheduled actions read at `MaxResults=1` answer one action and NO token, two
+/// scaling activities read at `MaxResults=1` answer one activity and no token, and three
+/// scaling policies read at `MaxResults=2` answer two policies and no token.
 pub fn take_capped_page<T>(
     items: Vec<T>,
     page_size: usize,
@@ -2721,15 +2748,57 @@ pub struct MetricSeries {
 /// Hand-written from the model's own list of "the predefined metrics […] available for
 /// predictive scaling"
 /// (`smithy_query(query="shape",shape="PredictiveScalingPredefinedMetricPairSpecification")`),
-/// one row per value: the namespace and metric name, and the statistic the LOAD series
+/// one row per value: the namespace and metric name, the statistic the LOAD series
 /// aggregates the metric with — a "Total" or request-count metric is the load SUMMED over
 /// the interval, while an "Average" metric is the per-capacity-unit utilisation and is
-/// averaged.
+/// averaged — which of a policy's predefined specifications the value belongs to, and the
+/// `ScalableDimension` values it is published for.
 struct PredictiveMetric {
     metric_type: &'static str,
     namespace: &'static str,
     metric_name: &'static str,
     statistic: &'static str,
+    /// Which predefined specification of a metric specification the value may be named in.
+    /// See [`PredictiveMetricKind`].
+    kind: PredictiveMetricKind,
+    /// The `ScalableDimension` values this metric is published FOR, read exactly as
+    /// [`PredefinedMetric::dimensions`] is.
+    dimensions: &'static [&'static str],
+}
+
+/// Which of a predictive scaling metric specification's three PREDEFINED specifications a
+/// metric type belongs to.
+///
+/// A predictive scaling policy forecasts a LOAD and scales on a SCALING metric, and a metric
+/// PAIR names both at once — "there are two different types of metrics for each metric type:
+/// one is a load metric and one is a scaling metric"
+/// (`PredictiveScalingPredefinedMetricPairSpecification$PredefinedMetricType`). So each
+/// published metric type says which of the two quantities it measures, and therefore which
+/// specification it may be named in: a per-capacity-unit utilisation (an "Average" metric, or a
+/// request count per target) is a scaling metric, the same quantity summed over the interval (a
+/// "Total" metric, or a load balancer's total request count) is a load metric, and the bare
+/// quantity is the pair that names both series together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PredictiveMetricKind {
+    /// `PredefinedMetricPairSpecification`, which names a load series and a scaling series.
+    Pair,
+    /// `PredefinedScalingMetricSpecification`, the metric the capacity is scaled on.
+    Scaling,
+    /// `PredefinedLoadMetricSpecification`, the metric the load is forecast from.
+    Load,
+}
+
+impl PredictiveMetricKind {
+    /// How a refusal about this specification names the metric type it carries, which follows
+    /// the specification's own member name: the pair specification names a metric PAIR, and the
+    /// other two the metric each of them is.
+    fn metric_type_noun(self) -> &'static str {
+        match self {
+            Self::Pair => "metric pair",
+            Self::Scaling => "scaling metric",
+            Self::Load => "load metric",
+        }
+    }
 }
 
 /// The CloudWatch namespace of the load-balancer metrics among them, whose series is
@@ -2737,16 +2806,22 @@ struct PredictiveMetric {
 /// target's own resource.
 const APPLICATION_ELB_NAMESPACE: &str = "AWS/ApplicationELB";
 
+/// The published predictive metric types, grouped by the quantity each measures.
+///
+/// The rows of one group are in the order the service's own refusal of an unsupported value
+/// enumerates that group ([`supported_predictive_metrics`]), which is what a caller reads the
+/// set out of: the memory metric, the load-balancer metric, then the CPU metric. Nothing else
+/// reads the order — a lookup is by the value's own name.
 const PREDICTIVE_METRICS: &[PredictiveMetric] = &[
-    predictive_metric("ECSServiceAverageCPUUtilization", "AWS/ECS", "CPUUtilization", "Average"),
-    predictive_metric("ECSServiceAverageMemoryUtilization", "AWS/ECS", "MemoryUtilization", "Average"),
-    predictive_metric("ECSServiceCPUUtilization", "AWS/ECS", "CPUUtilization", "Sum"),
-    predictive_metric("ECSServiceMemoryUtilization", "AWS/ECS", "MemoryUtilization", "Sum"),
-    predictive_metric("ECSServiceTotalCPUUtilization", "AWS/ECS", "CPUUtilization", "Sum"),
-    predictive_metric("ECSServiceTotalMemoryUtilization", "AWS/ECS", "MemoryUtilization", "Sum"),
-    predictive_metric("ALBRequestCount", APPLICATION_ELB_NAMESPACE, "RequestCount", "Sum"),
-    predictive_metric("ALBRequestCountPerTarget", APPLICATION_ELB_NAMESPACE, "RequestCountPerTarget", "Sum"),
-    predictive_metric("TotalALBRequestCount", APPLICATION_ELB_NAMESPACE, "RequestCount", "Sum"),
+    predictive_metric("ECSServiceMemoryUtilization", "AWS/ECS", "MemoryUtilization", "Sum", PredictiveMetricKind::Pair, ECS_SERVICE),
+    predictive_metric("ALBRequestCount", APPLICATION_ELB_NAMESPACE, "RequestCount", "Sum", PredictiveMetricKind::Pair, ECS_SERVICE),
+    predictive_metric("ECSServiceCPUUtilization", "AWS/ECS", "CPUUtilization", "Sum", PredictiveMetricKind::Pair, ECS_SERVICE),
+    predictive_metric("ECSServiceAverageMemoryUtilization", "AWS/ECS", "MemoryUtilization", "Average", PredictiveMetricKind::Scaling, ECS_SERVICE),
+    predictive_metric("ALBRequestCountPerTarget", APPLICATION_ELB_NAMESPACE, "RequestCountPerTarget", "Sum", PredictiveMetricKind::Scaling, ECS_SERVICE),
+    predictive_metric("ECSServiceAverageCPUUtilization", "AWS/ECS", "CPUUtilization", "Average", PredictiveMetricKind::Scaling, ECS_SERVICE),
+    predictive_metric("ECSServiceTotalMemoryUtilization", "AWS/ECS", "MemoryUtilization", "Sum", PredictiveMetricKind::Load, ECS_SERVICE),
+    predictive_metric("TotalALBRequestCount", APPLICATION_ELB_NAMESPACE, "RequestCount", "Sum", PredictiveMetricKind::Load, ECS_SERVICE),
+    predictive_metric("ECSServiceTotalCPUUtilization", "AWS/ECS", "CPUUtilization", "Sum", PredictiveMetricKind::Load, ECS_SERVICE),
 ];
 
 /// One [`PREDICTIVE_METRICS`] row, so the table above reads as a table.
@@ -2755,17 +2830,72 @@ const fn predictive_metric(
     namespace: &'static str,
     metric_name: &'static str,
     statistic: &'static str,
+    kind: PredictiveMetricKind,
+    dimensions: &'static [&'static str],
 ) -> PredictiveMetric {
     PredictiveMetric {
         metric_type,
         namespace,
         metric_name,
         statistic,
+        kind,
+        dimensions,
+    }
+}
+
+/// Every predefined predictive metric type `scalable_dimension` publishes for the `kind` of
+/// specification it would be named in, in the order the service ENUMERATES them.
+///
+/// The inverse of [`PredictiveMetric::dimensions`] and [`PredictiveMetric::kind`], read off the
+/// one catalog so the set a refusal enumerates is the set a forecast can actually be computed
+/// from, in the order the catalog's rows for that kind are declared in — which is the order the
+/// service's own refusal of an unsupported value lists them in: the memory metric, then the
+/// load-balancer metric, then the CPU metric. Empty for a dimension the catalog publishes no
+/// predictive metric of that kind for.
+#[must_use]
+pub fn supported_predictive_metrics(
+    kind: PredictiveMetricKind,
+    scalable_dimension: &str,
+) -> Vec<&'static str> {
+    PREDICTIVE_METRICS
+        .iter()
+        .filter(|metric| metric.kind == kind && metric.dimensions.contains(&scalable_dimension))
+        .map(|metric| metric.metric_type)
+        .collect()
+}
+
+/// How this service states a predefined predictive metric type that `scalable_dimension` does
+/// not publish for the `kind` of specification that named it.
+///
+/// Both variable halves are built from the request and the catalog — the scalable dimension the
+/// request named, and the set that dimension supports for this kind of specification
+/// ([`supported_predictive_metrics`]) — and the set is enumerated as a sentence enumerates one,
+/// the last two members joined by a conjunction rather than by a comma.
+#[must_use]
+pub fn unsupported_predictive_metric_message(
+    kind: PredictiveMetricKind,
+    scalable_dimension: &str,
+) -> String {
+    let supported = enumerated(&supported_predictive_metrics(kind, scalable_dimension));
+    format!(
+        "The predefined {} type for scalable dimension {scalable_dimension} isn't valid. The \
+         supported values are: {supported}.",
+        kind.metric_type_noun()
+    )
+}
+
+/// `values` as a sentence enumerates them: comma-separated, with the last two joined by "and"
+/// rather than by a comma.
+fn enumerated(values: &[&str]) -> String {
+    match values.split_last() {
+        None => String::new(),
+        Some((last, &[])) => (*last).to_string(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
     }
 }
 
 /// The series a predefined predictive-scaling metric type names FOR this scalable target,
-/// or `None` when the type is not one of [`PREDICTIVE_SCALING_METRIC_TYPE_VALUES`].
+/// or `None` when the type is not one of the catalog's ([`PREDICTIVE_METRICS`]).
 ///
 /// A service metric is dimensioned by the scalable target's own resource
 /// ([`target_metric_dimensions`]); a load-balancer metric is dimensioned by the load

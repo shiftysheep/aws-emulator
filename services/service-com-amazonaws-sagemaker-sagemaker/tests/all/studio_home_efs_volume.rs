@@ -303,8 +303,9 @@ async fn a_domains_home_volume_is_a_file_system_amazon_efs_holds() {
 }
 
 /// One row of the user-profile table: what the create carries as `UserSettings`, and the
-/// `AutoMountHomeEFS` the profile therefore reports — nothing at all where the create named
-/// none of its own, since the service resolves no setting for a profile.
+/// `AutoMountHomeEFS` the profile therefore reports — the value the create stated, or the
+/// profile's own resolved default where a stated collection named none, and nothing at all
+/// where the create carried no collection to resolve it in.
 struct ProfileRow {
     case: &'static str,
     user_settings: Option<Value>,
@@ -314,8 +315,9 @@ struct ProfileRow {
 /// RULE: every user profile of a domain that has a home volume is allocated its OWN numeric
 /// POSIX identity in it — distinct per profile, stable across reads, inside `EfsUid`'s
 /// modelled shape and below the floor a caller's own `CustomPosixUserConfig$Uid` must be at —
-/// and reports `UserSettings.AutoMountHomeEFS` exactly where the create stated it, and no
-/// auto-mount value at all where the create named none of its own.
+/// and reports `UserSettings.AutoMountHomeEFS` exactly where the create stated it, and the
+/// profile's own default (`DefaultAsDomain`, the member of the enum the model reserves for a
+/// profile) inside a settings collection that named none.
 #[tokio::test]
 async fn every_user_profile_holds_its_own_identity_in_the_domains_volume() {
     let wired = Wired::new();
@@ -331,7 +333,7 @@ async fn every_user_profile_holds_its_own_identity_in_the_domains_volume() {
         ProfileRow {
             case: "settings without an auto-mount value",
             user_settings: Some(json!({ "ExecutionRole": EXECUTION_ROLE })),
-            auto_mount: None,
+            auto_mount: Some(DEFAULT_AS_DOMAIN),
         },
         ProfileRow {
             case: "auto-mount named DefaultAsDomain",

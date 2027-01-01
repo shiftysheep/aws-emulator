@@ -13,7 +13,7 @@
 //! table — built from the Smithy model at compile time. You do not edit the
 //! entry; you edit the behavioral seams below.
 //!
-//! Five opt-in seams are yours to change; every one defaults to the framework's
+//! Six opt-in seams are yours to change; every one defaults to the framework's
 //! own behaviour, so an unedited service still routes and answers correctly:
 //!
 //! - `can_handle` — which requests this service claims. The default matches the
@@ -23,6 +23,10 @@
 //! - `override_operation` — serve a request the model's routing key cannot name
 //!   correctly. The default returns `None`, so every request resolves through the
 //!   generated routing table. Return `Some(op)` to route one yourself.
+//! - `override_protocol` — the codec a modeled request is read and answered in.
+//!   The default returns `None`, keeping the model-derived one; this service
+//!   returns the model's own `restJson1` codec answering a failure with the error
+//!   shape's modelled members and nothing else (see `oauth_error_envelope`).
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -41,9 +45,19 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 use smithy_server_runtime::{
-    http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,
+    http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, ServerHttpProtocol, Service,
 };
 use std::sync::Arc;
+
+use ::service_common::rest_json_error_body::ServedErrorBodyRestJson;
+
+// How this endpoint answers a failure — which document its body carries, and which class a
+// refused credential is stated in — as its own module beside the crate root (the root is
+// emitted by the generator, so the declaration lives with the seam it belongs to).
+#[path = "oauth_error_envelope.rs"]
+mod oauth_error_envelope;
+
+pub use oauth_error_envelope::{Definition, AUTHENTICATION_REFUSAL};
 
 /// The routing key a SIGNED request to this service carries: the SigV4 signing name the
 /// model declares (`aws.auth#sigv4` `name`), as the generated crate publishes it.
@@ -135,7 +149,12 @@ fn claims_unattributed_route(
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    entry: Definition<Eng>,
+    /// The codec a MODELLED failure of this service is written by: the model's own
+    /// `restJson1`, answering a failure with the error shape's modelled members and nothing
+    /// else ([`ServedErrorBodyRestJson`], the tree's one reading of that rule). Held in a
+    /// field and built once in the constructor, as [`Service::override_protocol`] requires.
+    protocol: ServedErrorBodyRestJson,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -144,7 +163,8 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            entry: oauth_error_envelope::definition(crate::ServiceDefinition::new(engine)),
+            protocol: ServedErrorBodyRestJson::new(),
         }
     }
 }
@@ -155,6 +175,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // table, and the default error renderers — lives in the generated entry.
         // The router reads it through this one accessor. Do not edit the entry.
         &self.entry
+    }
+
+    fn override_protocol(&self) -> Option<&dyn ServerHttpProtocol> {
+        // Every operation of this service is an OAuth 2.0 endpoint, and the body of a
+        // modelled failure is the error object such an endpoint serves: the members the
+        // error shape models, with the shape named by the `x-amzn-ErrorType` header. That is
+        // what this codec answers a failure with, and the model's own `restJson1` in every
+        // other respect; it is held in a field and built once in the constructor, as this
+        // seam requires.
+        Some(&self.protocol)
     }
 
     fn can_handle(&self, parts: &http::request::Parts) -> bool {

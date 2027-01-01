@@ -446,6 +446,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // The role ARN decides the account the session belongs to and the role name the
+        // assumed-role ARN carries. It is a member of the REQUEST, so it is read against what
+        // `arnType` admits and against the role ARN form before the presented token is read at
+        // all: a caller that sent an unreadable ARN is told to fix the ARN, not to fetch
+        // another token. WHETHER the account holds that role is a separate question, decided
+        // after the token below.
+        if let Some(defect) = crate::state::role_arn_defect(&input.role_arn) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                defect.message(),
+            ));
+        }
+
+        // The managed session policies the request names are members of the REQUEST too, and
+        // are read here for the same reason. The count a mint may name is capped by the
+        // operation's documentation, not by the model's list shape, so the refusal is STS's own
+        // sentence about that cap rather than the generic member-constraint rendering.
+        let named_policy_arns = crate::state::policy_arns(input.policy_arns.as_deref());
+        if named_policy_arns.len() > MAX_MANAGED_SESSION_POLICIES {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::policy_arns_over_limit_message(),
+            ));
+        }
+
+        // WHAT a named managed session policy has to be: "the ARN of the IAM managed policy
+        // to use as a session policy" (`PolicyDescriptorType$arn`), the same reading every
+        // operation carrying `PolicyArns` makes of it, refused in the sentence AWS words for
+        // the class the value falls in (`crate::state::PolicyArnDefect`).
+        if let Some(defect) = crate::state::policy_arn_defect(&named_policy_arns) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                defect.message(),
+            ));
+        }
+
         // The TOKEN is what this caller is, and it is decided next: the recorded behaviour
         // of a well-formed but nonexistent `RoleArn` presented with an unreadable token is
         // the token's refusal, not the role's.
@@ -469,35 +502,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.role_session_name.as_deref(),
         )
         .map_err(refuse_session_name)?;
-
-        // The role ARN decides the account the session belongs to and the role name the
-        // assumed-role ARN carries. Its length and character set are modelled, but being
-        // an IAM role ARN of an account is not, so it is refused here.
-        if let Some(defect) = crate::state::role_arn_defect(&input.role_arn) {
-            return Err(crate::scaffolded::Scaffolded::validation_error(
-                defect.message(),
-            ));
-        }
-
-        // The managed session policies a mint may name are capped by the operation's
-        // documentation, not by the model's list shape, so the refusal is STS's own
-        // sentence about that cap rather than the generic member-constraint rendering.
-        let named_policy_arns = crate::state::policy_arns(input.policy_arns.as_deref());
-        if named_policy_arns.len() > MAX_MANAGED_SESSION_POLICIES {
-            return Err(crate::scaffolded::Scaffolded::validation_error(
-                crate::state::policy_arns_over_limit_message(),
-            ));
-        }
-
-        // WHAT a named managed session policy has to be: "the ARN of the IAM managed policy
-        // to use as a session policy" (`PolicyDescriptorType$arn`), the same reading every
-        // operation carrying `PolicyArns` makes of it
-        // (`crate::state::names_a_non_managed_policy`).
-        if crate::state::names_a_non_managed_policy(&named_policy_arns) {
-            return Err(crate::scaffolded::Scaffolded::validation_error(
-                crate::state::NOT_A_MANAGED_POLICY_ARN_MESSAGE,
-            ));
-        }
 
         // The packed-token rule this service applies to every mint: the measured size of
         // the session policies and session tags this REQUEST carries — the operation has no

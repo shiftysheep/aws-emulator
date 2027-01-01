@@ -18,11 +18,27 @@ use service_com_amazonaws_pricing_awspricelistservice::state::{
 
 use super::pricing_support::{
     all_attribute_values, all_items, all_offer_documents, attribute_values, call, column_of,
-    csv_rows, err, error_message, is_loopback, list_member, offer_attribute,
-    offer_dimension_values, offer_documents, ok, product_sku, router, router_with_engine,
-    service_codes, service_entry, split_https_url, ARN_PREFIX, JAN_1_2022, JAN_1_2024,
-    JUL_1_2024, MAX_PAGE,
+    csv_rows, err, error_message, fetch_published, list_member, offer_attribute,
+    offer_dimension_values, offer_documents, ok, ok_addressed, product_sku, router,
+    router_with_engine, service_codes, service_entry, split_https_url, ARN_PREFIX, JAN_1_2022,
+    JAN_1_2024, JUL_1_2024, MAX_PAGE,
 };
+
+/// The endpoint a client states it dialled this emulator at, as the header set a request
+/// carries it in, and the authority a URL announced for that request is rooted at.
+///
+/// A client resolves nothing but the endpoint it is already talking to, so an address this
+/// emulator announces for it to fetch has to lead back to that endpoint.
+const REACHED_HOST: &str = "127.0.0.1:9297";
+const ANNOUNCED_HOST: &str = REACHED_HOST;
+const REACHED_AT: &[(&str, &str)] = &[("host", REACHED_HOST)];
+
+/// The authority this emulator reports for ITSELF when it is served on no port at all,
+/// which is what an emulator mounted in a test process is: the authority of
+/// `smithy_server_runtime::UNSERVED_URL_BASE`, the host RFC 6761 reserves so that nothing
+/// resolves it. Restated here as the rows' expectation and checked against the framework's
+/// own constant by the test, so a respelling cannot pass unnoticed.
+const UNSERVED_AUTHORITY: &str = "emulator.invalid";
 
 #[tokio::test]
 async fn describe_services_reports_the_catalog_and_its_attribute_names() {
@@ -1096,7 +1112,8 @@ async fn every_listed_price_list_arn_resolves_to_a_stable_file_url() {
             );
             for file_format in &formats {
                 let request = json!({ "PriceListArn": arn, "FileFormat": file_format });
-                let first = ok(&router, "GetPriceListFileUrl", &request).await;
+                let first = ok_addressed(&router, "GetPriceListFileUrl", &request, REACHED_AT)
+                    .await;
                 let url = first
                     .get("Url")
                     .and_then(Value::as_str)
@@ -1107,19 +1124,19 @@ async fn every_listed_price_list_arn_resolves_to_a_stable_file_url() {
                     "case {arn}/{file_format}: expected a URL for the requested format, \
                      got {url:?}"
                 );
-                // The URL must address the emulator itself, on loopback — never a host
-                // off this machine.
+                // The URL must address the endpoint this call was made against — the one
+                // address the caller that asked for it can reach.
                 let (host, path) = split_https_url(&url).unwrap_or_else(|| {
                     panic!("case {arn}/{file_format}: not an https URL: {url:?}")
                 });
-                assert!(
-                    is_loopback(&host),
-                    "case {arn}/{file_format}: the file host must be loopback, got \
-                     {host:?} in {url:?}"
+                assert_eq!(
+                    host, ANNOUNCED_HOST,
+                    "case {arn}/{file_format}: the file host must be the endpoint the \
+                     call reached, got {host:?} in {url:?}"
                 );
 
                 // And something must actually be served there: the same renderer the
-                // emulator's file listener runs produces the file from the catalog.
+                // emulator's front door runs produces the file from the catalog.
                 let state = engine.state::<PricingState>();
                 let (content_type, body) =
                     render_price_list_file(&state, &path).unwrap_or_else(|| {
@@ -1223,7 +1240,8 @@ async fn every_listed_price_list_arn_resolves_to_a_stable_file_url() {
                 }
 
                 // The same ARN and format must resolve to the same URL on every call.
-                let second = ok(&router, "GetPriceListFileUrl", &request).await;
+                let second = ok_addressed(&router, "GetPriceListFileUrl", &request, REACHED_AT)
+                    .await;
                 assert_eq!(
                     first, second,
                     "case {arn}/{file_format}: the URL must be the same on every call"
@@ -1243,5 +1261,173 @@ async fn every_listed_price_list_arn_resolves_to_a_stable_file_url() {
     assert!(
         render_price_list_file(&state, "/offers/v1.0/aws/AmazonEC2/nope/index.json").is_none(),
         "an unknown file path must serve nothing"
+    );
+}
+
+/// RULE: a URL this API hands a caller to fetch later is rooted at the endpoint the CALL
+/// was made against — the address a forwarding front end states the client dialled, else
+/// the host the request states about itself, else the address this process reports for
+/// itself — and that address really serves the file, through the same front door, to a
+/// client holding it.
+///
+/// The rows span what the rule generalises over: the form of the endpoint a request states
+/// (both loopback literals, one bracketed; the loopback zone with and without a port), what
+/// a front end in front of this process states instead (host and port), a host of AWS's own
+/// that this process does not answer on by name, and a request that states nothing at all.
+/// In every row the announced authority is one this process answers on, and never an address
+/// private to it.
+#[tokio::test]
+async fn a_published_file_url_is_rooted_at_the_endpoint_the_call_reached() {
+    let router = router();
+
+    // One published (ARN, format) of the catalog, read the way a client finds it.
+    let listed = ok(
+        &router,
+        "ListPriceLists",
+        &json!({
+            "ServiceCode": "AmazonEC2",
+            "CurrencyCode": "USD",
+            "EffectiveDate": JAN_1_2024,
+            "RegionCode": "us-east-1",
+        }),
+    )
+    .await;
+    let entry = list_member(&listed, "PriceLists")
+        .into_iter()
+        .next()
+        .expect("the catalog publishes a price list for the Region");
+    let arn = entry
+        .get("PriceListArn")
+        .and_then(Value::as_str)
+        .expect("a listed price list carries its ARN")
+        .to_string();
+    let formats: Vec<String> = list_member(&entry, "FileFormats")
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    assert!(
+        !formats.is_empty(),
+        "the listed price list must advertise its file formats"
+    );
+
+    // (case, the headers the request carries, the authority the URL must be rooted at)
+    type AddressingRow = (&'static str, &'static [(&'static str, &'static str)], &'static str);
+    let rows: &[AddressingRow] = &[
+        (
+            "a loopback literal with the port it was dialled at",
+            &[("host", "127.0.0.1:9297")],
+            "127.0.0.1:9297",
+        ),
+        (
+            "another port of the same interface",
+            &[("host", "127.0.0.1:33971")],
+            "127.0.0.1:33971",
+        ),
+        (
+            "the IPv6 loopback literal",
+            &[("host", "[::1]:9297")],
+            "[::1]:9297",
+        ),
+        (
+            "the loopback zone with a port",
+            &[("host", "localhost:8443")],
+            "localhost:8443",
+        ),
+        (
+            "an endpoint stated with no port",
+            &[("host", "localhost")],
+            "localhost",
+        ),
+        (
+            "a front end that states where the client dialled IT",
+            &[
+                ("host", "127.0.0.1:9297"),
+                ("x-forwarded-host", "10.0.0.5"),
+                ("x-forwarded-port", "8443"),
+            ],
+            "10.0.0.5:8443",
+        ),
+        (
+            "a caller that resolves one of AWS's own hosts, which this process does not \
+             answer on by name",
+            &[("host", "pricing.us-east-1.amazonaws.com")],
+            UNSERVED_AUTHORITY,
+        ),
+        ("a request that states nothing", &[], UNSERVED_AUTHORITY),
+    ];
+
+    // The two rows above expect the address this process reports for itself, which for an
+    // emulator served on no port is the framework's own unserved base.
+    assert_eq!(
+        smithy_server_runtime::UNSERVED_URL_BASE,
+        format!("https://{UNSERVED_AUTHORITY}"),
+        "the unserved base this suite expects must be the framework's own"
+    );
+
+    for (case, addressing, expected_authority) in rows {
+        for file_format in &formats {
+            let resolved = ok_addressed(
+                &router,
+                "GetPriceListFileUrl",
+                &json!({ "PriceListArn": &arn, "FileFormat": file_format }),
+                addressing,
+            )
+            .await;
+            let url = resolved
+                .get("Url")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let (authority, path) = split_https_url(&url).unwrap_or_else(|| {
+                panic!("case {case}/{file_format}: not an https URL: {url:?}")
+            });
+            assert_eq!(
+                &authority, expected_authority,
+                "case {case}/{file_format}: the URL must be rooted at the endpoint the \
+                 call reached, got {authority:?} in {url:?}"
+            );
+
+            // The path is the published offer-file layout, and the announced address
+            // really serves the file: a plain GET of it through the same front door, with
+            // no credential and no modelled operation named, answers the file itself.
+            assert!(
+                path.starts_with("/offers/v1.0/"),
+                "case {case}/{file_format}: the URL must address the offer-file tree, \
+                 got {path:?}"
+            );
+            let (status, content_type, body) = fetch_published(&router, &path, addressing).await;
+            assert_eq!(
+                status, 200,
+                "case {case}/{file_format}: the announced address must serve the file, \
+                 got HTTP {status} with {body:.120?}"
+            );
+            let expected_type = match file_format.as_str() {
+                "json" => "application/json",
+                "csv" => "text/csv",
+                other => panic!("case {case}: {other} is listed but no file is served for it"),
+            };
+            assert_eq!(
+                content_type, expected_type,
+                "case {case}/{file_format}: the file must be served in its own media type"
+            );
+            assert!(
+                !body.is_empty(),
+                "case {case}/{file_format}: the served file must carry the price list"
+            );
+        }
+    }
+
+    // And nothing else in that tree is served: a path the catalog publishes no file at is
+    // a 404, not some other file.
+    let (status, _, _) = fetch_published(
+        &router,
+        "/offers/v1.0/aws/AmazonEC2/nope/us-east-1/index.json",
+        REACHED_AT,
+    )
+    .await;
+    assert_eq!(
+        status, 404,
+        "case an unpublished path: expected HTTP 404, got {status}"
     );
 }

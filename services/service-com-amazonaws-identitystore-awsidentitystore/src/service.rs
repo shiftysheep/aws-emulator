@@ -63,6 +63,12 @@ pub mod request_id;
 /// VALUES rather than about routing or wording.
 pub mod refused_request;
 
+/// WHICH member of an exception body a refusal's text is stated in — the framework's own
+/// for a refusal the framework raised, the modelled one for a refusal this service's checks
+/// raised. A submodule for the same reason [`validation`] is one: it is about the exception
+/// ENVELOPE rather than about routing.
+pub mod stated_message;
+
 /// The wire error code every refused REQUEST of this service carries: the model's own
 /// `ValidationException`, whose `@httpError` is the 400 the protocol renders it at. Named
 /// once because two layers answer it — the framework's refusals, reworded by
@@ -156,7 +162,13 @@ impl ErasedOperation for ServedRequest {
                         }),
                         req,
                     );
-                    return request_id::reported(answer);
+                    // The refusal is THIS service's, so its text is stated where this
+                    // service's own exceptions state it — the modelled member — rather than
+                    // in the member the framework's renderer, which answered it, writes
+                    // ([`stated_message`]).
+                    return request_id::reported(stated_message::with_modelled_message_member(
+                        answer,
+                    ));
                 }
                 self.reported.run(svc, req, ctx).await
             },

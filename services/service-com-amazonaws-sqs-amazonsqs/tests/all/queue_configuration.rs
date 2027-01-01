@@ -365,9 +365,12 @@ async fn an_integer_attribute_accepts_its_documented_range_and_refuses_anything_
     }
 }
 
-/// The non-integer attribute kinds: a boolean takes `true`/`false`, a value-set
+/// The non-integer attribute kinds: a boolean takes `true`/`false` in any case, a value-set
 /// attribute takes one of its documented values, a policy attribute takes a JSON
 /// document, and an opaque text attribute takes anything.
+///
+/// A value a row carries is reported back in the spelling the service REPORTS it in, which is
+/// the boolean's own word for a boolean attribute however the request wrote it.
 #[tokio::test]
 async fn a_non_integer_attribute_accepts_exactly_the_values_its_documentation_lists() {
     let router = emulator();
@@ -375,40 +378,59 @@ async fn a_non_integer_attribute_accepts_exactly_the_values_its_documentation_li
     // queue there is, which is `redrive_policy_document`'s rule — this table is about the
     // attribute's FORM.
     let _ = create_ok(&router, "values-dlq", &json!({})).await;
-    // (attribute, value, FIFO queue?, accepted)
-    let rows: &[(&str, &str, bool, bool)] = &[
-        ("SqsManagedSseEnabled", "true", false, true),
-        ("SqsManagedSseEnabled", "false", false, true),
-        ("SqsManagedSseEnabled", "TRUE", false, false),
-        ("SqsManagedSseEnabled", "yes", false, false),
-        ("ContentBasedDeduplication", "true", true, true),
-        ("DeduplicationScope", "messageGroup", true, true),
-        ("DeduplicationScope", "queue", true, true),
-        ("DeduplicationScope", "perQueue", true, false),
-        ("FifoThroughputLimit", "perQueue", true, true),
+    // (attribute, value, FIFO queue?, the value a read reports — `None` where the create is
+    // refused)
+    let rows: &[(&str, &str, bool, Option<&str>)] = &[
+        ("SqsManagedSseEnabled", "true", false, Some("true")),
+        ("SqsManagedSseEnabled", "false", false, Some("false")),
+        // The value set of a boolean attribute is the boolean itself, so the word is read
+        // without regard to case and reported in its own spelling.
+        ("SqsManagedSseEnabled", "TRUE", false, Some("true")),
+        ("SqsManagedSseEnabled", "False", false, Some("false")),
+        ("SqsManagedSseEnabled", "yes", false, None),
+        ("ContentBasedDeduplication", "true", true, Some("true")),
+        ("DeduplicationScope", "messageGroup", true, Some("messageGroup")),
+        ("DeduplicationScope", "queue", true, Some("queue")),
+        ("DeduplicationScope", "perQueue", true, None),
+        ("FifoThroughputLimit", "perQueue", true, Some("perQueue")),
         // `perMessageGroupId` is in the value set too, but "is allowed only when the
         // value for DeduplicationScope is messageGroup", so a row that supplies it alone
         // belongs to the pair rule rather than to this value-set table: it is covered,
         // with both halves of the pair, in `fifo_receive_idempotency`.
-        ("FifoThroughputLimit", "messageGroup", true, false),
-        ("Policy", QUEUE_POLICY, false, true),
+        ("FifoThroughputLimit", "messageGroup", true, None),
+        ("Policy", QUEUE_POLICY, false, Some(QUEUE_POLICY)),
         // A JSON object that is not a document in the IAM JSON policy language is no value of
         // this attribute: what a `Policy` has to BE is
         // [`super::queue_policy_document_form`]'s own table.
-        ("Policy", "{}", false, false),
-        ("Policy", "not a policy", false, false),
+        ("Policy", "{}", false, None),
+        ("Policy", "not a policy", false, None),
         // A redrive policy is reported in its canonical rendering, so this row supplies the
         // canonical document: what that rendering IS — and that a policy written any other
         // way reads back as it — is `redrive_policy_document`'s own table.
-        ("RedrivePolicy", r#"{"deadLetterTargetArn":"arn:aws:sqs:us-east-1:000000000000:values-dlq","maxReceiveCount":5}"#, false, true),
-        ("RedrivePolicy", "maxReceiveCount=5", false, false),
-        ("RedriveAllowPolicy", r#"{"redrivePermission":"denyAll"}"#, false, true),
-        ("RedriveAllowPolicy", "denyAll", false, false),
-        ("KmsMasterKeyId", "alias/aws/sqs", false, true),
-        ("KmsMasterKeyId", "1234abcd-12ab-34cd-56ef-1234567890ab", false, true),
+        (
+            "RedrivePolicy",
+            r#"{"deadLetterTargetArn":"arn:aws:sqs:us-east-1:000000000000:values-dlq","maxReceiveCount":5}"#,
+            false,
+            Some(r#"{"deadLetterTargetArn":"arn:aws:sqs:us-east-1:000000000000:values-dlq","maxReceiveCount":5}"#),
+        ),
+        ("RedrivePolicy", "maxReceiveCount=5", false, None),
+        (
+            "RedriveAllowPolicy",
+            r#"{"redrivePermission":"denyAll"}"#,
+            false,
+            Some(r#"{"redrivePermission":"denyAll"}"#),
+        ),
+        ("RedriveAllowPolicy", "denyAll", false, None),
+        ("KmsMasterKeyId", "alias/aws/sqs", false, Some("alias/aws/sqs")),
+        (
+            "KmsMasterKeyId",
+            "1234abcd-12ab-34cd-56ef-1234567890ab",
+            false,
+            Some("1234abcd-12ab-34cd-56ef-1234567890ab"),
+        ),
     ];
 
-    for (index, (attribute, value, fifo, accepted)) in rows.iter().enumerate() {
+    for (index, (attribute, value, fifo, reported_as)) in rows.iter().enumerate() {
         let name = if *fifo {
             format!("values-{index}.fifo")
         } else {
@@ -419,7 +441,7 @@ async fn a_non_integer_attribute_accepts_exactly_the_values_its_documentation_li
             attributes["FifoQueue"] = json!("true");
         }
         let (status, parsed) = create(&router, &name, &attributes).await;
-        if *accepted {
+        if let Some(expected) = reported_as {
             assert_eq!(
                 status, 200,
                 "case {attribute} = {value}: expected HTTP 200, got {status} with {parsed}"
@@ -428,8 +450,9 @@ async fn a_non_integer_attribute_accepts_exactly_the_values_its_documentation_li
             let reported = all_attributes(&router, &url).await;
             assert_eq!(
                 reported.get(*attribute).map(String::as_str),
-                Some(*value),
-                "case {attribute} = {value}: the stored value is {reported:?}"
+                Some(*expected),
+                "case {attribute} = {value}: expected {expected:?}, the stored value is \
+                 {reported:?}"
             );
         } else {
             assert_eq!(
@@ -466,9 +489,9 @@ async fn an_unbounded_attribute_value_is_refused_past_the_documented_ceiling() {
         let overhead = document("").len();
         document(&"p".repeat(len - overhead))
     };
-    // A `RedrivePolicy` names a dead-letter queue there is and carries the two members the
-    // attribute documents, so a row of an exact length pads a member of its own: only the
-    // VALUE's length is at issue here, and what the document itself must carry is
+    // A `RedrivePolicy` carries the two members the attribute documents AND NO OTHERS, so a
+    // row of an exact length is padded with the whitespace JSON admits between its tokens:
+    // only the VALUE's length is at issue here, and what the document itself must carry is
     // `redrive_policy_document`'s table.
     let dead_letter = create_ok(&router, "bounded-dlq", &json!({})).await;
     assert!(
@@ -476,16 +499,12 @@ async fn an_unbounded_attribute_value_is_refused_past_the_documented_ceiling() {
         "case the dead-letter queue the redrive rows name: it must have been created"
     );
     let redrive_json_of = |len: usize| {
-        let document = |pad: &str| {
-            json!({
-                "deadLetterTargetArn": expected_arn("bounded-dlq"),
-                "maxReceiveCount": 1,
-                "Pad": pad,
-            })
-            .to_string()
-        };
-        let overhead = document("").len();
-        document(&"p".repeat(len - overhead))
+        let document = json!({
+            "deadLetterTargetArn": expected_arn("bounded-dlq"),
+            "maxReceiveCount": 1,
+        })
+        .to_string();
+        format!("{document}{}", " ".repeat(len - document.len()))
     };
     // A `Policy` is a document in the IAM JSON policy language, so a row of an exact length
     // pads its statement id: only the VALUE's length is at issue here, and what the document

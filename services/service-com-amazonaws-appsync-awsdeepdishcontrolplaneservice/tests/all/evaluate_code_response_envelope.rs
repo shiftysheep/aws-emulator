@@ -381,7 +381,7 @@ async fn code_that_breaks_a_rule_is_served_as_that_rule_states_it() {
         let answer = evaluate_module(&router, code, "{}").await;
         // The diagnostic's position is the construct's own and the stretch its sentence states
         // is the construct's length, both read out of the submitted code rather than written
-        // out here; the finding itself reports no length ([`UNKNOWN_SPAN`]).
+        // out here; the finding reports that same length as its span.
         let (line, column) = position_of(code, construct);
         let (line, column) = (line as i64, column as i64);
         let stretch = construct.encode_utf16().count() as i64;
@@ -390,14 +390,10 @@ async fn code_that_breaks_a_rule_is_served_as_that_rule_states_it() {
             &answer,
             case,
             "LINT_ERROR",
-            &[(value.as_str(), line, column, UNKNOWN_SPAN, stretch)],
+            &[(value.as_str(), line, column, stretch, stretch)],
         );
     }
 }
-
-/// The `span` a finding of the rule set reports: `CodeErrorLocation$span` is "The span/length
-/// of the error. Defaults to -1 if unknown", and AppSync reports no length for such a finding.
-const UNKNOWN_SPAN: i64 = -1;
 
 /// Hold `answer` to rule 3: HTTP 200, no member of a run at all, one `CodeError` per
 /// diagnostic carrying the span that class of finding reports, and a `message` stating each
@@ -470,12 +466,12 @@ async fn code_breaking_several_rules_is_served_one_diagnostic_for_each() {
             {
                 "errorType": "LINT_ERROR",
                 "value": "code.js(2,3): error @aws-appsync/no-for: For statements are not supported.",
-                "location": {"line": 2, "column": 3, "span": UNKNOWN_SPAN},
+                "location": {"line": 2, "column": 3, "span": 30},
             },
             {
                 "errorType": "LINT_ERROR",
                 "value": "code.js(2,26): error @aws-appsync/no-disallowed-unary-operators: The operator ++ is not supported",
-                "location": {"line": 2, "column": 26, "span": UNKNOWN_SPAN},
+                "location": {"line": 2, "column": 26, "span": 3},
             },
         ]),
         "case a for loop using ++: expected one diagnostic per broken rule, got {answer:?}"

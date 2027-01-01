@@ -195,8 +195,15 @@ pub const TAGGING_DOCUMENT_SCHEMA: &[(&str, &[&str])] = &[
 /// Source: the same closure, whose `required` members are `Tagging$TagSet`, `Tag$Key` and
 /// `Tag$Value`. The SET itself owes no entry: restXml spells a tag set with no tag as a
 /// container with no child, and a write carrying one is how a caller takes every tag away.
+///
+/// The CONTAINER is not owed either, for the same reason: `Tagging$TagSet` is a LIST restXml
+/// spells with a container of its own, so a document naming no container states a tag set with
+/// no entries — exactly what a container spelled empty states, and what the codec reads either
+/// of them as. S3 serves such a write (recorded behaviour), so the container's absence is a tag
+/// set of none rather than a document that does not validate; what that empty set does to the
+/// resource is judged where the set is read.
 pub const TAGGING_DOCUMENT_REQUIRED_ELEMENTS: &[(&str, &str)] =
-    &[("Tagging", "TagSet"), ("Tag", "Key"), ("Tag", "Value")];
+    &[("Tag", "Key"), ("Tag", "Value")];
 
 /// The one child of [`TAGGING_DOCUMENT_SCHEMA`] a container may name MORE THAN ONCE: the tags of
 /// the set, which are the closure's one LIST member.
@@ -211,6 +218,10 @@ const TAGGING_DOCUMENT: DocumentSchema = DocumentSchema {
     repeats_that_agree: false,
 };
 
+/// Whether S3 would refuse the tag-set `document` for its SHAPE — the question
+/// [`encryption_document_is_malformed`] answers for the default-encryption document, over the
+/// schema both tag-set writes publish.
+///
 /// Whether S3 would refuse the tag-set `document` for its SHAPE — the question
 /// [`encryption_document_is_malformed`] answers for the default-encryption document, over the
 /// schema both tag-set writes publish.

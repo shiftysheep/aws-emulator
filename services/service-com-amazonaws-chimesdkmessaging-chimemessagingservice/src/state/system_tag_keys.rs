@@ -18,6 +18,10 @@ use crate::ops::types::BadRequestException;
 
 /// The sentence that refusal carries, re-exported from the family's one statement of the rule
 /// so this crate's handlers and suites name it without spelling a second copy.
+///
+/// The family's generic tagging routes are served by whichever member a request reached, so
+/// the sentence belongs to the family rather than to one member: see
+/// `::service_common::chime_tags`.
 pub use ::service_common::chime_tags::SYSTEM_TAG_MUTATION_REFUSED;
 
 /// The `Code` it carries — the member a client branches a 400 of this service on, and the one

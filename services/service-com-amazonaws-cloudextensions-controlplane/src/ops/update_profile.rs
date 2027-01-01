@@ -176,10 +176,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // walk's. The `description` is the clearable one, which admits the empty string that
         // removes a stored description.
         if let Some(refusal) = crate::state::field_refusal(vec![
-            crate::state::IDENTIFIER.violation(&input.identifier),
-            crate::state::NAME.violation_in(input.name.as_deref()),
-            crate::state::CLEARABLE_DESCRIPTION.violation_in(input.description.as_deref()),
-            crate::state::DEFAULT_EXECUTION_ROLE.violation_in(
+            crate::state::IDENTIFIER.violations(&input.identifier),
+            crate::state::NAME.violations_in(input.name.as_deref()),
+            crate::state::CLEARABLE_DESCRIPTION.violations_in(input.description.as_deref()),
+            crate::state::DEFAULT_EXECUTION_ROLE.violations_in(
                 input
                     .extension_defaults
                     .as_ref()

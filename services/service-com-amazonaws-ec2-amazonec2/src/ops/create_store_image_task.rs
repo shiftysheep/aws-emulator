@@ -187,8 +187,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             AMI_SNAPSHOTS_HOLD_NO_DATA_MESSAGE, MAX_STORE_IMAGE_TASKS, MAX_STORED_BYTES,
             ami_already_in_bucket, ami_snapshots_hold_no_data, bucket_holds_ami_object,
-            image_snapshots_hold_no_data, invalid_s3_bucket_name, missing_parameter,
-            request_region, require_resolvable_image, require_service_state,
+            image_snapshot_tags, image_snapshots_hold_no_data, invalid_s3_bucket_name,
+            missing_parameter, request_region, require_resolvable_image, require_service_state,
             s3_bucket_name_is_well_formed, s3_object_tagging_header,
             store_image_bucket_region_refusal, store_image_object_key,
             store_image_task_limit_exceeded, store_image_task_payload_bytes_for,
@@ -272,7 +272,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // account can see no image of THIS REGION for is `InvalidAMIID.NotFound`
             // ([`crate::state::require_resolvable_image`], where both halves are worded).
             let image = require_resolvable_image(&store, &region, &input.image_id)?;
-            let object = stored_ami_object(image);
+            // An AMI is stored together with its TAGS, and so are the snapshots its devices
+            // restore from: each device's snapshot tags are read off the record of the plane
+            // that holds that snapshot ([`crate::state::image_snapshot_tags`]), so the archive
+            // carries what a restore has to bring back.
+            let snapshot_tags = image_snapshot_tags(&*self.engine, &store, image);
+            let object = stored_ami_object(image, &snapshot_tags);
             // What the archive would CARRY, asked of the plane that serves a snapshot's blocks:
             // an archive holds the data of the AMI's snapshots, so an AMI whose snapshots hold
             // no written block has nothing for one to carry

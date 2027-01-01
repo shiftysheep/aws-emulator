@@ -14,12 +14,11 @@
 //!
 //! The rows below span what the rule generalises over rather than one recorded response: six
 //! service codes, two of which published NO row before; counted planes beside per-API request
-//! rates beside measured quotas; limits from 5 to 1000; rows published both ways round on
-//! `Adjustable`; `Seconds` and `Gigabytes` beside the unitless counts; windows of one second
-//! and of five minutes beside rows published over none; `ResourceCount` series taken at their
-//! `Maximum` beside ones `Sum`med beside `CallCount` series beside rows metered by nothing;
-//! and sentences published verbatim beside rows worded from their class beside rows whose
-//! service publishes no sentence at all.
+//! rates beside measured quotas; limits from 1 to 1000; rows published both ways round on
+//! `Adjustable`; `Seconds`, `Gigabytes` and `Megabytes` beside the unitless counts; windows of
+//! one second and of five minutes beside rows published over none; `ResourceCount` series taken
+//! at their `Maximum` beside ones `Sum`med beside `CallCount` series beside rows metered by
+//! nothing; and sentences published verbatim beside rows worded from their class.
 //!
 //! SOURCE for every expectation: AWS's published Service Quotas data for each of the six
 //! service codes (what `aws service-quotas list-aws-default-service-quotas --service-code
@@ -65,16 +64,6 @@ const AMPLIFY_GEN3_USAGE: &str = "AmplifyGen3";
 const EMR_SERVERLESS_USAGE: &str = "EMR Serverless";
 const SSM_INCIDENTS_USAGE: &str = "SSM Incidents";
 
-/// The codes whose service publishes NO sentence for the quota, so the row publishes none
-/// rather than one worded in this emulator: a wording chosen here would describe the quota as
-/// this catalog reads it rather than as AWS publishes it.
-const PUBLISHES_NO_SENTENCE: &[(&str, &str)] = &[
-    ("ssm-incidents", "L-32C59404"),
-    ("ssm-incidents", "L-5964C1A6"),
-    ("ssm-incidents", "L-65614EA3"),
-    ("wisdom", "L-F84C0EB2"),
-];
-
 /// The rows this suite pins: the quota each of these codes publishes.
 fn rows() -> Vec<PublishedRow> {
     vec![
@@ -112,7 +101,8 @@ fn rows() -> Vec<PublishedRow> {
             "L-7E47F9D1",
             "Max build duration per app build",
             60.0,
-        ),
+        )
+        .describe("The maximum build duration in minutes per app build."),
         published_row(
             "amplifygen3",
             "L-5FEEFB67",
@@ -120,8 +110,22 @@ fn rows() -> Vec<PublishedRow> {
             200.0,
         )
         .fixed()
-        .period(1, "SECOND"),
-        published_row("amplifygen3", "L-96137B65", "Max ISR cache tag length", 256.0),
+        .period(1, "SECOND")
+        .describe("The maximum number of authorization requests per second per environment."),
+        published_row("amplifygen3", "L-96137B65", "Max ISR cache tag length", 256.0)
+            .fixed()
+            .describe("The maximum length in characters of an ISR cache tag."),
+        // The request body one SSR invocation may carry, measured in megabytes and published as
+        // a hard limit.
+        published_row(
+            "amplifygen3",
+            "L-3EB6D19F",
+            "Max request size per SSR invocation",
+            6.0,
+        )
+        .unit("Megabytes")
+        .fixed()
+        .describe("The maximum request body size in MB per SSR invocation."),
         // emr-serverless — the two vCPU CONCURRENCY planes of the account, each metered by its
         // OWN resource series (the plain vCPUs, and the flex ones), SUMMED rather than taken at
         // its largest because the plane is a concurrency, and each published over no window of
@@ -172,10 +176,26 @@ fn rows() -> Vec<PublishedRow> {
             "L-25EA13F4",
             "MediaConnectRouterTypeMediaLiveChannelInputs",
             50.0,
+        )
+        .describe(
+            "The maximum number of MediaLive channel inputs of type MediaConnect router that you \
+             can create in an AWS region",
         ),
         published_row("mediaconnect", "L-58DF4801", "RouterOutputs", 20.0),
-        published_row("mediaconnect", "L-F1F62F5D", "Entitlements", 50.0).fixed(),
-        published_row("mediaconnect", "L-CB77E87E", "Outputs", 50.0).fixed(),
+        published_row("mediaconnect", "L-77138741", "RouterInputs", 20.0),
+        published_row(
+            "mediaconnect",
+            "L-FC90A5C2",
+            "StandardTypeSourceEndpoints",
+            1000.0,
+        ),
+        published_row("mediaconnect", "L-075679EF", "Bridges", 20.0).fixed(),
+        published_row("mediaconnect", "L-F1F62F5D", "Entitlements", 50.0)
+            .fixed()
+            .describe("The maximum number of entitlements that you can grant on a flow."),
+        published_row("mediaconnect", "L-CB77E87E", "Outputs", 50.0)
+            .fixed()
+            .describe("The maximum number of outputs that a flow can have."),
         // medialive — the channel plane and the two template planes whose sentences the
         // recorded listing states, beside the template, input and cluster planes it names.
         published_row("medialive", "L-D1AFAF75", "Channels", 5.0).describe(
@@ -196,16 +216,30 @@ fn rows() -> Vec<PublishedRow> {
              current region.",
         ),
         published_row("medialive", "L-A825B11C", "EventBridge Rule Templates", 200.0),
-        published_row("medialive", "L-BDF24E14", "Device Inputs", 100.0),
-        published_row("medialive", "L-FBCE2FC3", "MediaConnect Inputs", 100.0),
-        published_row("medialive", "L-7BC53EAF", "Clusters", 100.0),
+        published_row("medialive", "L-BDF24E14", "Device Inputs", 100.0).describe(
+            "The maximum number of device inputs (an input from a device) that you can create in \
+             the current region.",
+        ),
+        published_row("medialive", "L-FBCE2FC3", "MediaConnect Inputs", 100.0).describe(
+            "The maximum number of MediaConnect inputs that you can create in the current region.",
+        ),
+        published_row("medialive", "L-4D7207DE", "Pull Inputs", 100.0),
+        published_row("medialive", "L-7BC53EAF", "Clusters", 100.0).describe(
+            "The maximum number of AWS MediaLive Anywhere clusters that you can create in the \
+             current region.",
+        ),
+        published_row("medialive", "L-DDE858F0", "UHD Channels", 1.0),
         // ssm-incidents — two rows of this service's per-API rate class, each published over
         // the one-second window and metered by that operation's own call count, SUMMED under
         // the `API` usage type, beside the incident plane of ONE response plan, a monthly
         // allowance `QuotaPeriod` cannot state and a hard limit.
         published_row("ssm-incidents", "L-32C59404", "TagResource requests per second", 5.0)
             .period(1, "SECOND")
-            .metered(call_count(SSM_INCIDENTS_USAGE, "TagResource")),
+            .metered(call_count(SSM_INCIDENTS_USAGE, "TagResource"))
+            .describe(
+                "The maximum number of TagResource requests per second that you can send in this \
+                 account in the current region.",
+            ),
         published_row(
             "ssm-incidents",
             "L-5964C1A6",
@@ -213,14 +247,39 @@ fn rows() -> Vec<PublishedRow> {
             5.0,
         )
         .period(1, "SECOND")
-        .metered(call_count(SSM_INCIDENTS_USAGE, "StartIncident")),
+        .metered(call_count(SSM_INCIDENTS_USAGE, "StartIncident"))
+        .describe(
+            "The maximum number of StartIncident requests per second that you can send in this \
+             account in the current region.",
+        ),
+        published_row(
+            "ssm-incidents",
+            "L-8635B488",
+            "CreateResponsePlan requests per second",
+            5.0,
+        )
+        .period(1, "SECOND")
+        .metered(call_count(SSM_INCIDENTS_USAGE, "CreateResponsePlan"))
+        .describe(
+            "The maximum number of CreateResponsePlan requests per second that you can send in \
+             this account in the current region.",
+        ),
         published_row(
             "ssm-incidents",
             "L-65614EA3",
             "Incidents per response plan per month",
             200.0,
         )
-        .fixed(),
+        .fixed()
+        .describe("The maximum number of incidents per response plan per month."),
+        published_row(
+            "ssm-incidents",
+            "L-A2627BB9",
+            "Related items per incident",
+            50.0,
+        )
+        .fixed()
+        .describe("The maximum number of related items per incident."),
         // wisdom — three rows of this service's own per-API rate class, each a hard limit
         // published over the one-second window its sentence names, beside the version plane of
         // one message template.
@@ -237,7 +296,9 @@ fn rows() -> Vec<PublishedRow> {
             "L-F84C0EB2",
             "Maximum number of versions per message template",
             20.0,
-        ),
+        )
+        .fixed()
+        .describe("The maximum number of versions per message template."),
         published_row(
             "wisdom",
             "L-869A5CB8",
@@ -261,6 +322,45 @@ fn rows() -> Vec<PublishedRow> {
         .period(1, "SECOND")
         .describe(
             "The maximum number of concurrent SearchSessions API requests allowed per second. \
+             When you reach this quota, Connect AI agent rejects requests for this operation \
+             for the remainder of the interval.",
+        ),
+        published_row(
+            "wisdom",
+            "L-64F4F8A4",
+            "Rate of API requests for StartImportJob",
+            10.0,
+        )
+        .fixed()
+        .period(1, "SECOND")
+        .describe(
+            "The maximum number of concurrent StartImportJob API requests allowed per second. \
+             When you reach this quota, Connect AI agent rejects requests for this operation \
+             for the remainder of the interval.",
+        ),
+        published_row(
+            "wisdom",
+            "L-FBCC7857",
+            "Rate of API requests for ListMessageTemplateVersions",
+            10.0,
+        )
+        .fixed()
+        .period(1, "SECOND")
+        .describe(
+            "The maximum number of concurrent ListMessageTemplateVersions API requests allowed \
+             per second. When you reach this quota, Connect AI agent rejects requests for this \
+             operation for the remainder of the interval.",
+        ),
+        published_row(
+            "wisdom",
+            "L-C9B885FB",
+            "Rate of API requests for GetQuickResponse",
+            10.0,
+        )
+        .fixed()
+        .period(1, "SECOND")
+        .describe(
+            "The maximum number of concurrent GetQuickResponse API requests allowed per second. \
              When you reach this quota, Connect AI agent rejects requests for this operation \
              for the remainder of the interval.",
         ),
@@ -312,17 +412,8 @@ async fn every_published_code_answers_the_quota_published_under_it() {
                         "case {case}: expected the text published under this code {sentence:?}, \
                          got {listed}"
                     ),
-                    // No source available here states this row's own text: either its service
-                    // words none for the quota at all, in which case the row publishes none, or
-                    // the row carries a wording of its class and only the modelled bound is
-                    // asserted of it.
-                    None if PUBLISHES_NO_SENTENCE.contains(&(row.service_code, row.quota_code)) => {
-                        assert!(
-                            served.is_empty(),
-                            "case {case}: a quota whose service publishes no sentence publishes \
-                             none here either, got {listed}"
-                        );
-                    }
+                    // No source available here states this row's own text, so it carries a
+                    // wording of its class and only the modelled bound is asserted of it.
                     None => assert!(
                         (1..=DESCRIPTION_MAX_LENGTH).contains(&served.chars().count()),
                         "case {case}: a quota the service describes publishes a sentence within \
@@ -426,6 +517,7 @@ async fn the_per_api_rate_class_meters_its_own_operation() {
     let rates: &[(&str, &str, &str)] = &[
         ("ssm-incidents", "L-32C59404", "TagResource"),
         ("ssm-incidents", "L-5964C1A6", "StartIncident"),
+        ("ssm-incidents", "L-8635B488", "CreateResponsePlan"),
     ];
     for (service_code, quota_code, api) in rates {
         let catalog = default_quotas_by_code(&caller, service_code).await;
@@ -475,7 +567,10 @@ fn the_pinned_table_spans_the_class() {
 
     let units: std::collections::BTreeSet<&str> = pinned.iter().map(|row| row.unit).collect();
     assert!(
-        units.contains("Seconds") && units.contains("Gigabytes") && units.contains("None"),
+        units.contains("Seconds")
+            && units.contains("Gigabytes")
+            && units.contains("Megabytes")
+            && units.contains("None"),
         "expected measured rows beside the unitless counts, got {units:?}"
     );
 
@@ -495,7 +590,7 @@ fn the_pinned_table_spans_the_class() {
 
     let limits: std::collections::BTreeSet<u64> = pinned.iter().map(|row| row.value as u64).collect();
     assert!(
-        limits.len() >= 7 && limits.contains(&5) && limits.contains(&1000),
+        limits.len() >= 7 && limits.contains(&1) && limits.contains(&1000),
         "expected the table to span the limits these catalogs publish, got {limits:?}"
     );
 
@@ -504,7 +599,7 @@ fn the_pinned_table_spans_the_class() {
         .filter(|row| pinned_sentence(row).is_some())
         .count();
     assert!(
-        cited >= 9 && cited < pinned.len(),
+        cited >= 20 && cited < pinned.len(),
         "expected rows whose own sentence is sourced beside rows worded from their class, got \
          {cited} of {}",
         pinned.len()

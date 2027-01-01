@@ -72,6 +72,13 @@ mod resource_policies;
 
 pub use resource_policies::*;
 
+/// The agentic retrieval an agent context answers a question with: the entities its
+/// applied change sets left in its graph, which of them the question names, and the
+/// answer composed from those.
+mod agentic_retrieval;
+
+pub use agentic_retrieval::*;
+
 /// The HTTP status every successful call of this service answers with.
 ///
 /// This service speaks ONE protocol — `smithy_query(query="service_info")` reports

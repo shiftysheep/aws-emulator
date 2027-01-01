@@ -380,8 +380,8 @@ pub(crate) fn one_violation(value: &str, member_path: &str, requirement: &str) -
     )
 }
 
-/// The requirement clause a `@pattern` violation states, over the expression the refusing
-/// operation's dialect quotes.
+/// The requirement clause a `@pattern` violation states, over the expression the refusal
+/// quotes.
 ///
 /// `pub(crate)` beside [`one_violation`] and [`declared_pattern`] for the same reason: the
 /// suites that assert on a pattern refusal state this one clause, and which EXPRESSION goes

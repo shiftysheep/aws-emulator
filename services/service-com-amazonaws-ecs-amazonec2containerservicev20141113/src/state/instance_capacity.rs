@@ -572,11 +572,14 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         for instance in candidates {
             let (reason, detail) = if !self.instance_satisfies_constraints(instance, policy.query())
             {
-                (MEMBER_OF_UNSATISFIED_REASON.to_string(), None)
+                (
+                    MEMBER_OF_UNSATISFIED_REASON.to_string(),
+                    Some(MEMBER_OF_UNSATISFIED_REASON.to_string()),
+                )
             } else if let Some(resource) = self.instance_resource_shortfall(instance, needs) {
                 (
                     resource_failure_reason(resource),
-                    resource_failure_detail(resource),
+                    self.resource_failure_detail(resource, instance, needs),
                 )
             } else {
                 // A host that takes the task: the placement was not refused at all.
@@ -593,17 +596,49 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         }
         failures
     }
+
+    /// `Failure$detail` ("the details of the failure") beside the structured reason a placement
+    /// short of `resource` on `instance` carries, and `None` for a resource Amazon ECS states no
+    /// further detail about.
+    ///
+    /// What the detail says is WHAT RAN OUT, in the terms that resource is measured in:
+    ///
+    /// * MEMORY — the MiB the task asked of the host and the MiB the host had left of what its
+    ///   registration reported ([`memory_shortfall_detail`]), which is what a client sizes the
+    ///   next placement by;
+    /// * the ELASTIC NETWORK INTERFACES a host hands its tasks — a ceiling of the MACHINE that
+    ///   nothing in the API reports, so the detail is the sentence that states it
+    ///   ([`INTERFACE_LIMIT_DETAIL`]).
+    ///
+    /// RECORDED wording for both, trailing period included. The other resources a placement can
+    /// be short of (`CPU`, `PORTS`) carry no recorded sentence, so a failure about them states
+    /// the resource alone.
+    pub fn resource_failure_detail(
+        &self,
+        resource: &str,
+        instance: &ContainerInstanceRecord,
+        needs: &PlacementNeeds,
+    ) -> Option<String> {
+        match resource {
+            RESOURCE_ENI => Some(INTERFACE_LIMIT_DETAIL.to_string()),
+            RESOURCE_MEMORY => {
+                let registered = registered_resource_amount(instance, RESOURCE_MEMORY)?;
+                let held = self.reserved_instance_resources(&instance.arn).memory;
+                Some(memory_shortfall_detail(
+                    needs.reservation.memory,
+                    registered.saturating_sub(held),
+                ))
+            }
+            _ => None,
+        }
+    }
 }
 
-/// `Failure$detail` ("the details of the failure") beside the structured reason a placement short
-/// of `resource` carries, and `None` for a resource Amazon ECS states no further detail about.
-///
-/// The ELASTIC NETWORK INTERFACES a host hands its tasks are the one resource it does: the
-/// amounts a host is short of are read off `remainingResources`, while the interfaces it can hand
-/// out are a ceiling of the MACHINE that nothing in the API reports, so the failure says what ran
-/// out. RECORDED wording, trailing period included.
-fn resource_failure_detail(resource: &str) -> Option<String> {
-    (resource == RESOURCE_ENI).then(|| INTERFACE_LIMIT_DETAIL.to_string())
+/// What a MEMORY shortfall states: the MiB the task asked for and the MiB the host has left.
+/// RECORDED wording — the fixed text is the sentence around the two figures, which are the
+/// request's own and the host's own.
+pub fn memory_shortfall_detail(requested: i64, available: i64) -> String {
+    format!("Insufficient memory available ({requested} requested, {available} available).")
 }
 
 /// What such a failure states: the sentence Amazon ECS words the interface ceiling with.
@@ -632,6 +667,41 @@ pub fn record_placement_failures(failures: &mut Vec<Failure>, earned: Vec<Failur
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: a placement short of the MEMORY a task reserves states the figures it was decided
+    /// on — what the task asked for and what the host had left.
+    #[test]
+    fn a_shortfall_states_what_was_asked_for_and_what_was_left() {
+        // The rows span what the rule generalises over: the figures the sentence carries, down
+        // to a host with nothing left at all.
+        let rows: [(&str, i64, i64, &str); 3] = [
+            (
+                "memory, with room left over",
+                7000,
+                1192,
+                "Insufficient memory available (7000 requested, 1192 available).",
+            ),
+            (
+                "memory, with nothing left",
+                512,
+                0,
+                "Insufficient memory available (512 requested, 0 available).",
+            ),
+            (
+                "a reservation of one MiB",
+                1,
+                0,
+                "Insufficient memory available (1 requested, 0 available).",
+            ),
+        ];
+        for (case, requested, available, expected) in rows {
+            let stated = memory_shortfall_detail(requested, available);
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
 
     /// A revision stating `cpu`/`memory` at the task level and/or on its containers.
     fn revision(
@@ -851,6 +921,7 @@ mod tests {
             agent_update_status: None,
             agent_update_due_at: None,
             agent_connection_lost_due_at: None,
+            host_departure_applied: false,
             registered_resources: Vec::new(),
             attributes: Vec::new(),
             platform_devices: Vec::new(),

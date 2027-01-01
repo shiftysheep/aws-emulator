@@ -227,12 +227,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "A stack goes into the UPDATE_ROLLBACK_FAILED state when CloudFormation can't
             // roll back all changes after a failed stack update": that is the one state a
             // rollback can be continued from, so a stack in any other one is refused and
-            // left exactly where it is. The refusal names the call that cannot be made and
-            // the status the stack is in
-            // ([`crate::state::cannot_continue_update_rollback`]).
+            // left exactly where it is. The refusal is the status gate's own invariant
+            // sentence, which carries no part of the stack and not the status it is in
+            // ([`crate::state::CANNOT_CONTINUE_UPDATE_ROLLBACK`]).
             if previous.status != status::UPDATE_ROLLBACK_FAILED {
                 return Err(crate::scaffolded::Scaffolded::validation_error(
-                    crate::state::cannot_continue_update_rollback(&previous.status),
+                    crate::state::CANNOT_CONTINUE_UPDATE_ROLLBACK,
                 ));
             }
             // "A client request token already exists": the token identifies ONE request, so

@@ -207,10 +207,17 @@ mod outposts;
 mod panorama;
 mod payment_cryptography;
 mod pca_connector_ad;
+mod pca_connector_scep;
+mod pcs;
+mod personalize;
+mod polly;
+mod proton;
 mod quicksight;
 mod ram;
+mod rbin;
 mod rds;
 mod redshift;
+mod repostspace;
 mod route53resolver;
 mod s3;
 mod sagemaker;
@@ -379,10 +386,17 @@ pub(super) use outposts::outposts_quotas;
 pub(super) use panorama::panorama_quotas;
 pub(super) use payment_cryptography::payment_cryptography_quotas;
 pub(super) use pca_connector_ad::pca_connector_ad_quotas;
+pub(super) use pca_connector_scep::pca_connector_scep_quotas;
+pub(super) use pcs::pcs_quotas;
+pub(super) use personalize::personalize_quotas;
+pub(super) use polly::polly_quotas;
+pub(super) use proton::proton_quotas;
 pub(super) use quicksight::quicksight_quotas;
 pub(super) use ram::ram_quotas;
+pub(super) use rbin::rbin_quotas;
 pub(super) use rds::rds_quotas;
 pub(super) use redshift::redshift_quotas;
+pub(super) use repostspace::repostspace_quotas;
 pub(super) use route53resolver::route53resolver_quotas;
 pub(super) use s3::s3_quotas;
 pub(super) use sagemaker::sagemaker_quotas;
@@ -1325,9 +1339,27 @@ fn current_region_rate_description(api_name: &str) -> String {
 /// same fact with ([`request_rate_description`], [`api_rate_description`]): pick the one the
 /// service's own recorded rows carry.
 fn commas_request_rate_description(api_name: &str) -> String {
+    commas_request_rate_sentence(api_name, "region")
+}
+
+/// The same sentence with `Region` CAPITALISED, which is how the services that publish this
+/// wording with AWS's own spelling of the word word it.
+///
+/// SOURCE: the recorded default-quota listing of `cloudwatchprofiles`, whose rate rows carry
+/// this exact sentence. The two spellings are one sentence around one word, so both come from
+/// [`commas_request_rate_sentence`] and neither keeps a second copy of the text: pick the one
+/// the service's own recorded rows carry.
+fn capitalised_region_commas_request_rate_description(api_name: &str) -> String {
+    commas_request_rate_sentence(api_name, &capitalised("region"))
+}
+
+/// The sentence both spellings above are built from: the operation it throttles, the
+/// per-second allowance set off by commas, and the plane worded as this account in the current
+/// region, with the word for the region as the service spells it.
+fn commas_request_rate_sentence(api_name: &str, region_word: &str) -> String {
     format!(
         "The maximum number of {api_name} requests that you can make, per second, in this \
-         account in the current region."
+         account in the current {region_word}."
     )
 }
 

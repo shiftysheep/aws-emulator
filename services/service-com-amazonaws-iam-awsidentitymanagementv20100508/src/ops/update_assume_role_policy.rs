@@ -197,11 +197,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // distinguished by case", so the case-folded name is the identity.
         let key = crate::state::name_key(&input.role_name);
 
-        // Which role the request addresses, and under which path the account or the
-        // owning service holds it: the one reading in `crate::state` every protection in
-        // this crate shares (`addressed_role_path`), so a role name AWS PUBLISHES for a
-        // service still names a role — the one that service keeps provisioned, which
-        // `GetRole` reports.
+        // Which role the request addresses, and under which path the account holds it:
+        // the one reading in `crate::state` every protection in this crate shares
+        // (`addressed_role_path`), so this protection cannot drift from the others.
         let addressed_path = store.addressed_role_path(&input.role_name);
         // IAM authorizes its own API: the signing principal's identity-based policies are
         // evaluated before the trust policy is replaced. The decision is made on the ARN

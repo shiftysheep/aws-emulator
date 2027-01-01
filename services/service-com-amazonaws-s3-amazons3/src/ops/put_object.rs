@@ -919,6 +919,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
             // both keys as absent.
             if_match: input.if_match.as_deref(),
             if_none_match: input.if_none_match.as_deref(),
+            // The TAG SET this write asks the object to carry, which a policy that fences
+            // tagged writes off is written over: such a clause is decided by the tag keys and
+            // values THIS request states, so a write naming no tag answers both
+            // request-object-tag keys as absent.
+            tagging: input.tagging.as_deref(),
             ..crate::service::authorization::ObjectWriteContext::default()
         };
         if let Some((policy, addressed_tags)) = addressed_bucket.as_ref() {

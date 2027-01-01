@@ -729,14 +729,17 @@ async fn a_request_this_read_will_not_serve_is_refused() {
             entity: service_entity("checkout", "prod"),
             start: now,
             end: now - 3_600.0,
-            requirement: "Start time cannot be later than the end time",
+            // The whole sentence names the two bounds this row sent, which are read off the
+            // clock; the fixed tail is what every such refusal ends with
+            // (`time_ranged_reads.rs` pins the whole sentence over fixed instants).
+            requirement: "provided: start time must be before end time",
         },
         Case {
             label: "a range spanning no time",
             entity: service_entity("checkout", "prod"),
             start: now,
             end: now,
-            requirement: "Start time cannot be later than the end time",
+            requirement: "provided: start time must be before end time",
         },
         Case {
             label: "an entity naming no type",

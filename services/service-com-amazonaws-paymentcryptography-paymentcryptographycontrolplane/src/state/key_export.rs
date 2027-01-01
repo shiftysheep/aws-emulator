@@ -69,6 +69,15 @@ pub const WRAPPING_KEY_ALGORITHMS: &[&str] =
 /// derived from.
 const TR31_USAGE_INITIAL_DUKPT_KEY: &str = "B1";
 
+/// The sentence this service refuses a key identifier that resolved to a NULL key with:
+/// an alias the registry holds that is bound to no key.
+///
+/// Fixed text with no variable part — it names the two members a key identifier reaches
+/// this store through (`KeyIdentifier` on the operations that address a key, `KeyArn` on
+/// the alias that resolves to one) and nothing of the request, because what the caller
+/// learns is that the identifier resolved to no key, not which spelling it used.
+const UNBOUND_KEY_IDENTIFIER: &str = "KeyIdentifier or KeyArn must not be null";
+
 /// How many bytes of padding one key block payload can need: one cipher block less one
 /// byte, so a whole block is always enough whichever binding method is in use.
 const MAX_PAYLOAD_PADDING: usize = AES_BLOCK;
@@ -395,6 +404,15 @@ impl KeyStore {
         protection: KeyProtectionUse,
         now: SystemTime,
     ) -> Result<&StoredKey, ExportRejection> {
+        // An identifier that RESOLVES and resolves to a null key is not a resource that is
+        // not there: an alias the registry holds whose binding is unset resolved, and the
+        // key it names is null, which is a validation failure about the identifier rather
+        // than a missing resource ([`UNBOUND_KEY_IDENTIFIER`]).
+        if self.names_an_unbound_alias(identifier) {
+            return Err(ExportRejection::Invalid(
+                UNBOUND_KEY_IDENTIFIER.to_string(),
+            ));
+        }
         let key = self
             .live_key(identifier, now)
             .ok_or_else(|| ExportRejection::NotFound(identifier.to_string()))?;

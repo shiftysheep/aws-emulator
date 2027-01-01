@@ -371,15 +371,16 @@ async fn updating_a_role_the_account_does_not_hold_is_not_found() {
 async fn updating_a_service_linked_roles_description_is_served() {
     let router = router();
 
-    // Rows spanning the service the role is linked to, and HOW the account comes to hold
-    // it: `(the role name, the service-linked path it must keep)`. The first three are
-    // created here; the last two are names AWS publishes that nothing created (source:
+    // Rows spanning the service the role is linked to: a two-label principal, a service
+    // whose published name is nothing like its principal's label, and two more services,
+    // each role created by its own service (source:
     // `state::PUBLISHED_SERVICE_LINKED_ROLE_NAMES`, the catalog
     // `tests/all/service_provisioned_roles.rs` pins).
     let principals = [
         "ecs.amazonaws.com",
         "elasticbeanstalk.amazonaws.com",
         "autoscaling.amazonaws.com",
+        "compute-optimizer.amazonaws.com",
     ];
     let mut rows: Vec<(String, String)> = Vec::new();
     for principal in principals {
@@ -398,14 +399,6 @@ async fn updating_a_service_linked_roles_description_is_served() {
             format!("/aws-service-role/{principal}/"),
         ));
     }
-    rows.push((
-        "AWSServiceRoleForECS".to_string(),
-        "/aws-service-role/ecs.amazonaws.com/".to_string(),
-    ));
-    rows.push((
-        "AWSServiceRoleForComputeOptimizer".to_string(),
-        "/aws-service-role/compute-optimizer.amazonaws.com/".to_string(),
-    ));
 
     for (role_name, expected_path) in rows {
         for (description_case, description) in descriptions() {

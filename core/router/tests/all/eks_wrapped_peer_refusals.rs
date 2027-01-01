@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A refusal Amazon EKS carries through from a call it made to ANOTHER service on the
-//! caller's behalf is reported WRAPPED, and it names the input the inner service
-//! complained about.
+//! What a refusal Amazon EKS answers says about the call it made BEHIND it, and which
+//! input it names.
 //!
 //! Two halves of one rule, both needing more than one service on one engine (EKS
 //! reaches IAM and EC2 through the in-process callback, so a single-service router has
@@ -20,7 +19,8 @@
 //! * WHICH SUBNET A SUBNET REFUSAL NAMES. A create that places an Amazon EKS resource in
 //!   VPC subnets resolves every id it names against EC2, and when more than one of them
 //!   resolves to nothing the refusal names the LAST such id in the order the request
-//!   listed them — the whole wrapped sentence, EC2's own, is asserted. Rows span how
+//!   listed them — as Amazon EKS's OWN sentence about that id, with nothing of the EC2
+//!   call behind it. Rows span how
 //!   many ids are unknown and where in the list they sit, the id form (EC2's 8- and
 //!   17-hex forms), a repeated id (the same question asked twice), and both operations
 //!   that take subnets (`CreateCluster`, `CreateNodegroup`).
@@ -276,7 +276,7 @@ fn eks_reports_a_peer_refusal_wrapped_and_names_the_input_the_peer_refused() {
 
             // ---------------------------------------------------------------
             // RULE: the id reported is the LAST one of the request's list that
-            // resolves to nothing, and the sentence around it is EC2's own.
+            // resolves to nothing, and the sentence around it is EKS's own.
             // ---------------------------------------------------------------
             let rows: Vec<SubnetCase> = vec![
                 SubnetCase {
@@ -386,24 +386,20 @@ fn eks_reports_a_peer_refusal_wrapped_and_names_the_input_the_peer_refused() {
                          InvalidParameterException, got {answer:?}"
                     );
                     let message = answer.message();
-                    let head = format!(
-                        "The subnet ID '{}' does not exist (Service: {EC2_SERVICE}; Status \
-                         Code: 400; Error Code: {EC2_NOT_FOUND_CODE}; Request ID: ",
-                        row.reported
+                    assert_eq!(
+                        message,
+                        format!("The subnet ID '{}' does not exist", row.reported),
+                        "case {case:?}: the refusal must be EKS's own sentence naming the \
+                         last unresolved id, got {message:?}"
                     );
-                    let tail = "; Proxy: null)";
-                    let request_id =
-                        request_id_between(&message, &head, tail).unwrap_or_else(|| {
-                            panic!(
-                                "case {case:?}: expected {head:?} then a request id then \
-                                 {tail:?}, got {message:?}"
-                            )
-                        });
-                    assert!(
-                        is_request_id(request_id),
-                        "case {case:?}: the tail must carry the id of the call that was \
-                         made, got {request_id:?}"
-                    );
+                    // Nothing of the EC2 call made on the caller's behalf travels with it.
+                    for leaked in ["(Service:", EC2_SERVICE, EC2_NOT_FOUND_CODE, "Request ID: "] {
+                        assert!(
+                            !message.contains(leaked),
+                            "case {case:?}: the refusal must carry no inner-call diagnostic, \
+                             but {leaked:?} appears in {message:?}"
+                        );
+                    }
                     // The refusal points at ONE id: the other unknown ids of the same
                     // request are not named.
                     for other in &row.subnets {

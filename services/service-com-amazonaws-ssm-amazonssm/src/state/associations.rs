@@ -95,6 +95,24 @@ pub const ASSOCIATION_DETAILED_STATUS_SUCCESS: &str = ASSOCIATION_STATUS_SUCCESS
 /// working through it, where the status itself is still `Pending`.
 pub const ASSOCIATION_DETAILED_STATUS_IN_PROGRESS: &str = "InProgress";
 
+/// The status of an execution State Manager did NOT perform: a Change Calendar the
+/// association is gated under was CLOSED when the run came to be dispatched, so the document
+/// was applied on no node at all.
+///
+/// "A CLOSED calendar indicates that actions aren't allowed to proceed"
+/// (`GetCalendarStateResponse$State`), and the action the calendar gates here is the
+/// association's own run, so what the execution reports is that it was passed over rather than
+/// run. RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, unit
+/// `ssm.association-under-a-closed-change-calendar-is-skipped-and-a-new-one-under-it-open-succeeds`):
+/// the execution of an association gated under a closed calendar reads this status beside
+/// [`ASSOCIATION_DETAILED_STATUS_CHANGE_CALENDAR_CLOSED`], and the same association under an
+/// OPEN calendar runs and reads `Success`.
+pub const ASSOCIATION_STATUS_SKIPPED: &str = "Skipped";
+
+/// The detail of that status: WHICH gate passed the run over, as the one reason State Manager
+/// states for it — fixed text with no variable parts, so a client can key on it.
+pub const ASSOCIATION_DETAILED_STATUS_CHANGE_CALENDAR_CLOSED: &str = "ChangeCalendarStateClosed";
+
 /// The `AssociationStatus$Name` an association of ONE managed node carries from the instant
 /// it is created: the document IS associated with the node, which is what State Manager
 /// states for it before that node has applied the document.
@@ -950,6 +968,16 @@ pub struct AssociationRunRecord {
     /// ones its nodes hold, and a node folded into the run since is given one of the SAME
     /// command rather than a command of its own.
     pub command_id: Option<String>,
+    /// Whether a Change Calendar the association is gated under was CLOSED when State Manager
+    /// came to dispatch this run, in which case the run was not performed at all
+    /// ([`AssociationRunRecord::status`]).
+    ///
+    /// Evaluated ONCE, at the dispatch, because that is the instant the gate decides: "an OPEN
+    /// calendar indicates that actions are allowed to proceed"
+    /// (`GetCalendarStateResponse$State`), so a calendar that closes after a run was dispatched
+    /// does not un-run it and one that opens later does not run it either. What was skipped is
+    /// skipped.
+    pub gated_by_calendar: bool,
 }
 
 impl AssociationRunRecord {
@@ -979,12 +1007,20 @@ impl AssociationRunRecord {
     ///
     /// [`has_finished`]: AssociationRunRecord::has_finished
     pub fn is_over(&self, now: SystemTime) -> bool {
-        self.nodes.is_empty() || self.has_finished(now)
+        // A run a closed calendar gated was never performed, so its work is over at the
+        // instant it was dispatched: there is nothing for the span a node takes to apply the
+        // document to be waited out on.
+        self.gated_by_calendar || self.nodes.is_empty() || self.has_finished(now)
     }
 
     /// The status this run reports as of `now`: a run whose work is over applied the document
     /// on every node it was dispatched to — over no node where it reached none — which is
     /// `Success`; until then no execution of it has reported a result, which is `Pending`.
+    ///
+    /// A run a CLOSED Change Calendar gated was not performed at all
+    /// ([`AssociationRunRecord::gated_by_calendar`]), so it reports neither: it is `Skipped`,
+    /// from the instant it was dispatched, since there is no work of it for the clock to carry
+    /// anywhere.
     ///
     /// THE ONE reading of a RUN's status across this service, so the reads that report one run
     /// — its executions and its per-node status reports — cannot disagree about how far that
@@ -995,17 +1031,23 @@ impl AssociationRunRecord {
     /// `Overview` `Pending`/`Creating` while the execution it dispatched is over, so the two
     /// readings are of different things rather than of one.
     pub fn status(&self, now: SystemTime) -> &'static str {
-        if self.is_over(now) {
+        if self.gated_by_calendar {
+            ASSOCIATION_STATUS_SKIPPED
+        } else if self.is_over(now) {
             ASSOCIATION_STATUS_SUCCESS
         } else {
             ASSOCIATION_STATUS_PENDING
         }
     }
 
-    /// The detail of that status: the result a run whose work is over finished with, and the
-    /// work still being gone through on its nodes until then.
+    /// The detail of that status: the result a run whose work is over finished with, the work
+    /// still being gone through on its nodes until then, and — for a run a closed calendar
+    /// gated — WHY nothing was run
+    /// ([`ASSOCIATION_DETAILED_STATUS_CHANGE_CALENDAR_CLOSED`]).
     pub fn detailed_status(&self, now: SystemTime) -> &'static str {
-        if self.is_over(now) {
+        if self.gated_by_calendar {
+            ASSOCIATION_DETAILED_STATUS_CHANGE_CALENDAR_CLOSED
+        } else if self.is_over(now) {
             ASSOCIATION_DETAILED_STATUS_SUCCESS
         } else {
             ASSOCIATION_DETAILED_STATUS_IN_PROGRESS
@@ -1074,6 +1116,13 @@ impl AssociationRecord {
     /// ([`AssociationRecord::last_run`]). The id the execution is reported by is minted here,
     /// once, and the version it ran is the one in force at the dispatch.
     pub fn start_run(&mut self, nodes: Vec<String>, now: SystemTime) {
+        self.start_run_gated(nodes, now, false);
+    }
+
+    /// The same dispatch, stating whether a Change Calendar the association is gated under was
+    /// CLOSED at that instant ([`AssociationRunRecord::gated_by_calendar`]): such a run is
+    /// recorded as the execution State Manager did not perform.
+    pub fn start_run_gated(&mut self, nodes: Vec<String>, now: SystemTime, gated: bool) {
         self.executions.push(AssociationRunRecord {
             execution_id: super::new_uuid(),
             association_version: self.latest_version(),
@@ -1083,6 +1132,7 @@ impl AssociationRecord {
             // it is sent as is what the clock then owes its nodes
             // ([`super::association_command_runs`]).
             command_id: None,
+            gated_by_calendar: gated,
         });
         // The oldest executions go once the association holds the most this store keeps of
         // one ([`MAX_ASSOCIATION_EXECUTIONS`]), so a scheduled association cannot grow the
@@ -1762,17 +1812,25 @@ impl ComAmazonawsSsmAmazonssmState {
                 continue;
             };
             let runs = record.runs_when_applied();
-            let nodes = if runs {
-                self.association_run_nodes(record)
+            let (nodes, gated) = if runs {
+                let calendars = record
+                    .latest()
+                    .map(|version| version.calendar_names.clone())
+                    .unwrap_or_default();
+                let region = record.region.clone();
+                let nodes = self.association_run_nodes(record);
+                // The gate is read at the instant the run was OWED, which is the instant State
+                // Manager came to dispatch it ([`super::change_calendar`]).
+                (nodes, self.calendars_closed_at(&calendars, &region, now, owed))
             } else {
-                Vec::new()
+                (Vec::new(), false)
             };
             let Some(record) = self.associations.get_mut(&key) else {
                 continue;
             };
             record.dispatch_due = None;
             if runs {
-                record.start_run(nodes, owed);
+                record.start_run_gated(nodes, owed, gated);
             }
         }
     }

@@ -70,6 +70,15 @@ pub(crate) mod validation;
 /// is refused as a coercion failure rather than as a constraint violation.
 mod unreadable_values;
 
+/// The RESOURCE a payments call addresses — the payment manager it names — resolved ahead of
+/// the constraint walk, because AWS decides who may reach the resource a request addresses
+/// before it judges what the request says.
+mod addressed_payment_manager;
+
+/// The ACCOUNT a runtime call names the agent it addresses under, decided ahead of that same
+/// walk and for the same reason.
+mod addressed_runtime_account;
+
 /// The modelled constraints that boundary cannot reach — a map's KEY, and a leaf inside a
 /// map entry's VALUE — which the handlers whose input declares such a map apply themselves.
 pub(crate) mod map_entry_constraints;
@@ -238,10 +247,15 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     invoke_harness: EventStreamRoute<InvokeHarness<Eng>>,
     invoke_agent_runtime_command: EventStreamRoute<InvokeAgentRuntimeCommand<Eng>>,
     /// The agent INVOCATION, held here as well as in the entry's table because it is served in
-    /// front of the framework's constraint walk: a media type outside the length its member
-    /// declares is admitted, which that walk — which runs before any handler — would refuse.
-    /// See [`media_type_length`].
-    invoke_agent_runtime: media_type_length::WhateverTheMediaTypesLength<InvokeAgentRuntime<Eng>>,
+    /// front of the framework's constraint walk twice over: the access decision on the agent
+    /// the request addresses is taken ahead of that walk
+    /// ([`addressed_runtime_account`]), and a media type outside the length its member declares
+    /// is admitted, which that walk — which runs before any handler — would refuse
+    /// ([`media_type_length`]).
+    invoke_agent_runtime: addressed_runtime_account::AddressedRuntimeAccount<
+        media_type_length::WhateverTheMediaTypesLength<InvokeAgentRuntime<Eng>>,
+        Eng,
+    >,
     /// The two session reads, held here as well as in the entry's table because the route
     /// matcher cannot name them for a request that carries no `sessionId`
     /// ([`addressed_session_read`]).
@@ -268,6 +282,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// see [`browser_action_union`]. It stands in FRONT of the generated `InvokeBrowser` and
     /// delegates every request it states nothing about to it.
     invoke_browser_action: browser_action_union::BrowserActionUnion<InvokeBrowser<Eng>>,
+    /// The layer that resolves the payment MANAGER a payments call addresses before the
+    /// framework's constraint walk judges the request's own members; see
+    /// [`addressed_payment_manager`]. It answers only the calls it refuses, so every other
+    /// request of the plane resolves through the routes below exactly as before.
+    addressed_payment_manager: addressed_payment_manager::AddressedPaymentManager<Eng>,
     /// This service's wire codec, built ONCE here because [`Service::override_protocol`]
     /// hands back a borrow of it: the model's own `restJson1`, with the `date-time` form
     /// supplied for the timestamp members this model declares it on
@@ -292,8 +311,11 @@ impl EmulatedService<::engine::InMemoryEngine> {
             invoke_agent_runtime_command: EventStreamRoute(InvokeAgentRuntimeCommand::new(
                 Arc::clone(&engine),
             )),
-            invoke_agent_runtime: media_type_length::WhateverTheMediaTypesLength::new(
-                InvokeAgentRuntime::new(Arc::clone(&engine)),
+            invoke_agent_runtime: addressed_runtime_account::AddressedRuntimeAccount::new(
+                media_type_length::WhateverTheMediaTypesLength::new(InvokeAgentRuntime::new(
+                    Arc::clone(&engine),
+                )),
+                Arc::clone(&engine),
             ),
             get_browser_session: GetBrowserSession::new(Arc::clone(&engine)),
             get_code_interpreter_session: GetCodeInterpreterSession::new(Arc::clone(&engine)),
@@ -314,6 +336,9 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 memory_write_size::MAX_REQUEST_BYTES,
             ),
             invoke_browser_action,
+            addressed_payment_manager: addressed_payment_manager::AddressedPaymentManager::new(
+                Arc::clone(&engine),
+            ),
             protocol: ::service_common::date_time_json::DateTimeRestJson::for_members(
                 date_time_members::DATE_TIME_MEMBERS,
             ),
@@ -418,6 +443,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // before ([`unreadable_values`]).
         if unreadable_values::refuses(self.definition(), req) {
             return Some(&unreadable_values::UNREADABLE_VALUES as &dyn ErasedOperation);
+        }
+        // The RESOURCE a payments call addresses, decided next and ahead of everything the
+        // request's own members are judged by: a call naming a payment manager the account
+        // holds none of is refused the modelled `AccessDeniedException` here, where the
+        // framework's constraint walk — which runs before any handler — would otherwise answer
+        // a constraint clause first ([`addressed_payment_manager`]). Only such a call is
+        // answered here; every other request of the plane falls through to the routes below.
+        if self
+            .addressed_payment_manager
+            .refuses(self.definition(), req)
+        {
+            return Some(&self.addressed_payment_manager as &dyn ErasedOperation);
         }
         // The three event-stream operations the generated routing table cannot serve: each
         // output member targets a `@streaming` union, so the generated shim declines the

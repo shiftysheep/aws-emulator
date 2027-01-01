@@ -693,6 +693,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(crate::state::NameRejection::Malformed(why)) => {
                 return Err(crate::scaffolded::Scaffolded::validation(why))
             }
+            // A single-level name carrying one of the prefixes Parameter Store keeps for
+            // itself addresses nothing and simply breaks the naming policy, so it is the
+            // request-validation refusal that sentence belongs to
+            // ([`crate::state::parameter_names`]) rather than a claim about the name's shape.
+            Some(crate::state::NameRejection::Reserved(why)) => {
+                return Err(crate::scaffolded::Scaffolded::validation(why))
+            }
+            // A name that ADDRESSES the reserved hierarchy is an authorization refusal, the
+            // same denial a write into the `/aws` hierarchy above already earns: the caller
+            // may not use the name, which is a different thing from the name being malformed.
+            Some(crate::state::NameRejection::Denied(why)) => {
+                return Err(PutParameterErrorModeled::AccessDeniedException(
+                    AccessDeniedException { message: why },
+                )
+                .into())
+            }
             Some(crate::state::NameRejection::Depth(why)) => {
                 return Err(
                     PutParameterErrorModeled::HierarchyLevelLimitExceededException(
@@ -761,12 +777,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // "Parameters can't be referenced or nested in the values of other parameters.
         // You can't include values wrapped in double brackets {{}} or
-        // {{ssm:parameter-name}} in a parameter value."
+        // {{ssm:parameter-name}} in a parameter value." RECORDED BEHAVIOUR: the refusal is
+        // the `failed to satisfy constraint` family Parameter Store words a broken value
+        // constraint in, wholly fixed text that quotes no part of the value back.
         if input.value.contains("{{") {
             return Err(crate::scaffolded::Scaffolded::validation(
-                "Value carries a value wrapped in double brackets: a parameter value can't \
-                 reference or nest another parameter"
-                    .to_string(),
+                crate::state::NESTED_PARAMETER_VALUE_MESSAGE,
             ));
         }
 
@@ -948,6 +964,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let data_type = data_type
             .or_else(|| existing.as_ref().and_then(|held| held.data_type.clone()))
             .unwrap_or_else(|| crate::state::DEFAULT_DATA_TYPE.to_string());
+        // A data type also names the parameter TYPE it may be declared on: `aws:ec2:image`
+        // states that the value is an image id this account can launch, which the service
+        // resolves only for a `String`
+        // ([`crate::state::parameter_data_types::type_rejection`]), so declaring it on a type
+        // whose value the service never resolves is refused outright — before anything is
+        // written, so such a put mints no parameter and leaves an existing one with the
+        // value, the versions and the tags it had. Both values are the ones IN FORCE for the
+        // version this put would append, so an overwrite that re-types the parameter is
+        // judged on the type it is being re-typed to.
+        if let Some(why) = crate::state::parameter_data_types::type_rejection(&data_type, &type_) {
+            return Err(crate::scaffolded::Scaffolded::validation(why));
+        }
         // A data type names the FORM its value has to be in, so the value is held to the
         // form the data type IN FORCE states — the one this request declared, else the one
         // the parameter already carries — and a value outside it is refused outright: the
@@ -987,16 +1015,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A `KeyId` only means anything for a `SecureString`: "To use a custom KMS key,
         // choose the SecureString data type with the Key ID parameter." The type under
         // test is the resolved one, so an update that inherits `SecureString` may still
-        // name a key.
+        // name a key. The refusal is a request-validation one rather than the modelled
+        // `InvalidKeyId`: nothing is wrong with the key the request named — the member may not
+        // be carried by this parameter type at all
+        // ([`crate::state::KEY_ID_SECURE_STRING_ONLY_MESSAGE`]).
         let secure = type_ == crate::state::TYPE_SECURE_STRING;
         if input.key_id.is_some() && !secure {
-            return Err(PutParameterErrorModeled::InvalidKeyId(InvalidKeyId {
-                message: Some(format!(
-                    "KeyId applies only to the {} parameter type",
-                    crate::state::TYPE_SECURE_STRING
-                )),
-            })
-            .into());
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::KEY_ID_SECURE_STRING_ONLY_MESSAGE,
+            ));
         }
 
         // How large the value IS, as a tier's content size limit counts it: in characters,

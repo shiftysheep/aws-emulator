@@ -504,6 +504,10 @@ async fn the_channel_and_message_identities_report_the_published_name() {
         let emulator = Emulator::new();
         let (sender, nameless) = (user("alice"), user("carol"));
         emulator.publish_name(&sender, &name);
+        // The second sender EXISTS and simply has no name to report: an identity the
+        // directory holds no entry for at all names no identity, so nothing could create a
+        // channel or send a message as it.
+        emulator.publish_unnamed_identity(&nameless);
 
         for (index, (label, bearer, expected)) in [
             ("a sender with a published name", sender.clone(), Some(name.clone())),

@@ -13,9 +13,10 @@
 //!
 //! RULE 2: "Lambda doesn't publish a version if the function's configuration and code haven't
 //! changed since the last version" — the call answers that existing version instead of
-//! minting one. What the rule compares is the function's code and configuration; a
-//! `Description` is neither until the request states one, so a publish that overrides none
-//! asks for nothing the existing version does not already hold and is answered with it.
+//! minting one. What the rule compares is the FUNCTION's own code and configuration, the
+//! state `UpdateFunctionCode` and `UpdateFunctionConfiguration` move; a `Description` the
+//! publish request states overrides the description of a version the call publishes and
+//! changes nothing about the function, so it makes an unchanged function no more publishable.
 //!
 //! If the revision did not advance on settle, two concurrent updaters could both pass a
 //! precondition that should have failed one of them; if every publish minted a version,
@@ -215,8 +216,8 @@ async fn a_settled_update_mints_a_revision_of_its_own() {
 }
 
 /// RULE 2 (above): publishing with nothing changed since the last version answers that
-/// version rather than minting one, whatever description that version froze — and a change to
-/// the code, or an override naming a different description, is a new version.
+/// version rather than minting one, whatever the request's own description says — and a
+/// change to the function's configuration or its code is a new version.
 #[tokio::test]
 async fn publishing_with_nothing_changed_answers_the_version_already_held() {
     let engine = Arc::new(engine::InMemoryEngine::new());
@@ -256,30 +257,30 @@ async fn publishing_with_nothing_changed_answers_the_version_already_held() {
             case: "a publish overriding a description that version does not hold",
             code: None,
             body: json!({ "Description": "the second snapshot" }),
-            version: "2",
-        },
-        Round {
-            case: "the same override again",
-            code: None,
-            body: json!({ "Description": "the second snapshot" }),
-            version: "2",
-        },
-        Round {
-            case: "no override at all, after the version froze one",
-            code: None,
-            body: json!({}),
-            version: "2",
+            version: "1",
         },
         Round {
             case: "a publish after the code changed",
             code: Some(128),
             body: json!({}),
-            version: "3",
+            version: "2",
         },
         Round {
             case: "publishing again with nothing changed since that one",
             code: None,
             body: json!({}),
+            version: "2",
+        },
+        Round {
+            case: "an override of the description, still nothing changed",
+            code: None,
+            body: json!({ "Description": "the second snapshot" }),
+            version: "2",
+        },
+        Round {
+            case: "a publish after the code changed again",
+            code: Some(160),
+            body: json!({ "Description": "the third snapshot" }),
             version: "3",
         },
     ];

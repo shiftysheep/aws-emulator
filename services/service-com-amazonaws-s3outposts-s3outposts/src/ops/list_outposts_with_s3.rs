@@ -168,13 +168,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // token this listing never issued — one of another form, or one naming an
         // Outpost installed in another Region, which this Region's walk has no
         // order over — is refused rather than served as an arbitrary page.
-        let resume = crate::state::outpost_cursor(
-            input.next_token.as_deref(),
-            Self::NAME,
-            &inventory,
-            &region,
-        )
-        .map_err(ListOutpostsWithS3ErrorModeled::ValidationException)?;
+        let resume =
+            crate::state::outpost_cursor(input.next_token.as_deref(), &inventory, &region)
+                .map_err(ListOutpostsWithS3ErrorModeled::ValidationException)?;
 
         // The walk, the page bound, the cursor and the Region a listing serves are
         // the one listing rule this service's listings follow, so they live in

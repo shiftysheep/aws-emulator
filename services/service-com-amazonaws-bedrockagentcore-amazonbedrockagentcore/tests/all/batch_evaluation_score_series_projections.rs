@@ -458,7 +458,7 @@ fn rows() -> Vec<Row<'static>> {
 #[tokio::test]
 async fn every_score_is_published_under_each_projection_a_client_reads_it_by() {
     let router = build_router();
-    for row in rows() {
+    for (index, row) in rows().into_iter().enumerate() {
         let case = row.case;
         given_source_group(&router, case, row.log_group, &row.spans).await;
         let mut source = json!({
@@ -469,7 +469,9 @@ async fn every_score_is_published_under_each_projection_a_client_reads_it_by() {
             source["filterConfig"] = json!({"sessionIds": row.filtered_to});
         }
         let mut start = json!({
-            "batchEvaluationName": "projections",
+            // One name per row: a batch evaluation job is a named resource of the account, so
+            // each row's job is started under a name of its own.
+            "batchEvaluationName": format!("projections_{index}"),
             "evaluators": [{"evaluatorId": row.evaluator}],
             "dataSourceConfig": {"cloudWatchLogs": source},
             "outputConfig": {"cloudWatchConfig": {

@@ -14,7 +14,10 @@
 //! straight after the start still sees the status the start accepted.
 //!
 //! A policy, a build workflow or a named test this account holds none of is refused with
-//! `ResourceNotFoundException`; a build workflow whose tests are still running is refused
+//! `ResourceNotFoundException` — every identifier the request carries is resolved BEFORE any
+//! state precondition is applied to one of those resources, so an unresolvable test id is
+//! reported as the miss it is however the build workflow it names stands; a build workflow
+//! whose tests are still running is refused
 //! with `ResourceInUseException`; a build workflow that does not show `COMPLETED` and a
 //! policy with no test to run at all are refused with `ValidationException`; and the request the same
 //! `clientRequestToken` and the same selection already started schedules nothing new
@@ -203,6 +206,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let workflow_status = workflow.status;
 
+        // Every resource the request ADDRESSES is resolved before any state precondition is
+        // applied to one of them, so a request whose fault is that it names something this
+        // account holds none of is answered as that miss and not as a state problem on
+        // another resource. A named test the policy holds none of is a REFERENCED RESOURCE
+        // that is not there — the selection addresses it by its own id — so it is the
+        // modelled `ResourceNotFoundException` in the wording this surface is recorded
+        // answering
+        // (`crate::state::automated_reasoning_policy_selected_test_case_not_found_message`),
+        // whatever status the build workflow the same request names happens to hold, and not
+        // a fault in the request's own values.
+        if let Some(named) = input.test_case_ids.as_ref() {
+            for test_case_id in named {
+                if store
+                    .automated_reasoning_policy_test_case(&input.policy_arn, test_case_id)
+                    .is_none()
+                {
+                    return Err(
+                        StartAutomatedReasoningPolicyTestWorkflowErrorModeled::ResourceNotFoundException(
+                            ResourceNotFoundException {
+                                message: Some(
+                                    crate::state::automated_reasoning_policy_selected_test_case_not_found_message(
+                                        test_case_id,
+                                    ),
+                                ),
+                            },
+                        )
+                        .into(),
+                    );
+                }
+            }
+        }
+
         // A build workflow that has not built the policy has nothing to test — whether it
         // is still working or it wound down without completing — which is a request the
         // caller must change rather than retry: `buildWorkflowId`'s own documentation is
@@ -220,39 +255,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        // Which tests this workflow runs: the ones the request named, or every test stored
-        // under the policy when it named none. A named test the policy holds none of is a
-        // REFERENCED RESOURCE that is not there — the selection addresses it by its own id —
-        // so it is the modelled `ResourceNotFoundException` in the wording this surface is
-        // recorded answering
-        // (`crate::state::automated_reasoning_policy_selected_test_case_not_found_message`),
-        // and not a fault in the request's own values; a policy with no test to run at all
-        // is the request asking for work there is none of, which stays the
+        // Which tests this workflow runs: the ones the request named — each one resolved
+        // above — or every test stored under the policy when it named none. A policy with no
+        // test to run at all is the request asking for work there is none of, which stays the
         // `ValidationException` below.
         let selection = input.test_case_ids.clone();
         let test_case_ids: Vec<String> = match input.test_case_ids {
-            Some(named) => {
-                for test_case_id in &named {
-                    if store
-                        .automated_reasoning_policy_test_case(&input.policy_arn, test_case_id)
-                        .is_none()
-                    {
-                        return Err(
-                            StartAutomatedReasoningPolicyTestWorkflowErrorModeled::ResourceNotFoundException(
-                                ResourceNotFoundException {
-                                    message: Some(
-                                        crate::state::automated_reasoning_policy_selected_test_case_not_found_message(
-                                            test_case_id,
-                                        ),
-                                    ),
-                                },
-                            )
-                            .into(),
-                        );
-                    }
-                }
-                named
-            }
+            Some(named) => named,
             None => store
                 .automated_reasoning_policy_test_cases_of(&input.policy_arn)
                 .into_iter()

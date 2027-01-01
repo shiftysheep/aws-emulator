@@ -57,9 +57,20 @@
 //! `CreateWorkspaces`' bundle ids), which is the wording AWS's older WorkSpaces
 //! surface answers with. The account-link family therefore cannot be told apart at
 //! that seam, and [`AccountLinkRefusal`] is where the distinction lives: those six
-//! operations are served wrapped in it (through the `override_operation` seam
-//! below), and the wrapper refuses a request that breaks a modelled constraint in
-//! the account-link API's own words before the operation runs.
+//! operations are served wrapped in it (inside the audited routing table below),
+//! and the wrapper refuses a request that breaks a modelled constraint in the
+//! account-link API's own words before the operation runs.
+//!
+//! # The audit leg
+//!
+//! Each call of this service's API is a management event of the account, recorded
+//! where CloudTrail's `LookupEvents` reads it. That is a property of SERVING a call
+//! rather than of any one operation, so it is not written per handler: the entry
+//! below routes through the AUDITED operations ([`management_events`]), which is the
+//! table the router resolves an operation from. This service answers the same
+//! operations over two wire protocols, so the table is built once per protocol and
+//! [`Service::override_operation`] picks the one whose envelope matches the protocol
+//! the request arrived in — a call is audited identically either way.
 
 /// This service's HAND-AUTHORED type modules, declared from here because the
 /// generated `ops/types/mod.rs` is rewritten by every model update and would drop
@@ -67,12 +78,17 @@
 #[path = "ops/types_local/mod.rs"]
 pub mod types_local;
 
+/// This front door's AUDIT leg: the management event each served call is recorded
+/// as, and the routing tables that record them.
+pub mod management_events;
+
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::serde::SerdeError;
 use aws_smithy_schema_server::{constraints, ProtocolError};
 use smithy_server_runtime::{
-    http, BoxFuture, DeserializableStruct, ErasedOperation, Operation, OperationContext,
-    OperationRoutingTable, Refusal, Refused, ServerHttpProtocol, Service, Violation, ViolationKind,
+    http, BoxFuture, DeserializableStruct, ErasedOperation, ErasedServiceDefinition, Operation,
+    OperationContext, OperationRoutingTable, PreDispatchProtocol, Refusal, Refused,
+    ServerHttpProtocol, Service, Violation, ViolationKind,
 };
 use std::sync::Arc;
 
@@ -89,30 +105,22 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
-    /// The six account-link operations the generated table holds, each wrapped in
-    /// [`AccountLinkRefusal`] so a request that breaks a modelled constraint is
-    /// refused in that API's own words before the operation runs. Keyed by the
-    /// routing key the protocol resolves — the key the generated table uses — and
-    /// built from the SAME shared engine, so a wrapped operation reads and writes
-    /// the one store.
-    account_link: OperationRoutingTable,
-}
-
-/// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each wrapped
-/// in [`AccountLinkRefusal`] and keyed by its operation shape name — the routing key
-/// `ServerProtocol::routing_key` resolves and the generated table is keyed by.
-macro_rules! wrap_operations {
-    ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
-        $(
-            $table.add_operation(
-                stringify!($operation),
-                ::std::boxed::Box::new(AccountLinkRefusal::new(
-                    crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
-                )) as ::std::boxed::Box<dyn ErasedOperation>,
-            );
-        )+
-    };
+    /// The generated entry, routing through this service's AUDITED operations: every
+    /// call it serves is a management event of the account, recorded where
+    /// CloudTrail's `LookupEvents` reads it (see [`management_events`]). The wrapper
+    /// answers the audited routing table and hands back everything else — identity,
+    /// the protocol, the framework-level error renderers — from the generated
+    /// definition untouched, so every layer that resolves an operation for a request
+    /// reaches the recorded one.
+    entry: management_events::AuditedDefinition<crate::ServiceDefinition<Eng>>,
+    /// The SAME audited operations, filed to render a pre-dispatch failure in the
+    /// `rpcv2Cbor` envelope instead: this model declares that protocol beside
+    /// `awsJson1_1`, and a request the framework refuses before a handler runs is
+    /// rendered from the envelope the operation was filed with. Reached through
+    /// [`Service::override_operation`] for a request that arrived over that protocol,
+    /// and built from the SAME shared engine, so either table reads and writes the one
+    /// store and records into the one log.
+    cbor: OperationRoutingTable,
 }
 
 /// One account-link operation, served behind that API's own refusal wording.
@@ -127,9 +135,10 @@ macro_rules! wrap_operations {
 /// member, nor the value, nor the constraint.
 ///
 /// Nothing else is re-implemented. A request this wrapper does not refuse is handed
-/// to the generated [`ErasedOperation::run`], which owns deserialize -> validate ->
-/// handle -> serialize, telemetry and every modelled error — including the refusals
-/// the handler itself owns, which carry the same fixed text per error class.
+/// to the AUDITED operation it wraps, which drives the generated deserialize ->
+/// validate -> handle -> serialize sequence, telemetry and every modelled error —
+/// including the refusals the handler itself owns, which carry the same fixed text
+/// per error class.
 ///
 /// The violations come from the framework's own machinery — the protocol's own
 /// deserializer and `constraints::validate` over the built input ([`violations_in`])
@@ -238,25 +247,12 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
-        let mut account_link = OperationRoutingTable::new();
-        // The account-link family, which is exactly the set of operations whose
-        // model declares `ValidationException` — the unit test below reads that
-        // set off the model, so an operation added to the family and not to this
-        // list fails there rather than answering a constraint refusal in the
-        // framework's wording.
-        wrap_operations!(
-            account_link,
-            engine,
-            accept_account_link_invitation::AcceptAccountLinkInvitation,
-            create_account_link_invitation::CreateAccountLinkInvitation,
-            delete_account_link_invitation::DeleteAccountLinkInvitation,
-            get_account_link::GetAccountLink,
-            list_account_links::ListAccountLinks,
-            reject_account_link_invitation::RejectAccountLinkInvitation,
-        );
         Self {
-            entry: crate::ServiceDefinition::new(engine),
-            account_link,
+            entry: management_events::AuditedDefinition::new(
+                crate::ServiceDefinition::new(Arc::clone(&engine)),
+                management_events::audited_table_in(&engine, management_events::JSON_ENVELOPE),
+            ),
+            cbor: management_events::audited_table_in(&engine, management_events::CBOR_ENVELOPE),
         }
     }
 }
@@ -291,15 +287,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // NOT a re-route: the key is the one the generated table's own protocol
-        // resolves, and the operation it names is the one served — wrapped in
-        // `AccountLinkRefusal` for the six account-link operations, so a request
-        // of theirs that breaks a modelled constraint is refused in that API's
-        // own words before the operation runs. Every other key, and a key the
-        // model does not name, resolves to `None` here, so those operations are
-        // served by the generated table exactly as before.
-        let key = self.entry.protocol().routing_key(req).ok()?;
-        self.account_link.get(key)
+        // NOT a re-route: the key is the one the request's OWN protocol resolves,
+        // and the operation it names is the one the audited table serves. The only
+        // thing decided here is WHICH of the two audited tables serves it: a request
+        // that arrived over `rpcv2Cbor` is served by the rows filed with that
+        // protocol's pre-dispatch envelope, so a refusal the framework words ahead of
+        // the handler is rendered in the wire the caller spoke. Every `awsJson1_1`
+        // request resolves to `None` here and is served by the audited table the
+        // entry answers with.
+        let wire = self.entry.wire_protocol(req);
+        if !matches!(wire.envelope(), PreDispatchProtocol::RpcV2Cbor) {
+            return None;
+        }
+        let key = wire.protocol().routing_key(req).ok()?;
+        self.cbor.get(key)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -468,41 +469,26 @@ mod tests {
         for operation in &family {
             assert!(
                 service.entry.routing_table().get(operation).is_some(),
-                "case {operation}: the generated table keys an operation by its shape \
+                "case {operation}: the audited table keys an operation by its shape \
                  name; this one resolved to nothing, so the wrapper's key spelling is wrong"
-            );
-            assert!(
-                service.account_link.get(operation).is_some(),
-                "case {operation}: an operation modelling ValidationException is served \
-                 behind AccountLinkRefusal; this one is missing from wrap_operations!"
             );
         }
 
-        // And nothing outside the family is wrapped: the other operations keep the
-        // framework's own constraint wording.
-        let model = std::fs::read_to_string(MODEL_PATH)
-            .expect("the model that generated this crate ships beside it");
-        let model: serde_json::Value =
-            serde_json::from_str(&model).expect("the model that generated this crate is JSON");
-        let outside: Vec<String> = model["shapes"]
-            .as_object()
-            .expect("a Smithy model declares shapes")
+        // The rows served behind the wrapper are exactly that family: the list
+        // `management_events::audited_table_in` wires, read through the same macro, so an
+        // operation that joins the family and is left out of it fails here instead of
+        // silently answering a constraint refusal in the framework's `N validation error
+        // detected: …` wording, and one wired that is outside the family fails here
+        // instead of silently losing that wording.
+        let mut wrapped: Vec<String> = management_events::ACCOUNT_LINK_FAMILY
             .iter()
-            .filter(|(_, shape)| shape["type"] == "operation")
-            .filter_map(|(id, _)| id.rsplit('#').next().map(str::to_string))
-            .filter(|name| !family.contains(name))
+            .map(|operation| (*operation).to_string())
             .collect();
-        assert!(
-            !outside.is_empty(),
-            "case the model's surface: this service models operations outside the \
-             account-link family, got {outside:?}"
+        wrapped.sort();
+        assert_eq!(
+            wrapped, family,
+            "case the model's surface: exactly the account-link family is served behind \
+             AccountLinkRefusal, got {wrapped:?}"
         );
-        for operation in outside {
-            assert!(
-                service.account_link.get(&operation).is_none(),
-                "case {operation}: an operation outside the account-link family \
-                 must keep the framework's own constraint wording, but it is wrapped"
-            );
-        }
     }
 }

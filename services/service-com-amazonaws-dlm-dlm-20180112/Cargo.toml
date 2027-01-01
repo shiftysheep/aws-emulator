@@ -31,6 +31,12 @@ tracing = { workspace = true }
 # `date-time` wire form the model's one timestamp shape declares
 # (`service_common::date_time_json`).
 service-common = { path = "../common" }
+# The in-process Systems Manager hop this service makes to resolve the SSM
+# document a schedule's script set names
+# (`state::execution_handler_document`): the SDK client is built by
+# `service_common::ssm_client`, and the client's own error and type names are
+# read from here.
+aws-sdk-ssm = { version = "1", default-features = false }
 cron = "0.15"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 
@@ -40,6 +46,12 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 sha2 = { workspace = true }
 hex = { workspace = true }
+# Systems Manager is mounted beside this service on one engine in the integration
+# tests: the SSM document a schedule's script set names its hook is run through
+# exists only if Systems Manager's own registry holds it, so without SSM mounted
+# there is nothing to ask about it
+# (`tests/all/execution_handler_document.rs`).
+service-com-amazonaws-ssm-amazonssm = { workspace = true }
 # Declares one module per `tests/all/<name>.rs`, so the integration-test target's
 # root lists no suite by hand.
 automod = { workspace = true }

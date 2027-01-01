@@ -154,6 +154,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::service::authorization as authz;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -223,6 +225,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // THE AUTHORIZATION GATE, taken before the request is judged and before any state is
+        // read. This catalog read names no resource of its own, so IAM decides it on the
+        // resource-less form and its refusal states no resource clause.
+        authz::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            authz::ANY_RESOURCE,
+            authz::RequestContext::default(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::access_denied)?;
         // The accepted domain of `LanguageCode` is the service's own and is wider than the
         // model's enum, so the filter's value is judged here rather than by the boundary
         // walk (`skip_validation` in `super::types::describe_voices_types`): a language

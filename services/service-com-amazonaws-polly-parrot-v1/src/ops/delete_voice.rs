@@ -91,6 +91,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::service::authorization as authz;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -163,13 +165,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        let region = crate::state::request_region(ctx.parts());
+        // THE AUTHORIZATION GATE, taken on the voice the request ADDRESSED before anything is
+        // read or deleted: a refused delete leaves the voice standing.
+        authz::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &authz::voice_arn(&region, &input.voice_id),
+            authz::RequestContext::default(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::access_denied)?;
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteVoiceErrorModeled::ServiceFailureException(
                 crate::service::errors::service_failure(),
             )
         })?;
 
-        let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
         let mut guard = state.lock();
         // The status is read, judged and the entry removed under one lock, so a voice

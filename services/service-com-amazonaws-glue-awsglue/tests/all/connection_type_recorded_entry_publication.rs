@@ -226,10 +226,13 @@ const OAUTH2_ROWS: &[Oauth2Row] = &[
         connection_type: "DATABRICKSICEBERGRESTCATALOG",
         key: "Scope",
         description: None,
-        display_name: Some("Scope"),
+        // That catalog's own row records the label the catalog gives the OAuth scopes and
+        // states the access as the CALLER's to ask for, over the access it publishes as the
+        // value a create that states none is served with.
+        display_name: Some("OAuth Scopes"),
         default_value: Some("all-apis"),
         required: false,
-        property_type: "READ_ONLY",
+        property_type: "USER_INPUT",
         grants: &[CLIENT_CREDENTIALS],
         validated: false,
     },
@@ -348,21 +351,49 @@ async fn each_connectors_own_oauth2_entry_is_published_for_it() {
     }
 }
 
-/// The form the lakehouse's own entry records for the endpoint its create writes: the identity
-/// endpoint of a workspace of that provider, which is what the published pattern admits.
+/// The form each lakehouse row records for the endpoint its create writes: the warehouse's own
+/// row admits the identity endpoint of a workspace on any cloud the vendor serves one on, and the
+/// TABLE CATALOG of the same vendor records a form of its own — so neither is answered with the
+/// other's, nor with the form an address in general takes.
 #[tokio::test]
 async fn the_lakehouse_token_endpoint_publishes_the_form_its_workspace_address_takes() {
     let router = emulator();
 
-    // The catalog records one form, published for the connector and for the table catalog of
-    // the same provider, so neither is answered with the form an address in general takes.
-    for connection_type in ["DATABRICKS", "DATABRICKSICEBERGRESTCATALOG"] {
+    for (connection_type, requirement, addresses) in [
+        (
+            "DATABRICKS",
+            "Entry must be the /oidc/v1/token endpoint of a Databricks workspace.",
+            // A workspace's identity endpoint on each of the clouds the vendor serves a
+            // workspace on, another provider's endpoint, and a path of the same workspace that
+            // issues no token.
+            &[
+                ("https://dbc-12ab34cd-5e6f.cloud.databricks.com/oidc/v1/token", true),
+                ("https://my-workspace.azuredatabricks.net/oidc/v1/token", true),
+                ("https://my-workspace.gcp.databricks.com/oidc/v1/token", true),
+                ("https://api.domo.com/oauth/token", false),
+                ("https://my-workspace.cloud.databricks.com/oidc/v2/token", false),
+            ][..],
+        ),
+        (
+            "DATABRICKSICEBERGRESTCATALOG",
+            "Entry must match the regular expression.",
+            // This row's own form: a workspace of the vendor's own cloud, with or without the
+            // trailing separator, and nothing else.
+            &[
+                ("https://dbc-12ab34cd-5e6f.cloud.databricks.com/oidc/v1/token", true),
+                ("https://my-workspace.cloud.databricks.com/oidc/v1/token/", true),
+                ("https://my-workspace.azuredatabricks.net/oidc/v1/token", false),
+                ("https://api.domo.com/oauth/token", false),
+                ("https://my-workspace.cloud.databricks.com/oidc/v2/token", false),
+            ][..],
+        ),
+    ] {
         let read = describe(&router, connection_type).await;
         let descriptor = &read["AuthenticationConfiguration"]["OAuth2Properties"]["TokenUrl"];
         let validation = &descriptor["Validations"][0];
         assert_eq!(
             validation.get("Description").and_then(Value::as_str),
-            Some("Entry must be the /oidc/v1/token endpoint of a Databricks workspace."),
+            Some(requirement),
             "case {connection_type}: the form states what it requires of the address, got \
              {descriptor}"
         );
@@ -374,21 +405,12 @@ async fn the_lakehouse_token_endpoint_publishes_the_form_its_workspace_address_t
                      {patterns:?} ({error})"
                 )
             });
-        // The addresses the form admits and the ones it does not: a workspace's identity
-        // endpoint on each of the clouds the vendor serves a workspace on, another provider's
-        // endpoint, and a path of the same workspace that issues no token.
-        for (address, admitted) in [
-            ("https://dbc-12ab34cd-5e6f.cloud.databricks.com/oidc/v1/token", true),
-            ("https://my-workspace.azuredatabricks.net/oidc/v1/token", true),
-            ("https://my-workspace.gcp.databricks.com/oidc/v1/token", true),
-            ("https://api.domo.com/oauth/token", false),
-            ("https://my-workspace.cloud.databricks.com/oidc/v2/token", false),
-        ] {
+        for (address, admitted) in addresses {
             assert_eq!(
                 pattern.is_match(address).unwrap_or(false),
-                admitted,
+                *admitted,
                 "case {connection_type}: the published form must {} {address:?}, got {:?}",
-                if admitted { "admit" } else { "reject" },
+                if *admitted { "admit" } else { "reject" },
                 patterns.first()
             );
         }
@@ -470,7 +492,8 @@ const CREDENTIAL_ROWS: &[CredentialRow] = &[
         connection_type: "DATABRICKSICEBERGRESTCATALOG",
         key: "BEARER_TOKEN",
         display_name: "Bearer token",
-        authentication_type: ("CUSTOM", "CUSTOM Authentication"),
+        // That catalog's own row words the mechanism its connector's credentials belong to.
+        authentication_type: ("CUSTOM", "Custom Authentication"),
     },
 ];
 

@@ -37,6 +37,10 @@ pub mod device_fleet;
 /// The device filter language both of those operations apply to that fleet.
 pub mod device_filters;
 
+/// The TAGS a resource carries, and the ARN a tagging operation names that resource by —
+/// the one resolution `TagResource`, `UntagResource` and `ListTagsForResource` share.
+pub mod tags;
+
 /// The execution timeout a project gets when `CreateProject` is called without
 /// `defaultJobTimeoutMinutes`.
 ///
@@ -123,6 +127,40 @@ pub const DEFAULT_NETWORK_PROFILE_BANDWIDTH_BITS: i64 = 104_857_600;
 /// neither — the same reading as [`DEFAULT_NETWORK_PROFILE_BANDWIDTH_BITS`], at the other
 /// end of the range because delay and jitter are impairments rather than capacity.
 pub const DEFAULT_NETWORK_PROFILE_DELAY_MS: i64 = 0;
+
+/// The values a network profile's delay and jitter members accept, ends included.
+///
+/// The model targets all four at `Long` and carries no `@range` for them, so the range is
+/// the one their own documentation states — `uplinkDelayMs`/`downlinkDelayMs` "Delay time
+/// for all packets to destination in milliseconds as an integer from 0 to 2000", and
+/// `uplinkJitterMs`/`downlinkJitterMs` "Time variation in the delay of received packets in
+/// milliseconds as an integer from 0 to 2000"
+/// (`smithy_query(query="shape",shape="CreateNetworkProfileRequest")`).
+pub const NETWORK_PROFILE_DELAY_MS_RANGE: ::std::ops::RangeInclusive<i64> = 0..=2000;
+
+/// The values a network profile's bandwidth members accept, ends included: their own
+/// documented "The data throughput rate in bits per second, as an integer from 0 to
+/// 104857600", read from the same place and unconstrained by the model in the same way.
+pub const NETWORK_PROFILE_BANDWIDTH_BITS_RANGE: ::std::ops::RangeInclusive<i64> =
+    0..=DEFAULT_NETWORK_PROFILE_BANDWIDTH_BITS;
+
+/// What a request's shaping member `supplied` contributes to the profile, given the `range`
+/// that member documents: the value itself while the range holds it, and NOTHING at all
+/// when it does not.
+///
+/// A value outside the documented range is IGNORED rather than refused or clamped — the
+/// service answers the call and the member simply does not take, so a create falls back to
+/// the default for that direction and an update keeps the value the profile already held,
+/// while every other member of the same request applies as it stands. One reading of
+/// "outside the range" serves both operations, so a value either of them accepts is a value
+/// the other accepts too.
+#[must_use]
+pub fn shaped_within_range(
+    supplied: Option<i64>,
+    range: &::std::ops::RangeInclusive<i64>,
+) -> Option<i64> {
+    supplied.filter(|value| range.contains(value))
+}
 
 /// How many projects one `ListProjects` page carries.
 ///
@@ -298,12 +336,13 @@ impl DevicePoolRecord {
 /// One stored upload: the single source of truth every `Upload` response is built from,
 /// beside the content stored for it.
 ///
-/// The ARN, the `created` instant and the content locator are minted once, at create time,
-/// and never recomputed — so every later `GetUpload` reports byte-identical values. The
-/// three members that describe the upload's PROCESSING (`status`, `message`, `metadata`)
-/// are deliberately NOT here: they are read off the content stored at the published locator
-/// and the clock, per call ([`upload_content::reported_processing`]), so no caller's read
-/// moves an upload's status and a second read of unchanged content answers identically.
+/// The ARN, the `created` instant and the WRITE locator are minted once, at create time, and
+/// never recomputed — so every later report of an upload nothing has been stored for carries
+/// byte-identical values. The three members that describe the upload's PROCESSING (`status`,
+/// `message`, `metadata`) are deliberately NOT here: they are read off the content stored at
+/// the published locator and the clock, per call ([`upload_content::reported_processing`]),
+/// so no caller's read moves an upload's status and a second read of unchanged content
+/// answers identically.
 #[derive(Debug, Clone)]
 pub struct UploadRecord {
     pub arn: String,
@@ -313,6 +352,11 @@ pub struct UploadRecord {
     pub name: String,
     pub created: ::aws_smithy_types::DateTime,
     pub r#type: String,
+    /// The presigned address that admits the `PUT` storing this upload's content, minted at
+    /// create time ([`upload_content::upload_content_url`]). Which locator a response
+    /// publishes depends on what the content store holds for the upload
+    /// ([`upload_content::published_upload_url`]), so this is the write address rather than
+    /// "the upload's URL".
     pub url: Option<String>,
     pub content_type: Option<String>,
     pub category: String,
@@ -334,16 +378,22 @@ pub struct ProcessingOutcome {
 
 impl UploadRecord {
     /// The modelled `Upload` for this record, reporting `processing` for the content stored
-    /// against it. Every member is read off the record or off that reading, so a response
-    /// can never carry a value neither the store nor the content store holds.
-    pub fn to_upload(&self, processing: &upload_content::ReportedProcessing) -> Upload {
+    /// against it and publishing `locator` as the address of that content. Every member is
+    /// read off the record, off that reading of its content or off the locator resolved for
+    /// it, so a response can never carry a value neither the store nor the content store
+    /// holds.
+    pub fn to_upload(
+        &self,
+        processing: &upload_content::ReportedProcessing,
+        locator: Option<String>,
+    ) -> Upload {
         Upload {
             arn: Some(self.arn.clone()),
             name: Some(self.name.clone()),
             created: Some(self.created),
             r#type: Some(self.r#type.clone()),
             status: Some(processing.status.to_string()),
-            url: self.url.clone(),
+            url: locator,
             metadata: processing.metadata.clone(),
             content_type: self.content_type.clone(),
             message: processing.message.clone(),
@@ -365,6 +415,14 @@ pub struct ComAmazonawsDevicefarmDevicefarm20150623State {
     pub device_pools: BTreeMap<String, DevicePoolRecord>,
     /// Keyed by upload ARN, for the same reasons as `projects`.
     pub uploads: BTreeMap<String, UploadRecord>,
+    /// The tags each resource carries, keyed by that resource's own ARN and then by tag
+    /// key.
+    ///
+    /// Keyed by ARN rather than held on the records because a taggable resource is not
+    /// always a record: a DEVICE belongs to the fleet this service publishes, which no
+    /// operation of the model creates. A resource with no entry here carries no tags; the
+    /// rules for reaching and writing one entry are [`tags`].
+    pub tags: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl ComAmazonawsDevicefarmDevicefarm20150623State {
@@ -633,6 +691,18 @@ pub fn invalid_project_arn_message(arn: &str) -> String {
     format!("Invalid Project arn: {arn}.")
 }
 
+/// The message a Device Farm `ArgumentException` carries when one request uses both of the
+/// mutually exclusive device-ceiling members.
+///
+/// The service refuses the pair with ONE fixed sentence: no name, number or member value
+/// from the request appears in it, so the text is the same for every pool and every ceiling.
+/// The model states the rule in prose on `UpdateDevicePool$clearMaxDevices` ("If you use
+/// this parameter in your request, you cannot use the maxDevices parameter in the same
+/// request."), which describes the constraint rather than wording the refusal — a
+/// documentation sentence is not an error message.
+pub const EXCLUSIVE_DEVICE_CEILING_MESSAGE: &str =
+    "You can only specify one of clearMaxDevices or maxDevices";
+
 /// The message a Device Farm `NotFoundException` carries for an ARN that resolves to no
 /// project.
 ///
@@ -736,6 +806,30 @@ pub fn upload_name_rule(upload_type: &str) -> Option<(&'static [&'static str], &
 /// The separator a file name may not contain, per `CreateUpload$name` ("The name should
 /// not contain any forward slashes (/)"): a name is one file's, not a path.
 pub const UPLOAD_NAME_FORBIDDEN_SEPARATOR: char = '/';
+
+/// Whether an upload of `upload_type` holds a TEST SPEC — the custom test environment's YAML
+/// document.
+///
+/// `UploadType` names one spec type per test framework, each ending in `_TEST_SPEC`
+/// (`smithy_query(query="shape",shape="UploadType")`), and the model documents the member
+/// that carries the document's own name as "The upload's test spec file name"
+/// (`UpdateUpload$name`). The suffix is the same classification
+/// [`upload_name_rule`] reads a spec's file-name rule off, so one reading of "is a test
+/// spec" serves both.
+pub fn is_test_spec_upload(upload_type: &str) -> bool {
+    upload_type.ends_with("_TEST_SPEC")
+}
+
+/// The message a Device Farm `ArgumentException` carries when `UpdateUpload` addresses an
+/// upload that is not a test spec.
+///
+/// `UpdateUpload` "Updates an uploaded test spec"
+/// (`smithy_query(query="operation",operation="UpdateUpload")`), so the upload's TYPE is what
+/// the refusal names: the text around it is fixed and the only variable part is the type the
+/// addressed upload holds, read off the record rather than off the request.
+pub fn not_a_test_spec_message(upload_type: &str) -> String {
+    format!("The upload type {upload_type} is not a test spec")
+}
 
 /// Why `name` is not a usable file name for an upload of `upload_type`, or `None` when it
 /// is.

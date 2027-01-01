@@ -51,6 +51,7 @@ use smithy_server_runtime::{
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod authorization;
 mod catalog_value_sets;
 mod narrowing_refusals;
 
@@ -118,6 +119,7 @@ macro_rules! wrap_operations {
                 stringify!($operation),
                 ::std::boxed::Box::new(WithSubmittedValues::new(
                     crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
+                    ::std::sync::Arc::clone(&$engine),
                 )) as ::std::boxed::Box<dyn ErasedOperation>,
             );
         )+
@@ -152,7 +154,18 @@ impl EmulatedService<::engine::InMemoryEngine> {
 }
 
 /// One modelled operation, served so that a constraint refusal echoes the value the
-/// CALLER submitted.
+/// CALLER submitted and so that IAM decides the request before the operation runs.
+///
+/// Two things happen in front of the operation, in the order AWS takes them. The second is
+/// AUTHORIZATION ([`authorization`]): every API of this service is authorized before the
+/// request is executed, so a caller whose identity-based policies do not grant the action — or
+/// that an explicit `Deny` covers — is answered 403 `AccessDeniedException` and the call reads
+/// and writes nothing. It is taken here, in front of the handler, rather than inside one,
+/// because the decision must precede the plan lookup: a handler asked first whether the plan
+/// exists would tell an unauthorized caller whether it does. Every operation is served through
+/// this wrapper, so no operation is left unjudged.
+///
+/// The first is the value a constraint refusal echoes:
 ///
 /// A savingsplans constraint violation is stated in the AWS envelope
 /// (`N validation error(s) detected: Value '<value>' at '<member path>' failed to
@@ -187,12 +200,16 @@ impl EmulatedService<::engine::InMemoryEngine> {
 /// operation.
 struct WithSubmittedValues<O> {
     operation: O,
+    /// The one shared engine, for the IAM decision taken in front of the operation
+    /// ([`authorization`]): the wrapped operation holds its own clone of it privately, so the
+    /// wrapper carries one of its own rather than reaching through the operation.
+    engine: Arc<::engine::InMemoryEngine>,
 }
 
 impl<O> WithSubmittedValues<O> {
-    /// Wrap one operation, already constructed from the shared engine.
-    fn new(operation: O) -> Self {
-        Self { operation }
+    /// Wrap one operation, already constructed from the shared engine, with that same engine.
+    fn new(operation: O, engine: Arc<::engine::InMemoryEngine>) -> Self {
+        Self { operation, engine }
     }
 }
 
@@ -223,6 +240,14 @@ where
             // wrappers: only the walk above is per-operation.
             if let Some(refused) = refusal(svc, req, O::NAME, &refused, &submitted) {
                 return refused;
+            }
+            // IAM's decision, taken before the operation reads or writes anything: the action
+            // is this operation's own name under this service's prefix, and the resource is
+            // the one the REQUEST addresses. A refused request never reaches the delegate, so
+            // it mints nothing and — the gap this closes — reports nothing about whether the
+            // plan it named exists.
+            if let Some(denied) = authorization::refused(&*self.engine, svc, req, ctx, O::NAME) {
+                return denied;
             }
             self.operation.run(svc, req, ctx).await
         })

@@ -13,12 +13,12 @@
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")`), and the message reports it
 //! as the required resource it is — naming the kind that ARN identifies and quoting the ARN the
 //! request carried, "The following required resource '<Kind>' cannot be found: '<arn>'." — on
-//! every route of every family of this service except a CONFIGURATION's own read and the
-//! INFRASTRUCTURE configuration's own delete, which quote that ARN alone, "The resource
+//! every route of every family of this service except the INFRASTRUCTURE configuration's own
+//! read and its own delete, which quote that ARN alone, "The resource
 //! ARN '<arn>' was not found."
-//! So a distribution configuration is reported by its ARN alone on its own read
+//! So a distribution configuration is reported by its kind on its own read
 //! (`GetDistributionConfiguration`, one required `@httpQuery` `distributionConfigurationArn`)
-//! and by its kind on its own update (`UpdateDistributionConfiguration`, that ARN plus
+//! as on its own update (`UpdateDistributionConfiguration`, that ARN plus
 //! `distributions` and
 //! `clientToken`), and wherever another subject holds one as a reference
 //! (`smithy_query(query="operation",operation="GetDistributionConfiguration,UpdateDistributionConfiguration")`).
@@ -332,9 +332,9 @@ async fn a_deleted_distribution_configuration_is_reported_by_its_kind_on_every_r
             row.case
         );
 
-        // Each route of the family that reaches the dead ARN reports it in the sentence that
-        // route carries: the read quotes the ARN alone, the update names the kind.
-        let expected = arn_sentence(&arn);
+        // Each route of the family that reaches the dead ARN reports it in the one sentence the
+        // family carries: the kind its ARN identifies, on the read as on the update.
+        let expected = kind_sentence("DistributionConfiguration", &arn);
         let read_message = assert_reports_missing(
             &router,
             &format!("{}: the read after the delete", row.case),
@@ -377,7 +377,7 @@ async fn a_deleted_distribution_configuration_is_reported_by_its_kind_on_every_r
         // The rows differ in the ARN alone, so their sentences differ in the ARN alone: strip the
         // ARN out and what is left is one and the same fixed text.
         let skeleton = read_message.replace(arn.as_str(), "<arn>");
-        let template = arn_sentence("<arn>");
+        let template = kind_sentence("DistributionConfiguration", "<arn>");
         assert_eq!(
             skeleton, template,
             "case {:?}: expected the fixed text {template:?}, got {skeleton:?}",
@@ -421,7 +421,7 @@ async fn a_distribution_configuration_arn_nothing_created_names_its_kind_too() {
             "GET",
             &read_uri(arn),
             None,
-            &arn_sentence(arn),
+            &kind_sentence("DistributionConfiguration", arn),
         )
         .await;
     }

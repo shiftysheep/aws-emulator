@@ -289,24 +289,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // "Only batch builds that have failed can be retried": a batch that is still
             // running has not failed yet, and one that reached `SUCCEEDED` never did, so
-            // neither is a batch this call may restart. The refusal names the batch by its
-            // own ARN — the one the record carries, or the one this service forms for that
-            // id in the region the call was signed for — which is how
-            // `crate::ops::delete_build_batch` names the batch build it would not act on.
-            let arn = retried
-                .arn
-                .clone()
-                .unwrap_or_else(|| crate::state::build_batch_arn(&region, &batch_id));
-            if !retried.complete {
-                return Err(invalid_input(format!(
-                    "Cannot retry BuildBatch {arn}, as it is still in progress"
-                )));
-            }
-            if retried.build_batch_status.as_deref() == Some(crate::state::BUILD_STATUS_SUCCEEDED)
+            // neither is a batch this call may restart. CodeBuild states that one condition
+            // in one sentence, whose whole text is fixed — it names neither the batch nor the
+            // state it is in (`crate::state::ONLY_A_FAILED_BUILD_BATCH_MESSAGE`).
+            if !retried.complete
+                || retried.build_batch_status.as_deref()
+                    == Some(crate::state::BUILD_STATUS_SUCCEEDED)
             {
-                return Err(invalid_input(format!(
-                    "Cannot retry BuildBatch {arn}, as it did not fail"
-                )));
+                return Err(invalid_input(
+                    crate::state::ONLY_A_FAILED_BUILD_BATCH_MESSAGE.to_string(),
+                ));
             }
 
             // Which builds the batch is made of is declared by the `batch` section of the

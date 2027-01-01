@@ -177,16 +177,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // all — cannot silently resume inside this one.
         let scope =
             crate::state::cursor_application_authentication_methods(&input.application_arn);
-        let after = crate::state::cursor_after(&scope, input.next_token.as_deref()).map_err(
-            |message| {
-                ListApplicationAuthenticationMethodsErrorModeled::ValidationException(
-                    ValidationException {
-                        message: Some(message.to_string()),
-                        reason: None,
-                    },
-                )
-            },
-        )?;
 
         let ordered: Vec<(String, AuthenticationMethodItem)> = {
             let region = crate::state::request_region(ctx.parts());
@@ -232,6 +222,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // This operation models no `MaxResults`, so a page is the service's own size.
+        // The cursor is read only once the enumeration it belongs to is known to be SERVED:
+        // a `NextToken` is a position WITHIN this enumeration, so the resolution above is
+        // what answers a request whose application is absent, whatever the token says, and a
+        // caller that re-mints its cursor still learns why it was refused.
+        let after = crate::state::cursor_after(&scope, input.next_token.as_deref()).map_err(
+            |message| {
+                ListApplicationAuthenticationMethodsErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(message.to_string()),
+                        reason: None,
+                    },
+                )
+            },
+        )?;
+
         let (authentication_methods, next_token) =
             crate::state::page(&scope, ordered, after.as_deref(), None);
         Ok(ListApplicationAuthenticationMethodsOutput {

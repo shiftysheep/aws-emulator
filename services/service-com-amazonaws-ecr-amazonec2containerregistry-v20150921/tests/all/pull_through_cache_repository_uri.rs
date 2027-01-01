@@ -391,8 +391,9 @@ async fn a_repository_minted_under_a_cache_rule_is_published_on_its_registrys_se
              {path:?}"
         );
 
-        // The LABEL half: the registry host layout AWS publishes is exactly what is published, for
-        // the registry holding the cached repository. The labels are spelled out
+        // The HOST half: what is published is the address serving the registry holding the cached
+        // repository, with AWS's registry host layout NOT prefixed to it — a label prepended to a
+        // zone is resolved inside this process alone. The labels are spelled out
         // here rather than read through this service's own reader, so a value spelling them
         // differently fails this row even where that reader were taught to accept it.
         let host = ::service_common::data_plane_addressing::host_only(&authority).to_string();
@@ -401,9 +402,9 @@ async fn a_repository_minted_under_a_cache_rule_is_published_on_its_registrys_se
             FIXED_REGISTRY_LABELS[0], FIXED_REGISTRY_LABELS[1], row.region
         );
         assert!(
-            host.starts_with(&registry_layout),
-            "case {case:?}: expected the registry host layout {registry_layout:?} ahead of \
-             {cached:?} in {uri:?}, got {host:?}"
+            !host.starts_with(&registry_layout),
+            "case {case:?}: expected the address serving this registry rather than \
+             {registry_layout:?} prefixed to a zone ahead of {cached:?} in {uri:?}, got {host:?}"
         );
         assert_published_registry_authority(&case, &authority);
         assert_eq!(

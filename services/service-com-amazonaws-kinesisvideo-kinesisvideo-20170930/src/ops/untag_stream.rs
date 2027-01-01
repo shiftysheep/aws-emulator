@@ -195,6 +195,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .resolve_mut(input.stream_name.as_deref(), input.stream_arn.as_deref())
             .map_err(lookup_error)?;
 
+        // NO state gate, and the model is what says so: this operation's error set
+        // declares no `ResourceInUseException`, so a record the store holds in a
+        // transient status is not a condition this call can report to its caller at all,
+        // and the removal below is served whatever status the record carries. The gate
+        // reaches exactly as far as that failure is modeled
+        // ([`crate::state::Stream::is_active`], where the census is stated once).
         // Removal is by key and is idempotent: the request states the tags the stream
         // must not carry afterwards, so a key it never carried is already in that
         // state and is not an error (`crate::state::remove_tags`, which both untagging

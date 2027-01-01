@@ -2,12 +2,15 @@
 
 //! WHICH resource a refused WRITE's `ThrottlingReasons` entry names.
 //!
-//! RULE: a `ProvisionedThroughputExceededException` carries one `ThrottlingReasons` entry
+//! RULE: a refused write carries one `ThrottlingReasons` entry
 //! whose `reason` is the limit type of the ceiling that bound — "the throttling reason
 //! follows a specific format: `ResourceType+OperationType+LimitType`", with the resource
 //! type "Table or Index" — and whose `resource` is "the Amazon Resource Name (ARN) of the
 //! DynamoDB table or index that experienced the throttling event"
-//! (`smithy_query(query="shape",shape="ThrottlingReason")`). A write fans out to the table's
+//! (`smithy_query(query="shape",shape="ThrottlingReason")`), in whichever of the two modelled
+//! throughput errors that ceiling earns: `ThrottlingException` for the maximum an on-demand
+//! resource CONFIGURES and `ProvisionedThroughputExceededException` for every ceiling nobody
+//! configured. A write fans out to the table's
 //! own partitions and to every global secondary index that covers it, and such an index "has
 //! its own provisioned throughput settings for read and write activity that are separate
 //! from those of the table" (`GlobalSecondaryIndex$ProvisionedThroughput`) — so a write ONE
@@ -31,7 +34,9 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok, REGION};
+use crate::emulator::{
+    call, describe_when_active, emulator, error_code, message, ok, throttling_reasons, REGION,
+};
 
 /// The sentence a write past the capacity its TABLE is provisioned for earns.
 const TABLE_EXCEEDED: &str = "The level of configured provisioned throughput for the table was \
@@ -50,6 +55,17 @@ const CURRENT_CAPACITY_EXCEEDED: &str = "Throughput exceeds the current capacity
                                          or index. DynamoDB is automatically scaling your table \
                                          or index so please try again shortly. If exceptions \
                                          persist, check if you have a hot key.";
+
+/// The sentence a request past the maximum an ON-DEMAND resource CONFIGURES earns, which is a
+/// maximum the caller set rather than capacity the service is scaling.
+const ON_DEMAND_MAXIMUM_EXCEEDED: &str =
+    "Throughput exceeds the maximum OnDemandThroughput configured on table or index";
+
+/// The modelled errors a refused write earns: the configured on-demand maximum is
+/// `ThrottlingException` and every other ceiling `ProvisionedThroughputExceededException`
+/// (both are declared on every item write).
+const PROVISIONED_THROUGHPUT_EXCEEDED: &str = "ProvisionedThroughputExceededException";
+const THROTTLING: &str = "ThrottlingException";
 
 /// The index whose provisioning is made to run out, and the one beside it that is provisioned
 /// generously — so a refusal that named "an index" rather than THE index would be visible.
@@ -107,6 +123,8 @@ struct Row {
     names: Names,
     /// The sentence the refusal states.
     sentence: &'static str,
+    /// The modelled error the refusal carries.
+    code: &'static str,
 }
 
 /// A PROVISIONED table at `write_units`, with no index at all.
@@ -158,6 +176,7 @@ fn rows() -> Vec<Row> {
             reason: "TableWriteProvisionedThroughputExceeded",
             names: Names::Table,
             sentence: TABLE_EXCEEDED,
+            code: PROVISIONED_THROUGHPUT_EXCEEDED,
         },
         Row {
             case: "the capacity ONE global secondary index is provisioned for",
@@ -168,6 +187,7 @@ fn rows() -> Vec<Row> {
             reason: "IndexWriteProvisionedThroughputExceeded",
             names: Names::Index(NARROW_INDEX),
             sentence: INDEX_EXCEEDED,
+            code: PROVISIONED_THROUGHPUT_EXCEEDED,
         },
         Row {
             case: "the per-partition-key ceiling beneath a generous table",
@@ -178,6 +198,7 @@ fn rows() -> Vec<Row> {
             reason: "TableWriteKeyRangeThroughputExceeded",
             names: Names::Table,
             sentence: CURRENT_CAPACITY_EXCEEDED,
+            code: PROVISIONED_THROUGHPUT_EXCEEDED,
         },
         Row {
             case: "the maximum write units in force for an on-demand table",
@@ -187,7 +208,8 @@ fn rows() -> Vec<Row> {
             payload_bytes: 10 * 1024,
             reason: "TableWriteMaxOnDemandThroughputExceeded",
             names: Names::Table,
-            sentence: CURRENT_CAPACITY_EXCEEDED,
+            sentence: ON_DEMAND_MAXIMUM_EXCEEDED,
+            code: THROTTLING,
         },
     ]
 }
@@ -349,9 +371,10 @@ async fn deleted_until_refused(
 }
 
 /// The `ThrottlingReasons` list of a refusal, whole, so an assertion can show what was there
-/// instead of the entry expected.
-fn reasons_of(refused: &Value) -> Value {
-    refused["ThrottlingReasons"].clone()
+/// instead of the entry expected: read under the member the row's own error declares
+/// ([`crate::emulator::throttling_reasons`]).
+fn reasons_of(row: &Row, refused: &Value) -> Value {
+    throttling_reasons(row.code, refused)
 }
 
 #[tokio::test]
@@ -366,10 +389,10 @@ async fn a_refused_write_names_the_resource_whose_ceiling_bound() {
             (
                 error_code(&refused),
                 message(&refused),
-                reasons_of(&refused)
+                reasons_of(&row, &refused)
             ),
             (
-                "ProvisionedThroughputExceededException".to_string(),
+                row.code.to_string(),
                 row.sentence.to_string(),
                 expected.clone()
             ),
@@ -387,11 +410,11 @@ async fn a_refused_write_names_the_resource_whose_ceiling_bound() {
                 status,
                 error_code(&refused),
                 message(&refused),
-                reasons_of(&refused)
+                reasons_of(&row, &refused)
             ),
             (
                 400,
-                "ProvisionedThroughputExceededException".to_string(),
+                row.code.to_string(),
                 row.sentence.to_string(),
                 expected.clone()
             ),
@@ -405,11 +428,11 @@ async fn a_refused_write_names_the_resource_whose_ceiling_bound() {
                 status,
                 error_code(&refused),
                 message(&refused),
-                reasons_of(&refused)
+                reasons_of(&row, &refused)
             ),
             (
                 400,
-                "ProvisionedThroughputExceededException".to_string(),
+                row.code.to_string(),
                 row.sentence.to_string(),
                 expected
             ),

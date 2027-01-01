@@ -27,7 +27,10 @@
 //! frozen version is not something it can be started on,
 //! [`crate::state::policy_arn_carries_version_message`]), a
 //! `sourceContent` that is not content the requested `buildWorkflowType` can be built from is
-//! refused with `ValidationException` ([`source_builds_the_workflow`]), a policy already
+//! refused with `ValidationException` ([`source_builds_the_workflow`]), a REPAIR carrying an
+//! annotation policy repair does not perform is refused with `ValidationException` naming that
+//! annotation ([`unsupported_repair_annotation`],
+//! [`crate::state::unsupported_repair_annotation_message`]), a policy already
 //! RUNNING a build workflow is refused with `ResourceInUseException` — one build at a time
 //! per policy ([`crate::state::build_workflow_in_progress_message`]) — a
 //! policy already holding as many build workflows as it may is refused with
@@ -267,6 +270,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // An annotation a REPAIR carries has to be a repair of the policy: one that is another
+        // kind of build's work is refused naming the very annotation it came under, so a
+        // caller sending several of them learns which one the service rejected
+        // ([`unsupported_repair_annotation`]).
+        if let Some(member) =
+            unsupported_repair_annotation(&input.build_workflow_type, &input.source_content)
+        {
+            return Err(
+                StartAutomatedReasoningPolicyBuildWorkflowErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(crate::state::unsupported_repair_annotation_message(member)),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // The source content a build is started from must be content the requested workflow
         // TYPE can be BUILT FROM, which is validated before anything is scheduled: a start the
         // build could not run is refused rather than answered with the id of a workflow that
@@ -351,17 +371,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // build, and a build that has run to a terminal status leaves its workflow behind to be
         // read. Enforcing it here is also what bounds this part of the store: without a
         // server-side cap a caller could grow it with nothing but fresh starts.
-        if store
+        let held = store
             .automated_reasoning_policy_build_workflows_of(&input.policy_arn)
-            .count()
-            >= crate::state::MAX_BUILD_WORKFLOWS_PER_POLICY
-        {
+            .count();
+        if held >= crate::state::MAX_BUILD_WORKFLOWS_PER_POLICY {
             return Err(
                 StartAutomatedReasoningPolicyBuildWorkflowErrorModeled::ServiceQuotaExceededException(
                     ServiceQuotaExceededException {
-                        message: Some(crate::state::build_workflow_quota_message(
-                            &input.policy_arn,
-                        )),
+                        message: Some(crate::state::build_workflow_quota_message(held)),
                     },
                 )
                 .into(),
@@ -469,17 +486,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// start's own where it carries one, and the policy's draft definition otherwise.
 ///
 /// A build runs on what the request gives it, so a start is weighed against the KIND of build
-/// it asks for before any work is scheduled, on three counts:
+/// it asks for before any work is scheduled, on two counts:
 ///
 /// * the `workflowContent` form is the one that kind of workflow is built from, where the
 ///   model names one ([`content_matches_workflow_type`]);
 /// * a build whose work is DEFINED OVER a policy's logic needs that logic to be there
 ///   ([`built_on_a_policy_definition`], [`declares_logic`]), and one built from the definition
 ///   the REQUEST carries needs the request to state one
-///   ([`built_on_the_definition_the_request_carries`]);
-/// * the annotations a REPAIR carries are the corrections it applies
-///   ([`repair_annotations_are_repairs`]): one that is another kind of build's work is not
-///   content a repair runs on.
+///   ([`built_on_the_definition_the_request_carries`]).
+///
+/// The annotations a REPAIR carries are weighed on their own, because the one of them that is
+/// another kind of build's work is named by the refusal it draws
+/// ([`unsupported_repair_annotation`]).
 ///
 /// A kind the model names no form for and whose work is defined over the policy ITSELF is
 /// weighed by none of this: it is built from the policy, so no source is wrong for it.
@@ -494,12 +512,8 @@ fn source_builds_the_workflow(
     if built_on_a_policy_definition(workflow_type) && !declares_logic(definition) {
         return false;
     }
-    if built_on_the_definition_the_request_carries(workflow_type)
-        && source.policy_definition.is_none()
-    {
-        return false;
-    }
-    repair_annotations_are_repairs(workflow_type, source)
+    !(built_on_the_definition_the_request_carries(workflow_type)
+        && source.policy_definition.is_none())
 }
 
 /// Whether a build of type `workflow_type` is built from the policy definition the REQUEST
@@ -553,7 +567,10 @@ fn declares_logic(definition: Option<&AutomatedReasoningPolicyDefinition>) -> bo
     })
 }
 
-/// Whether the annotations a REPAIR build carries are repairs of the policy.
+/// The annotation member a REPAIR build carries that policy repair does not perform, named as
+/// the model names that union member, and `None` for a start whose annotations are all repairs
+/// — the first such member in the order the request states them, so a caller repairing one
+/// annotation at a time is told about them in the order it sent them.
 ///
 /// `policyRepairAssets` holds "the assets and instructions needed for a policy repair workflow,
 /// including repair annotations and guidance", while `ingestContent` is "an operation to
@@ -562,25 +579,71 @@ fn declares_logic(definition: Option<&AutomatedReasoningPolicyDefinition>) -> bo
 /// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyAnnotation")`) — the work of a
 /// document INGESTION rather than of a repair. A repair carrying one is therefore carrying
 /// another kind of build's content, exactly as a repair carrying another kind's
-/// `workflowContent` form is. Every other kind of build is weighed by none of this.
-fn repair_annotations_are_repairs(
+/// `workflowContent` form is — and because the offending content is ONE annotation out of a
+/// list of up to ten, the refusal names it rather than the content as a whole. Every other
+/// kind of build is weighed by none of this.
+fn unsupported_repair_annotation(
     workflow_type: &str,
     source: &AutomatedReasoningPolicyBuildWorkflowSource,
-) -> bool {
+) -> Option<&'static str> {
     if workflow_type != "REFINE_POLICY" {
-        return true;
+        return None;
     }
-    let Some(AutomatedReasoningPolicyWorkflowTypeContent::policyRepairAssets(repair)) =
-        source.workflow_content.as_ref()
+    let AutomatedReasoningPolicyWorkflowTypeContent::policyRepairAssets(repair) =
+        source.workflow_content.as_ref()?
     else {
-        return true;
+        return None;
     };
-    !repair.annotations.iter().any(|annotation| {
-        matches!(
-            annotation,
-            AutomatedReasoningPolicyAnnotation::ingestContent(_)
-        )
-    })
+    repair
+        .annotations
+        .iter()
+        .map(annotation_member)
+        .find(|member| !REPAIR_ANNOTATION_MEMBERS.contains(member))
+}
+
+/// The `AutomatedReasoningPolicyAnnotation` members policy repair PERFORMS: every annotation
+/// the union carries but the content INGESTION, which is the work of a different build
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyAnnotation")` — each member's
+/// documentation names the operation it is).
+const REPAIR_ANNOTATION_MEMBERS: &[&str] = &[
+    "addType",
+    "updateType",
+    "deleteType",
+    "addVariable",
+    "updateVariable",
+    "deleteVariable",
+    "addRule",
+    "updateRule",
+    "deleteRule",
+    "addRuleFromNaturalLanguage",
+    "updateFromRulesFeedback",
+    "updateFromScenarioFeedback",
+];
+
+/// Which member of `AutomatedReasoningPolicyAnnotation` an annotation was stated under, named
+/// as the model names it — the name a refusal about that annotation carries.
+fn annotation_member(annotation: &AutomatedReasoningPolicyAnnotation) -> &'static str {
+    match annotation {
+        AutomatedReasoningPolicyAnnotation::addType(_) => "addType",
+        AutomatedReasoningPolicyAnnotation::updateType(_) => "updateType",
+        AutomatedReasoningPolicyAnnotation::deleteType(_) => "deleteType",
+        AutomatedReasoningPolicyAnnotation::addVariable(_) => "addVariable",
+        AutomatedReasoningPolicyAnnotation::updateVariable(_) => "updateVariable",
+        AutomatedReasoningPolicyAnnotation::deleteVariable(_) => "deleteVariable",
+        AutomatedReasoningPolicyAnnotation::addRule(_) => "addRule",
+        AutomatedReasoningPolicyAnnotation::updateRule(_) => "updateRule",
+        AutomatedReasoningPolicyAnnotation::deleteRule(_) => "deleteRule",
+        AutomatedReasoningPolicyAnnotation::addRuleFromNaturalLanguage(_) => {
+            "addRuleFromNaturalLanguage"
+        }
+        AutomatedReasoningPolicyAnnotation::updateFromRulesFeedback(_) => {
+            "updateFromRulesFeedback"
+        }
+        AutomatedReasoningPolicyAnnotation::updateFromScenarioFeedback(_) => {
+            "updateFromScenarioFeedback"
+        }
+        AutomatedReasoningPolicyAnnotation::ingestContent(_) => "ingestContent",
+    }
 }
 
 /// The repair annotations a start's `sourceContent` carries, in the order it states them, and

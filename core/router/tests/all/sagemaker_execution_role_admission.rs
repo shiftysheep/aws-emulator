@@ -287,6 +287,15 @@ fn tuning_job_config() -> Value {
             "MetricName": "validation:rmse",
         },
         "ResourceLimits": { "MaxNumberOfTrainingJobs": 4, "MaxParallelTrainingJobs": 2 },
+        // One range, so the job has a hyperparameter to search: a tuning job that searches
+        // over none is refused whatever its roles.
+        "ParameterRanges": {
+            "IntegerParameterRanges": [{
+                "Name": "max_depth",
+                "MinValue": "3",
+                "MaxValue": "10",
+            }],
+        },
         "TrainingJobEarlyStoppingType": "Off",
     })
 }

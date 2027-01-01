@@ -50,6 +50,9 @@
 //! plumbing (`service_common::restated_refusal`) carries them to the rendered response, which
 //! [`Service::override_operation`] serves every routable request through.
 //!
+//! Every other value outside a modelled constraint is refused in the counted report that layer
+//! travels in, worded as [`constraint_refusal`] words it.
+//!
 //! ## What admits a request to a locator this service published
 //!
 //! Both locators this service hands out — an import job's upload target and an archived
@@ -64,6 +67,8 @@
 //! identity-based policies the caller carries: see [`authorization`].
 
 pub mod authorization;
+mod constraint_refusal;
+mod element_constraint_sets;
 mod identifier_refusal;
 mod job_identifier;
 mod upload_credential;

@@ -720,6 +720,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     TASK_METADATA_URI_VARIABLE.to_string(),
                     container_metadata_uri(container),
                 );
+                // And the address of the AGENT's own API beside it, which a program inside the
+                // container sets its task's scale-in protection through
+                // ([`super::task_protection_endpoint`]).
+                let (agent_variable, agent_uri) = task_protection_agent_variable(container);
+                environment.insert(agent_variable, agent_uri);
                 // And the PATH of the credentials of its task role, which Amazon ECS injects
                 // into every container of a task that resolved one, so the container's own
                 // process reads the role it runs as
@@ -1428,6 +1433,13 @@ pub fn settle_container_runtime<Eng: Send + Sync + 'static>(
                 .with_task_role_credentials(ContainerCredentialsEndpoint::new(
                     ::engine::ServiceState::clone(&state),
                     launch.task_arn.clone(),
+                ))
+                // And the protection endpoint of the agent's own API, which answers the one
+                // path inside the task that is its task's scale-in protection
+                // ([`super::task_protection_endpoint`]).
+                .with_task_protection(TaskProtectionEndpoint::new(
+                    ::engine::ServiceState::clone(&state),
+                    launch.container_arn.clone(),
                 ))
         });
         // And the SEAMS a PYTHON PROGRAM of this container is run with

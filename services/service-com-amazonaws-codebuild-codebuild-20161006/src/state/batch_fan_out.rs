@@ -15,7 +15,14 @@ use super::{
     in_progress_phases, source_download_declaration, BatchBuildDeclaration, GroupArtifacts,
     BUILD_SETTLE_MILLIS,
 };
-use crate::ops::types::{Build, BuildBatch, ProjectArtifacts};
+use crate::ops::types::{
+    Build, BuildBatch, EnvironmentVariable, ProjectArtifacts, ProjectEnvironment,
+};
+
+/// The `EnvironmentVariable$type` of a variable whose value IS what the build sees, which is
+/// what a batchspec entry's `env/variables` block declares
+/// ([`super::buildspec::PLAINTEXT_VARIABLE_TYPE`]).
+const PLAINTEXT_VARIABLE_TYPE: &str = super::buildspec::PLAINTEXT_VARIABLE_TYPE;
 
 /// The builds one batch build is made of, as the plan its pacing is read from.
 #[derive(Debug, Clone, Default)]
@@ -60,6 +67,41 @@ pub fn batch_fan_out(declarations: &[BatchBuildDeclaration]) -> BatchFanOut {
         planned,
         spans: deepest.saturating_add(2),
     }
+}
+
+/// The environment ONE group's build runs with: the one the batch resolved, with the
+/// variables that group's own `env/variables` block declares written over it.
+///
+/// A variable the entry declares REPLACES the batch's own of that name and is added where the
+/// batch declares none, in the order the entry declares them — so the build of a group sees
+/// the value its own declaration gives, and every other variable the batch's environment
+/// carries is still there. A variable an entry declares is a plain value
+/// ([`PLAINTEXT_VARIABLE_TYPE`]): the batchspec states the value itself rather than a
+/// reference another service holds.
+fn group_environment(
+    mut environment: ProjectEnvironment,
+    variables: &[(String, String)],
+) -> ProjectEnvironment {
+    if variables.is_empty() {
+        return environment;
+    }
+    let mut declared = environment.environment_variables.take().unwrap_or_default();
+    for (name, value) in variables {
+        let stated = EnvironmentVariable {
+            name: name.clone(),
+            value: value.clone(),
+            r#type: Some(PLAINTEXT_VARIABLE_TYPE.to_string()),
+        };
+        match declared
+            .iter_mut()
+            .find(|variable| &variable.name == name)
+        {
+            Some(held) => *held = stated,
+            None => declared.push(stated),
+        }
+    }
+    environment.environment_variables = Some(declared);
+    environment
 }
 
 /// The instant at which the transition the clock owes one group's build falls due: a group
@@ -107,9 +149,12 @@ pub fn group_artifacts(
 /// A build of a batch runs with the configuration the BATCH resolved — the source,
 /// environment, artifacts, role, timeouts and key the batch itself reports — because those
 /// are the settings the project and the request that started the batch settled for the
-/// whole batch; the group adds only what the batchspec declares for it, which is its own
-/// buildspec when it names one (`buildspec` in the batchspec, the per-build equivalent of
-/// `StartBuild`'s `buildspecOverride`). It is a build of the same project, with its own
+/// whole batch; the group adds only what the batchspec declares for it: its own buildspec
+/// when it names one (`buildspec` in the batchspec, the per-build equivalent of
+/// `StartBuild`'s `buildspecOverride`) and the variables its own `env/variables` block
+/// declares, which are written OVER the environment the batch resolved — a variable the
+/// entry declares is that group's, and every other variable of the batch's environment is
+/// still there. It is a build of the same project, with its own
 /// build number from that project's sequence, and it names the batch it belongs to through
 /// `buildBatchArn`.
 ///
@@ -130,6 +175,10 @@ pub fn batch_group_build(
     if let Some(buildspec) = declaration.buildspec.clone() {
         source.buildspec = Some(buildspec);
     }
+    let environment = build_batch
+        .environment
+        .clone()
+        .map(|environment| group_environment(environment, &declaration.variables));
     Build {
         id: Some(build_id.to_string()),
         arn: Some(build_arn(region, build_id)),
@@ -157,7 +206,7 @@ pub fn batch_group_build(
                 .collect()
         }),
         cache: build_batch.cache.clone(),
-        environment: build_batch.environment.clone(),
+        environment,
         service_role: build_batch.service_role.clone(),
         // Where this build's output goes, under the log configuration the BATCH runs
         // with — every build of the batch delivers under that one configuration, each to

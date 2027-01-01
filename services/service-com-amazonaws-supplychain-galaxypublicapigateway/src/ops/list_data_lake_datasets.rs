@@ -9,13 +9,14 @@
 //! token meaningful across calls. Nothing here changes a stored dataset, so repeated reads
 //! answer identically.
 //!
-//! `maxResults` is modelled `@range(0..20)`, but the page size this service PUBLISHES for
-//! every listing starts at one ([`crate::service::validation::page_size`]): a request asking
-//! for fewer is refused as the modelled `ValidationException` rather than answered a page
-//! holding nothing, which would report an empty namespace and hand the client no token to
-//! continue with. That refusal is a rule of this handler rather than of the model, so it is
-//! asked where every such rule is — after the addressed instance is authorized and the
-//! addressed namespace is known to exist ([`crate::service::instance_authorization`]).
+//! `maxResults` is modelled `@range(0..20)`, and that is exactly the range this listing holds
+//! it to ([`crate::service::validation::page_size`]), both ends inclusive: a request asking for
+//! the smallest page the member admits is served a page holding nothing WITH the token that
+//! resumes it, and one asking for the largest is served that page rather than refused at the
+//! top of its own range. The member keeps those bounds on the boundary walk, which is where
+//! this service's recorded refusals of a page size outside them on this surface are answered:
+//! before the addressed instance is authorized and before the addressed namespace is looked up
+//! at all.
 //!
 //! ## Shape of an operation
 //!
@@ -221,26 +222,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // How large a page this listing serves, held to the bounds the SERVICE publishes for
-        // every listing's `maxResults` and not to the ones this operation's own page-size
-        // shape declares, whose minimum understates the published one as zero
-        // ([`crate::service::validation::page_size`]). A request asking for fewer than the
-        // published minimum is refused with this service's own constraint wording rather
-        // than answered a page holding nothing, which would tell a client the namespace is
-        // empty and hand it no token to continue with. Asked AFTER the existence checks for
-        // the same reason the token below is: a rule this handler states about a value of the
-        // request is asked only once the call's ADDRESS has resolved, so an unknown instance
-        // or namespace is answered as the refusal it is rather than as a page size to correct
-        // in a request that could not have been served either way (see
-        // [`crate::service::instance_authorization`]).
-        let page_size =
-            crate::service::validation::page_size(input.max_results).map_err(|message| {
-                ListDataLakeDatasetsError::from(
-                    ListDataLakeDatasetsErrorModeled::ValidationException(ValidationException {
-                        message: Some(message),
-                    }),
-                )
-            })?;
+        // How large a page this listing serves, held to the bounds its own page-size shape
+        // declares ([`crate::service::validation::page_size`]), which is the whole of the
+        // range the model publishes for this member. The member keeps those bounds on the
+        // boundary walk, which refuses a page size outside them before this ever runs and
+        // whatever instance or namespace the request addresses; the call here states the same
+        // bounds for the same member, so the two cannot answer differently.
+        let page_size = crate::service::validation::page_size(
+            input.max_results,
+            crate::service::validation::DATA_LAKE_DATASET_MAX_RESULTS,
+        )
+        .map_err(|message| {
+            ListDataLakeDatasetsError::from(ListDataLakeDatasetsErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            ))
+        })?;
 
         // Where this page resumes, read AFTER the existence checks so an unknown instance or
         // namespace is answered as the refusal it is rather than as a bad token. A token
@@ -273,9 +271,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             if datasets.len() >= page_size {
                 // One more dataset remains than fits: the token names it, so the next page
-                // resumes exactly where this one stopped. Every page this listing serves
-                // holds at least one dataset, so the token a client is handed always
-                // advances.
+                // resumes exactly where this one stopped, whatever page size the request
+                // asked for — a page holding nothing included.
                 next_token = Some(encode_page_token(
                     &input.instance_id,
                     &input.namespace,

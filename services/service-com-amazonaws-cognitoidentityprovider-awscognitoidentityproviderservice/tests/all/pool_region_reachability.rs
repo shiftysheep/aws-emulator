@@ -486,7 +486,8 @@ async fn a_pool_answers_only_where_it_is_held() {
     }
 
     // Replicated, the Region that now holds a secondary replica serves the same
-    // READS: what a replica Region withholds is a write, not a lookup.
+    // control-plane READS: the pool's own configuration is readable there from the
+    // moment the replica exists.
     ok(
         &router,
         PRIMARY_REGION,
@@ -504,12 +505,35 @@ async fn a_pool_answers_only_where_it_is_held() {
         "case \"a control-plane read in the replica Region\": the replica Region holds the pool, \
          got {served}"
     );
+    // A call about one of the pool's USERS waits for that replica to be ACTIVATED:
+    // "the replica has been created, but is not accepting requests for end-users"
+    // (`smithy_query(query="doc",shape="UserPoolReplicaType",member="Status")`) until
+    // `UpdateUserPoolReplica` sets `ACTIVE`, and from then on the read is served.
+    let (status, payload) =
+        call_unsigned(&router, &regional_host(REPLICA_REGION), "ListDevices", &devices).await;
+    assert_eq!(
+        (status, error_code(&payload)),
+        (400, "OperationNotEnabledException"),
+        "case \"a token-authorized read in a replica Region that is not accepting end-user \
+         requests\": expected the call to be refused, got {status} with {payload}"
+    );
+    ok(
+        &router,
+        PRIMARY_REGION,
+        "UpdateUserPoolReplica",
+        &json!({
+            "UserPoolId": fixture.user_pool_id,
+            "RegionName": REPLICA_REGION,
+            "Status": "ACTIVE",
+        }),
+    )
+    .await;
     let (status, payload) =
         call_unsigned(&router, &regional_host(REPLICA_REGION), "ListDevices", &devices).await;
     assert_eq!(
         status, 200,
-        "case \"a token-authorized read in the replica Region\": the replica Region holds the \
-         pool, got {status} with {payload}"
+        "case \"a token-authorized read in an ACTIVE replica Region\": the replica Region serves \
+         the read, got {status} with {payload}"
     );
 
     // And the Region the pool was never replicated to still holds nothing of it.

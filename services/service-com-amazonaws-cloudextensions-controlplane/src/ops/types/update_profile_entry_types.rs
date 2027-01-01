@@ -11,14 +11,23 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudextensions-controlplane.json");
 
-// `skip_validation` names every SCALAR member this request NAMES, for the reason given on
-// `CreateProfileInput`: the operation judges each itself (`crate::state::input_fields`).
-// `interfaces` and `approve` are deliberately absent: their own bounds and the bounds of
-// their element shapes stay with the centralized walk, which reports them at the collection
-// member (`crate::service`).
+// `skip_validation` names every SCALAR member this request NAMES and its `approve`, for the
+// reason given on `CreateProfileInput`: the operation judges each itself
+// (`crate::state::input_fields`). `approve` is among them because a constraint one of its
+// ELEMENTS breaks is reported at that element, naming its own position in the list the
+// request sent, which the centralized walk cannot state. `interfaces` is deliberately absent:
+// its elements are structures rather than constrained scalars, and the members inside them
+// are the operation's own to judge (`crate::state::interface_options_refusal`).
 #[smithy_macros::smithy(
     shape = "com.amazonaws.cloudextensions#UpdateProfileEntryInput",
-    skip_validation = ["identifier", "profileIdentifier", "name", "description", "executionRole"]
+    skip_validation = [
+        "identifier",
+        "profileIdentifier",
+        "name",
+        "description",
+        "executionRole",
+        "approve"
+    ]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct UpdateProfileEntryInput {

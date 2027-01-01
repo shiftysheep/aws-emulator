@@ -159,6 +159,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
 
+        // What a KEY the request names has to satisfy. The key list carries
+        // `skip_validation` (see `crate::ops::types::untag_resource_types`), so the rules
+        // Device Advisor applies to one are applied here: each key's LENGTH, and not how MANY
+        // keys the call names — removing keys cannot grow the resource past its tag quota, so
+        // an untag naming more keys than `TagKeyList`'s published maximum is served; see
+        // `crate::state::tag_set`.
+        if let Some(violation) =
+            crate::state::tag_keys_violation(crate::state::TAG_KEYS_MEMBER, &input.tag_keys)
+        {
+            return Err(trail.refused(
+                UntagResourceErrorModeled::ValidationException(ValidationException {
+                    message: Some(violation),
+                })
+                .into(),
+            ));
+        }
+
         // A `resourceArn` that is not one of this service's ARNs is a bad REQUEST, not a
         // missing resource: it is refused with the modelled client-input error before
         // anything is looked up or written — the same order `TagResource` and
@@ -192,8 +209,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Removal is idempotent: a key the resource does not carry is absent afterwards
         // too, so the count below is for the audit trail only and never changes the
-        // answer. An empty `tagKeys` list is legal (`TagKeyList` is `len 0..50`) and
-        // removes nothing.
+        // answer. An empty `tagKeys` list is legal and removes nothing, and a list naming
+        // more keys than `TagKeyList` publishes removes every key it names.
         let removed =
             store.remove_tags(&input.resource_arn, input.tag_keys.iter().map(String::as_str));
 

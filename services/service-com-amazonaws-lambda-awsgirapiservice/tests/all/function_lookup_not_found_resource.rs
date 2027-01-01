@@ -111,8 +111,8 @@ fn lookup_uri(reference: &str, qualifier: Option<&str>, suffix: &str) -> String 
 
 /// Create the function this suite holds: two published versions and one alias on the first
 /// of them.
-async fn create_held(router: &MultiServiceRouter) {
-    create_function(router, HELD, 2).await;
+async fn create_held(router: &MultiServiceRouter, engine: &Arc<engine::InMemoryEngine>) {
+    create_function(router, engine, HELD, 2).await;
     let created = create_alias(
         router,
         HELD,
@@ -244,7 +244,7 @@ fn refusal_cases() -> Vec<Case> {
 async fn a_lookup_that_resolves_to_nothing_names_the_qualified_resource() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
-    create_held(&router).await;
+    create_held(&router, &engine).await;
 
     for case in refusal_cases() {
         let expected = format!(

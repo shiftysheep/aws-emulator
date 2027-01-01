@@ -9,7 +9,10 @@
 //! reached. A path that resolves is stored under the component it hangs off, so
 //! `GetEntity` reports it as that component's `compositeComponents.<name>`
 //! carrying the `componentPath` it was created by; a path that does not resolve
-//! is a 400 `ValidationException` and no entity is created.
+//! is a 400 `ValidationException` and no entity is created. A component also
+//! reports the composite components its component type DECLARES, whatever the
+//! create carried, since declaring a `compositeComponentTypes` entry is what puts
+//! one on every component of that type.
 //!
 //! The accepted rows differ along what the rule generalises over: the DEPTH of
 //! the path, how MANY composite components a create carries, which components
@@ -28,8 +31,10 @@ const WORKSPACE: &str = "composites";
 ///
 /// `com.example.sensor` declares two composite component types, one of which
 /// (`nested`) instantiates a type that is itself composite, so a path two
-/// levels deep resolves; `com.example.plain` declares none; and
-/// `com.example.anon` declares one that names no `componentTypeId`.
+/// levels deep resolves; `com.example.collider` declares `leaf` itself AND
+/// through `nested`, so two paths of different depth end in one `Name`;
+/// `com.example.plain` declares none; and `com.example.anon` declares one that
+/// names no `componentTypeId`.
 async fn seed_workspace(emulator: &Emulator) {
     let created = emulator.create_workspace(WORKSPACE).await;
     assert_eq!(
@@ -51,7 +56,13 @@ async fn seed_workspace(emulator: &Emulator) {
             json!({"compositeComponentTypes": {
                 "inner": {"componentTypeId": "com.example.inner"},
                 "nested": {"componentTypeId": "com.example.deep"},
+            }}),
+        ),
+        (
+            "com.example.collider",
+            json!({"compositeComponentTypes": {
                 "leaf": {"componentTypeId": "com.example.inner"},
+                "nested": {"componentTypeId": "com.example.deep"},
             }}),
         ),
         ("com.example.plain", json!({})),
@@ -76,6 +87,13 @@ async fn seed_workspace(emulator: &Emulator) {
 fn sensor_component() -> Value {
     json!({"componentTypeId": "com.example.sensor"})
 }
+
+/// Every composite component NAME a component of `com.example.sensor` reports
+/// whatever its create carried: declaring a `compositeComponentTypes` entry is
+/// what puts a composite component on a component, so the declarations of that
+/// type (`inner`, `nested`) and of the type `nested` instantiates (`leaf`, one
+/// level further down) are reported on every component of it.
+const DECLARED_NAMES: [&str; 3] = ["inner", "leaf", "nested"];
 
 /// One composite component a read of the created entity must report.
 #[derive(Debug)]
@@ -291,8 +309,10 @@ async fn a_resolvable_composite_component_path_is_created_and_read_back() {
             );
         }
 
-        // Exactly the resolved paths and nothing else: a component reports the
-        // composite components created on it, and none created on another.
+        // Exactly the composite components the component HAS: the ones its
+        // component type declares, on every component of that type, plus
+        // whatever this create addressed — which, for a path the declarations
+        // resolve, is one of those same names.
         let reported_components = read
             .member("components")
             .as_object()
@@ -308,12 +328,15 @@ async fn a_resolvable_composite_component_path_is_created_and_read_back() {
                 .map(|map| map.keys().cloned().collect())
                 .unwrap_or_default();
             reported.sort();
-            let mut wanted: Vec<String> = expected
-                .iter()
-                .filter(|want| want.component == component_name)
-                .map(|want| want.name.to_string())
-                .collect();
+            let mut wanted: Vec<String> = DECLARED_NAMES.iter().map(|name| name.to_string()).collect();
+            wanted.extend(
+                expected
+                    .iter()
+                    .filter(|want| want.component == component_name)
+                    .map(|want| want.name.to_string()),
+            );
             wanted.sort();
+            wanted.dedup();
             assert_eq!(
                 reported, wanted,
                 "case {entity_id:?} component {component_name}: expected exactly these \
@@ -436,10 +459,10 @@ async fn an_unresolvable_composite_component_path_is_refused() {
     }
 }
 
-/// The seed's `com.example.sensor` declares `leaf` itself AND through `nested`,
-/// so `<Component>/leaf` and `<Component>/nested/leaf` both resolve while
-/// sharing a last segment. `CompositeComponentResponse` is keyed by `Name`, so
-/// one read cannot carry both.
+/// The seed's `com.example.collider` declares `leaf` itself AND through
+/// `nested`, so `<Component>/leaf` and `<Component>/nested/leaf` both resolve
+/// while sharing a last segment. `CompositeComponentResponse` is keyed by
+/// `Name`, so one read cannot carry both.
 ///
 /// RULE (the reporting boundary of the same rule): both are STORED, the one the
 /// response map carries is the same on every read, and
@@ -456,7 +479,7 @@ async fn composite_components_sharing_a_name_are_both_stored_and_reported_as_inc
             json!({
                 "entityId": "collides",
                 "entityName": "Collides",
-                "components": {"Sensor": sensor_component()},
+                "components": {"Sensor": {"componentTypeId": "com.example.collider"}},
                 "compositeComponents": {
                     "Sensor/leaf": {"description": "shallow"},
                     "Sensor/nested/leaf": {"description": "deep"},
@@ -476,10 +499,12 @@ async fn composite_components_sharing_a_name_are_both_stored_and_reported_as_inc
         .as_object()
         .cloned()
         .unwrap_or_default();
+    let mut reported_names: Vec<String> = reported.keys().cloned().collect();
+    reported_names.sort();
     assert_eq!(
-        reported.keys().collect::<Vec<_>>(),
-        vec!["leaf"],
-        "expected the one name the response map can key, got {component:?}"
+        reported_names,
+        vec!["leaf".to_string(), "nested".to_string()],
+        "expected one entry per name the response map can key, got {component:?}"
     );
     assert_eq!(
         component["areAllCompositeComponentsReturned"].as_bool(),

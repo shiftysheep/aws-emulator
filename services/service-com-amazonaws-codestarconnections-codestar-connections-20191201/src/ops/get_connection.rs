@@ -159,8 +159,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // its wire code and its wording are the model's and the service's own; only
             // the STATUS is overridden, to the one the live service answers an absent
             // resource with — see `state::RESOURCE_NOT_FOUND_STATUS`, which the host and
-            // repository-link readers of this crate answer at too. The sentence names
-            // nothing of the request: see `state::CONNECTION_NOT_FOUND_MESSAGE`.
+            // repository-link readers of this crate answer at too. The sentence is fixed
+            // text naming nothing of the request, the ARN included: see
+            // `state::CONNECTION_NOT_FOUND_MESSAGE`.
             return Err(crate::scaffolded::Scaffolded::modeled_with_status(
                 GetConnectionErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
                     message: Some(crate::state::CONNECTION_NOT_FOUND_MESSAGE.to_string()),

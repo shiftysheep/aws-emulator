@@ -304,7 +304,7 @@ const ENVIRONMENT_AUTHENTICATION_ROWS: &[EnvironmentAuthenticationRow] = &[
         case: "an engine whose row records no set of its own for the federated query",
         connection_type: "POSTGRESQL",
         environment: "ATHENA",
-        supported: &["BASIC"],
+        supported: &["BASIC", "IAM"],
     },
     EnvironmentAuthenticationRow {
         case: "a store of this cloud reached with the caller's own identity",

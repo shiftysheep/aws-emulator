@@ -511,6 +511,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::invalid_health_check_type_message(),
                 ));
             }
+            // The Amazon EC2 check is the one every group runs, so it is not one of the
+            // additional checks the member configures: the same rule the create holds this
+            // member to ([`crate::state::names_the_default_health_check_beside_another`]).
+            if crate::state::names_the_default_health_check_beside_another(health_check_type) {
+                return Err(crate::scaffolded::Scaffolded::validation_error(
+                    crate::state::default_health_check_beside_another_message(),
+                ));
+            }
         }
         if let Some(refusal) = crate::state::termination_policies_refusal(
             input

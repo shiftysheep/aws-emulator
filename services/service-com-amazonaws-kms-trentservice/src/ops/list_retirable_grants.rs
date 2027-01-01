@@ -291,6 +291,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // specified in the request is the same retiring principal on the grant", over
         // every key rather than one — in the grant order every grant reader serves, so
         // a page boundary is stable across calls.
+        //
+        // WHICH principal is "the retiring principal on the grant" is the one reading every
+        // reader of a grant makes of it (`crate::state::Grant::retiring_identity`), the same one
+        // a listing REPORTS under `RetiringPrincipal`: a client that reads that member off
+        // `ListGrants` and asks for it here is answered that grant, rather than an empty page it
+        // cannot tell from a principal with nothing to retire. `RetiringServicePrincipal` is the
+        // narrower question — only a grant whose retirement was nominated to a SERVICE answers
+        // it — so it is asked of that member itself.
         let listed: Vec<&crate::state::Grant> = state
             .grants_in(&region)
             .into_iter()
@@ -298,9 +306,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input
                     .retiring_principal
                     .as_deref()
-                    .is_none_or(|principal| {
-                        grant.retiring_principal.as_deref() == Some(principal)
-                    })
+                    .is_none_or(|principal| grant.retiring_identity() == Some(principal))
                     && input
                         .retiring_service_principal
                         .as_deref()

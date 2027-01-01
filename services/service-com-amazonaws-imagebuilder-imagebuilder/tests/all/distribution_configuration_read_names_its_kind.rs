@@ -2,13 +2,8 @@
 
 //! End-to-end HTTP tests for the routes of the DISTRIBUTION configuration family that report a
 //! configuration they could not resolve by NAMING ITS KIND — the routes that
-//! MUTATE one and its tagging writes — against the ARN-only sentence that family's own read
-//! carries, as the sibling INFRASTRUCTURE configuration's read does.
-//!
-//! (The file's name predates the read's correction to the ARN-only sentence; what it pins is
-//! stated by the rule below and by each case, and the sibling suites
-//! `configuration_miss_sentence_by_call_site.rs` and `configuration_read_quotes_the_arn.rs`
-//! carry the same reading under names that match it.)
+//! MUTATE one, its tagging writes and its own READ — against the ARN-only sentence the sibling
+//! INFRASTRUCTURE configuration's read carries.
 //!
 //! Every case drives the real wire path — the production `MultiServiceRouter`, restJson1
 //! serialization, the modelled-constraint walk and the handlers — so what is asserted is what
@@ -17,15 +12,14 @@
 //! The rule under test: a lookup this service resolves to nothing is refused with the error it
 //! models for a resource it does not hold (`ResourceNotFoundException`, HTTP 404;
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")` gives the shape and no
-//! message text), and WHICH sentence that refusal carries follows the ROUTE the lookup was made
-//! on: a
+//! message text), and WHICH sentence that refusal carries follows the RESOURCE reported
+//! missing: a
 //! distribution configuration a route that MUTATES one, a
-//! tagging write on one, or a reference another resource's request carried could
+//! tagging write on one, its own read, or a reference another resource's request carried could
 //! not resolve
 //! is reported as the required resource it is, naming the kind its ARN identifies, "The
-//! following required resource '<Kind>' cannot be found: '<arn>'." — while a CONFIGURATION's own
-//! read, of this family as of the sibling
-//! INFRASTRUCTURE family, quotes the ARN it was
+//! following required resource '<Kind>' cannot be found: '<arn>'." — while the sibling
+//! INFRASTRUCTURE configuration's own read quotes the ARN it was
 //! asked for
 //! by itself, "The resource ARN '<arn>' was not found.", which the contrast test pins.
 //!
@@ -341,10 +335,9 @@ async fn a_distribution_configuration_route_names_the_kind_it_could_not_resolve(
             );
         }
 
-        // The family's OWN read of the same ARN quotes that ARN alone: what the sentence
-        // follows is the route the lookup was made on, not the resource.
+        // The family's OWN read of the same ARN reports it the same way: every route that
+        // resolves a distribution configuration names the kind that ARN identifies.
         let case = format!("GetDistributionConfiguration on {row}");
-        let read_expected = arn_sentence(arn);
         let read_message = assert_reports_missing(
             &router,
             &case,
@@ -352,12 +345,12 @@ async fn a_distribution_configuration_route_names_the_kind_it_could_not_resolve(
             "GET",
             &distribution_read(arn),
             None,
-            &read_expected,
+            &expected,
         )
         .await;
         assert_eq!(
-            read_message, read_expected,
-            "case {case:?}: expected the ARN-quoting sentence {read_expected:?}, got \
+            read_message, expected,
+            "case {case:?}: expected the kind-naming sentence {expected:?}, got \
              {read_message:?}"
         );
     }
@@ -562,7 +555,8 @@ async fn a_configuration_updated_then_deleted_is_reported_by_its_kind() {
             "case {case:?}: expected HTTP 200, got {status} with {answer}"
         );
 
-        // The read of the dead ARN: that ARN as the request carried it, quoted by itself.
+        // The read of the dead ARN: the kind that ARN identifies, and that ARN as the request
+        // carried it.
         let message = assert_reports_missing(
             &router,
             &format!("the read after the delete of the configuration of {row}"),
@@ -570,7 +564,7 @@ async fn a_configuration_updated_then_deleted_is_reported_by_its_kind() {
             "GET",
             &distribution_read(&arn),
             None,
-            &arn_sentence(&arn),
+            &kind_sentence("DistributionConfiguration", &arn),
         )
         .await;
         skeletons.push((row, message.replace(arn.as_str(), "<arn>")));

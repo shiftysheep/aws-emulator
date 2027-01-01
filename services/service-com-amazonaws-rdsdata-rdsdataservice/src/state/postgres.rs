@@ -82,6 +82,7 @@ use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Token, TokenWithSpan, Tokenizer};
 
 use super::condition::{Condition, condition_of, covers_the_same_columns};
+use super::instant_fields::DATE_PART_FUNCTION;
 use super::{MAX_DECLARED_ARGUMENT, SqlError};
 
 /// How a name the caller wrote is rendered for the engine.
@@ -94,6 +95,10 @@ pub use json_operators::JsonOperand;
 /// The SET-RETURNING FUNCTIONS a statement reads rows from, rendered as the query that answers
 /// them.
 mod set_returning;
+
+/// Whether a type READS a value written as text as one of its own.
+mod input_format;
+pub(crate) use input_format::array_document;
 
 /// The schema a name is resolved in, and the catalog relations that describe the database.
 mod catalog;
@@ -355,6 +360,19 @@ pub(super) fn lock_timeout() -> String {
     )
 }
 
+/// How PostgreSQL states that it did not authenticate a login: "password authentication
+/// failed for user" the account it tried, under the SQLSTATE of an invalid password.
+///
+/// The one diagnostic for either half of the credentials — a user the server has no role for
+/// and a role whose password does not match are the same sentence, which is what keeps a
+/// server from telling a client which accounts exist.
+pub(super) fn password_authentication_failed(user: &str) -> String {
+    postgresql_error(
+        &format!("password authentication failed for user \"{user}\""),
+        SQLSTATE_INVALID_PASSWORD,
+    )
+}
+
 /// How PostgreSQL states a statement it cannot parse: "syntax error at or near" the token
 /// it stopped on, the POSITION of that token in the statement, and the SQLSTATE of a
 /// syntax error.
@@ -473,6 +491,9 @@ const SQLSTATE_DEADLOCK_DETECTED: &str = "40P01";
 /// And the one text that is no value of the type it was written as is refused under
 /// (class 22, invalid textual representation).
 const SQLSTATE_INVALID_TEXT_REPRESENTATION: &str = "22P02";
+/// And the one a login the server did not authenticate is refused under (class 28,
+/// `invalid_password`).
+const SQLSTATE_INVALID_PASSWORD: &str = "28P01";
 
 // How the SQL engine behind this front end introduces each condition in its own
 // diagnostics is read ONCE, beside the other wording of the same conditions
@@ -873,6 +894,11 @@ pub struct Plan {
     /// The WAITS this statement asks the session for ([`Wait`]), each already taken out of the
     /// statement the engine runs.
     pub waits: Vec<Wait>,
+    /// The CONFIGURATION PARAMETER this statement SETS on the session, where it is a statement
+    /// about the session rather than about rows ([`session_assignment`]): the parameter's name
+    /// and the value it is set to. The session applies it and the engine never sees the
+    /// statement, there being no such statement in its own grammar.
+    pub session_setting: Option<(String, String)>,
 }
 
 /// A column whose PostgreSQL declaration carries a sequence.
@@ -1122,7 +1148,11 @@ pub fn plan(sql: &str, catalog: &Catalog<'_>) -> Result<Plan, SqlError> {
     let written = written_names(sql, &tokens, &statement);
     // A value the statement WRITES OUT as text has to be a value of the type it is
     // written as, which the database decides before it computes anything with it.
-    require_valid_literals(&statement)?;
+    require_valid_literals(sql, &statement)?;
+    // And whether the statement is about the SESSION rather than about rows: a `SET` of one of
+    // the server's configuration parameters is read off the parse as the caller wrote it,
+    // before the rewrites below, because the session applies it and the engine never sees it.
+    let session_setting = session_assignment(&statement);
     // And the columns its placeholders assign to, for the same reason: a rewrite may
     // wrap a placeholder in an expression, and what a value is assigned to is what the
     // statement itself wrote.
@@ -1143,6 +1173,12 @@ pub fn plan(sql: &str, catalog: &Catalog<'_>) -> Result<Plan, SqlError> {
     // what is happening — so it is rewritten here, while the catalog is at hand and
     // before the rewrite below replaces the cast.
     plan_array_output(&mut statement, catalog);
+    // And an INSTANT written out AS TEXT is written in the SESSION's own time zone, settled
+    // from the same reading of the same catalog and for the same reason.
+    plan_zoned_output(&mut statement, catalog);
+    // ... and a value the REQUEST carries for a column of that type is read against that same
+    // zone, which only the column the statement assigns it to says.
+    plan_assigned_instants(&mut statement, catalog);
     // The SESSION VALUES the statement names, substituted for what this session carries: the
     // value of `current_user` comes from the call that was admitted, never from the statement.
     plan_session_values(&mut statement, catalog);
@@ -1199,6 +1235,7 @@ pub fn plan(sql: &str, catalog: &Catalog<'_>) -> Result<Plan, SqlError> {
         follow_on,
         deferred_constraints,
         waits,
+        session_setting,
     })
 }
 
@@ -1784,6 +1821,80 @@ fn assigned_values(
             (bare_name(name), assigned)
         }
         _ => (None, Vec::new()),
+    }
+}
+
+/// Rewrite every value a statement ASSIGNS to a ZONE-AWARE timestamp column into the reader of
+/// that type's input ([`INSTANT_INPUT`]).
+///
+/// A value assigned to such a column reaches it through that type's input function, whether
+/// the statement WROTE it or the request carries it: it names an INSTANT, and text carrying no
+/// zone names one only against the session's own. The statement's text does not say which type
+/// such a value has — only the COLUMN it is assigned to does, which the schema holds
+/// ([`Catalog::column_type`]) — so this is where that reading is applied, beside the rewrite
+/// [`plan_zoned_output`] makes for the other direction.
+///
+/// A value the statement already CASTS is left alone: the cast says which type it is, and
+/// [`read_typed_input`] renders that cast as the same reader.
+fn plan_assigned_instants(statement: &mut Statement, catalog: &Catalog<'_>) {
+    let reads_instants = |column: &str| {
+        (catalog.column_type)(column)
+            .is_some_and(|declared| pg_type(&declared).name == ZONE_AWARE_TIMESTAMP)
+    };
+    match statement {
+        Statement::Insert(insert) => {
+            let columns: Vec<String> = insert
+                .columns
+                .iter()
+                .map(|column| column.value.clone())
+                .collect();
+            let Some(query) = insert.source.as_deref_mut() else {
+                return;
+            };
+            let SetExpr::Values(values) = &mut *query.body else {
+                return;
+            };
+            for row in &mut values.rows {
+                for (position, value) in row.iter_mut().enumerate() {
+                    if columns
+                        .get(position)
+                        .is_some_and(|column| reads_instants(column))
+                    {
+                        read_as_an_instant(value);
+                    }
+                }
+            }
+        }
+        Statement::Update { assignments, .. } => {
+            for assignment in assignments.iter_mut() {
+                let AssignmentTarget::ColumnName(column) = &assignment.target else {
+                    continue;
+                };
+                if bare_name(column).is_some_and(|column| reads_instants(&column)) {
+                    read_as_an_instant(&mut assignment.value);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Wrap `value` in the reader of a zone-aware timestamp's input, where it is a value that
+/// reader reads: the text the statement wrote, and the value a placeholder carries. Every
+/// other expression is left as it is — a cast says its own type, and an expression computed
+/// from the database is already an instant of it.
+fn read_as_an_instant(value: &mut Expr) {
+    let Expr::Value(literal) = &*value else {
+        return;
+    };
+    if !matches!(
+        literal.value,
+        Value::SingleQuotedString(_) | Value::Placeholder(_)
+    ) {
+        return;
+    }
+    if let Some(built) = parse_expression(&format!("{INSTANT_INPUT}({value})")) {
+        *value = built;
     }
 }
 
@@ -2763,6 +2874,7 @@ fn definition_plan(sql: String, follow_on: Vec<String>, dropped_tables: Vec<Stri
         json_operands: Vec::new(),
         deferred_constraints: Vec::new(),
         waits: Vec::new(),
+        session_setting: None,
     }
 }
 
@@ -3224,6 +3336,9 @@ fn normalise(statement: &mut Statement) {
                 let built = match pg.class {
                     TypeClass::Binary => parse_expression(&format!("{BINARY_INPUT}({value})")),
                     TypeClass::Float => parse_expression(&format!("{FLOAT_INPUT}({value})")),
+                    TypeClass::Temporal if pg.name == ZONE_AWARE_TIMESTAMP => {
+                        parse_expression(&format!("{INSTANT_INPUT}({value})"))
+                    }
                     _ => parse_expression(&format!("CAST({value} AS {})", engine_type(&pg))),
                 };
                 if let Some(built) = built {
@@ -3250,6 +3365,21 @@ fn normalise(statement: &mut Statement) {
                     .collect::<Vec<_>>()
                     .join(", ");
                 if let Some(built) = parse_expression(&format!("json_array({elements})")) {
+                    *expr = built;
+                }
+            }
+            // `EXTRACT(<field> FROM <value>)` is the subfield of a date and time, which
+            // PostgreSQL documents as the call of `date_part(<field>, <value>)` that this
+            // data plane defines (`crate::state::instant_fields`): the engine behind it has
+            // neither spelling, and the field a client asks for is the first argument of the
+            // function rather than a clause of its own.
+            Expr::Extract { field, expr: value, .. } => {
+                let named = field.to_string().trim_matches('\'').to_string();
+                if let Some(built) = parse_expression(&format!(
+                    "{}('{}', {value})",
+                    DATE_PART_FUNCTION,
+                    named.replace('\'', "''")
+                )) {
                     *expr = built;
                 }
             }
@@ -3293,14 +3423,24 @@ const BINARY_INPUT: &str = "rds_data_binary_input";
 /// A cast to a type whose INPUT FORMAT this data plane reads itself, rendered as that
 /// reader, and `None` for a cast the engine's own performs.
 ///
-/// Two of PostgreSQL's types hold values the engine's own cast would not: a BINARY value
-/// written as text spells BYTES rather than the text's own bytes ([`BINARY_INPUT`]), and a
-/// FLOATING value has three special spellings the engine has no number for
-/// ([`FLOAT_INPUT`]).
+/// Three of PostgreSQL's types hold values the engine's own cast would not: a BINARY value
+/// written as text spells BYTES rather than the text's own bytes ([`BINARY_INPUT`]), a
+/// FLOATING value has three special spellings the engine has no number for ([`FLOAT_INPUT`]),
+/// and a value of the ZONE-AWARE timestamp type names an INSTANT, which a text carrying no
+/// zone names only against the session's own ([`INSTANT_INPUT`]).
 fn read_typed_input(value: &Expr, data_type: &DataType) -> Option<Expr> {
-    let reader = match pg_type(&data_type.to_string()).class {
+    let pg = pg_type(&data_type.to_string());
+    // An ARRAY takes the braced input format, whose items this data plane holds as the
+    // document the engine's own array constructor builds ([`ARRAY_INPUT`]) — so the reader is
+    // told which type an item of it is, which only the cast says.
+    if pg.class == TypeClass::Array {
+        let element = pg.element()?.name.clone();
+        return parse_expression(&format!("{ARRAY_INPUT}({value}, '{element}')"));
+    }
+    let reader = match pg.class {
         TypeClass::Binary => BINARY_INPUT,
         TypeClass::Float => FLOAT_INPUT,
+        TypeClass::Temporal if pg.name == ZONE_AWARE_TIMESTAMP => INSTANT_INPUT,
         _ => return None,
     };
     parse_expression(&format!("{reader}({value})"))
@@ -3349,9 +3489,65 @@ pub fn array_output_writer() -> &'static str {
     ARRAY_OUTPUT
 }
 
-/// The data plane's own reader of a WAIT THE SESSION HAS ALREADY SERVED, defined on the same
+/// The data plane's own READER of the INPUT FORMAT a value of an ARRAY type is written in,
+/// defined on the same connection as the readers above.
+///
+/// The counterpart of [`ARRAY_OUTPUT`]: a value of an array type is WRITTEN in the braced
+/// format PostgreSQL's "Arrays" chapter documents, and what the column then holds is the array
+/// that format names — the same array an array CONSTRUCTOR builds, which this data plane holds
+/// as the JSON document of its elements. The engine's own cast would hold the braced TEXT
+/// instead, which is not an array to any function of it, so every cast to an array type is
+/// rendered as this reader. It is told the ELEMENT type, because an item of the literal is
+/// read as a value of that type (`input_format::array_document`).
+const ARRAY_INPUT: &str = "rds_data_array_input";
+
+/// The name of that reader, for the connection that defines it and the authorizer that admits
+/// it.
+#[must_use]
+pub fn array_input_reader() -> &'static str {
+    ARRAY_INPUT
+}
+
+/// The data plane's own READER of the INPUT a ZONE-AWARE timestamp takes, defined on the same
 /// connection as the readers above.
 ///
+/// A `timestamp with time zone` holds an INSTANT, and a text that carries no zone names one
+/// only against the session's: PostgreSQL reads such input "in the current time zone"
+/// ("Date/Time Types"), so the same text written in two sessions is two instants. The engine
+/// behind this data plane holds the text it is given and knows nothing of a session's zone, so
+/// every cast to that type is rendered as this reader, which states the instant the input
+/// names in UTC — the zone the data plane keeps instants in — whatever the value turns out to
+/// be at run time.
+const INSTANT_INPUT: &str = "rds_data_instant_input";
+
+/// The name of that reader, for the connection that defines it and the authorizer that admits
+/// it.
+#[must_use]
+pub fn instant_input_reader() -> &'static str {
+    INSTANT_INPUT
+}
+
+/// The data plane's own WRITER of an INSTANT in the SESSION's own time zone, defined on the
+/// same connection as the writers above.
+///
+/// A `timestamp with time zone` holds an INSTANT, and the database writes it out in the zone
+/// the session is set to — "when a timestamp with time zone value is output, it is always
+/// converted from UTC to the current timezone zone" ("Date/Time Types") — while the engine
+/// behind this data plane holds the value as the text it was given and writes that text back
+/// whatever the session holds. So a statement that writes such a value out AS TEXT is rendered
+/// as this writer ([`plan_zoned_output`]), which states the same instant in the session's zone
+/// (`crate::state::dialect_builtins`).
+const ZONED_OUTPUT: &str = "rds_data_zoned_instant";
+
+/// The name of that writer, for the connection that defines it and the authorizer that admits
+/// it.
+#[must_use]
+pub fn zoned_instant_writer() -> &'static str {
+    ZONED_OUTPUT
+}
+
+/// The data plane's own reader of a WAIT THE SESSION HAS ALREADY SERVED, defined on the same
+/// connection as the readers above.///
 /// Both engines this API serves document a built-in that makes the session sleep — PostgreSQL's
 /// `pg_sleep(seconds)` and the MySQL family's `SLEEP(duration)` — and the waiting itself
 /// belongs to the SESSION rather than to one expression of one row: the engine behind this data
@@ -3506,6 +3702,93 @@ fn plan_array_output(statement: &mut Statement, catalog: &Catalog<'_>) {
         }
         ControlFlow::<()>::Continue(())
     });
+}
+
+/// Rewrite every cast that writes an INSTANT out AS TEXT into the writer of the session's own
+/// time zone.
+///
+/// A `timestamp with time zone` holds an instant, and the text the database writes it out as
+/// is that instant stated in the SESSION's zone ([`ZONED_OUTPUT`]) — the value a caller
+/// casting one to `text` is given, not the text the engine happens to hold it as. Which
+/// expressions are of that type is settled by the statement's own text and the SCHEMA
+/// ([`operand_type`]), so this runs beside [`plan_array_output`], for the same reason and at
+/// the same point.
+fn plan_zoned_output(statement: &mut Statement, catalog: &Catalog<'_>) {
+    let _ = for_each_expression_mut(statement, &mut |expr| {
+        if let Expr::Cast {
+            expr: value,
+            data_type,
+            ..
+        } = expr
+        {
+            let writes_text = pg_type(&data_type.to_string()).class == TypeClass::Text;
+            let of_an_instant = operand_type(value, catalog)
+                .is_some_and(|pg| pg.name == ZONE_AWARE_TIMESTAMP);
+            if writes_text && of_an_instant {
+                if let Some(built) = parse_expression(&format!("{ZONED_OUTPUT}({value})")) {
+                    *expr = built;
+                }
+            }
+        }
+        ControlFlow::<()>::Continue(())
+    });
+}
+
+/// The catalog name of the type whose values are instants, which is the one a session's zone
+/// decides the text of.
+const ZONE_AWARE_TIMESTAMP: &str = "timestamptz";
+
+/// The CONFIGURATION PARAMETER a statement SETS on the session, and `None` for every
+/// statement that is not one.
+///
+/// Both engines behind this API run a statement that changes one of the server's parameters
+/// FOR THE SESSION — PostgreSQL's `SET <parameter> TO <value>` and its `SET TIME ZONE
+/// <zone>`, "which is a historical spelling of SET timezone TO" ("SET"), and the MySQL
+/// family's `SET <variable> = <value>` — and such a statement changes no row and returns no
+/// result set. The engine behind this data plane has no statement of that kind at all, so the
+/// SESSION applies it ([`crate::state::session_settings`]) and the engine never sees it.
+///
+/// Read off the PARSE, like every other decision here: the parameter is the name the
+/// statement assigns to and the value is the one it assigns, each taken from the parsed
+/// statement and never from its text.
+fn session_assignment(statement: &Statement) -> Option<(String, String)> {
+    let Statement::Set(set) = statement else {
+        return None;
+    };
+    match set {
+        // `SET TIME ZONE <zone>` and `SET timezone TO <zone>`, which name the same parameter:
+        // the one every PostgreSQL surface of this emulator holds the session's zone under.
+        sqlparser::ast::Set::SetTimeZone { value, .. } => {
+            Some((TIME_ZONE_PARAMETER.to_string(), assigned_text(value)))
+        }
+        sqlparser::ast::Set::SingleAssignment {
+            variable, values, ..
+        } => {
+            let value = values.first()?;
+            Some((bare_name(variable)?, assigned_text(value)))
+        }
+        _ => None,
+    }
+}
+
+/// The parameter a session's TIME ZONE is held under, named where every PostgreSQL surface of
+/// this emulator names it (`::service_common::pg_session_parameters`).
+const TIME_ZONE_PARAMETER: &str = "TimeZone";
+
+/// The VALUE an assignment assigns, as the text the session holds it as: the text a quoted
+/// literal carries, the digits of a number, and the word a bare identifier is — which is how
+/// a client writes `SET timezone TO 'UTC'`, `SET statement_timeout TO 0` and `SET TIME ZONE
+/// LOCAL`.
+fn assigned_text(value: &Expr) -> String {
+    match value {
+        Expr::Value(literal) => match &literal.value {
+            Value::SingleQuotedString(text) | Value::DoubleQuotedString(text) => text.clone(),
+            Value::Number(digits, _) => digits.clone(),
+            other => other.to_string(),
+        },
+        Expr::Identifier(name) => name.value.clone(),
+        other => other.to_string(),
+    }
 }
 
 /// MySQL's own name for the value an upsert's insert half would have stored, which
@@ -3984,10 +4267,11 @@ fn cast_values(statement: &Statement) -> Vec<(String, PgType)> {
 /// statement's own text is what names both the value and the type.
 ///
 /// DEPTH: bounded before the tree exists, exactly as [`cast_values`] above states.
-fn require_valid_literals(statement: &Statement) -> Result<(), SqlError> {
+fn require_valid_literals(sql: &str, statement: &Statement) -> Result<(), SqlError> {
+    let line_starts = line_start_offsets(sql);
     let mut refusal = None;
     let _ = for_each_expression(statement, &mut |expr| {
-        if let Some(message) = invalid_literal(expr) {
+        if let Some(message) = invalid_literal(&line_starts, expr) {
             refusal = Some(message);
             return ControlFlow::Break(());
         }
@@ -3999,9 +4283,13 @@ fn require_valid_literals(statement: &Statement) -> Result<(), SqlError> {
     }
 }
 
-/// What ONE expression earns a refusal for: it casts a value written as text to a
-/// number type the text is no value of.
-fn invalid_literal(expr: &Expr) -> Option<String> {
+/// What ONE expression earns a refusal for: it casts a value written as text to a type
+/// whose input function does not read that text ([`input_format`]).
+///
+/// The diagnostic is placed at the LITERAL: the reader answers where the literal is written
+/// in the submitted statement, which is the `Position` PostgreSQL reports a diagnostic about
+/// a value at. A literal the reader places nowhere carries no such field.
+fn invalid_literal(line_starts: &[usize], expr: &Expr) -> Option<String> {
     let Expr::Cast {
         expr: value,
         data_type,
@@ -4010,31 +4298,32 @@ fn invalid_literal(expr: &Expr) -> Option<String> {
     else {
         return None;
     };
-    let text = quoted_text(value)?;
+    let (text, at) = quoted_text(value)?;
     let pg = pg_type(&data_type.to_string());
-    (!reads_text(&pg, &text)).then(|| invalid_input_syntax(pg.worded_name(), &text))
+    let (named, refused) = input_format::input_fault(&pg, &text)?;
+    Some(invalid_input_syntax_at(
+        &named,
+        &refused,
+        at.map(|(line, column)| character_position_in(line_starts, line, column)),
+    ))
 }
 
-/// Whether a type READS this text as one of its own values.
-///
-/// A number type reads the digits of a number of its own kind and nothing else — a
-/// fraction is no integer — and every other type reads its own input, which the engine
-/// or this front end answers for.
+/// Whether a type READS this text as one of its own values ([`input_format`]).
 pub(super) fn reads_text(pg: &PgType, text: &str) -> bool {
-    match pg.class {
-        TypeClass::Integer => text.trim().parse::<i64>().is_ok(),
-        TypeClass::Float | TypeClass::Decimal => text.trim().parse::<f64>().is_ok(),
-        _ => true,
-    }
+    input_format::input_fault(pg, text).is_none()
 }
 
-/// The text a quoted string literal carries, and `None` for every other expression.
-fn quoted_text(expr: &Expr) -> Option<String> {
+/// The text a quoted string literal carries and WHERE it is written — the line and column the
+/// reader answered for it — and `None` for every other expression.
+fn quoted_text(expr: &Expr) -> Option<(String, Option<(usize, usize)>)> {
     let Expr::Value(literal) = expr else {
         return None;
     };
+    let at = literal.span.start;
+    let written_at = (at.line > 0 && at.column > 0)
+        .then_some((at.line as usize, at.column as usize));
     match &literal.value {
-        Value::SingleQuotedString(text) => Some(text.clone()),
+        Value::SingleQuotedString(text) => Some((text.clone(), written_at)),
         _ => None,
     }
 }
@@ -4042,8 +4331,20 @@ fn quoted_text(expr: &Expr) -> Option<String> {
 /// How PostgreSQL states that text is not a value of the type it was written as, under
 /// the SQLSTATE of an invalid textual representation.
 pub(super) fn invalid_input_syntax(declared: &str, value: &str) -> String {
-    postgresql_error(
+    invalid_input_syntax_at(declared, value, None)
+}
+
+/// The same, for a value the statement itself WROTE: PostgreSQL points such a diagnostic at
+/// the place the value is written in the submitted statement ([`postgresql_error_at`]), which
+/// a value only the request's parameters carry has none of.
+pub(super) fn invalid_input_syntax_at(
+    declared: &str,
+    value: &str,
+    position: Option<usize>,
+) -> String {
+    postgresql_error_at(
         &format!("invalid input syntax for type {declared}: \"{value}\""),
+        position,
         SQLSTATE_INVALID_TEXT_REPRESENTATION,
     )
 }
@@ -4450,220 +4751,4 @@ fn collapse_whitespace(name: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// What one statement is to the two engines this API serves.
-    struct Grammar {
-        case: &'static str,
-        sql: &'static str,
-        /// What an Aurora MySQL cluster answers: `None` where MySQL's grammar reads the
-        /// statement, else the sentence that engine refuses it with.
-        on_mysql: Option<&'static str>,
-        /// And what an Aurora PostgreSQL one answers, the same way.
-        on_postgresql: Option<&'static str>,
-    }
-
-    /// RULE: a statement is read in the GRAMMAR OF THE ENGINE THE ADDRESSED CLUSTER RUNS
-    /// and in no other, so a form only the other family spells is a statement that engine
-    /// cannot parse — refused in that engine's own words for a statement it could not
-    /// read, with its own vendor error code and SQLSTATE, and never planned or run.
-    ///
-    /// The rows differ along which family spells the form (one only PostgreSQL has, one
-    /// only MySQL has, one both have and one neither has), along the clause the form is
-    /// written in, and along the engine the cluster runs.
-    #[test]
-    fn a_statement_is_read_in_the_grammar_of_the_engine_the_cluster_runs() {
-        let rows: &[Grammar] = &[
-            // PostgreSQL's cast operator, which MySQL's grammar has no operator for: the
-            // MySQL server quotes the statement from where it stopped reading it.
-            Grammar {
-                case: "PostgreSQL's cast operator in an inserted value",
-                sql: "INSERT INTO items (v) VALUES ('5'::int)",
-                on_mysql: Some(
-                    "You have an error in your SQL syntax; check the manual that corresponds \
-                     to your MySQL server version for the right syntax to use near '::int)' at \
-                     line 1; Error code: 1064; SQLState: 42000",
-                ),
-                on_postgresql: None,
-            },
-            Grammar {
-                case: "PostgreSQL's cast operator in a projection",
-                sql: "SELECT v::text FROM items",
-                on_mysql: Some(
-                    "You have an error in your SQL syntax; check the manual that corresponds \
-                     to your MySQL server version for the right syntax to use near '::text FROM \
-                     items' at line 1; Error code: 1064; SQLState: 42000",
-                ),
-                on_postgresql: None,
-            },
-            // PostgreSQL's containment operator, which MySQL documents no operator for.
-            Grammar {
-                case: "PostgreSQL's containment operator in a condition",
-                sql: "SELECT id FROM items WHERE tags @> '{red}'",
-                on_mysql: Some(
-                    "You have an error in your SQL syntax; check the manual that corresponds \
-                     to your MySQL server version for the right syntax to use near '@> '{red}'' \
-                     at line 1; Error code: 1064; SQLState: 42000",
-                ),
-                on_postgresql: None,
-            },
-            // MySQL's identity attribute and its upsert, which PostgreSQL's grammar has no
-            // reading for: PostgreSQL names the token it stopped on and where it is written.
-            Grammar {
-                case: "MySQL's identity column attribute",
-                sql: "CREATE TABLE items (id INT AUTO_INCREMENT, v INT NOT NULL)",
-                on_mysql: None,
-                on_postgresql: Some(
-                    "ERROR: syntax error at or near \"AUTO_INCREMENT\"; Position: 28; \
-                     SQLState: 42601",
-                ),
-            },
-            Grammar {
-                case: "MySQL's upsert",
-                sql: "INSERT INTO items (id, v) VALUES (1, 2) ON DUPLICATE KEY UPDATE v = 3",
-                on_mysql: None,
-                on_postgresql: Some(
-                    "ERROR: syntax error at or near \"DUPLICATE\"; Position: 44; SQLState: 42601",
-                ),
-            },
-            // MySQL's own delimiter for an object name, which PostgreSQL has none of.
-            Grammar {
-                case: "MySQL's backtick-delimited name",
-                sql: "SELECT `v` FROM items",
-                on_mysql: None,
-                on_postgresql: Some(
-                    "ERROR: syntax error at or near \"`\"; Position: 8; SQLState: 42601",
-                ),
-            },
-            // A statement both families spell runs on either cluster, which is what keeps
-            // every statement that is not one family's own answered by the engine.
-            Grammar {
-                case: "a query both families spell",
-                sql: "SELECT v FROM items WHERE v > 1 ORDER BY v",
-                on_mysql: None,
-                on_postgresql: None,
-            },
-            Grammar {
-                case: "a definition both families spell",
-                sql: "CREATE TABLE items (id INT PRIMARY KEY, v INT NOT NULL)",
-                on_mysql: None,
-                on_postgresql: None,
-            },
-            // A name that merely SPELLS one family's attribute is the name it is, on either
-            // cluster: the statement declares no such attribute.
-            Grammar {
-                case: "a column named as MySQL's identity attribute",
-                sql: "CREATE TABLE items (auto_increment INT PRIMARY KEY)",
-                on_mysql: None,
-                on_postgresql: None,
-            },
-            // A JSON extraction operator BOTH families document is not one family's own, so
-            // it is read as the statement it is on either cluster.
-            Grammar {
-                case: "the JSON extraction operator both families document",
-                sql: "SELECT doc -> 'a' FROM items",
-                on_mysql: None,
-                on_postgresql: None,
-            },
-            // And a verb NEITHER family has is each engine's own parse error.
-            Grammar {
-                case: "a verb no engine has",
-                sql: "SELEKT 1",
-                on_mysql: Some(
-                    "You have an error in your SQL syntax; check the manual that corresponds \
-                     to your MySQL server version for the right syntax to use near 'SELEKT 1' \
-                     at line 1; Error code: 1064; SQLState: 42000",
-                ),
-                on_postgresql: Some(
-                    "ERROR: syntax error at or near \"SELEKT\"; Position: 1; SQLState: 42601",
-                ),
-            },
-        ];
-
-        let mut answered_otherwise: Vec<String> = Vec::new();
-        for row in rows {
-            for (engine, expected) in [
-                (super::super::EngineFamily::MySql, row.on_mysql),
-                (super::super::EngineFamily::PostgreSql, row.on_postgresql),
-            ] {
-                let read = read(row.sql, engine);
-                let answered = match &read {
-                    Ok(_) => None,
-                    Err(SqlError::Engine(message)) => Some(message.as_str()),
-                    Err(other) => {
-                        answered_otherwise.push(format!(
-                            "case {:?} on {engine:?}: expected {expected:?}, got {other:?}",
-                            row.case
-                        ));
-                        continue;
-                    }
-                };
-                if answered != expected {
-                    answered_otherwise.push(format!(
-                        "case {:?} on {engine:?}: expected {expected:?}, got {answered:?}",
-                        row.case
-                    ));
-                }
-            }
-        }
-        assert!(
-            answered_otherwise.is_empty(),
-            "the grammar of the cluster's engine must decide every statement: \
-             {answered_otherwise:#?}"
-        );
-    }
-
-    /// RULE: the parse error MySQL words quotes the statement from where the server
-    /// stopped reading it and no more than its own limit of that text, and names the LINE
-    /// it stopped on — so a statement that goes wrong on its second line is reported on
-    /// that line.
-    ///
-    /// The rows differ along where in the statement the grammar stops (its first line, a
-    /// later line, and past text longer than the quote the server echoes).
-    #[test]
-    fn the_mysql_parse_error_quotes_the_statement_from_where_it_stopped() {
-        let quote_chars = super::super::mysql::parse_error_quote_chars();
-        let long_name = "x".repeat(quote_chars * 2);
-        // (case, the statement, the text the sentence quotes, the line it names)
-        let rows: Vec<(&str, String, String, usize)> = vec![
-            (
-                "a statement that stops on its first line",
-                "SELECT FROM items".to_string(),
-                "items".to_string(),
-                1,
-            ),
-            (
-                "a statement that stops on its second line",
-                "SELECT 1,\nFROM items".to_string(),
-                "items".to_string(),
-                2,
-            ),
-            (
-                "a statement whose remainder is longer than the quote",
-                format!("SELECT FROM {long_name}"),
-                long_name[..quote_chars].to_string(),
-                1,
-            ),
-        ];
-        let mut answered_otherwise: Vec<String> = Vec::new();
-        for (case, sql, quoted, line) in rows {
-            let expected = format!(
-                "You have an error in your SQL syntax; check the manual that corresponds to \
-                 your MySQL server version for the right syntax to use near '{quoted}' at line \
-                 {line}; Error code: 1064; SQLState: 42000"
-            );
-            match read(&sql, super::super::EngineFamily::MySql) {
-                Err(SqlError::Engine(message)) if message == expected => {}
-                other => answered_otherwise.push(format!(
-                    "case {case:?}: expected {expected:?}, got {other:?}"
-                )),
-            }
-        }
-        assert!(
-            answered_otherwise.is_empty(),
-            "the parse error must quote the statement from where the server stopped: \
-             {answered_otherwise:#?}"
-        );
-    }
-}
+mod tests;

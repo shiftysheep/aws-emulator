@@ -129,19 +129,25 @@ pub const CRAWLER_ALREADY_RUNNING: &str = "Crawler is already running.";
 /// running, stops the crawl", so a crawler sitting in the state with no run in it
 /// ([`super::CRAWLER_STATE_READY`]) has no crawl for the call to stop.
 ///
-/// RECORDED constant, and the WHOLE message: like the start's refusal above, the stop states
-/// the run state it found — no crawl under way — as fixed text carrying no part of the
-/// request, so the crawler the call was addressed with does not appear in it.
-pub const CRAWLER_NOT_RUNNING: &str = "Crawler is not running.";
+/// RECORDED template: the stop NAMES the crawler it refused — the only variable part, the
+/// request's `Name` echoed exactly as sent — between the same fixed opening the crawl
+/// surface's miss uses ([`crawl_crawler_not_found`]) and the run state the stop found it in,
+/// and carries no terminal period. A client stopping several crawlers in one pass reads from
+/// the sentence alone which of them had no crawl to stop.
+pub fn crawler_not_running(name: &str) -> String {
+    format!("Crawler with name {name} is not running")
+}
 
 /// `StopCrawler` for a crawler whose crawl has ALREADY been asked to stop and has not
 /// finished ([`super::CRAWLER_STATE_STOPPING`]): the stop it asks for is already under way,
 /// which is the operation's own modelled `CrawlerStoppingException`.
 ///
 /// NOT recorded itself; worded as the SAME operation's recorded refusal above words this
-/// family ([`CRAWLER_NOT_RUNNING`]) — the run state the call found the crawler in, as fixed
-/// text carrying no part of the request.
-pub const CRAWLER_STOPPING: &str = "Crawler is stopping.";
+/// family ([`crawler_not_running`]) — the crawler the request addressed, by name, and then
+/// the run state the call found it in, with no terminal period.
+pub fn crawler_stopping(name: &str) -> String {
+    format!("Crawler with name {name} is stopping")
+}
 
 
 /// A request to suspend the schedule of a crawler that has NO schedule at all — one
@@ -1909,27 +1915,59 @@ pub fn database_not_found(name: &str) -> String {
 /// database the request resolved (`GetUserDefinedFunction`, `UpdateUserDefinedFunction`,
 /// `DeleteUserDefinedFunction`).
 ///
-/// Not recorded: what is pinned is the behaviour — 400 with the operation's modelled
-/// `EntityNotFoundException` — and the sentence states the function the request addressed,
-/// which is what tells a client WHICH of the names it sent was not found. Worded as the
-/// database miss beside it is ([`database_not_found`]), the two being the same kind of miss of
-/// the same catalog.
-pub fn function_not_found(name: &str) -> String {
-    format!("Function {name} not found.")
+/// RECORDED constant: entirely fixed text, and deliberately NOT worded like the database and
+/// table misses beside it ([`database_not_found`]) — this surface states that the function
+/// cannot be found and names NEITHER the function the request addressed nor the database it
+/// looked in, so nothing of the request is echoed back in it.
+pub const FUNCTION_NOT_FOUND: &str = "Cannot find function.";
+
+/// `CreateUserDefinedFunction` or `UpdateUserDefinedFunction` for a definition of a function
+/// governed by Lake Formation that names no `ArtifactLocation`
+/// ([`super::artifact_location_missing`]).
+///
+/// RECORDED constant: entirely fixed text for this error class, with nothing of the request
+/// interpolated — neither the function the definition names nor the governance mode it declares.
+pub const LAKE_FORMATION_ARTIFACT_LOCATION_REQUIRED: &str =
+    "LakeFormation-governed UDF requires artifactLocation";
+
+/// `GetUserDefinedFunctions` whose `Pattern` is no regular expression, which is what this
+/// listing's filter is read as ([`super::compile_function_name_pattern`]).
+///
+/// RECORDED template: the fixed part is this surface's own opening, and the rest is the
+/// statement the COMPILE made about the caller's own value, relayed as it was made — so every
+/// variable part of it is read off that value and nothing of the compiler behind it appears
+/// (`::service_common::pattern_syntax_fault`).
+pub fn invalid_function_name_pattern(stated: &str) -> String {
+    format!("Invalid pattern syntax: {stated}")
 }
+
+/// `CreateUserDefinedFunction` or `UpdateUserDefinedFunction` whose `FunctionInput` declares an
+/// `OwnerType` that is no member of the enum that member targets
+/// ([`super::owner_type_outside_set`]).
+///
+/// RECORDED constant: entirely fixed text, with the value the request sent deliberately
+/// withheld, and the member named in words rather than as the wire spells it.
+pub const OWNER_TYPE_NOT_VALID: &str = "Owner Type is not valid";
 
 /// `CreateUserDefinedFunction` for a `FunctionInput$FunctionName` the database already holds a
 /// function under: the create is refused with its modelled `AlreadyExistsException` and
-/// nothing is written, so the function the first create stored stays as it was.
-pub fn function_already_exists(name: &str) -> String {
-    format!("Function {name} already exists.")
-}
+/// nothing is written, so the function the first create stored stays as it was. An update that
+/// RENAMES a function onto a name the database already holds is the same collision, stated the
+/// same way.
+///
+/// RECORDED constant: entirely fixed text, with the name the request submitted deliberately
+/// withheld — worded exactly as the database's own duplicate-create refusal beside it
+/// ([`DATABASE_ALREADY_EXISTS`]).
+pub const FUNCTION_ALREADY_EXISTS: &str = "Function already exists.";
 
 /// `CreateUserDefinedFunction` whose `FunctionInput` carries no `FunctionName`: the name is
 /// what every later call addresses a function by, so a definition without one names no
 /// function at all and nothing is stored for it.
-pub const FUNCTION_NAME_REQUIRED: &str =
-    "FunctionInput.FunctionName is required to create a user-defined function.";
+///
+/// RECORDED constant: entirely fixed text, with nothing of the request interpolated — the
+/// member is named as the service names it internally rather than as the wire spells it, and
+/// the sentence carries no trailing period.
+pub const FUNCTION_NAME_REQUIRED: &str = "Name for function can not be null";
 
 /// `CreateDatabase` for a `DatabaseInput$Name` already taken. Recorded constant: the
 /// requested name is deliberately withheld. `UpdateDatabase` never reaches it, because a
@@ -4062,22 +4100,27 @@ pub fn execution_window_out_of_order() -> String {
 /// both of its ids to name one — every part of that address, plus a model whose training has
 /// produced nothing yet.
 ///
-/// RECORDED constant, and the whole message: a read that resolved the PROFILE but no model
-/// result for it states that the result was not found and echoes back neither of the request's
-/// ids, so one wording answers every address that resolves to no model result. The refusal is
-/// the operations' modelled `EntityNotFoundException`. A `ProfileId` no run of this account
-/// issued is a different class — the profile itself is missing, which the training-status read
-/// ([`data_profile_not_found`]) and the annotation WRITE
-/// ([`data_quality_profile_not_found`]) each name in their own recorded sentence.
+/// RECORDED constant, and the whole message: a read that resolved no model result states that the
+/// result was not found and echoes back neither of the request's ids, so one wording answers every
+/// address that resolves to no model result — a `StatisticId` the addressed profile holds no
+/// datapoint of, a model whose training has produced nothing yet, and the profile-addressed read
+/// of a `ProfileId` no run issued, whose address names no statistic to resolve the miss against.
+/// The refusal is the operations' modelled `EntityNotFoundException`. A read that DOES name a
+/// statistic and cannot resolve the profile is a different class — the profile itself is the part
+/// of that address that is missing, which that read ([`data_profile_not_found`]) and the
+/// annotation WRITE ([`data_quality_profile_not_found`]) each name in their own recorded sentence.
 pub const DATA_QUALITY_MODEL_RESULT_NOT_FOUND: &str = "Unable to find Model Result";
 
-/// `GetDataQualityModel` for a `ProfileId` no run of this account issued: the training-status
-/// read is addressed BY the profile, so what it could not resolve is the profile itself.
+/// `GetDataQualityModel` for a `ProfileId` no run of this account issued, on a read that NAMES a
+/// statistic: the request addresses the model of that statistic inside the profile, so the
+/// profile is the part of the address the read could not resolve.
 ///
 /// RECORDED template: the fixed text `No data profile found with profileId ` and then the one
 /// variable part, the `ProfileId` the request sent, taken verbatim — so a caller is told which
 /// id failed and can tell a profile that was never issued from a statistic whose model has
-/// produced nothing yet ([`DATA_QUALITY_MODEL_RESULT_NOT_FOUND`], which that address earns).
+/// produced nothing yet ([`DATA_QUALITY_MODEL_RESULT_NOT_FOUND`], which that address earns, and
+/// which the same read states for an unissued profile it was asked about with no statistic at
+/// all, because what THAT address could not resolve is the model result itself).
 /// The refusal is the operation's modelled `EntityNotFoundException`.
 pub fn data_profile_not_found(profile_id: &str) -> String {
     format!("No data profile found with profileId {profile_id}")

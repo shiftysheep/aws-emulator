@@ -3,14 +3,13 @@
 //! Which sentence a batch entry of the queue record surface carries for a receipt handle the
 //! addressed queue holds no record under, read over the ALPHABET the choice is made on.
 //!
-//! RULE: the two visibility updates and the restore read the FORM of the value the entry carried —
+//! RULE: every batch of the surface reads the FORM of the value the entry carried —
 //! a non-empty value drawn entirely from the alphabet a receive hands a handle out in
 //! (`QueueRecord$ReceiptHandle` is handed out as one opaque base64 token, so the ASCII
-//! alphanumerics plus `+`, `/` and `=`) is quoted back inside the message, whichever of those three
-//! reported it, and a value carrying any character outside that alphabet earns their fixed
-//! invalid-input sentence, with no variable part. The two acknowledgements read no form at all:
-//! they word the whole class in ONE fixed sentence, whichever record path they address. How many
-//! entries the batch carried selects nothing either way.
+//! alphanumerics plus `+`, `/` and `=`) is quoted back inside the message, whichever of them
+//! reported it, and a value carrying any character outside that alphabet earns the fixed
+//! invalid-input sentence, with no variable part. How many
+//! entries the batch carried selects nothing, and neither does which record path it addresses.
 //!
 //! The rows span what the rule generalises over: each boundary character of that alphabet (`0`,
 //! `9`, `A`, `Z`, `a`, `z`, `+`, `/`, `=`), values one character outside it on each side of those
@@ -26,7 +25,7 @@ use serde_json::{json, Value};
 
 use crate::queue_absence_wording::{
     active_queue, on_demand_stream, quoted_handle_message, written_as_a_token,
-    INPUT_HANDLE_INVALID_MESSAGE, INVALID_ARGUMENT_EXCEPTION, UNISSUED_HANDLE_MESSAGE,
+    INPUT_HANDLE_INVALID_MESSAGE, INVALID_ARGUMENT_EXCEPTION,
 };
 use crate::stream_tags::Emulator;
 
@@ -34,18 +33,18 @@ use crate::stream_tags::Emulator;
 /// -> len 1..1024), which is where the longest row below sits.
 const MAX_RECEIPT_HANDLE_LENGTH: usize = 1024;
 
-/// The three batches that choose their sentence from the value's form, each with the rest of the
+/// The batches that choose their sentence from the value's form, each with the rest of the
 /// entry its own request-entry list declares: the visibility updates carry a
 /// `VisibilityTimeoutSeconds` beside the handle (a value inside the `@range` 0..43200 it publishes,
-/// so no row turns on that member), the restore the handle alone.
-const CHOOSING_BATCHES: [&str; 3] = [
+/// so no row turns on that member), the restore and the acknowledgements the handle alone — which
+/// is every batch of the surface.
+const CHOOSING_BATCHES: [&str; 5] = [
     "UpdateQueueRecordsVisibility",
     "UpdateDeadLetterQueueRecordsVisibility",
     "RestoreDeadLetterQueueRecords",
+    "AcknowledgeQueueRecords",
+    "AcknowledgeDeadLetterQueueRecords",
 ];
-
-/// The two acknowledgements, which read no form: one fixed sentence for the whole class.
-const ACKNOWLEDGEMENTS: [&str; 2] = ["AcknowledgeQueueRecords", "AcknowledgeDeadLetterQueueRecords"];
 
 /// One entry of `operation`'s batch carrying `handle`.
 fn entry(operation: &str, handle: &str) -> Value {
@@ -126,11 +125,11 @@ fn rows() -> Vec<(String, String)> {
     rows
 }
 
-/// RULE: a visibility update and the restore quote a token-form value back and state their fixed
-/// invalid-input sentence for every other value, while an acknowledgement states its one fixed
-/// sentence for both — over the alphabet's own boundaries and one character past them.
+/// RULE: every batch of the surface quotes a token-form value back and states the fixed
+/// invalid-input sentence for every other value — over the alphabet's own boundaries and one
+/// character past them.
 #[tokio::test]
-async fn the_family_and_then_the_form_of_the_value_select_the_sentence() {
+async fn the_form_of_the_value_selects_the_sentence() {
     let emulator = Emulator::new();
     let stream = on_demand_stream(&emulator, "setup", "handle-form-wording").await;
     // A queue holding no record at all, so every value below is one this queue never issued rather
@@ -145,17 +144,8 @@ async fn the_family_and_then_the_form_of_the_value_select_the_sentence() {
         } else {
             INPUT_HANDLE_INVALID_MESSAGE.to_string()
         };
-        for (operation, expected) in CHOOSING_BATCHES
-            .iter()
-            .map(|operation| (*operation, chosen.clone()))
-            .chain(
-                // An acknowledgement reads neither the form of the value nor the record path it
-                // addresses into its sentence, so every row earns the same one from both.
-                ACKNOWLEDGEMENTS
-                    .iter()
-                    .map(|operation| (*operation, UNISSUED_HANDLE_MESSAGE.to_string())),
-            )
-        {
+        for operation in CHOOSING_BATCHES {
+            let expected = chosen.clone();
             let case = format!("{row} on {operation}");
             let answered = emulator
                 .ok(

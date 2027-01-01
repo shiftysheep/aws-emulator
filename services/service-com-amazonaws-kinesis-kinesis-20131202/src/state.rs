@@ -2751,6 +2751,13 @@ pub const STREAM_ARN_REQUIRED_MESSAGE: &str = "you must use the StreamARN parame
 /// StreamName parameter, or both" (`DescribeStream`), so a pair that AGREES is served and
 /// only one that disagrees is refused — which is why the refusal names BOTH halves rather
 /// than asking the caller to drop one of them.
+///
+/// ONE sentence for the one rule, whatever member of the request named the FIRST stream: a
+/// `ShardIterator` and a `NextToken` each carry the stream they were issued for, so a
+/// `StreamARN` beside one of them is reconciled against THAT stream's name exactly as it is
+/// against a `StreamName` the request spelled out. An opaque member names a stream as surely
+/// as a spelled one does, so the pair is refused identically rather than once per member that
+/// can carry a stream.
 pub fn stream_identifier_mismatch_message(stream_name: &str, stream_arn: &str) -> String {
     format!(
         "Input stream name {stream_name} doesn't match the inferred name in stream arn {}",
@@ -2840,7 +2847,7 @@ pub fn stream_creation_time_not_found_message(identifier: &str, asked_secs: i64)
 /// The stream NAME `identifier` names: a `StreamARN` names its stream by name, in the
 /// resource segment [`stream_arn`] builds as `stream/<name>`, and a `StreamName` is that
 /// name already.
-fn stream_name_in(identifier: &str) -> &str {
+pub(crate) fn stream_name_in(identifier: &str) -> &str {
     identifier
         .rsplit_once("stream/")
         .map_or(identifier, |(_, name)| name)
@@ -4223,6 +4230,21 @@ pub const PARTITION_KEY_REQUIRED_MESSAGE: &str =
     "PartitionKey is required for a stream that uses the USER_PARTITION_KEY record \
      distribution strategy";
 
+/// How a write refuses the ORDERING HINT on a stream whose records the service itself
+/// places: the hint "guarantees strictly increasing sequence numbers, for puts from the same
+/// client and to the same partition key" (`PutRecordInput$SequenceNumberForOrdering`), and
+/// under the `AUTO` strategy "the partition key is optional and any value you provide is
+/// ignored, along with any ExplicitHashKey you provide... Amazon Kinesis Data Streams
+/// distributes the record across shards using service-managed algorithms"
+/// (`PutRecordInput$PartitionKey`), so there is no per-partition-key order for the hint to
+/// extend and the write is refused rather than served an ordering the stream cannot give.
+///
+/// One sentence of fixed text: the rule is the STREAM's strategy against the member the
+/// request carried, and neither half is a value a caller spelled.
+pub const ORDERING_HINT_UNSUPPORTED_MESSAGE: &str =
+    "SequenceNumberForOrdering is not supported for streams using the AUTO record \
+     distribution strategy, where records are not ordered by partition key.";
+
 /// The maximum record size a stream is configured for when its create names no
 /// `MaxRecordSizeInKiB`, in KiB: "Each data record can be up to 1 MiB in size by default.
 /// Amazon Kinesis Data Streams supports large records up to 10 MiB in size" (`GetRecords`)
@@ -4378,22 +4400,6 @@ pub const INVALID_SHARD_ITERATOR_MESSAGE: &str = "Invalid ShardIterator.";
 /// refused identically rather than each wording it.
 pub const TIMESTAMP_NOT_AN_EPOCH_DATE_MESSAGE: &str =
     "Timestamp must be a Unix epoch date with precision in milliseconds";
-
-/// How a read refuses a request whose `StreamARN` names a different stream than its
-/// `ShardIterator` does: the iterator already names the stream its position is in, so the
-/// pair has to name ONE stream — the same rule [`stream_identifier_mismatch_message`]
-/// states for a request that names a stream twice.
-pub const ITERATOR_STREAM_MISMATCH_MESSAGE: &str =
-    "StreamARN names a different stream than the ShardIterator does; the iterator already \
-     identifies the stream its position is in";
-
-/// How a listing refuses a request whose `StreamARN` names a different stream than its
-/// `NextToken` does: the token already names the stream whose listing it resumes, so the
-/// pair has to name ONE stream — the same rule [`stream_identifier_mismatch_message`]
-/// states for a request that names a stream twice.
-pub const NEXT_TOKEN_STREAM_MISMATCH_MESSAGE: &str =
-    "StreamARN names a different stream than the NextToken does; the token already \
-     identifies the stream whose listing it resumes";
 
 /// How a read refuses an iterator past its lifetime: the sentence Kinesis answers for
 /// `ExpiredIteratorException` ("The provided iterator exceeds the maximum age allowed"),

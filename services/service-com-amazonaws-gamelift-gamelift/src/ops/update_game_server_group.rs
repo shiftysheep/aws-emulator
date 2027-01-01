@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateGameServerGroup
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateGameServerGroup`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateGameServerGroup::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Updates the FleetIQ-specific properties of a game server group: "[t]o update the game server
+//! group, specify the game server group ID and provide the updated values[. I]f successful, a
+//! `GameServerGroup` object is returned" — so every member the request supplies is written onto
+//! the stored group ([`crate::state::GameServerGroupRecord`]) and every later read of the group
+//! reports it. A member the request leaves out is not a value to clear: the group keeps the one
+//! it holds.
+//!
+//! WHAT REACHES THE AUTO SCALING GROUP. "Many Auto Scaling group properties are updated on the
+//! Auto Scaling group directly, including the launch template, Auto Scaling policies, and
+//! maximum/minimum/desired instance counts", so this operation changes none of those. The
+//! instance definitions are an exception the member states itself — "[a]n updated list of Amazon
+//! EC2 instance types to use in the Auto Scaling group" — and the balancing strategy decides how
+//! that group buys Spot and On-Demand capacity, so both are restated on the linked group through
+//! the service that owns it ([`crate::state::update_auto_scaling_group_capacity_mix`]).
 //!
 //! ## Shape of an operation
 //!
@@ -188,18 +194,136 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateGameServerGroup` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateGameServerGroupErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateGameServerGroup"))
+        use crate::state::{
+            game_server_group_name_of, game_server_group_not_found_message,
+            repeated_instance_type, repeated_instance_type_message, stored_instance_definitions,
+            update_auto_scaling_group_capacity_mix, LinkedCapacityMix,
+        };
+
+        // "The instance definitions must specify at least two different instance types": the
+        // modelled `InstanceDefinitions` length (2..20) is refused by the boundary walk, and
+        // what makes two definitions two TYPES is checked here — on the input, before anything
+        // is locked or stored, exactly as `CreateGameServerGroup` checks the list it is given.
+        if let Some(definitions) = input.instance_definitions.as_deref() {
+            if let Some(repeated) = repeated_instance_type(definitions) {
+                return Err(UpdateGameServerGroupErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(repeated_instance_type_message(repeated)),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // "A unique identifier for the game server group. Use either the name or ARN value":
+        // either form names the same group, and a refusal reports the group's own ARN in the
+        // Region the request was served in.
+        let selector = input.game_server_group_name.clone();
+        let region_of_request = crate::state::request_region(ctx);
+
+        // The group as the update leaves it, plus what the linked Auto Scaling group has to be
+        // restated with. Written while the guard is held, and released before the peer service
+        // is called (the lock order `crate::state::game_server_groups` documents).
+        let (updated, linked) = {
+            let Some(state) = crate::state::service_state(&*self.engine) else {
+                return Err(UpdateGameServerGroupErrorModeled::InternalServiceException(
+                    InternalServiceException {
+                        message: Some("the GameLift emulator state is unavailable".to_string()),
+                    },
+                )
+                .into());
+            };
+            let mut state = state.lock();
+            let now = ::std::time::SystemTime::now();
+            state.tick(now);
+
+            let Some(group) = state
+                .game_server_groups
+                .get_mut(game_server_group_name_of(&selector))
+            else {
+                return Err(UpdateGameServerGroupErrorModeled::NotFoundException(
+                    NotFoundException {
+                        message: Some(game_server_group_not_found_message(
+                            &region_of_request,
+                            &selector,
+                        )),
+                    },
+                )
+                .into());
+            };
+
+            // Each member the request SUPPLIED replaces the one the group holds; one it left out
+            // leaves that property as it was. "This updated list replaces the entire current list
+            // of instance definitions for the game server group", each definition carrying the
+            // weight it stated or the default weight the service applies to one that stated none
+            // (`stored_instance_definitions`), so the group reports the weights it will balance
+            // capacity by whether or not the request wrote them out.
+            let mut relink = false;
+            if let Some(role_arn) = input.role_arn.as_deref() {
+                group.role_arn = role_arn.to_string();
+            }
+            if let Some(definitions) = input.instance_definitions.as_deref() {
+                group.instance_definitions = stored_instance_definitions(definitions);
+                relink = true;
+            }
+            if let Some(policy) = input.game_server_protection_policy.as_deref() {
+                group.game_server_protection_policy = policy.to_string();
+            }
+            if let Some(strategy) = input.balancing_strategy.as_deref() {
+                group.balancing_strategy = strategy.to_string();
+                relink = true;
+            }
+            // "A timestamp that indicates when this game server group was last updated": this
+            // call is that update.
+            group.last_updated_time = now;
+
+            // Only a group that HAS a linked Auto Scaling group has one to restate, and only an
+            // update that changed what that group launches has anything to restate on it.
+            let linked = (relink && group.auto_scaling_group_arn.is_some()).then(|| {
+                (
+                    group.game_server_group_name.clone(),
+                    group.region.clone(),
+                    group.launch_template.clone(),
+                    group.instance_definitions.clone(),
+                    group.balancing_strategy.clone(),
+                )
+            });
+            // Reported from the STORED record, so this response and every later read of the
+            // same group can only agree.
+            (group.to_modelled(), linked)
+        };
+
+        if let Some((name, region, launch_template, instance_definitions, balancing_strategy)) =
+            linked
+        {
+            // The instance types the group's capacity is spread over, their weights and the
+            // capacity mix it buys them in, restated on the group that launches the instances.
+            // The FleetIQ properties themselves are this service's own record and are already
+            // written: a peer that cannot take the restatement is reported the way the create's
+            // own call into it is, rather than withdrawing an update the group has applied.
+            if let Err(reason) = update_auto_scaling_group_capacity_mix(
+                ctx,
+                &LinkedCapacityMix {
+                    group_name: &name,
+                    region: &region,
+                    launch_template: &launch_template,
+                    instance_definitions: &instance_definitions,
+                    balancing_strategy: &balancing_strategy,
+                },
+            )
+            .await
+            {
+                ::tracing::warn!(
+                    game_server_group = %name,
+                    %reason,
+                    "the game server group's Auto Scaling group could not be updated"
+                );
+            }
+        }
+
+        Ok(UpdateGameServerGroupOutput {
+            // "An object that describes the game server group resource with updated properties."
+            game_server_group: Some(updated),
+        })
     }
 }

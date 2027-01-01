@@ -4,10 +4,7 @@
 //! the regression guard for the one rule those members have oscillated on.
 //!
 //! RULE: a member that publishes an address a client then DIALS — `Distribution$DomainName`
-//! ("the distribution's CloudFront domain name") and `ConnectionGroup$RoutingEndpoint` ("the
-//! routing endpoint (also known as the DNS name) that is assigned to the connection group",
-//! the value a tenant's own DNS record is POINTED AT and its viewers then reach the group at)
-//! — carries an address THIS emulator answers on:
+//! ("the distribution's CloudFront domain name") — carries an address THIS emulator answers on:
 //! the authority of the listener this service opened for that resource
 //! ([`crate::distribution_lifecycle::is_reachable_authority`]), and never a name in a zone
 //! Amazon Web Services publishes endpoints in — its own service zones, or the `cloudfront.net`
@@ -15,9 +12,11 @@
 //! this process runs on, so a client handed one reaches no resource and may leave the emulated
 //! environment carrying the credentials it holds.
 //!
-//! Each member keeps the reading of its own form beside that
-//! ([`crate::published_routing_endpoint`] owns the routing endpoint's), so the two cannot drift
-//! into one another: two resources are two listeners and two addresses.
+//! `ConnectionGroup$RoutingEndpoint` is NOT such a member: it is documented as "the routing
+//! endpoint (also known as the DNS name) that is assigned to the connection group", a NAME a
+//! client installs in a DNS record rather than an address it dials, so it is held to its own
+//! member's rule here ([`crate::published_routing_endpoint`] owns it) — and the two cannot
+//! drift into one another: two resources publish two values of two different kinds.
 //!
 //! The rows span what the rule generalises over: WHICH member publishes the value (two
 //! resources, each given a listener of its own by a different create) and the address the
@@ -172,9 +171,8 @@ async fn every_published_address_leads_back_to_this_emulator() {
             text(&read, "DomainName")
         );
 
-        // A CONNECTION GROUP publishes the address a tenant's own domain is POINTED AT and its
-        // viewers reach the group at, which is held to the same rule and to the reading that
-        // member has of its own.
+        // A CONNECTION GROUP publishes the DNS NAME assigned to it, the value a tenant's own
+        // record is POINTED AT, which is held to that member's own reading.
         let group = created(
             &router,
             case,
@@ -184,7 +182,6 @@ async fn every_published_address_leads_back_to_this_emulator() {
         )
         .await;
         let routing_endpoint = text(&group, "RoutingEndpoint");
-        assert_leads_back(case, "ConnectionGroup$RoutingEndpoint", &routing_endpoint);
         assert_published_name(case, &routing_endpoint);
         let group_id = text(&group, "Id");
         let read_group = call_from_host(

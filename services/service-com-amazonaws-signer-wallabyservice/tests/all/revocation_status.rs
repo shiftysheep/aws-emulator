@@ -114,9 +114,10 @@ impl Answer {
         self.body["__type"].as_str().unwrap_or_default()
     }
 
-    /// The modelled `code` member, or the empty string when the body carries none.
-    fn code(&self) -> &str {
-        self.body["code"].as_str().unwrap_or_default()
+    /// Whether the body carries a `code` member at all — the question a refusal of this read
+    /// is held to, which a present-but-empty member must not satisfy.
+    fn carries_a_code(&self) -> bool {
+        self.body.get("code").is_some()
     }
 
     /// The modelled `message` member, or the empty string when there is none.
@@ -805,7 +806,21 @@ async fn entities_this_endpoint_holds_no_record_for_are_not_revoked() {
     );
     let unknown_job_arn = job_arn_for(REGION, ACCOUNT_ID, "00000000-0000-0000-0000-000000000000");
     let other_account_job_arn = job_arn_for(REGION, OTHER_ACCOUNT_ID, &here.job_id);
+    // The ARN format leaves the REGION field omissible, so an ARN that carries the
+    // separator and nothing between it is well formed — and names a resource of no
+    // region, which is a resource no region's endpoint holds.
+    let regionless_profile_arn = format!(
+        "arn:aws:signer::{ACCOUNT_ID}:/signing-profiles/{}/{}",
+        here.profile_name, here.profile_version
+    );
+    let regionless_job_arn = format!("arn:aws:signer::{ACCOUNT_ID}:/signing-jobs/{}", here.job_id);
     let rows: Vec<(&str, &str, &str, &str)> = vec![
+        (
+            "ARNs whose region field is empty",
+            REGION,
+            &regionless_profile_arn,
+            &regionless_job_arn,
+        ),
         (
             "a profile name nothing was created under",
             REGION,
@@ -865,8 +880,6 @@ async fn values_naming_no_signer_resource_are_refused() {
     // Every value here satisfies `Arn`'s modelled @length(20, 2048), so each one
     // reaches the handler.
     let other_service_arn = format!("arn:aws:lambda:{REGION}:{ACCOUNT_ID}:function:not-signer");
-    let regionless_job_arn =
-        format!("arn:aws:signer::{ACCOUNT_ID}:/signing-jobs/{}", seeded.job_id);
     let accountless_profile_arn = format!(
         "arn:aws:signer:{REGION}::/signing-profiles/{}/{}",
         seeded.profile_name, seeded.profile_version
@@ -911,13 +924,6 @@ async fn values_naming_no_signer_resource_are_refused() {
             &seeded.profile_version_arn,
             &not_an_arn,
             &not_an_arn,
-        ),
-        (
-            "a jobArn carrying no region",
-            &seeded.platform_id,
-            &seeded.profile_version_arn,
-            &regionless_job_arn,
-            &regionless_job_arn,
         ),
         (
             "a jobArn carrying no partition",
@@ -998,11 +1004,11 @@ async fn values_naming_no_signer_resource_are_refused() {
             "case {case:?}: expected a ValidationException, got {:?}",
             answer.body
         );
-        assert_eq!(
-            answer.code(),
-            "ValidationException",
-            "case {case:?}: expected the modelled code, got {:?}",
-            answer.body["code"]
+        assert!(
+            !answer.carries_a_code(),
+            "case {case:?}: this read's refusals carry message alone, so the body states no \
+             code member at all, got {:?}",
+            answer.body
         );
         assert!(
             answer.message().contains(named),
@@ -1407,9 +1413,15 @@ async fn a_certificate_hash_that_identifies_no_certificate_is_refused() {
             answer.status, answer.body
         );
         assert_eq!(
-            answer.code(),
+            answer.shape(),
             "ValidationException",
-            "case {case:?}: expected the modelled code, got {:?}",
+            "case {case:?}: the refusal states its type in __type, got {:?}",
+            answer.body
+        );
+        assert!(
+            !answer.carries_a_code(),
+            "case {case:?}: this read's refusals carry message alone, so the body states no \
+             code member at all, got {:?}",
             answer.body
         );
         assert_eq!(
@@ -1445,13 +1457,36 @@ fn longer_than_the_published_ceiling() -> String {
     format!("Member must have length less than or equal to {PUBLISHED_ENTRY_MAX_LENGTH}")
 }
 
-/// The clause a published constraint on the ENTRY at `position` earns: the entry
-/// as the request carried it, the element's own path — the member, the 1-based
-/// position and the step into the collection — and the requirement it failed.
-fn entry_clause(position: usize, entry: &str, requirement: &str) -> String {
+/// The whole published length an ENTRY has to satisfy, as a clause stated at the
+/// collection member nests it: every requirement an element has to meet — the
+/// ceiling, then the floor — inside `Member must satisfy constraint: [ … ]`.
+fn published_entry_set() -> String {
     format!(
-        "Value '{entry}' at 'certificateHashes.{position}.member' failed to satisfy \
-         constraint: {requirement}"
+        "Member must satisfy constraint: [{}, {}]",
+        longer_than_the_published_ceiling(),
+        shorter_than_the_published_floor()
+    )
+}
+
+/// The ONE clause the published constraint on an ENTRY earns, stated at the
+/// `certificateHashes` member: the collection the request carried, rendered as a
+/// clause quotes a list, and the whole set an entry has to satisfy. One list is one
+/// validation error however many of its entries broke the length.
+fn entry_clause(entries: &[&str]) -> String {
+    format!(
+        "Value '[{}]' at 'certificateHashes' failed to satisfy constraint: {}",
+        entries.join(", "),
+        published_entry_set()
+    )
+}
+
+/// That same clause where the refusal states NO value for the collection — the
+/// form it takes at the BOUNDARY, which is handed the violations alone and so
+/// cannot reach the value that member held.
+fn valueless_entry_clause() -> String {
+    format!(
+        "Value at 'certificateHashes' failed to satisfy constraint: {}",
+        published_entry_set()
     )
 }
 
@@ -1479,10 +1514,13 @@ fn constraint_envelope(clauses: &[String]) -> String {
 /// refused before any handler of that route runs — so it preempts every rule the
 /// handler takes — and the endpoint whose own copy of the model omits such a
 /// constraint takes it at that same point, in the clause and the envelope the
-/// boundary validator states: the value as sent, the member path (an element of a
-/// list at its own 1-based position) and the requirement it failed. The length the
-/// contract declares for a `certificateHashes` ENTRY is one of those constraints,
-/// and this service's copy of the list targets a bare `String`.
+/// boundary validator states. A constraint declared on an ELEMENT of a list is
+/// stated at the COLLECTION member: the clause names that member, quotes the
+/// collection the request carried and nests the whole set an element has to
+/// satisfy, so one list is ONE validation error however many of its entries broke
+/// the constraint. The length the contract declares for a `certificateHashes` ENTRY
+/// is one of those constraints, and this service's copy of the list targets a bare
+/// `String`.
 ///
 /// The rows span what the rule generalises over: the LENGTH of the entry (each
 /// published bound, one character inside it and one past it, and far past it),
@@ -1522,6 +1560,9 @@ async fn an_entry_outside_the_published_length_is_refused_for_that_constraint() 
     .expect("the present in seconds fits in i64");
     let unpublished_class = "Not.A.Platform".to_string();
     let not_an_arn = "a".repeat(68);
+    // A `jobArn` shorter than `Arn`'s modelled floor of 20, which is a constraint THIS
+    // copy of the model carries, so the walk refuses it before any handler runs.
+    let under_the_arn_floor = "arn:short".to_string();
 
     /// One row: the case, the timestamp, the `platformId`, the `jobArn`, the
     /// entries the request carries, and the whole `message` the answer states —
@@ -1541,11 +1582,7 @@ async fn an_entry_outside_the_published_length_is_refused_for_that_constraint() 
             &seeded.platform_id,
             &seeded.job_arn,
             vec![empty.clone()],
-            Some(constraint_envelope(&[entry_clause(
-                1,
-                &empty,
-                &shorter_than_the_published_floor(),
-            )])),
+            Some(constraint_envelope(&[entry_clause(&[&empty])])),
         ),
         (
             "an entry exactly on the published floor".to_string(),
@@ -1571,11 +1608,9 @@ async fn an_entry_outside_the_published_length_is_refused_for_that_constraint() 
             &seeded.platform_id,
             &seeded.job_arn,
             vec![one_past_the_ceiling.clone()],
-            Some(constraint_envelope(&[entry_clause(
-                1,
+            Some(constraint_envelope(&[entry_clause(&[
                 &one_past_the_ceiling,
-                &longer_than_the_published_ceiling(),
-            )])),
+            ])])),
         ),
         (
             "an entry far past the published ceiling".to_string(),
@@ -1583,11 +1618,9 @@ async fn an_entry_outside_the_published_length_is_refused_for_that_constraint() 
             &seeded.platform_id,
             &seeded.job_arn,
             vec![far_past_the_ceiling.clone()],
-            Some(constraint_envelope(&[entry_clause(
-                1,
+            Some(constraint_envelope(&[entry_clause(&[
                 &far_past_the_ceiling,
-                &longer_than_the_published_ceiling(),
-            )])),
+            ])])),
         ),
         (
             "an entry of two-byte characters on the published ceiling".to_string(),
@@ -1603,11 +1636,9 @@ async fn an_entry_outside_the_published_length_is_refused_for_that_constraint() 
             &seeded.platform_id,
             &seeded.job_arn,
             vec![wide_past_the_ceiling_sent.clone()],
-            Some(constraint_envelope(&[entry_clause(
-                1,
+            Some(constraint_envelope(&[entry_clause(&[
                 &wide_past_the_ceiling,
-                &longer_than_the_published_ceiling(),
-            )])),
+            ])])),
         ),
         (
             "a well-formed entry".to_string(),
@@ -1619,24 +1650,28 @@ async fn an_entry_outside_the_published_length_is_refused_for_that_constraint() 
         ),
     ];
 
-    // The offending entry is found wherever in a batch it sits, reported at its own
-    // position.
+    // The offending entry is found wherever in a batch it sits, and the clause
+    // states the whole batch the request carried.
     for position in 0..3 {
         let mut entries = vec![well_formed.clone(); 3];
         entries[position] = far_past_the_ceiling.clone();
+        let quoted: Vec<&str> = entries.iter().map(String::as_str).collect();
+        let expected = constraint_envelope(&[entry_clause(&quoted)]);
         rows.push((
             format!("a batch of 3 whose entry {position} is past the published ceiling"),
             present - 60,
             &seeded.platform_id,
             &seeded.job_arn,
             entries,
-            Some(constraint_envelope(&[entry_clause(
-                position + 1,
-                &far_past_the_ceiling,
-                &longer_than_the_published_ceiling(),
-            )])),
+            Some(expected),
         ));
     }
+    let over_the_cap: Vec<String> = {
+        let mut entries = vec![well_formed.clone(); HASH_COUNT_CAP + 1];
+        entries[0] = far_past_the_ceiling.clone();
+        entries
+    };
+    let over_the_cap_quoted: Vec<&str> = over_the_cap.iter().map(String::as_str).collect();
     rows.extend([
         (
             "two entries outside the published length".to_string(),
@@ -1644,10 +1679,12 @@ async fn an_entry_outside_the_published_length_is_refused_for_that_constraint() 
             &seeded.platform_id,
             &seeded.job_arn,
             vec![empty.clone(), far_past_the_ceiling.clone()],
-            Some(constraint_envelope(&[
-                entry_clause(1, &empty, &shorter_than_the_published_floor()),
-                entry_clause(2, &far_past_the_ceiling, &longer_than_the_published_ceiling()),
-            ])),
+            // Two offending entries of ONE list are one validation error about one
+            // member, which is what the clause names.
+            Some(constraint_envelope(&[entry_clause(&[
+                &empty,
+                &far_past_the_ceiling,
+            ])])),
         ),
         (
             // The handler's first rule, which the published constraint preempts.
@@ -1657,11 +1694,9 @@ async fn an_entry_outside_the_published_length_is_refused_for_that_constraint() 
             &seeded.platform_id,
             &seeded.job_arn,
             vec![far_past_the_ceiling.clone()],
-            Some(constraint_envelope(&[entry_clause(
-                1,
+            Some(constraint_envelope(&[entry_clause(&[
                 &far_past_the_ceiling,
-                &longer_than_the_published_ceiling(),
-            )])),
+            ])])),
         ),
         (
             // And the rule taken between them.
@@ -1670,11 +1705,9 @@ async fn an_entry_outside_the_published_length_is_refused_for_that_constraint() 
             &seeded.platform_id,
             &not_an_arn,
             vec![far_past_the_ceiling.clone()],
-            Some(constraint_envelope(&[entry_clause(
-                1,
+            Some(constraint_envelope(&[entry_clause(&[
                 &far_past_the_ceiling,
-                &longer_than_the_published_ceiling(),
-            )])),
+            ])])),
         ),
         (
             // The handler's last rule about the list itself: the batch cap.
@@ -1682,16 +1715,8 @@ async fn an_entry_outside_the_published_length_is_refused_for_that_constraint() 
             present - 60,
             &seeded.platform_id,
             &seeded.job_arn,
-            {
-                let mut entries = vec![well_formed.clone(); HASH_COUNT_CAP + 1];
-                entries[0] = far_past_the_ceiling.clone();
-                entries
-            },
-            Some(constraint_envelope(&[entry_clause(
-                1,
-                &far_past_the_ceiling,
-                &longer_than_the_published_ceiling(),
-            )])),
+            over_the_cap.clone(),
+            Some(constraint_envelope(&[entry_clause(&over_the_cap_quoted)])),
         ),
         (
             // The other published constraint this service's own copy of the model
@@ -1704,7 +1729,26 @@ async fn an_entry_outside_the_published_length_is_refused_for_that_constraint() 
             vec![far_past_the_ceiling.clone()],
             Some(constraint_envelope(&[
                 platform_id_clause(&unpublished_class),
-                entry_clause(1, &far_past_the_ceiling, &longer_than_the_published_ceiling()),
+                entry_clause(&[&far_past_the_ceiling]),
+            ])),
+        ),
+        (
+            // A published constraint this copy of the model DOES carry, broken beside
+            // the one it omits: that request never reaches the handler — the walk
+            // refuses it first — so both clauses are stated at the BOUNDARY, in the
+            // model's member order, with the entry's clause at its collection member
+            // and no value for the collection the boundary cannot reach.
+            "an over-long entry beside a jobArn under the modelled Arn floor".to_string(),
+            present - 60,
+            &seeded.platform_id,
+            &under_the_arn_floor,
+            vec![far_past_the_ceiling.clone()],
+            Some(constraint_envelope(&[
+                format!(
+                    "Value '{under_the_arn_floor}' at 'jobArn' failed to satisfy constraint: \
+                     Member must have length greater than or equal to 20"
+                ),
+                valueless_entry_clause(),
             ])),
         ),
     ]);
@@ -1734,9 +1778,15 @@ async fn an_entry_outside_the_published_length_is_refused_for_that_constraint() 
             answer.status, answer.body
         );
         assert_eq!(
-            answer.code(),
+            answer.shape(),
             "ValidationException",
-            "case {case:?}: expected the modelled code, got {:?}",
+            "case {case:?}: the refusal states its type in __type, got {:?}",
+            answer.body
+        );
+        assert!(
+            !answer.carries_a_code(),
+            "case {case:?}: this read's refusals carry message alone, so the body states no \
+             code member at all, got {:?}",
             answer.body
         );
         assert_eq!(
@@ -1811,9 +1861,15 @@ async fn a_signature_timestamp_the_present_has_not_reached_is_refused() {
             answer.status, answer.body
         );
         assert_eq!(
-            answer.code(),
+            answer.shape(),
             "ValidationException",
-            "case {case:?}: expected the modelled code, got {:?}",
+            "case {case:?}: the refusal states its type in __type, got {:?}",
+            answer.body
+        );
+        assert!(
+            !answer.carries_a_code(),
+            "case {case:?}: this read's refusals carry message alone, so the body states no \
+             code member at all, got {:?}",
             answer.body
         );
         let expected = format!(

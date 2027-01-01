@@ -276,6 +276,7 @@ const SCOPED_ROWS: &[(&str, &str, &str)] = &[
 /// displaced, for which no source available here gives a code. Minting one would publish a
 /// quota under an identity AWS never assigned it.
 const UNPUBLISHED: &[(&str, &str)] = &[
+    ("sns", "PublishBatch Transactions per Second"),
     ("timestream", "Measure name length"),
     ("timestream", "Dimensions per series"),
     ("timestream", "Active queries per account"),
@@ -295,16 +296,7 @@ const UNPUBLISHED: &[(&str, &str)] = &[
 /// quota that exists in AWS look nonexistent.
 const MOVED_ONTO: &[(&str, &str, &str)] = &[
     ("sns", "L-9A72FF33", "GetSMSAttributes Transactions per Second"),
-    (
-        "sns",
-        "L-7E62C088",
-        "DeletePlatformApplication Transactions per Second",
-    ),
-    (
-        "sns",
-        "L-9D5EC8F7",
-        "PublishBatch Transactions per Second",
-    ),
+    ("sns", "L-CC5551AD", "Message Attributes per Message"),
 ];
 
 /// RULE: a quota one of these services publishes answers its OWN code, carrying that quota's

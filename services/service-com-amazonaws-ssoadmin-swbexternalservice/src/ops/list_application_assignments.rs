@@ -174,19 +174,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // assignments it walks, so a token issued for another read — or never issued at all
         // — cannot silently resume inside this one.
         let scope = crate::state::cursor_application_assignments(&input.application_arn);
-        // A `NextToken` this service did not issue for THIS enumeration is a bad request,
-        // not an empty page: answering an empty page would silently end a caller's
-        // enumeration early.
-        let after = crate::state::cursor_after(&scope, input.next_token.as_deref()).map_err(
-            |message| {
-                ListApplicationAssignmentsErrorModeled::ValidationException(ValidationException {
-                    message: Some(message.to_string()),
-                    // The model's `ValidationExceptionReason` enum carries only KMS key
-                    // states, none of which this refusal is.
-                    reason: None,
-                })
-            },
-        )?;
 
         let ordered: Vec<(String, ApplicationAssignment)> = {
             let region = crate::state::request_region(ctx.parts());
@@ -231,6 +218,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `MaxResults` carries the model's own range (1..100), already enforced before this
         // handler runs; `page` clamps an absent one to the same ceiling.
+        // A `NextToken` this service did not issue for THIS enumeration is a bad request,
+        // not an empty page: answering an empty page would silently end a caller's
+        // enumeration early. It is read only once the enumeration it belongs to is known to
+        // be SERVED: a token is a position WITHIN this enumeration, so the resolution above
+        // is what answers a request whose application is absent, whatever the token says, and
+        // a caller that re-mints its cursor still learns why it was refused.
+        let after = crate::state::cursor_after(&scope, input.next_token.as_deref()).map_err(
+            |message| {
+                ListApplicationAssignmentsErrorModeled::ValidationException(ValidationException {
+                    message: Some(message.to_string()),
+                    // The model's `ValidationExceptionReason` enum carries only KMS key
+                    // states, none of which this refusal is.
+                    reason: None,
+                })
+            },
+        )?;
+
         let (application_assignments, next_token) =
             crate::state::page(&scope, ordered, after.as_deref(), input.max_results);
         Ok(ListApplicationAssignmentsOutput {

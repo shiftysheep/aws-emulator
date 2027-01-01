@@ -16,7 +16,7 @@
 //!
 //! ```text
 //! HTTP/1.1 400 Bad Request
-//! x-amzn-errortype: InvalidArgumentException
+//! x-amzn-errortype: com.amazon.kinesis.video.v20170930.InvalidArgumentException
 //!
 //! {"message":"Invalid request body"}
 //! ```
@@ -49,7 +49,8 @@
 //! Nothing else about a response changes: the status, the sentence, the error shape named in
 //! the header and every other header stay as the renderer wrote them — the FORM that header
 //! names the shape in is [`super::error_type_header`]'s, which is the renderer's own bare shape
-//! name and is rewritten at no layer. The rewriting itself is
+//! name for what an operation answers and the qualified one for a body the validator ahead of
+//! them refused. The rewriting itself is
 //! [`service_common::error_type_locator`]'s — the one place in the tree that owns where a
 //! rendered JSON failure names its shape — so this module only names the two layers this
 //! endpoint serves its answers through.

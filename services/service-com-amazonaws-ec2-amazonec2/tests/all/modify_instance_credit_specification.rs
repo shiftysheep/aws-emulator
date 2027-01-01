@@ -17,7 +17,9 @@
 //!    (`InstanceCreditSpecification.NotSupported`), and an entry whose `CpuCredits` names no
 //!    option of the documented pair (`InvalidCpuCredits.Malformed`);
 //! 3. a fault of the REQUEST — an instance id the service cannot resolve in the Region the
-//!    request was signed for, a call naming no instance at all, and a `DryRun` that would have
+//!    request was signed for, a call naming no instance at all, a batch that names one instance
+//!    TWICE (one entry names one instance, so a repeat asks for one assignment twice), and a
+//!    `DryRun` that would have
 //!    succeeded — refuses the whole call and writes nothing. The refusal of an id that resolves
 //!    to nothing names every instance id the request CARRIED, the ones that did resolve
 //!    included, since what was refused is the whole batch.
@@ -339,7 +341,7 @@ async fn every_burstable_family_takes_either_documented_option() {
 }
 
 #[tokio::test]
-async fn one_batch_moves_each_instance_it_names_once() {
+async fn one_batch_names_each_instance_once_or_is_refused() {
     let (router, image_id) = emulator();
     let case = "a batch naming three instances, one of them twice";
     let instance_type = instance_type_of("t3");
@@ -347,9 +349,53 @@ async fn one_batch_moves_each_instance_it_names_once() {
     let second = launch(&router, REGION, case, &image_id, &instance_type, Some("standard")).await;
     let third = launch(&router, REGION, case, &image_id, &instance_type, Some("unlimited")).await;
 
-    // One instance gets ONE answer however many times a batch names it, and the entry that
-    // moves it is the first that names it — a repeat is neither applied twice nor reported as
-    // a failure of its own.
+    // One entry names one instance, so a batch that names an instance TWICE asks for that
+    // instance's option to be assigned twice in one call — two entries with no defined winner.
+    // The whole request is refused and NOTHING is applied, so the instances beside the repeat
+    // keep the option they were launched under.
+    let duplicated = [
+        (first.as_str(), Some("unlimited")),
+        (second.as_str(), Some("unlimited")),
+        (first.as_str(), Some("standard")),
+        (third.as_str(), Some("standard")),
+    ];
+    let (status, body) = api(
+        &router,
+        REGION,
+        "ModifyInstanceCreditSpecification",
+        &entries(&duplicated),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: a batch naming one instance twice must be refused, got {status} with \
+         body {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        "InvalidParameterValue",
+        "case {case:?}: expected InvalidParameterValue, got body {body}"
+    );
+    let message = error_message(&body);
+    assert!(
+        message.contains(&first),
+        "case {case:?}: the refusal must name the instance the batch named twice, got \
+         {message:?}"
+    );
+    for (instance_id, expected) in [
+        (&first, "standard"),
+        (&second, "standard"),
+        (&third, "unlimited"),
+    ] {
+        let reported = described_option(&router, REGION, case, instance_id).await;
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: a refused batch must leave {instance_id} on {expected:?}, got \
+             {reported:?}"
+        );
+    }
+
+    // The same batch with each instance named ONCE is served, and every entry of it is applied.
     let (successful, unsuccessful) = modify(
         &router,
         REGION,
@@ -357,7 +403,6 @@ async fn one_batch_moves_each_instance_it_names_once() {
         &[
             (&first, Some("unlimited")),
             (&second, Some("unlimited")),
-            (&first, Some("standard")),
             (&third, Some("standard")),
         ],
     )

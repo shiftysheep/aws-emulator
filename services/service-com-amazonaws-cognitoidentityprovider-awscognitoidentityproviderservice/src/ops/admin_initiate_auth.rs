@@ -523,20 +523,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
             return custom_sign_in(&state, ctx, &input).await;
         }
 
-        // Only the admin username-password flows are implemented besides it; the
-        // rest say so rather than answering a sign-in nothing performed.
-        if !matches!(
-            input.auth_flow.as_str(),
-            "ADMIN_USER_PASSWORD_AUTH" | "ADMIN_NO_SRP_AUTH"
-        ) {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
-                "AdminInitiateAuth with AuthFlow={}",
-                input.auth_flow
-            )));
-        }
-
         let now = ::std::time::SystemTime::now();
-        let auth_parameters = input.auth_parameters.unwrap_or_default();
+        let auth_parameters = input.auth_parameters.clone().unwrap_or_default();
         let client_metadata = SignInMetadata::of(input.client_metadata.as_ref());
         // The app client this sign-in names is the client the event's caller context
         // reports: `callerContext.clientId` is "the ID of the client associated with the user
@@ -547,20 +535,85 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
         // request's own documentation lists.
         let caller =
             crate::state::lambda_triggers::Caller::of(ctx.parts(), Some(&input.client_id));
-        let username = auth_parameters
-            .get("USERNAME")
-            .ok_or_else(|| missing_auth_parameter("USERNAME"))?
-            .clone();
-        let password = auth_parameters
-            .get("PASSWORD")
-            .ok_or_else(|| missing_auth_parameter("PASSWORD"))?
-            .clone();
 
-        // The stored state decides this sign-in under ONE lock, which the block RELEASES
-        // before the pool's own Lambda triggers are invoked: a function is another
-        // service's and must not be waited on while every other request of this one waits
-        // for the lock.
-        let outcome = {
+        // "`USER_AUTH` — The entry point for choice-based authentication with passwords,
+        // one-time passwords, and WebAuthn authenticators" (`AdminInitiateAuth.AuthFlow`
+        // in this service's model): the challenge the request asked for is served here,
+        // or the choice between this user's factors is ([`choice_sign_in`]). Two of its
+        // outcomes are not a challenge at all — a preference that NAMED the password
+        // factor carries that password in this very request, and a presented
+        // registration session IS the first factor — and each is then decided by the
+        // path of this operation that already serves it.
+        let mut confirmed_by_session = None;
+        let mut password_chosen = false;
+        if input.auth_flow == crate::state::USER_AUTH_FLOW {
+            match choice_sign_in(&state, &input, &auth_parameters, now)? {
+                ChoiceServed::Challenge { answer, issued } => {
+                    // Whatever this pool's `LambdaConfig` puts over the message the
+                    // one-time password of the challenge this call STARTED travels in is
+                    // fired here, as every other challenge of this operation does: the
+                    // custom sender of the medium is handed the code and delivers it
+                    // ([`crate::state::lambda_triggers::message_delivery`]).
+                    if let Some(issued) = issued {
+                        crate::state::lambda_triggers::message_delivery::fire_over_attribute(
+                            ctx,
+                            &state,
+                            &input.user_pool_id,
+                            &issued.username,
+                            &issued.attribute,
+                            crate::state::lambda_triggers::message_delivery::Stage::Authentication,
+                            caller,
+                            client_metadata.of_trigger(SignInTrigger::MessageDelivery),
+                            &issued.code,
+                        )
+                        .await
+                        .map_err(trigger_failed)?;
+                    }
+                    return Ok(*answer);
+                }
+                ChoiceServed::ConfirmationSessionSpent { username } => {
+                    confirmed_by_session = Some(username);
+                }
+                ChoiceServed::PasswordPresented => password_chosen = true,
+            }
+        }
+
+        // Besides those, only the admin username-password flows are served; the rest say
+        // so rather than answering a sign-in nothing performed.
+        if !matches!(
+            input.auth_flow.as_str(),
+            "ADMIN_USER_PASSWORD_AUTH" | "ADMIN_NO_SRP_AUTH"
+        ) && confirmed_by_session.is_none()
+            && !password_chosen
+        {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
+                "AdminInitiateAuth with AuthFlow={}",
+                input.auth_flow
+            )));
+        }
+        // The registration session a choice-based request presented was this user's own,
+        // and it IS the first factor: "Amazon Cognito assumes the SMS or email message
+        // one-time verification password from `ConfirmSignUp` as the primary
+        // authentication factor" (`AdminInitiateAuth.Session` in this service's model),
+        // so nothing further is asked of the caller and the sign-in is already proved —
+        // it completes through the very path every other proved sign-in of this operation
+        // completes through.
+        let outcome = if let Some(username) = confirmed_by_session {
+            Outcome::Authenticate { username }
+        } else {
+            let username = auth_parameters
+                .get("USERNAME")
+                .ok_or_else(|| missing_auth_parameter("USERNAME"))?
+                .clone();
+            let password = auth_parameters
+                .get("PASSWORD")
+                .ok_or_else(|| missing_auth_parameter("PASSWORD"))?
+                .clone();
+
+            // The stored state decides this sign-in under ONE lock, which the block
+            // RELEASES before the pool's own Lambda triggers are invoked: a function is
+            // another service's and must not be waited on while every other request of
+            // this one waits for the lock.
             let mut decided = self.decide(
                 &input.user_pool_id,
                 &input.client_id,
@@ -570,6 +623,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
                 auth_parameters.get(DEVICE_KEY).map(String::as_str),
                 now,
                 true,
+                password_chosen,
             )?;
             // A pool whose `LambdaConfig` names a migrate-user function has not decided a
             // username it does not hold yet: that trigger "can create user profiles when
@@ -600,6 +654,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
                     auth_parameters.get(DEVICE_KEY).map(String::as_str),
                     now,
                     false,
+                    password_chosen,
                 )?;
             }
             match decided {
@@ -853,6 +908,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
     /// the first pass of a pool that configures a migrate-user function asks for that
     /// migration, and the pass that follows it decides over the state the migration left.
     ///
+    /// `choice_based` is whether the password this sign-in presents was named as the
+    /// FACTOR of a choice-based request (`AuthFlow=USER_AUTH` with
+    /// `PREFERRED_CHALLENGE=PASSWORD`) rather than carried by one of the administrative
+    /// password flows: the two differ in the app client flow that admits them —
+    /// `ALLOW_USER_AUTH` "covers username-password … authentication … without other
+    /// `ExplicitAuthFlows` permitting them"
+    /// (`CreateUserPoolClient.ExplicitAuthFlows` in this service's model) — and in
+    /// nothing else, because it is the same stored password either way.
+    ///
     /// Everything here happens under this service's lock, which this call OWNS: the lock is
     /// taken and released inside it, so its caller holds none of it while it invokes a
     /// trigger function.
@@ -867,6 +931,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
         presented_device_key: Option<&str>,
         now: ::std::time::SystemTime,
         may_migrate: bool,
+        choice_based: bool,
     ) -> Result<Decided, AdminInitiateAuthError> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_error());
@@ -885,10 +950,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
                 &crate::state::app_client_not_found_message(client_id),
             ))
         })?;
-        if !client.allows_admin_password_auth() {
-            return Err(invalid_parameter(
-                crate::state::ADMIN_AUTH_FLOW_NOT_ENABLED_MESSAGE.to_string(),
-            ));
+        // WHICH app client flow admits this password: the administrative password flows
+        // for a request that names one of them, and `ALLOW_USER_AUTH` for a password
+        // named as the FACTOR of a choice-based request. A client that enables neither
+        // the one this request used is refused for the flow it asked for.
+        let admitted = if choice_based {
+            client.allows_user_auth()
+        } else {
+            client.allows_admin_password_auth()
+        };
+        if !admitted {
+            return Err(invalid_parameter(if choice_based {
+                crate::state::auth_flow_not_enabled_message(crate::state::USER_AUTH_FLOW)
+            } else {
+                crate::state::ADMIN_AUTH_FLOW_NOT_ENABLED_MESSAGE.to_string()
+            }));
         }
         // A CONFIDENTIAL app client authenticates a caller acting as it by the
         // secret it holds ([`SECRET_HASH`]), over the username this sign-in names
@@ -923,6 +999,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
         // reads it, and read in ONE place for both flows of this operation
         // ([`refuse_unusable_user`]).
         refuse_unusable_user(user)?;
+        // A user that has never had a password offers this flow nothing to check
+        // the credential it carries against, so the request is refused as the
+        // input defect it is rather than counted as a wrong password
+        // ([`crate::state::PASSWORD_NOT_SET_MESSAGE`]) — the same answer the
+        // client-side password flow gives, since it is the same question about the
+        // same stored user.
+        if user.holds_no_password() {
+            return Err(invalid_parameter(
+                crate::state::PASSWORD_NOT_SET_MESSAGE.to_string(),
+            ));
+        }
         let stored_username = user.username.clone();
         // The stored credential, actually checked, and the attempt COUNTED
         // against this user: a user whose password attempts are spent is locked
@@ -1443,6 +1530,430 @@ fn srp_sign_in(
         available_challenges: None,
     })
 }
+
+/// What the choice-based entry point SERVED, which decides what this operation
+/// still owes.
+///
+/// The sibling of the client-side sign-in's own reading of the same flow
+/// ([`crate::ops::initiate_auth`]), so the two cannot serve the choice differently.
+enum ChoiceServed {
+    /// The challenge the preference asked for — or the choice between the factors
+    /// this user can present — and the one-time password it delivered, which the
+    /// caller hands to the pool's own sender. Boxed: the answer is this enum's only
+    /// large value.
+    Challenge {
+        answer: Box<AdminInitiateAuthOutput>,
+        issued: Option<IssuedCode>,
+    },
+    /// The preference named the password factor and the same `AuthParameters` carry
+    /// that password, so there is no challenge to hand back: the sign-in is decided
+    /// by this operation's own password path.
+    PasswordPresented,
+    /// The request presented the registration session a `ConfirmSignUp` of this user
+    /// handed out, which this flow takes as the first authentication factor: the
+    /// session is spent and the sign-in completes in this call, for the user named
+    /// here.
+    ConfirmationSessionSpent { username: String },
+}
+
+/// One issued code, the stored user it was issued to and the attribute its message
+/// was addressed to, which is what decides the custom sender it is handed to.
+struct IssuedCode {
+    username: String,
+    code: String,
+    /// The user attribute the message was addressed to, whose medium names the
+    /// sender ([`crate::state::lambda_triggers::custom_sender::Sender::of_attribute`]).
+    attribute: String,
+}
+
+/// `AuthFlow=USER_AUTH` on the administrative sign-in: "the entry point for
+/// choice-based authentication with passwords, one-time passwords, and WebAuthn
+/// authenticators" (`AdminInitiateAuth.AuthFlow` in this service's model), answered
+/// with the challenge of the first authentication factor the request asked for — or,
+/// where it asked for none, with the choice between the factors this user can
+/// present.
+///
+/// The flow this app client has to enable is `ALLOW_USER_AUTH`, which "covers
+/// username-password, secure remote password (SRP), passwordless, and passkey
+/// authentication … without other `ExplicitAuthFlows` permitting them"
+/// (`CreateUserPoolClient.ExplicitAuthFlows`), so this entry point is gated on that
+/// one flow rather than on the administrative password flows. WHICH challenges the
+/// user may present at all, what each of them is answered with and what a choice
+/// outside the offered set earns are the store's own rules
+/// ([`crate::state::UserPool::available_first_auth_challenges`],
+/// [`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::answer_choice_challenge`]),
+/// which the client-side sign-in reads too: the administrative half of this API
+/// serves the same flow to an administrator and cannot serve it differently.
+fn choice_sign_in(
+    store: &::engine::ServiceState<
+        crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState,
+    >,
+    input: &AdminInitiateAuthInput,
+    auth_parameters: &::std::collections::HashMap<String, String>,
+    now: ::std::time::SystemTime,
+) -> Result<ChoiceServed, AdminInitiateAuthError> {
+    let username = auth_parameters
+        .get("USERNAME")
+        .ok_or_else(|| missing_auth_parameter("USERNAME"))?
+        .clone();
+    let preferred = auth_parameters
+        .get(PREFERRED_CHALLENGE)
+        .cloned()
+        .unwrap_or_default();
+
+    let state = &mut *store.lock();
+    // The flow, the caller and the stored user are judged BEFORE the preference is
+    // read: a flow the app client does not enable is refused whichever challenge the
+    // request would have asked for.
+    let (stored_username, available, session_validity) = {
+        let pool = state
+            .pool(&input.user_pool_id)
+            .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
+        let Some(client) = pool.clients.get(&input.client_id) else {
+            return Err(client_not_found(state.app_client_lookup_refusal(
+                &input.user_pool_id,
+                &input.client_id,
+                &crate::state::app_client_not_found_message(&input.client_id),
+            )));
+        };
+        if !client.allows_user_auth() {
+            return Err(invalid_parameter(
+                crate::state::auth_flow_not_enabled_message(crate::state::USER_AUTH_FLOW),
+            ));
+        }
+        // A CONFIDENTIAL app client authenticates a caller acting as it by the secret
+        // it holds ([`SECRET_HASH`]), over the username this sign-in names plus the
+        // app client. Asked before the pool is searched for that username and before
+        // any code is minted, so a caller that does not hold the secret starts no
+        // challenge and is delivered no one-time password.
+        if let Some(defect) = client.secret_hash_defect(
+            &username,
+            auth_parameters.get(SECRET_HASH).map(String::as_str),
+        ) {
+            return Err(secret_hash_refused(defect, &input.client_id));
+        }
+        let hides_user_existence = client.hides_user_existence();
+        let session_validity = client.auth_session_validity();
+        let user = pool.user(&username).ok_or_else(|| {
+            if hides_user_existence {
+                incorrect_credentials()
+            } else {
+                user_not_found()
+            }
+        })?;
+        refuse_unusable_user(user)?;
+        (
+            user.username.clone(),
+            pool.available_first_auth_challenges(user),
+            session_validity,
+        )
+    };
+
+    // "The optional session ID from a `ConfirmSignUp` API request. You can sign in a
+    // user directly from the sign-up process with an `AuthFlow` of `USER_AUTH`"
+    // (`AdminInitiateAuth.Session` in this service's model): such a request is decided
+    // on the SESSION rather than on a factor the caller still has to present, which is
+    // resolved against the registration the confirmation answered and so is bound to
+    // the named user of the named app client
+    // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::sign_up_session`]).
+    // The session IS the first factor, so it is spent here and the sign-in completes
+    // in this call; a sign-in completes on such a session once.
+    if let Some(token) = input.session.as_deref() {
+        return match state.sign_up_session(
+            token,
+            &input.user_pool_id,
+            &input.client_id,
+            &stored_username,
+            crate::state::SIGN_UP_CONFIRMED_STAGE,
+            now,
+        ) {
+            Ok(_) => {
+                state.end_session(token);
+                Ok(ChoiceServed::ConfirmationSessionSpent {
+                    username: stored_username,
+                })
+            }
+            Err(crate::state::SignUpSessionRefusal::AlreadyUsed) => {
+                Err(not_authorized(crate::state::SESSION_ALREADY_USED_MESSAGE))
+            }
+            Err(crate::state::SignUpSessionRefusal::NotForThisUser) => Err(not_authorized(
+                crate::state::INVALID_CHALLENGE_STATE_MESSAGE,
+            )),
+        };
+    }
+
+    // When every challenge this flow serves stops being answerable: the app client's
+    // own `AuthSessionValidity` counted from this call. CHECKED, because the duration
+    // is the app client's to configure.
+    let session_expires_at = now.checked_add(session_validity).unwrap_or(now);
+
+    // A value that is no first-factor challenge of this service AT ALL is outside the
+    // set the parameter may name, whatever this pool and this user are configured for
+    // ([`crate::state::preferred_challenge_unsupported_message`]).
+    if !preferred.is_empty() && !crate::state::is_selectable_first_auth_challenge(&preferred) {
+        return Err(invalid_parameter(
+            crate::state::preferred_challenge_unsupported_message(),
+        ));
+    }
+
+    // "If you don't provide a value for `PREFERRED_CHALLENGE`, Amazon Cognito responds
+    // with the `AvailableChallenges` parameter that specifies the available sign-in
+    // methods" (`AdminInitiateAuth.AuthParameters`): the caller chooses, which is the
+    // `SELECT_CHALLENGE` the response to it names. A preference naming a challenge
+    // this pool and user cannot present here is answered the same way — the parameter
+    // states which factor the caller would rather use, and one the service cannot
+    // honour is DROPPED rather than refused.
+    if preferred.is_empty() || !available.contains(&preferred) {
+        // A choice that OFFERS the passkey factor carries the credential request
+        // options that factor's assertion is collected for.
+        let served = available
+            .iter()
+            .any(|challenge| challenge == crate::state::WEB_AUTHN_CHALLENGE)
+            .then(|| {
+                state.start_web_authn_challenge(
+                    &input.user_pool_id,
+                    &input.client_id,
+                    &stored_username,
+                    now,
+                )
+            })
+            .flatten();
+        let (challenge, challenge_parameters) = served.map_or_else(
+            || (None, crate::state::completed_challenge_parameters()),
+            |served| (Some(served.challenge), served.challenge_parameters),
+        );
+        let session = state.start_session(
+            now,
+            crate::state::AuthSession {
+                user_pool_id: input.user_pool_id.clone(),
+                client_id: input.client_id.clone(),
+                username: stored_username,
+                challenge_name: crate::state::SELECT_CHALLENGE.to_string(),
+                expires_at: session_expires_at,
+                // The choice is answered by naming a challenge, not with a code
+                // anything delivered.
+                code: None,
+                // Outstanding: this session has answered nothing yet.
+                spent: false,
+                // The sign-in is what handed it out.
+                issued_by: crate::state::SessionIssuer::SignIn,
+                // The ceremony the options this choice carries publish.
+                web_authn_challenge: challenge,
+            },
+        );
+        return Ok(ChoiceServed::Challenge {
+            answer: Box::new(AdminInitiateAuthOutput {
+                challenge_name: Some(crate::state::SELECT_CHALLENGE.to_string()),
+                session: Some(session),
+                challenge_parameters: Some(challenge_parameters),
+                authentication_result: None,
+                available_challenges: Some(available),
+            }),
+            issued: None,
+        });
+    }
+
+    // Past the fallback the preference is one this user really can present here, so
+    // what is left is serving its challenge.
+    match preferred.as_str() {
+        // "`PASSWORD_SRP`: Respond with the initial SRP secret as `SRP_A`"
+        // (`ChallengeResponses` in this service's model): the request that asks for
+        // the secure-remote-password factor presents that secret, so the exchange
+        // starts HERE and the challenge is the `PASSWORD_VERIFIER` that asks for the
+        // claim — the same challenge the `USER_SRP_AUTH` flow is answered with, over
+        // the same exchange ([`crate::state::serve_user_srp`]).
+        crate::state::PASSWORD_SRP_CHALLENGE => {
+            let presented_public_value = auth_parameters
+                .get(crate::state::SRP_A_PARAMETER)
+                .ok_or_else(|| missing_auth_parameter(crate::state::SRP_A_PARAMETER))?
+                .clone();
+            let served = {
+                let pool = state
+                    .pool(&input.user_pool_id)
+                    .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
+                let user = pool.user(&stored_username).ok_or_else(user_not_found)?;
+                crate::state::serve_user_srp(
+                    pool,
+                    user,
+                    &input.client_id,
+                    &presented_public_value,
+                    session_expires_at,
+                )
+                .ok_or_else(|| {
+                    invalid_parameter(crate::state::INVALID_SRP_A_MESSAGE.to_string())
+                })?
+            };
+            // The claim is checked against the values THIS exchange served, and the
+            // block it served is what a response names it by.
+            state.start_user_srp_exchange(now, served.exchange);
+            let session = state.start_session(
+                now,
+                crate::state::AuthSession {
+                    user_pool_id: input.user_pool_id.clone(),
+                    client_id: input.client_id.clone(),
+                    username: stored_username,
+                    challenge_name: crate::state::PASSWORD_VERIFIER_CHALLENGE.to_string(),
+                    expires_at: session_expires_at,
+                    code: None,
+                    spent: false,
+                    issued_by: crate::state::SessionIssuer::SignIn,
+                    // This challenge serves no passkey ceremony.
+                    web_authn_challenge: None,
+                },
+            );
+            Ok(ChoiceServed::Challenge {
+                answer: Box::new(AdminInitiateAuthOutput {
+                    challenge_name: Some(
+                        crate::state::PASSWORD_VERIFIER_CHALLENGE.to_string(),
+                    ),
+                    session: Some(session),
+                    challenge_parameters: Some(served.challenge_parameters),
+                    authentication_result: None,
+                    available_challenges: None,
+                }),
+                issued: None,
+            })
+        }
+        // "`PASSWORD`: Respond with the user's password as `PASSWORD`"
+        // (`ChallengeResponses` in this service's model): the credential of the factor
+        // a request NAMES travels in that same request, so the password is REQUIRED of
+        // it and judged in it — a request carrying it has presented everything the
+        // factor asks for, and one carrying none is refused as the missing parameter it
+        // is rather than handed back the challenge it named.
+        crate::state::PASSWORD_CHALLENGE => {
+            if auth_parameters
+                .get(crate::state::PASSWORD_RESPONSE)
+                .is_none_or(|password| password.is_empty())
+            {
+                return Err(missing_auth_parameter(crate::state::PASSWORD_RESPONSE));
+            }
+            Ok(ChoiceServed::PasswordPresented)
+        }
+        // "For `SMS_OTP` and `EMAIL_OTP`, respond with the username and answer. Your
+        // user pool will send a code for the user to submit in the next challenge
+        // response" (`ChallengeResponses` in this service's model): the preference is
+        // served by SENDING the code to the address the user holds VERIFIED for the
+        // medium, and the challenge that asks for it back is what this sign-in is
+        // answered with. The code lives on that challenge's session, so answering that
+        // session is the only way to use it.
+        challenge @ (crate::state::EMAIL_OTP_CHALLENGE | crate::state::SMS_OTP_CHALLENGE) => {
+            let attribute = if challenge == crate::state::EMAIL_OTP_CHALLENGE {
+                crate::state::EMAIL_ATTRIBUTE
+            } else {
+                crate::state::PHONE_NUMBER_ATTRIBUTE
+            };
+            let destination = state
+                .pool(&input.user_pool_id)
+                .and_then(|pool| pool.user(&stored_username))
+                .and_then(|user| user.verified_destination_of(attribute))
+                .ok_or_else(|| {
+                    invalid_parameter(crate::state::no_verified_destination_message(
+                        challenge, attribute,
+                    ))
+                })?;
+            let code =
+                crate::state::VerificationCode::issued_one_time_password(attribute, &destination, now);
+            // The delivery is reported as this API reports every sent code: the medium,
+            // and the stored address masked, beside the user this challenge is
+            // outstanding for ([`crate::state::challenge_parameters_naming`]).
+            let challenge_parameters = crate::state::challenge_parameters_naming(
+                &stored_username,
+                crate::state::delivered_code_challenge_parameters(&code),
+            );
+            let issued = IssuedCode {
+                username: stored_username.clone(),
+                code: code.code.clone(),
+                attribute: code.attribute.clone(),
+            };
+            let session = state.start_session(
+                now,
+                crate::state::AuthSession {
+                    user_pool_id: input.user_pool_id.clone(),
+                    client_id: input.client_id.clone(),
+                    username: stored_username,
+                    challenge_name: challenge.to_string(),
+                    expires_at: session_expires_at,
+                    code: Some(code),
+                    spent: false,
+                    issued_by: crate::state::SessionIssuer::SignIn,
+                    // This challenge serves no passkey ceremony.
+                    web_authn_challenge: None,
+                },
+            );
+            Ok(ChoiceServed::Challenge {
+                answer: Box::new(AdminInitiateAuthOutput {
+                    challenge_name: Some(challenge.to_string()),
+                    session: Some(session),
+                    challenge_parameters: Some(challenge_parameters),
+                    authentication_result: None,
+                    available_challenges: None,
+                }),
+                issued: Some(issued),
+            })
+        }
+        // "`WEB_AUTHN`: Respond to the challenge with the results of a successful
+        // authentication with a passkey" (`ChallengeResponses` in this service's
+        // model): the credential a passkey provider produces is collected for a
+        // CHALLENGE the relying party minted, so this sign-in mints one, holds it
+        // against the user and the app client it was minted for, and serves it in the
+        // credential request options the `WEB_AUTHN` challenge carries.
+        crate::state::WEB_AUTHN_CHALLENGE => {
+            let served = state
+                .start_web_authn_challenge(
+                    &input.user_pool_id,
+                    &input.client_id,
+                    &stored_username,
+                    now,
+                )
+                // A pool that names no relying party has no passkey of this user
+                // registered under one, so there is no passkey challenge of this
+                // sign-in to serve.
+                .ok_or_else(|| {
+                    invalid_parameter(
+                        crate::state::SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE.to_string(),
+                    )
+                })?;
+            let session = state.start_session(
+                now,
+                crate::state::AuthSession {
+                    user_pool_id: input.user_pool_id.clone(),
+                    client_id: input.client_id.clone(),
+                    username: stored_username,
+                    challenge_name: crate::state::WEB_AUTHN_CHALLENGE.to_string(),
+                    expires_at: session_expires_at,
+                    // This challenge is answered with an assertion the caller's
+                    // authenticator signs, not with a code anything delivered.
+                    code: None,
+                    spent: false,
+                    issued_by: crate::state::SessionIssuer::SignIn,
+                    // The ceremony this challenge's options publish.
+                    web_authn_challenge: Some(served.challenge),
+                },
+            );
+            Ok(ChoiceServed::Challenge {
+                answer: Box::new(AdminInitiateAuthOutput {
+                    challenge_name: Some(crate::state::WEB_AUTHN_CHALLENGE.to_string()),
+                    session: Some(session),
+                    challenge_parameters: Some(served.challenge_parameters),
+                    authentication_result: None,
+                    available_challenges: None,
+                }),
+                issued: None,
+            })
+        }
+        // A factor this emulator does not present yet says so rather than answering a
+        // sign-in nothing performed.
+        other => Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
+            "AdminInitiateAuth with AuthFlow={} and PREFERRED_CHALLENGE={other}",
+            crate::state::USER_AUTH_FLOW
+        ))),
+    }
+}
+
+/// The `AuthParameters` entry that names the factor a choice-based sign-in would
+/// rather present: "PREFERRED_CHALLENGE" (`AdminInitiateAuth.AuthParameters` in this
+/// service's model).
+const PREFERRED_CHALLENGE: &str = "PREFERRED_CHALLENGE";
 
 /// The refusals a stored user's own state owes any sign-in flow, whatever the flow
 /// presented: a disabled user, one Amazon Cognito put in `RESET_REQUIRED`, and one

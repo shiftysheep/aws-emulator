@@ -1004,6 +1004,72 @@ fn missing_request_body_violation(request: &Request, input_schema: &Schema) -> O
     })
 }
 
+/// Whether the input's XML document payload is a `Tagging` container — the one payload of this
+/// service whose REQUIRED member is a list restXml spells with a container of its own, so the
+/// rewrite that writes that container in is scoped to it by the member the codec would bind
+/// rather than by anything the document happens to spell.
+fn carries_tagging_document(input_schema: &Schema) -> bool {
+    input_schema
+        .members()
+        .iter()
+        .find(|member| is_xml_document_payload(member))
+        .and_then(|payload| payload.member_name())
+        == Some(TAGGING_MEMBER)
+}
+
+/// The input member the two TAG-SET writes bind their document as
+/// (`smithy_query(query="operation",operation="PutBucketTagging,PutObjectTagging")` reports
+/// `Tagging` as the `@httpPayload` of each).
+const TAGGING_MEMBER: &str = "Tagging";
+
+/// The element a tag set arrives in, as restXml spells the member carrying it
+/// (`smithy_query(query="shape",shape="Tagging")` reports `TagSet` as a list member with
+/// neither `@xmlFlattened` nor an `@xmlName`, so the list is written as that container with one
+/// `Tag` element per entry).
+const TAG_SET_CONTAINER: &str = "TagSet";
+
+/// The bytes that OPEN the tag-set container, which is what tells a document that names one from
+/// a document that names none — the opening angle bracket and the element's name, with no closing
+/// bracket, so the container is found whether it is spelled with attributes, closed on itself or
+/// closed by an end tag.
+const TAG_SET_CONTAINER_OPENING: &[u8] = b"<TagSet";
+
+/// `document` with an EMPTY tag-set container written into its root element, or `None` for bytes
+/// whose root element cannot be found at all.
+///
+/// The container is written as the pair of tags that state a list with no entries, in the one
+/// place a child of the payload belongs: inside the root element, which is the container the
+/// payload IS. A root element closed ON ITSELF (`<Tagging/>`) states the same empty tag set, and
+/// is opened out into the pair of tags around that container.
+///
+/// Only a WELL-FORMED document reaches here — the body is judged against XML 1.0's own
+/// `document` production before any of these rewrites run
+/// ([`xml_well_formedness_violation`]) — so the document holds exactly one root element, and
+/// the end tag that closes it is the last one the bytes carry.
+fn with_stated_empty_tag_set(document: &[u8]) -> Option<Vec<u8>> {
+    let root = crate::state::document_root_element(document)?;
+    let text = ::std::str::from_utf8(document).ok()?;
+    let container = format!("<{TAG_SET_CONTAINER}></{TAG_SET_CONTAINER}>");
+    let closing = format!("</{root}>");
+    if let Some(at) = text.rfind(&closing) {
+        let mut written = String::with_capacity(text.len() + container.len());
+        written.push_str(&text[..at]);
+        written.push_str(&container);
+        written.push_str(&text[at..]);
+        return Some(written.into_bytes());
+    }
+    // The root element is closed on itself, so the pair of tags that would have held the
+    // container is written around it.
+    let closed_on_itself = text.find("/>")?;
+    let mut written = String::with_capacity(text.len() + container.len() + closing.len());
+    written.push_str(&text[..closed_on_itself]);
+    written.push('>');
+    written.push_str(&container);
+    written.push_str(&closing);
+    written.push_str(&text[closed_on_itself + "/>".len()..]);
+    Some(written.into_bytes())
+}
+
 /// Whether the input's XML document payload is a `WebsiteConfiguration` — the one document
 /// whose own refusals `PutBucketWebsite` is the place that states them, so the rewrite above
 /// is scoped to it by the member the codec would bind rather than by anything the
@@ -2024,7 +2090,7 @@ pub(crate) fn rejected_request_payer<'p>(
         .get(REQUEST_PAYER_HEADER)
         .and_then(|value| value.to_str().ok())?;
     let member = header_member(input_schema, REQUEST_PAYER_HEADER)?;
-    if states_no_value_of_its_member(member, value) {
+    if states_no_value_of_its_member(REQUEST_PAYER_HEADER, member, value) {
         return None;
     }
     let permitted = permitted_values(member)?;
@@ -3004,7 +3070,7 @@ fn normalized_headers(request: &Request, input_schema: &Schema) -> Option<Vec<(S
         let Some(member) = header_member(input_schema, name) else {
             return true;
         };
-        if states_no_value_of_its_member(member, value) {
+        if states_no_value_of_its_member(name, member, value) {
             changed = true;
             return false;
         }
@@ -3090,8 +3156,8 @@ fn normalized_headers(request: &Request, input_schema: &Schema) -> Option<Vec<(S
 }
 
 
-/// Whether the value `value` a request stated a header with states NO VALUE of the member
-/// `member` it binds, so that the header is read as one the request did not send.
+/// Whether the value `value` a request stated the header `name` with states NO VALUE of the
+/// member `member` it binds, so that the header is read as one the request did not send.
 ///
 /// A field value may be empty — "a field value does not include leading or trailing whitespace"
 /// and may be "the empty string" (RFC 9110 §5.5) — and an empty one names nothing: for a member
@@ -3102,12 +3168,32 @@ fn normalized_headers(request: &Request, input_schema: &Schema) -> Option<Vec<(S
 /// mode a request naming no mode takes), where refusing it answers a refusal for a value no
 /// client ever stated.
 ///
+/// NOT for a header S3 is recorded REFUSING an empty value of
+/// ([`HEADERS_WHOSE_EMPTY_VALUE_IS_A_VALUE`]): such a value reaches the codec as the text it
+/// arrived as, so the boundary refuses it as the value that names no behaviour and the refusal
+/// echoes exactly what the request sent.
+///
 /// Only a value-bounded member is read this way: the text a plain string member carries IS its
 /// value, empty or not, and a member the request has to state is missing rather than empty —
 /// both of which the boundary judges from what the member itself requires.
-fn states_no_value_of_its_member(member: &Schema, value: &str) -> bool {
-    permitted_values(member).is_some() && value.trim().is_empty()
+fn states_no_value_of_its_member(name: &str, member: &Schema, value: &str) -> bool {
+    !HEADERS_WHOSE_EMPTY_VALUE_IS_A_VALUE
+        .iter()
+        .any(|refused| name.eq_ignore_ascii_case(refused))
+        && permitted_values(member).is_some()
+        && value.trim().is_empty()
 }
+
+/// The request headers S3 reads an EMPTY value of as a value it cannot use rather than as a
+/// header the request did not send.
+///
+/// `x-amz-transition-default-minimum-object-size` is the one: recorded behaviour refuses a put
+/// whose header arrives empty with the sentence that names the behaviour asked for
+/// (`crate::service::published_refusal`'s row for the member), echoing the value as sent — so
+/// the empty text is the value the caller stated there, not the absence of one, and the
+/// configuration is not applied under the behaviour a request naming none takes.
+const HEADERS_WHOSE_EMPTY_VALUE_IS_A_VALUE: &[&str] =
+    &["x-amz-transition-default-minimum-object-size"];
 
 /// `value` with the EMPTY elements of its comma-delimited list dropped, or `None` when it
 /// carries none to drop — which is every value that spells each of its entries.

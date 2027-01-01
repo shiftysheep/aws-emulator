@@ -121,7 +121,10 @@ fn coding_job_body(encounter_context: Option<Value>) -> Value {
 
 /// How many medical coding jobs a domain holds, read straight out of the shared engine: what
 /// a refused start must leave untouched.
-fn stored_jobs(emulator: &Emulator, domain_id: &str) -> usize {
+///
+/// `pub(crate)` so the sibling suite about the TEXT ceiling reads the same census rather than
+/// growing a copy of it.
+pub(crate) fn stored_jobs(emulator: &Emulator, domain_id: &str) -> usize {
     let store = state::service_state(&**emulator.engine()).expect("this service's own store");
     let store = store.lock();
     store

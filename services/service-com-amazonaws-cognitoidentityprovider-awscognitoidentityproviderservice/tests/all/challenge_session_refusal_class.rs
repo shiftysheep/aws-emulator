@@ -11,9 +11,10 @@
 //! `CodeMismatchException`, HTTP 400, "thrown if the provided code doesn't match
 //! what the server was expecting"
 //! (`smithy_query(query="operation",operation="AdminRespondToAuthChallenge,RespondToAuthChallenge")`),
-//! with one sentence that names neither half. A session this service DID issue
-//! for another app client, or for another user than the response names, is
-//! bound to a sign-in this request is not part of and keeps the
+//! with one sentence that names neither half. A session this service DID issue in
+//! another POOL names a user this pool does not hold and is refused as the user
+//! that cannot be found; one presented with a response naming another user than it
+//! was started for is bound to a sign-in this request is not part of and keeps the
 //! `NotAuthorizedException` wording of a session that is not this request's; a
 //! session this request's own earlier response answered keeps its own
 //! single-use wording. A refused response consumes nothing: the session it named
@@ -55,6 +56,10 @@ const CHALLENGE_SESSION_MISMATCH: &str = "Invalid code/session provided";
 /// The sentence a session this service DID issue that this request may not
 /// answer with earns.
 const SESSION_NOT_FOR_THIS_REQUEST: &str = "Invalid session for the user.";
+
+/// The sentence a session issued in ANOTHER pool earns: its user is no user of the
+/// pool the app client this response was made through belongs to.
+const USER_NOT_FOUND: &str = "User does not exist.";
 
 /// The sentence a session this request DID hand out and already answered earns,
 /// whose single-use clause is what tells the two apart.
@@ -230,8 +235,6 @@ fn response_body(
 enum Presented {
     /// A value this service never handed out, of the given shape.
     Unissued(String),
-    /// The session of a challenge raised on ANOTHER app client of the pool.
-    OtherClient,
     /// The session of a challenge raised in ANOTHER user pool.
     OtherPool,
     /// This request's own session, with the response naming another user.
@@ -251,27 +254,16 @@ async fn a_session_half_that_answers_no_challenge_of_the_request_is_refused_on_i
     let router = router();
     let here = fixture(&router, "session-class-here").await;
     let elsewhere = fixture(&router, "session-class-elsewhere").await;
-    let other_client = ok(
-        &router,
-        "CreateUserPoolClient",
-        &json!({
-            "UserPoolId": here.user_pool_id,
-            "ClientName": "session-class-other-client",
-            "ExplicitAuthFlows": ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_ADMIN_USER_PASSWORD_AUTH"],
-        }),
-    )
-    .await["UserPoolClient"]["ClientId"]
-        .as_str()
-        .expect("a minted client id")
-        .to_string();
 
     // The rows differ along what the rule generalises over: WHY the session half
     // answers no challenge of this request — a value nothing issued, at each
     // bound of the modelled `SessionType` length 20..4096 and between them,
-    // which resolves nothing at all; and a session this service DID issue, for
-    // another app client, for an app client of another pool, or for another user
-    // than the response names, which is bound to a sign-in this request is not
-    // part of.
+    // which resolves nothing at all; a session this service DID issue in another
+    // POOL, whose user this pool does not hold; and one presented with a response
+    // naming another user than it was started for, which is bound to a sign-in this
+    // request is not part of. A session of another APP CLIENT of the SAME pool is
+    // none of these: the session identifies the user and the pool, so a sibling
+    // client answers it (`super::challenge_session_across_app_clients`).
     let rows = [
         SessionCase {
             case: "a session at the modelled minimum length",
@@ -292,16 +284,10 @@ async fn a_session_half_that_answers_no_challenge_of_the_request_is_refused_on_i
             message: CHALLENGE_SESSION_MISMATCH,
         },
         SessionCase {
-            case: "a session started on another app client of the pool",
-            presented: Presented::OtherClient,
-            code: "NotAuthorizedException",
-            message: SESSION_NOT_FOR_THIS_REQUEST,
-        },
-        SessionCase {
             case: "a session started in another user pool",
             presented: Presented::OtherPool,
-            code: "NotAuthorizedException",
-            message: SESSION_NOT_FOR_THIS_REQUEST,
+            code: "UserNotFoundException",
+            message: USER_NOT_FOUND,
         },
         SessionCase {
             case: "a response naming another user than the session was started for",
@@ -320,18 +306,6 @@ async fn a_session_half_that_answers_no_challenge_of_the_request_is_refused_on_i
             let own = challenge_session(&router, &here, &username).await;
             let (session, responded_for) = match &row.presented {
                 Presented::Unissued(value) => (value.clone(), username.clone()),
-                Presented::OtherClient => (
-                    challenge_session(
-                        &router,
-                        &Fixture {
-                            user_pool_id: here.user_pool_id.clone(),
-                            client_id: other_client.clone(),
-                        },
-                        &format!("{username}-other-client"),
-                    )
-                    .await,
-                    format!("{username}-other-client"),
-                ),
                 Presented::OtherPool => (
                     challenge_session(&router, &elsewhere, &format!("{username}-abroad")).await,
                     format!("{username}-abroad"),

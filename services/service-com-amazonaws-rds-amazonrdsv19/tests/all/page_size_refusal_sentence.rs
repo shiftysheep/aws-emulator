@@ -29,7 +29,9 @@
 //! The third: the DB CLUSTER report places a `Marker` by its own KEY ORDER instead, so a token
 //! naming a key it does not hold still names the stretch of that order after it — the clusters
 //! beyond that key, and the EMPTY page with no marker for a key past every cluster — while a
-//! token that is no token of this front door at all is still refused.
+//! token that is no token of this front door at all is still refused. Such a token carries no
+//! state and leaves none: the listing that follows it reports what it did before, over the rows
+//! spanning the token forms a client carries into a listing it never came from.
 
 use service_com_amazonaws_rds_amazonrdsv19::state::{encode_marker, MAX_RECORDS_RANGE};
 use smithy_server_runtime::MultiServiceRouter;
@@ -358,6 +360,108 @@ async fn a_marker_the_cluster_report_never_issued_resumes_in_key_order() {
         assert_eq!(
             message, expected,
             "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+    }
+}
+
+/// RULE: a `Marker` the DB cluster report never issued carries no state and leaves none — the
+/// stray token is read as a position in the report's order, and the next listing of the same
+/// filter reports what it did before, so a caller resuming an enumeration from a token it
+/// inherited reads an ordinary page rather than a refusal and can carry on.
+///
+/// The rows span the token forms a client really carries into a listing it never came from: one
+/// no page of this front door ever issued, one issued for a record of ANOTHER report, and one
+/// naming a cluster this report has since been asked to delete.
+#[tokio::test]
+async fn a_stray_marker_leaves_the_cluster_report_as_it_found_it() {
+    let router = seeded_clusters().await;
+    // The report the rows below resume: narrowed by a filter to ONE of the clusters, which is
+    // what a client enumerating its own resource does.
+    let subject = MARKER_CLUSTERS[1];
+    let filtered: [(&str, &str); 2] = [
+        ("Filters.Filter.1.Name", "db-cluster-id"),
+        ("Filters.Filter.1.Values.Value.1", subject),
+    ];
+
+    // (case, the key the stray token names, the filtered report's clusters beyond it)
+    let mut rows: Vec<(&str, String, Vec<&str>)> = vec![
+        (
+            "a token no page of this listing ever issued",
+            "a-token-this-listing-never-issued".to_string(),
+            vec![subject],
+        ),
+        (
+            "a token naming a key past the filtered report",
+            "zzz-no-such-cluster".to_string(),
+            Vec::new(),
+        ),
+        (
+            "a token issued for a record of another report",
+            SNAPSHOT_CLUSTER.to_string(),
+            Vec::new(),
+        ),
+    ];
+
+    // A cluster the report held when the token was issued and holds no longer: the token still
+    // names the stretch of the order after that key.
+    let retired = MARKER_CLUSTERS[0];
+    expect_ok(
+        "retiring the cluster the last token was issued for",
+        call(
+            &router,
+            "DeleteDBCluster",
+            &[
+                ("DBClusterIdentifier", retired),
+                ("SkipFinalSnapshot", "true"),
+            ],
+        )
+        .await,
+    );
+    wait_for_settle();
+    rows.push((
+        "a token issued before the cluster it named was deleted",
+        retired.to_string(),
+        vec![subject],
+    ));
+
+    for (case, key, beyond) in rows {
+        let mut params: Vec<(&str, String)> = filtered
+            .iter()
+            .map(|(name, value)| (*name, (*value).to_string()))
+            .collect();
+        params.push(("Marker", encode_marker(&key)));
+        let body = expect_ok(case, call(&router, "DescribeDBClusters", &params).await);
+        let served = texts(&body, "DBClusterIdentifier");
+        let expected: Vec<String> = beyond.iter().map(|name| (*name).to_string()).collect();
+        assert_eq!(
+            served, expected,
+            "case {case:?}: expected the filtered clusters beyond {key:?}, got {served:?}"
+        );
+        let marker = optional_text(&body, "Marker");
+        assert_eq!(
+            marker, None,
+            "case {case:?}: a page that leaves nothing behind owes no Marker, got {marker:?}"
+        );
+
+        // The stray token left nothing behind: the same filtered listing, asked for a page the
+        // member publishes, still reports the caller's cluster.
+        let mut again: Vec<(&str, String)> = filtered
+            .iter()
+            .map(|(name, value)| (*name, (*value).to_string()))
+            .collect();
+        again.push(("MaxRecords", MAX_RECORDS_RANGE.start().to_string()));
+        let body = expect_ok(case, call(&router, "DescribeDBClusters", &again).await);
+        let served = texts(&body, "DBClusterIdentifier");
+        assert_eq!(
+            served,
+            vec![subject.to_string()],
+            "case {case:?}: after the stray token the filtered listing still reports the \
+             cluster, got {served:?}"
+        );
+        let marker = optional_text(&body, "Marker");
+        assert_eq!(
+            marker, None,
+            "case {case:?}: the whole filtered report fits one page, got {marker:?}"
         );
     }
 }

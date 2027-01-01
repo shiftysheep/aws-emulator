@@ -644,7 +644,9 @@ async fn the_describe_refuses_a_bad_request() {
         ),
         (
             // "You cannot specify this parameter and the ImageIds parameter in the same
-            // call" (`MaxResults`).
+            // call" (`MaxResults`), refused with the code and the sentence this read words
+            // that pair with — asserted in full by
+            // `store_image_tasks_page_size_with_image_ids`.
             "a page size beside the ids",
             {
                 let mut params = indexed("ImageId", &[image_id.as_str()]);
@@ -652,7 +654,7 @@ async fn the_describe_refuses_a_bad_request() {
                 params
             },
             400,
-            "InvalidParameterCombination",
+            "InvalidRequest",
         ),
         (
             "a filter name the operation does not publish",

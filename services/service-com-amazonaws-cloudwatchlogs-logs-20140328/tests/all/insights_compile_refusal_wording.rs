@@ -71,6 +71,9 @@ const RECORDED_BASELINE_MESSAGE: &str = "Compile Error - Anomaly compilation Fai
 /// Spelled out here for the same reason.
 const RECORDED_UNDIAGNOSED_MESSAGE: &str = "Query cannot be compiled";
 
+/// What a diagnostic names as the symbol it stopped on when the compiler ran out of input.
+const END_OF_INPUT: &str = "<EOF>";
+
 
 /// The two labels a call handed the wrong number of arguments is refused with, when the
 /// function is one the compiler resolves by name.
@@ -171,8 +174,10 @@ fn placed(
 /// text whose first character the compiler stops at, and the symbol the refusal names.
 type NoOperandRow = (&'static str, &'static str, &'static str, &'static str);
 
-/// RULE: a command the language writes with no operand admits nothing after the command word,
-/// so a stage that writes something there is refused with that symbol and its place in the
+/// RULE: a command the language writes with no operand admits a MODIFIER word after the command
+/// word and nothing else, so a stage writing a word there has that word consumed and is refused at
+/// the symbol after it — the end of the input when the stage wrote nothing more — while a stage
+/// writing a symbol that opens no word is refused at that symbol, each with its place in the
 /// compiled query.
 #[tokio::test]
 async fn a_command_written_with_no_operand_is_refused_where_a_stage_gives_it_one() {
@@ -204,24 +209,6 @@ async fn a_command_written_with_no_operand_is_refused_where_a_stage_gives_it_one
         ),
         (
             (
-                "an anomaly given a bare name",
-                GROUP,
-                "fields @message | pattern @message | anomaly items",
-                "items",
-            ),
-            "items",
-        ),
-        (
-            (
-                "an anomaly given a number",
-                GROUP,
-                "fields @message | pattern @message | anomaly 7",
-                "7",
-            ),
-            "7",
-        ),
-        (
-            (
                 "an anomaly given a bracketed expression",
                 GROUP,
                 "fields @message | pattern @message | anomaly (@message)",
@@ -237,15 +224,6 @@ async fn a_command_written_with_no_operand_is_refused_where_a_stage_gives_it_one
                 "@timestamp",
             ),
             "@",
-        ),
-        (
-            (
-                "a diff given a bare name",
-                LONGER_GROUP,
-                "fields @message | diff previous",
-                "previous",
-            ),
-            "previous",
         ),
         (
             // The clause the parameters stand for is all on the first line, so a fault on a
@@ -277,6 +255,53 @@ async fn a_command_written_with_no_operand_is_refused_where_a_stage_gives_it_one
             location,
             (Some(first), Some(last)),
             "case {case:?}: the modelled location states the same span, got {location:?}"
+        );
+    }
+
+    // A WORD standing there is the one thing the grammar reads after such a command — the modifier
+    // its own clause is written with — so the parse consumes that word and stops at the symbol
+    // after it, which for a stage that ends the query is the end of the input. The LAST row is the
+    // recorded one; the rows above it are that same rule over the other command and the other
+    // kinds of word, so a recording for one of those corrects this suite rather than the rule.
+    let consumed: [(&str, &str, &str); 4] = [
+        (
+            "an anomaly given a bare name",
+            GROUP,
+            "fields @message | pattern @message | anomaly items",
+        ),
+        (
+            "an anomaly given a number",
+            GROUP,
+            "fields @message | pattern @message | anomaly 7",
+        ),
+        (
+            "a diff given a bare name",
+            LONGER_GROUP,
+            "fields @message | diff previous",
+        ),
+        (
+            // The same word over a much longer log group name: the place the refusal states is
+            // the end of the compiled query, which that name moves by its own extra length.
+            "a diff given a period the command defines none for",
+            LONGER_GROUP,
+            "fields @message | diff previousYear",
+        ),
+    ];
+    for (case, group, query_string) in consumed {
+        let compiled = compiled_query(&[group], window.0, window.1, query_string);
+        let end = compiled.chars().count();
+        let (line, position) = compiled_place(&compiled, end);
+        let (said, location) = refused(&logs, case, group, window, query_string).await;
+        assert_eq!(
+            said,
+            format!("unexpected symbol found {END_OF_INPUT} at line {line} and position {position}"),
+            "case {case:?}: expected the end of the input and its place, got {said:?}"
+        );
+        let at = i64::try_from(end).expect("an offset fits in an i64");
+        assert_eq!(
+            location,
+            (Some(at), Some(at)),
+            "case {case:?}: the modelled location states the end of the query, got {location:?}"
         );
     }
 

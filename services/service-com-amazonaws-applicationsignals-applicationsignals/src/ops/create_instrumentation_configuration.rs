@@ -192,7 +192,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     /// request's region and the identity, `CreatedAt` comes from the clock, `ExpiresAt`
     /// is the lifetime the type documents (24 hours by default for BREAKPOINT, absent for
     /// PROBE), and the capture settings are the ones the request supplied, with every member
-    /// it left out left out. A second create at the same identity — service,
+    /// it left out left out. Each instant is STATED at the resolution these operations state
+    /// one at (`crate::state::stated_configuration`), which is whole epoch seconds. A second
+    /// create at the same identity — service,
     /// environment, signal type and location, the four parts the ARN spells — is a
     /// `ConflictException`, because "configurations are immutable after creation"; the
     /// instrumentation type is not part of that identity, so a create of the OTHER type at
@@ -218,8 +220,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The model cannot express "this member is only supported for one value of that
         // one", nor a window measured from the time of the request, so both parts of the
         // documented `ExpiresAt` rule are enforced here and refused with 400 rather than
-        // silently coerced — worded, like the location rule below, by the service's one
-        // constraint-violation builder, so each refusal names the member the request must fix.
+        // silently coerced — each worded as the RULE itself, a plain sentence naming the
+        // member, the bound in the units the rule publishes and the type it is keyed to,
+        // rather than as a violation of a constraint the model declares, which is what the
+        // aggregated constraint envelope below reports.
         let expires_at = crate::state::requested_expiry(
             &input.instrumentation_type,
             input.expires_at.as_ref(),
@@ -324,19 +328,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         store.put_instrumentation_configuration(scope, configuration.clone(), now);
 
+        // The record is answered as this service STATES a configuration — the one projection
+        // every read of it goes through — so the create's own answer and every later read
+        // state one configuration's instants in the one form.
+        let stated = crate::state::stated_configuration(&configuration);
+
         Ok(CreateInstrumentationConfigurationOutput {
-            instrumentation_type: configuration.instrumentation_type,
-            service: configuration.service,
-            environment: configuration.environment,
-            signal_type: configuration.signal_type,
-            location: configuration.location,
-            location_hash: configuration.location_hash,
-            description: configuration.description,
-            expires_at: configuration.expires_at,
-            attribute_filters: configuration.attribute_filters,
-            capture_configuration: configuration.capture_configuration,
-            created_at: configuration.created_at,
-            arn: configuration.arn,
+            instrumentation_type: stated.instrumentation_type,
+            service: stated.service,
+            environment: stated.environment,
+            signal_type: stated.signal_type,
+            location: stated.location,
+            location_hash: stated.location_hash,
+            description: stated.description,
+            expires_at: stated.expires_at,
+            attribute_filters: stated.attribute_filters,
+            capture_configuration: stated.capture_configuration,
+            created_at: stated.created_at,
+            arn: stated.arn,
         })
     }
 }

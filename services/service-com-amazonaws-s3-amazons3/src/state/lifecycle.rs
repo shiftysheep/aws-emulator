@@ -504,9 +504,9 @@ pub struct TransitionChainFault {
     pub colder: String,
     /// The WARMER class, the one the later transition names.
     pub warmer: String,
-    /// The value the WARMER transition's own due-time member carried — the value the
-    /// sentence says the colder transition's has to be greater than, which the colder one's
-    /// is not — as the request stated it.
+    /// The value the WARMER transition's own due-time member carried — the value the sentence
+    /// says the colder transition's has to be greater than, as the request stated it
+    /// ([`DocumentedTransition::value`]).
     pub value: String,
 }
 
@@ -1720,12 +1720,11 @@ pub(super) fn validate_transition_order(
         let [earlier, later] = pair else {
             continue;
         };
-        // The value the refusal echoes: the one stated by the LATER of the two in due order.
-        // Which of the pair that is depends on the rule being broken, and the sentence says
-        // so: a chain running the wrong way names the colder transition's class first and the
-        // value its own has to be greater than second, which is the later one's; a chain that
-        // moves the object on too soon names the later transition first, whose value is the
-        // one that has to grow.
+        // The value the refusal echoes: the one stated by the LATER of the two in due order,
+        // which is the value each sentence states SECOND — a chain running the wrong way names
+        // the colder transition's class first and says its own due time has to be greater than
+        // the later one's, and a chain that moves the object on too soon names the later
+        // transition first and the earlier one's class second.
         let echoed = later.value.clone();
         if earlier.storage_class == later.storage_class {
             return Err(Rejection::DuplicateTransitionStorageClass {

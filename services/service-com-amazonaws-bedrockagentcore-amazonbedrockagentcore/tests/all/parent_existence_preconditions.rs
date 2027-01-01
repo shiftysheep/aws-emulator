@@ -643,10 +643,13 @@ struct Invocation {
 #[tokio::test]
 async fn an_invocation_naming_an_agent_nothing_created_is_refused_with_404() {
     let router = both_planes();
+    // Of THIS account: an agent of another account is a cross-account call, which the access
+    // decision refuses before anything is resolved (`src/state/authorization.rs`), so a
+    // not-found is only reachable for an agent this account could hold.
     let ghost_runtime =
-        "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/ghost_runtime-9z8y7x6w5v";
+        "arn:aws:bedrock-agentcore:us-east-1:000000000000:runtime/ghost_runtime-9z8y7x6w5v";
     let ghost_harness =
-        "arn:aws:bedrock-agentcore:us-east-1:123456789012:harness/ghost_harness-9z8y7x6w5v";
+        "arn:aws:bedrock-agentcore:us-east-1:000000000000:harness/ghost_harness-9z8y7x6w5v";
     // The session header both runtime-plane operations bind (source: smithy_query
     // query="operation" operation="StopRuntimeSession"), long enough for its 33-character
     // floor.

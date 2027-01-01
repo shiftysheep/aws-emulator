@@ -384,11 +384,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::contributor_insights::Access::Throttled,
                 now,
             );
-            return Err(GetItemErrorModeled::ProvisionedThroughputExceededException(
-                crate::state::read_throughput_exceeded(
-                    &crate::state::table_arn(&region, &name),
-                    throttle,
-                ),
+            return Err(crate::state::read_throughput_exceeded(
+                &crate::state::table_arn(&region, &name),
+                throttle,
+            )
+            .into_error(
+                GetItemErrorModeled::ProvisionedThroughputExceededException,
+                GetItemErrorModeled::ThrottlingException,
             )
             .into());
         }

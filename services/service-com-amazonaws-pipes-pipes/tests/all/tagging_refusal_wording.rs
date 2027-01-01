@@ -206,8 +206,8 @@ pub(crate) async fn assert_nothing_changed(
 /// past), which collection carries it (a map's keys, a map's values, a list's members),
 /// which write carries that collection (`TagResource`, `CreatePipe`, `UntagResource`), how
 /// many tags travel beside the broken one, whether the value is ASCII or unicode (the
-/// bound counts characters, the echo elides bytes), and whether the echoed value carries
-/// characters a JSON string must escape. That the report is the whole message is what
+/// bound counts characters, and a list-element echo elides bytes), and whether the echoed value
+/// carries characters a JSON string must escape. That the report is the whole message is what
 /// [`a_tagging_report_is_the_sentence_alone`] owns and
 /// [`assert_carries_report`] applies to every row here.
 #[tokio::test]
@@ -288,7 +288,7 @@ async fn a_bound_outside_the_model_is_refused_with_the_validation_sentence() {
             Write::Merge(one_tag("env", &past_value)),
             ADDED_TAGS,
             Bound::MapValue,
-            shown(&[("env", &elided(&past_value))]),
+            shown(&[("env", &past_value)]),
         ),
         (
             "create-a-key-past-the-maximum",
@@ -302,7 +302,7 @@ async fn a_bound_outside_the_model_is_refused_with_the_validation_sentence() {
             Write::Create(one_tag("env", &past_value)),
             ADDED_TAGS,
             Bound::MapValue,
-            shown(&[("env", &elided(&past_value))]),
+            shown(&[("env", &past_value)]),
         ),
         (
             "remove-a-key-one-character-past-the-maximum",
@@ -877,7 +877,7 @@ async fn the_report_is_the_message_member_and_the_body_frames_it_once() {
             Write::Create(one_tag("env", &past_value)),
             ADDED_TAGS,
             Bound::MapValue,
-            shown(&[("env", &elided(&past_value))]),
+            shown(&[("env", &past_value)]),
         ),
     ];
 
@@ -996,7 +996,7 @@ async fn a_constraint_refusal_carries_the_report_request_validation_words() {
             Write::Merge(one_tag("env", &past_value)),
             ADDED_TAGS,
             Bound::MapValue,
-            shown(&[("env", &elided(&past_value))]),
+            shown(&[("env", &past_value)]),
         ),
         (
             "remove-a-key-one-character-past-the-maximum",
@@ -1024,7 +1024,7 @@ async fn a_constraint_refusal_carries_the_report_request_validation_words() {
             Write::Create(one_tag("env", &past_value)),
             ADDED_TAGS,
             Bound::MapValue,
-            shown(&[("env", &elided(&past_value))]),
+            shown(&[("env", &past_value)]),
         ),
     ];
 
@@ -1107,7 +1107,7 @@ async fn one_parse_of_the_error_body_yields_the_whole_report() {
             Write::Merge(one_tag("env", &past_value)),
             ADDED_TAGS,
             Bound::MapValue,
-            shown(&[("env", &elided(&past_value))]),
+            shown(&[("env", &past_value)]),
         ),
         (
             "remove-a-key-past-its-maximum",
@@ -1128,7 +1128,7 @@ async fn one_parse_of_the_error_body_yields_the_whole_report() {
             Write::Create(one_tag("env", &past_value)),
             ADDED_TAGS,
             Bound::MapValue,
-            shown(&[("env", &elided(&past_value))]),
+            shown(&[("env", &past_value)]),
         ),
     ];
 
@@ -1694,7 +1694,7 @@ async fn the_member_a_report_names_follows_what_the_write_does_with_the_tags() {
             Write::Merge(one_tag("env", &past_value)),
             ADDED_TAGS,
             Bound::MapValue,
-            shown(&[("env", &elided(&past_value))]),
+            shown(&[("env", &past_value)]),
         ),
         (
             "a-removed-key-past-its-maximum-names-the-removed-keys",
@@ -1723,7 +1723,7 @@ async fn the_member_a_report_names_follows_what_the_write_does_with_the_tags() {
             Write::Create(one_tag("env", &past_value)),
             ADDED_TAGS,
             Bound::MapValue,
-            shown(&[("env", &elided(&past_value))]),
+            shown(&[("env", &past_value)]),
         ),
     ];
 

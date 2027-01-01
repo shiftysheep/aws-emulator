@@ -266,7 +266,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let summary = stored
             .development
             .to_summary(&stored.name, &stored.id, &stored.arn);
-        let location = crate::state::connection_function_location_uri(ctx, &stored.arn);
+        // "The location of the connection function", read from the SUMMARY this answer reports:
+        // the URI names the function by the very ARN the body publishes for it
+        // (`ConnectionFunctionSummary$ConnectionFunctionArn`), so the two cannot name different
+        // functions.
+        let location =
+            crate::state::connection_function_location_uri(ctx, &summary.connection_function_arn);
         store.connection_functions.insert(id, stored);
 
         Ok(CreateConnectionFunctionOutput {

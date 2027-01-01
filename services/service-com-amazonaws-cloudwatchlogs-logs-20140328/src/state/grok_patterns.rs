@@ -109,9 +109,11 @@ pub const POOLED_PATTERNS: &[&str] = &[
 /// The patterns one match pattern may use only [`HIGH_CARDINALITY_PATTERN_USES`] times rather
 /// than as many as [`MAX_PATTERNS`]: the ones defined to match a run of arbitrary text, or an
 /// alternation of such runs, which is what makes each additional use of one multiply the work
-/// of matching the whole pattern. The published set spells the ALIASES of such a pattern too —
-/// the syslog host, which is the host-or-address pattern under another name, carries the same
-/// lower limit as the pattern it is defined as.
+/// of matching the whole pattern. The set covers the ADDRESS and HOST family too — an address
+/// or a host name is matched by scanning a run of the event's text for it — and spells the
+/// ALIASES of every member: the syslog host, which is the host-or-address pattern under another
+/// name, and the host-or-address pattern's own two halves, each carry the same lower limit as
+/// the pattern they are defined as or defined from.
 ///
 /// Written out here, as the library spells each name, because which patterns carry the lower
 /// limit is a published property of the processor rather than anything derivable from a
@@ -123,8 +125,12 @@ pub const HIGH_CARDINALITY_PATTERNS: &[&str] = &[
     "DATA",
     "GREEDYDATA",
     "HOST",
+    "HOSTNAME",
     "HOSTPORT",
+    "IP",
     "IPORHOST",
+    "IPV4",
+    "IPV6",
     "NOTSPACE",
     "PATH",
     "SPACE",

@@ -33,7 +33,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use crate::wire::{
-    call, constraint_message, emulator, error_code, error_message, ok,
+    call, constraint_message, emulator, error_code, error_message, ok, stated_message,
     ACCOUNT_ID,
 };
 
@@ -1344,7 +1344,7 @@ async fn an_operations_own_refusal_envelope_covers_both_refusal_layers() {
             error_code(&body)
         );
         assert_eq!(
-            error_message(&body),
+            stated_message(&body),
             json!({ "Message": text }).to_string(),
             "case {case}: unexpected refusal envelope"
         );

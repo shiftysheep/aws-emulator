@@ -267,8 +267,8 @@ async fn every_published_endpoint_of_a_memcached_cluster_serves_its_own_items() 
             );
             assert!(
                 port.parse::<u16>().is_ok_and(|port| port > 0),
-                "case {:?}: {what} must carry the port the socket serving it answers on, \
-                 got {port:?}",
+                "case {:?}: {what} must carry the port the cluster's engine accepts connections \
+                 on, got {port:?}",
                 row.case
             );
             assert!(

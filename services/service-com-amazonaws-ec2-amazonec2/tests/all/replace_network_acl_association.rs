@@ -20,7 +20,9 @@
 //!    reports against that subnet, and which the next request can name in turn.
 //! 3. A network ACL governs the traffic of one VPC (`NetworkAcl$VpcId`), so a subnet can only
 //!    be associated with an ACL of its own VPC: a request pairing the two across VPCs is
-//!    refused and moves nothing.
+//!    refused `InvalidParameterValue` in the sentence EC2 words a cross-network pair with —
+//!    `network ACL <acl-id> and subnet <subnet-id> belong to different networks` — and moves
+//!    nothing.
 //! 4. An id that resolves to nothing is a refusal, not an association made out of nothing:
 //!    `InvalidAssociationID.NotFound` for an association id no ACL holds,
 //!    `InvalidNetworkAclID.NotFound` for an ACL id the account holds no ACL for, and
@@ -561,5 +563,95 @@ async fn a_dry_run_moves_nothing() {
         acls.iter().any(|acl| acl.vpc_id == fixture.vpc_id),
         "case {case:?}: expected the VPC's ACLs to still be reported, got {acls:?}",
         case = "after the dry runs"
+    );
+}
+
+/// THE RULE: a network ACL governs the traffic of ONE VPC (`NetworkAcl$VpcId`), so an
+/// association can only move onto an ACL of the VPC its subnet is in — and EC2 states that pair
+/// in the sentence it words a cross-network pair with: `network ACL <acl-id> and subnet
+/// <subnet-id> belong to different networks`, under `InvalidParameterValue`, with the ACL the
+/// request named and the subnet the association binds as its only variable parts.
+///
+/// The rows differ along what the rule generalises over: which VPC the foreign ACL belongs to
+/// (so neither direction is the specification), and whether that ACL is one the caller created
+/// or the one its VPC came with — a default ACL is no more associable across a network boundary
+/// than a created one. The same move onto an ACL of the subnet's OWN VPC is served, so the
+/// refusal is about the networks and not about the ACL.
+#[tokio::test]
+async fn an_acl_of_another_vpc_is_refused_as_a_pair_in_different_networks() {
+    let (router, _engine) = super::ec2_query::emulator();
+    let home_vpc_id = create_vpc(&router, "10.20.0.0/16").await;
+    let home_subnet_id = create_subnet(&router, &home_vpc_id, "10.20.1.0/24").await;
+    let home_acl_id = create_acl(&router, &home_vpc_id).await;
+    let away_vpc_id = create_vpc(&router, "10.21.0.0/16").await;
+    let away_subnet_id = create_subnet(&router, &away_vpc_id, "10.21.1.0/24").await;
+    let away_created_acl_id = create_acl(&router, &away_vpc_id).await;
+    let away_default_acl_id = default_acl_of(&router, &away_vpc_id).await;
+
+    // (case, the subnet whose association moves, the ACL it would move onto)
+    let rows: Vec<(&str, &str, &str)> = vec![
+        (
+            "a subnet moved onto an ACL created in the other VPC",
+            &home_subnet_id,
+            &away_created_acl_id,
+        ),
+        (
+            "a subnet moved onto the ACL the other VPC came with",
+            &home_subnet_id,
+            &away_default_acl_id,
+        ),
+        (
+            "the other VPC's own subnet moved onto an ACL of this one",
+            &away_subnet_id,
+            &home_acl_id,
+        ),
+    ];
+    for (case, subnet_id, network_acl_id) in rows {
+        let acls = described_acls(&router, case).await;
+        let held = association_of(&acls, case, subnet_id);
+        let (status, body) =
+            replace_association(&router, &held.association_id, network_acl_id, &[]).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with body {body}"
+        );
+        let code = error_code(&body);
+        assert_eq!(
+            code, "InvalidParameterValue",
+            "case {case:?}: expected InvalidParameterValue, got {code:?} with body {body}"
+        );
+        let message = super::ec2_query::error_message(&body);
+        assert_eq!(
+            message,
+            format!(
+                "network ACL {network_acl_id} and subnet {subnet_id} belong to different networks"
+            ),
+            "case {case:?}: expected the cross-network sentence naming the pair, got {message:?}"
+        );
+        let after = association_of(&described_acls(&router, case).await, case, subnet_id);
+        assert_eq!(
+            after, held,
+            "case {case:?}: expected a refused move to leave the association as it was, got \
+             {after:?}"
+        );
+    }
+
+    // The same call onto an ACL of the subnet's OWN VPC is served: what the rule is about is the
+    // pair of networks, not the ACL or the subnet.
+    let acls = described_acls(&router, "a move inside one VPC").await;
+    let held = association_of(&acls, "a move inside one VPC", &home_subnet_id);
+    let (status, body) = replace_association(&router, &held.association_id, &home_acl_id, &[]).await;
+    assert_eq!(
+        status, 200,
+        "a move onto an ACL of the subnet's own VPC must be served, got {status} with body {body}"
+    );
+    let moved = association_of(
+        &described_acls(&router, "a move inside one VPC").await,
+        "a move inside one VPC",
+        &home_subnet_id,
+    );
+    assert_eq!(
+        moved.network_acl_id, home_acl_id,
+        "expected the subnet to be left on {home_acl_id}, got {moved:?}"
     );
 }

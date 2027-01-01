@@ -107,6 +107,11 @@ pub(crate) mod published_address;
 /// that file.
 pub(crate) mod quoted_values;
 
+/// Where a constraint one of a MAP's VALUES broke is stated. See the module docs of that file:
+/// the framework's walk reports it at the offending ENTRY, and AWS reports it at the map
+/// member over the value shape's whole declared set.
+pub(crate) mod map_value_clauses;
+
 /// The unit rows for the readings and the answer [`published_address`] holds for every address
 /// this service publishes. Test-only: the module declares no behaviour of its own.
 mod route_bytes;
@@ -133,6 +138,12 @@ pub(crate) mod rpc_wire;
 /// deserialization layer and the constraint layer are different error classes on the wire, and
 /// the framework renders both as one.
 pub(crate) mod unreadable_values;
+
+/// The one modelled requirement this service does NOT apply: the notebook DPU sizes a QUERY
+/// SUBMISSION states. See the module docs of that file: the walk that refuses such a request
+/// runs inside the framework's own sequence, so admitting the value needs a layer in front of
+/// it.
+pub(crate) mod unapplied_dpu_sizes;
 
 use service_common::query_error_envelope::{
     RequestIdEnvelopeDefinition, RequestIdReportingOperation,
@@ -180,6 +191,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// other answer of this service passes through. Held, not built per request, for the
     /// reason [`Self::refusal_body`] is.
     unreadable_values: RequestIdReportingOperation<unreadable_values::UnreadableValues>,
+    /// Serves the QUERY SUBMISSION, which states two members this service does not hold to
+    /// their modelled range ([`unapplied_dpu_sizes`]), composed inside the same request-id
+    /// report. Held, not built per request, for the reason [`Self::refusal_body`] is.
+    unapplied_dpu_sizes:
+        RequestIdReportingOperation<unapplied_dpu_sizes::ServedPastTheDpuSizeRange<Eng>>,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -214,9 +230,14 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 ),
             ),
             notebook_editor: notebook_editor::NotebookEditorRoute::new(Arc::clone(&engine)),
-            session_connection: session_connection::SessionConnectionRoute::new(engine),
+            session_connection: session_connection::SessionConnectionRoute::new(Arc::clone(
+                &engine,
+            )),
             unreadable_values: RequestIdReportingOperation::header(
                 unreadable_values::UnreadableValues,
+            ),
+            unapplied_dpu_sizes: RequestIdReportingOperation::header(
+                unapplied_dpu_sizes::ServedPastTheDpuSizeRange::new(engine),
             ),
         }
     }
@@ -282,6 +303,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 
         if quoted_values::claims(self.definition(), req) {
             return Some(&self.quoted_values);
+        }
+
+        // The QUERY SUBMISSION is served behind its own front, which admits the one modelled
+        // requirement this service does not apply ([`unapplied_dpu_sizes`]) and hands every
+        // other request of that operation to the table-wide wrapper below. Resolved ahead of
+        // that wrapper, which would otherwise claim it.
+        if unapplied_dpu_sizes::claims(self.definition(), req) {
+            return Some(&self.unapplied_dpu_sizes);
         }
 
         if service_common::restated_refusal::routes(self.definition(), req) {

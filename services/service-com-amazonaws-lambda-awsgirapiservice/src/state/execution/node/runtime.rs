@@ -2517,6 +2517,14 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         process.platform = input.platform;
         process.arch = input.arch;
         process.version = 'v' + input.nodeVersion;
+        // THE PROCESS THIS RUN IS, as a node program reads its own identity: an execution
+        // environment runs ONE process of the function's own — this runtime and the handler it
+        // loads are that process — so its id is the environment's own
+        // ([`super::super::guest_child_process`], which hands the children it starts ids above
+        // it), and inside the environment that process has no parent, which is the parent id a
+        // first process reports.
+        process.pid = Math.trunc(Number(input.processId));
+        process.ppid = 0;
         // "A ... object listing the version strings of Node.js and its dependencies": the
         // release this runtime is, and the components the build of that release line is made
         // of ([`super::release_components`]) — the engine, the event loop, the TLS and

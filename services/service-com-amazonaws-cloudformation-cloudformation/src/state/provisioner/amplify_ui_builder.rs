@@ -77,6 +77,15 @@ const AMPLIFYUIBUILDER_RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 /// does not hold and keeps the not-found class its own status falls in.
 pub(super) const AMPLIFYUIBUILDER_REFUSED_REQUEST: &str = "HTTP 400";
 
+/// The error code a NAME COLLISION of Amplify UI Builder reaches a provisioner as.
+///
+/// An entity whose name the addressed app environment already holds is refused by that
+/// service with the status its modelled `ResourceConflictException` carries
+/// (`smithy_query(query="shape",shape="ResourceConflictException")` on this service's model),
+/// and — like every refusal it answers — under no exception name at all, so it too is
+/// identified by its STATUS in the shape [`AMPLIFYUIBUILDER_REFUSED_REQUEST`] takes.
+pub(super) const AMPLIFYUIBUILDER_NAME_CONFLICT: &str = "HTTP 409";
+
 /// The three members of the create's payload that CloudFormation decides, as that payload
 /// spells them: the entity's name, and the tag map the propagated tags travel in.
 const NAME_MEMBER: &str = "name";

@@ -465,36 +465,66 @@ async fn update_theme_refuses_an_id_that_names_no_theme_in_that_app_environment(
     }
 }
 
-/// A `name` outside the published `@length(min: 1, max: 255)` of `ThemeName` is refused,
-/// and the refusal leaves the stored theme as it was.
+/// A patched `name` under the published minimum of `ThemeName` is refused by this service's
+/// own entity rule and changes nothing; a patched `name` PAST its published maximum is
+/// admitted, and the next read reports the name the update submitted — this endpoint does not
+/// hold a request to the `@length` its model declares.
 #[tokio::test]
-async fn a_patched_name_outside_the_published_bounds_is_refused() {
+async fn a_patched_name_outside_the_published_bounds_is_served_except_when_it_is_empty() {
     let router = emulator();
     let before = create(&router, stored_theme()).await;
     let id = before.id();
 
-    // One past each published bound.
-    for length in [THEME_NAME_MIN_LENGTH - 1, THEME_NAME_MAX_LENGTH + 1] {
-        let refused = update(
-            &router,
-            &id,
-            json!({"name": name_of_length(length), "values": []}),
-        )
-        .await;
+    // Under the minimum, which for this shape is the empty name.
+    let refused = update(
+        &router,
+        &id,
+        json!({"name": name_of_length(THEME_NAME_MIN_LENGTH - 1), "values": []}),
+    )
+    .await;
+    assert_eq!(
+        refused.status, 400,
+        "case an empty name: an empty entity name must be refused, got {} with {:?}",
+        refused.status, refused.body
+    );
+    assert_eq!(
+        get(&router, &id).await.body,
+        before.body,
+        "case an empty name: a refused update must change nothing"
+    );
+
+    // Past the maximum, and well past it: the rename is applied and the read agrees.
+    for length in [
+        THEME_NAME_MAX_LENGTH + 1,
+        THEME_NAME_MAX_LENGTH * 2,
+        THEME_NAME_MAX_LENGTH * 4,
+    ] {
+        let name = name_of_length(length);
+        let updated = update(&router, &id, json!({"name": name, "values": []})).await;
         assert_eq!(
-            refused.status, 400,
-            "case name length {length}: a name outside @length(1, 255) must be refused, got \
-             {} with {:?}",
-            refused.status, refused.body
+            updated.status, 200,
+            "case name length {length}: a name past @length(1, 255) must be served, got {} \
+             with {:?}",
+            updated.status, updated.body
         );
         assert_eq!(
-            get(&router, &id).await.body,
-            before.body,
-            "case name length {length}: a refused update must change nothing"
+            updated.body["name"].as_str(),
+            Some(name.as_str()),
+            "case name length {length}: the updated theme must echo the submitted name, got \
+             {:?}",
+            updated.body["name"]
+        );
+        let read = get(&router, &id).await;
+        assert_eq!(
+            read.body["name"].as_str(),
+            Some(name.as_str()),
+            "case name length {length}: reading the theme back must report the name the \
+             update submitted, got {:?}",
+            read.body
         );
     }
 
-    // Each bound itself is accepted, so the refusal above is about the bound.
+    // Each published bound itself is accepted too.
     for length in [THEME_NAME_MIN_LENGTH, THEME_NAME_MAX_LENGTH] {
         let accepted = update(
             &router,

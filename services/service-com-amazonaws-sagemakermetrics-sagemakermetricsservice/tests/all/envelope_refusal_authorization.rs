@@ -395,6 +395,25 @@ pub(crate) const NO_DETAIL: Served = Served {
     code: "InternalFailure",
     detail: None,
 };
+/// What a batch the request STATES, carrying fewer items than its member's modelled
+/// `@length` minimum, is refused with: the boundary's constraint refusal naming the member
+/// and that minimum.
+pub(crate) const fn below_item_minimum(sentence: &'static str) -> Served {
+    Served {
+        status: 400,
+        code: "ValidationException",
+        detail: Some(("message", sentence)),
+    }
+}
+
+/// The two batch members of this service's inputs, each refused for stating a collection
+/// below the minimum its own list shape models (`RawMetricDataList` 1..10,
+/// `MetricQueryList` 1..100).
+pub(crate) const NO_POINTS_IN_THE_BATCH: Served =
+    below_item_minimum("MetricData must contain at least 1 item.");
+/// See [`NO_POINTS_IN_THE_BATCH`].
+pub(crate) const NO_QUERIES_IN_THE_BATCH: Served =
+    below_item_minimum("MetricQueries must contain at least 1 item.");
 /// A value whose JSON type its member's shape cannot be read from: HTTP 400 with `sentence`
 /// in the body member spelled `Message`.
 const fn unreadable(sentence: &'static str) -> Served {
@@ -474,12 +493,12 @@ fn rows() -> Vec<Row> {
             served: UNHANDLED,
         },
         Row {
-            case: "put: no data points at all",
+            case: "put: a batch carrying no point",
             method: "PUT",
             path: "/BatchPutMetrics",
             body: sent(json!({"TrialComponentName": COMPONENT, "MetricData": []})),
             resource: Some(arn.clone()),
-            served: UNHANDLED,
+            served: NO_POINTS_IN_THE_BATCH,
         },
         Row {
             case: "put: a batch one point past the item bound",
@@ -532,12 +551,12 @@ fn rows() -> Vec<Row> {
             served: NO_DETAIL,
         },
         Row {
-            case: "get: no queries at all",
+            case: "get: a batch carrying no query",
             method: "POST",
             path: "/BatchGetMetrics",
             body: sent(json!({"MetricQueries": []})),
             resource: None,
-            served: NO_DETAIL,
+            served: NO_QUERIES_IN_THE_BATCH,
         },
         Row {
             case: "get: no body at all",
@@ -591,6 +610,7 @@ const ENVELOPE_SENTENCES: &[&str] = &[
     "Invalid resource.",
     "Unhandled internal failure",
     "is not an expected Json type",
+    "must contain at least",
 ];
 
 /// Assert `answer` is the authorization refusal `principal` is owed, and that it reports

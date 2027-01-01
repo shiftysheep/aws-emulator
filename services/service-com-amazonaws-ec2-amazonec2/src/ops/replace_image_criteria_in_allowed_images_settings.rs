@@ -145,22 +145,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::scaffolded::Scaffolded;
         use crate::state::{allowed_images_settings_full, request_region, require_service_state};
 
+        // DryRun stands in FRONT of every value the request states: the flag asks whether the
+        // CALLER may make this call, and it is answered "without actually making the request",
+        // so none of the criteria the request carries is read before the verdict — the same
+        // place the boundary answers it for a value held to a rule the MODEL declares
+        // (`crate::service::dry_run`). Of the member's two documented outcomes only
+        // `DryRunOperation` ("if you have the required permissions") can be answered here:
+        // this emulator models no principal permissions, so there is no caller for
+        // `UnauthorizedOperation` to describe. Nothing is read or written either way, so the
+        // stored criteria stand exactly as they were.
+        if input.dry_run == Some(true) {
+            return Err(Scaffolded::dry_run_operation());
+        }
+
         // "Sets or replaces the criteria for Allowed AMIs": the list the request carries
         // becomes the whole set, so a request that carries none replaces the stored criteria
         // with none. Validated and converted BEFORE anything is read or written, so a
         // refusal leaves the settings exactly as they stood.
         let criteria = validated_criteria(input.image_criteria.as_deref().unwrap_or_default())?;
-
-        // DryRun sits AFTER every member has been validated and BEFORE the write: the flag
-        // asks whether the request WOULD have succeeded, so one that would have been refused
-        // is refused with that reason instead, and one that would have succeeded leaves the
-        // stored criteria untouched. Of the member's two documented outcomes only
-        // `DryRunOperation` ("if you have the required permissions") can be answered here:
-        // this emulator models no principal permissions, so there is no caller for
-        // `UnauthorizedOperation` to describe.
-        if input.dry_run == Some(true) {
-            return Err(Scaffolded::dry_run_operation());
-        }
 
         // The criteria are the ones "evaluated to determine whether AMIs are discoverable
         // and usable in the account in the specified Amazon Web Services Region": the Region

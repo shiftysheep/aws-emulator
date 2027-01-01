@@ -612,6 +612,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // multi-Region consistency configuration until `UpdateTable` establishes a
             // group for it.
             multi_region_consistency: None,
+            // ...nor a settings-replication mode, which is a mode of that group.
+            settings_replication_mode: None,
             witnesses: Vec::new(),
             encryption,
             on_demand_throughput: crate::state::OnDemandCeilings::default()

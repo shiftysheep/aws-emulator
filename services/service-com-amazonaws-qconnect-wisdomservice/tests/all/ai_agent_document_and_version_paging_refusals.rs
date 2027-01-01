@@ -206,17 +206,13 @@ async fn a_value_outside_that_document_keeps_the_services_own_refusal() {
             "name",
         ),
         (
-            "the assistant label of the same route, outside its pattern",
-            "/assistants/not-a-label/aiagents".to_string(),
-            json!({
-                "name": "configuration-label",
-                "type": AGENT_TYPE_MANUAL_SEARCH,
-                "visibilityStatus": "SAVED",
-                "configuration": configuration.clone(),
-            }),
-            "assistantId",
-        ),
-        (
+            // A member of this route's PATH is not one of these rows: the route addresses a
+            // resource inside the assistant, so a label that is no identifier of this service
+            // is answered by the front-door authorization ahead of the service
+            // (`src/service/nested_route.rs`), which the `nested_route_authorization` suite
+            // states the whole rule for. What this row would have shown — that the subtree
+            // rather than the class decides which layer answers — the rows around it show on
+            // the members the service itself still refuses.
             "the configuration document left out altogether",
             create_uri(),
             json!({

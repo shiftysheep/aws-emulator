@@ -6,14 +6,25 @@
 //! served, and a request carrying one is answered with the records BEYOND that record in the
 //! report's own order ("the response includes only records beyond the marker",
 //! `DescribeDBParametersMessage$Marker`, and the same sentence on every `Marker` this front
-//! door serves). The position it names is that RECORD: a token whose key the report does not
-//! hold — a key between two records, a key past every record, the key of a record dropped
-//! between the two calls, or bytes that are no key at all — names no position in the report
-//! and is refused with `InvalidParameterValue`, telling the caller to use the marker returned
-//! from the prior request or omit the member (recorded behaviour, in the behavioral corpus
-//! `simparity-behavioral-aws-v1`, check `neptune.describe-db-cluster-snapshots-page-size-
-//! below-twenty-and-unissued-marker-rejected`, where a report holding records answers a token
-//! it never issued with that refusal instead of an empty page).
+//! door serves). Which POSITION a token whose key the report does not hold names depends on
+//! the report:
+//!
+//! * a report whose own order is not the order of its keys can only place a key it still
+//!   holds, so a token naming any other key — a key between two records, a key past every
+//!   record, the key of a record dropped between the two calls, or bytes that are no key at
+//!   all — names no position in it and is refused with `InvalidParameterValue`, telling the
+//!   caller to use the marker returned from the prior request or omit the member (recorded
+//!   behaviour, in the behavioral corpus `simparity-behavioral-aws-v1`, check
+//!   `neptune.describe-db-cluster-snapshots-page-size-below-twenty-and-unissued-marker-
+//!   rejected`, where a report holding records answers a token it never issued with that
+//!   refusal instead of an empty page);
+//! * a PARAMETER report serves its rows in ascending `ParameterName` order, so a key is a
+//!   position in that order whether or not a row holds it: such a report resumes at the first
+//!   parameter BEYOND the key, and refuses only a token this front door's codec could not have
+//!   produced at all, which names no position in any order (recorded behaviour, in the wire
+//!   corpus `simparity-wire-aws-v1`, fixture `rds-db-parameters-pagination`, whose later page
+//!   resumes from a token carrying a single-letter key no parameter is named and opens at the
+//!   first parameter after it, while the step before it is refused a token that is no token).
 //!
 //! The rule is asserted over TABLES spanning what it generalises over:
 //!
@@ -24,9 +35,11 @@
 //! * the page size: both bounds `MaxRecords` publishes ("Minimum 20, maximum 100");
 //! * where in the report the token points: its first record, its second, the middle, the
 //!   one before last and the last;
-//! * the tokens that name no position: a key BETWEEN two records, a key past every record,
-//!   the key of a record dropped between the two calls, and the shapes a token can take that
-//!   are no key at all (punctuation, a word, one character, encoded bytes that are no key).
+//! * the tokens that name no position in a report that can only place a key it holds: a key
+//!   BETWEEN two records, a key past every record, the key of a record dropped between the two
+//!   calls, and the shapes a token can take that are no key at all (punctuation, a word, one
+//!   character, encoded bytes that are no key) — the last of which names no position in a
+//!   parameter report either.
 //!
 //! The second rule here is the one the same projection carries for a member AWS reports only
 //! where it has a value: a parameter's `MinimumEngineVersion` is reported where its family's
@@ -329,15 +342,16 @@ async fn a_request_is_answered_with_the_records_beyond_the_token_it_carries() {
 }
 
 #[tokio::test]
-async fn a_token_for_a_key_no_record_holds_names_no_position_and_is_refused() {
+async fn a_token_for_a_key_no_record_holds_resumes_beyond_that_key() {
     let (router, reports) = seeded().await;
     let report = &reports[0];
     let names = stored_parameter_names();
+    let page_size = PAGE_SIZES[1];
 
     // This report's keys are `p_000`..`p_0NN`, so appending a character that sorts after a
     // digit names a key strictly between two of its records, and `~~~` names one past every
-    // record. Neither is a record of the report, so neither is a position a page of it ever
-    // served — which is what the refusal says.
+    // record. Neither is a record of the report, and a parameter report places a key by its
+    // own order: the page opens at the first parameter beyond it.
     let mut keys: Vec<String> = [0usize, STORED_PARAMETERS / 2, STORED_PARAMETERS - 1]
         .iter()
         .map(|row| format!("{}~", names[*row]))
@@ -345,22 +359,21 @@ async fn a_token_for_a_key_no_record_holds_names_no_position_and_is_refused() {
     keys.push("~~~".to_string());
     for key in keys {
         let case = format!("a key no record holds: {key:?}");
-        let token = encode_marker(&key);
-        let mut params = report.params.clone();
-        params.push(("Marker".to_string(), token.clone()));
-        let body = expect_error(
-            &case,
-            call(&router, report.action, &params).await,
-            400,
-            INVALID_PARAMETER_VALUE,
-        );
-        let message = optional_text(&body, "Message");
-        let expected = invalid_parameter_marker_message(&token);
+        let expected: Vec<String> = names
+            .iter()
+            .filter(|name| **name > key)
+            .take(page_size)
+            .cloned()
+            .collect();
+        let (served, marker) =
+            page_of(&router, &case, report, page_size, Some(&encode_marker(&key))).await;
         assert_eq!(
-            message,
-            Some(expected.clone()),
-            "case {case:?}: expected {expected:?} for a token it could not place, got \
-             {message:?}"
+            served, expected,
+            "case {case:?}: expected the records beyond that key, got {served:?}"
+        );
+        assert_eq!(
+            marker, None,
+            "case {case:?}: the page that serves the tail owes no Marker, got {marker:?}"
         );
     }
 }
@@ -408,26 +421,20 @@ async fn a_token_for_a_record_the_report_still_holds_resumes_beyond_it() {
         );
     }
 
-    // Once that record is GONE, the token names no record of the report at all, and the
-    // report refuses it rather than guessing a position for it.
+    // Once that record is GONE, the token names a key the report holds no row under — which,
+    // in a report served in key order, is still the position after that key: the page resumes
+    // at the first parameter beyond it.
     reset_parameters(&router, "emu-marker-pg", &["p_019"]).await;
     let case = "the record the token names dropped between the two calls";
-    let mut params = report.params.clone();
-    params.push(("MaxRecords".to_string(), page_size.to_string()));
-    params.push(("Marker".to_string(), marker.clone()));
-    let body = expect_error(
-        case,
-        call(&router, report.action, &params).await,
-        400,
-        INVALID_PARAMETER_VALUE,
-    );
-    let message = optional_text(&body, "Message");
-    let expected = invalid_parameter_marker_message(&marker);
+    let expected: Vec<String> = names[page_size..].to_vec();
+    let (served, next) = page_of(&router, case, report, page_size, Some(&marker)).await;
     assert_eq!(
-        message,
-        Some(expected.clone()),
-        "case {case:?}: expected {expected:?} for a token naming a record the report no \
-         longer holds, got {message:?}"
+        served, expected,
+        "case {case:?}: expected the records beyond the key the token carries, got {served:?}"
+    );
+    assert_eq!(
+        next, None,
+        "case {case:?}: the page that serves the tail owes no Marker, got {next:?}"
     );
 }
 

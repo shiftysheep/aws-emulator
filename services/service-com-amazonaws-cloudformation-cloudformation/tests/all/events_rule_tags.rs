@@ -46,7 +46,11 @@ const UPDATE_COMPLETE: &str = "UPDATE_COMPLETE";
 
 /// The emulator with the two services this suite exercises, mounted on ONE engine exactly as
 /// `core/router/src/lib.rs` mounts them.
-fn build_router() -> MultiServiceRouter {
+///
+/// Shared with the suite that drives an `AWS::Events::Archive` through a failed update
+/// (`rollback_of_a_resource_its_service_no_longer_holds`), which needs exactly this pair: one
+/// spelling of the mounting, so the two cannot drift in which services are there.
+pub(crate) fn build_router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -67,7 +71,14 @@ fn build_router() -> MultiServiceRouter {
 /// with the same credential scope that caller signs with — the scope is what routes the
 /// request and what the handler reads its Region from, and the signature is never checked,
 /// since this router runs with request authentication off.
-async fn events(router: &MultiServiceRouter, operation: &str, request: &Value) -> (u16, Value) {
+///
+/// Shared with the suite that reads an archive back from that service
+/// (`rollback_of_a_resource_its_service_no_longer_holds`), for the reason [`build_router`] is.
+pub(crate) async fn events(
+    router: &MultiServiceRouter,
+    operation: &str,
+    request: &Value,
+) -> (u16, Value) {
     let http_request = http::Request::builder()
         .method("POST")
         .uri("/")

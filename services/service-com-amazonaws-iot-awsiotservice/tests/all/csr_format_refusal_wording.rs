@@ -12,11 +12,14 @@
 //!
 //! The table below spans what that rule generalises over — the FORM of the material (no PEM
 //! armor at all, armor of another label, armor whose body is not base64, armor whose body
-//! is not a `CertificationRequest`, a truncated block, bare base64 DER), its SIZE (one
+//! is not a `CertificationRequest`, a truncated block, bare base64 of bytes that are no
+//! request either), its SIZE (one
 //! character, the modelled `@length` maximum of 4096), its TYPE (text, JSON, a readable
 //! X.509 certificate rather than a request) — and a readable request on a documented key
 //! is driven too, so what the rows pin is this refusal and not a handler that refuses
-//! everything.
+//! everything. Material this operation CAN read in either encoding — the armored request and
+//! the bare base64 of its DER — is not in the table: both are served, which
+//! `tests/all/certificate_from_csr.rs` pins.
 
 use std::sync::Arc;
 
@@ -164,10 +167,6 @@ fn readable_certificate(common_name: &str) -> String {
 /// The material a row submits, labelled by what makes it unreadable.
 fn unreadable_material() -> Vec<(String, String)> {
     let request = readable_certification_request("sensor-00");
-    let body: String = request
-        .lines()
-        .filter(|line| !line.starts_with("-----"))
-        .collect();
     let header_only = request
         .lines()
         .next()
@@ -190,8 +189,10 @@ fn unreadable_material() -> Vec<(String, String)> {
             json!({"certificateSigningRequest": "nested"}).to_string(),
         ),
         (
-            "bare base64 DER with the armor stripped".to_string(),
-            body,
+            // The bare base64 of DER bytes IS an encoding this operation reads, so what makes
+            // this row unreadable is the BYTES: they are no certification request.
+            "bare base64 of bytes that are no certification request".to_string(),
+            "ZGVmaW5pdGVseSBub3QgREVS".to_string(),
         ),
         ("a truncated PEM block".to_string(), header_only),
         (

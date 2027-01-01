@@ -11,7 +11,7 @@
 
 use serde_json::{json, Value};
 
-use crate::call_preconditions::{Cloud, DATABASE, MASTER_USER};
+use crate::call_preconditions::{Cloud, DATABASE};
 use crate::sql_data_api::error_code;
 
 /// The engine the cluster of these cases runs.
@@ -38,12 +38,14 @@ const LEDGER: &str = "CREATE TABLE ledger (id INT PRIMARY KEY)";
 #[tokio::test]
 async fn a_secret_its_owner_denies_is_an_authorization_failure() {
     let cloud = Cloud::new();
-    let (cluster, _managed) = cloud
+    let (cluster, managed) = cloud
         .create_cluster_running("denied-secret-cluster", POSTGRESQL, true)
+        .await;    // A secret of the caller's own holding the cluster's login — the master user with the
+    // password the control plane holds for it — which is the secret the resource policy
+    // below is put on.
+    let secret = cloud
+        .create_secret_for_the_login("denied-secret-login", &managed)
         .await;
-    // A secret of the caller's own holding the cluster's login, which is the secret the
-    // resource policy below is put on.
-    let secret = cloud.create_secret("denied-secret-login", MASTER_USER).await;
     cloud
         .run(json!({
             "resourceArn": cluster,

@@ -8,9 +8,10 @@
 //! What this operation decides, in the order AWS decides it:
 //!
 //! * IAM — the identity-based policies in force on the calling principal decide whether it
-//!   may invoke the agent the request addresses ([`crate::state::authorize`]), before this
-//!   service resolves anything the request named, so an unauthorized caller is refused
-//!   `AccessDeniedException` (403) and learns nothing about what exists;
+//!   may invoke the agent the request addresses, under the account its own `accountId` names
+//!   ([`crate::state::authorize_addressed_account`]), before this service resolves anything
+//!   the request named, so an unauthorized caller is refused `AccessDeniedException` (403)
+//!   and learns nothing about what exists;
 //! * the ENDPOINT — an agent runtime and its endpoints are created through the CONTROL
 //!   plane, so the agent and the alias the `qualifier` names are resolved against the
 //!   component that owns them ([`crate::state::resolve_runtime_endpoint`]), and a request
@@ -331,10 +332,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // IAM decides FIRST, before anything the request named is resolved: the resource
-        // this call addresses is the agent its ARN names, taken from the request alone.
-        crate::state::authorize(&*self.engine, ctx, Self::NAME, &input.agent_runtime_arn)
-            .map_err(InvokeAgentRuntimeErrorModeled::AccessDeniedException)?;
+        // IAM decides FIRST, before anything the request named is resolved: the resource this
+        // call addresses is the agent its ARN names under the account its own `accountId`
+        // names ([`crate::state::addressed_runtime_arn`]), taken from the request alone — so a
+        // cross-account invocation is judged against the other account's runtime, which the
+        // account's own standing credential says nothing about.
+        crate::state::authorize_addressed_account(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::addressed_runtime_arn(
+                &input.agent_runtime_arn,
+                input.account_id.as_deref(),
+                &crate::state::request_region(ctx.parts()),
+            ),
+        )
+        .map_err(InvokeAgentRuntimeErrorModeled::AccessDeniedException)?;
 
         // WHAT the label addresses is next, ahead of the lookup: it is either the runtime's
         // ARN or its `agentRuntimeId`, and an id names no account of its own — so a label

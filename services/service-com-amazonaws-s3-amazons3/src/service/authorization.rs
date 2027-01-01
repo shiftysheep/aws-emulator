@@ -98,6 +98,55 @@ const IF_NONE_MATCH_KEY: &str = "s3:if-none-match";
 /// (`s3:x-amz-metadata-directive`, same published list).
 const METADATA_DIRECTIVE_KEY: &str = "s3:x-amz-metadata-directive";
 
+/// The condition key naming the VERSION the request addressed (`s3:VersionId`, same published
+/// list) — the key a policy that fences one version of an object off is written over.
+///
+/// It is the `versionId` the request itself named, so a call that names none carries no value
+/// for it: the key is PUBLISHED, which is what makes a clause over it decide for such a call
+/// rather than stand unknown. Answered by every decision taken over an address a `versionId`
+/// can name ([`addressed_version_conditions`]).
+const VERSION_ID_KEY: &str = "s3:VersionId";
+
+/// The condition key naming the TAG KEYS an object write asks the object to carry
+/// (`s3:RequestObjectTagKeys`, same published list), and the FAMILY naming each of those tags'
+/// values (`s3:RequestObjectTag/<key>`) — the two keys a policy that fences tagged writes off
+/// is written over.
+///
+/// The first is MULTI-VALUED — one value per tag key the write states — so it is decided under
+/// IAM's set qualifiers, which is the form such a statement is written in
+/// (`ForAnyValue:`/`ForAllValues:`). Both are answered from the tag set the REQUEST states
+/// ([`ObjectWriteContext::tagging`], and the tag set a tagging call carries as its document),
+/// so a write naming no tag states no key and both are decided as absent.
+const REQUEST_OBJECT_TAG_KEYS_KEY: &str = "s3:RequestObjectTagKeys";
+/// See [`REQUEST_OBJECT_TAG_KEYS_KEY`]. PUBLISHED by the gate that judges a request of this
+/// service ([`super::request_authorization::denial`]), the way the tag families naming the
+/// addressed resources' own tags are: the family is answered as a whole for every such request,
+/// since what a write ASKS for is read off the request itself.
+pub const REQUEST_OBJECT_TAG_CONDITION_KEY_FAMILY: &str = "s3:RequestObjectTag/";
+
+/// The condition key a create's `x-amz-bucket-namespace` header answers
+/// (`s3:x-amz-bucket-namespace`, named after the header the member is bound to the way every
+/// other `s3:x-amz-…` key of the published list is) — the key a policy that confines an account
+/// to one bucket namespace is written over.
+///
+/// "When you create a general purpose bucket, you can choose to create a bucket in the shared
+/// global namespace or you can choose to create a bucket in your account regional namespace"
+/// (`CreateBucketRequest$BucketNamespace`), so the value is the namespace the create named out
+/// of that member's own set, and a create naming none carries no value for the key.
+///
+/// RECORDED BEHAVIOUR, and the authority for the spelling: a role whose only grant for
+/// `s3:CreateBucket` is held under a clause over the bucket namespace creates in the namespace
+/// that clause names and is refused in the other — so the key the create has to answer for such
+/// a grant to be decided at all is this one, under this name.
+const BUCKET_NAMESPACE_KEY: &str = "s3:x-amz-bucket-namespace";
+
+/// The condition key saying HOW the request presented its credential — the crate's one spelling
+/// of it ([`crate::state::request_auth_type`], whose docs carry the rule and the values).
+///
+/// It is PUBLISHED, so a request presenting no credential at all is decided as carrying no
+/// value for the key rather than leaving a clause over it unknown.
+const AUTH_TYPE_KEY: &str = crate::state::request_auth_type::CONDITION_KEY;
+
 /// The condition key a LISTING's `max-keys` parameter answers (`s3:max-keys`, same published
 /// list) — the key a bucket policy caps the size of an admitted listing with.
 const MAX_KEYS_KEY: &str = "s3:max-keys";
@@ -324,6 +373,10 @@ pub const PUBLISHED_CONDITION_KEYS: &[&str] = &[
     METADATA_DIRECTIVE_KEY,
     IF_MATCH_KEY,
     IF_NONE_MATCH_KEY,
+    VERSION_ID_KEY,
+    REQUEST_OBJECT_TAG_KEYS_KEY,
+    BUCKET_NAMESPACE_KEY,
+    AUTH_TYPE_KEY,
     MAX_KEYS_KEY,
     PREFIX_KEY,
     DELIMITER_KEY,
@@ -367,6 +420,10 @@ pub const CALLER_FREE_CONDITION_KEYS: &[&str] = &[
     METADATA_DIRECTIVE_KEY,
     IF_MATCH_KEY,
     IF_NONE_MATCH_KEY,
+    VERSION_ID_KEY,
+    REQUEST_OBJECT_TAG_KEYS_KEY,
+    BUCKET_NAMESPACE_KEY,
+    AUTH_TYPE_KEY,
     MAX_KEYS_KEY,
     PREFIX_KEY,
     DELIMITER_KEY,
@@ -399,6 +456,7 @@ pub const OBJECT_WRITE_CONDITION_KEYS: &[&str] = &[
     METADATA_DIRECTIVE_KEY,
     IF_MATCH_KEY,
     IF_NONE_MATCH_KEY,
+    AUTH_TYPE_KEY,
 ];
 
 /// The keys of [`PUBLISHED_CONDITION_KEYS`] that only the FULL gate can answer — who the
@@ -648,18 +706,30 @@ pub struct ObjectWriteContext<'a> {
     /// `If-None-Match` — the entity tag the write requires the addressed key NOT to hold,
     /// which is `*` for the write that must not overwrite anything.
     pub if_none_match: Option<&'a str>,
+    /// `versionId` — the version of the object the request addressed, for a call that names
+    /// one ([`VERSION_ID_KEY`]).
+    pub version_id: Option<&'a str>,
+    /// `x-amz-tagging` — the tag set the write asks the object to carry, as the request states
+    /// it: an `application/x-www-form-urlencoded` string (`PutObjectRequest$Tagging`), which is
+    /// what the request-object-tag keys are read from ([`REQUEST_OBJECT_TAG_KEYS_KEY`]).
+    pub tagging: Option<&'a str>,
+    /// `x-amz-bucket-namespace` — the namespace a create asks for its bucket
+    /// ([`BUCKET_NAMESPACE_KEY`]).
+    pub bucket_namespace: Option<&'a str>,
 }
 
 impl ObjectWriteContext<'_> {
     /// The request's condition context: the secure transport every endpoint of this emulator
     /// serves, the `Referer` the request stated where it stated one
-    /// ([`crate::state::stated_referer`]), plus one pair per member the request carried.
+    /// ([`crate::state::stated_referer`]), HOW it presented its credential
+    /// ([`crate::state::request_auth_type`]), plus one pair per member the request carried.
     pub fn conditions(&self) -> Vec<(String, String)> {
         let mut context = vec![(
             SECURE_TRANSPORT_KEY.to_string(),
             SECURE_TRANSPORT_VALUE.to_string(),
         )];
         context.extend(crate::state::stated_referer::conditions());
+        context.extend(crate::state::request_auth_type::conditions());
         for (key, value) in [
             (ACL_KEY, self.acl),
             (STORAGE_CLASS_KEY, self.storage_class),
@@ -670,19 +740,69 @@ impl ObjectWriteContext<'_> {
             (METADATA_DIRECTIVE_KEY, self.metadata_directive),
             (IF_MATCH_KEY, self.if_match),
             (IF_NONE_MATCH_KEY, self.if_none_match),
+            (VERSION_ID_KEY, self.version_id),
+            (BUCKET_NAMESPACE_KEY, self.bucket_namespace),
         ] {
             if let Some(value) = value {
                 context.push((key.to_string(), value.to_string()));
             }
         }
+        if let Some(tagging) = self.tagging {
+            context.extend(request_object_tag_conditions(&stated_tags(tagging)));
+        }
         context
     }
+}
+
+/// The tag set an `x-amz-tagging` header states, as the pairs it carries.
+///
+/// "The tag-set for the object. The tag-set must be encoded as URL Query parameters"
+/// (`PutObjectRequest$Tagging`), read with the runtime's own parser for that grammar — the
+/// same reading the tag set itself is built by ([`crate::state::tag_set_from_header`]), so the
+/// keys a policy is decided against are the keys the object would carry.
+fn stated_tags(tagging: &str) -> Vec<(String, String)> {
+    ::aws_smithy_schema_server::query::parse_form_urlencoded(tagging.as_bytes())
+}
+
+/// What the tag set `tags` a request STATES answers the request-object-tag keys with: one value
+/// of the multi-valued [`REQUEST_OBJECT_TAG_KEYS_KEY`] per tag key, and one member of the
+/// [`REQUEST_OBJECT_TAG_CONDITION_KEY_FAMILY`] per tag, carrying that tag's value.
+///
+/// ONE place, so a write that states its tag set in a HEADER and a tagging call that states it
+/// as a DOCUMENT answer the same keys with the same values — the two ways a request asks for a
+/// tag set.
+#[must_use]
+pub fn request_object_tag_conditions(tags: &[(String, String)]) -> Vec<(String, String)> {
+    let mut context = Vec::with_capacity(tags.len() * 2);
+    for (key, value) in tags {
+        context.push((REQUEST_OBJECT_TAG_KEYS_KEY.to_string(), key.clone()));
+        context.push((
+            format!("{REQUEST_OBJECT_TAG_CONDITION_KEY_FAMILY}{key}"),
+            value.clone(),
+        ));
+    }
+    context
 }
 
 /// The condition context a request that carries none of the write members answers with: the
 /// secure transport alone, which is what a read's own clauses are judged against.
 pub fn read_conditions() -> Vec<(String, String)> {
     ObjectWriteContext::default().conditions()
+}
+
+/// The same, for a call ADDRESSING one version of an object: the keys every request answers,
+/// plus the version the request named ([`VERSION_ID_KEY`]).
+///
+/// ONE place, so every operation that addresses a version — the read, the HEAD, the delete, the
+/// tag-set call, the copy's read of its source — answers the key with the version IT named, and
+/// a call naming none answers it with nothing.
+#[must_use]
+pub fn addressed_version_conditions(version_id: Option<&str>) -> Vec<(String, String)> {
+    ObjectWriteContext {
+        version_id,
+        ..Default::default()
+    }
+    .conditions()
 }
 
 /// Why the bucket's `policy` refuses the calling principal `action` on `resource` — the

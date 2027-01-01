@@ -193,21 +193,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // materialises it rather than reporting a policy that no longer exists.
             store.expire_deleted_policy_engines_and_policies(now);
 
-            // This route is addressed to the POLICY; the engine id in the path only
-            // routes the lookup to the engine that evaluates it. So a path that does
-            // not resolve is the modelled 404 for the POLICY, named by the `policyId`
-            // the request asked for — including when the path's engine id names no
-            // engine either, where reporting the engine instead would name a resource
-            // this route was not asked about.
-            let engine = store.policy_engines.get(&input.policy_engine_id);
-            let record = engine
-                .and_then(|engine| engine.policies.get(&input.policy_id))
+            // This route addresses a policy NESTED in the engine that evaluates it, so
+            // the engine is resolved first: a `policyEngineId` this account holds no
+            // engine under names nothing that could hold the policy, and the modelled
+            // 404 reports that ENGINE, in the sentence this plane words a missing engine
+            // in. Only once the engine resolves is an id it carries no policy under the
+            // modelled 404 for the POLICY the request asked for — including when the
+            // policy exists in ANOTHER engine.
+            let engine = store
+                .policy_engines
+                .get(&input.policy_engine_id)
                 .ok_or_else(|| {
                     GetPolicyErrorModeled::ResourceNotFoundException(
-                        crate::state::policy_not_found(&input.policy_id),
+                        crate::state::policy_engine_not_found(&input.policy_engine_id),
                     )
                 })?;
-            let fenced = engine.and_then(crate::state::policy_engine_key_fence);
+            let record = engine.policies.get(&input.policy_id).ok_or_else(|| {
+                GetPolicyErrorModeled::ResourceNotFoundException(crate::state::policy_not_found(
+                    &input.policy_id,
+                ))
+            })?;
+            let fenced = crate::state::policy_engine_key_fence(engine);
             (record.get_output(now), fenced)
         };
 

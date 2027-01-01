@@ -245,7 +245,7 @@ async fn a_reading_that_bounds_its_window_is_served_however_the_bound_is_written
         .expect("the results of the admitted query");
     assert_eq!(
         read.status, QUERY_STATUS_COMPLETE,
-        "the admitted query's run is over when the submission answered, got {:?}",
+        "the admitted query's run settles complete, got {:?}",
         read.status
     );
 }

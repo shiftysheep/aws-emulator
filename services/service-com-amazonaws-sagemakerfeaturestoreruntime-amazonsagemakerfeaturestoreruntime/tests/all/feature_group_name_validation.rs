@@ -317,7 +317,15 @@ async fn the_feature_group_name_constraint_is_the_modeled_one() {
         let text = message(&parsed);
         match verdict {
             Verdict::Accepted => assert_eq!(
-                (status, code.as_str(), parsed.get("Record").is_none()),
+                (
+                    status,
+                    code.as_str(),
+                    parsed
+                        .get("Record")
+                        .cloned()
+                        .unwrap_or(Value::Null)
+                        .is_null()
+                ),
                 (200, "", true),
                 "case {case:?}: {value:?} satisfies the modelled constraint, so GetRecord \
                  must reach the store and answer the empty result of a feature group \

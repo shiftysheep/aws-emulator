@@ -9,6 +9,12 @@
 //! first, so the order a page is cut from is a property of the instances themselves and a
 //! token stays meaningful across calls.
 //!
+//! `instanceStateFilter` filters on the instance states this service PUBLISHES, which is one
+//! state more than its model declares and is also the set a refusal of that member lists
+//! ([`crate::service::validation::published_value_sets`]): a filter naming a published state no
+//! stored instance is in reports no instance, and one naming a state the service does not
+//! publish at all is refused before this handler runs.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -173,20 +179,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one query is never read as a boundary for another.
         let query = query_fingerprint(&name_filter, &state_filter);
 
-        // How large a page this listing serves, held to the bounds the SERVICE publishes for
-        // every listing's `maxResults` and not to the ones this operation's own page-size
-        // shape declares, whose minimum understates the published one as zero
-        // ([`crate::service::validation::page_size`]). A request asking for fewer than the
-        // published minimum is refused with this service's own constraint wording rather
-        // than answered a page holding nothing.
-        let page_size =
-            crate::service::validation::page_size(input.max_results).map_err(|message| {
-                ListInstancesError::from(ListInstancesErrorModeled::ValidationException(
-                    ValidationException {
-                        message: Some(message),
-                    },
-                ))
-            })?;
+        // How large a page this listing serves, held to the bounds its own page-size shape
+        // declares ([`crate::service::validation::page_size`]): `@range(0..20)`, both ends
+        // inclusive, so a request asking for the smallest page the member admits is served a
+        // page holding nothing WITH the token that resumes it. This listing addresses no
+        // instance, so there is no address to resolve ahead of the judgement and `maxResults`
+        // keeps its traits on the boundary walk, which refuses a value outside the range
+        // before this ever runs; the call here states the same bounds for the same member, so
+        // the two cannot answer differently.
+        let page_size = crate::service::validation::page_size(
+            input.max_results,
+            crate::service::validation::INSTANCE_MAX_RESULTS,
+        )
+        .map_err(|message| {
+            ListInstancesError::from(ListInstancesErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            ))
+        })?;
 
         // Where this page resumes, read AFTER the page size so a request that also breaks a
         // published member constraint is answered about that constraint rather than as a bad
@@ -243,9 +254,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             if instances.len() >= page_size {
                 // One more record matches than fits: the token names it, so the next
-                // page resumes exactly where this one stopped. Every page this listing
-                // serves holds at least one instance, so the token a client is handed
-                // always advances.
+                // page resumes exactly where this one stopped, whatever page size the
+                // request asked for — a page holding nothing included.
                 next_token = Some(encode_page_token(&query, record.creation_seq));
                 break;
             }

@@ -69,6 +69,10 @@ impl ContainerShell {
         // the container is up until it is stopped or this run's own bound ends it, exactly as a
         // wait with no end of its own leaves it ([`Self::run_sleep`]).
         if followed.is_some() && self.wait_for(None).await {
+            // The signal arrived while this command was still outstanding, exactly as it does
+            // inside a wait: the shell was waiting on it
+            // ([`super::ContainerShell::signalled_in_wait`]).
+            self.signalled_in_wait = true;
             // "If sleep receives a signal, it shall exit with a status greater than zero" —
             // the status a signal gives a command, which is what ends this one too.
             return EXIT_SIGNAL_BASE + SIGTERM_NUMBER;

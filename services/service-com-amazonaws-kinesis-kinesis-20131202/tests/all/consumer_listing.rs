@@ -39,10 +39,10 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 use service_com_amazonaws_kinesis_kinesis_20131202::state::{
     epoch_millis, next_token_conflict_message, next_token_expired_message,
-    stream_not_active_message, stream_not_found_message, ConsumerPageToken, ShardPageToken,
-    CONSUMER_ACTIVATION_DELAY, CONSUMER_ACTIVE, CONSUMER_CREATING, INVALID_NEXT_TOKEN_MESSAGE,
-    MAX_CONSUMERS_CREATING, MAX_LIST_STREAM_CONSUMERS_LIMIT, NEXT_TOKEN_STREAM_MISMATCH_MESSAGE,
-    PAGE_TOKEN_TTL, STREAM_CREATING,
+    stream_identifier_mismatch_message, stream_not_active_message, stream_not_found_message,
+    ConsumerPageToken, ShardPageToken, CONSUMER_ACTIVATION_DELAY, CONSUMER_ACTIVE,
+    CONSUMER_CREATING, INVALID_NEXT_TOKEN_MESSAGE, MAX_CONSUMERS_CREATING,
+    MAX_LIST_STREAM_CONSUMERS_LIMIT, PAGE_TOKEN_TTL, STREAM_CREATING,
 };
 
 use crate::stream_tags::{
@@ -613,7 +613,10 @@ async fn a_next_token_that_names_no_page_is_refused() {
                 "NextToken": live.clone(),
             }),
             expected_code: "InvalidArgumentException",
-            expected_message: Some(NEXT_TOKEN_STREAM_MISMATCH_MESSAGE.to_string()),
+            expected_message: Some(stream_identifier_mismatch_message(
+                "cursor-stream",
+                &stream_arn(REGION, "cursor-stream-other"),
+            )),
         },
     ];
 

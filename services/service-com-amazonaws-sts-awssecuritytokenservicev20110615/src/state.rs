@@ -3281,6 +3281,43 @@ pub fn inherited_tag_key_collision<'a>(
         })
 }
 
+/// How AWS words the refusal of a request that marks a key transitive without passing a tag of
+/// that key.
+///
+/// Entirely fixed text: the sentence states the rule and names neither the key nor the member,
+/// so nothing of the request reaches it.
+pub const TRANSITIVE_TAG_KEY_NAMES_NO_TAG_MESSAGE: &str =
+    "The specified transitive tag key must be included in the requested tags.";
+
+/// The key `transitive_tag_keys` marks transitive that `tags` sets no tag of — `None` when
+/// every marked key names one.
+///
+/// "A list of keys for session tags that you want to set as transitive. If you set a tag key as
+/// transitive, the corresponding key and value passes to subsequent sessions in a role chain"
+/// (`AssumeRoleRequest$TransitiveTagKeys`, this service's model): what travels the chain is the
+/// tag the key CORRESPONDS to, so a key that names no tag of this request marks nothing and
+/// could set no session tag on any later session. Keys are compared without case, as every
+/// other reading of a tag key here is, because they "are not case sensitive, but case is
+/// preserved" (`AssumeRoleRequest$Tags`).
+///
+/// A cross-member rule about the REQUEST, so it is answered from the request's own two members
+/// and refused before anything is minted.
+#[must_use]
+pub fn transitive_tag_key_naming_no_tag<'a>(
+    transitive_tag_keys: Option<&'a [String]>,
+    tags: &[(String, String)],
+) -> Option<&'a str> {
+    transitive_tag_keys
+        .unwrap_or(&[])
+        .iter()
+        .map(String::as_str)
+        .find(|named| {
+            !tags
+                .iter()
+                .any(|(key, _)| key.eq_ignore_ascii_case(named))
+        })
+}
+
 /// The transitive session tags a chained mint carries FORWARD from the calling session:
 /// "If you set a tag key as transitive, the corresponding key and value passes to
 /// subsequent sessions in a role chain" (`AssumeRoleRequest$TransitiveTagKeys`, this

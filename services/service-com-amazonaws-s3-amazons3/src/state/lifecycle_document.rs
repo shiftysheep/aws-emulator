@@ -150,13 +150,14 @@ const LIFECYCLE_DOCUMENT: DocumentSchema = DocumentSchema {
 /// schema does not declare where it arrived, a container missing a required child, and bytes
 /// no XML reader can walk — is the whole of what a parsed configuration can no longer say.
 ///
-/// A TAG predicate naming no key is one exception: a tag is "a key value name pair"
-/// (`Tag`'s own documentation), so a predicate that names no key names a key of no characters
-/// — which S3 reports against the published bounds on a tag key
-/// ([`tag_key_bounds_message`]), the same refusal it answers a key the document spells empty
-/// with, rather than as a document whose shape is wrong.
+/// A tag predicate that names no `Key` element at all is covered by that, like every other
+/// container missing a child the published schema requires: the element is simply not there, so
+/// what is wrong with the document is its SHAPE. The published bounds on a tag KEY
+/// ([`tag_key_bounds_message`]) are about the key a predicate DOES state — the element spelled
+/// with no characters, or with more than the bounds admit — which is a value the schema admits
+/// and a key no object could carry, judged where the parsed predicate is read.
 ///
-/// A conjunction naming several `Prefix` elements is the other: the `And` operator applies a
+/// A conjunction naming several `Prefix` elements is the one exception: the `And` operator applies a
 /// logical AND to "two or more predicates" (`LifecycleRuleAndOperator`) and the prefix is ONE of
 /// them, so S3 reports that against the OPERATOR
 /// ([`LifecycleConfigurationRejection::AndNamesSeveralPrefixes`]) rather than as a document
@@ -164,18 +165,11 @@ const LIFECYCLE_DOCUMENT: DocumentSchema = DocumentSchema {
 /// not one.
 ///
 /// The FIRST fault in document order is what answers, as it does for every other document of
-/// this service ([`document_fault`]), so a document whose keyless predicate comes first is
-/// reported against those bounds even where a later element is misshapen too. Both are
-/// refused; which of the two faults the caller is told about is the one the document reaches
-/// first.
+/// this service ([`document_fault`]), so a document carrying two faults is reported against the
+/// one it reaches first.
 #[must_use]
 pub fn lifecycle_document_rejection(document: &[u8]) -> Option<LifecycleConfigurationRejection> {
     match document_fault(&LIFECYCLE_DOCUMENT, document)? {
-        DocumentFault::MissingRequiredChild { container, child }
-            if (container, child) == (TAG_ELEMENT, TAG_KEY_ELEMENT) =>
-        {
-            None
-        }
         DocumentFault::RepeatedChild { container, child }
             if (container, child) == (AND_ELEMENT, PREFIX_ELEMENT) =>
         {
@@ -184,11 +178,6 @@ pub fn lifecycle_document_rejection(document: &[u8]) -> Option<LifecycleConfigur
         _ => Some(LifecycleConfigurationRejection::MalformedDocument),
     }
 }
-
-/// The element a tag predicate arrives in, and the element its KEY arrives in: the `Tag`
-/// shape and its `Key` member, under their own declared names.
-const TAG_ELEMENT: &str = "Tag";
-const TAG_KEY_ELEMENT: &str = "Key";
 
 /// The element a filter's conjunction arrives in, and the element a key prefix arrives in:
 /// `LifecycleRuleFilter$And` and the `Prefix` of that operator, under their own declared names.

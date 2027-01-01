@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteGrant
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteGrant`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteGrant::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Records the deletion of one stored grant in [`crate::state`]: the record moves to the
+//! terminal `DELETED` status and carries the reason the request stated, so a later
+//! `GetGrant` reports that deletion rather than nothing — the same shape the license
+//! slice holds a deleted license in.
 //!
 //! ## Shape of an operation
 //!
@@ -162,18 +157,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteGrant` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteGrantErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteGrant"))
+        // `GrantArn` and `Version` are both `@required`, the ARN carries a modelled
+        // pattern and `StatusReason` a modelled length and pattern, so a request that
+        // omits either or spells one of them some other way is already refused before
+        // this runs.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
+        let mut store = state.lock();
+
+        // An ARN that names no stored grant is a refusal about the ARN the request
+        // supplied, which this service answers in the modelled `ValidationException`
+        // for the grant surface — the same sentence `GetGrant` states for one.
+        let grant = store
+            .grant(&input.grant_arn)
+            .ok_or_else(|| not_found(&input.grant_arn))?;
+
+        // `Version` is "the current version of the grant", so the delete is applied to
+        // the version the caller still believes the record is at: a stale version names
+        // a state this grant is no longer in, which is refused in the sentence this
+        // service states for a grant ARN that names no such grant — over the ARN
+        // exactly as the request supplied it, disclosing nothing about the record.
+        if input.version != grant.version {
+            return Err(stale_version(&input.grant_arn));
+        }
+
+        // A grant already in the terminal status is in the state this call asks for, so
+        // the repeat of an accepted delete reports it and changes nothing.
+        let recorded = store
+            .record_grant_deletion(&input.grant_arn, input.status_reason)
+            .ok_or_else(|| not_found(&input.grant_arn))?;
+
+        crate::state::record_mutation(Self::NAME, &input.grant_arn, ctx.parts());
+        Ok(DeleteGrantOutput {
+            grant_arn: Some(recorded.arn),
+            status: Some(recorded.status),
+            version: Some(recorded.version),
+        })
     }
+}
+
+/// The modelled server error for a store this handler cannot reach.
+fn store_unavailable() -> DeleteGrantError {
+    DeleteGrantErrorModeled::ServerInternalException(ServerInternalException {
+        message: Some("the license store is unavailable".to_string()),
+    })
+    .into()
+}
+
+/// The modelled 400 this service answers for a `GrantArn` naming a grant it cannot
+/// resolve: the sentence every ARN-bearing parameter of the grant surface states,
+/// carrying the ARN exactly as the request supplied it.
+fn not_found(arn: &str) -> DeleteGrantError {
+    DeleteGrantErrorModeled::ValidationException(ValidationException {
+        message: Some(crate::state::invalid_grant_arn_message(arn)),
+    })
+    .into()
+}
+
+/// The modelled 400 for a `Version` that is not the one the record is at: the pair
+/// names no grant, which is the same sentence over the same ARN, answered under the
+/// class a refused parameter VALUE is answered in — exactly as `GetGrant` answers an
+/// unresolvable pair.
+fn stale_version(arn: &str) -> DeleteGrantError {
+    DeleteGrantErrorModeled::InvalidParameterValueException(InvalidParameterValueException {
+        message: Some(crate::state::invalid_grant_arn_message(arn)),
+    })
+    .into()
 }

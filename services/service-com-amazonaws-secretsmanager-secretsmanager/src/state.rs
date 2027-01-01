@@ -2745,9 +2745,8 @@ pub struct SecretVersion {
     /// version stored while the secret named no key at all.
     ///
     /// It is the version's OWN, not the secret's: pointing a secret at another key
-    /// moves only the versions carrying the staging labels the service itself moves
-    /// ([`Secret::staged_version_ids`]), so a version outside them stays under — and
-    /// goes on reporting — the key that holds it.
+    /// decides the key every version stored FROM THEN ON is encrypted under, and leaves
+    /// every version already stored under — and reporting — the key that holds it.
     pub kms_key_id: Option<String>,
 }
 
@@ -2793,15 +2792,6 @@ impl SecretVersion {
                 .cloned(),
         );
         ordered
-    }
-
-    /// Whether this version carries a staging label the service itself moves,
-    /// which is what makes it one of the versions a change of the secret's
-    /// `KmsKeyId` covers.
-    pub fn is_staged(&self) -> bool {
-        self.version_stages
-            .iter()
-            .any(|held| is_reserved_stage(held))
     }
 
     /// The KMS keys this version's value is encrypted under, which is what
@@ -3139,31 +3129,6 @@ impl Secret {
         self.versions.iter().find(|v| v.version_id == version_id)
     }
 
-    /// The ids of the versions carrying a staging label the service itself moves —
-    /// the versions a change of this secret's key covers: "the KMS key that Secrets
-    /// Manager uses to encrypt new secret versions as well as any existing versions
-    /// with the staging labels AWSCURRENT, AWSPENDING, or AWSPREVIOUS"
-    /// (`UpdateSecretRequest$KmsKeyId`, this service's Smithy model).
-    pub fn staged_version_ids(&self) -> Vec<String> {
-        self.versions
-            .iter()
-            .filter(|version| version.is_staged())
-            .map(|version| version.version_id.clone())
-            .collect()
-    }
-
-    /// Record that the versions `version_ids` name are now held under the key
-    /// `kms_key_id` names, in the form the request that pointed the secret at it
-    /// gave — which is what each of them reports as its `KmsKeyIds`. A version that
-    /// has since gone is left alone.
-    pub fn rekey_versions(&mut self, version_ids: &[String], kms_key_id: Option<&str>) {
-        for version in &mut self.versions {
-            if version_ids.contains(&version.version_id) {
-                version.kms_key_id = kms_key_id.map(str::to_string);
-            }
-        }
-    }
-
     /// Record that the value of the version `version_id` was retrieved at `at`.
     ///
     /// `LastAccessedDate` is "the date that the secret was last accessed in the
@@ -3228,41 +3193,6 @@ impl Secret {
         match self.version_with_stage(STAGE_CURRENT) {
             Some(version) => version.value.states_field_value(field, candidate),
             None => Some(false),
-        }
-    }
-
-    /// The stored value of every version that carries one of the staging labels
-    /// the service itself moves, by version id.
-    ///
-    /// These are the versions a change of the secret's key moves to that key:
-    /// `KmsKeyId` is "the KMS key that Secrets Manager uses to encrypt new
-    /// secret versions as well as any existing versions with the staging labels
-    /// AWSCURRENT, AWSPENDING, or AWSPREVIOUS" (`UpdateSecretRequest$KmsKeyId`,
-    /// this service's Smithy model) — a deprecated version carries none of them
-    /// and keeps the key it was sealed under.
-    pub fn staged_version_values(&self) -> Vec<(String, envelope::StoredValue)> {
-        self.versions
-            .iter()
-            .filter(|version| version.is_staged())
-            .map(|version| (version.version_id.clone(), version.value.clone()))
-            .collect()
-    }
-
-    /// Replace the stored value of the version `version_id` with `value`, the
-    /// same plaintext sealed under the key the secret is now on.
-    ///
-    /// Only a re-encryption reaches here: a version's VALUE is never otherwise
-    /// modified ("You can't modify an existing version, you can only create a
-    /// new version", `UpdateSecret`, this service's Smithy model), so what this
-    /// changes is the key the bytes are held under and nothing a caller reads.
-    /// A version that has since gone is left alone.
-    pub fn reseal_version(&mut self, version_id: &str, value: envelope::StoredValue) {
-        if let Some(version) = self
-            .versions
-            .iter_mut()
-            .find(|version| version.version_id == version_id)
-        {
-            version.value = value;
         }
     }
 

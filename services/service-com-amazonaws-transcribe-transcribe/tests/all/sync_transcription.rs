@@ -100,7 +100,11 @@ fn wave(sample_rate: u32, channels: u16, seconds: f64) -> Vec<u8> {
 /// the row past the published ceiling is expressed. The layout is the FLAC format's own:
 /// the `fLaC` marker, a last-metadata-block header for a 34-byte `STREAMINFO`, and that
 /// block's packed rate / channel / bit-depth / sample-count field.
-fn flac(sample_rate: u32, seconds: f64) -> Vec<u8> {
+///
+/// `pub(crate)`: the suite over a declared rate the media contradicts
+/// (`crate::declared_sample_rate_mismatch`) reads a rate out of this very container
+/// rather than keeping a second writer of it.
+pub(crate) fn flac(sample_rate: u32, seconds: f64) -> Vec<u8> {
     let mut file = Vec::new();
     file.extend_from_slice(b"fLaC");
     file.extend_from_slice(&[0x80, 0x00, 0x00, 0x22]);

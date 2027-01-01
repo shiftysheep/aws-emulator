@@ -141,6 +141,62 @@ pub(crate) async fn lambda_in(
     }
 }
 
+/// Describe `function` as `description` and wait for that update to settle, which is what gives
+/// a following `PublishVersion` a snapshot of its own to freeze.
+///
+/// "Lambda doesn't publish a version if the function's configuration and code haven't changed
+/// since the last version", and what that rule compares is the FUNCTION's own code and
+/// configuration: a description the publish REQUEST states overrides only the description of a
+/// version the call publishes, so it cannot make an unchanged function publishable. The settle is
+/// WAITED FOR by looking at the function's own `LastUpdateStatus`, never by sleeping out a span,
+/// because "During this time, you can't modify the function".
+///
+/// `pub(crate)` for the same reason as [`lambda`]: more than one suite of this target needs a
+/// second version of one function.
+pub(crate) async fn describe_function(
+    router: &MultiServiceRouter,
+    case: &str,
+    function: &str,
+    description: &str,
+) {
+    /// How long a settle may take before the wait gives up — generous, because only the
+    /// CONDITION matters here.
+    const SETTLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
+    /// How long to wait between two looks at the function.
+    const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(25);
+
+    let uri = format!("/2015-03-31/functions/{function}/configuration");
+    let described = lambda(
+        router,
+        "PUT",
+        &uri,
+        &serde_json::to_vec(&json!({ "Description": description }))
+            .expect("the request body serializes"),
+        &[],
+    )
+    .await;
+    assert!(
+        (200..300).contains(&described.status),
+        "case {case:?}: expected UpdateFunctionConfiguration on {function} to succeed, got {} \
+         with {}",
+        described.status,
+        described.body
+    );
+    let giving_up = std::time::Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let reported = lambda(router, "GET", &uri, &[], &[]).await;
+        if reported.body.get("LastUpdateStatus").and_then(Value::as_str) == Some("Successful") {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < giving_up,
+            "case {case:?}: AWS Lambda never settled the update of {function}, last {}",
+            reported.body
+        );
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
+
 /// A .zip deployment package holding `source` as the one entry `file` names, written in memory
 /// with the maintained `zip` implementation the way a caller uploads one.
 ///

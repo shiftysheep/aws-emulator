@@ -222,12 +222,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_parameter(refusal));
         }
 
+        // The `DurableExecutionArn` is the handle this call is ADDRESSED to, and whether it is a
+        // handle of this endpoint at all is settled on the value alone — no lookup, no state
+        // (`crate::state::unaddressable_durable_execution_arn`). A request whose handle
+        // addresses nothing here identifies no execution for any token to be the checkpoint
+        // state of, so the handle is what is named first, before the opaque token beside it is
+        // examined. Whether a handle that DOES address something here resolves to a held
+        // execution is a question about the store and is answered below, after the token.
+        if let Some(failure) =
+            crate::state::unaddressable_durable_execution_arn(&input.durable_execution_arn)
+        {
+            return Err(invalid_parameter(failure.into_message()));
+        }
+
         // "A unique token that identifies the current checkpoint state": the token is OPAQUE
         // — a caller only ever sends back one this service handed it — so a value that is not
         // the encoding of a token this service mints identifies no checkpoint state of any
-        // execution, whatever the request's `DurableExecutionArn` names. That is settled on
-        // the REQUEST, so it is answered before the execution is resolved, and with the
-        // token's own refusal rather than with a not-found of the execution
+        // execution, whatever execution the request's `DurableExecutionArn` addresses. That is
+        // settled on the REQUEST, so it is answered before the execution is looked up, and with
+        // the token's own refusal rather than with a not-found of the execution
         // (`crate::state::checkpoint_token_has_minted_form`). It follows the MODELLED
         // constraints above, which the boundary walk would have answered ahead of this
         // handler had it reached them.

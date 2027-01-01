@@ -8,9 +8,10 @@
 //! ([`super::ec2_cache_node_interfaces`]) — and the name AWS gives such a node
 //! (`Endpoint$Address`, "the DNS hostname of the cache node") is a record of that VPC's own DNS.
 //! This module is that DNS: which names there are, and which address each stands for. Every cache
-//! this emulator serves PUBLISHES the pair its own socket accepts connections at
-//! ([`super::announced_addresses`]), because a client dials exactly what it was handed and no
-//! resolver such a client has answers a name this service composed — and the names below stand all
+//! this emulator serves PUBLISHES an address of its own carrying the port its engine accepts
+//! connections on ([`super::announced_addresses`], [`super::cache_data_plane`]), because a client
+//! dials exactly what it was handed and no resolver such a client has answers a name this service
+//! composed — and the names below stand all
 //! the same, for the client INSIDE the VPC that resolves one: each is recorded as an address the
 //! very plane that endpoint was published at answers, so the name it resolves there and the pair
 //! the control plane published lead to one node.

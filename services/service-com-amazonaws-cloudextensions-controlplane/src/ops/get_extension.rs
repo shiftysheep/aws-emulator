@@ -177,7 +177,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // out of a published, immutable set, so an identifier that set does not hold names
         // no extension whatever its spelling.
         if let Some(refusal) = crate::state::field_refusal(vec![
-            crate::state::EXTENSION_VERSION.violation_in(input.extension_version.as_deref())
+            crate::state::EXTENSION_VERSION.violations_in(input.extension_version.as_deref())
         ]) {
             return Err(GetExtensionErrorModeled::ValidationException(refusal).into());
         }

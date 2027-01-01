@@ -18,11 +18,9 @@
 //! shortening that constant fails this suite instead of silently making the transient
 //! status a race.
 //!
-//! The CREATION of a stream is the one asynchronous change this rule does not cover: every
-//! call a client makes next is refused until it settles, so the emulator owes it a span
-//! SHORTER than the call a client reads the stream back with
-//! (`state::CREATION_SETTLE_DELAY`). What a create leaves behind, and what the client's own
-//! next call then finds, is the sibling suite `created_stream_settles_for_its_client`.
+//! The CREATION of a stream is owed the same span by the same clock; what a create leaves
+//! behind, and what a client that acts inside that window is answered, is the sibling suite
+//! `created_stream_settles_for_its_client`.
 //!
 //! The harness (`Emulator`, `at`, `error_code`, `PAST_THE_TRANSITION`) is the lifecycle
 //! suite's, and the CMK fixture the start-encryption suite's: one copy of each.

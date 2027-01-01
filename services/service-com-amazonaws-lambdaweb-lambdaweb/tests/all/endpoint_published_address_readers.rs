@@ -5,11 +5,11 @@
 //!
 //! RULE: `domainName` is "the domain name assigned to the endpoint" (source:
 //! `smithy_query(query="shape", shape="DomainName,FunctionEndpointSummary")`), and the value a
-//! service publishes for a resource it serves on a listener of its own is the name A CLIENT
-//! DIALS — so every operation of this service that reports an endpoint reports the one name
-//! this emulator answers that endpoint under, and a client that reads it off ANY of them and
-//! dials the listener kept beside it is served that endpoint's own decision. A name is
-//! per-endpoint, so two endpoints of one function never publish one name and each applies its
+//! service publishes for a resource it serves on a listener of its own is the address A CLIENT
+//! DIALS — so every operation of this service that reports an endpoint reports the one address
+//! this emulator answers that endpoint at, and a client that reads it off ANY of them and
+//! dials it is served that endpoint's own decision. An address is
+//! per-endpoint, so two endpoints of one function never publish one address and each applies its
 //! OWN endpoint's `authType`.
 //!
 //! The suites beside this one drive the address a CREATE and `GetWebFunctionEndpoint`
@@ -19,7 +19,7 @@
 
 use serde_json::{json, Value};
 
-use service_com_amazonaws_lambdaweb_lambdaweb::state::is_a_published_endpoint_domain;
+use service_com_amazonaws_lambdaweb_lambdaweb::state::is_a_served_endpoint_address;
 
 use super::endpoint_data_plane::{
     body_on_the_wire, dial_request, dialable_authority, forbidden_page, header_on_the_wire,
@@ -80,13 +80,13 @@ fn regional_domain_name(endpoint: &Value) -> String {
         .to_string()
 }
 
-/// RULE: every operation that reports an endpoint publishes the ONE name this emulator
-/// answers that endpoint under, and a client that reads the name off any of them and dials the
+/// RULE: every operation that reports an endpoint publishes the ONE address this emulator
+/// answers that endpoint at, and a client that reads it off any of them and dials the
 /// endpoint is served that endpoint's own decision — the `403 Forbidden` page naming the
 /// response it is
 /// where the endpoint's `authType` admits no unsigned request, and the same answer a signed
 /// request gets where it refuses nothing of its own. Two endpoints of one function publish two
-/// names, each applying its own `authType`.
+/// addresses, each applying its own `authType`.
 #[tokio::test]
 async fn every_endpoint_reader_publishes_the_address_its_endpoint_is_answered_at() {
     let emulator = Emulator::new();
@@ -108,8 +108,8 @@ async fn every_endpoint_reader_publishes_the_address_its_endpoint_is_answered_at
         },
     ];
 
-    // The name each row's endpoint was published under, as every reader of it reported it,
-    // with the address that name is served at beside it.
+    // The address each row's endpoint was published at, as every reader of it reported it,
+    // with the listener it is served on beside it.
     let mut published: Vec<(&str, bool, String, String)> = Vec::new();
     for row in &rows {
         let EndpointRow {
@@ -189,9 +189,9 @@ async fn every_endpoint_reader_publishes_the_address_its_endpoint_is_answered_at
         ];
         for (reader, address) in &readers {
             assert!(
-                is_a_published_endpoint_domain(address),
-                "case {case:?}: {reader} must publish a name of the modelled form this \
-                 emulator answers the endpoint under, got {address:?}"
+                is_a_served_endpoint_address(address),
+                "case {case:?}: {reader} must publish an address this \
+                 emulator answers the endpoint at, got {address:?}"
             );
             assert_eq!(
                 address, &created_address,
@@ -203,20 +203,20 @@ async fn every_endpoint_reader_publishes_the_address_its_endpoint_is_answered_at
             case,
             refuses_unsigned,
             created_address,
-            // The ADDRESS the store holds beside that name: the endpoint's own listener, what
-            // a client of this emulator opens its connection to.
+            // The listener the store holds for that endpoint, which is the address published
+            // above: what a client of this emulator opens its connection to.
             dialable_authority(&emulator, function_name, endpoint_name),
         ));
     }
 
-    // A name belongs to ONE endpoint, so the two endpoints of this function are
-    // published under two of them.
+    // An address belongs to ONE endpoint, so the two endpoints of this function are
+    // published at two of them.
     assert_ne!(
         published[0].2, published[1].2,
-        "two endpoints of one function must publish two names, got {published:?}"
+        "two endpoints of one function must publish two addresses, got {published:?}"
     );
 
-    // A client that followed the published name and dialled the endpoint is served that
+    // A client that followed the published address and dialled the endpoint is served that
     // endpoint's own decision, over a real socket.
     for (case, refuses_unsigned, address, dialled_at) in &published {
         let unsigned = dial_request(dialled_at, address, "GET", "/", "").await;

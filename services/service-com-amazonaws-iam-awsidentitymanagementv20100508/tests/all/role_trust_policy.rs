@@ -384,22 +384,24 @@ async fn a_trust_policy_that_is_not_a_json_policy_is_refused() {
 /// service that depends on the service-linked role can modify or delete the role on
 /// your behalf" — so a caller's update of such a role's trust policy is refused with
 /// the modelled `UnmodifiableEntityException` (HTTP 400) and the role keeps the trust
-/// policy the service's own role carries. The protection is about the ROLE, so it holds
-/// both for one this account created through `CreateServiceLinkedRole` and for one a
-/// service keeps provisioned under its published name, which `GetRole` reports without
-/// the account creating anything.
+/// policy its service's role carries. The protection follows the role's PATH, so it holds
+/// for every role the account holds under the reserved service-linked role path, whichever
+/// service provisioned it.
 #[tokio::test]
 async fn updating_a_service_linked_roles_trust_policy_is_refused() {
     let router = router();
 
-    // Rows spanning the service the role is linked to, and HOW the role came to be: the
-    // first three are created by this account, the last two are names AWS publishes that
-    // nothing here created (source: `state::PUBLISHED_SERVICE_LINKED_ROLE_NAMES`, the
-    // catalog `tests/all/service_provisioned_roles.rs` pins).
+    // Rows spanning the service the role is linked to: a two-label principal, a
+    // three-label one, a service whose role takes a custom suffix, and a service whose
+    // published name is nothing like its principal's label (source:
+    // `state::PUBLISHED_SERVICE_LINKED_ROLE_NAMES`, the catalog
+    // `tests/all/service_provisioned_roles.rs` pins).
     let principals = [
         "ecs.amazonaws.com",
         "elasticbeanstalk.amazonaws.com",
         "autoscaling.amazonaws.com",
+        "backup.amazonaws.com",
+        "reports.backup.amazonaws.com",
     ];
     let mut roles: Vec<String> = Vec::new();
     for principal in principals {
@@ -415,8 +417,6 @@ async fn updating_a_service_linked_roles_trust_policy_is_refused() {
         );
         roles.push(element(&created, "RoleName"));
     }
-    roles.push("AWSServiceRoleForBackup".to_string());
-    roles.push("AWSServiceRoleForECS".to_string());
 
     for role_name in roles {
         let held = reported_trust_policy(&router, &role_name).await;

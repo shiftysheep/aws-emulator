@@ -295,6 +295,12 @@ async fn a_modification_that_names_a_pool_twice_is_refused_and_leaves_the_fleet_
             "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId",
             template_id.clone(),
         ));
+        // "You must specify a value, otherwise the request fails"
+        // (`FleetLaunchTemplateSpecification$Version`).
+        created.push(c(
+            "LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version",
+            "$Default",
+        ));
         created.push(c("LaunchTemplateConfigs.1.Overrides.1.InstanceType", PLAIN_TYPE));
         let (status, body) = call(&router, REGION, "RequestSpotFleet", &created).await;
         assert_eq!(
@@ -313,6 +319,10 @@ async fn a_modification_that_names_a_pool_twice_is_refused_and_leaves_the_fleet_
             p(
                 "LaunchTemplateConfig.1.LaunchTemplateSpecification.LaunchTemplateId",
                 template_id.clone(),
+            ),
+            p(
+                "LaunchTemplateConfig.1.LaunchTemplateSpecification.Version",
+                "$Default",
             ),
         ];
         for position in 1..=row.overrides {

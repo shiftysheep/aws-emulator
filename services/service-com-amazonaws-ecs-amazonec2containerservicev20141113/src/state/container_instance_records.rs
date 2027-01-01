@@ -64,6 +64,16 @@ pub struct ContainerInstanceRecord {
     /// the agent connected and only a read past this instant reports it gone
     /// ([`ec2_capacity::AGENT_CONNECTION_TIMEOUT`]).
     pub agent_connection_lost_due_at: Option<SystemTime>,
+    /// Whether the stop the tasks of this registration were owed when its MACHINE went has
+    /// already been taken ([`ec2_capacity::apply_departures`]).
+    ///
+    /// A machine that is no longer running is running none of the containers placed on it, so
+    /// the tasks placed on this registration stop when that machine goes — once, at the
+    /// instant that stop fell due, whatever status the registration itself is in. This is what
+    /// says it has been taken, so a later pass does not look for those tasks again. Cleared
+    /// when the agent reports in again, because a machine that is running again can be
+    /// placed on again and owes a stop of its own when it next goes.
+    pub host_departure_applied: bool,
     /// `totalResources`, as the agent reported it at registration —
     /// `ContainerInstance$registeredResources` is "the amount of each resource that was
     /// available on the container instance when the container agent registered it".

@@ -208,6 +208,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // A creation that names a `DataAccessRoleArn` asks Comprehend to ACT AS that role
+        // when it reads the custom model behind the endpoint, which is the IAM action
+        // `iam:PassRole` performed on the ROLE rather than any action this service
+        // publishes: a caller that may create an endpoint but holds no such grant is
+        // refused with the AWS-common `AccessDeniedException` and NO endpoint is created
+        // (`crate::service::pass_role`). A creation that names no role hands nothing over,
+        // so nothing is asked for it.
+        if let Some(role_arn) = input.data_access_role_arn.as_deref() {
+            if let Some(refusal) =
+                crate::service::pass_role::data_access_role_denial(&*self.engine, ctx, role_arn)
+            {
+                return Err(crate::scaffolded::Scaffolded::access_denied(refusal));
+            }
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateEndpointErrorModeled::InternalServerException(InternalServerException {
                 message: Some("The service store is unavailable. Retry your request.".to_string()),

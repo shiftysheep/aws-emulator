@@ -32,7 +32,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::account_wide_read_authorization::{ec2_as, element, emulator, ACCOUNT_KEY_ID, REGION};
 use super::denied_launch_probe_encoded_message::{assumed, role_with, sentence_and_blob};
-use super::ec2_query::{elements, error_code, error_message};
+use super::ec2_query::{assert_refusal_pointer, elements, error_code, error_message};
 
 /// EC2's error code for a caller that may not perform the action it asked for.
 const UNAUTHORIZED_OPERATION: &str = "UnauthorizedOperation";
@@ -228,22 +228,23 @@ async fn assert_launch(
                 launch.options
             );
             // A refusal of a launch hands the caller an encoded authorization failure
-            // message, so the sentence under test is what precedes the blob.
+            // message, so what precedes the blob is the statement of the decision and the
+            // pointer at the record of it.
             let (sentence, _) = sentence_and_blob(case, &error_message(&body));
             let reason = if launch.expect == Expect::ExplicitDeny {
                 explicit_deny()
             } else {
                 no_allow()
             };
-            assert_eq!(
-                sentence,
-                format!(
+            assert_refusal_pointer(
+                case,
+                &sentence,
+                &format!(
                     "{NOT_AUTHORIZED_SENTENCE} User: {principal} is not authorized to perform: \
                      {LAUNCH_ACTION} on resource: {} {reason}.",
                     instance_resource()
                 ),
-                "case {case:?} / {:?}: expected IAM's refusal wording, got {body}",
-                launch.options
+                REGION,
             );
             let after = instance_ids(router, case).await;
             assert_eq!(

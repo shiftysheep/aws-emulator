@@ -12,9 +12,10 @@
 //! `DatabaseName` is optional: with one, only that database's functions are listed; without
 //! one, "functions from all the databases across the catalog will be returned". `Pattern` is
 //! "an optional function-name pattern string that filters the function definitions returned",
-//! matched against the WHOLE function name through the ONE pattern language every listing of
-//! this catalog shares ([`crate::state::compile_name_pattern`]), and `FunctionType` narrows the
-//! listing to the functions of that type.
+//! read as a REGULAR EXPRESSION exactly as written and matched against each function name
+//! ([`crate::state::compile_function_name_pattern`]) — so a value that is no expression is
+//! refused rather than applied — and `FunctionType` narrows the listing to the functions of
+//! that type.
 //!
 //! A read, so nothing is written. The page is cut out of that enumeration and resumed against
 //! an opaque token this store minted for THIS listing ([`crate::state::pagination`]).
@@ -177,6 +178,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // A `MaxResults` above the largest page the catalog's getters serve is refused where the
+        // validating walk would have refused one outside the member's modelled range: BEFORE
+        // anything else is read, as the cross-service `ValidationException` naming the member and
+        // the bound, exactly as the sibling table listing refuses it
+        // (`crate::ops::get_tables::MAX_PAGE_SIZE`, the bound recorded at that getter; both
+        // members target `CatalogGetterPageSize`). The member carries `skip_validation` because
+        // this listing serves a page size the modelled range rules out, so the range it does
+        // enforce is applied here.
+        if let Some(requested) = input.max_results {
+            if requested > crate::ops::get_tables::MAX_PAGE_SIZE {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::messages::page_size_above_maximum(
+                        crate::ops::get_tables::MAX_RESULTS_MEMBER,
+                        requested,
+                        crate::ops::get_tables::MAX_PAGE_SIZE,
+                    ),
+                ));
+            }
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetUserDefinedFunctionsErrorModeled::InternalServiceException(
                 InternalServiceException {
@@ -195,17 +215,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(catalog_refused(refusal));
         }
         // "An optional function-name pattern string that filters the function definitions
-        // returned": a value that is no pattern at all is refused rather than silently selecting
-        // nothing.
-        let filter = match crate::state::compile_name_pattern(&input.pattern) {
+        // returned", read as the regular expression it is written as: a value that is no
+        // expression is no filter, so it is refused with the statement the COMPILE made about it
+        // rather than silently selecting nothing or everything
+        // (`crate::state::compile_function_name_pattern`).
+        let filter = match crate::state::compile_function_name_pattern(&input.pattern) {
             Ok(matcher) => matcher,
-            Err(fault) => {
-                let stated = fault.alternative();
-                let message = crate::state::messages::expression_syntax_fault(stated)
-                    .unwrap_or_else(|| crate::state::messages::expression_not_matchable(stated));
+            Err(stated) => {
                 return Err(GetUserDefinedFunctionsErrorModeled::InvalidInputException(
                     InvalidInputException {
-                        message: Some(message),
+                        message: Some(crate::state::messages::invalid_function_name_pattern(
+                            &stated,
+                        )),
                         from_federation_source: None,
                     },
                 )
@@ -281,7 +302,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // first enumerated position strictly after it — which stays correct across functions
         // created or deleted between two calls. A value this store did not mint for this listing
         // names no position and is refused.
-        let mut listing_page_size = input.max_results;
+        //
+        // "The maximum number of functions to return in one response": this listing does not hold
+        // the member to the range its modelled type declares, so a request asking for no positive
+        // number of functions states no page size of its own and is served the default page
+        // ([`DEFAULT_PAGE_SIZE`]) rather than refused; one above that range and up to the bound
+        // the catalog's getters enforce is served as asked.
+        let mut listing_page_size = input.max_results.filter(|size| *size > 0);
         let start = match input.next_token.as_deref() {
             Some(token) => {
                 let Some(position) =

@@ -18,7 +18,7 @@
 //!   (`421`), so the address is answered only while a read of the endpoint publishes it;
 //! * an endpoint whose `TlsPolicy` is `REQUIRED` or `FIPS` takes no envelope in the clear
 //!   (`530`), and one whose policy is `OPTIONAL` does, which is the one `TlsPolicy` value
-//!   "under which no sender is refused for the TLS it offers" ([`super::DEFAULT_TLS_POLICY`]);
+//!   "under which no sender is refused for the TLS it offers" ([`super::TLS_POLICY_OPTIONAL`]);
 //! * an `AUTH` endpoint takes no envelope from an unauthenticated sender (`530`), and admits
 //!   one whose user name is the `IngressPointId` and whose password is the `SmtpPassword` the
 //!   endpoint was created with ([`super::IngressPointRecord::smtp_password_admits`]) — compared
@@ -415,8 +415,8 @@ fn endpoint_facts(
             .unwrap_or_else(|| endpoint.ingress_point_id.clone()),
         // `TlsPolicy` `REQUIRED` and `FIPS` are the two values under which a sender IS refused
         // for the TLS it offers; `OPTIONAL` is the one that refuses nobody (see
-        // [`super::DEFAULT_TLS_POLICY`]).
-        requires_tls: endpoint.tls_policy != DEFAULT_TLS_POLICY,
+        // [`super::TLS_POLICY_OPTIONAL`]).
+        requires_tls: endpoint.tls_policy != TLS_POLICY_OPTIONAL,
         authenticates_senders: endpoint.authenticates_senders(),
     })
 }

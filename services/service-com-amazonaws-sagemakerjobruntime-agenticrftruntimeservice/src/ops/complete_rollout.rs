@@ -92,19 +92,24 @@
 //!   absent for the account, as the reward submission that only reads one is. `Status` is
 //!   optional and asks for `ready` when it is omitted.
 //!
-//! The lifecycle runs forwards once ([`crate::state::TrajectoryStatus::admits`]), so every
+//! The lifecycle runs forwards once ([`crate::state::TrajectoryStatus::admits`]), so a
 //! later seal is refused with the one sentence the lifecycle words such a refusal with
 //! ([`crate::state::seal_refusal_message`]) — including a seal asking for the status the
 //! trajectory already holds, and a seal that would make a trajectory the platform already
-//! failed eligible again, which is answered by naming that termination. The `ClientToken`
-//! this operation binds — "a unique, case-sensitive identifier that you provide to ensure
-//! the idempotency of the request" — does not exempt a later seal from that: the identifier
-//! is recorded with the seal it was made under, and a call repeating it still asks a
-//! trajectory that has already taken its transition to take it again, which is the one
-//! thing the lifecycle does not admit, so it is refused exactly as every other later seal
-//! is. Such a refusal is reported through the class the shared admission puts a refusal by
-//! the trajectory's own status in — the modelled 400 `ValidationException`
-//! ([`crate::state::admit_lifecycle_transition`]).
+//! failed eligible again, which is answered by naming that termination. Such a refusal is
+//! reported through the class the shared admission puts a refusal by the trajectory's own
+//! status in — the modelled 400 `ValidationException`
+//! ([`crate::state::admit_lifecycle_call`]).
+//!
+//! The one later call that is NOT refused is the RETRY of the seal the trajectory holds. The
+//! `ClientToken` this operation binds — "a unique, case-sensitive identifier that you
+//! provide to ensure the idempotency of the request" — is recorded with the seal it was made
+//! under, and a call carrying that same identifier and asking for the terminal status that
+//! seal established asks for exactly the state the trajectory is already in: it is answered
+//! with the success its own earlier attempt earned and writes nothing, which is what the
+//! identifier is bound for. A seal carrying no identifier, carrying another one, or carrying
+//! the recorded one while asking for the OTHER terminal status asks for an effect this
+//! trajectory does not hold and is refused like every other later seal.
 //!
 //! How the call ADDRESSES the job is settled before any of that, by the one reading of an
 //! input ARN this data plane performs ([`crate::state::unservable_job_arn_message`], reached
@@ -332,20 +337,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             || None,
             |trajectory, now| {
                 // One lifecycle, one predicate: a trajectory already in a terminal status
-                // cannot be sealed again, not even with the status it already holds and not
-                // under the identifier the seal it holds was made under — the mark is a
-                // TRANSITION of the trajectory, so every later one asks for a transition
-                // already taken and is refused as one. Such a call is refused by the
-                // trajectory's own state rather than by anything it carries, so it is
-                // answered through the class the shared admission puts that refusal in, with
-                // the sentence a SEAL states it with.
+                // cannot be sealed again, not even with the status it already holds — the
+                // mark is a TRANSITION of the trajectory, so a later one asks for a
+                // transition already taken. Such a call is refused by the trajectory's own
+                // state rather than by anything it carries, so it is answered through the
+                // class the shared admission puts that refusal in, with the sentence a SEAL
+                // states it with.
+                //
+                // The one call that is not a later seal is the RETRY of the seal this
+                // trajectory holds: `ClientToken` is "a unique, case-sensitive identifier
+                // that you provide to ensure the idempotency of the request", it is recorded
+                // with the seal it was made under, and a call carrying it that asks for the
+                // terminal status that seal established asks for exactly what the trajectory
+                // already holds. It is answered with the success its own earlier attempt
+                // earned and writes nothing. A seal carrying no identifier, another
+                // identifier, or the recorded identifier with the OTHER terminal status asks
+                // for an effect this trajectory does not hold and is refused as every other
+                // later seal is.
                 let target = requested.lifecycle_status();
                 let current = trajectory.status;
+                let retries_the_recorded_seal = crate::state::repeats_recorded_identifier(
+                    trajectory.complete_rollout_token.as_deref(),
+                    input.client_token.as_deref(),
+                ) && trajectory.completion_status == Some(requested);
 
-                crate::state::admit_lifecycle_transition(current, target, || {
-                    crate::state::seal_refusal_message(&input.trajectory_id, target, current)
-                })
+                let admitted = crate::state::admit_lifecycle_call(
+                    current,
+                    target,
+                    retries_the_recorded_seal,
+                    || crate::state::seal_refusal_message(&input.trajectory_id, target, current),
+                )
                 .map_err(|refused| validation(refused.into_message()))?;
+                if admitted == crate::state::LifecycleCall::Replay {
+                    return Ok(CompleteRolloutOutput {});
+                }
 
                 trajectory.status = target;
                 trajectory.completion_status = Some(requested);

@@ -23,12 +23,9 @@
 //! workspace's entities for the id as a parent, and a workspace's
 //! `linkedServices` by reading the sources of the sync jobs it holds
 //! (`Workspace::linked_services`). A resource's `state`, by
-//! contrast, IS stored. An entity's create settles it in `ACTIVE` within the
-//! call that asked for it, so a created entity has no provisioning instant for
-//! a read to compute a transient state from; an entity's UPDATE does open such
-//! a window, so the record carries the instant the state it was left in falls
-//! due (`Entity::settles_at`), which a reader reports through rather than
-//! sleeps for. A component type's create answers the
+//! contrast, IS stored. An entity's create AND its update both settle it in
+//! `ACTIVE` within the call that asked for the change, so no read of an entity
+//! has a transient state to compute. A component type's create answers the
 //! non-terminal `CREATING`, so its record also carries the instant its
 //! transition to `ACTIVE` falls due (`ComponentType::settles_at`), which a
 //! reader materialises rather than sleeps for.
@@ -87,6 +84,9 @@ mod sitewise_sync;
 /// Which workspaces a metadata transfer job NAMES, and which jobs still have a
 /// transfer outstanding against one.
 mod transfer_references;
+/// The RESOLUTION every instant this service reports is rendered at, and the one
+/// conversion a stored instant becomes a reported one through.
+mod wire_timestamps;
 pub use data_connector::*;
 pub use identity::*;
 pub use metadata_transfer::*;
@@ -95,6 +95,7 @@ pub use property_projection::*;
 pub use requested_schema::*;
 pub use sitewise_sync::*;
 pub use transfer_references::*;
+pub use wire_timestamps::*;
 
 /// The `ParentEntityId` sentinel the service uses for an entity with no parent.
 /// Taken from the `ParentEntityId` pattern, which admits the literal `$ROOT`
@@ -109,9 +110,12 @@ pub const ROOT_PARENT_ENTITY_ID: &str = "$ROOT";
 /// carries: a create completes within the call that asked for it, so no entity
 /// is ever persisted in the non-terminal `CREATING` state — recorded traffic
 /// reads a just-created entity back as `ACTIVE`, with no step anywhere in the
-/// corpus observing it `CREATING`. `UPDATING` is what an update in flight
-/// leaves an entity in ([`Entity::begin_update`]) until the clock settles it
-/// back in `ACTIVE`; `ERROR` belongs to a failed transition this emulator never
+/// corpus observing it `CREATING` — and so does an update, which recorded
+/// traffic reads back as `ACTIVE` as soon as the `UpdateEntity` that made it
+/// has returned ([`Entity::record_update`]). `UPDATING` is what a call that
+/// accepts an update to an entity or a component type ANSWERS with; for a
+/// component type the clock then settles it back in `ACTIVE`;
+/// `ERROR` belongs to a failed transition this emulator never
 /// produces, and `DELETING` is what `DeleteEntity` reports for the removal it
 /// performs.
 pub const STATE_ACTIVE: &str = "ACTIVE";
@@ -121,11 +125,12 @@ pub const STATE_DELETING: &str = "DELETING";
 /// this non-terminal state by the call that creates it and settles in
 /// [`STATE_ACTIVE`] once [`COMPONENT_TYPE_SETTLE_SPAN`] has elapsed.
 pub const STATE_CREATING: &str = "CREATING";
-/// See [`STATE_ACTIVE`]. The non-terminal state an UPDATE in flight leaves a
-/// resource in: `UpdateComponentType` and `UpdateEntity` answer with it, and
-/// the clock settles the resource back in [`STATE_ACTIVE`] once the matching
-/// span ([`COMPONENT_TYPE_SETTLE_SPAN`], [`ENTITY_SETTLE_SPAN`]) has elapsed —
-/// for a component type, exactly as it does after a create.
+/// See [`STATE_ACTIVE`]. The non-terminal state the CALL that accepts an update
+/// answers with: `UpdateComponentType` and `UpdateEntity` both report it, and
+/// for a component type the clock settles the resource back in [`STATE_ACTIVE`]
+/// once [`COMPONENT_TYPE_SETTLE_SPAN`] has elapsed — exactly as it does after a
+/// create. An ENTITY is left settled by its update instead
+/// ([`Entity::record_update`]).
 pub const STATE_UPDATING: &str = "UPDATING";
 
 /// How long a component type stays in a non-terminal state — [`STATE_CREATING`]
@@ -146,23 +151,6 @@ pub const STATE_UPDATING: &str = "UPDATING";
 /// record (see [`ComponentType::settles_at`]) and a reader materialises the
 /// transition the clock already owed.
 pub const COMPONENT_TYPE_SETTLE_SPAN: Duration = Duration::from_millis(500);
-
-/// How long an entity stays in [`STATE_UPDATING`] after an update before the
-/// clock makes its transition back to [`STATE_ACTIVE`] due.
-///
-/// `UpdateEntity` answers with "the current state of the entity update", and the
-/// state of an update the service has just accepted is the non-terminal
-/// `UPDATING`: the change is reported as in flight and the entity is `ACTIVE`
-/// again once it has landed. (A CREATE opens no such window — an entity's
-/// create settles it in [`STATE_ACTIVE`] inside the call that asked for it; see
-/// that constant.) AWS documents no duration for this window, so this span is
-/// CHOSEN by this emulator; it is deliberately non-zero, so a caller that reads
-/// the entity back in the same breath as the update still observes the
-/// transient state, and deliberately short, so a client that polls reaches
-/// `ACTIVE` without a long wait. Nothing sleeps for it: the instant it is due is
-/// stored on the record (see [`Entity::settles_at`]) and every read reports the
-/// state the clock has already made true.
-pub const ENTITY_SETTLE_SPAN: Duration = Duration::from_millis(500);
 
 /// The name of the function whose presence makes a component type's schema
 /// initialized.
@@ -1899,16 +1887,9 @@ pub struct Entity {
     pub creation_date_time: SystemTime,
     pub update_date_time: SystemTime,
     /// The entity's `State`, as the WRITER that last touched the record left
-    /// it: [`STATE_ACTIVE`] from a create, which settles the entity inside the
-    /// call that asked for it (see that constant), or [`STATE_UPDATING`] from
-    /// an update, until [`settles_at`](Self::settles_at) passes.
+    /// it: [`STATE_ACTIVE`] from a create and from an update alike, each of
+    /// which lands inside the call that asked for it (see that constant).
     pub state: String,
-    /// The instant the transition out of [`STATE_UPDATING`] falls due — the
-    /// instant of the call that opened the window plus [`ENTITY_SETTLE_SPAN`].
-    /// Stored, never slept for, so a read reports the transition the clock
-    /// already owed without any caller having had to poll. Irrelevant while the
-    /// stored state is terminal, which is how a create leaves it.
-    pub settles_at: SystemTime,
     /// The `syncSource` of the sync job that projected this entity into the
     /// workspace, and `None` for one a caller created directly.
     ///
@@ -1922,45 +1903,33 @@ pub struct Entity {
 }
 
 impl Entity {
-    /// The entity's `State` AS OF `now`: the stored state, with the transition
-    /// the CLOCK has already made due applied.
+    /// The entity's modelled `Status`: its stored state, with the `error`
+    /// structure every reported status carries.
     ///
-    /// The `UPDATING` -> `ACTIVE` transition was owed at
-    /// [`settles_at`](Self::settles_at) whether or not anybody called, so
-    /// reporting it is saying what was already true. Computed rather than
-    /// written back, so a read of an entity leaves the store exactly as it
-    /// found it.
-    pub fn state_at(&self, now: SystemTime) -> &str {
-        if self.state == STATE_UPDATING && now >= self.settles_at {
-            STATE_ACTIVE
-        } else {
-            &self.state
-        }
+    /// Nothing is materialised here, because an entity has no transition
+    /// pending: every writer of one leaves it settled in [`STATE_ACTIVE`]
+    /// within the call that asked for the change. See [`status`].
+    pub fn status(&self) -> crate::ops::types::Status {
+        status(&self.state)
     }
 
-    /// The entity's modelled `Status` as of `now`: its state
-    /// ([`state_at`](Self::state_at)), with the `error` structure every reported
-    /// status carries. See [`status`].
-    pub fn status(&self, now: SystemTime) -> crate::ops::types::Status {
-        status(self.state_at(now))
-    }
-
-    /// Open the window an UPDATE owes.
+    /// Record that an UPDATE has landed on the record.
     ///
-    /// The update has landed on the record by the time this is called, so its
-    /// `updateDateTime` moves to the instant of the call that made the change;
-    /// its state leaves [`STATE_ACTIVE`] for the non-terminal
-    /// [`STATE_UPDATING`] the update answers with, and the instant the clock
-    /// owes the return to [`STATE_ACTIVE`] is stored beside it — never slept
-    /// for. See [`state_at`](Self::state_at).
-    pub fn begin_update(&mut self, now: SystemTime) {
+    /// The whole change is on the record by the time this is called, so the
+    /// entity's `updateDateTime` moves to the instant of the call that made it
+    /// and the entity stays in the terminal [`STATE_ACTIVE`] — recorded traffic
+    /// reads an entity back as `ACTIVE` as soon as its `UpdateEntity` has
+    /// returned, exactly as it does after a create. The non-terminal `UPDATING`
+    /// belongs to the update CALL's own answer ("the current state of the entity
+    /// update"), not to the entity a later read reports.
+    pub fn record_update(&mut self, now: SystemTime) {
         self.update_date_time = now;
-        self.state = STATE_UPDATING.to_string();
-        self.settles_at = now + ENTITY_SETTLE_SPAN;
+        self.state = STATE_ACTIVE.to_string();
     }
 
-    /// Every component the entity holds: each top-level component, and every
-    /// composite component stored inside one of them, at whatever depth.
+    /// Every component the entity holds a RECORD for: each top-level component,
+    /// and every composite component stored inside one of them, at whatever
+    /// depth.
     ///
     /// A composite component is a component of the entity too — it instantiates
     /// a component type of its own and carries properties of its own, and
@@ -1972,6 +1941,12 @@ impl Entity {
     /// kinds answer the same questions ([`ComponentAtPath::component_type_id`],
     /// [`ComponentAtPath::properties`]) while staying distinguishable by a
     /// caller that reports them differently.
+    ///
+    /// This is the STORED set, which is what the rules a writer applies count
+    /// ([`singleton_component_counts`]). A READER of an entity's components wants
+    /// the composite components the component types declare beside these
+    /// ([`held_components`]), because those are components the entity has as
+    /// well.
     pub fn components_at_every_path(&self) -> impl Iterator<Item = ComponentAtPath<'_>> {
         self.components.values().flat_map(|component| {
             ::std::iter::once(ComponentAtPath::TopLevel(component)).chain(
@@ -2162,8 +2137,9 @@ pub const TABULAR_GROUP_TYPE: &str = "TABULAR";
 ///
 /// `is_inherited` is what the caller resolved the group through
 /// ([`Workspace::property_group_is_inherited`]): a group that reaches the
-/// component through the component type it instantiates is inherited, and one
-/// no component type on that chain declares is the component's own. A component
+/// component type it instantiates through that type's `extendsFrom` chain is
+/// inherited, and one that type declares itself is the component's own. A
+/// component
 /// TYPE's own groups are a different modelled shape (`PropertyGroupResponse`),
 /// which `GetComponentType` builds.
 pub fn component_property_group_response(
@@ -3026,9 +3002,10 @@ pub fn refined_property_group<'a>(
 /// does not define.
 ///
 /// `is_inherited` is what the caller resolved this definition through: a
-/// definition that reaches the component or component type through its
-/// inheritance is inherited whether or not the reader also refines it, and one
-/// nothing on that chain declares is its own
+/// definition that reaches the component or component type through an
+/// `extendsFrom` chain is inherited whether or not the reader also refines it,
+/// and one declared where it is reported — on the component type the component
+/// instantiates, or on the component type being read — is its own
 /// ([`Workspace::property_definition_is_inherited`]). Nothing
 /// imports or finalises a definition yet: `isImported` and `isFinal` describe a
 /// definition projected from an external data store and one that cannot be
@@ -3711,6 +3688,159 @@ pub fn resolve_composite_component_path(
     })
 }
 
+/// The `compositeComponentTypes` a component type EFFECTIVELY declares, as the
+/// name of each declaration and the component type id it names: the type's own
+/// declarations plus the ones its `extendsFrom` chain contributes, nearest
+/// first, which is the schema a reader of the component type reports.
+///
+/// The same fold [`resolve_composite_component_path`] makes one segment at a
+/// time, taken whole: a declaration the type restates REFINES the inherited one
+/// rather than replacing it, so the id instantiated is the one the NEAREST
+/// declaration that names any refers to. A declaration no declaration on the
+/// chain gives a `componentTypeId` names no component type to instantiate and is
+/// left out, exactly as that resolution refuses such a path.
+pub fn declared_composite_component_types(
+    component_types: &BTreeMap<String, ComponentType>,
+    component_type_id: &str,
+) -> BTreeMap<String, String> {
+    let mut declared: BTreeMap<String, String> = BTreeMap::new();
+    for component_type in component_type_chain_in(component_types, component_type_id) {
+        for (composite_name, declaration) in &component_type.composite_component_types {
+            if let Some(declared_type_id) = declaration.component_type_id.clone() {
+                declared
+                    .entry(composite_name.clone())
+                    .or_insert(declared_type_id);
+            }
+        }
+    }
+    declared
+}
+
+/// Every composite component a component HAS, keyed by the path BELOW the
+/// component — the key [`ComponentRecord::composite_components`] holds a stored
+/// one under.
+///
+/// Two things put a composite component on a component, and this is where they
+/// are brought together. A `compositeComponents` entry STORES one, carrying the
+/// description, properties and property groups a caller set on it. DECLARING a
+/// `compositeComponentTypes` entry inside a component type puts one on every
+/// component that instantiates the type: a `CompositeComponentRequest` names no
+/// component type of its own, so a caller cannot bring a composite component
+/// into being — the declaration does, and a caller only addresses it by its
+/// `componentPath` to set something on it. A declared composite component is
+/// therefore reported whether or not anything was ever stored at its path, and a
+/// stored record is reported as stored: the record is what a caller set, the
+/// declaration only says the composite component is there.
+///
+/// Nothing derivable is stored, so a declared composite component with nothing
+/// set on it is built HERE rather than written into the component when it is
+/// created: the declarations are the workspace's own state and this is the ONE
+/// place that reads them into the set of composite components a component has, so
+/// `GetEntity` and `ListComponents` cannot disagree about which ones it has. It
+/// is the same synthesis [`component_level_at_path`] already makes for a step of
+/// a path nothing is stored at.
+///
+/// Declarations are walked recursively — a composite component instantiates a
+/// component type, whose own declarations put composite components on IT — and
+/// the walk is the one [`instantiated_composite_components`] bounds: at most
+/// [`MAX_COMPOSITE_COMPONENTS_PER_COMPONENT`] declared records, and a branch
+/// stops at a component type it has already reached.
+pub fn component_composite_components<'a>(
+    component_types: &BTreeMap<String, ComponentType>,
+    component: &'a ComponentRecord,
+) -> BTreeMap<String, Cow<'a, CompositeComponentRecord>> {
+    let mut composite_components: BTreeMap<String, Cow<'a, CompositeComponentRecord>> =
+        instantiated_composite_components(
+            component_types,
+            &component.component_name,
+            &component.component_type_id,
+        )
+        .into_iter()
+        .map(|(composite_path, record)| (composite_path, Cow::Owned(record)))
+        .collect();
+    for (composite_path, stored) in &component.composite_components {
+        composite_components.insert(composite_path.clone(), Cow::Borrowed(stored));
+    }
+    composite_components
+}
+
+/// The composite components the `compositeComponentTypes` declarations behind
+/// `component_type_id` put on a component named `component_name`, keyed by the
+/// path BELOW the component.
+///
+/// The declared part of [`component_composite_components`], which is what a
+/// reader reports where nothing was stored at the path. The records carry no
+/// description, properties or property groups: those are what a caller SETS on a
+/// composite component, and nothing has been set on one nobody addressed.
+///
+/// Two declarations are skipped, because neither names a composite component
+/// that could stand up: one whose component type this workspace does not hold
+/// (its own declarations are unknown, so nothing below it could be resolved
+/// either), and one naming an ABSTRACT component type, which is a base type to
+/// extend rather than one to hold a component of
+/// ([`abstract_component_type_violation`], the rule every writer of a component
+/// applies).
+///
+/// TERMINATION is structural: a branch stops expanding at a component type it has
+/// already reached on the way down, so a type that declares a composite component
+/// of its own type (or a cycle of such declarations) is walked once rather than
+/// for ever, and the walk stops altogether at
+/// [`MAX_COMPOSITE_COMPONENTS_PER_COMPONENT`], the ceiling one component's stored
+/// composite components are bounded by. Breadth-first, so the shallowest
+/// declarations are the ones reported when that ceiling truncates the walk.
+fn instantiated_composite_components(
+    component_types: &BTreeMap<String, ComponentType>,
+    component_name: &str,
+    component_type_id: &str,
+) -> BTreeMap<String, CompositeComponentRecord> {
+    let separator = COMPONENT_PATH_SEPARATOR;
+    let mut records: BTreeMap<String, CompositeComponentRecord> = BTreeMap::new();
+    let mut queue: VecDeque<(String, String, BTreeSet<String>)> = VecDeque::from([(
+        String::new(),
+        component_type_id.to_string(),
+        BTreeSet::from([component_type_id.to_string()]),
+    )]);
+    while let Some((path_below, holder_type_id, reached)) = queue.pop_front() {
+        for (composite_name, declared_type_id) in
+            declared_composite_component_types(component_types, &holder_type_id)
+        {
+            if records.len() >= MAX_COMPOSITE_COMPONENTS_PER_COMPONENT {
+                return records;
+            }
+            let Some(declared_type) = component_types.get(&declared_type_id) else {
+                continue;
+            };
+            if declared_type.is_abstract {
+                continue;
+            }
+            let composite_path = if path_below.is_empty() {
+                composite_name.clone()
+            } else {
+                format!("{path_below}{separator}{composite_name}")
+            };
+            records.insert(
+                composite_path.clone(),
+                CompositeComponentRecord {
+                    // The WHOLE path the composite component is addressed by,
+                    // from the top-level component down, which is what
+                    // `ComponentSummary::componentPath` reports, and the path's
+                    // last segment as its own name — the key `GetEntity` reports
+                    // it under.
+                    component_path: format!("{component_name}{separator}{composite_path}"),
+                    component_name: composite_name.clone(),
+                    component_type_id: declared_type_id.clone(),
+                    ..CompositeComponentRecord::default()
+                },
+            );
+            let mut below = reached.clone();
+            if below.insert(declared_type_id) {
+                queue.push_back((composite_path, declared_type.component_type_id.clone(), below));
+            }
+        }
+    }
+    records
+}
+
 /// The composite component an entity ALREADY STORES at a `ComponentPath`,
 /// resolved from the STORE rather than from the component types.
 ///
@@ -3745,6 +3875,75 @@ pub fn stored_composite_component_path(
         composite_name: composite.component_name.clone(),
         component_type_id: composite.component_type_id.clone(),
     })
+}
+
+/// Every component an entity HAS, at every path: its top-level components and,
+/// inside each, every composite component it has — the records stored in it and
+/// the ones its component type declares
+/// ([`component_composite_components`]).
+///
+/// What a READER of an entity's components walks, where
+/// [`Entity::components_at_every_path`] walks the records the entity stores: a
+/// composite component a declaration alone puts on a component is a component
+/// of the entity just as a stored one is, and every reader of a component
+/// reports it, so a reader that skipped it would contradict `GetEntity`. The
+/// declared records are OWNED by the returned list, which is why this hands back
+/// a list rather than an iterator of borrows; each entry answers a reader's
+/// questions through [`HeldComponent::at_path`].
+pub fn held_components<'a>(workspace: &'a Workspace, entity: &'a Entity) -> Vec<HeldComponent<'a>> {
+    let mut held = Vec::new();
+    for component in entity.components.values() {
+        held.push(HeldComponent::TopLevel(component));
+        for (composite_path, composite) in
+            component_composite_components(&workspace.component_types, component)
+        {
+            held.push(HeldComponent::Composite {
+                component,
+                composite_path,
+                composite,
+            });
+        }
+    }
+    held
+}
+
+/// One component an entity HAS, as [`held_components`] walked it: a top-level
+/// component, or a composite component inside one — stored, or put there by a
+/// `compositeComponentTypes` declaration and owned by this value.
+#[derive(Debug, Clone)]
+pub enum HeldComponent<'a> {
+    /// One of the entity's top-level components.
+    TopLevel(&'a ComponentRecord),
+    /// A composite component inside one of them.
+    Composite {
+        /// The top-level component it hangs under.
+        component: &'a ComponentRecord,
+        /// The path BELOW that component it is addressed at.
+        composite_path: String,
+        /// The composite component itself: the stored record, or the one its
+        /// declaration puts there.
+        composite: Cow<'a, CompositeComponentRecord>,
+    },
+}
+
+impl HeldComponent<'_> {
+    /// The component as the [`ComponentAtPath`] a `componentPath` would have
+    /// resolved to, so one component answers a reader's questions the same way
+    /// whether it was stored or declared.
+    pub fn at_path(&self) -> ComponentAtPath<'_> {
+        match self {
+            Self::TopLevel(component) => ComponentAtPath::TopLevel(component),
+            Self::Composite {
+                component,
+                composite_path,
+                composite,
+            } => ComponentAtPath::Composite {
+                component,
+                composite_path,
+                composite,
+            },
+        }
+    }
 }
 
 /// The component of an entity a `ComponentPath` addresses, as
@@ -3902,6 +4101,10 @@ pub fn component_level_at_path<'a>(
         Some((component_name, below)) => (component_name, Some(below)),
     };
     let component = entity.components.get(component_name)?;
+    // Every composite component the named component HAS, stored and declared
+    // alike ([`component_composite_components`]), so one level walk and a
+    // whole-entity read agree about which ones it has.
+    let held = component_composite_components(component_types, component);
     // The key prefix a child of the named component carries inside
     // [`ComponentRecord::composite_components`]. Empty for a path of one
     // segment: the children of a top-level component are the composite
@@ -3910,19 +4113,14 @@ pub fn component_level_at_path<'a>(
         None => String::new(),
         Some(below) => {
             let nested = format!("{below}{separator}");
-            if component_at_path(entity, component_path).is_none()
-                && !component
-                    .composite_components
-                    .keys()
-                    .any(|key| key.starts_with(&nested))
-            {
+            if !held.contains_key(below) && !held.keys().any(|key| key.starts_with(&nested)) {
                 return None;
             }
             nested
         }
     };
     let mut level: BTreeMap<&str, Cow<'a, CompositeComponentRecord>> = BTreeMap::new();
-    for key in component.composite_components.keys() {
+    for key in held.keys() {
         let Some(below_prefix) = key.strip_prefix(prefix.as_str()) else {
             continue;
         };
@@ -3934,8 +4132,8 @@ pub fn component_level_at_path<'a>(
             continue;
         }
         let child_key = format!("{prefix}{segment}");
-        let entry = match component.composite_components.get(&child_key) {
-            Some(stored) => Cow::Borrowed(stored),
+        let entry = match held.get(&child_key) {
+            Some(stored) => stored.clone(),
             // Nothing stands at this step: it is reported as the step it is,
             // addressed by its own whole path and instantiating the component
             // type the declarations resolve it to.
@@ -3969,6 +4167,8 @@ pub fn component_level_at_path<'a>(
         };
         level.insert(segment, entry);
     }
+    // `level` borrows its keys from `held`, which does not outlive this call,
+    // so the segments are dropped here and only the records travel.
     Some(level.into_values().collect())
 }
 
@@ -4443,17 +4643,6 @@ impl RegionalState {
             ),
         }
     }
-}
-
-/// A stored instant as the modelled `Timestamp` the wire carries.
-pub fn timestamp(at: SystemTime) -> ::aws_smithy_types::DateTime {
-    let since_epoch = at
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default();
-    ::aws_smithy_types::DateTime::from_secs_and_nanos(
-        i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX),
-        since_epoch.subsec_nanos(),
-    )
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

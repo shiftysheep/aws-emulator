@@ -208,6 +208,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // because a queue's name is stored exactly as its creator wrote it. `status`
             // is one `JobStatus`. This listing offers no input-file filter, so it narrows
             // on nothing there.
+            //
+            // Being a REFERENCE to a queue resource rather than a value to match, it is
+            // RESOLVED against the account's queues first: a reference that resolves to
+            // nothing is the lookup refusal every other door that resolves a queue
+            // reference answers with (`crate::state::not_found_message`, naming the
+            // request member the reference arrived in), never a listing of a queue that is
+            // not there — that would report an empty page a caller cannot tell from a
+            // queue holding no jobs.
+            if let Some(reference) = input.queue.as_deref() {
+                if !state.holds_queue(reference) {
+                    return Err(ListJobsErrorModeled::NotFoundException(NotFoundException {
+                        message: Some(crate::state::not_found_message("queue")),
+                    })
+                    .into());
+                }
+            }
             let queue = input
                 .queue
                 .as_deref()

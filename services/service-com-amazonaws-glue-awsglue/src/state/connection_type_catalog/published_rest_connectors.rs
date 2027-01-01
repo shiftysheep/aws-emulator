@@ -187,8 +187,19 @@ pub fn is_published_rest_connector(connection_type: &str) -> bool {
 /// so such a row records no credential key of its own — and neither does a connector the catalog
 /// records nothing about at all, which is reached with the key its provider issued. An absent
 /// credential key therefore cannot tell the two apart, and which of them a type is must be recorded.
-pub const REST_CONNECTORS_TAKING_ACCOUNT_CREDENTIALS: &[&str] =
-    &["CRISP", "MABL", "PIPELINER", "REAMAZE"];
+pub const REST_CONNECTORS_TAKING_ACCOUNT_CREDENTIALS: &[&str] = &[
+    "BAMBOOHR",
+    "CHARGEBEE",
+    "CRISP",
+    "GORGIAS",
+    "MABL",
+    "MAXIO",
+    "PIPELINER",
+    "REAMAZE",
+    "RECURLY",
+    "TEAMWORK",
+    "TESTRAIL",
+];
 
 /// Whether the provider's API of `connection_type` takes an account's own user name and password;
 /// see [`REST_CONNECTORS_TAKING_ACCOUNT_CREDENTIALS`]. A `const` lookup, because the catalog rows
@@ -232,6 +243,26 @@ const REST_CONNECTOR_CREDENTIAL_DESCRIPTION: &str =
     "The API key the provider issues for its own API, which the connector sends with every \
      request it makes.";
 
+/// The credential such a connector is reached with, as ONE recorded descriptor: the key the
+/// provider issues, published under the key AS THE CONNECTOR WRITES IT, sent in a request header
+/// under the key the authorization scheme names and written into that scheme's own template.
+///
+/// RECORDED catalog data for the KIND of connector, like the key itself
+/// ([`REST_CONNECTOR_CREDENTIAL_KEY`]): a provider that publishes no scheme of its own takes the
+/// key it issued as a BEARER token, which is the scheme an HTTP credential is presented under
+/// unless the provider named another — so a connector whose own row records a scheme is published
+/// with that scheme instead
+/// ([`PROVIDER_API_CONNECTORS`](super::provider_api_connectors::PROVIDER_API_CONNECTORS)) and no
+/// row's credential is composed from this one.
+///
+/// Held ONCE and read by both documents a read of such a connector answers — the descriptors a
+/// create fills in ([`rest_connector_credential_descriptors`]) and the declaration those are
+/// composed from ([`declared_credentials`]) — so the two cannot publish one credential two ways.
+const REST_CONNECTOR_CREDENTIAL: PropertySpec = super::provider_api_connectors::bearer_credential(
+    REST_CONNECTOR_CREDENTIAL_KEY,
+    REST_CONNECTOR_CREDENTIAL_DESCRIPTION,
+);
+
 /// The credentials a connection of such a type is created with, keyed as a create states them:
 /// the key the provider issues, supplied as a secret and sent in a request header, published
 /// under the key AS THE CONNECTOR WRITES IT — the connector's own name for the credential,
@@ -240,13 +271,9 @@ const REST_CONNECTOR_CREDENTIAL_DESCRIPTION: &str =
 /// ([`provider_api_connectors`](super::provider_api_connectors)).
 #[must_use]
 pub fn rest_connector_credential_descriptors() -> HashMap<String, Property> {
-    let mut credential = secret_property(
-        REST_CONNECTOR_CREDENTIAL_KEY,
-        REST_CONNECTOR_CREDENTIAL_DESCRIPTION,
-    );
-    credential.display_name = Some(REST_CONNECTOR_CREDENTIAL_KEY.to_string());
-    credential.property_location = Some(PROPERTY_LOCATION_HEADER.to_string());
-    property_map(vec![credential])
+    // The descriptor records no page of this service's own documentation, so the report names
+    // none and the address a documented property would name is not read.
+    property_map(vec![REST_CONNECTOR_CREDENTIAL.property("")])
 }
 
 /// `properties` with the BASE ADDRESS of the provider's API among them, under the key a create
@@ -274,11 +301,14 @@ pub fn with_rest_connector_base_address(
 /// The base-address descriptor such a connector publishes where its own row records no address;
 /// see [`with_rest_connector_base_address`].
 fn rest_connector_base_address() -> Property {
-    let mut address = property(
-        BASE_URL_PROPERTY,
-        BASE_URL_DESCRIPTION,
-        true,
-        PROPERTY_TYPE_USER_INPUT,
+    let mut address = labelled(
+        property(
+            BASE_URL_PROPERTY,
+            REST_CONNECTOR_BASE_URL_DESCRIPTION,
+            true,
+            PROPERTY_TYPE_USER_INPUT,
+        ),
+        REST_CONNECTOR_BASE_URL_DISPLAY_NAME,
     );
     address.validations = Some(vec![regex_validation(
         BASE_URL_PATTERN,
@@ -303,24 +333,26 @@ pub fn published_rest_connector_authentication(
     authentication_types: &[&str],
     profile: Option<&ConnectorProfile>,
 ) -> ConnectorAuthenticationConfiguration {
-    let authorized_by_the_provider =
-        authentication_types.contains(&AUTHENTICATION_TYPE_OAUTH2);
-    let takes_account_credentials = authentication_types.contains(&AUTHENTICATION_TYPE_BASIC);
+    // Each kind of credential the provider's API takes is declared, and no other: a provider
+    // that takes EITHER an authorization it issues or a key it issued declares both, exactly as
+    // the descriptors composed from this declaration report both
+    // ([`authentication_configuration`](super::authentication_configuration)).
+    let takes = |kind: &str| authentication_types.contains(&kind);
     ConnectorAuthenticationConfiguration {
         __type: Some(CONNECTOR_AUTHENTICATION_CONFIGURATION_TYPE_TAG.to_string()),
         authentication_types: authentication_types
             .iter()
             .map(|kind| (*kind).to_string())
             .collect(),
-        o_auth2_properties: authorized_by_the_provider
+        o_auth2_properties: takes(AUTHENTICATION_TYPE_OAUTH2)
             .then(|| declared_oauth2_exchange(profile)),
-        basic_authentication_properties: takes_account_credentials
-            .then(declared_account_credentials),
-        custom_authentication_properties: (!authorized_by_the_provider
-            && !takes_account_credentials)
-            .then(|| CustomAuthenticationProperties {
+        basic_authentication_properties: takes(AUTHENTICATION_TYPE_BASIC)
+            .then(|| declared_account_credentials(profile)),
+        custom_authentication_properties: takes(AUTHENTICATION_TYPE_CUSTOM).then(|| {
+            CustomAuthenticationProperties {
                 authentication_parameters: declared_credentials(profile),
-            }),
+            }
+        }),
     }
 }
 
@@ -330,12 +362,23 @@ pub fn published_rest_connector_authentication(
 ///
 /// The declaration names them by the keys a create states them under
 /// ([`USERNAME_PROPERTY`](super::USERNAME_PROPERTY), [`PASSWORD_PROPERTY`](super::PASSWORD_PROPERTY)),
-/// so the declaration and the credential descriptors composed from it name one value.
-fn declared_account_credentials() -> BasicAuthenticationProperties {
+/// so the declaration and the credential descriptors composed from it name one value — and it
+/// states each half as DUE of a create exactly where the descriptors do, reading that from the
+/// connector's own row ([`ConnectorProfile::basic_authentication_properties`]), so the two cannot
+/// publish one credential two ways.
+fn declared_account_credentials(profile: Option<&ConnectorProfile>) -> BasicAuthenticationProperties {
+    let recorded = |name: &str| {
+        profile.and_then(|profile| {
+            profile
+                .basic_authentication_properties
+                .iter()
+                .find(|spec| spec.name == name)
+        })
+    };
     let declared = |name: &str| {
         Some(ConnectorProperty {
             name: name.to_string(),
-            required: true,
+            required: recorded(name).is_none_or(|spec| spec.required),
             property_type: PROPERTY_TYPE_SECRET.to_string(),
             property_location: Some(PROPERTY_LOCATION_HEADER.to_string()),
             ..ConnectorProperty::default()
@@ -350,35 +393,25 @@ fn declared_account_credentials() -> BasicAuthenticationProperties {
 /// The credential parameters such a connector declares: the keys its own catalog records, each
 /// with where the request carries it, the key it is sent under and the template it is written
 /// into — and, for a connector the catalog records none of its own for, the key every connector
-/// reached with a provider-issued key is published with.
+/// reached with a provider-issued key is published with ([`REST_CONNECTOR_CREDENTIAL`], the one
+/// descriptor the credential's own map is published from too).
 fn declared_credentials(profile: Option<&ConnectorProfile>) -> Vec<ConnectorProperty> {
-    let declared: Vec<ConnectorProperty> = profile
-        .map(|profile| {
-            profile
-                .credentials
-                .iter()
-                .map(|credential| ConnectorProperty {
-                    name: credential.name.to_string(),
-                    required: credential.required,
-                    property_type: PROPERTY_TYPE_SECRET.to_string(),
-                    property_location: credential.property_location.map(ToString::to_string),
-                    key_override: credential.key_override.map(ToString::to_string),
-                    format: credential.format.map(ToString::to_string),
-                    ..ConnectorProperty::default()
-                })
-                .collect()
-        })
+    let declared = |credential: &PropertySpec| ConnectorProperty {
+        name: credential.name.to_string(),
+        required: credential.required,
+        property_type: PROPERTY_TYPE_SECRET.to_string(),
+        property_location: credential.property_location.map(ToString::to_string),
+        key_override: credential.key_override.map(ToString::to_string),
+        format: credential.format.map(ToString::to_string),
+        ..ConnectorProperty::default()
+    };
+    let recorded: Vec<ConnectorProperty> = profile
+        .map(|profile| profile.credentials.iter().map(declared).collect())
         .unwrap_or_default();
-    if declared.is_empty() {
-        return vec![ConnectorProperty {
-            name: REST_CONNECTOR_CREDENTIAL_KEY.to_string(),
-            required: true,
-            property_type: PROPERTY_TYPE_SECRET.to_string(),
-            property_location: Some(PROPERTY_LOCATION_HEADER.to_string()),
-            ..ConnectorProperty::default()
-        }];
+    if recorded.is_empty() {
+        return vec![declared(&REST_CONNECTOR_CREDENTIAL)];
     }
-    declared
+    recorded
 }
 
 /// The exchange a connector authorized through the provider's own authorization server declares:

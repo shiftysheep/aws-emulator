@@ -18,9 +18,9 @@
 //! * A destination reference no ARN can be read out of is refused with the fixed
 //!   "could not be parsed" sentence; one that IS written as an ARN and does not satisfy the form
 //!   its member publishes is refused by QUOTING that form.
-//! * An `Id` past the published limit on its length is refused as the argument it is, in a
-//!   sentence stating that limit and with the `<ArgumentName>` / `<ArgumentValue>` pair naming
-//!   the member and echoing the identifier as sent.
+//! * An `Id` longer than the published schema bounds it at makes the container a document that
+//!   does not validate against that schema, so it is refused as that — `MalformedXML` with the
+//!   code's own sentence and no argument named.
 //!
 //! Every assertion drives a real HTTP request through the router, so what is pinned is the wire
 //! behaviour a client sees: status, code, message and the error document's own members.
@@ -196,13 +196,12 @@ async fn a_container_breaking_two_rules_is_refused_for_the_one_s3_reports_first(
                 &[UNPUBLISHED_EVENT],
                 &[],
             )]),
-            // The `Id`'s length is a rule about that VALUE, so an identifier past it is refused
-            // as the argument it is: the sentence states the published limit and the pair names
-            // the member and echoes the identifier as sent
-            // ([`super::notification_id_length`] drives that rule over its class).
-            code: "InvalidArgument",
-            message: format!("ID length exceeded allowed limit of {MAX_NOTIFICATION_ID_CHARS}"),
-            argument: pair("Id", Some(&long_id)),
+            // The `Id`'s length is bounded by the published schema, so a container carrying a
+            // longer one is refused as a document that does not validate against it, naming no
+            // argument ([`super::notification_id_length`] drives that rule over its class).
+            code: "MalformedXML",
+            message: MALFORMED_XML_MESSAGE.to_string(),
+            argument: (None, None),
         },
         OrderRow {
             case: "a reference outside the member's form beside an unpublished event",
@@ -479,9 +478,9 @@ async fn an_id_at_the_published_limit_is_stored_and_one_past_it_is_refused() {
             true => assert_refused(
                 case,
                 &refused,
-                "InvalidArgument",
-                &format!("ID length exceeded allowed limit of {MAX_NOTIFICATION_ID_CHARS}"),
-                (Some("Id"), Some(id)),
+                "MalformedXML",
+                MALFORMED_XML_MESSAGE,
+                (None, None),
             ),
             false => assert_eq!(
                 refused.status,

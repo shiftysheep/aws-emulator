@@ -5,15 +5,13 @@
 //!
 //! The rules under test:
 //!
-//! 1. the clause for a value outside its member's enum names the member path the value
-//!    arrived at and the admissible set, and states NOTHING of the value — `1 validation error
-//!    detected: Value at '<the path>' failed to satisfy constraint: Member must satisfy enum
-//!    value set: [<the admissible values>]` — wherever the value was reached. That is NOT the
-//!    split the `@pattern` class is stated under
-//!    (`tests/all/nested_member_clause_wording.rs`, where a value reached inside a collection
-//!    keeps the framework's own clause with the value): the enumerated-set clause is the same
-//!    at a member of the input ITSELF, which `tests/all/enum_refusal_wording.rs` owns, and at
-//!    one reached inside one of the input's collections;
+//! 1. the clause for a context entry's declared TYPE being outside its member's enum names the
+//!    member path the value arrived at, quotes the value the entry carried and states the
+//!    admissible set — `1 validation error detected: Value '<the value>' at '<the path>' failed
+//!    to satisfy constraint: Member must satisfy enum value set: [<the admissible values>]` —
+//!    wherever in the collection the value was reached. Which members a clause quotes the value
+//!    for is per member, so an enum member of the input ITSELF that is not one of them states
+//!    the set alone, which `tests/all/enum_refusal_wording.rs` owns;
 //! 2. the set is stated in the order IAM publishes for that enum — a property of the ENUM,
 //!    so it is the same set in the same order wherever the value sat, whichever operation
 //!    carried it;
@@ -76,12 +74,12 @@ const PUBLISHED_CONTEXT_KEY_TYPES: &[&str] = &[
     "binaryList",
 ];
 
-/// The clause for a value reached inside one of the input's collections that was outside its
-/// member's enum: the member path it arrived at and the admissible set in the published order,
-/// with nothing of the value.
-fn nested_enum_clause(member_path: &str, published: &[&str]) -> String {
+/// The clause for a context entry's declared type that was outside its member's enum: the
+/// member path it arrived at, the value the entry carried, and the admissible set in the
+/// published order.
+fn nested_enum_clause(member_path: &str, value: &str, published: &[&str]) -> String {
     one_error(&format!(
-        "Value at '{member_path}' failed to satisfy constraint: Member must satisfy \
+        "Value '{value}' at '{member_path}' failed to satisfy constraint: Member must satisfy \
          enum value set: [{}]",
         published.join(", ")
     ))
@@ -141,7 +139,7 @@ fn principal_policy_params(entries: Vec<Vec<(String, String)>>) -> Vec<(String, 
 }
 
 /// One row: the case, the call to make, the member path the clause must name, and the value
-/// the request carried, which the clause must NOT echo.
+/// the request carried, which the clause must quote.
 struct NestedEnumRow {
     case: &'static str,
     action: &'static str,
@@ -200,10 +198,10 @@ fn rows() -> Vec<NestedEnumRow> {
 }
 
 /// RULES 1 and 2: every row is refused 400 under the one input-refusal code with the clause
-/// naming the position it arrived at and the admissible set in the published order, and nothing
-/// of the value.
+/// naming the position it arrived at, the value the entry carried and the admissible set in the
+/// published order.
 #[tokio::test]
-async fn a_nested_value_outside_an_enum_set_states_the_set_and_not_the_value() {
+async fn a_nested_value_outside_an_enum_set_states_the_set_and_the_value() {
     let router = router();
 
     for NestedEnumRow {
@@ -220,11 +218,10 @@ async fn a_nested_value_outside_an_enum_set_states_the_set_and_not_the_value() {
                 case: case.to_string(),
                 action,
                 params,
-                expected: nested_enum_clause(member_path, PUBLISHED_CONTEXT_KEY_TYPES),
-                // The clause the row compares against already states no value; a row's own
-                // value is not searched for as plain text, because one of them (`text`) is a
-                // substring of the member path the clause has to name.
-                rejected: (!value.is_empty()).then(|| format!("Value &apos;{value}&apos;")),
+                expected: nested_enum_clause(member_path, value, PUBLISHED_CONTEXT_KEY_TYPES),
+                // The clause the row compares against already quotes the value, so no further
+                // search for the rejected text is made.
+                rejected: None,
             },
         )
         .await;
@@ -298,16 +295,14 @@ fn stated_set(case: &str, message: &str) -> Vec<String> {
     listed.split(", ").map(str::to_string).collect()
 }
 
-/// RULE 1: the enumerated-set clause is the SAME at either position — a value reached inside
-/// one of the input's collections and a value supplied for a member of the input itself are
-/// both stated with the member and the set alone, where the `@pattern` class keeps the
-/// framework's clause for the first of those
-/// (`tests/all/nested_member_clause_wording.rs`).
+/// RULE 1, read as the SPLIT it is: a context entry's declared type is stated with the value
+/// the entry carried, where an enum member of the input ITSELF that no table names is stated
+/// with the member and the set alone.
 #[tokio::test]
-async fn the_clause_states_no_value_at_either_position() {
+async fn the_clause_states_the_value_only_where_the_member_quotes_it() {
     let router = router();
 
-    // Reached inside a collection: the position it arrived at, and nothing of the value.
+    // Reached inside a collection: the position it arrived at, and the value it carried.
     let nested = custom_policy_params(vec![context_entry(1, "Numeric")]);
     let (status, refused) = call(
         &router,
@@ -327,13 +322,10 @@ async fn the_clause_states_no_value_at_either_position() {
         message,
         nested_enum_clause(
             "contextEntries.1.member.contextKeyType",
+            "Numeric",
             PUBLISHED_CONTEXT_KEY_TYPES
         ),
-        "expected a nested clause to name the position and no value, got {message:?}"
-    );
-    assert!(
-        !refused.contains("Numeric"),
-        "expected the clause for a nested member to echo nothing of the value, got {refused}"
+        "expected a nested clause to name the position and the value, got {message:?}"
     );
 
     // Supplied for a member of the input ITSELF: the member and the set, and nothing of the

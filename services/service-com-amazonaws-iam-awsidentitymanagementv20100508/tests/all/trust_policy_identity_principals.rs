@@ -85,8 +85,23 @@ fn refused_documents() -> Vec<Refused> {
     let held_role = role_arn(HELD_ROLE.1, HELD_ROLE.0);
     let absent_role = role_arn("/", "ghost-role");
     let absent_user = user_arn("/", "ghost-user");
+    // A service-linked role name AWS publishes, under the path that service's role would be
+    // filed at, which no service has provisioned a role under in this account: a published
+    // name names a role only once the role has been created, so this one resolves to nothing.
+    // The row is the catalog's SECOND entry, since `seeded_router` provisions its first.
+    let (unprovisioned_principal, unprovisioned_name) = *state::PUBLISHED_SERVICE_LINKED_ROLE_NAMES
+        .get(1)
+        .expect("the published service-linked role catalog carries a second row");
+    let unprovisioned_role = role_arn(
+        &state::service_linked_role_path(unprovisioned_principal),
+        unprovisioned_name,
+    );
     vec![
         Refused::named("a role of this account that nothing holds", absent_role.clone()),
+        Refused::named(
+            "a published service-linked role name no service has provisioned",
+            unprovisioned_role,
+        ),
         Refused::named(
             "a role under a path, which nothing holds either",
             role_arn("/team/tools/", "ghost-role"),
@@ -153,10 +168,10 @@ fn accepted_documents() -> Vec<(String, String, String)> {
     let account = account_id();
     let held_role = role_arn(HELD_ROLE.1, HELD_ROLE.0);
     let held_user = user_arn(HELD_USER.1, HELD_USER.0);
-    // A role the OWNING SERVICE keeps provisioned under a name AWS publishes is a role that
-    // resolves, although `iam:CreateRole` never created it. The catalog is read here rather
-    // than retyped (`state::PUBLISHED_SERVICE_LINKED_ROLE_NAMES`), and the row is its first
-    // entry, which no request of this suite cites.
+    // A service-linked role the owning service has PROVISIONED is a role that resolves,
+    // although `iam:CreateRole` never created it — `seeded_router` makes that create. The
+    // catalog is read here rather than retyped (`state::PUBLISHED_SERVICE_LINKED_ROLE_NAMES`),
+    // and the row is its first entry, which no request of this suite cites.
     let (provisioned_principal, provisioned_name) = *state::PUBLISHED_SERVICE_LINKED_ROLE_NAMES
         .first()
         .expect("the published service-linked role catalog carries at least one row");
@@ -182,7 +197,7 @@ fn accepted_documents() -> Vec<(String, String, String)> {
             trust(&format!("\"{held_user}\"")),
         ),
         (
-            format!("the role {provisioned_principal} keeps provisioned"),
+            format!("the service-linked role {provisioned_principal} provisioned"),
             trust(&format!("\"{provisioned}\"")),
             trust(&format!("\"{provisioned}\"")),
         ),
@@ -275,7 +290,8 @@ async fn reported_trust_policy(router: &MultiServiceRouter, role_name: &str) -> 
     document_element(&body, "AssumeRolePolicyDocument")
 }
 
-/// A router whose account holds the one role and the one user every row resolves against.
+/// A router whose account holds the one role, the one user and the one service-linked role
+/// every row resolves against.
 async fn seeded_router() -> MultiServiceRouter {
     let router = router();
     let (status, body) = create_role(
@@ -288,6 +304,21 @@ async fn seeded_router() -> MultiServiceRouter {
     assert_eq!(
         status, 200,
         "the held role must be created, got {status}: {body}"
+    );
+    // The service-linked role a row names: it exists once its service has provisioned it,
+    // which is the create below.
+    let (provisioned_principal, _) = *state::PUBLISHED_SERVICE_LINKED_ROLE_NAMES
+        .first()
+        .expect("the published service-linked role catalog carries at least one row");
+    let (status, body) = call(
+        &router,
+        "CreateServiceLinkedRole",
+        &[("AWSServiceName", provisioned_principal)],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the service-linked role must be created, got {status}: {body}"
     );
     let (status, body) = call(
         &router,

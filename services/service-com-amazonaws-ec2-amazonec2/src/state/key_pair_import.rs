@@ -11,13 +11,15 @@
 //! are the only ones a key can be read as.
 //!
 //! The material is read by [`ssh_key`], the crate that implements the OpenSSH key formats,
-//! rather than by matching on the text: what counts as a key is the format itself. Both
+//! rather than by matching on the text: what counts as a key is the format itself. Three
 //! public-key forms the import requirements name are read — the `key-type key-body [comment]`
-//! line `ssh-keygen` writes and the armoured "SSH public key file format as specified in RFC
-//! 4716" — the material carries ONE key in one of them and nothing else, and which form a
+//! line `ssh-keygen` writes, the armoured "SSH public key file format as specified in RFC
+//! 4716", and, for RSA, the base64-encoded DER `SubjectPublicKeyInfo` most crypto libraries
+//! export — the material carries ONE key in one of them and nothing else, and which form a
 //! key may arrive in is the ALGORITHM's: an ED25519 public key is read in the OpenSSH form,
-//! which is the form EC2 names when it reports this algorithm's material unreadable, while
-//! the armoured file carries the RSA keys whose lengths the requirements publish beside it.
+//! which is the form EC2 names when it reports this algorithm's material unreadable, while the
+//! armoured file and the DER structure carry the RSA keys whose lengths the requirements
+//! publish beside them.
 //!
 //! What is STORED out of the material is the KEY: "the public key material"
 //! (`KeyPairInfo$PublicKey`) a later read reports is that key's one-line OpenSSH form under
@@ -66,6 +68,37 @@ pub const MAX_IMPORTABLE_RSA_KEY_BITS: usize = 4096;
 /// key that can be imported and bounds the work a caller can ask the reader for. Material
 /// above it is not a key in a supported format ([`read_public_key_material`]).
 pub const MAX_PUBLIC_KEY_MATERIAL_BYTES: usize = 4096;
+
+/// The most characters `PublicKeyMaterial` may carry ONCE BASE64 ENCODED — the form the
+/// parameter travels in on the wire, this member being a `Blob`.
+///
+/// "The public key material" is capped at 2048 encoded characters, and material one character
+/// past the cap is refused ([`public_key_material_too_long`]) with no key pair left behind.
+/// The cap is stated on the ENCODED length because that is the value the parameter carries: a
+/// client sends the base64 text and the wire decodes it, so a bound on the decoded bytes would
+/// be a different limit from the published one.
+pub const MAX_PUBLIC_KEY_MATERIAL_ENCODED_CHARS: usize = 2048;
+
+/// How many base64 characters `material` encodes to: four per three-byte group, the last
+/// group padded, which is the standard encoding the wire carries a `Blob` in.
+#[must_use]
+pub fn base64_encoded_length(material: &[u8]) -> usize {
+    material.len().div_ceil(3).saturating_mul(4)
+}
+
+/// Refuse an import whose material is longer than the cap once encoded: HTTP 400
+/// `InvalidParameterValue`, in the sentence EC2 states for that parameter — fixed text naming
+/// the member and the limit, with nothing of the material in it.
+///
+/// A value the parameter cannot take, rather than a key that cannot be read: the material is
+/// refused for its LENGTH before it is read as a key at all, so the answer names the parameter
+/// rather than the key format.
+pub fn public_key_material_too_long<E>() -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::invalid_parameter_value(format!(
+        "Value for parameter PublicKeyMaterial is invalid. \
+         Length exceeds maximum of {MAX_PUBLIC_KEY_MATERIAL_ENCODED_CHARS}."
+    ))
+}
 
 /// The code EC2 answers for public key material it cannot import: "the format of the public
 /// key you are attempting to upload is not valid" — the `InvalidKey.Format` family, which
@@ -152,10 +185,11 @@ pub fn read_public_key_material(material: &[u8], key_name: &str) -> Option<Impor
         }
         ::ssh_key::public::KeyData::Ed25519(ed25519) => {
             // An ED25519 public key is read in the OpenSSH form: recorded behaviour is that
-            // EC2 refuses this algorithm's key presented in the armoured file, in the
-            // sentence that names the form it does read ([`UNREADABLE_PUBLIC_KEY_MESSAGE`]),
-            // while the armoured file the requirements name carries the RSA keys whose
-            // lengths they publish beside it.
+            // EC2 refuses this algorithm's key presented in any other form — the armoured
+            // file, and the base64 DER `SubjectPublicKeyInfo` most crypto libraries export —
+            // in the sentence that names the form it does read
+            // ([`UNREADABLE_PUBLIC_KEY_MESSAGE`]), while those two forms carry the RSA keys
+            // whose lengths the requirements publish beside them.
             if form != PublicKeyForm::OpenSshLine {
                 return None;
             }
@@ -277,7 +311,8 @@ const RFC4716_BEGIN: &str = "---- BEGIN SSH2 PUBLIC KEY ----";
 /// Its closing line.
 const RFC4716_END: &str = "---- END SSH2 PUBLIC KEY ----";
 
-/// The form the material presented its key in — which of the two the import requirements name.
+/// The form the material presented its key in — which of the three the import requirements
+/// name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublicKeyForm {
     /// The single `key-type key-body [comment]` line `ssh-keygen` writes, the form an
@@ -286,27 +321,79 @@ pub enum PublicKeyForm {
     /// The armoured "SSH public key file format as specified in RFC 4716": the begin and end
     /// lines around optional headers and the key's base64 body.
     Rfc4716File,
+    /// The base64-encoded DER `SubjectPublicKeyInfo` (RFC 5280) a crypto library exports a
+    /// public key as — `openssl rsa -pubout -outform DER | base64`. Only an RSA key arrives
+    /// this way ([`rsa_public_key_from_base64_der`]).
+    Base64Der,
 }
 
-/// `text` as ONE public key, with the form it came in: the single-line OpenSSH form, or the
-/// RFC 4716 armoured file.
+/// `text` as ONE public key, with the form it came in: the single-line OpenSSH form, the RFC
+/// 4716 armoured file, or the base64-encoded DER `SubjectPublicKeyInfo` of an RSA key.
 ///
 /// The material carries one key and nothing else. The OpenSSH form is a single LINE —
 /// `key-type key-body [comment]`, the line `ssh-keygen` writes and `authorized_keys` holds
 /// one of per line — so material whose key is followed by anything on a line of its own (a
 /// second key, a fingerprint line, prose pasted after it) is not that form. The armoured file
-/// is the multi-line form, and it is read only between its own begin and end lines.
+/// is the multi-line form, and it is read only between its own begin and end lines. Material
+/// that is neither is read as base64 DER, which is the form that carries no framing of its own
+/// to tell it apart by: it is read LAST, so a key in one of the OpenSSH forms is read as that
+/// form and the DER reader is reached only by material those two could not read.
 fn parse_public_key(text: &str) -> Option<(PublicKeyForm, ::ssh_key::PublicKey)> {
     if is_single_line(text) {
-        return Some((
-            PublicKeyForm::OpenSshLine,
-            ::ssh_key::PublicKey::from_openssh(text).ok()?,
-        ));
+        if let Ok(key) = ::ssh_key::PublicKey::from_openssh(text) {
+            return Some((PublicKeyForm::OpenSshLine, key));
+        }
+    } else if let Some(body) = rfc4716_body(text) {
+        if let Ok(key) = ::ssh_key::PublicKey::from_bytes(&body) {
+            return Some((PublicKeyForm::Rfc4716File, key));
+        }
     }
     Some((
-        PublicKeyForm::Rfc4716File,
-        ::ssh_key::PublicKey::from_bytes(&rfc4716_body(text)?).ok()?,
+        PublicKeyForm::Base64Der,
+        rsa_public_key_from_base64_der(text)?,
     ))
+}
+
+/// The RSA public key the base64-encoded DER `SubjectPublicKeyInfo` `text` carries, or `None`
+/// when it carries no such structure or one of another algorithm.
+///
+/// "For more information about the requirements for importing a key pair, see Create a key pair
+/// and import the public key to Amazon EC2" (`ImportKeyPair`): base64 DER
+/// `SubjectPublicKeyInfo` is one of the forms those requirements name for an RSA key — the
+/// structure `openssl rsa -pubout -outform DER` writes, which is also the structure an imported
+/// RSA key's MD5 fingerprint is taken over ([`rsa_subject_public_key_info`]), so a key read
+/// here fingerprints to the digest of the very bytes it arrived as.
+///
+/// Read by the crates that implement the standards it comes from: the `SubjectPublicKeyInfo`
+/// by [`spki`] (RFC 5280) and the PKCS#1 `RSAPublicKey` inside it by [`pkcs1`] (RFC 8017),
+/// under the `rsaEncryption` algorithm identifier that crate publishes — a structure under any
+/// OTHER algorithm identifier is `None`, which is what keeps the OpenSSH-only rule for every
+/// algorithm but RSA. The key is answered as the `ssh_key` public key the rest of the reader
+/// works in, so one imported key has one stored spelling and one fingerprint rule whichever
+/// form it arrived in.
+///
+/// Line breaks inside the text are not part of the encoding: a tool that wraps its base64 at a
+/// column writes the same bytes as one that does not, so the whitespace is dropped before the
+/// text is decoded.
+fn rsa_public_key_from_base64_der(text: &str) -> Option<::ssh_key::PublicKey> {
+    use ::base64::Engine as _;
+    use ::pkcs1::der::Decode as _;
+
+    let encoded: String = text.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    let der = ::base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .ok()?;
+    let info = ::spki::SubjectPublicKeyInfoRef::from_der(&der).ok()?;
+    if info.algorithm.oid != ::pkcs1::ALGORITHM_OID {
+        return None;
+    }
+    let body = info.subject_public_key.as_bytes()?;
+    let rsa = ::pkcs1::RsaPublicKey::from_der(body).ok()?;
+    let key_data = ::ssh_key::public::KeyData::Rsa(::ssh_key::public::RsaPublicKey {
+        e: ::ssh_key::Mpint::from_positive_bytes(rsa.public_exponent.as_bytes()).ok()?,
+        n: ::ssh_key::Mpint::from_positive_bytes(rsa.modulus.as_bytes()).ok()?,
+    });
+    Some(::ssh_key::PublicKey::new(key_data, ""))
 }
 
 /// Whether `text` is one line: it carries no line break of any of the three spellings a

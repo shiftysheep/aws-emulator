@@ -2962,7 +2962,17 @@ pub struct ConfigurationObject {
     pub max_value: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#UserDefinedFunctionInput")]
+// `skip_validation = ["OwnerType"]`: a value outside the enum this member targets
+// (`PrincipalType`) is GLUE's own input error on the user-defined function surface —
+// `InvalidInputException` with the sentence it words that check with
+// (`crate::state::messages::OWNER_TYPE_NOT_VALID`) — and not the cross-service
+// `ValidationException` the boundary walk answers with, for the reason the catalog's other
+// enumerated input members carry it. The two writes that take this definition judge it
+// (`crate::ops::create_user_defined_function`, `crate::ops::update_user_defined_function`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#UserDefinedFunctionInput",
+    skip_validation = ["OwnerType"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct UserDefinedFunctionInput {
     pub function_name: Option<String>,

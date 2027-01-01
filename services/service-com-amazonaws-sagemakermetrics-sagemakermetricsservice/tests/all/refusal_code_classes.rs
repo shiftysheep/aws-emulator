@@ -47,7 +47,7 @@ const INTERNAL_FAILURE: &str = "InternalFailure";
 /// off the wire.
 const INVALID_RESOURCE: &str = "Invalid resource.";
 
-/// The constant sentence refusing a call that carries no data to work on.
+/// The constant sentence refusing a call that states no data to work on.
 const UNHANDLED_INTERNAL_FAILURE: &str = "Unhandled internal failure";
 
 /// One emulator with this service mounted on a single shared engine, exactly as the router
@@ -316,22 +316,48 @@ fn rows() -> Vec<Row> {
         },
         // --- nothing to answer: a third code, at a 5xx status ---
         Row {
-            case: "put: no data points to ingest",
+            case: "put: no data points member at all",
             method: "PUT",
             path: "/BatchPutMetrics",
-            body: sent(json!({"TrialComponentName": "tc-refusal-codes", "MetricData": []})),
+            body: sent(json!({"TrialComponentName": "tc-refusal-codes"})),
             class: Class::NothingToAnswer,
             status: 500,
             detail: Some(("message", UNHANDLED_INTERNAL_FAILURE.to_string())),
         },
         Row {
-            case: "get: no queries to answer",
+            case: "get: no queries member at all",
             method: "POST",
             path: "/BatchGetMetrics",
-            body: sent(json!({"MetricQueries": []})),
+            body: sent(json!({})),
             class: Class::NothingToAnswer,
             status: 500,
             detail: None,
+        },
+        // --- a batch stated below its member's modelled minimum: the constraint class
+        // again, so the code is the one every constraint judgement carries ---
+        Row {
+            case: "put: a batch carrying no point",
+            method: "PUT",
+            path: "/BatchPutMetrics",
+            body: sent(json!({"TrialComponentName": "tc-refusal-codes", "MetricData": []})),
+            class: Class::Constraint,
+            status: 400,
+            detail: Some((
+                "message",
+                "MetricData must contain at least 1 item.".to_string(),
+            )),
+        },
+        Row {
+            case: "get: a batch carrying no query",
+            method: "POST",
+            path: "/BatchGetMetrics",
+            body: sent(json!({"MetricQueries": []})),
+            class: Class::Constraint,
+            status: 400,
+            detail: Some((
+                "message",
+                "MetricQueries must contain at least 1 item.".to_string(),
+            )),
         },
     ]
 }

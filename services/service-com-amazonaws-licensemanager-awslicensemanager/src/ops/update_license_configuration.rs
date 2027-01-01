@@ -189,6 +189,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.license_rules.as_deref(),
             input.product_information_list.as_deref(),
             None,
+            // `UpdateLicenseConfiguration` carries no tag member at all, so there is no
+            // tag key for the origin to decide about.
+            crate::state::TagKeyOrigin::Caller,
         ) {
             return Err(invalid_parameter(why));
         }

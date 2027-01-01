@@ -45,9 +45,12 @@
 //!   both spellings of each member the model renames with `@jsonName` (see
 //!   [`body_member_names`] for the rule and why the request is the only place it can be
 //!   applied), and the request id reported on whatever the operation answered (below). The
-//!   playback-configuration write is served behind ONE layer more: it states a member whose
-//!   value the model refuses in that operation's own words, which a service-level seam
-//!   cannot (see [`playback_configuration_refusals`]).
+//!   operations whose refusals MediaTailor words per operation are served behind ONE layer
+//!   more: each states a member whose value the model refuses in that operation's own words,
+//!   which a service-level seam cannot (see [`worded_refusals`] for the layer and
+//!   [`channel_refusals`], [`log_configuration_refusals`],
+//!   [`playback_configuration_refusals`] and [`prefetch_schedule_refusals`] for the
+//!   sentences).
 //! - `override_refusal` states a request refused before any handler ran under the one
 //!   client-input error this service's model declares.
 //! - `override_protocol` frames an answer that carries no content as one.
@@ -81,14 +84,25 @@
 //!   failure detected up front, and a pre-dispatch authentication refusal.
 
 pub mod body_member_names;
+pub mod channel_refusals;
+pub mod log_configuration_refusals;
 pub mod playback_configuration_refusals;
+pub mod prefetch_schedule_refusals;
 pub mod wire;
+pub mod worded_refusals;
 
 /// What the playback-configuration write answers a member whose value the model refuses,
 /// driven through the router with this service mounted on it.
 #[cfg(test)]
 #[path = "service/playback_configuration_refusals_over_the_wire.rs"]
 mod playback_configuration_refusals_over_the_wire;
+
+/// What the channel create, the log write and the prefetch-schedule create answer a member
+/// whose value the model refuses, and what a read of a resource this account does not hold
+/// answers, driven through the router with this service mounted on it.
+#[cfg(test)]
+#[path = "service/refusal_wording_over_the_wire.rs"]
+mod refusal_wording_over_the_wire;
 
 use service_common::query_error_envelope::RequestIdEnvelopeDefinition;
 use smithy_server_runtime::{
@@ -150,8 +164,12 @@ impl EmulatedService<::engine::InMemoryEngine> {
 /// model declares for it, or `None` for any other refusal.
 ///
 /// MediaTailor words that refusal itself rather than in the boundary validator's
-/// envelope: it names the member's path, the values the member accepts and the
-/// value the request sent. Every other refusal keeps the framework's clause (see
+/// envelope: it names the member's path — as the API addresses that parameter,
+/// which spells a list element by its zero-based index on the member that holds
+/// it ([`worded_refusals::modelled_member_path`]) — the values the member accepts
+/// and the value the request sent. This is the sentence for an operation that has
+/// no words of its OWN for the class; the operations that do are served behind the
+/// layer that states theirs. Every other refusal keeps the framework's clause (see
 /// [`EmulatedService::override_refusal`]), which is the sentence AWS's own
 /// boundary validator states for it.
 fn refused_enum_value_message(
@@ -167,7 +185,7 @@ fn refused_enum_value_message(
     let value = violation.value.as_deref()?;
     Some(format!(
         "{} must be one of [{}], got '{value}'",
-        violation.path,
+        worded_refusals::modelled_member_path(&violation.path),
         allowed.join(", ")
     ))
 }

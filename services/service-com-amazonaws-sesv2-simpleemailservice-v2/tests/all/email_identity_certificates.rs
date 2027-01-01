@@ -2620,6 +2620,22 @@ async fn the_preparation_of_an_association_ignores_who_issued_the_certificate() 
     }
 }
 
+/// The year AFTER the one this suite runs in, read off the clock rather than written out as
+/// a literal: "next year" is a year from NOW, and a year written into the table stops being
+/// one once the clock passes it — a certificate valid until a year already gone is an expired
+/// certificate the holder refuses to import.
+fn next_year() -> i32 {
+    let now = ::aws_smithy_types::DateTime::from(SystemTime::now());
+    let rendered = now
+        .fmt(::aws_smithy_types::date_time::Format::DateTime)
+        .expect("the clock renders as a date-time");
+    let year: i32 = rendered
+        .get(..4)
+        .and_then(|year| year.parse().ok())
+        .unwrap_or_else(|| panic!("a rendered date-time starts with its year, got {rendered:?}"));
+    year + 1
+}
+
 /// RULE: `CertificateExpiryTime` is "the timestamp after which the certificate is no longer
 /// valid", a fact of the ACM certificate the association names rather than of the
 /// association — so a report of the association states the validity the service that HOLDS
@@ -2627,14 +2643,17 @@ async fn the_preparation_of_an_association_ignores_who_issued_the_certificate() 
 /// preparation FAILED states none, there being no prepared certificate behind it.
 ///
 /// The rows span certificates whose validity ends at different instants, so the value
-/// reported tracks the certificate rather than being any one constant.
+/// reported tracks the certificate rather than being any one constant. The "next year" row
+/// reads that year off the CLOCK ([`next_year`]) rather than naming one: a certificate can
+/// only be imported during its validity period, so a literal year becomes the past and the
+/// row would then be asserting the refusal instead of the rule.
 #[tokio::test]
 async fn an_association_reports_the_validity_of_the_certificate_it_names() {
     // (the case, the year the certificate's validity ends in)
     for (case, valid_until) in [
         ("validity ending in 2100", 2100),
         ("validity ending in 2031", 2031),
-        ("validity ending next year", 2027),
+        ("validity ending next year", next_year()),
     ] {
         let ses = Ses::new();
         let identity = "signer@expiry.example.com";

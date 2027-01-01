@@ -49,6 +49,11 @@ pub const STORE_UNAVAILABLE_MESSAGE: &str = "the Agent Registry store is unavail
 /// [`resolve`], which is where those two failures become the modelled errors it answers
 /// them with.
 ///
+/// WHICH registry an identifier names is the one reading of a registry identifier
+/// ([`super::registry_named_by`]), so an identifier naming a registry of another partition
+/// or another account resolves to no registry here rather than to the one whose id segment
+/// it repeats.
+///
 /// The owner's clock-owed status transitions are materialised first, through the owner's
 /// own accessor: a registry whose creation span has elapsed is `READY` and a record whose
 /// creation span has elapsed is `DRAFT` at the same instant whether or not anybody asked,
@@ -63,7 +68,9 @@ pub fn registry<Eng: Send + Sync + 'static>(
     };
     let mut state = state.lock();
     state.materialise_due_transitions();
-    let registry_id = super::registry_id_from_identifier(identifier);
+    let Some(registry_id) = super::registry_named_by(identifier) else {
+        return Ok(None);
+    };
     Ok(state.registries.get(registry_id).map(discoverable))
 }
 
@@ -79,12 +86,16 @@ pub fn registry<Eng: Send + Sync + 'static>(
 ///
 /// Nothing is written: the ARN a registry carries is fixed when it is created, so this
 /// resolution needs none of the clock-owed transitions [`registry`] materialises.
+///
+/// The identifier is read the one way a registry identifier is read
+/// ([`super::registry_named_by`]), so a registry of another partition or another account has
+/// no published ARN here either — this store holds no such registry to publish one for.
 pub fn published_registry_arn<Eng: Send + Sync + 'static>(
     engine: &Eng,
     identifier: &str,
 ) -> Option<String> {
     let state = control::service_state(engine)?;
-    let registry_id = super::registry_id_from_identifier(identifier);
+    let registry_id = super::registry_named_by(identifier)?;
     let state = state.lock();
     state
         .registries

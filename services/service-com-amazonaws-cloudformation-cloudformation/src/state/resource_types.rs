@@ -847,6 +847,11 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::Cognito::UserPoolUICustomizationAttachment", // SetUICustomization
     "AWS::Cognito::UserPoolUser",   // AdminCreateUser
     "AWS::Cognito::UserPoolUserToGroupAttachment", // AdminAddUserToGroup
+    // Amazon Comprehend. The custom document classifier is trained in the owning service
+    // (`super::provisioner::comprehend_document_classifier`), through that service's own
+    // `CreateDocumentClassifier`, and removed by its `DeleteDocumentClassifier`; the type name
+    // lives beside those arms.
+    crate::state::provisioner::comprehend_document_classifier::COMPREHEND_DOCUMENT_CLASSIFIER,
     // Amazon Connect
     "AWS::Connect::ContactFlow",
     "AWS::Connect::HoursOfOperation",
@@ -1348,6 +1353,14 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::Lex::BotAlias",
     "AWS::Lex::BotVersion",
     "AWS::Lex::ResourcePolicy",
+    // AWS License Manager. The license configuration, the license and the grant are each
+    // created in the owning service (`super::provisioner::license_manager`), through that
+    // service's own `CreateLicenseConfiguration`, `CreateLicense` and `CreateGrant`, and removed
+    // by its matching `Delete…`; all three type names live beside those arms. The namespace
+    // segment is that model's own `awsService.cloudFormationName` (`LicenseManager`).
+    crate::state::provisioner::license_manager::LICENSEMANAGER_GRANT,
+    crate::state::provisioner::license_manager::LICENSEMANAGER_LICENSE,
+    crate::state::provisioner::license_manager::LICENSEMANAGER_LICENSE_CONFIGURATION,
     // Amazon Location Service. Every one of these is created in the owning service
     // (`super::provisioner::location_resources`), which keys a resource by the name its
     // declaration states; the API KEY is the credential a browser client presents instead of

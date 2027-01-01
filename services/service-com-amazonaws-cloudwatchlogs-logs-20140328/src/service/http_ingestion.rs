@@ -25,7 +25,11 @@
 //! do is its own identity-based policies' answer, taken through the same decision this
 //! service takes in front of every modelled operation
 //! ([`crate::state::identity_authorization::refusal_for_identity`]): an ingestion is
-//! `logs:PutLogEvents` on the log stream the request addressed. A request carrying no bearer
+//! `logs:PutLogEvents` on the log stream the request addressed, and CALLING WITH THE KEY is
+//! governed by `logs:CallWithBearerToken` on the same resource — a principal DENIED that action
+//! may not call with its API key whatever its policies say about the ingestion, and is refused
+//! with what that decision said, because the fact is about the CREDENTIAL rather than about the
+//! ingestion. A request carrying no bearer
 //! credential, one presenting a token the account never issued or no longer holds, one
 //! addressed to a log group that has never had bearer token authentication enabled on it
 //! (`PutBearerTokenAuthentication`, "when enabled on a log group, bearer token
@@ -54,7 +58,10 @@
 //! WHAT a refusal or an acceptance is SERIALIZED as is the protocol of the endpoint it
 //! arrived at ([`refusal`], [`accepted`]): the two record-shaped forms are this service's own
 //! and answer in its one-member JSON envelope, while `/v1/logs` serves OTLP/HTTP and answers
-//! in that protocol's own protobuf messages ([`crate::state::open_telemetry`]).
+//! in that protocol's own protobuf messages ([`crate::state::open_telemetry`]). A refusal of
+//! the CREDENTIAL is the one exception at the record-shaped forms: it is answered in front of
+//! the ingestion, by the credential layer's own two-member envelope
+//! ([`HttpIngestion::authentication_failed`]).
 //!
 //! WHAT it ingests is the one ingestion this service already performs: the records the body
 //! carried become one batch of log events handed to `crate::ops::put_log_events`, so the
@@ -85,6 +92,14 @@ const FORBIDDEN_STATUS: u16 = 403;
 /// The operation an ingestion over these endpoints performs, which is the action it is
 /// decided against: `logs:PutLogEvents`, the one ingestion this service performs.
 const PUT_LOG_EVENTS_OPERATION: &str = "PutLogEvents";
+
+/// The action a call that authenticates with a BEARER credential is decided by beside the
+/// ingestion itself: `logs:CallWithBearerToken`, the action AWS governs a bearer-token call of
+/// this service by ("Actions defined by Amazon CloudWatch Logs", IAM Service Authorization
+/// Reference). What it governs is whether the key may be used to reach the log group at all,
+/// so a principal DENIED it may not call with its API key whatever its policies say about the
+/// operation the call performs.
+const CALL_WITH_BEARER_TOKEN_OPERATION: &str = "CallWithBearerToken";
 
 /// The status a batch no record of which could be ingested is refused with: a client error,
 /// because the body carried nothing to ingest.
@@ -301,6 +316,13 @@ impl<Eng: Send + Sync + 'static> HttpIngestion<Eng> {
         message: &str,
         log_group: Option<&str>,
     ) -> RtResponse {
+        self.audited(status, log_group);
+        refusal(endpoint, status, message)
+    }
+
+    /// The audit record of one refusal: what it addressed and the status it was answered with,
+    /// and nothing of the credential the request presented.
+    fn audited(&self, status: u16, log_group: Option<&str>) {
         ::tracing::info!(
             audit = true,
             operation = PUT_LOG_EVENTS_OPERATION,
@@ -309,30 +331,60 @@ impl<Eng: Send + Sync + 'static> HttpIngestion<Eng> {
             status = status,
             "an ingestion over an HTTP endpoint was refused"
         );
-        refusal(endpoint, status, message)
     }
 
     /// What a request whose credential did not authenticate an ingestion for the destination
     /// it addressed is answered with: the sentence says only that, never which of the
     /// credential, the destination or the grants was the reason.
     fn authentication_failed(&self, endpoint: Endpoint, log_group: Option<&str>) -> RtResponse {
-        self.refused(
+        self.credential_refused(
             endpoint,
-            FORBIDDEN_STATUS,
             ingestion::AUTHENTICATION_FAILED_MESSAGE,
             log_group,
         )
     }
 
+    /// What a request this endpoint refuses THE CREDENTIAL of is answered with: `403` carrying
+    /// `message`, in the envelope the credential layer answers one in
+    /// ([`crate::state::http_ingestion::credential_refusal_body`]) rather than the one-member
+    /// envelope a refusal of the BATCH travels in — the credential of an API key is judged in
+    /// front of the ingestion, so its answer is worded and serialized by that layer. At the
+    /// OpenTelemetry endpoint it is the protocol's own refusal message like every other refusal
+    /// served there ([`refusal`]), because an OTLP exporter decodes nothing else.
+    fn credential_refused(
+        &self,
+        endpoint: Endpoint,
+        message: &str,
+        log_group: Option<&str>,
+    ) -> RtResponse {
+        self.audited(FORBIDDEN_STATUS, log_group);
+        match endpoint {
+            Endpoint::OpenTelemetry => refusal(endpoint, FORBIDDEN_STATUS, message),
+            Endpoint::HttpLogCollector | Endpoint::StructuredJson => json(
+                FORBIDDEN_STATUS,
+                ingestion::credential_refusal_body(message),
+            ),
+        }
+    }
+
     /// Split every record of `records` whose fields take it past the largest log event this
-    /// service stores, storing each excess portion as a large log object and writing the
-    /// pointer it was stored under into the record's own reference field
-    /// ([`crate::state::large_log_objects`]).
+    /// service stores, storing each oversized field as a large log object of the log group
+    /// `log_group` and writing the pointer it was stored under into the record's own reference
+    /// field ([`crate::state::large_log_objects`]).
+    ///
+    /// The limit a record is brought inside is the largest log event MINUS what the ingestion
+    /// charges for one ([`crate::state::EVENT_OVERHEAD_BYTES`]), because the size a split
+    /// record has to fit is the size the ingestion counts it at: a record split to the ceiling
+    /// itself would be refused by the per-event bound it was split to satisfy.
     ///
     /// The SPLIT is computed with no guard held and the store's guard covers the object writes
     /// alone; nothing is awaited while it is held.
-    fn split_oversized_records(&self, records: &mut [Record]) {
-        let limit = usize::try_from(crate::state::MAX_LOG_EVENT_BYTES).unwrap_or(usize::MAX);
+    fn split_oversized_records(&self, log_group: &str, records: &mut [Record]) {
+        let limit = usize::try_from(
+            crate::state::MAX_LOG_EVENT_BYTES
+                .saturating_sub(crate::state::EVENT_OVERHEAD_BYTES),
+        )
+        .unwrap_or(usize::MAX);
         // The SPLIT itself is computed with NO guard held: it reads the request's own records
         // and nothing of the store, and what it costs is bounded by the record rather than by
         // what the record carries ([`llo::split`]).
@@ -366,7 +418,7 @@ impl<Eng: Send + Sync + 'static> HttpIngestion<Eng> {
         for (at, one) in split {
             let mut stored = one.document;
             for excess in one.excesses {
-                let pointer = store.large_log_objects.put(excess.content);
+                let pointer = store.large_log_objects.put(log_group, excess.content);
                 if let Some(object) = stored.as_object_mut() {
                     object.insert(
                         llo::reference_field(&excess.path),
@@ -450,12 +502,39 @@ impl<Eng: Send + Sync + 'static> HttpIngestion<Eng> {
             &destination.log_stream,
         );
         let withheld = match presented.as_deref() {
-            Some(identity) => crate::state::identity_authorization::refusal_for_identity(
-                &*self.engine,
-                identity,
-                PUT_LOG_EVENTS_OPERATION,
-                &addressed,
-            ),
+            Some(identity) => {
+                // WHETHER THE KEY MAY BE USED AT ALL is decided first, and separately:
+                // `logs:CallWithBearerToken` is the action AWS governs a bearer-token call of
+                // this service by ("Actions defined by Amazon CloudWatch Logs", IAM Service
+                // Authorization Reference), and what it governs is the CREDENTIAL rather than
+                // the operation the call performs — so a principal whose policies DENY it is
+                // refused with what that decision said, under the credential layer's own
+                // envelope, whatever its policies say about `logs:PutLogEvents`. A principal
+                // nothing states it about is admitted by the ingestion's own grant below. Both
+                // decisions are taken against the resource the REQUEST addressed — the log
+                // stream the records would be ingested into — so one request is judged against
+                // one resource however many actions govern it.
+                if let Some(message) =
+                    crate::state::identity_authorization::explicit_deny_for_identity(
+                        &*self.engine,
+                        identity,
+                        CALL_WITH_BEARER_TOKEN_OPERATION,
+                        &addressed,
+                    )
+                {
+                    return self.credential_refused(
+                        endpoint,
+                        &message,
+                        Some(&destination.log_group),
+                    );
+                }
+                crate::state::identity_authorization::refusal_for_identity(
+                    &*self.engine,
+                    identity,
+                    PUT_LOG_EVENTS_OPERATION,
+                    &addressed,
+                )
+            }
             None => crate::state::identity_authorization::refusal(
                 &*self.engine,
                 ctx,
@@ -521,7 +600,7 @@ impl<Eng: Send + Sync + 'static> HttpIngestion<Eng> {
         // a pointer for, so a client that reads one back is reading an object this ingestion
         // stored.
         if endpoint == Endpoint::OpenTelemetry {
-            self.split_oversized_records(&mut read.records);
+            self.split_oversized_records(&destination.log_group, &mut read.records);
         }
         let arrived_at = crate::state::now_ms();
         let mut events: Vec<crate::ops::types::InputLogEvent> = read

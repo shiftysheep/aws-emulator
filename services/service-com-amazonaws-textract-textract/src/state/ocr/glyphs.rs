@@ -66,6 +66,16 @@
 //! beside its stem, clear of either end of it, is not the character a face cuts as a bare stem
 //! there ([`drawing_the_marks_spur`]).
 //!
+//! The same case one level up is a BOWL from a bowl with a TAIL at its foot — an `O` from a `Q` —
+//! and there the stroke moves as well as being small: a face sets that tail below the baseline
+//! under the bowl, across the foot of it inside the capital height, or inside the counter, as it
+//! chooses, while every measure taken over the two grids compares a mark with a cut where THAT CUT
+//! lays its ink. What separates those is the bowl's own SYMMETRY ([`bowl_of`]): a ring drawn alone
+//! reaches as far across in one direction from its counter's centre as in the direction opposite
+//! it, whatever stress the face cuts it with, so ink reaching further at the FOOT of the bowl
+//! carries a stroke there and is not the character a face cuts as a bare bowl
+//! ([`drawing_the_marks_tail`]).
+//!
 //! The frame is the line's own, so the capital height it is scaled by is read off the marks
 //! the line carries ([`line_of`]): the height its flat capitals agree on, since the round
 //! letters of a face overshoot them and the few letters that descend through the baseline
@@ -185,6 +195,10 @@ mod tied_readings;
 /// Which character a mark that is a stem and ONE STROKE MORE is read as.
 #[cfg(test)]
 mod crossbarred_stems;
+
+/// The TAIL a face draws against the bowl of a letterform, wherever it sets it.
+#[cfg(test)]
+mod bowls;
 
 /// What the ink of each of the bank's own cuts carries BESIDE ITS STEM.
 ///
@@ -699,6 +713,9 @@ struct Mark {
     sides: Sides,
     /// How WIDE its ink stands band by band of its line's frame: see [`profile_of`].
     profile: Profile,
+    /// How far its ink reaches across the COUNTER its strokes enclose, around that counter's own
+    /// centre: see [`bowl_of`].
+    bowl: Bowl,
 }
 
 /// One measurement of ink on the grid of a frame: the cells, how much ink they hold in all,
@@ -872,6 +889,25 @@ impl Shape {
             as f32)
             .min(MOST_SHAPE_APART)
     }
+}
+
+/// What the ink AROUND a mark's own counter is like: see [`bowl_of`].
+#[derive(Debug, Clone, Copy, Default)]
+struct Bowl {
+    /// Whether the ink was measured around a counter at all: false for ink that encloses no
+    /// ground, and for ink measured over too few cells for the measure to say anything
+    /// ([`BOWL_MEASURED`]).
+    measured: bool,
+    /// The most the ink reaches FURTHER across in one direction from that counter's own centre
+    /// than in the direction opposite it, than the ring's own girth, and than the bowl a sixth of
+    /// a turn away either way carries ([`BOWL_ARC`]), as a share of that girth: zero for a ring
+    /// drawn alike on both sides of its centre, and a fraction of one for a ring carrying a stroke
+    /// of its own in one direction.
+    tail: f32,
+    /// The same, in the CELLS the ink was measured over rather than as a share of the girth: what
+    /// says that the ink standing there is a stroke at all and not the row a page's own rendering
+    /// moved the edge of the ring by ([`BOWL_EDGE`]).
+    cells: f32,
 }
 
 /// How straight the two SIDES of a mark's ink run: see [`sides_of`].
@@ -1049,6 +1085,7 @@ impl Mark {
             }
         }
         let sampled = (stride_x * stride_y) as f32;
+        let shape = shape_of(coverage, (x0, x1, y0, y1));
         Self {
             sharp: Grid::of(sharp),
             // Saturating: a mark is the rectangle its own ink occupies, so the narrowest and
@@ -1058,9 +1095,18 @@ impl Mark {
             top: (line.baseline - y0 as f32) / line.cap,
             mass: ink * sampled / (line.cap * line.cap),
             solid,
-            shape: shape_of(coverage, (x0, x1, y0, y1)),
             sides: sides_of(coverage, (x0, x1, y0, y1), line.cap),
             profile: profile_of(coverage, (x0, x1, y0, y1), line.cap),
+            // The ink around a counter is measured for ink that is a BOWL — one unbroken stroke
+            // around one counter ([`Mark::is_a_bowl`]) — and for nothing else, so ink of any other
+            // shape costs no rays at all: what a mark of another shape carries is what the counts,
+            // the sides and the width profile already measure.
+            bowl: if shape.strokes == 1 && shape.holes == 1 {
+                bowl_of(coverage, (x0, x1, y0, y1))
+            } else {
+                Bowl::default()
+            },
+            shape,
             fine: Grid::of(fine),
         }
     }
@@ -1307,6 +1353,31 @@ impl Mark {
     /// of them a serif, a foot or a flag.
     fn is_bare_of_strokes(&self) -> bool {
         self.is_stem_ink() && self.profile.spur_bands() == 0
+    }
+
+    /// Whether this mark's ink is a BOWL: one unbroken stroke around one counter, measured over
+    /// enough cells for the ink around that counter to be measured at all ([`bowl_of`]).
+    ///
+    /// The counts are the same ones every other reading is taken with ([`shape_of`]), so what is
+    /// asked here is only whether the ink is a ring: a letterform drawn around two counters, one
+    /// drawn as strokes that enclose none, and one a page's rendering broke into pieces are each
+    /// read by the measures that are about them.
+    fn is_a_bowl(&self) -> bool {
+        self.bowl.measured && self.shape.strokes == 1 && self.shape.holes == 1
+    }
+
+    /// Whether this ink is a bowl carrying a STROKE OF ITS OWN in one direction from its counter's
+    /// own centre: ink reaching further across the bowl there than in the direction opposite it by
+    /// more than a share of the ring's own girth ([`TAIL`]) and by more than the row a rendering
+    /// moves the edge of a stroke by ([`BOWL_EDGE`]).
+    fn carries_a_tail(&self) -> bool {
+        self.is_a_bowl() && self.bowl.tail > TAIL && self.bowl.cells > BOWL_EDGE
+    }
+
+    /// Whether this ink is a bowl drawn ALONE: a bowl carrying no such stroke in any direction
+    /// around it.
+    fn is_a_bare_bowl(&self) -> bool {
+        self.is_a_bowl() && !self.carries_a_tail()
     }
 }
 
@@ -1807,6 +1878,232 @@ fn profile_of(
         upright,
         upright_rows,
     }
+}
+
+/// How far the ink inside `x0..=x1` by `y0..=y1` reaches across the COUNTER its strokes enclose,
+/// direction by direction around that counter's own centre, and the most it reaches further at the
+/// FOOT of that bowl than in the direction opposite it ([`Bowl`]).
+///
+/// What it is FOR: a face draws its `Q` as the bowl of its `O` and a TAIL, and WHERE it sets that
+/// tail is the FACE's — across the foot of the bowl, inside the capital height, or below the
+/// baseline under it — while which letter the ink is, is the tail's being there at all. Every
+/// other measure here compares a mark with a character's cut WHERE THAT CUT LAYS ITS INK: the
+/// grids cell by cell, the counts of [`shape_of`] over the whole mark, the widths of
+/// [`profile_of`] band by band of its height. So a page whose face sets that tail somewhere no
+/// cut of the bank sets it carries a stroke every one of those measures reads as a hair of
+/// difference in the ink the two letters SHARE — the bowl, which is the greater part of either —
+/// and the letter drawn around the bare bowl wins on the strength of that bowl.
+///
+/// What tells the two apart without asking where the tail stands is the bowl's own SYMMETRY. A
+/// ring drawn alone is drawn alike on both sides of its own centre, whatever stress the face cuts
+/// it with: a face that draws its ring thick at the sides and thin at the top draws it thick at
+/// both sides and thin at the foot as well, so the ink reaches as far across in one direction as
+/// in the one opposite it. A tail stands on ONE side of that centre, the FOOT — and it stands
+/// there whether the face lays it inside the counter, across the ring, or clear below it, since
+/// all three reach further across the bowl in that direction than the ring alone does.
+///
+/// Measured off the PIXELS, as everything a mark carries outside the grid is, and bounded the same
+/// way: a mark of any ordinary size is measured pixel by pixel and one as large as a page at one
+/// pixel in every few ([`MAX_MARK_SAMPLES`]). The ray is counted in CELLS of that measurement and
+/// the answer is a share of the ring's own girth, so the same letterform drawn at any size
+/// measures alike. Both sides of the comparison are measured this way, the marks of a page and the
+/// bank's own cuts alike.
+fn bowl_of(
+    coverage: &impl Fn(isize, isize) -> f32,
+    (x0, x1, y0, y1): (usize, usize, usize, usize),
+) -> Bowl {
+    let (stride_x, stride_y) = (
+        stride_over((x1 + 1 - x0) as f32, MAX_MARK_SAMPLES),
+        stride_over((y1 + 1 - y0) as f32, MAX_MARK_SAMPLES),
+    );
+    let columns: Vec<usize> = (x0..=x1).step_by(stride_x).collect();
+    let rows: Vec<usize> = (y0..=y1).step_by(stride_y).collect();
+    let (wide, deep) = (columns.len(), rows.len());
+    if wide.min(deep) < BOWL_MEASURED {
+        return Bowl::default();
+    }
+    let ink: Vec<f32> = rows
+        .iter()
+        .flat_map(|y| {
+            columns
+                .iter()
+                .map(move |x| stroke(coverage(*x as isize, *y as isize)))
+        })
+        .collect();
+    let inked: Vec<bool> = ink.iter().map(|held| *held > 0.0).collect();
+    let Some((centre_across, centre_down)) = counter_of(&inked, (wide, deep)) else {
+        return Bowl::default();
+    };
+    // The ink at any point of the mark, the cells read as the samples they are: a ray does not
+    // land on cell centres, and taking the cell it falls in would round every direction's own
+    // measurement to a whole cell of the ring — which at the rasters a page of small text is set
+    // at, where a ring stands two cells thick, is half the measure. Between the cells it is read
+    // off the four around it, each for the share of the step it covers.
+    let held_at = |across: isize, down: isize| -> f32 {
+        if across >= 0 && down >= 0 && (across as usize) < wide && (down as usize) < deep {
+            ink[down as usize * wide + across as usize]
+        } else {
+            0.0
+        }
+    };
+    let ink_at = |across: f32, down: f32| -> f32 {
+        let (left, top) = (across.floor(), down.floor());
+        let (part_across, part_down) = (across - left, down - top);
+        let (left, top) = (left as isize, top as isize);
+        (1.0 - part_down)
+            * ((1.0 - part_across) * held_at(left, top) + part_across * held_at(left + 1, top))
+            + part_down
+                * ((1.0 - part_across) * held_at(left, top + 1)
+                    + part_across * held_at(left + 1, top + 1))
+    };
+    // How far the ink reaches across in each direction: the ink the ray from the counter's own
+    // centre passes through, out to the far corner of the mark's box, in cells of the
+    // measurement. The ink it passes through rather than the distance between the first of it and
+    // the last, so a tail the page's own rendering left standing clear of the ring it belongs to
+    // counts for the stroke it is while the ground between the two counts for nothing — and each
+    // pixel for the ink it carries past the floor that tells ink from ground ([`stroke`]), so the
+    // same letterform drawn crisply and drawn soft measures alike.
+    let span = ((wide * wide + deep * deep) as f32).sqrt();
+    let mut reach = [0f32; BOWL_RAYS];
+    for (ray, reaches) in reach.iter_mut().enumerate() {
+        let angle = std::f32::consts::TAU * ray as f32 / BOWL_RAYS as f32;
+        let (across, down) = (angle.cos(), angle.sin());
+        let mut step = 0f32;
+        while step <= span {
+            let (at_across, at_down) = (centre_across + across * step, centre_down + down * step);
+            // A ray that has left the mark's own box has left it for good, the box being a
+            // rectangle and the ray starting inside it: there is no ink of this mark further out,
+            // so the walk stops there rather than at the far corner. A cell of margin, since the
+            // ink at the last step is read off the cells around it.
+            if at_across < -1.0
+                || at_down < -1.0
+                || at_across > wide as f32
+                || at_down > deep as f32
+            {
+                break;
+            }
+            *reaches += ink_at(at_across, at_down) * BOWL_STEP;
+            step += BOWL_STEP;
+        }
+    }
+    // The girth the ring itself stands at: the middle of those, which is the ring wherever the tail
+    // is, since a tail covers a direction or two of the two dozen and the ring covers the rest.
+    let mut girths = reach;
+    girths.sort_unstable_by(f32::total_cmp);
+    let girth = girths[BOWL_RAYS / 2];
+    if girth <= 0.0 {
+        return Bowl::default();
+    }
+    // What the ink carries on ONE side of that centre: how far it reaches past the direction
+    // opposite it AND past the ring's own girth, whichever is the less of the two.
+    //
+    // Past the direction OPPOSITE it, because that is what leaves the face's own modulation out:
+    // a face draws its ring thick at the sides and thin at the top and foot, so a direction
+    // reaching further than the girth says how that face cuts its ring, while a direction reaching
+    // further than the one facing it says a stroke stands on that side of the bowl alone.
+    //
+    // And past the GIRTH as well, because a page's rendering takes ink AWAY and adds none: a
+    // stroke of the ring that broke, or a terminal that fell under the floor telling ink from
+    // ground, leaves the direction FACING the gap reaching further than the gap's own — which is
+    // ink the ring is missing on one side and not a stroke it carries on the other.
+    let excess = |ray: usize| -> f32 {
+        let opposite = reach[(ray + BOWL_RAYS / 2) % BOWL_RAYS];
+        (reach[ray] - opposite).min(reach[ray] - girth)
+    };
+    // And the stroke itself: what the FOOT of the bowl carries over and above what the bowl
+    // carries AROUND it, a sixth of a turn away either way ([`BOWL_ARC`]).
+    //
+    // Over and above what the bowl carries AROUND it, because a stroke of a letterform stands
+    // against a PART of a bowl: a face cuts a tail about as thick as the ring it crosses, which
+    // from the middle of the counter covers a direction or two of the two dozen and leaves the
+    // rest of the bowl as the ring draws it.
+    //
+    // At the FOOT of the bowl, because that is where a face sets the stroke a bowl carries: the
+    // tail of a `Q` stands at the foot of its ring whatever the face — below the baseline under
+    // it, across the foot of it inside the capital height, or inside the counter — and no face
+    // sets one at the side of a bowl or over it. What stands at the SIDE of a mark's bowl is
+    // another letterform, the flat side of a `D` standing the height of the letter, or the ink of
+    // the mark set BESIDE this one: a page that sets its letters tight enough to touch leaves a
+    // sliver of the next letter's own stroke inside this one's box, and it stands where the next
+    // letter stands, which is beside this one and not under it.
+    //
+    // A QUARTER TURN either side of straight down, since how far round the foot a face carries
+    // that tail is the face's own.
+    let tail = (BOWL_RAYS / 8..=3 * BOWL_RAYS / 8)
+        .map(|ray| {
+            let around = excess((ray + BOWL_RAYS - BOWL_ARC) % BOWL_RAYS)
+                .max(excess((ray + BOWL_ARC) % BOWL_RAYS))
+                .max(0.0);
+            excess(ray) - around
+        })
+        .fold(0.0f32, f32::max);
+    Bowl {
+        measured: true,
+        tail: tail / girth,
+        cells: tail,
+    }
+}
+
+/// The centre of the largest COUNTER the ink of a `wide` by `deep` grid of inked cells encloses:
+/// the mean of that ground region's own cells, in cells. `None` where the ink encloses no ground
+/// at all.
+///
+/// Ground counts as ENCLOSED by the measure [`regions_of`] counts a counter by — ground reaching
+/// the edge of the mark's own box is the ground around it, unless it reaches it through a notch
+/// narrower than a stroke ([`EDGE_NOTCH`]) — so the counter centred on here is the one that
+/// module's counts already report. The region's own cells are what this needs and those counts do
+/// not carry, which is why the walk stands on its own.
+fn counter_of(inked: &[bool], (wide, deep): (usize, usize)) -> Option<(f32, f32)> {
+    let notch = if wide.min(deep) >= NOTCH_MEASURED {
+        (EDGE_NOTCH * wide.min(deep) as f32) as usize
+    } else {
+        0
+    };
+    let mut taken = vec![false; inked.len()];
+    let mut largest: Option<(usize, f32, f32)> = None;
+    let mut reached: Vec<(usize, usize)> = Vec::new();
+    for row in 0..deep {
+        for column in 0..wide {
+            if taken[row * wide + column] || inked[row * wide + column] {
+                continue;
+            }
+            taken[row * wide + column] = true;
+            reached.push((column, row));
+            let (mut size, mut edge) = (0usize, 0usize);
+            let (mut across, mut down) = (0f32, 0f32);
+            // Over the FOUR neighbours of a blank cell, as [`regions_of`] counts ground, so two
+            // counters that touch at a corner stay two.
+            while let Some((at_column, at_row)) = reached.pop() {
+                size += 1;
+                across += at_column as f32;
+                down += at_row as f32;
+                if at_column == 0 || at_row == 0 || at_column + 1 == wide || at_row + 1 == deep {
+                    edge += 1;
+                }
+                for (step_column, step_row) in [(-1i32, 0i32), (0, -1), (0, 1), (1, 0)] {
+                    let next_column = at_column as i32 + step_column;
+                    let next_row = at_row as i32 + step_row;
+                    if next_column < 0
+                        || next_row < 0
+                        || next_column >= wide as i32
+                        || next_row >= deep as i32
+                    {
+                        continue;
+                    }
+                    let cell = next_row as usize * wide + next_column as usize;
+                    if !inked[cell] && !taken[cell] {
+                        taken[cell] = true;
+                        reached.push((next_column as usize, next_row as usize));
+                    }
+                }
+            }
+            let enclosed = edge == 0 || (edge <= notch && 2 * edge <= size);
+            if enclosed && largest.is_none_or(|(held, _, _)| size > held) {
+                largest = Some((size, across / size as f32, down / size as f32));
+            }
+        }
+    }
+    largest.map(|(_, across, down)| (across, down))
 }
 
 /// How far the offsets `held` spread, with the ends left out: the span between their
@@ -2947,6 +3244,10 @@ fn named_from(mark: &Mark, found: &[Candidate], in_face: Option<usize>) -> Optio
     // named is cut as a bare stem there, the character that draws that stroke
     // ([`drawing_the_marks_spur`]).
     let best = drawing_the_marks_spur(mark, named, &best).unwrap_or(best);
+    // And where it carries one against its BOWL and the character it was named is cut as that
+    // bowl drawn alone, the character that draws that stroke — wherever the face that named the
+    // mark happens to set it ([`drawing_the_marks_tail`]).
+    let best = drawing_the_marks_tail(mark, named, &best).unwrap_or(best);
     // Which of the [`STEMS`] the face that named this mark draws as the same bare stem its ink
     // is ([`stems_of`]).
     let stems = stems_of(mark, &best);
@@ -3183,6 +3484,79 @@ fn drawing_the_marks_spur(
                 && !STEMS.contains(&candidate.ch)
                 && cut_of(candidate)
                     .is_some_and(|cut| cut.is_stem_ink() && cut.draws_the_strokes_of(mark))
+        })
+        .reduce(|held, found| if found.score > held.score { found } else { held })
+}
+
+/// Which of `named` a mark that carries a STROKE OF ITS OWN against its BOWL is, where the
+/// character it was named is cut as that bowl drawn ALONE: the character the ink agrees with best
+/// of those whose own cut draws a stroke against the same bowl. `None` where the reading already
+/// accounts for the mark's ink, or where no character of the bank draws one.
+///
+/// What it is FOR: a face draws its `Q` as the bowl of its `O` and a TAIL, and WHERE it sets that
+/// tail is the face's own — across the foot of the bowl, inside the capital height, or clear below
+/// the baseline under it. Every measure taken over the two grids compares the mark with a cut
+/// WHERE THAT CUT LAYS ITS INK, so a page whose face sets that tail where no cut of the bank sets
+/// it is held against cuts that draw the tail somewhere the page draws ground and ground where the
+/// page draws the tail: the stroke then counts AGAINST the letter that has it, twice over, while
+/// the letter drawn around the bare bowl is met by the whole of the mark's own ring — which is the
+/// greater part of either grid. So the page comes back with the letter it never drew, and nothing
+/// downstream recovers it: the word the mark stands in is read off the characters its own ink
+/// named.
+///
+/// Where the mark's ink reaches further across its bowl on one side of that bowl's own centre than
+/// on the side opposite it is what separates them ([`bowl_of`]), and it separates them without
+/// asking where the tail stands: a ring drawn alone is drawn alike on both sides of its centre
+/// whatever stress the face cuts it with, and a character cut as that bare ring does not account
+/// for a stroke standing against it, however much of the rest of the mark it accounts for — exactly
+/// as a character cut as a bare stem does not account for the crossbar a mark carries
+/// ([`drawing_the_marks_spur`]) and a character drawn around one counter does not account for a
+/// mark drawn around two ([`Shape::gained_over`]).
+///
+/// What this moves and nothing else. The mark's ink has to be a BOWL — one unbroken stroke around
+/// one counter — carrying such a stroke ([`Mark::carries_a_tail`]), and the character it was named
+/// has to be cut as that bowl drawn ALONE ([`Mark::is_a_bare_bowl`]): a cut that draws a stroke of
+/// its own against its bowl accounts for the mark's, and WHERE either sets it is the face's, which
+/// the grids already measure. The character it moves to has to be cut as a bowl carrying one too,
+/// to be a LETTER OR FIGURE, to agree with the ink at all ([`MIN_MATCH`]), and to be the character
+/// it was named AND A STROKE MORE — the ink the one cut draws and the other does not, measured in
+/// one face ([`carried_apart`]), standing on the moved-to character's side alone. Two letterforms
+/// that each draw ink the other does not are two letterforms, and which of those a mark is, is what
+/// the grids, the ink as each is drawn and how straight their sides run already measure.
+///
+/// Measured against the cut of each character's OWN closest face, the one whose ink the mark
+/// agreed with ([`agreed_against`]): a tail against a bowl is a property of the LETTERFORM, so what
+/// the mark is held against is the face that drew it.
+fn drawing_the_marks_tail(
+    mark: &Mark,
+    named: &[Candidate],
+    best: &Candidate,
+) -> Option<Candidate> {
+    if !mark.carries_a_tail() {
+        return None;
+    }
+    let cut_of = |candidate: &Candidate| -> Option<&'static Mark> {
+        let face = candidate.face?;
+        bank()[candidate.held]
+            .faces
+            .iter()
+            .find(|cut| cut.face == face)
+            .map(|cut| &cut.ink)
+    };
+    if cut_of(best).is_none_or(|cut| !cut.is_a_bare_bowl()) {
+        return None;
+    }
+    named
+        .iter()
+        .copied()
+        .filter(|candidate| {
+            candidate.score >= MIN_MATCH
+                && candidate.ch.is_ascii_alphanumeric()
+                && cut_of(candidate).is_some_and(|cut| cut.carries_a_tail())
+                // The character the mark was named AND A STROKE MORE: the ink this character's
+                // own cut draws that the named one's does not, with no ink of the named one's
+                // that this character's does not account for ([`carried_apart`]).
+                && matches!(carried_apart(mark, candidate, best), Some((Some(_), None)))
         })
         .reduce(|held, found| if found.score > held.score { found } else { held })
 }
@@ -3660,6 +4034,68 @@ const SPUR_ENDS: usize = 2;
 /// which is the pixel or two a round letter overshoots a flat capital by at the sizes a page
 /// is set at.
 const NEAR_CAP: f32 = 0.9;
+
+/// How many DIRECTIONS the ink around a mark's own counter is measured in ([`bowl_of`]):
+/// twenty-four, one every fifteen degrees around that counter's centre.
+///
+/// Enough that the one stroke a face draws against a bowl — a tail a fifth of the bowl's own
+/// girth across — falls in two or three of them and is measured against the directions it does
+/// not reach, and few enough that each of them is measured over a ray of the ink rather than
+/// over a single cell of it.
+const BOWL_RAYS: usize = 24;
+
+/// The step, in cells, the ink along one of those directions is measured at: a quarter of a cell,
+/// so a ring a few cells thick is measured finely enough that the row a rasteriser rounds its edge
+/// to is a fraction of the measurement rather than the whole of it.
+const BOWL_STEP: f32 = 0.25;
+
+/// How many DIRECTIONS away from a stroke standing against a bowl the bowl is taken as carrying
+/// what that stroke stands over and above ([`bowl_of`]): three of the two dozen, a sixth of a turn.
+///
+/// A face cuts a tail about as thick as the ring it crosses, which from the middle of the counter
+/// covers a direction or two either side of the one it stands in, so this is as near to the stroke
+/// as the ring itself can be asked for. Further round than that is the bowl as the face draws it.
+const BOWL_ARC: usize = 3;
+
+/// How many cells a mark's shorter side must be measured over for the ink around its counter to
+/// be measured at all ([`bowl_of`]): a dozen.
+///
+/// What the measure needs is a ring whose own girth is several cells: at a raster whose whole
+/// letter is a handful of pixels a face draws the ring of an `O` one pixel thick and the tail of
+/// a `Q` as that same pixel, so nothing about such ink says whether a stroke stands against its
+/// bowl — exactly as nothing about it tells a notch from an opening ([`NOTCH_MEASURED`]). Ink
+/// measured over fewer cells than this carries no such measure, and the reading of it stays the
+/// grids' ([`Mark::is_a_bowl`]).
+const BOWL_MEASURED: usize = 12;
+
+/// How much further the ink of a bowl must reach across on one side of its counter's own centre
+/// than on the side opposite it AND than the ring's own girth to carry a STROKE OF ITS OWN there,
+/// as a share of that girth ([`Bowl::tail`]).
+///
+/// What this has to stand clear of is the page's own rendering rather than another letterform. A
+/// bowl drawn ALONE — the ring of an `O`, of a `0`, of an `o` — is drawn alike on both sides of its
+/// own centre whatever its stress: a face that draws its ring thin at the top and thick at the
+/// sides draws it thin at the foot and thick at both sides, so the two directions opposite each
+/// other carry the same girth, give or take the ramp a resampling spreads a stroke into and the
+/// row a rasteriser rounds it to. Getting on for half, because a tail is a stroke of the same face
+/// and the same size as the ring it stands against — a face sets one about as thick as the bowl it
+/// crosses, and lays it where the ray across that bowl already passes through the ring — so where a
+/// bowl carries one, the ink in that direction reaches getting on for twice as far across as the
+/// ring alone, while two renderings of one ring differ by a fraction of one of its own strokes.
+const TAIL: f32 = 0.45;
+
+/// How many CELLS of the measurement the ink must reach further across in that direction for what
+/// stands there to be a STROKE at all ([`Bowl::cells`]).
+///
+/// A share of the girth says that a stroke stands against the ring rather than that the face cuts
+/// its ring unevenly ([`TAIL`]); what this says is that there is ink there to speak of. A page's
+/// own rendering moves the edge of every stroke it draws by about a row of its raster — a bilevel
+/// render drops the row of a modulated ring that fell under the floor telling ink from ground, a
+/// resampling carries one past where the outline laid it — and at the rasters a page of small text
+/// is set at, where a ring stands two or three cells thick, that row is a good share of the ring's
+/// own girth. ONE CELL: more than that one row either way, and less than the stroke any face
+/// draws, since a tail is cut about as thick as the ring it crosses.
+const BOWL_EDGE: f32 = 1.0;
 
 /// The `N` best-scoring items offered to it, best first: how each step of [`recognise`]
 /// hands the next one the characters worth a closer look.

@@ -926,16 +926,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )],
                 now,
             );
-            return Err(QueryErrorModeled::ProvisionedThroughputExceededException(
-                crate::state::read_throughput_exceeded(
-                    &crate::state::read_throttled_resource(
-                        &region,
-                        &name,
-                        billed_index.as_deref(),
-                        throttle,
-                    ),
+            return Err(crate::state::read_throughput_exceeded(
+                &crate::state::read_throttled_resource(
+                    &region,
+                    &name,
+                    billed_index.as_deref(),
                     throttle,
                 ),
+                throttle,
+            )
+            .into_error(
+                QueryErrorModeled::ProvisionedThroughputExceededException,
+                QueryErrorModeled::ThrottlingException,
             )
             .into());
         }

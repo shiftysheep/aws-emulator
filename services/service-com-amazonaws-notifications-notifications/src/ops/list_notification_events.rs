@@ -201,15 +201,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => Some(decode_page_token(token).ok_or_else(|| {
                 // A token this process never issued is refused, rather than
                 // silently restarting the listing at the newest event.
-                ListNotificationEventsErrorModeled::ValidationException(ValidationException {
-                    message: "nextToken is not a token this service issued".to_string(),
-                    reason: Some("fieldValidationFailed".to_string()),
-                    field_list: Some(vec![ValidationExceptionField {
-                        name: "nextToken".to_string(),
-                        message: "the value is not a pagination token this service issued"
-                            .to_string(),
-                    }]),
-                })
+                ListNotificationEventsErrorModeled::ValidationException(
+                    crate::state::invalid_page_token(),
+                )
             })?),
             None => None,
         };

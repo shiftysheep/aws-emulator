@@ -69,7 +69,7 @@ fn list(document: &Value, member: &str) -> Vec<String> {
 /// is read in `connection_type_provider_api_connectors.rs` instead.
 const REST_INTEGRATIONS: &[&str] = &[
     "LEMON-SQUEEZY",
-    "BAMBOOHR",
+    "CLOSE",
     "PAGERDUTY",
     "TRELLO",
     "STATUSPAGE",

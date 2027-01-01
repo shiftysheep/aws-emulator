@@ -125,6 +125,27 @@ pub struct Unstated {
     /// one variant of — as the model spells it, since the member name is what a refusal of
     /// the union's arity names.
     pub unions: Vec<String>,
+    /// The same union-typed members, each with the POSITION it sits at and the variants the
+    /// request stated there — what a refusal that points at the offending union needs and
+    /// the member name alone cannot carry.
+    pub arities: Vec<UnionArity>,
+}
+
+/// One union-typed member a request set other than exactly once: where it sits, and which of
+/// its variants the request stated there.
+#[derive(Debug, Clone)]
+pub struct UnionArity {
+    /// The dotted member path of the union-typed member, spelled by
+    /// [`aws_smithy_schema_server::constraints::path`] — the same speller the deserializer
+    /// and the constraint walk use, so a position this reports and one they report are the
+    /// same text.
+    pub path: String,
+    /// The Smithy member name of that member, as the model spells it.
+    pub member: String,
+    /// The variant member names the request stated, in the order the read reached them and
+    /// each named once however often the request repeated it. Empty where the request set
+    /// none.
+    pub stated: Vec<String>,
 }
 
 /// What `req` left unstated about `O`'s input shapes.
@@ -167,12 +188,17 @@ async fn unstated_members_through(
 ) -> Unstated {
     let mut omitted: Vec<String> = Vec::new();
     let mut unions: Vec<String> = Vec::new();
+    let mut arities: Vec<UnionArity> = Vec::new();
     let mut positions = 0usize;
     while omitted.len() < crate::validation::MAX_VIOLATIONS {
         // One pass, whose deserializer and built input are both dropped before it returns,
         // so nothing of the request is held across the yield below.
         let Some(pass) = pass_of(protocol, req, &omitted) else {
-            return Unstated { omitted, unions };
+            return Unstated {
+                omitted,
+                unions,
+                arities,
+            };
         };
         positions = positions.saturating_add(pass.positions);
         // The union arity is decided by the FIRST pass, which reads the request as the
@@ -180,27 +206,46 @@ async fn unstated_members_through(
         // cannot see a different set.
         if omitted.is_empty() {
             unions = pass.unions;
+            arities = pass.arities;
         }
         match pass.missing {
             // Nothing left to find: either the read completed with every member an earlier
             // pass reported supplied, or it failed for another reason — which the
             // framework's own walk words.
-            None => return Unstated { omitted, unions },
+            None => {
+                return Unstated {
+                    omitted,
+                    unions,
+                    arities,
+                }
+            }
             // A member UNDER one this pass already supplied is a position the placeholder
             // created rather than one the caller omitted, and no progress besides.
             Some(member_name) if supplied_already(&member_name, &omitted) => {
-                return Unstated { omitted, unions }
+                return Unstated {
+                    omitted,
+                    unions,
+                    arities,
+                }
             }
             Some(member_name) => omitted.push(member_name),
         }
         // The allowance for re-reading THIS request, spent: what the passes so far found is
         // what the refusal states.
         if positions >= MAX_REREAD_POSITIONS {
-            return Unstated { omitted, unions };
+            return Unstated {
+                omitted,
+                unions,
+                arities,
+            };
         }
         ::tokio::task::yield_now().await;
     }
-    Unstated { omitted, unions }
+    Unstated {
+        omitted,
+        unions,
+        arities,
+    }
 }
 
 /// What one pass over the request found.
@@ -210,6 +255,8 @@ struct Pass {
     missing: Option<String>,
     /// The union members this pass found set other than exactly once.
     unions: Vec<String>,
+    /// The same members, each with its position and the variants the request stated there.
+    arities: Vec<UnionArity>,
     /// How many member positions this pass read, which is what it cost.
     positions: usize,
 }
@@ -256,6 +303,7 @@ fn one_pass_read(
     Some(Pass {
         missing,
         unions: walk.unions.into_inner(),
+        arities: walk.arities.into_inner(),
         positions: walk.positions.get(),
     })
 }
@@ -284,6 +332,7 @@ fn one_reading(
     let walk = Walk {
         supplied: supplied.iter().cloned().collect(),
         unions: RefCell::new(Vec::new()),
+        arities: RefCell::new(Vec::new()),
         positions: Cell::new(0),
     };
     let read = {
@@ -459,6 +508,8 @@ struct Walk {
     supplied: HashSet<String>,
     /// The union members found set other than exactly once, in walk order.
     unions: RefCell<Vec<String>>,
+    /// The same members, each with its position and the variants the request stated there.
+    arities: RefCell<Vec<UnionArity>>,
     /// How many member positions this pass has read, which is what the pass costs and what
     /// [`MAX_REREAD_POSITIONS`] is spent out of.
     positions: Cell<usize>,
@@ -504,15 +555,26 @@ impl ShapeDeserializer for Reading<'_, '_> {
         let walk = self.walk;
         let variants = matches!(schema.shape_type(), ShapeType::Union);
         let stated: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+        // The variant names in the order the read reached them, which the HASH SET above
+        // cannot carry: a refusal of a union's arity names the variants the request stated,
+        // and a set has no order to name them in.
+        let names: RefCell<Vec<String>> = RefCell::new(Vec::new());
         let outcome = self.inner.read_struct(schema, &mut |member, inner| {
             walk.read_a_position();
             let at_member = member_path(&at, member);
             stated.borrow_mut().insert(at_member.clone());
+            let name = member.member_name().unwrap_or_default().to_string();
+            if variants {
+                let mut names = names.borrow_mut();
+                if !names.contains(&name) {
+                    names.push(name.clone());
+                }
+            }
             let mut nested = Reading {
                 inner,
                 walk,
                 at: at_member,
-                member: member.member_name().unwrap_or_default().to_string(),
+                member: name,
             };
             within_variant(consumer(member, &mut nested), variants, member)
         });
@@ -520,8 +582,13 @@ impl ShapeDeserializer for Reading<'_, '_> {
         // "Exactly one variant must be set" is the rule a discriminated union carries, and
         // the request states its variants the way it states a structure's members — so the
         // count the read saw here is the arity, whether the read then succeeded or not.
-        if matches!(schema.shape_type(), ShapeType::Union) && stated.len() != 1 {
+        if variants && stated.len() != 1 {
             walk.unions.borrow_mut().push(self.member.clone());
+            walk.arities.borrow_mut().push(UnionArity {
+                path: at.clone(),
+                member: self.member.clone(),
+                stated: names.into_inner(),
+            });
         }
         outcome?;
         // The members this pass supplies: reported as required by an earlier pass, so the

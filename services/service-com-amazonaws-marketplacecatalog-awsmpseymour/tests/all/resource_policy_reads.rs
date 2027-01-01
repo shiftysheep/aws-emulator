@@ -12,7 +12,8 @@
 //! is refused with the modelled `ResourceNotFoundException` (HTTP 404) for an ARN that
 //! identifies no entity resource of this catalog (including one naming its other resource
 //! kind, a change set — see `resource_policy_entity_only.rs`). The catalog's own record of a
-//! resource gates ATTACHING a policy, not reporting or clearing one, and nothing a read
+//! resource gates none of the three resource-policy operations — a policy is recorded
+//! against the resource an ARN names rather than on that record — and nothing a read
 //! answers makes a later read answer differently.
 //!
 //! The rows differ along the entity type, the policy document attached (shape and size),
@@ -450,19 +451,20 @@ async fn a_policy_read_reports_only_what_was_attached() {
     }
 }
 
-/// The catalog's own record of a resource gates ATTACHING a policy and nothing else: for
-/// an ARN of this catalog naming an ENTITY the store holds no record of,
-/// `PutResourcePolicy` is refused 404 `ResourceNotFoundException` naming that resource,
-/// while reporting answers the empty policy document and clearing answers the same empty
-/// 200 it answers for a resource that carries none. An ARN naming the catalog's other
+/// The catalog's own record of a resource gates none of the three resource-policy
+/// operations: for an ARN of this catalog naming an ENTITY the store holds no record of,
+/// attaching, reporting and clearing are all served — the attach records the document, the
+/// report answers it back and the clear returns the report to the empty policy document —
+/// because a policy is recorded against the resource the ARN names and the catalog's
+/// records are only the resources this run created. An ARN naming the catalog's other
 /// resource KIND is a different matter: a change set is no entity resource, so all three
-/// operations refuse it.
+/// operations refuse it alike.
 ///
 /// The rows differ along the resource kind and type the ARN names, and the id.
 #[tokio::test]
-async fn the_catalogs_record_gates_attaching_a_policy_and_not_reporting_one() {
-    // (case, resource type segment, id, the sentence the refusal states, whether the report
-    // and the clear are served for it) — ids of `ResourceId`'s `^[\w\-]+$` that nothing ever
+async fn only_a_contradicting_record_refuses_a_resource_policy_call() {
+    // (case, resource type segment, id, the sentence a refusal states, whether the ARN names
+    // an entity resource at all) — ids of `ResourceId`'s `^[\w\-]+$` that nothing ever
     // created. Every sentence names an ENTITY: that is the resource kind these operations
     // are documented for, so it is what such a call asked for and did not find.
     let rows: Vec<(&str, &str, &str, String, bool)> = vec![
@@ -509,49 +511,36 @@ async fn the_catalogs_record_gates_attaching_a_policy_and_not_reporting_one() {
         attached.status, attached.body
     );
 
-    for (case, resource_type, id, missing, reads_served) in rows {
+    for (case, resource_type, id, missing, names_an_entity) in rows {
         let arn = absent_arn(resource_type, id);
+        let document = policy_document(1);
 
-        let refused = put_resource_policy(&router, &arn, &policy_document(1)).await;
-        assert_eq!(
-            (
-                refused.status,
-                refused.error_code(),
-                refused.content_type.as_str(),
-                refused.errortype.as_str(),
-                refused.message(),
-            ),
-            (
-                404,
-                "ResourceNotFoundException",
-                JSON,
-                "ResourceNotFoundException",
-                missing.clone(),
-            ),
-            "case {case:?}: attaching a policy to a resource the catalog holds no record \
-             of must be refused 404 ResourceNotFoundException naming it, got {} {:?} with \
-             {:?}",
-            refused.status,
-            refused.error_code(),
-            refused.body
-        );
-
-        // For an entity, reporting and clearing are not gated on that record: nothing is
-        // attached, which the report says with the empty policy document and the clear with
-        // its empty 200. For an ARN naming no entity resource at all they are refused like
-        // the attach.
-        for round in 0..2 {
+        if names_an_entity {
+            // Absence from the catalog's records contradicts nothing, so the attach is
+            // served like the report and the clear: what it records is read back for that
+            // ARN, and the clear returns the report to the empty policy document.
+            let attached = put_resource_policy(&router, &arn, &document).await;
+            assert_eq!(
+                (attached.status, attached.content_type.as_str()),
+                (200, JSON),
+                "case {case:?}: attaching a policy to an entity the catalog holds no record \
+                 of must answer 200 application/json, got {} {:?} with {:?}",
+                attached.status,
+                attached.content_type,
+                attached.body
+            );
             let read = get_resource_policy(&router, &arn).await;
-            let cleared = delete_resource_policy(&router, &arn).await;
-            if reads_served {
-                assert_eq!(
-                    (read.status, read.text("/Policy")),
-                    (200, EMPTY_POLICY_DOCUMENT.to_string()),
-                    "case {case:?} round {round}: the report must answer the empty policy \
-                     document, got {} with {:?}",
-                    read.status,
-                    read.body
-                );
+            assert_eq!(
+                (read.status, read.text("/Policy")),
+                (200, document.clone()),
+                "case {case:?}: the report must answer the document that was attached, got \
+                 {} with {:?}",
+                read.status,
+                read.body
+            );
+
+            for round in 0..2 {
+                let cleared = delete_resource_policy(&router, &arn).await;
                 assert_eq!(
                     (cleared.status, &cleared.body),
                     (200, &json!({})),
@@ -560,16 +549,40 @@ async fn the_catalogs_record_gates_attaching_a_policy_and_not_reporting_one() {
                     cleared.status,
                     cleared.body
                 );
-            } else {
-                for (operation, answer) in [("report", &read), ("clear", &cleared)] {
+                let cleared_read = get_resource_policy(&router, &arn).await;
+                assert_eq!(
+                    (cleared_read.status, cleared_read.text("/Policy")),
+                    (200, EMPTY_POLICY_DOCUMENT.to_string()),
+                    "case {case:?} round {round}: the report after a clear must answer the \
+                     empty policy document, got {} with {:?}",
+                    cleared_read.status,
+                    cleared_read.body
+                );
+            }
+        } else {
+            // An ARN naming no entity resource at all is refused by every one of the three
+            // alike, with the sentence naming the entity the call asked for.
+            for round in 0..2 {
+                let attached = put_resource_policy(&router, &arn, &document).await;
+                let read = get_resource_policy(&router, &arn).await;
+                let cleared = delete_resource_policy(&router, &arn).await;
+                for (operation, answer) in [
+                    ("attach", &attached),
+                    ("report", &read),
+                    ("clear", &cleared),
+                ] {
                     assert_eq!(
                         (
                             answer.status,
                             answer.error_code().to_string(),
+                            answer.content_type.clone(),
+                            answer.errortype.clone(),
                             answer.message()
                         ),
                         (
                             404,
+                            "ResourceNotFoundException".to_string(),
+                            JSON.to_string(),
                             "ResourceNotFoundException".to_string(),
                             missing.clone()
                         ),
@@ -614,10 +627,10 @@ async fn the_catalogs_record_gates_attaching_a_policy_and_not_reporting_one() {
 }
 
 /// A policy read creates nothing: after `GetResourcePolicy` has reported the empty policy
-/// document for an ARN the catalog holds no record of, that ARN still names no resource —
-/// `DescribeEntity` and `PutResourcePolicy` answer exactly as they did before the read —
-/// and for a held resource carrying no policy, attaching one after the read still works
-/// and is what the next read reports.
+/// document for an ARN the catalog holds no record of, that ARN still names no record of
+/// this catalog — `DescribeEntity` answers exactly as it did before the read, and so does
+/// the read itself — and for a held resource carrying no policy, attaching one after the
+/// read still works and is what the next read reports.
 #[tokio::test]
 async fn a_policy_read_changes_nothing_a_later_caller_sees() {
     const ABSENT_ENTITY: &str = "prod-absent0entity0";
@@ -626,8 +639,8 @@ async fn a_policy_read_changes_nothing_a_later_caller_sees() {
     let absent = absent_arn("AmiProduct", ABSENT_ENTITY);
 
     // Three reads of the resource the catalog holds no record of, with the entity read
-    // and the attach between them: each one answers the same, so no read materialised
-    // the resource it was asked about or a policy for it.
+    // between them: each one answers the same, so no read materialised the resource it was
+    // asked about or a policy for it.
     for round in 0..3 {
         let read = get_resource_policy(&router, &absent).await;
         assert_eq!(
@@ -654,17 +667,48 @@ async fn a_policy_read_changes_nothing_a_later_caller_sees() {
             described.status,
             described.body
         );
-
-        let attach = put_resource_policy(&router, &absent, &policy_document(1)).await;
-        assert_eq!(
-            (attach.status, attach.error_code()),
-            (404, "ResourceNotFoundException"),
-            "round {round}: a policy read must not make the resource one a policy can be \
-             attached to, got {} with {:?}",
-            attach.status,
-            attach.body
-        );
     }
+
+    // Attaching a policy through that ARN records a POLICY and not a resource: the catalog
+    // still holds no record of the entity, and clearing the policy returns the report to
+    // the document it answered before.
+    let attach = put_resource_policy(&router, &absent, &policy_document(1)).await;
+    assert_eq!(
+        attach.status, 200,
+        "attaching to an ARN the catalog holds no record of must answer 200, got {} with {:?}",
+        attach.status, attach.body
+    );
+    let described = call(
+        &router,
+        "GET",
+        &format!("/DescribeEntity?catalog={CATALOG}&entityId={ABSENT_ENTITY}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (described.status, described.error_code()),
+        (404, "ResourceNotFoundException"),
+        "attaching a policy must not make the entity exist, got {} with {:?}",
+        described.status,
+        described.body
+    );
+    let cleared = delete_resource_policy(&router, &absent).await;
+    assert_eq!(
+        (cleared.status, &cleared.body),
+        (200, &json!({})),
+        "clearing the attached policy must answer an empty 200, got {} with {:?}",
+        cleared.status,
+        cleared.body
+    );
+    let after_clear = get_resource_policy(&router, &absent).await;
+    assert_eq!(
+        (after_clear.status, after_clear.text("/Policy")),
+        (200, EMPTY_POLICY_DOCUMENT.to_string()),
+        "the report after the clear must answer the empty policy document again, got {} with \
+         {:?}",
+        after_clear.status,
+        after_clear.body
+    );
 
     // The held resource: the read before any attachment leaves it able to take a policy,
     // which the next read then reports.

@@ -275,6 +275,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // documented order ([`crate::state::settle_due_job_timeouts`]) and this read
         // leaves no settlement for whichever call happens to come next.
         crate::state::settle_due_job_timeouts(&*self.engine, now);
+        // The other transition the clock owes a job is the rollout a `schedulingConfig`
+        // deferred, carried out wherever due job work is
+        // ([`crate::state::start_due_scheduled_job_rollouts`]).
+        crate::state::start_due_scheduled_job_rollouts(&*self.engine, now);
 
         let mut store = executions.lock();
         // A timeout the start armed moves an execution to `TIMED_OUT` by itself, so the

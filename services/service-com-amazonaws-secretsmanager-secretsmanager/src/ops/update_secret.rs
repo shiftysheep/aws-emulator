@@ -10,10 +10,13 @@
 //! key KMS will not encrypt with makes this update `EncryptionFailure`, and changes
 //! nothing.
 //!
-//! A call that names another `KmsKeyId` moves the secret's staged versions to that
-//! key as well, re-encrypting each one under it, so the key the secret came from is
-//! no longer needed to read them. A call carrying neither a value nor another key
-//! encrypts nothing and is not affected by any key's state.
+//! A call that names another `KmsKeyId` re-points the SECRET and nothing else: every
+//! version already stored stays sealed under — and goes on reporting — the key it was
+//! written with, so such a call decrypts and re-encrypts nothing and asks nothing of
+//! the key the secret came from. It does ask the key it NAMES whether that key will
+//! encrypt, since every version stored from then on is stored under it. A call
+//! carrying neither a value nor another key encrypts nothing and is not affected by
+//! any key's state.
 //!
 //! ## Shape of an operation
 //!
@@ -388,7 +391,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // What this update is refused for, and the key the new value is to be
         // stored under, decided under the store's guard; sealing that value is a
         // call to KMS, which cannot be made while the guard is held.
-        let (target, staged) = {
+        let (target, changes_key) = {
             let mut store = state.lock();
             let now = ::std::time::SystemTime::now();
             // The permanent removal the clock has already made due, materialised
@@ -407,33 +410,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.kms_key_id.as_deref(),
                 requesting_owner.as_ref(),
             )?;
-            // The versions a key change moves to the new key, carried out of the
-            // guard with the values they are held as: re-encrypting one is a pair
-            // of KMS calls, which cannot be made while the guard is held.
-            let staged = store
-                .get(&region, &input.secret_id)
-                .filter(|secret| {
-                    moves_to_another_key(
-                        secret.kms_key_id.as_deref(),
-                        target.kms_key_id.as_deref(),
-                    )
-                })
-                .map(crate::state::Secret::staged_version_values)
-                .unwrap_or_default();
-            (target, staged)
+            // Whether this call leaves the secret on another key than the one it is
+            // on, which is what makes the key it names a key this service has to be
+            // able to encrypt under — asked of KMS below, where the store's guard is
+            // no longer held.
+            let changes_key = store.get(&region, &input.secret_id).is_some_and(|secret| {
+                moves_to_another_key(secret.kms_key_id.as_deref(), target.kms_key_id.as_deref())
+            });
+            (target, changes_key)
         };
 
         // "The ARN, key ID, or alias of the KMS key that Secrets Manager uses to
-        // encrypt new secret versions as well as any existing versions with the
-        // staging labels AWSCURRENT, AWSPENDING, or AWSPREVIOUS."
-        // (`UpdateSecretRequest$KmsKeyId`, this service's Smithy model.) The key this
-        // call would point the secret at is resolved through KMS before anything about
-        // the secret changes, for its own sake rather than only to encrypt something
-        // right now: an identifier naming no key names nothing this service could ever
-        // encrypt a version of this secret under, so the update is refused for the
-        // value it carried and the secret keeps the key it was on — including for an
-        // update that stores no value, and for one whose existing versions a key change
-        // would leave where they are.
+        // encrypt new secret versions." (`UpdateSecretRequest$KmsKeyId`, this
+        // service's Smithy model.) The key this call would point the secret at is
+        // resolved through KMS before anything about the secret changes, for its own
+        // sake rather than only to encrypt something right now: an identifier naming no
+        // key names nothing this service could ever encrypt a version of this secret
+        // under, so the update is refused for the value it carried and the secret keeps
+        // the key it was on — including for an update that stores no value.
         if let Some(refusal) = crate::state::envelope::unresolvable_key_refusal(
             ctx,
             &region,
@@ -465,15 +459,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
-        // "The ARN, key ID, or alias of the KMS key that Secrets Manager uses to
-        // encrypt new secret versions as well as any existing versions with the
-        // staging labels AWSCURRENT, AWSPENDING, or AWSPREVIOUS."
-        // (`UpdateSecretRequest$KmsKeyId`, this service's Smithy model.) Pointing
-        // the secret at another key therefore re-encrypts those versions under it:
-        // each is opened under the key holding it and sealed again under the new
-        // one, which is what leaves the key the secret came from no longer needed
-        // to read them.
-        let resealed = reseal_staged(&*self.engine, ctx, &region, &target, staged).await?;
+        // A call that only re-points the secret seals no value, so the key it names
+        // meets no write here — and that key is still the one every version stored
+        // from now on is stored under, so it has to be a key this service can encrypt
+        // under. It is asked ([`crate::state::envelope::encryption_refusal`]), and a
+        // refusal of the KEY refuses this update under the class that kind of key
+        // failure calls for, leaving the secret on the key it was on, exactly as a
+        // refused write of a value under it would.
+        //
+        // A refusal of the caller's ACCESS to that key is not one of those: "If you
+        // change the KMS key and you don't have kms:Encrypt permission to the new key,
+        // Secrets Manager does not re-encrypt existing secret versions with the new
+        // key" (`UpdateSecretRequest$KmsKeyId`, this service's Smithy model) — the key
+        // change itself stands for a caller the new key withholds encryption from, and
+        // the stored versions stay where they are, which is where this operation leaves
+        // them for every caller.
+        if changes_key && sealed.is_none() {
+            if let Some(refusal) = crate::state::envelope::encryption_refusal(
+                &*self.engine,
+                ctx,
+                &region,
+                target.kms_key_id.as_deref(),
+                &crate::state::envelope::ValueContext::new(&target.arn, &version_id),
+            )
+            .await
+            .filter(|refusal| refusal.denied_message().is_none())
+            {
+                return Err(encryption_failure(refusal, true));
+            }
+        }
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
@@ -505,24 +519,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if input.description.is_some() {
             secret.description = input.description.clone().filter(|text| !text.is_empty());
         }
-        // Which of the stored versions this call leaves on the key it points the
-        // secret at, decided before that key is applied. "The ARN, key ID, or alias
-        // of the KMS key that Secrets Manager uses to encrypt new secret versions
-        // as well as any existing versions with the staging labels AWSCURRENT,
-        // AWSPENDING, or AWSPREVIOUS" (`UpdateSecretRequest$KmsKeyId`, this
-        // service's Smithy model): when the bytes have to move, exactly the versions
-        // that were re-encrypted under the new key, since one the new key would not
-        // encrypt stays under the key holding it; when the key the secret names
-        // changed only in FORM, so nothing had to be re-encrypted, every version
-        // those labels reach.
-        let rekeyed: Vec<String> = if input.kms_key_id.is_none() {
-            Vec::new()
-        } else if moves_to_another_key(secret.kms_key_id.as_deref(), target.kms_key_id.as_deref())
-        {
-            resealed.iter().map(|(id, _)| id.clone()).collect()
-        } else {
-            secret.staged_version_ids()
-        };
+        // The key the secret is pointed at is the secret's own: it is the key every
+        // version stored from now on is encrypted under, and it leaves the versions
+        // already stored exactly as they are — each still sealed under, and still
+        // reporting, the key the write that stored it named.
         if input.kms_key_id.is_some() {
             secret.kms_key_id = target.kms_key_id.clone();
         }
@@ -533,17 +533,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             secret.secret_type = input.r#type.clone().filter(|partner| !partner.is_empty());
         }
         secret.last_changed_date = now;
-
-        // The staged versions, now held under the key this call leaves the secret
-        // on. The bytes a caller reads are the same ones; only the key they are
-        // sealed under changed.
-        for (staged_id, staged_value) in resealed {
-            secret.reseal_version(&staged_id, staged_value);
-        }
-        // And each of those versions now REPORTS the key holding it, so a caller
-        // reading the versions back sees which key wraps which one
-        // (`SecretVersionsListEntry$KmsKeyIds`).
-        secret.rekey_versions(&rekeyed, target.kms_key_id.as_deref());
 
         // "If you include SecretString or SecretBinary to create a new secret
         // version, Secrets Manager automatically moves the staging label
@@ -726,8 +715,8 @@ fn not_found() -> UpdateSecretError {
     .into()
 }
 
-/// Whether this call leaves the secret on a KMS key other than the one its stored
-/// versions are held under, and so has to move them to it.
+/// Whether this call leaves the secret on a KMS key other than the one it is on, and so
+/// points every version stored from now on at another key.
 ///
 /// A secret names its key in any of the forms `KmsKeyId` accepts, and every
 /// spelling of the Amazon Web Services managed key names the one key no caller can
@@ -738,85 +727,8 @@ fn moves_to_another_key(held_under: Option<&str>, resolved: Option<&str>) -> boo
         != crate::state::envelope::customer_managed_key(resolved)
 }
 
-/// Re-encrypt `staged` — the versions carrying the staging labels the service
-/// moves — under the key this call leaves the secret on, answering each version
-/// with the value it is now held as.
-///
-/// A version is opened under the key that holds it and sealed again under the new
-/// one: the plaintext is unchanged, so nothing a caller reads moves. A version
-/// the new key will not encrypt FOR WANT OF PERMISSION is left out and stays under
-/// the key already holding it — "If you don't have kms:Encrypt permission to the new
-/// key, Secrets Manager does not re-encrypt existing secret versions with the new key"
-/// (`UpdateSecretRequest$KmsKeyId`, this service's Smithy model) — while a version
-/// that cannot be OPENED at all refuses this update with `DecryptionFailure`,
-/// since a value this service cannot read is one it cannot move to another key.
-///
-/// Every OTHER refusal of the new key refuses this update, under the class that kind of key
-/// failure calls for (see [`encryption_failure`]): the key a version is moved to is the one
-/// the request NAMED — a key change is the only thing that brings a version here — so a key
-/// that cannot encrypt is a fault of the value the request carried rather than a version to
-/// leave behind. Nothing about the secret is written until every version has moved, so the
-/// secret keeps the key it was on.
-async fn reseal_staged<Eng: Send + Sync + 'static>(
-    engine: &Eng,
-    ctx: &smithy_server_runtime::OperationContext<'_>,
-    region: &str,
-    target: &Target,
-    staged: Vec<(String, crate::state::envelope::StoredValue)>,
-) -> Result<Vec<(String, crate::state::envelope::StoredValue)>, UpdateSecretError> {
-    let mut resealed = Vec::with_capacity(staged.len());
-    for (staged_id, stored) in staged {
-        let context = crate::state::envelope::ValueContext::new(&target.arn, &staged_id);
-        let opened = crate::state::envelope::open(engine, ctx, region, None, &context, &stored)
-            .await
-            .map_err(decryption_failure)?;
-        match crate::state::envelope::seal(
-            engine,
-            ctx,
-            region,
-            target.kms_key_id.as_deref(),
-            &context,
-            &opened,
-        )
-        .await
-        {
-            Ok(sealed) => resealed.push((staged_id, sealed)),
-            Err(refusal) if refusal.denied_message().is_some() => {
-                ::tracing::debug!(
-                    version_id = %staged_id,
-                    refusal = ?refusal,
-                    "the caller's authority does not reach the new key for this version, \
-                     which stays under the key holding it"
-                );
-            }
-            Err(refusal) => return Err(encryption_failure(refusal, true)),
-        }
-    }
-    Ok(resealed)
-}
-
-/// How a read this update had to make, to move a version to another key, and that the
-/// version's key refused is answered.
-///
-/// A caller whose authority does not reach `kms:Decrypt` on that key is NOT AUTHORIZED,
-/// which is a refusal of the ACCESS this update needed rather than a failure to decrypt: the
-/// common `AccessDeniedException` carrying this service's own sentence for it
-/// ([`crate::state::envelope::KMS_ACCESS_DENIED_MESSAGE`]). Every other refusal is
-/// `DecryptionFailure` — "Secrets Manager can't decrypt the protected secret text using the
-/// provided KMS key." — relaying the KMS refusal it met (see
-/// [`crate::state::envelope::KmsRefusal`]).
-fn decryption_failure(refusal: crate::state::envelope::KmsRefusal) -> UpdateSecretError {
-    if let Some(denied) = refusal.denied_message() {
-        return crate::scaffolded::AccessDeniedException::new(denied).into();
-    }
-    UpdateSecretErrorModeled::DecryptionFailure(DecryptionFailure {
-        message: Some(refusal.decryption_failure_message()),
-    })
-    .into()
-}
-
-/// How a write the secret's KMS key refused is answered, which is the mirror of
-/// [`decryption_failure`] for the operation the key could not perform.
+/// How a write the secret's KMS key refused is answered: the operation the key could not
+/// perform decides the class, and the request's own `KmsKeyId` decides whose fault it is.
 ///
 /// `named_by_the_request` is whether this call's own `KmsKeyId` named that key. When it did,
 /// the refusal is about the value the request carried and is answered under the class AWS

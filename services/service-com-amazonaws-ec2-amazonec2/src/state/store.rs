@@ -1377,9 +1377,24 @@ pub const MAX_LAUNCH_TEMPLATE_NAME_CHARS: usize = 128;
 /// `^[a-zA-Z0-9\(\)\.\-/_]+$` admits beside the ASCII letters and digits.
 pub const LAUNCH_TEMPLATE_NAME_PUNCTUATION: &str = "()./-_";
 
-/// The most characters a `ClientToken` may carry. From `CreateLaunchTemplate$ClientToken`'s
-/// own doc: "Constraint: Maximum 128 ASCII characters."
-pub const MAX_CLIENT_TOKEN_CHARS: usize = 128;
+/// The most characters a `ClientToken` may carry.
+///
+/// EC2's idempotency token is "a unique, case-sensitive string of up to 64 ASCII characters"
+/// (the API's own "Ensuring idempotency" guide, which every `ClientToken` of this service links
+/// to), and the members that restate the constraint restate that figure: "Constraint: Maximum
+/// 64 ASCII characters" (`CreateNatGatewayRequest$ClientToken`). The model declares no
+/// `@length` on any of them, so this is the only place the bound can exist, and it is what the
+/// operations that RETAIN a token as a key of an idempotency map hold it to.
+///
+/// The ONE exception is the launch-template pair, whose own members publish a longer
+/// constraint ([`MAX_LAUNCH_TEMPLATE_CLIENT_TOKEN_CHARS`]).
+pub const MAX_CLIENT_TOKEN_CHARS: usize = 64;
+
+/// The most characters the launch-template operations' `ClientToken` may carry. From
+/// `CreateLaunchTemplate$ClientToken`'s own doc: "Constraint: Maximum 128 ASCII characters.",
+/// the same constraint `CreateLaunchTemplateVersion` publishes — a bound the member itself
+/// states, so it stands where the API-wide one ([`MAX_CLIENT_TOKEN_CHARS`]) would otherwise.
+pub const MAX_LAUNCH_TEMPLATE_CLIENT_TOKEN_CHARS: usize = 128;
 
 /// The resource type `CreateLaunchTemplate$TagSpecifications` accepts.
 ///
@@ -2801,15 +2816,18 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// [`Self::materialize_due_image_copies`] — which removes the entry with the move, so an
     /// image with no entry here owes nothing.
     pub image_available_at: BTreeMap<String, Instant>,
-    /// The `ClientToken` of each AMI-minting call that carried one, and the `ImageId` that
-    /// call minted: "unique, case-sensitive identifier you provide to ensure idempotency of
+    /// The `ClientToken` of each AMI-minting call that carried one, and what that call
+    /// claimed: "unique, case-sensitive identifier you provide to ensure idempotency of
     /// the request" (`CopyImageRequest$ClientToken`), so a replay of the same request answers
-    /// the image the first call minted and mints nothing more.
+    /// the image the first call minted and mints nothing more — while a call carrying that
+    /// token with DIFFERENT parameters is refused rather than minting a second image
+    /// ([`ImageClaim`] holds both halves of the claim, so no reader can find the replay
+    /// without the parameters it is judged against).
     ///
     /// ONE token space for the account's images, the way
     /// [`Self::fpga_image_client_tokens`] is one for its AFIs whichever call minted them, so
     /// two minting calls cannot answer one token with two images.
-    pub image_client_tokens: HashMap<String, String>,
+    pub image_client_tokens: HashMap<String, ImageClaim>,
     /// Every AMI of the account that is currently in the Recycle Bin, by `ImageId` — see
     /// the module docs. An image is in EITHER this store or [`Self::images`], never both:
     /// a recycled AMI is not one of the images the account can see until it is restored.
@@ -4187,6 +4205,17 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// message names is read off this rather than written into the message by its writer
     /// ([`Self::create_ipam_prefix_list_resolver_version`]).
     pub ipam_prefix_list_resolver_versions: BTreeMap<String, i64>,
+    /// The CIDRs each VERSION of a resolver snapshotted, by the resolver and the version
+    /// together — see [`super::ipam_prefix_list_resolver_selection`].
+    ///
+    /// "Each version is a snapshot of what CIDRs matched your rules at that moment in time"
+    /// (`IpamPrefixListResolverVersion`): the set is a fact about the instant the version was
+    /// created, so it is written once by
+    /// [`Self::create_ipam_prefix_list_resolver_version`] and reported unchanged by
+    /// `GetIpamPrefixListResolverVersionEntries` rather than recomputed by whoever reads it.
+    /// The key order puts a resolver's versions in ascending order, which is the order a report
+    /// of them pages over.
+    pub ipam_prefix_list_resolver_version_entries: BTreeMap<(String, i64), Vec<String>>,
     /// Every IPAM prefix list resolver target the account holds, by
     /// `IpamPrefixListResolverTargetId`, as the modelled [`IpamPrefixListResolverTarget`]
     /// shape itself, for the same reason the scope store holds [`IpamScope`]s:
@@ -4233,6 +4262,15 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// a previous request, the operation ignores the request, but does not return an error"
     /// (`CreateIpamInternetRegistryAssociationRequest$ClientToken`).
     pub ipam_internet_registry_association_client_tokens: HashMap<String, String>,
+    /// An `EnableIpamInternetRegistryAssociation` `ClientToken` and the
+    /// `IpamInternetRegistryAssociationId` that call enabled, so a replay of the same request
+    /// answers that association as it then stands instead of enabling it a second time: "if this
+    /// token matches a previous request, the operation ignores the request, but does not return
+    /// an error" (`EnableIpamInternetRegistryAssociationRequest$ClientToken`).
+    ///
+    /// Kept APART from the create's token map above: one token names the one call it was first
+    /// given with, so a token a create used must not make an enable read as a replay of it.
+    pub ipam_internet_registry_association_enable_client_tokens: HashMap<String, String>,
     /// Every routing policy registration delta the account's registrations have produced,
     /// by `DeltaId` — see [`IpamRoutingPolicyRegistrationDeltaRecord`]. A delta is the
     /// record of ONE change to one registration, so it outlives the call that made it and

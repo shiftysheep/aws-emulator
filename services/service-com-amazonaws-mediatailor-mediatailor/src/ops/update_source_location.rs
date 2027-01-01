@@ -85,8 +85,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 use crate::state::{
-    modified_now, source_location_not_found_message, stored_source_location_violation,
-    SourceLocationView,
+    modified_now, stored_source_location_violation, SourceLocationView,
+    SOURCE_LOCATION_NOT_FOUND_MESSAGE,
 };
 use std::collections::HashMap;
 
@@ -195,7 +195,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         let Some(record) = store.source_locations.get_mut(&input.source_location_name) else {
             return Err(crate::scaffolded::Scaffolded::not_found(
-                source_location_not_found_message(&input.source_location_name),
+                SOURCE_LOCATION_NOT_FOUND_MESSAGE,
             ));
         };
 

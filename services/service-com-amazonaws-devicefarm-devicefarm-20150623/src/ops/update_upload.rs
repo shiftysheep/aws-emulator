@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateUpload
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateUpload`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateUpload::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Applies the name and media type the request supplies onto the stored test-spec upload the
+//! ARN names, follows the content to the address the upload now has (or releases it, when the
+//! request states the document has changed), and reports the upload as it now stands.
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +143,119 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateUpload` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateUploadErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateUpload"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateUploadErrorModeled::ServiceAccountException(
+                ServiceAccountException {
+                    message: Some("the Device Farm state store is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        // The model constrains `arn` only to `^arn:aws:devicefarm:.+$`, so an ARN naming
+        // another Device Farm resource type reaches here. That is a bad argument, not a
+        // missing upload.
+        if !crate::state::is_upload_arn(&input.arn) {
+            return Err(UpdateUploadErrorModeled::ArgumentException(ArgumentException {
+                message: Some(crate::state::invalid_arn_message(&input.arn)),
+            })
+            .into());
+        }
+
+        // The record is taken under the lock and the guard released before any content is
+        // read, written or released: those await, and no read of the content store may be
+        // made with this service's state held.
+        let Some(held) = state.lock().uploads.get(&input.arn).cloned() else {
+            return Err(UpdateUploadErrorModeled::NotFoundException(NotFoundException {
+                message: Some(crate::state::arn_not_found_message(
+                    crate::state::UPLOAD_RESOURCE_TYPE,
+                    &input.arn,
+                )),
+            })
+            .into());
+        };
+
+        // "Updates an uploaded test spec": the upload this operation addresses is the custom
+        // test environment's YAML document, so an upload of any other type is a bad argument.
+        if !crate::state::is_test_spec_upload(&held.r#type) {
+            return Err(UpdateUploadErrorModeled::ArgumentException(ArgumentException {
+                message: Some(crate::state::not_a_test_spec_message(&held.r#type)),
+            })
+            .into());
+        }
+
+        // The name rule is the one every operation that sets an upload's name applies, read
+        // off the type the upload HOLDS: a test spec's file name must carry the documented
+        // extension and may not be a path.
+        if let Some(name) = input.name.as_deref() {
+            if let Some(refusal) = crate::state::upload_name_refusal(name, &held.r#type) {
+                return Err(UpdateUploadErrorModeled::ArgumentException(ArgumentException {
+                    message: Some(refusal),
+                })
+                .into());
+            }
+        }
+
+        // An absent member leaves the stored value alone; the ARN, the owning project, the
+        // type and the `created` instant are identity rather than configuration.
+        let mut updated = held.clone();
+        if let Some(name) = input.name {
+            updated.name = name;
+        }
+        if let Some(content_type) = input.content_type {
+            updated.content_type = Some(content_type);
+        }
+
+        if input.edit_content == Some(true) {
+            // "Set to true if the YAML file has changed and must be updated": the caller
+            // states the content it stored is no longer the content of this upload, so the
+            // content held for it is released and the upload waits for the write the
+            // republished locator admits — exactly as it did when it was registered.
+            crate::state::upload_content::release_upload_content(ctx, &held).await;
+        } else {
+            // The address of an upload's content carries the file name it is registered
+            // under, so content that did not follow a rename would be content the renamed
+            // upload no longer holds.
+            crate::state::upload_content::move_upload_content(ctx, &held, &updated).await;
+        }
+        // The write locator is re-minted for the address the upload NOW has: the object it
+        // names and the media type it binds are both the updated record's.
+        updated.url = crate::state::upload_content::upload_content_url(ctx, &updated);
+
+        let committed = {
+            let mut store = state.lock();
+            match store.uploads.get_mut(&input.arn) {
+                Some(slot) => {
+                    *slot = updated;
+                    slot.clone()
+                }
+                // The upload was released while its content was being moved: there is no
+                // record left to report, and the release is the answer that stands.
+                None => {
+                    return Err(UpdateUploadErrorModeled::NotFoundException(NotFoundException {
+                        message: Some(crate::state::arn_not_found_message(
+                            crate::state::UPLOAD_RESOURCE_TYPE,
+                            &input.arn,
+                        )),
+                    })
+                    .into());
+                }
+            }
+        };
+
+        // The response is built from the record the store now HOLDS and from the content the
+        // store now holds for it, so a later `GetUpload` reports the same upload: an upload
+        // whose content was released is INITIALIZED again and publishes the write locator,
+        // and one whose content stands goes on reporting what reading it found.
+        let stored = crate::state::upload_content::stored_upload_content(ctx, &committed).await;
+        let processing = crate::state::upload_content::reported_processing(
+            &committed.r#type,
+            &stored,
+            ::std::time::SystemTime::now(),
+        );
+        let locator = crate::state::upload_content::published_upload_url(ctx, &committed, &stored);
+        Ok(UpdateUploadOutput {
+            upload: Some(committed.to_upload(&processing, locator)),
+        })
     }
 }

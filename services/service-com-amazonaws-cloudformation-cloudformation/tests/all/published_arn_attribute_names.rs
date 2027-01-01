@@ -180,14 +180,17 @@ fn rows() -> Vec<Row> {
             declared_name: None,
         },
         // A MemoryDB type with no catalogue entry of its own, whose ARN path the uniform
-        // convention already spells: the upper-case names answer it too.
+        // convention already spells — and which Amazon MemoryDB's own `CreateUser` provisions,
+        // so the ARN every spelling answers is the one that service reports for the user.
         Row {
             case: "a memorydb user, whose path the uniform convention spells",
             stack_name: "memorydb-user",
             template: format!(
                 r#"{{"Resources":{{"{LOGICAL_ID}":{{"Type":"AWS::MemoryDB::User",
                      "Properties":{{"UserName":"probe-user",
-                       "AccessString":"on ~* &* +@all"}}}}}},
+                       "AccessString":"on ~* &* +@all",
+                       "AuthenticationMode":{{"Type":"password",
+                         "Passwords":["a-probe-password"]}}}}}}}},
                    {}}}"#,
                 json_outputs("User")
             ),

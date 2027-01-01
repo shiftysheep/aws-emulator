@@ -115,6 +115,50 @@ pub fn held_service_role_arn(stated: Option<String>) -> String {
     stated.unwrap_or_else(service_linked_role_arn)
 }
 
+/// Establish the service-linked role a task that states no role runs as in the account's IAM,
+/// unless the account already holds a role under that name.
+///
+/// "If you do not specify a service role ARN, Systems Manager uses a service-linked role in
+/// your account" (`MaintenanceWindowTask$ServiceRoleArn`): a service-linked role exists in an
+/// account only once its service has created it there, so the call that registers a task
+/// running as that role is what brings it into existence — otherwise the task would report the
+/// ARN of a role IAM holds nothing under.
+///
+/// Filed through IAM's OWN create of a service-linked role (`insert_service_linked_role`, what
+/// that service's `CreateServiceLinkedRole` calls), so the record is the one that operation
+/// would have written: the reserved path of the principal, the trust policy that lets it
+/// assume the role, and the policy the service controls it through. A role the account already
+/// holds under that name is left exactly as it stands.
+///
+/// Call it with THIS service's store NOT held: it takes IAM's. It does nothing when the shared
+/// engine bears no IAM store, when the account already holds the role, or when the account is
+/// at IAM's own role quota, where a create would have been refused too.
+pub fn ensure_service_linked_role<Eng: Send + Sync + 'static>(engine: &Eng) {
+    use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam;
+
+    let role_name = iam::published_service_linked_role_name(SERVICE_LINKED_ROLE_PRINCIPAL)
+        .unwrap_or(SERVICE_LINKED_ROLE_NAME);
+    let Some(iam_state) = iam::service_state(engine) else {
+        return;
+    };
+    let mut store = iam_state.lock();
+    if store.roles.contains_key(&iam::name_key(role_name))
+        || store.roles.len() >= iam::MAX_ROLES_PER_ACCOUNT
+    {
+        return;
+    }
+    let role = iam::insert_service_linked_role(
+        &mut store,
+        SERVICE_LINKED_ROLE_PRINCIPAL,
+        role_name,
+        None,
+    );
+    ::tracing::debug!(
+        role_arn = %role.arn,
+        "the service-linked role this account's maintenance window tasks run as was created"
+    );
+}
+
 /// The criterion key by which a task's `Targets` names a REGISTERED target of its own window
 /// rather than nodes: "specify maintenance window targets using the following format:
 /// Key=WindowTargetIds,Values=" (`RegisterTaskWithMaintenanceWindowRequest$Targets`).

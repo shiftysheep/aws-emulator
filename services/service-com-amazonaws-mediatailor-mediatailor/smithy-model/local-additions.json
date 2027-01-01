@@ -180,6 +180,37 @@
     "com.amazonaws.mediatailor#YieldOptimizationConfiguration": { "type": "structure" },
     "com.amazonaws.mediatailor#AdsPersonalizationTimeouts": { "type": "structure" },
     "com.amazonaws.mediatailor#AdsPersonalizationConcurrency": { "type": "structure" },
-    "com.amazonaws.mediatailor#BeaconingConfiguration": { "type": "structure" }
+    "com.amazonaws.mediatailor#BeaconingConfiguration": { "type": "structure" },
+    "com.amazonaws.mediatailor#ClientSideBeaconingConfiguration": {
+      "type": "structure",
+      "members": {
+        "ReportingMode": {
+          "target": "com.amazonaws.mediatailor#ClientSideBeaconingMode",
+          "traits": { "smithy.api#required": {} }
+        },
+        "AdditionalEventTypes": { "target": "com.amazonaws.mediatailor#BeaconEventTypeList" }
+      }
+    },
+    "com.amazonaws.mediatailor#ClientSideBeaconingMode": {
+      "type": "enum",
+      "members": {
+        "DISABLED": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "DISABLED" } },
+        "INSIGHTS": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "INSIGHTS" } },
+        "PROXY": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "PROXY" } }
+      }
+    },
+    "com.amazonaws.mediatailor#BeaconEventTypeList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.mediatailor#BeaconEventType" }
+    },
+    "com.amazonaws.mediatailor#BeaconEventType": {
+      "type": "enum",
+      "members": {
+        "MUTE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "MUTE" } },
+        "UNMUTE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "UNMUTE" } },
+        "PAUSE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "PAUSE" } },
+        "SKIP": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "SKIP" } }
+      }
+    }
   }
 }

@@ -28,8 +28,8 @@
 //!   which the `override_refusal` seam can state, because it never sees the request. See
 //!   [`stated_refusal`] and "How a clause on a LIST member states its value" below.
 //! - `override_refusal` — EDITED HERE. A request refused for violating a modelled
-//!   `@pattern` reports that pattern as the EXPRESSION a value has to satisfy, without
-//!   the `^`/`$` anchors the model spells it with. Everything else about the refusal —
+//!   `@pattern` reports that pattern as the EXPRESSION this service PUBLISHES for the
+//!   member's shape. Everything else about the refusal —
 //!   the envelope, the clause, the echoed value, the error code — stays the
 //!   framework's. See "How a `@pattern` is reported" below.
 //! - `override_routing_error` — how this service words a request that reached it
@@ -50,35 +50,38 @@
 //!
 //! A constraint-violation message is BUILT FROM THE REQUEST —
 //! `N validation error(s) detected: Value '<what was sent>' at '<member path>' failed to
-//! satisfy constraint: <requirement>` — and for a `@pattern` the requirement AWS states
-//! is the regular expression a value must satisfy, WITHOUT the leading `^` and trailing
-//! `$` a model writes to turn Smithy's unanchored find into a whole-string match. That
-//! anchoring is how the model demands the whole value, not part of the expression a
-//! client shows a user or re-compiles to explain the rejection.
+//! satisfy constraint: <requirement>` — and for a `@pattern` the requirement states the
+//! expression this service PUBLISHES for the member's SHAPE, which is the modelled
+//! expression less the whole-value anchoring the Smithy export writes around it. How much
+//! of that anchoring the published expression carries differs per shape and cannot be read
+//! off the text, because every one of them is spelled `^…$` in the model, so it is
+//! reference data about the shape
+//! ([`::service_common::validation::unanchored_at_the_open_where_published`], this tree's
+//! home for that keying):
 //!
-//! So [`unanchored`] drops a whole-expression anchor pair from the REPORTED text only, for a
-//! clause stated at a member the walk REPORTED. The MATCH is untouched: the framework still
-//! checks the fully anchored pattern the model declares, so a value that would satisfy the
-//! expression only as a substring is still refused. The rule holds for every
-//! pattern-constrained member this service
-//! models — `FeatureGroupNameOrArn` (the feature group name of all seven operations,
-//! whether it arrives as an `@httpLabel` or nested inside a batch entry), `FeatureName`,
-//! and `ValueAsString`, whose `.*` carries no anchors and is therefore reported exactly
-//! as declared — because the clause is rendered from the violation rather than from a
-//! per-operation string. The expression a clause NESTS inside a collection member's
-//! requirement set is quoted the other way the recordings show it
-//! ([`stated_refusal`]).
+//! * the `$` that CLOSES an expression is dropped for every shape this model declares — it
+//!   is how a Smithy `@pattern`, which is a find rather than a total match, is made total
+//!   at that end, not part of the grammar a caller has to satisfy;
+//! * the `^` that OPENS one is dropped for the shapes listed in
+//!   [`PUBLISHED_UNANCHORED_AT_THE_OPEN`] — this model publishes `FeatureGroupNameOrArn`
+//!   that way (the feature group name of all seven operations, whether it arrives as an
+//!   `@httpLabel` or nested inside a batch entry) and `FeatureName` with its opening anchor
+//!   kept.
+//!
+//! `ValueAsString`'s `.*` carries no anchor at either end and is therefore reported exactly
+//! as declared. [`as_this_service_quotes_it`] states the rendering once, for every clause
+//! of every operation — whether the walk reports the violation at the member itself or
+//! nests the requirement inside a collection member's set ([`stated_refusal`]) — because a
+//! published expression belongs to the SHAPE and so holds wherever a member targets it.
+//!
+//! The MATCH is untouched: the framework still checks the fully anchored pattern the model
+//! declares, so a value that would satisfy the expression only as a substring is still
+//! refused.
 //!
 //! Everything else stays the framework's, deliberately: the envelope and its violation
 //! count ([`aws_smithy_schema_server::constraints::envelope`]), the clause wording, the
 //! echoed value, and the `ValidationException` code a client branches on. A refusal with
 //! no `@pattern` violation in it is not reworded at all.
-//!
-//! This is the SAME rule ~24 other service crates in this tree carry inlined
-//! (`grep -rln 'fn unanchored' services/*/src`); `services/common/src/validation.rs`
-//! ("Still to migrate here") is where it belongs, and migrating all of them is one
-//! change of its own rather than a side effect of this service's issue, so it is
-//! inlined here with this note, exactly as that module asks.
 //!
 //! # How a clause on a LIST member states its value
 //!
@@ -91,6 +94,15 @@
 //! are completed from the request in [`stated_refusal`], which [`QuotingSubmittedCollections`]
 //! reads because [`Service::override_refusal`] is handed the violations alone and never the
 //! request they were found in. Every other clause keeps the framework's own rendering.
+//!
+//! # What an ANSWER states
+//!
+//! A success document of this data plane carries the body members its output shape declares —
+//! every one of them — and states a member the read has no value for with nothing (JSON
+//! `null`) rather than leaving it out: an "empty result" of `GetRecord` is its output shape
+//! with `Record` and `ExpiresAt` both named and carrying nothing. That statement is made over
+//! the body the framework's own serializer rendered, at the same wrapper, and is
+//! [`stated_output_members`].
 
 use smithy_server_runtime::{
     http, ErasedOperation, Operation, OperationRoutingTable, Refusal, Refused, Service, Violation,
@@ -104,6 +116,11 @@ use std::sync::Arc;
 /// Read from [`QuotingSubmittedCollections`], the one place the request is still in hand.
 mod stated_refusal;
 
+/// WHICH members an ANSWER of this data plane states, and what it states for one the read has
+/// no value for: the one rule over the body the framework's own serializer rendered. Applied
+/// from [`QuotingSubmittedCollections`], the seam every answered request already runs through.
+mod stated_output_members;
+
 /// The wire error code for a request refused before any handler ran: the framework's
 /// own code for a constraint violation, restated here because [`Refused`] replaces the
 /// code and the message together. Every operation of this service also declares the
@@ -112,53 +129,52 @@ mod stated_refusal;
 /// client sees in `x-amzn-errortype`.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 
-/// A `@pattern` expression without the anchors a model may spell it with.
+/// The expressions this service publishes WITHOUT the `^` that opens them, keyed by the
+/// expression the MODEL declares — reference data about the SHAPE, which is why it is keyed
+/// by the expression rather than by a member path: what is published holds for every member
+/// targeting that shape, in any operation, in whatever binding carried the value, and inside
+/// the requirement set stated at a collection of them.
 ///
-/// Only a `^…$` PAIR bracketing the whole expression is dropped: `^` alone, or `$`
-/// alone, is an expression anchored at one end — a different language, not an anchored
-/// spelling of this one — and an anchor left INSIDE after the pair is removed means the
-/// pair bracketed one branch of an alternation (`^a$|^b$`) rather than the whole
-/// expression, so such a pattern is reported exactly as the model spells it. A trailing
-/// `$` escaped by a backslash is a literal dollar sign, not the end anchor, so it stays.
-fn unanchored(pattern: &str) -> &str {
-    let Some(body) = pattern.strip_prefix('^') else {
-        return pattern;
-    };
-    let Some(body) = without_end_anchor(body) else {
-        return pattern;
-    };
-    if body.contains('^') || body.contains('$') {
-        return pattern;
-    }
-    body
-}
+/// The one row is `FeatureGroupNameOrArn`
+/// (`smithy_query(query="shape", shape="FeatureGroupNameOrArn")`), the feature group name
+/// every operation of this data plane takes, whose published pattern opens with the optional
+/// ARN group and no anchor. The other two expressions this model declares are published with
+/// what the model writes at that end: `FeatureName`
+/// (`smithy_query(query="shape", shape="FeatureName")`) keeps its opening `^`, and
+/// `ValueAsString`'s `.*` opens with no anchor to drop.
+const PUBLISHED_UNANCHORED_AT_THE_OPEN: &[&str] = &[
+    r"^(arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:feature-group/)?([a-zA-Z0-9]([-_]*[a-zA-Z0-9]){0,63})$",
+];
 
-/// `pattern` without its end anchor, or `None` when it carries none. A trailing `$`
-/// preceded by an ODD number of backslashes is escaped — a literal dollar sign inside
-/// the expression — so it is not an anchor.
-pub(crate) fn without_end_anchor(pattern: &str) -> Option<&str> {
-    let body = pattern.strip_suffix('$')?;
-    let escapes = body.len() - body.trim_end_matches('\\').len();
-    (escapes % 2 == 0).then_some(body)
-}
-
-/// The `@pattern` rendering a clause stated at a member the walk REPORTED carries: the
-/// expression without the anchors the model spells it with ([`unanchored`]).
+/// The `@pattern` rendering every clause of this service carries: the expression this
+/// service publishes for the member's shape (see "How a `@pattern` is reported" in the
+/// module docs) — the modelled expression less the `$` that closes it, and less the `^` that
+/// opens it for the shapes [`PUBLISHED_UNANCHORED_AT_THE_OPEN`] names.
 ///
-/// Taken as a function so the one rendering serves both the refusal this service states
-/// itself ([`stated_refusal`]) and the framework's own refusal channel ([`as_stated`]).
+/// Both drops are the shared renderings', called rather than restated, so this service's
+/// clause cannot disagree with the tree's reading of an anchor; the CHECK is always the
+/// model's pattern as written.
+///
+/// Taken as a function so the one rendering serves the refusal this service states itself
+/// ([`stated_refusal`]), the requirement set nested at a collection member, and the
+/// framework's own refusal channel ([`as_stated`]).
 fn as_this_service_quotes_it(pattern: &str) -> String {
-    unanchored(pattern).to_owned()
+    ::service_common::validation::unanchored_at_the_close(
+        &::service_common::validation::unanchored_at_the_open_where_published(
+            pattern,
+            PUBLISHED_UNANCHORED_AT_THE_OPEN,
+        ),
+    )
 }
 
-/// The same violation with a `@pattern` reported unanchored; every other class is
-/// returned untouched, so the requirement each one words stays the framework's.
+/// The same violation with a `@pattern` reported as this service publishes it; every other
+/// class is returned untouched, so the requirement each one words stays the framework's.
 fn as_stated(violation: &Violation) -> Violation {
     let ViolationKind::Pattern(pattern) = &violation.kind else {
         return violation.clone();
     };
     Violation {
-        kind: ViolationKind::Pattern(unanchored(pattern).to_string()),
+        kind: ViolationKind::Pattern(as_this_service_quotes_it(pattern)),
         ..violation.clone()
     }
 }
@@ -229,7 +245,18 @@ where
             if let Some(response) = stated_refusal::refusal::<Op>(svc, req) {
                 return response;
             }
-            self.operation.run(svc, req, ctx).await
+            // Every answer of this service states the body members its output shape declares,
+            // with nothing for one the read had no value for ([`stated_output_members`]).
+            let answered = self.operation.run(svc, req, ctx).await;
+            ::service_common::success_body_members::with_rewritten_success_body(
+                answered,
+                |body| {
+                    stated_output_members::stated_success_body(
+                        <Op as Operation>::OUTPUT_SCHEMA,
+                        body,
+                    )
+                },
+            )
         })
     }
 
@@ -345,8 +372,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this service
         // reword it. The ONE thing this service states differently is how a `@pattern`
-        // requirement is rendered — the expression without the anchors the model spells
-        // it with (see "How a `@pattern` is reported" in the module docs).
+        // requirement is rendered — the expression this service publishes for the
+        // member's shape (see "How a `@pattern` is reported" in the module docs).
         let Refusal::Invalid(violations) = refusal else {
             // Authentication is the framework's to word: the request never reached an
             // operation, so there is nothing of this service's own to say about it.
@@ -403,39 +430,43 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 
 #[cfg(test)]
 mod tests {
-    use super::{as_stated, unanchored};
+    use super::{as_stated, as_this_service_quotes_it};
     use smithy_server_runtime::{Violation, ViolationKind};
 
-    /// The anchoring a model spells a `@pattern` with is dropped only when the `^…$`
-    /// pair brackets the WHOLE expression; every other form is the expression itself
-    /// and is reported as the model writes it. The first three rows are this service's
-    /// own modelled patterns (`FeatureGroupNameOrArn`, `FeatureName`, `ValueAsString`,
-    /// from `smithy_query(query="shape")` on each); the rest are the forms the rule has
-    /// to leave alone, which this model does not happen to contain.
+    /// RULE: a clause quotes the expression this service PUBLISHES for the member's shape
+    /// — the modelled expression less the `$` that closes it, and less the `^` that opens
+    /// it only for the shapes this service publishes unanchored at that end.
+    ///
+    /// The first three rows are this service's own modelled patterns
+    /// (`FeatureGroupNameOrArn`, `FeatureName`, `ValueAsString`, from
+    /// `smithy_query(query="shape")` on each); the rest are the forms the rule has to
+    /// decide for an expression this model does not happen to contain — none of them is
+    /// published unanchored at the open, so each keeps whatever it writes at that end and
+    /// loses only a closing anchor.
     #[test]
-    fn a_pattern_loses_only_a_whole_expression_anchor_pair() {
+    fn a_clause_quotes_the_published_expression() {
         let cases = [
             (
-                "the feature group name or ARN",
+                "the feature group name or ARN, published with neither anchor",
                 r"^(arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:feature-group/)?([a-zA-Z0-9]([-_]*[a-zA-Z0-9]){0,63})$",
                 r"(arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:feature-group/)?([a-zA-Z0-9]([-_]*[a-zA-Z0-9]){0,63})",
             ),
             (
-                "a feature name",
+                "a feature name, published with its opening anchor",
                 "^[a-zA-Z0-9]([-_]*[a-zA-Z0-9]){0,63}$",
-                "[a-zA-Z0-9]([-_]*[a-zA-Z0-9]){0,63}",
+                "^[a-zA-Z0-9]([-_]*[a-zA-Z0-9]){0,63}",
             ),
             ("an unanchored expression", ".*", ".*"),
             ("anchored at the start only", "^arn:", "^arn:"),
-            ("anchored at the end only", "[0-9]+$", "[0-9]+$"),
+            ("anchored at the end only", "[0-9]+$", "[0-9]+"),
             ("no anchor at all", r"\d{3}", r"\d{3}"),
-            ("a fully anchored alternation", "^a$|^b$", "^a$|^b$"),
+            ("a fully anchored alternation", "^a$|^b$", "^a$|^b"),
             ("an escaped trailing dollar", r"^cost\$", r"^cost\$"),
-            ("an escaped dollar before the anchor", r"^cost\\$", r"cost\\"),
+            ("an escaped dollar before the anchor", r"^cost\\$", r"^cost\\"),
             ("the empty expression", "", ""),
         ];
         for (case, modelled, expected) in cases {
-            let actual = unanchored(modelled);
+            let actual = as_this_service_quotes_it(modelled);
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
@@ -457,8 +488,8 @@ mod tests {
         assert_eq!(
             as_stated(&outside_pattern).message(),
             "Value 'not a valid name!!' at 'identifiers.1.member.featureGroupName' failed to \
-             satisfy constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9]+",
-            "the pattern loses its anchors; the path and the echoed value do not change"
+             satisfy constraint: Member must satisfy regular expression pattern: ^[a-zA-Z0-9]+",
+            "the pattern is quoted as published; the path and the echoed value do not change"
         );
         let out_of_range = Violation {
             path: "maxResults".to_string(),

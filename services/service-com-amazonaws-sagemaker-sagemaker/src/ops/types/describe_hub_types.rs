@@ -26,6 +26,7 @@ pub struct DescribeHubOutput {
     pub hub_description: Option<String>,
     pub hub_search_keywords: Option<Vec<String>>,
     pub s3_storage_config: Option<HubS3StorageConfig>,
+    pub security_config: Option<HubSecurityConfig>,
     pub hub_status: String,
     pub failure_reason: Option<String>,
     pub creation_time: ::aws_smithy_types::DateTime,

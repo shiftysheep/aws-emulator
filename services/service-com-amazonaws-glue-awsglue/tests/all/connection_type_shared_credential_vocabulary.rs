@@ -175,8 +175,8 @@ async fn the_callers_own_connected_app_is_required_and_names_its_provider() {
     let rows = [
         (
             "a connector whose provider is the product the listing names",
-            "SALESFORCE",
-            "Salesforce",
+            "ADOBEANALYTICS",
+            "Adobe Analytics",
         ),
         (
             "a connector whose published name is several words",
@@ -248,9 +248,9 @@ async fn an_authorization_server_recording_no_prompt_is_asked_for_the_users_cons
             "login,consent",
         ),
         (
-            "a connector whose row records that the user signs in",
-            "SNAPCHATADS",
-            "login",
+            "a connector whose row records that the user consents",
+            "DOMO",
+            "consent",
         ),
     ];
     for (case, connection_type, prompt) in rows {
@@ -275,49 +275,54 @@ async fn an_authorization_server_recording_no_prompt_is_asked_for_the_users_cons
     }
 }
 
-/// The scopes of the OAuth2 structure are published under the MEMBER's own name, and who supplies
-/// the value follows whether the connector's row publishes the access its token is asked for: a
-/// row that publishes it supplies the access and the caller reads it, and a row that publishes
-/// none leaves the access to the caller.
+/// The scopes of the OAuth2 structure are published under the label the connector's own row
+/// records for the member — the member's own name where it records none — with the access that
+/// row publishes as the value a create stating none is served with, and as the kind of value the
+/// row records: a row recording none leaves the access to the caller.
 #[tokio::test]
 async fn the_access_a_token_is_asked_for_is_published_under_the_members_own_name() {
     let router = emulator();
 
-    // (case, the type read, the access its row publishes)
+    // (case, the type read, the access its row publishes, the label and the kind of value it
+    // records)
     let rows = [
         (
             "a platform whose row publishes a single scope",
             "ASANA",
             Some("default"),
+            "Scope",
+            "READ_ONLY",
         ),
         (
             "a lakehouse whose row publishes the access of its own API",
             "DATABRICKS",
             Some("all-apis"),
+            "OAuth Scopes",
+            "USER_INPUT",
         ),
         (
             "a catalog server whose row publishes no access",
             "ICEBERGRESTCATALOG",
             None,
+            "OAuth Scopes",
+            "USER_INPUT",
         ),
         (
             "a conferencing platform whose row publishes no access",
             "ZOOM",
             None,
+            "Scope",
+            "USER_INPUT",
         ),
     ];
-    for (case, connection_type, access) in rows {
+    for (case, connection_type, access, display_name, supplied_by) in rows {
         let read = describe(&router, connection_type).await;
         let scope = &read["AuthenticationConfiguration"]["OAuth2Properties"]["Scope"];
-        let supplied_by = if access.is_some() {
-            "READ_ONLY"
-        } else {
-            "USER_INPUT"
-        };
         assert_eq!(
             scope.get("DisplayName").and_then(Value::as_str),
-            Some("Scope"),
-            "case {case:?}: the scopes are published under the member's own name, got {scope}"
+            Some(display_name),
+            "case {case:?}: the scopes are published under the label this row records, got \
+             {scope}"
         );
         assert_eq!(
             scope.get("DefaultValue").and_then(Value::as_str),

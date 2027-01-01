@@ -33,8 +33,10 @@
 //! serialization all run as they do in production.
 //!
 //! WHICH error each layer names is this suite's; the FORM the header writes that name in —
-//! the bare name alone — is `error_type_header_form`'s, so a row here asserts the name
-//! a client RESOLVES from the header and the two suites do not pin one fact twice.
+//! bare for an operation's own modelled error, qualified with the endpoint's API namespace for
+//! a body the validator ahead of them refused — is `error_type_header_form`'s, so a row here
+//! asserts the shape a client RESOLVES from the header and the two suites do not pin one fact
+//! twice.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -73,9 +75,20 @@ const FRONT_DOOR_MESSAGE_MEMBER: &str = "message";
 /// layer ahead of the service states for it. Spelled out here rather than read off the
 /// implementation, so this suite pins the wire identity itself: the shape this MODEL declares
 /// for an invalid input value, which is the only kind of name a `restJson1` client generated
-/// from this model can resolve.
-const BODY_REJECTION_CODE: &str = "InvalidArgumentException";
+/// from this model can resolve, qualified with the API namespace this endpoint's wire names a
+/// door-level refusal's shape under ([`DOOR_API_NAMESPACE`]).
+const BODY_REJECTION_CODE: &str = "com.amazon.kinesis.video.v20170930.InvalidArgumentException";
 const INVALID_REQUEST_BODY: &str = "Invalid request body";
+
+/// The API namespace the layer AHEAD of the operations qualifies that shape with, written out
+/// from the recorded refusal rather than read off the implementation.
+const DOOR_API_NAMESPACE: &str = "com.amazon.kinesis.video.v20170930.";
+
+/// The bare modelled SHAPE a header value names, whichever form the layer that answered wrote
+/// it in: the name with [`DOOR_API_NAMESPACE`] stripped, if it carried it.
+fn bare_shape(named: &str) -> &str {
+    named.strip_prefix(DOOR_API_NAMESPACE).unwrap_or(named)
+}
 
 /// The shape this service's own code names for a value it cannot use, and the one the
 /// registry names for a channel it does not hold.
@@ -129,7 +142,7 @@ struct Answered {
 
 impl Answered {
     /// The shape a client RESOLVES from what the header named, asserted first to be the WHOLE
-    /// value the header carried — the bare shape name `restJson1` names a shape by
+    /// value the header carried in the form the layer that answered writes it
     /// (`error_type_header_form` owns that rule; a row here pins the whole value so neither
     /// half can drift alone).
     fn shape(&self) -> Option<String> {
@@ -137,7 +150,7 @@ impl Answered {
         let resolved = service_common::error_type_locator::header_shape_named(named);
         assert_eq!(
             named, resolved,
-            "an error shape must be named by its bare name alone, got {named:?}"
+            "an error shape must be named without a locator suffix, got {named:?}"
         );
         Some(resolved.to_string())
     }
@@ -679,7 +692,7 @@ async fn every_refusal_names_a_shape_this_model_declares() {
         let named = answered
             .shape()
             .unwrap_or_else(|| panic!("case {case:?}: a failure must name an error, got {answered:?}"));
-        let modelled = MODELLED_ERROR_SHAPES.contains(&named.as_str());
+        let modelled = MODELLED_ERROR_SHAPES.contains(&bare_shape(&named));
         assert!(
             modelled,
             "case {case:?}: a refusal raised by the {raised_by:?} must name one of the shapes \

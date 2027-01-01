@@ -2369,3 +2369,83 @@ async fn a_write_past_the_tag_limit_is_refused() {
         );
     }
 }
+
+/// One application a read names: the case it stands for, the resource group it is
+/// created over, the `Tags` its create carries (`None` for a create that names the
+/// member not at all) and the whole tag set every read of it must report.
+type TagTextRow = (&'static str, &'static str, Option<Value>, Vec<(String, String)>);
+
+/// A read reports the tag set its application HOLDS — one tag per key, in the key
+/// order the set is held in, whatever text those keys and values carry — and
+/// reporting it changes nothing, so the same read repeated answers the same set.
+///
+/// The rows span the text a tag may carry, which is what the rule generalises
+/// over: each bound the model declares (`Tag$Key` `@length` 1..128, `Tag$Value`
+/// `@length` 0..256, `smithy_query(query="shape",shape="Tag")`) and the Unicode
+/// letters, white space and symbols their shared `@pattern` admits, beside an
+/// application carrying no tag at all because its create named no `Tags` member.
+#[tokio::test]
+async fn a_read_reports_the_tag_text_its_application_holds() {
+    let longest_key = "k".repeat(128);
+    let longest_value = "v".repeat(256);
+    let symbols = "cost.centre:eu-west-1/prod=a+b-c@d";
+
+    let rows: Vec<TagTextRow> = vec![
+        (
+            "a create naming no Tags member at all",
+            "tag-text-untagged-rg",
+            None,
+            Vec::new(),
+        ),
+        (
+            "a key and a value at the longest each member admits",
+            "tag-text-longest-rg",
+            Some(json!([{ "Key": longest_key.clone(), "Value": longest_value.clone() }])),
+            vec![(longest_key, longest_value)],
+        ),
+        (
+            "a key at the shortest its member admits, with a value of no text",
+            "tag-text-shortest-rg",
+            Some(json!([{ "Key": "k", "Value": "" }])),
+            tag_pairs(&[("k", "")]),
+        ),
+        (
+            "keys of Unicode letters, white space and symbols, submitted out of key order",
+            "tag-text-pattern-rg",
+            Some(json!([
+                { "Key": "клиент", "Value": "Ω" },
+                { "Key": "team owner", "Value": "platform team" },
+                { "Key": symbols, "Value": "ops" },
+            ])),
+            tag_pairs(&[
+                (symbols, "ops"),
+                ("team owner", "platform team"),
+                ("клиент", "Ω"),
+            ]),
+        ),
+    ];
+
+    let router = router();
+    for (case, group, tags, expected) in rows {
+        let mut request = json!({ "ResourceGroupName": group });
+        if let Some(tags) = tags {
+            request["Tags"] = tags;
+        }
+        let (status, body) = call(&router, "CreateApplication", request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: setting the application up: {body:?}"
+        );
+
+        // Read TWICE: a read reports a tag set rather than touching one, so a
+        // second read of an application nothing wrote to in between answers
+        // exactly what the first one did.
+        for read in 1..=2 {
+            let reported = tags_of(&router, group).await;
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: read {read}: expected the tag set {expected:?}, got {reported:?}"
+            );
+        }
+    }
+}

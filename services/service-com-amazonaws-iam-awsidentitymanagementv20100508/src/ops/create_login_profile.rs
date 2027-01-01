@@ -372,7 +372,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The response is read back out of the state just written, so the user name
         // it reports is the one the account holds (not the case the request spelled)
-        // and the create date is the persisted one every later read answers with.
+        // and the create date is the persisted one every later read answers with. The
+        // sign-in session duration it answers with is the one the REQUEST set, which is
+        // none for a create that named none: the duration a read reports for such a
+        // profile is what APPLIES to it rather than a value this request asked for
+        // (`crate::state::created_login_profile_report`).
         let Some(login_profile) = store.login_profile_report(&user_key) else {
             return Err(CreateLoginProfileErrorModeled::ServiceFailureException(
                 ServiceFailureException {
@@ -381,6 +385,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        Ok(CreateLoginProfileOutput { login_profile })
+        Ok(CreateLoginProfileOutput {
+            login_profile: crate::state::created_login_profile_report(
+                login_profile,
+                input.max_signin_session_duration,
+            ),
+        })
     }
 }

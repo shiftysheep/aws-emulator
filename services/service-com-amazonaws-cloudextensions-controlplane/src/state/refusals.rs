@@ -267,17 +267,36 @@ pub fn quota_exceeded(resource_type: &str, resource_id: &str) -> ServiceQuotaExc
 /// The dotted path of the `nextToken` member, as a refusal names it.
 pub const NEXT_TOKEN_FIELD: &str = "nextToken";
 
-/// Why a `nextToken` this service did not issue is refused. A continuation token is
-/// opaque and meaningful only to the listing that minted it, so the requirement is its
-/// provenance, not its shape.
-pub const NEXT_TOKEN_CONSTRAINT: &str =
-    "must be a pagination token a previous call of this operation returned";
+/// The `problem` code for a `nextToken` this service did not issue for the listing replaying
+/// it: a continuation token is opaque and meaningful only to the listing that minted it, so
+/// a token this service cannot read back is a problem "that a single field constraint doesn't
+/// describe" — the token's characters and its length are both inside what the model declares,
+/// and what is wrong is the token itself.
+pub const PROBLEM_CORRUPTED: &str = "CORRUPTED";
 
 /// The modelled `ValidationException` for a `nextToken` that names no position in the
 /// listing replaying it. The token's own text is not echoed: it tells the caller nothing
-/// it does not already hold, and the refusal is about where the token came from.
+/// it does not already hold, and the refusal is about the token rather than about a value
+/// inside it.
 pub fn invalid_next_token() -> ValidationException {
-    field_constraint(NEXT_TOKEN_FIELD, None, NEXT_TOKEN_CONSTRAINT)
+    semantic_error(PROBLEM_CORRUPTED, NEXT_TOKEN_FIELD, None)
+}
+
+/// The `problem` code for a union-typed member a request set other than exactly once: a
+/// union carries exactly one member (`ValidationError`: "Exactly one member is set"), so a
+/// request that sets two of them, or none, states no value the shape can carry.
+pub const PROBLEM_REQUIRES_EXACTLY_ONE_MEMBER: &str = "REQUIRES_EXACTLY_ONE_MEMBER";
+
+/// The modelled `ValidationException` for the union-typed member at `item`, of which the
+/// request set the members `stated` names.
+///
+/// The arity is "A problem with the request that a single field constraint doesn't describe"
+/// — no one value is wrong — so it is a `semanticError`: the problem code, the dotted path of
+/// the union, and the members the request did set as "The value that caused the problem".
+/// A request that set NONE of them has no such value, and the member is left out.
+pub fn union_arity_refusal(item: &str, stated: &[String]) -> ValidationException {
+    let set = (!stated.is_empty()).then(|| format!("[{}]", stated.join(", ")));
+    semantic_error(PROBLEM_REQUIRES_EXACTLY_ONE_MEMBER, item, set.as_deref())
 }
 
 // The ARN-ADDRESSED tagging operations (`/tags/{resourceArn}`, by method) are served by the
@@ -291,25 +310,41 @@ pub fn invalid_next_token() -> ValidationException {
 /// The refusal that layer answers for a `resourceArn` it will not look anything up for, or
 /// `None` for one it will.
 ///
-/// Two things it decides from the value alone, before any resource is resolved:
+/// Three things it decides from the value alone, before any resource is resolved:
 ///
 /// * a value it cannot parse as an ARN at all earns its syntax sentence;
 /// * an ARN whose VENDOR field names another service earns the sentence naming the vendor
 ///   expected — this service's own ARN namespace — because such an ARN can name no resource
-///   of THIS service however the account changes.
+///   of THIS service however the account changes;
+/// * an ARN of this vendor that does not satisfy the grammar the model declares for one
+///   ([`super::RESOURCE_ARN`]) earns [`INVALID_RESOURCE_ARN_MESSAGE`]: no resource of this
+///   service is named that way, so the value is an input defect rather than a resource that
+///   is missing, and the caller that built the ARN wrong has to fix its code rather than
+///   retry.
 ///
-/// Both carry that layer's bad-request class and status, which
-/// [`crate::scaffolded::Scaffolded::bad_request`] answers them under. An ARN of this vendor
-/// is looked up, and a value that resolves to nothing — one past the length any ARN of this
-/// service has among them — is [`tagged_resource_not_found`].
+/// All three carry that layer's bad-request class and status, which
+/// [`crate::scaffolded::Scaffolded::bad_request`] answers them under, and each is FIXED text
+/// that echoes neither the value nor the expression. An ARN that satisfies the grammar is
+/// looked up, and one that resolves to nothing is [`tagged_resource_not_found`].
 pub fn foreign_resource_arn(resource_arn: &str) -> Option<String> {
     match ::service_common::arn::parse(resource_arn) {
         None => Some(::service_common::tagging_refusal::TAG_BAD_REQUEST_MESSAGE.to_string()),
-        Some(arn) => (arn.vendor != super::ARN_NAMESPACE).then(|| {
-            ::service_common::validation_message::expected_vendor(super::ARN_NAMESPACE)
-        }),
+        Some(arn) if arn.vendor != super::ARN_NAMESPACE => Some(
+            ::service_common::validation_message::expected_vendor(super::ARN_NAMESPACE),
+        ),
+        Some(_) => (!super::RESOURCE_ARN.violations(resource_arn).is_empty())
+            .then(|| INVALID_RESOURCE_ARN_MESSAGE.to_string()),
     }
 }
+
+/// The sentence that layer states for a `resourceArn` of this vendor that does not satisfy
+/// the ARN grammar the model declares.
+///
+/// The syntax sentence's class without its `: bad syntax` qualifier
+/// (`::service_common::tagging_refusal::TAG_BAD_REQUEST_MESSAGE`): the value IS an ARN — the
+/// layer read it as one — and what is wrong is that no resource of this service can be named
+/// that way. Fixed text, naming neither the value, the member nor the expression.
+const INVALID_RESOURCE_ARN_MESSAGE: &str = "Invalid input resource arn";
 
 /// The refusal that layer answers for a `resourceArn` it resolved to no resource of this
 /// service.
@@ -357,9 +392,33 @@ mod tests {
                 None,
             ),
             (
+                // A resource segment the grammar does not admit (it writes the collection in
+                // lowercase): the layer read the ARN, and no resource of this service is
+                // named this way, so nothing is looked up for it.
+                "this vendor's ARN outside the modelled grammar",
+                "arn:aws:cloudextensions:us-west-2:000000000000:Profiles/abcdefghij",
+                Some(INVALID_RESOURCE_ARN_MESSAGE),
+            ),
+            (
+                "this vendor's ARN with no resource path at all",
+                "arn:aws:cloudextensions:us-west-2:000000000000:profiles",
+                Some(INVALID_RESOURCE_ARN_MESSAGE),
+            ),
+            (
+                "this vendor's ARN whose account field is neither an id nor the published token",
+                "arn:aws:cloudextensions:us-west-2:not-an-account:profiles/abcdefghij",
+                Some(INVALID_RESOURCE_ARN_MESSAGE),
+            ),
+            (
+                // The published-resource token the `Arn` shape admits in that field.
+                "this vendor's published catalog resource",
+                "arn:aws:cloudextensions::aws:extensions/aws:secretsmanager",
+                None,
+            ),
+            (
                 // Past the length of any ARN this service mints, and still this vendor's: it
                 // is looked up, and the lookup's verdict is the answer.
-                "this vendor's ARN, far past the modelled length",
+                "this vendor's ARN, far past the length of a minted one",
                 "arn:aws:cloudextensions:us-west-2:000000000000:profiles/aaaaaaaaaa",
                 None,
             ),

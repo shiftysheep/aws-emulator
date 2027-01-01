@@ -1367,7 +1367,11 @@ async fn a_repeated_client_request_token_returns_the_same_job() {
 #[tokio::test]
 async fn list_jobs_filters_orders_and_pages_over_the_store() {
     let emulator = Emulator::new();
-    for name in ["queue-a", "queue-b"] {
+    // `queue-empty` is created and left without jobs: a `queue` filter naming a queue the
+    // account HOLDS and no job was sent to keeps no job, while a value naming no queue at all
+    // is a reference that resolves to nothing and is refused
+    // (`tests/all/list_jobs_queue_filter.rs`).
+    for name in ["queue-a", "queue-b", "queue-empty"] {
         let reply = emulator.create_queue(json!({ "name": name })).await;
         assert_eq!(
             reply.status, 201,
@@ -1471,7 +1475,7 @@ async fn list_jobs_filters_orders_and_pages_over_the_store() {
         ),
         (
             "an empty queue lists nothing",
-            "queue=no-such-queue".to_string(),
+            "queue=queue-empty".to_string(),
             Vec::new(),
         ),
     ];

@@ -55,29 +55,30 @@ const ABSENT_LENS_ARN: &str =
 const NOT_A_PROFILE_ARN: &str = "arn:aws:wellarchitected:us-west-2:000000000000:profile/NotLower";
 
 /// The expressions this suite's rows break, each AS A FINDING QUOTES IT: the text the model
-/// declares without the `^`/`$` pair the model wrote around it. Spelled out per expression
-/// rather than computed from the model's text, so a row names in full the expression the
-/// message has to quote.
+/// declares, the `^`/`$` pair the model wrote around it included — the schema's own
+/// expression, which is what this layer measured the string against. Spelled out per
+/// expression rather than computed from the model's text, so a row names in full the
+/// expression the message has to quote.
 ///
 /// `CreateReviewTemplate$TemplateName` and `$Description` declare
 /// `^[A-Za-z0-9-_.,:/()@!&?#+'’\s]+$` (`smithy_query(query="operation",
 /// operation="CreateReviewTemplate")`).
-const TEMPLATE_QUOTED: &str = r"[A-Za-z0-9-_.,:/()@!&?#+'’\s]+";
+const TEMPLATE_QUOTED: &str = r"^[A-Za-z0-9-_.,:/()@!&?#+'’\s]+$";
 
 /// `CreateWorkload$ArchitecturalDesign` declares
 /// `^(|(https?|ftp):\/\/[^\s/$.?#].[^\s]*)$` (`smithy_query(query="operation",
 /// operation="CreateWorkload")`).
-const DESIGN_QUOTED: &str = r"(|(https?|ftp):\/\/[^\s/$.?#].[^\s]*)";
+const DESIGN_QUOTED: &str = r"^(|(https?|ftp):\/\/[^\s/$.?#].[^\s]*)$";
 
 /// Every `ClientRequestToken` of this service declares `^[\x00-\x7F]*$` — printable and
 /// control ASCII only.
-const TOKEN_QUOTED: &str = r"[\x00-\x7F]*";
+const TOKEN_QUOTED: &str = r"^[\x00-\x7F]*$";
 
 /// The elements of `AssociateProfiles$ProfileArns` declare
 /// `^arn:aws[-a-z]*:wellarchitected:[a-z]{2}(-gov)?-[a-z]+-\d:\d{12}:profile/[a-z0-9]+$`
 /// (`smithy_query(query="shape", shape="ProfileArns")`).
 const PROFILE_ARN_QUOTED: &str =
-    r"arn:aws[-a-z]*:wellarchitected:[a-z]{2}(-gov)?-[a-z]+-\d:\d{12}:profile/[a-z0-9]+";
+    r"^arn:aws[-a-z]*:wellarchitected:[a-z]{2}(-gov)?-[a-z]+-\d:\d{12}:profile/[a-z0-9]+$";
 
 /// One row: a request to send and the finding its whole message has to be.
 struct Row {
@@ -303,7 +304,7 @@ async fn a_value_on_a_published_length_bound_is_accepted() {
     }
 }
 
-/// Rule 1 for `@pattern`: the expression the MODEL declares — WITHOUT the anchors that bind
+/// Rule 1 for `@pattern`: the expression the MODEL declares — WITH the anchors that bind
 /// it to the whole value, which is how this layer quotes it — and the string the caller
 /// submitted. Rows span four members whose expressions differ, two operations, and values
 /// that break the expression in different ways.

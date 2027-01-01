@@ -184,16 +184,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that selected the rows, since the page key only distinguishes rows within it.
         let scope =
             crate::state::cursor_account_assignment_creation_status(&input.instance_arn, filter);
-        let after = crate::state::cursor_after(&scope, input.next_token.as_deref()).map_err(
-            |message| {
-                ListAccountAssignmentCreationStatusErrorModeled::ValidationException(
-                    ValidationException {
-                        message: Some(message.to_string()),
-                        reason: None,
-                    },
-                )
-            },
-        )?;
 
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
@@ -222,6 +212,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             },
                         )
                     }
+                    crate::state::PermissionSetSurfaceRefusal::Unauthorized(instance_arn) => {
+                        ListAccountAssignmentCreationStatusErrorModeled::AccessDeniedException(
+                            AccessDeniedException {
+                                message: Some(crate::state::instance_access_denied_message(
+                                    Self::NAME,
+                                    &instance_arn,
+                                )),
+                                reason: None,
+                            },
+                        )
+                    }
                     crate::state::PermissionSetSurfaceRefusal::NotFound(message) => {
                         ListAccountAssignmentCreationStatusErrorModeled::ResourceNotFoundException(
                             ResourceNotFoundException {
@@ -244,6 +245,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             rows.sort_by(|(left, _), (right, _)| left.cmp(right));
             rows
         };
+
+        // The cursor is read only once the enumeration it belongs to is known to be SERVED:
+        // a `NextToken` is a position WITHIN this enumeration, so an instance that resolves
+        // to nothing — or one this surface is withdrawn on — is answered by the decision
+        // above whatever the token says, and a caller that re-mints its cursor still learns
+        // why the call was refused.
+        let after = crate::state::cursor_after(&scope, input.next_token.as_deref()).map_err(
+            |message| {
+                ListAccountAssignmentCreationStatusErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(message.to_string()),
+                        reason: None,
+                    },
+                )
+            },
+        )?;
 
         let (account_assignments_creation_status, next_token) =
             crate::state::page(&scope, ordered, after.as_deref(), input.max_results);

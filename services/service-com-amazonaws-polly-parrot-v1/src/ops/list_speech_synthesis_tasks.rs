@@ -98,6 +98,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::service::authorization as authz;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -264,6 +266,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // THE AUTHORIZATION GATE, taken before anything is read: a report of this account's
+        // tasks names no resource of its own, so IAM decides it on the resource-less form.
+        authz::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            authz::ANY_RESOURCE,
+            authz::RequestContext::default(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::access_denied)?;
         // The page bound the CALLER asked for, and the only one there is. `None` means
         // the caller bounded nothing, so the whole matching report is owed in one
         // response, up to the ceiling on what one response materialises. The boundary

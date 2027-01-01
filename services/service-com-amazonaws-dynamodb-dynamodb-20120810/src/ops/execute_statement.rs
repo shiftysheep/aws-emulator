@@ -458,7 +458,13 @@ fn select_items(
     let resume = input
         .next_token
         .as_deref()
-        .map(|token| crate::state::decode_cursor(&input.statement, token))
+        .map(|token| {
+            crate::state::decode_cursor(
+                &input.statement,
+                input.parameters.as_deref().unwrap_or_default(),
+                token,
+            )
+        })
         .transpose()
         .map_err(lift)?;
     let table = store.active_table(region, name, now).map_err(lift)?;
@@ -946,7 +952,11 @@ fn select_items(
         stopped_on,
     ) {
         (true, Some((key, map))) => (
-            Some(crate::state::encode_cursor(&input.statement, &key)),
+            Some(crate::state::encode_cursor(
+                &input.statement,
+                input.parameters.as_deref().unwrap_or_default(),
+                &key,
+            )),
             Some(map),
         ),
         _ => (None, None),
@@ -1004,20 +1014,20 @@ fn select_items(
         .map_err(lift)?
         .admit_read_from(billed_index.as_deref(), units + fetched_units, now)
     {
-        return Err(
-            ExecuteStatementErrorModeled::ProvisionedThroughputExceededException(
-                crate::state::read_throughput_exceeded(
-                    &crate::state::read_throttled_resource(
-                        region,
-                        name,
-                        billed_index.as_deref(),
-                        throttle,
-                    ),
-                    throttle,
-                ),
-            )
-            .into(),
-        );
+        return Err(crate::state::read_throughput_exceeded(
+            &crate::state::read_throttled_resource(
+                region,
+                name,
+                billed_index.as_deref(),
+                throttle,
+            ),
+            throttle,
+        )
+        .into_error(
+            ExecuteStatementErrorModeled::ProvisionedThroughputExceededException,
+            ExecuteStatementErrorModeled::ThrottlingException,
+        )
+        .into());
     }
     // The items this read HANDS BACK are the table's `ReturnedItemCount` for the operation
     // that returned them ([`crate::state::request_outcome_metrics`]): the items this
@@ -1083,7 +1093,17 @@ fn insert_item(
                 crate::state::ITEM_SIZE_EXCEEDED_MESSAGE,
             ));
         }
-        table.check_index_keys(&item).map_err(lift)?;
+        table.check_index_key_types(&item).map_err(lift)?;
+        table.check_index_key_values(&item).map_err(lift)?;
+        // The vector every index over an attribute of this item was built for, refused in
+        // the sentence a STATEMENT states that refusal with
+        // ([`crate::state::VectorRefusalVoice::StatementParameter`]) — an `INSERT` carries
+        // the whole item, so the value refused is one the statement supplied.
+        if let Some(refusal) = table.vector_write_refusal(&item) {
+            return Err(lift(
+                refusal.stated(crate::state::VectorRefusalVoice::StatementParameter),
+            ));
+        }
         // The key values the statement SPELLED are held to the non-emptiness a key value
         // must have, in this surface's own sentence
         // ([`crate::state::check_statement_item_key_values`]).
@@ -1238,7 +1258,21 @@ fn update_item(
                 crate::state::ITEM_UPDATE_SIZE_EXCEEDED_MESSAGE,
             ));
         }
-        table.check_index_keys_of_update(&item).map_err(lift)?;
+        table.check_index_key_types(&item).map_err(lift)?;
+        table
+            .check_index_key_values_of_update(&item)
+            .map_err(lift)?;
+        // And the vector rule, in this surface's voice where the statement SPELLED the
+        // value it refused and in the schema-violation form where the statement's clauses
+        // computed it from what the item held
+        // ([`crate::state::VectorWriteRefusal::voice_of_update`]).
+        if let Some(refusal) = table.vector_write_refusal(&item) {
+            let voice = refusal.voice_of_update(
+                &clauses,
+                crate::state::VectorRefusalVoice::StatementParameter,
+            );
+            return Err(lift(refusal.stated(voice)));
+        }
     }
     // The write is ADMITTED against the capacity the table is provisioned for before
     // anything is stored ([`admit_write`]).
@@ -1421,11 +1455,13 @@ fn admit_write(
         .map_err(lift)?
         .admit_item_write_counted_elsewhere(&key.partition, capacity, now)
         .map_err(|throttle| {
-            ExecuteStatementErrorModeled::ProvisionedThroughputExceededException(
-                crate::state::throughput_exceeded(
-                    &crate::state::write_throttled_resource(region, name, &throttle),
-                    &throttle,
-                ),
+            crate::state::throughput_exceeded(
+                &crate::state::write_throttled_resource(region, name, &throttle),
+                &throttle,
+            )
+            .into_error(
+                ExecuteStatementErrorModeled::ProvisionedThroughputExceededException,
+                ExecuteStatementErrorModeled::ThrottlingException,
             )
             .into()
         })

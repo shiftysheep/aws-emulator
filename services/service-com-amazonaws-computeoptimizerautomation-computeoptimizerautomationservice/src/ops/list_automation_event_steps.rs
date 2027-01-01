@@ -3,10 +3,15 @@
 //! @op ListAutomationEventSteps
 //!
 //! Reports the steps of ONE automation event, paged, out of this service's
-//! store: the event is resolved by `eventId`, and its steps — the sequence its
-//! event type performs, recorded when the event was started — are projected in
-//! that order. Nothing in the response is built from the request beyond the
-//! event the request names.
+//! store: the event is resolved by `eventId`, and its steps — every step any
+//! run of that event has performed or has queued, as the store holds them when
+//! the call arrives, in the order they happened — are projected in that order.
+//! An event has more than one run in its life, and a later one appends its own
+//! steps to the sequence (`RollbackAutomationEvent` through
+//! [`crate::state::StoredEvent::begin_rollback`]), so this listing is a window
+//! onto the event's step collection at call time rather than a snapshot of the
+//! sequence the event was created with. Nothing in the response is built from
+//! the request beyond the event the request names.
 //!
 //! The handler reaches this service's state through
 //! [`crate::state::service_state`] and reads and writes it through the guard it
@@ -237,7 +242,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `crate::state::resume_page` answers nothing for a cursor naming a
         // position this event's steps do not reach, which is a token this
         // listing never minted and so the same refusal as one that does not
-        // decode at all.
+        // decode at all. The sequence walked is the event's step collection as
+        // the store holds it now — a run initiated after the event was created
+        // appended its steps to it — so a resumed walk reports the live
+        // remainder from the position its token names.
         let served: Option<(Vec<AutomationEventStep>, Option<String>)> = crate::state::resume_page(
             event
                 .steps

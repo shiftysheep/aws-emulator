@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeTLSInspectionConfiguration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeTLSInspectionConfiguration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeTLSInspectionConfiguration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports a stored TLS inspection configuration: its document, its high-level
+//! properties and the token that marks the state it was read at.
 //!
 //! ## Shape of an operation
 //!
@@ -176,18 +169,57 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeTLSInspectionConfiguration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeTLSInspectionConfigurationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeTLSInspectionConfiguration"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DescribeTLSInspectionConfigurationErrorModeled::InternalServerError(
+                    InternalServerError {
+                        message: Some(
+                            "the TLS inspection configuration store is unavailable".to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+        let state = state.lock();
+
+        let key = state
+            .resolve_tls_inspection_configuration(
+                input.tls_inspection_configuration_name.as_deref(),
+                input.tls_inspection_configuration_arn.as_deref(),
+            )
+            .map_err(describe_lookup_error)?;
+        let record = state.tls_inspection_configurations.get(&key).ok_or_else(|| {
+            DescribeTLSInspectionConfigurationError::from(
+                DescribeTLSInspectionConfigurationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    },
+                ),
+            )
+        })?;
+
+        let associations =
+            state.tls_inspection_configuration_associations(&record.configuration_arn);
+        let mut tls_inspection_configuration_response = record.to_response(associations);
+        // The response projects the stored record rather than echoing a request,
+        // so the configuration's tag collection is reported as a list — empty when
+        // it carries no tags (see `state::projected_resource_tags`).
+        tls_inspection_configuration_response.tags =
+            crate::state::projected_resource_tags(tls_inspection_configuration_response.tags);
+
+        Ok(DescribeTLSInspectionConfigurationOutput {
+            update_token: record.update_token.clone(),
+            tls_inspection_configuration_response,
+            tls_inspection_configuration: Some(record.configuration.clone()),
+        })
     }
 }
+
+crate::state::impl_resolve_error!(
+    describe_lookup_error -> DescribeTLSInspectionConfigurationError,
+    DescribeTLSInspectionConfigurationErrorModeled,
+    name_member = "TLSInspectionConfigurationName",
+    arn_member = "TLSInspectionConfigurationArn"
+);

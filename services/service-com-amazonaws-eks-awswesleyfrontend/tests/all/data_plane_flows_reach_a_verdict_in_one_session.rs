@@ -188,9 +188,10 @@ fn deployment(
 /// An autoscaler manifest over the Deployment `target`, with the bounds stated as given.
 ///
 /// It states a scale-down stabilization window of zero, which is what a client that wants
-/// its workload to follow a falling measurement writes: `stabilizationWindowSeconds`
-/// otherwise defaults to 300 for `behavior.scaleDown`, so a scale IN is held against the
-/// highest count recommended over the previous five minutes.
+/// its workload to follow a falling measurement writes: a rule that states no
+/// `stabilizationWindowSeconds` of its own is held to the window the CONTROLLER holds such
+/// a move for, against the highest count recommended inside it. What a client that states
+/// none of it observes is `autoscaler_window_a_client_states_none_of.rs`.
 fn autoscaler(name: &str, target: &str, minimum: u64, maximum: u64, targeted_share: i64) -> Value {
     json!({
         "apiVersion": "autoscaling/v2",

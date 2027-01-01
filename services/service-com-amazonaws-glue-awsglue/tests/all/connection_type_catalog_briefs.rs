@@ -152,7 +152,9 @@ const ROWS: &[Row] = &[
         vendor: CONNECTOR_VENDOR_SELF,
         category: "DATABASE",
         description: PublishedText::CatalogEntry,
-        authentication_types: &["BASIC"],
+        // The engine runs a job's SQL either as a database user of its own or as the identity
+        // the caller's credentials speak for, which is the pair its own row records.
+        authentication_types: &["BASIC", "IAM"],
         data_operations: &["READ", "WRITE"],
         // The catalog ships a federated-catalog connector for this engine beside the Spark
         // one, which is the pair of environments its own row records.

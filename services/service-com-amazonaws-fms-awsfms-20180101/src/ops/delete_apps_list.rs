@@ -184,8 +184,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ListAppsLists`, whose `DefaultList` / `DefaultLists` members exist to
         // choose between the managed and the customer namespace — so an id
         // naming a Firewall Manager MANAGED list names nothing deletable and the
-        // managed list stays stored. The ARN-keyed tag index is maintained from
-        // the record, so a deleted list's tags go with it.
+        // managed list stays stored. A list's tags are held on its own record,
+        // so a deleted list's tags go with it.
         if !store.delete_customer_apps_list(&input.list_id) {
             return Err(DeleteAppsListErrorModeled::ResourceNotFoundException(
                 crate::state::resource_not_found(),

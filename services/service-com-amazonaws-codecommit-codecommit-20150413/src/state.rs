@@ -3487,8 +3487,9 @@ pub fn content_sha256(content: &str) -> String {
     ::hex::encode(Sha256::digest(content.as_bytes()))
 }
 
-/// `InvalidRuleContentSha256Exception`'s message for a conditional update whose
-/// `existingRuleContentSha256` is not the signature of the content currently stored.
+/// `InvalidRuleContentSha256Exception`'s message for an APPROVAL RULE TEMPLATE's
+/// conditional content update whose `existingRuleContentSha256` is not the signature of
+/// the content currently stored.
 ///
 /// RECORDED: the sentence states the precondition that failed and quotes the hash the
 /// CALLER supplied — the one value of it that varies — then names the read that reports
@@ -3497,11 +3498,11 @@ pub fn content_sha256(content: &str) -> String {
 /// disclosed. Neither the rule, the template nor the account reaches the sentence: a
 /// caller reads which resource it addressed off the request it made.
 ///
-/// ONE sentence for every operation of this service that takes a content signature as a
-/// precondition — the template update and the pull-request rule update — so the two
-/// cannot word this refusal differently; the read each names is its own, because the
-/// signature of a template is reported by the template's read and that of a pull
-/// request's own rule by the pull request's.
+/// This wording is the TEMPLATE update's alone. The operation that updates an approval
+/// rule created on a pull request answers this same error code with a fixed sentence
+/// carrying no hash at all
+/// ([`crate::ops::update_pull_request_approval_rule_content`]), so the two refusals are
+/// worded separately and neither may be folded onto the other.
 pub fn rule_content_sha256_mismatch_message(supplied: &str, read_operation: &str) -> String {
     format!(
         "The SHA-256 hash for the current rule content does not match the hash you \

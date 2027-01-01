@@ -230,6 +230,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let region = crate::state::request_region(ctx.parts());
+        // A store's `fallbackLocation` is a place THIS SERVICE writes into, so a create that
+        // configures one the service may not write into is refused before the store exists —
+        // resolved against this emulator's own Amazon S3, which is where the bucket and its
+        // policy are held. Awaited with no store guard held.
+        if let Some(why) = crate::state::fallback_location_rejection(
+            ctx,
+            &region,
+            input.fallback_location.as_deref(),
+        )
+        .await
+        {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::ValidationRefused,
+                None,
+            );
+            return Err(CreateSequenceStoreErrorModeled::ValidationException(
+                ValidationException { message: why },
+            )
+            .into());
+        }
+
         let now_ms = crate::state::now_epoch_millis();
 
         let mut registry = state.lock();

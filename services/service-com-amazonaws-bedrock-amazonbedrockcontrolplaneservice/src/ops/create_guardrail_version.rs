@@ -169,7 +169,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(refusal) =
             crate::state::unreadable_guardrail_identifier(&input.guardrail_identifier)
         {
-            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+            return Err(crate::scaffolded::Scaffolded::validation(
+                refusal.message(Some(Self::NAME)),
+            ));
         }
 
         let Some(guardrail) = store.guardrail_mut(&input.guardrail_identifier) else {

@@ -6,11 +6,18 @@
 //! which has to name a connector destination the signing region holds, or the create is
 //! refused — and stores it in `crate::state`'s `account_associations`, so
 //! `GetAccountAssociation`
-//! and `ListAccountAssociations` report what this call was given. The record starts in
-//! `crate::state::INITIAL_ASSOCIATION_STATE` — leaving it needs the end user to
-//! authenticate at the third-party platform, which no clock in this emulator performs —
-//! and its `OAuthAuthorizationUrl` is the authorization request that end user completes,
-//! built from that destination's own OAuth configuration
+//! and `ListAccountAssociations` report what this call was given.
+//!
+//! Linking the end user's third-party account is the CONNECTOR's work, so the create asks
+//! the destination's cloud-connector function to activate that user and reports what the
+//! connector answered (`crate::state::connector_activation`): a connector that names the end
+//! user it activated leaves the record in `crate::state::ASSOCIATION_STATE_SUCCEEDED`, a
+//! connector that answers naming none is the modelled `ConflictException` carrying that
+//! activation's own fixed sentence (`crate::state::BLANK_ACTIVATION_MESSAGE`) and writing
+//! nothing, and an activation nothing established leaves the record in
+//! `crate::state::INITIAL_ASSOCIATION_STATE`, still waiting for that end user to authenticate
+//! at the third-party platform. Its `OAuthAuthorizationUrl` is the authorization request that
+//! end user completes, built from the destination's own OAuth configuration
 //! (`crate::state::o_auth_authorization_url`). A destination still waiting for an
 //! authorization flow it already started to be completed takes no second create: that is
 //! the modelled `ConflictException`, carrying this resource's own fixed sentence
@@ -164,6 +171,111 @@ impl<Eng> CreateAccountAssociation<Eng> {
     }
 }
 
+/// What this service's own state says about a create, read under one guard of its store.
+enum StateAnswer {
+    /// The create may proceed, against the cloud-connector function of the destination it
+    /// names — `None` where that destination's connector names none.
+    Proceed(Option<String>),
+    /// A retry of a create this store already performed: the answer the first one gave.
+    Replay(CreateAccountAssociationOutput),
+}
+
+/// What `store` says about the create `input` in `region`, at `created_at`.
+///
+/// Every reading of this service's OWN state a create depends on, in one place, so the two
+/// guards a create takes — the one before the connector is asked and the one the record is
+/// written under — decide it by the same rules rather than by two copies of them. `Err` is
+/// the modelled refusal, and a refusal writes nothing.
+fn consult_state(
+    store: &mut crate::state::ComAmazonawsIotmanagedintegrationsIotmanagedintegrationsState,
+    region: &str,
+    input: &CreateAccountAssociationInput,
+    created_at: ::std::time::SystemTime,
+) -> Result<StateAnswer, CreateAccountAssociationError> {
+    // Retire the idempotency records the clock already made due, before anything reads them:
+    // a token past its TTL neither replays nor occupies the map.
+    store.retire_expired_idempotency_tokens(created_at);
+
+    // A retry with the same `ClientToken` answers with what the first call created, performing
+    // no further action — so the connector is not asked a second time either. The token is
+    // scoped to the region that minted the record, as the record itself is.
+    let replayed = input.client_token.as_deref().and_then(|token| {
+        store.replayed_resource_id(crate::state::ACCOUNT_ASSOCIATION_RESOURCE_TYPE, token)
+    });
+    if let Some(created) = replayed.and_then(|id| store.account_association_in(region, &id)) {
+        return Ok(StateAnswer::Replay(CreateAccountAssociationOutput {
+            account_association_id: created.id.clone(),
+            arn: Some(created.arn.clone()),
+            association_state: created.association_state.clone(),
+            o_auth_authorization_url: created.o_auth_authorization_url.clone(),
+        }));
+    }
+
+    // An account association is created "via the destination id": it associates an end user's
+    // third-party account WITH a connector destination, so the `ConnectorDestinationId` has
+    // to name a destination this account has. A create naming one the signing region's store
+    // does not hold — never created, or deleted since — is refused and stores nothing, rather
+    // than minting an association that points at no destination. The same reference rule
+    // `CreateConnectorDestination` applies to its own `CloudConnectorId`; the sentence is the
+    // one this service is recorded stating for an absent connector destination, naming the
+    // resource class and quoting no value back (`crate::state::absent_reference_message`).
+    if store
+        .connector_destination_in(region, &input.connector_destination_id)
+        .is_none()
+    {
+        return Err(CreateAccountAssociationErrorModeled::ValidationException(
+            ValidationException {
+                message: Some(crate::state::absent_reference_message(
+                    crate::state::CONNECTOR_DESTINATION_RESOURCE_NAME,
+                )),
+            },
+        )
+        .into());
+    }
+
+    // A create STARTS an authorization flow: it answers the authorization request the end user
+    // completes at the third-party platform, and that flow is outstanding until they do. A
+    // connector destination waiting for one flow to be completed cannot start a second, so a
+    // create naming a destination this region already holds an association with an outstanding
+    // flow for is the modelled conflict rather than a second record — the caller finishes or
+    // deletes the association it already has. The reason is this resource's own fixed sentence
+    // (`crate::state::ACCOUNT_ASSOCIATION_CONFLICT_REASON`): it names the resource class and
+    // quotes nothing of the request or of the stored record. The refusal writes nothing, so
+    // the association already outstanding keeps its identifier, its state and its
+    // authorization URL.
+    if store
+        .outstanding_account_association_for_destination(region, &input.connector_destination_id)
+        .is_some()
+    {
+        return Err(CreateAccountAssociationErrorModeled::ConflictException(
+            ConflictException {
+                message: Some(crate::state::ACCOUNT_ASSOCIATION_CONFLICT_REASON.to_string()),
+            },
+        )
+        .into());
+    }
+
+    // The store is bounded: past its maximum a create is refused rather than grown into. The
+    // operation models no quota error, so the refusal is the modelled error closest to "this
+    // service will not take another one now".
+    if store.account_associations.len() >= crate::state::MAX_ACCOUNT_ASSOCIATIONS {
+        return Err(CreateAccountAssociationErrorModeled::ThrottlingException(
+            ThrottlingException {
+                message: Some(format!(
+                    "this service holds the maximum of {} account associations; delete one \
+                     before creating another",
+                    crate::state::MAX_ACCOUNT_ASSOCIATIONS
+                )),
+            },
+        )
+        .into());
+    }
+
+    Ok(StateAnswer::Proceed(
+        store.destination_connector_lambda(region, &input.connector_destination_id),
+    ))
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for CreateAccountAssociation<Eng>
 {
@@ -191,95 +303,71 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Every modelled constraint on this request (`@required`, the `@length` and
         // `@pattern` of each member, the `TagsMap` size) is refused at the boundary, so
-        // reaching here means only this service's own state is left to consult.
+        // reaching here means only this service's own state and the destination's connector
+        // are left to consult.
         let region = crate::state::request_region(ctx.parts());
-        let mut store = state.lock();
         let created_at = ::std::time::SystemTime::now();
 
-        // Retire the idempotency records the clock already made due, before anything
-        // reads them: a token past its TTL neither replays nor occupies the map.
-        store.retire_expired_idempotency_tokens(created_at);
+        // What this service's OWN store has to say about the create, answered under ONE guard
+        // of it and released before the connector is asked anything: the hop to the connector
+        // is an in-process call into this same emulator, and no handler makes one holding this
+        // service's lock. The answer carries the cloud-connector function that hop is made to,
+        // where the destination this create is against has one.
+        let connector_lambda = {
+            let mut store = state.lock();
+            match consult_state(&mut store, &region, &input, created_at)? {
+                StateAnswer::Replay(replayed) => return Ok(replayed),
+                StateAnswer::Proceed(connector_lambda) => connector_lambda,
+            }
+        };
 
-        // A retry with the same `ClientToken` answers with what the first call created,
-        // performing no further action. The token is scoped to the region that minted the
-        // record, as the record itself is.
-        let replayed = input.client_token.as_deref().and_then(|token| {
-            store.replayed_resource_id(crate::state::ACCOUNT_ASSOCIATION_RESOURCE_TYPE, token)
-        });
-        if let Some(created) = replayed.and_then(|id| store.account_association_in(&region, &id)) {
-            return Ok(CreateAccountAssociationOutput {
-                account_association_id: created.id.clone(),
-                arn: Some(created.arn.clone()),
-                association_state: created.association_state.clone(),
-                o_auth_authorization_url: created.o_auth_authorization_url.clone(),
-            });
-        }
-
-        // An account association is created "via the destination id": it associates an end
-        // user's third-party account WITH a connector destination, so the
-        // `ConnectorDestinationId` has to name a destination this account has. A create
-        // naming one the signing region's store does not hold — never created, or deleted
-        // since — is refused and stores nothing, rather than minting an association that
-        // points at no destination. The same reference rule `CreateConnectorDestination`
-        // applies to its own `CloudConnectorId`; the sentence is the one this service is
-        // recorded stating for an absent connector destination, naming the resource class
-        // and quoting no value back (`crate::state::absent_reference_message`).
-        if store
-            .connector_destination_in(&region, &input.connector_destination_id)
-            .is_none()
-        {
-            return Err(CreateAccountAssociationErrorModeled::ValidationException(
-                ValidationException {
-                    message: Some(crate::state::absent_reference_message(
-                        crate::state::CONNECTOR_DESTINATION_RESOURCE_NAME,
-                    )),
-                },
-            )
-            .into());
-        }
-
-        // A create STARTS an authorization flow: it answers the authorization request the
-        // end user completes at the third-party platform, and that flow is outstanding
-        // until they do. A connector destination waiting for one flow to be completed
-        // cannot start a second, so a create naming a destination this region already holds
-        // an association with an outstanding flow for is the modelled conflict rather than a
-        // second record — the caller finishes or deletes the association it already has.
-        // The reason is this resource's own fixed sentence
-        // (`crate::state::ACCOUNT_ASSOCIATION_CONFLICT_REASON`): it names the resource class
-        // and quotes nothing of the request or of the stored record. The refusal writes
-        // nothing, so the association already outstanding keeps its identifier, its state
-        // and its authorization URL.
-        if store
-            .outstanding_account_association_for_destination(
-                &region,
-                &input.connector_destination_id,
-            )
-            .is_some()
-        {
+        // Linking the end user's third-party account is the CONNECTOR's work: the destination
+        // this create is against connects a C2C connector, and a `LAMBDA` endpoint is how that
+        // connector reaches the third-party cloud, so the function it names is asked to
+        // activate that user and the create reports what it answered
+        // (`crate::state::connector_activation`).
+        let activation = match connector_lambda.as_deref() {
+            Some(lambda_arn) => crate::state::activate_user(ctx, &region, lambda_arn).await,
+            // No function to ask establishes nothing about the activation, as the module docs
+            // of `crate::state::connector_activation` set out.
+            None => crate::state::Activation::NotEstablished,
+        };
+        // A connector that answered naming NO end user linked no account, so there is nothing
+        // for this create to have established: it is the modelled conflict, carrying this
+        // activation's own fixed sentence, and it writes nothing — the refusal leaves the
+        // destination holding exactly the associations it held before.
+        if activation == crate::state::Activation::Blank {
             return Err(CreateAccountAssociationErrorModeled::ConflictException(
                 ConflictException {
-                    message: Some(crate::state::ACCOUNT_ASSOCIATION_CONFLICT_REASON.to_string()),
+                    message: Some(crate::state::BLANK_ACTIVATION_MESSAGE.to_string()),
                 },
             )
             .into());
         }
+        let activated_user_id = match activation {
+            crate::state::Activation::Activated(user_id) => Some(user_id),
+            _ => None,
+        };
+        // The state the record is written in follows from that answer: an association whose
+        // end user the connector activated is established, while one whose activation nothing
+        // established is still waiting for an end user to authenticate at the third-party
+        // platform, which is what the initial state says.
+        let association_state = if activated_user_id.is_some() {
+            crate::state::ASSOCIATION_STATE_SUCCEEDED
+        } else {
+            crate::state::INITIAL_ASSOCIATION_STATE
+        };
 
-        // The store is bounded: past its maximum a create is refused rather than grown
-        // into. The operation models no quota error, so the refusal is the modelled error
-        // closest to "this service will not take another one now".
-        if store.account_associations.len() >= crate::state::MAX_ACCOUNT_ASSOCIATIONS {
-            return Err(CreateAccountAssociationErrorModeled::ThrottlingException(
-                ThrottlingException {
-                    message: Some(format!(
-                        "this service holds the maximum of {} account associations; delete \
-                         one before creating another",
-                        crate::state::MAX_ACCOUNT_ASSOCIATIONS
-                    )),
-                },
-            )
-            .into());
+        let mut store = state.lock();
+        // The guard was released for the hop, so what the state says is read AGAIN under the
+        // guard the record is written under: a destination deleted in the meantime, an
+        // association another create started for it, the store's bound and a token that
+        // replays now each decide this create exactly as they would decide one arriving now,
+        // rather than as they stood before the connector was asked.
+        match consult_state(&mut store, &region, &input, created_at)? {
+            StateAnswer::Replay(replayed) => return Ok(replayed),
+            StateAnswer::Proceed(_) => {}
         }
-
         let sequence = store.take_sequence();
         // `AccountAssociationId` is `^[0-9a-zA-Z]+$`, len 1..64, which the lowercase-hex
         // opaque id satisfies.
@@ -301,11 +389,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             connector_destination_id: input.connector_destination_id,
             name: input.name,
             description: input.description,
-            association_state: crate::state::INITIAL_ASSOCIATION_STATE.to_string(),
+            association_state: association_state.to_string(),
             // An association that has not failed carries no error message.
             error_message: None,
             o_auth_authorization_url,
             general_authorization: input.general_authorization,
+            activated_user_id,
             tags: input.tags.unwrap_or_default(),
             sequence,
         };

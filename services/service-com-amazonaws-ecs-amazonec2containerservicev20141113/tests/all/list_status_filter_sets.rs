@@ -11,13 +11,14 @@
 //! `GatewayRouteStatusList` 7, `GatewayClusterAssociationStatusList` 3, each `@uniqueItems`),
 //! select exactly what the distinct statuses in them select, and the listing is served.
 //!
-//! Each VALUE of a gateway listing's filter is held to that listing's own enum: an entry
-//! outside it names no status that resource is ever in — a status of a SIBLING resource of the
-//! surface included — so the filter
-//! states a set the listing cannot read and is refused as the client action it is
-//! (`ClientException` with `Invalid status filter value: <the first entry it could not read as
-//! one>`), whatever else the filter carries. A filter whose every entry is published is served,
-//! with its own member present and empty where the statuses it names select nothing.
+//! Each VALUE of a gateway listing's filter is read against that listing's own enum, over the
+//! entries the member ADMITS — exactly as many as the resource has statuses to be in, since the
+//! filter names a set of them. An admitted entry outside that enum names no status the resource is
+//! ever in — a status of a SIBLING resource of the surface included — so the request is refused as
+//! the client action it is (`ClientException` with `Invalid status filter value: <the first such
+//! entry>`), whatever travels beside it. Entries PAST the admitted count are not read at all, so a
+//! filter whose admitted entries are all published is served, with its own member present and
+//! empty where the statuses it names select nothing.
 //!
 //! And for the listing whose filter is a single value (`ListTaskDefinitionFamilies$status`,
 //! `TaskDefinitionFamilyStatus`: ACTIVE, INACTIVE, ALL): the value is read WITHOUT REGARD TO
@@ -197,18 +198,24 @@ async fn a_gateway_listings_status_filter_refuses_every_entry_outside_its_own_en
     let case = "status filters outside the set";
     let router = gateway_environment(case).await;
 
-    // The rows cross the three listings that hold their filter to their own enum with the forms
-    // such a value takes, each sent ALONE: a published status in the wrong case, a
-    // truncation, a value that is no status of this API at all, a value that spells nothing, and
-    // a status of a SIBLING listing's enum. The refusal names the value the request carried and
-    // nothing else.
-    let rows: [(&str, &str); 3] = [
-        ("ListGateways", "INACTIVE"),
-        ("ListGatewayRoutes", "INACTIVE"),
-        ("ListGatewayClusterAssociations", "UPDATE_COMPLETE"),
+    // The rows cross the three listings that read their filter against their own enum with the
+    // forms a value outside it takes, each sent ALONE — so the filter names no status the
+    // resource is ever in and the listing is left nothing to filter by: a published status in the
+    // wrong case, a truncation, a value that is no status of this API at all, a value that spells
+    // nothing, and a status of a SIBLING listing's enum. The refusal names the value the request
+    // carried and nothing else.
+    let rows: [(&str, &str, &str, usize); 3] = [
+        ("ListGateways", "gateways", "INACTIVE", 1),
+        ("ListGatewayRoutes", "gatewayRoutes", "INACTIVE", 0),
+        (
+            "ListGatewayClusterAssociations",
+            "gatewayClusterAssociations",
+            "UPDATE_COMPLETE",
+            1,
+        ),
     ];
 
-    for (operation, siblings_own) in rows {
+    for (operation, member, siblings_own, held_count) in rows {
         for (shape, value) in [
             ("a published status in the wrong case", "active"),
             ("a truncation of a published status", "ACTIV"),
@@ -230,9 +237,8 @@ async fn a_gateway_listings_status_filter_refuses_every_entry_outside_its_own_en
         }
 
         // Beside the published statuses, in a filter longer than the member's modelled maximum:
-        // the length is not what is judged, but the entry outside the enum still is — the filter
-        // names a status this listing never reports, so it is refused for the FIRST such entry
-        // however many published statuses travel with it.
+        // the entries the member admits are all published, so what follows them is not read and
+        // the page is served, filtered by the statuses the listing read.
         let published: &[&str] = match operation {
             "ListGateways" => &GATEWAY_STATUSES,
             "ListGatewayRoutes" => &GATEWAY_ROUTE_STATUSES,
@@ -242,15 +248,11 @@ async fn a_gateway_listings_status_filter_refuses_every_entry_outside_its_own_en
         over_the_maximum.push(siblings_own);
         over_the_maximum.push("RETIRED");
         let row = format!("{operation}: past the maximum, with statuses it never reports");
-        let (code, message) = refusal(&router, operation, filter(&over_the_maximum), &row).await;
         assert_eq!(
-            (code.as_str(), message.as_str()),
-            (
-                CLIENT_EXCEPTION,
-                format!("Invalid status filter value: {siblings_own}").as_str()
-            ),
-            "case {row:?}: expected {over_the_maximum:?} to be refused for {siblings_own:?}, got \
-             {code} with {message:?}"
+            selected(&router, operation, member, filter(&over_the_maximum), &row).await,
+            held_count,
+            "case {row:?}: expected the filter {over_the_maximum:?} to be served and to select \
+             what its published statuses select"
         );
     }
 }
@@ -262,11 +264,12 @@ async fn the_association_listing_selects_by_the_statuses_its_filter_names() {
     let operation = "ListGatewayClusterAssociations";
     let member = "gatewayClusterAssociations";
 
-    // The one association the account holds is ACTIVE, so a filter whose every entry is a
-    // published association status selects it exactly when the statuses it names include that
-    // status. The rows differ along WHICH statuses the filter names and along HOW MANY entries
-    // carry them: one, the modelled three-item ceiling, and past it.
-    let rows: [(&str, Vec<&str>, usize); 6] = [
+    // The one association the account holds is ACTIVE, so a filter naming a published
+    // association status selects it exactly when the statuses it names include that status. The
+    // rows differ along WHICH statuses the filter names and along HOW MANY entries carry them:
+    // one, the modelled three-item ceiling, and past it — where an entry this listing cannot read
+    // sits past the three entries the member admits and is therefore not read.
+    let rows: [(&str, Vec<&str>, usize); 7] = [
         ("the status the association is in", vec!["ACTIVE"], 1),
         (
             "a published status the association is not in",
@@ -295,6 +298,14 @@ async fn the_association_listing_selects_by_the_statuses_its_filter_names() {
             vec!["ACTIVE", "ACTIVE"],
             1,
         ),
+        (
+            // RECORDED shape: every published status with a status of a SIBLING resource of this
+            // surface behind them, one entry past the modelled ceiling — so that entry is past
+            // what the member admits and is not read.
+            "every published status with a sibling resource's status behind them",
+            vec!["ACTIVE", "DISASSOCIATING", "INACTIVE", "DELETED"],
+            1,
+        ),
     ];
 
     for (row, statuses, expected) in rows {
@@ -312,28 +323,34 @@ async fn the_association_listing_selects_by_the_statuses_its_filter_names() {
         );
     }
 
-    // An entry this listing cannot read as a status of its own is refused, naming the FIRST such
-    // entry — a status of a SIBLING resource of this surface, the terminal status a removed
-    // association ends in (which belongs to the gateway enum, not this one), and a value that is
-    // no status of this API at all, each alone and each beside the status the association IS in.
+    // A filter carrying an entry this listing cannot read among the three the member admits
+    // leaves it a status it cannot filter by, and is refused naming the FIRST such entry — a status
+    // of a SIBLING resource of this surface, the terminal status a removed association ends in
+    // (which belongs to the gateway enum, not this one), a value that is no status of this API at
+    // all, two of them together, and one carried beside a status the association IS in.
     for (row, statuses, named) in [
         ("a status of a sibling resource", vec!["UPDATE_COMPLETE"], "UPDATE_COMPLETE"),
         ("the gateway enum's terminal status", vec!["DELETED"], "DELETED"),
         ("a value that is no status of this API", vec!["NOT_A_STATUS"], "NOT_A_STATUS"),
         (
-            "such a value beside the status the association is in",
+            "a filter naming no status an association is ever in",
+            vec!["RETIRED", "NOSUCHSTATUS"],
+            "RETIRED",
+        ),
+        (
+            "a status it cannot read ahead of the one the association is in",
             vec!["DELETED", "ACTIVE"],
             "DELETED",
         ),
         (
-            "such values around the status the association is in, past the ceiling",
-            vec!["NOT_A_STATUS", "UPDATE_COMPLETE", "ACTIVE", "RETIRED"],
+            "statuses it cannot read around a published one the association is not in",
+            vec!["NOT_A_STATUS", "DISASSOCIATING", "RETIRED"],
             "NOT_A_STATUS",
         ),
         (
-            "a filter naming no status an association is ever in",
-            vec!["RETIRED", "NOSUCHSTATUS"],
-            "RETIRED",
+            "such values at the ceiling, none of them readable",
+            vec!["NOT_A_STATUS", "UPDATE_COMPLETE", "RETIRED"],
+            "NOT_A_STATUS",
         ),
     ] {
         let (code, message) = refusal(&router, operation, filter(&statuses), row).await;
@@ -348,14 +365,20 @@ async fn the_association_listing_selects_by_the_statuses_its_filter_names() {
         );
     }
 
-    // The sibling listings answer the same values the same way, so the rows above are the
-    // surface's one reading of a filter and not this listing's own: the gateway listing names
-    // the first entry it could not read as one of ITS statuses.
+    // The sibling listings read the same values the same way, so the rows above are the
+    // surface's one reading of a filter and not this listing's own: the gateway listing names the
+    // first entry it could not read as one of ITS statuses, whatever travels beside it, and reads
+    // nothing past the five entries its own member admits.
     for (row, statuses, named) in [
         (
             "a value that is no status of this API, on the gateway listing",
             vec!["NOT_A_STATUS"],
             "NOT_A_STATUS",
+        ),
+        (
+            "two statuses of sibling resources, on the gateway listing",
+            vec!["DISASSOCIATING", "CREATE_FAILED"],
+            "DISASSOCIATING",
         ),
         (
             "a sibling's status ahead of a published one, on the gateway listing",
@@ -374,6 +397,28 @@ async fn the_association_listing_selects_by_the_statuses_its_filter_names() {
              {message:?}"
         );
     }
+    // And what it reads past that count is nothing: every published gateway status fills the
+    // entries its member admits, so a sibling's status behind them is not read and the page is
+    // served.
+    let row = "the gateway listing, with a sibling's status behind every published one";
+    let past_the_count: Vec<&str> = GATEWAY_STATUSES
+        .iter()
+        .copied()
+        .chain(["DISASSOCIATING"])
+        .collect();
+    assert_eq!(
+        selected(
+            &router,
+            "ListGateways",
+            "gateways",
+            filter(&past_the_count),
+            row,
+        )
+        .await,
+        1,
+        "case {row:?}: expected the entry past the admitted count to be left unread and the \
+         published statuses to select the gateway"
+    );
 }
 
 #[tokio::test]

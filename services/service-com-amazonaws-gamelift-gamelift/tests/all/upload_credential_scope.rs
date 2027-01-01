@@ -4,11 +4,14 @@
 //! may do: the upload they were vended for, and nothing else.
 //!
 //! RULE: a credential this service vends for an upload is SCOPED to that one upload — the
-//! upload of the object the storage location names is served with it, and every other call
-//! made with it, a read of the very object just written included, is refused HTTP 403
-//! `AccessDenied` in the sentence IAM words for a request no session policy allows. The
-//! scope is the whole of what the credential may do, because the identity it stands on is
-//! bounded by no document of its own.
+//! upload of the object the storage location names is served with it, and every other call made
+//! with it, a read of the very object just written included, is refused HTTP 403 `AccessDenied`
+//! naming the session policy as the document that withheld the grant. The scope is the whole of
+//! what the credential may do, because the identity it stands on is bounded by no document of
+//! its own: it ALLOWS the upload actions on the build's own key and DENIES every call addressed
+//! at the BUCKET holding it — so a listing of the service's build bucket meets an explicit deny
+//! in the scope, a call on an object the scope allows nothing of meets its missing grant, and
+//! the refusal closes with the clause naming whichever of the two withheld it.
 //!
 //! The rows differ along what that rule generalises over: which operation vended the
 //! credential (`CreateBuild`, which hands one with the build, and
@@ -181,24 +184,36 @@ fn element(document: &str, name: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// The whole sentence S3 refuses a request no session policy allows with: who was refused,
-/// which IAM action, on which resource, and the clause naming the document that withheld the
-/// grant (Amazon S3 "Error responses", and IAM's own published reason clause).
-fn no_session_policy_allows(principal: &str, action: &str, resource: &str) -> String {
+/// The whole sentence S3 refuses a call the scope withheld with: who was refused, which IAM
+/// action, on which resource, and `reason`, the clause naming the document that withheld the
+/// grant (Amazon S3 "Error responses", and IAM's own published reason clauses).
+fn refusal_sentence(principal: &str, action: &str, resource: &str, reason: &str) -> String {
     format!(
         "User: {principal} is not authorized to perform: {action} on resource: \"{resource}\" \
-         because no session policy allows the {action} action"
+         {reason}"
     )
 }
 
-/// One row of the refusal table: the call made with the vended credential, and the action and
-/// resource the refusal of it names.
+/// The clause closing a refusal of a call the scope says NOTHING about: an object call the
+/// scope's `Allow` does not cover, which its `Deny` — written over the bucket itself — does not
+/// reach either.
+fn no_session_policy_allows(action: &str) -> String {
+    format!("because no session policy allows the {action} action")
+}
+
+/// The clause closing a refusal of a call the scope DENIES: one addressed at the bucket holding
+/// the build's own key.
+const SESSION_POLICY_EXPLICIT_DENY: &str = "with an explicit deny in a session policy";
+
+/// One row of the refusal table: the call made with the vended credential, the action and
+/// resource the refusal of it names, and the clause it closes with.
 struct Refused {
     case: &'static str,
     method: &'static str,
     path: String,
     action: &'static str,
     resource: String,
+    reason: String,
 }
 
 /// Every call outside the upload the credential was vended for: its own key read back and
@@ -206,12 +221,14 @@ struct Refused {
 fn refused_rows(subject: &Upload, neighbour: &Upload) -> Vec<Refused> {
     vec![
         Refused {
-            // THE RECORDED CASE: the read-back of the very key just uploaded.
+            // THE RECORDED CASE: the read-back of the very key just uploaded, which the scope
+            // allows nothing of and denies nothing about.
             case: "a read of the key the credential just wrote",
             method: "GET",
             path: subject.path(),
             action: "s3:GetObject",
             resource: subject.object_arn(),
+            reason: no_session_policy_allows("s3:GetObject"),
         },
         Refused {
             case: "a delete of the key the credential just wrote",
@@ -219,6 +236,7 @@ fn refused_rows(subject: &Upload, neighbour: &Upload) -> Vec<Refused> {
             path: subject.path(),
             action: "s3:DeleteObject",
             resource: subject.object_arn(),
+            reason: no_session_policy_allows("s3:DeleteObject"),
         },
         Refused {
             case: "a read of another build's key in the same bucket",
@@ -226,6 +244,7 @@ fn refused_rows(subject: &Upload, neighbour: &Upload) -> Vec<Refused> {
             path: neighbour.path(),
             action: "s3:GetObject",
             resource: neighbour.object_arn(),
+            reason: no_session_policy_allows("s3:GetObject"),
         },
         Refused {
             case: "an upload to another build's key in the same bucket",
@@ -233,13 +252,17 @@ fn refused_rows(subject: &Upload, neighbour: &Upload) -> Vec<Refused> {
             path: neighbour.path(),
             action: "s3:PutObject",
             resource: neighbour.object_arn(),
+            reason: no_session_policy_allows("s3:PutObject"),
         },
         Refused {
+            // THE RECORDED CASE of the bucket listing: addressed outside the build's own key,
+            // which the scope denies outright.
             case: "a listing of the service-owned bucket",
             method: "GET",
             path: format!("/{}?list-type=2", subject.bucket),
             action: "s3:ListBucket",
             resource: subject.bucket_arn(),
+            reason: SESSION_POLICY_EXPLICIT_DENY.to_string(),
         },
     ]
 }
@@ -312,7 +335,7 @@ async fn vended_upload_credentials_authorize_that_upload_and_nothing_else() {
             );
             assert_eq!(
                 element(&document, "Message"),
-                no_session_policy_allows(&principal, row.action, &row.resource),
+                refusal_sentence(&principal, row.action, &row.resource, &row.reason),
                 "case {vend:?} / {}: expected the session-policy refusal, got {document}",
                 row.case
             );
@@ -365,7 +388,12 @@ async fn one_builds_credentials_cannot_upload_another_builds_files() {
         );
         assert_eq!(
             element(&document, "Message"),
-            no_session_policy_allows(&principal, "s3:PutObject", &second.object_arn()),
+            refusal_sentence(
+                &principal,
+                "s3:PutObject",
+                &second.object_arn(),
+                &no_session_policy_allows("s3:PutObject")
+            ),
             "case {region}: expected the session-policy refusal, got {document}"
         );
 

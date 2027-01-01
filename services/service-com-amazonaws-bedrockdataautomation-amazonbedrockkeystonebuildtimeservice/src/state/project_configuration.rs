@@ -11,7 +11,10 @@
 //! setting for each of the other three, with an override configuration, and with a
 //! (possibly empty) custom-output and library binding — so a read that omitted them
 //! would let a client that diffs the read against its desired state see every default
-//! as drift.
+//! as drift. Inside a block the project OVERRODE, the same applies member by member: each
+//! member of that override that has a service default is reported, taking the value the
+//! write named or the default where it named none, so no part of a block a write spelled
+//! out comes back half-reported.
 //!
 //! WHERE THE SHAPES COME FROM. `smithy_query(query="shape",
 //! shape="StandardOutputConfiguration,OverrideConfiguration,CustomOutputConfiguration,
@@ -52,11 +55,12 @@ use crate::ops::types::{
     DocumentOutputAdditionalFileFormat, DocumentOutputFormat, DocumentOutputTextFormat,
     DocumentOverrideConfiguration, DocumentStandardExtraction, DocumentStandardGenerativeField,
     DocumentStandardOutputConfiguration, ImageBoundingBox, ImageExtractionCategory,
-    ImageStandardExtraction, ImageStandardGenerativeField,
-    ImageStandardOutputConfiguration, OverrideConfiguration, SpeakerLabelingConfiguration,
+    ImageOverrideConfiguration, ImageStandardExtraction, ImageStandardGenerativeField,
+    ImageStandardOutputConfiguration, ModalityProcessingConfiguration, OverrideConfiguration,
+    PIIEntitiesConfiguration, SensitiveDataConfiguration, SpeakerLabelingConfiguration,
     SplitterConfiguration, StandardOutputConfiguration, TranscriptConfiguration,
-    VideoBoundingBox, VideoExtractionCategory, VideoStandardExtraction,
-    VideoStandardGenerativeField, VideoStandardOutputConfiguration,
+    VideoBoundingBox, VideoExtractionCategory, VideoOverrideConfiguration,
+    VideoStandardExtraction, VideoStandardGenerativeField, VideoStandardOutputConfiguration,
 };
 
 /// The `State` value meaning a setting is on. One of
@@ -107,6 +111,12 @@ pub const DEFAULT_AUDIO_GENERATIVE_OUTPUT_LANGUAGE: &str = "DEFAULT";
 
 /// Whether a defaulted audio override identifies several spoken languages at once.
 pub const DEFAULT_IDENTIFY_MULTIPLE_LANGUAGES: bool = false;
+
+/// The `PIIRedactionMaskMode` a PII entities configuration reports when the write that
+/// specified it named no mask mode, from
+/// `smithy_query(shape="PIIRedactionMaskMode")` -> `["PII", "ENTITY_TYPE"]`: the detected
+/// entity is masked with its own type.
+pub const DEFAULT_PII_REDACTION_MASK_MODE: &str = "ENTITY_TYPE";
 
 /// Owned copies of a static value list, which is how every `types` member of these
 /// shapes is modelled (`Option<Vec<String>>`).
@@ -359,6 +369,15 @@ fn effective_audio_type_configuration(
 /// splitting off and audio answering in the default language unless the project
 /// overrode it. `modalityRouting` has no default — it names the modality a given file
 /// extension is routed to, so there is nothing to report until a project sets one.
+///
+/// A modality block the project OVERRODE additionally reports the modality-processing
+/// setting that modality will be processed under ([`effective_modality_processing`]), and a
+/// sensitive-data block it specified reports the mask mode its PII will be redacted with
+/// ([`effective_sensitive_data_configuration`]): a member the write left out of a block it
+/// did spell out takes the service's default, exactly as elsewhere in this module. A
+/// modality the project did NOT override carries no such setting — there is no override of
+/// it to report — which is why those two are materialised per block rather than for every
+/// project.
 pub fn effective_override_configuration(
     configured: Option<&OverrideConfiguration>,
 ) -> OverrideConfiguration {
@@ -366,8 +385,12 @@ pub fn effective_override_configuration(
         document: Some(effective_document_override(
             configured.and_then(|c| c.document.as_ref()),
         )),
-        image: Some(configured.and_then(|c| c.image.clone()).unwrap_or_default()),
-        video: Some(configured.and_then(|c| c.video.clone()).unwrap_or_default()),
+        image: Some(effective_image_override(
+            configured.and_then(|c| c.image.as_ref()),
+        )),
+        video: Some(effective_video_override(
+            configured.and_then(|c| c.video.as_ref()),
+        )),
         audio: Some(effective_audio_override(
             configured.and_then(|c| c.audio.as_ref()),
         )),
@@ -375,8 +398,52 @@ pub fn effective_override_configuration(
     }
 }
 
-/// The document override: splitting off unless the project turned it on, and nothing
-/// else reported until the project sets it.
+/// The modality-processing setting a modality the project overrode is processed under: the
+/// state the write named, or processing ON where it named none.
+///
+/// `smithy_query(shape="ModalityProcessingConfiguration")` carries one member, `state`,
+/// targeting `State` (`["ENABLED", "DISABLED"]`), and documents the shape as the
+/// configuration that enables or disables processing of the modality — so a project that
+/// overrode a modality without turning its processing off is processed with it on.
+fn effective_modality_processing(
+    configured: Option<&ModalityProcessingConfiguration>,
+) -> ModalityProcessingConfiguration {
+    ModalityProcessingConfiguration {
+        state: Some(
+            configured
+                .and_then(|processing| processing.state.clone())
+                .unwrap_or_else(|| STATE_ENABLED.to_string()),
+        ),
+    }
+}
+
+/// The sensitive-data block a modality override reports: the one the project specified, with
+/// the PII redaction mask mode materialised. Nothing is reported for a project that specified
+/// none — `detectionMode` is `@required` and has no default, so there is no block to default
+/// into existence.
+fn effective_sensitive_data_configuration(
+    configured: Option<&SensitiveDataConfiguration>,
+) -> Option<SensitiveDataConfiguration> {
+    let specified = configured?;
+    Some(SensitiveDataConfiguration {
+        detection_mode: specified.detection_mode.clone(),
+        detection_scope: specified.detection_scope.clone(),
+        pii_entities_configuration: specified.pii_entities_configuration.as_ref().map(|pii| {
+            PIIEntitiesConfiguration {
+                pii_entity_types: pii.pii_entity_types.clone(),
+                redaction_mask_mode: Some(
+                    pii.redaction_mask_mode
+                        .clone()
+                        .unwrap_or_else(|| DEFAULT_PII_REDACTION_MASK_MODE.to_string()),
+                ),
+            }
+        }),
+    })
+}
+
+/// The document override: splitting off unless the project turned it on, and the
+/// modality-processing and sensitive-data settings of a document override the project
+/// spelled out.
 fn effective_document_override(
     configured: Option<&DocumentOverrideConfiguration>,
 ) -> DocumentOverrideConfiguration {
@@ -389,20 +456,56 @@ fn effective_document_override(
                     .unwrap_or_else(|| STATE_DISABLED.to_string()),
             ),
         }),
-        modality_processing: configured.and_then(|c| c.modality_processing.clone()),
-        sensitive_data_configuration: configured
-            .and_then(|c| c.sensitive_data_configuration.clone()),
+        modality_processing: configured.map(|specified| {
+            effective_modality_processing(specified.modality_processing.as_ref())
+        }),
+        sensitive_data_configuration: effective_sensitive_data_configuration(
+            configured.and_then(|c| c.sensitive_data_configuration.as_ref()),
+        ),
+    }
+}
+
+/// The image override: nothing until the project overrides the modality, and then the
+/// modality-processing and sensitive-data settings it will be processed under.
+fn effective_image_override(
+    configured: Option<&ImageOverrideConfiguration>,
+) -> ImageOverrideConfiguration {
+    ImageOverrideConfiguration {
+        modality_processing: configured.map(|specified| {
+            effective_modality_processing(specified.modality_processing.as_ref())
+        }),
+        sensitive_data_configuration: effective_sensitive_data_configuration(
+            configured.and_then(|c| c.sensitive_data_configuration.as_ref()),
+        ),
+    }
+}
+
+/// The video override. Same rule as [`effective_image_override`]; the two shapes carry the
+/// same two members (`smithy_query(shape="VideoOverrideConfiguration")`).
+fn effective_video_override(
+    configured: Option<&VideoOverrideConfiguration>,
+) -> VideoOverrideConfiguration {
+    VideoOverrideConfiguration {
+        modality_processing: configured.map(|specified| {
+            effective_modality_processing(specified.modality_processing.as_ref())
+        }),
+        sensitive_data_configuration: effective_sensitive_data_configuration(
+            configured.and_then(|c| c.sensitive_data_configuration.as_ref()),
+        ),
     }
 }
 
 /// The audio override: the default generative output language and no multi-language
-/// identification unless the project asked for them.
+/// identification unless the project asked for them, plus the modality-processing and
+/// sensitive-data settings of an audio override the project spelled out.
 fn effective_audio_override(
     configured: Option<&AudioOverrideConfiguration>,
 ) -> AudioOverrideConfiguration {
     let language = configured.and_then(|c| c.language_configuration.as_ref());
     AudioOverrideConfiguration {
-        modality_processing: configured.and_then(|c| c.modality_processing.clone()),
+        modality_processing: configured.map(|specified| {
+            effective_modality_processing(specified.modality_processing.as_ref())
+        }),
         language_configuration: Some(AudioLanguageConfiguration {
             input_languages: language.and_then(|l| l.input_languages.clone()),
             generative_output_language: Some(
@@ -416,8 +519,9 @@ fn effective_audio_override(
                     .unwrap_or(DEFAULT_IDENTIFY_MULTIPLE_LANGUAGES),
             ),
         }),
-        sensitive_data_configuration: configured
-            .and_then(|c| c.sensitive_data_configuration.clone()),
+        sensitive_data_configuration: effective_sensitive_data_configuration(
+            configured.and_then(|c| c.sensitive_data_configuration.as_ref()),
+        ),
     }
 }
 

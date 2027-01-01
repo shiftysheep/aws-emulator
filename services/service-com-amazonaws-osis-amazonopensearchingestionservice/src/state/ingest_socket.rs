@@ -6,18 +6,28 @@
 //!
 //! `Pipeline$IngestEndpointUrls` is "the ingestion endpoints for the pipeline, which you can
 //! send data to": a client takes the entry, appends the path its own Data Prepper `http`
-//! source declares and POSTs its records there. What the entry carries is the ADDRESS of this
-//! socket ([`super::ingest_endpoint`]) — the one address of this emulator's own that a client
-//! handed the member can open a connection to, since nothing on that client's machine resolves a
-//! name this process minted.
+//! source declares and POSTs its records there. What the entry carries is the pipeline's own
+//! ingestion-endpoint host over the PORT of this socket ([`super::ingest_endpoint`]) — the port
+//! of this emulator's own that answers that pipeline, which a client reaches once it has
+//! resolved that host to the interface the core binds.
 //!
-//! The socket is opened through the core (`engine.listeners().http(..)`, which owns the socket,
-//! the bind interface, the port range and the TLS): ONE socket per pipeline, so the PORT alone
-//! says which pipeline a request that arrives there is for, leaving the whole path to the
-//! pipeline's own source. The host this service's own form gives the pipeline is served beside it
-//! and published in no modelled member ([`super::ingest_endpoint`]) — and it is no address this
-//! socket could serve either, since a resource listener of the core admits only a `Host` that
-//! names the interface it is bound on.
+//! The socket is opened through the core (`service_common::native_plane::open_tcp` over
+//! `engine.listeners()`, which owns the socket, the bind interface, the port range and the TLS
+//! it terminates on every connection): ONE socket per pipeline, so the PORT alone says which
+//! pipeline a request that arrives there is for, leaving the whole path to the pipeline's own
+//! source. The HTTP spoken on the connections it accepts is this module's
+//! ([`serve_connection`], HTTP/1.1 over the TLS-terminated connection) — so the hosts this port
+//! answers for are decided HERE ([`serves_this_endpoint`]): the spelling it was published under,
+//! another spelling of the interface it is bound on, and the ingestion-endpoint host the
+//! pipeline PUBLISHES, which is what a client that resolved that host and wrote it as its `Host`
+//! arrives with. The transport-safety refusals a core HTTP listener applies are applied here
+//! too, from the core's own predicates ([`refused_before_dispatch`], and the in-flight, body and
+//! deadline caps beside it).
+//!
+//! Its own bare `host:port` is served beside the published host
+//! ([`super::addresses_published_socket`]): that spelling is the one the one certificate this
+//! process presents names, so it is how a client that verifies that certificate addresses this
+//! port.
 //!
 //! The socket is the ADDRESS, not the data plane: everything a request it accepts is answered
 //! BY — which pipeline it reached, the source paths that pipeline's configuration declares,
@@ -56,20 +66,24 @@
 //! An emulator that can open NO socket at all (an engine that vends no listeners, a host
 //! driving this emulator on a runtime with no IO, a port range or a descriptor table with no
 //! room left — the last two reported as a warning naming the bind that failed) leaves the
-//! pipeline with no socket of its own, and the pipeline then publishes the other address the same
-//! surface is served at: this emulator's own endpoint carrying the pipeline in the path
+//! pipeline with no socket of its own, and the pipeline's endpoint host is then published over
+//! the port of this emulator's own endpoint, which answers every host it is addressed by
 //! ([`super::ingest_endpoint`]).
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
 
 use ::aws_smithy_runtime_api::client::http::HttpConnector as _;
 use ::aws_smithy_runtime_api::http::Request as RtRequest;
 use ::aws_smithy_types::body::SdkBody;
+use ::emulator_server::{listener_caps, ListenerConn};
 use ::smithy_server_runtime::EmbeddedEmulator;
+use ::tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-/// The scheme the socket speaks: the core terminates TLS on every listener it opens, and the
-/// records a client sends to an ingestion endpoint travel over it.
+/// The scheme the socket speaks: the core terminates TLS on every connection this listener
+/// accepts, and the records a client sends to an ingestion endpoint travel over it.
 const SOCKET_SCHEME: &str = "https";
 
 /// What this socket answers a request its own machinery could not hand over: the status a
@@ -96,6 +110,54 @@ const NOT_AN_ENDPOINT_PATH: &str =
 const MISDIRECTED_STATUS: u16 = 421;
 const MISDIRECTED: &str = "This address serves one pipeline's ingestion endpoint only.";
 
+/// What it answers a WebSocket upgrade, which no ingestion endpoint serves, and the sentence
+/// it carries.
+const NO_WEBSOCKETS_STATUS: u16 = 501;
+const NO_WEBSOCKETS: &str = "This address does not serve WebSocket connections.";
+
+/// What it answers a request a browser made cross-site, judged by the core's own reading of
+/// the fields a browser sets.
+const FORBIDDEN_STATUS: u16 = 403;
+
+/// What it answers a request carrying more than one connection may, and the sentence it
+/// carries.
+const BODY_TOO_LARGE_STATUS: u16 = 413;
+const BODY_TOO_LARGE: &str = "This request is larger than this address accepts.";
+
+/// What it answers a request that did not finish within one request deadline.
+const REQUEST_TIMED_OUT_STATUS: u16 = 504;
+const REQUEST_TIMED_OUT: &str = "This request took longer than this address allows.";
+
+/// What it answers a request that arrived while this address was already reading as many
+/// bodies as it reads at once.
+const SERVER_BUSY_STATUS: u16 = 503;
+const SERVER_BUSY: &str = "This address is serving as many requests as it can. Try again.";
+
+/// How many request BODIES the ingestion endpoints of this service read at once: the core's
+/// own HTTP in-flight cap, one permit per request, taken before a byte of a body is read and
+/// released when the answer is written.
+///
+/// What one in-flight request may buffer is capped by [`body_ceiling`], so what the bodies in
+/// flight hold at once is this count times that ceiling rather than the number of pipelines
+/// times it. ONE semaphore for every ingestion endpoint of this service, because a client
+/// chooses how many connections exist.
+fn in_flight() -> Arc<Semaphore> {
+    static IN_FLIGHT: ::std::sync::OnceLock<Arc<Semaphore>> = ::std::sync::OnceLock::new();
+    Arc::clone(IN_FLIGHT.get_or_init(|| Arc::new(Semaphore::new(listener_caps::MAX_HTTP_INFLIGHT))))
+}
+
+/// How long one request on this address may take, from its first field byte to the answer:
+/// the core's own HTTP request deadline, so this address bounds a request exactly as the
+/// core's HTTP listeners do.
+fn request_deadline() -> Duration {
+    Duration::from_secs(listener_caps::HTTP_REQUEST_DEADLINE_SECS)
+}
+
+/// How many bytes of one request this address reads: the core's per-connection ceiling.
+fn body_ceiling() -> usize {
+    usize::try_from(listener_caps::MAX_BYTES_PER_CONN).unwrap_or(usize::MAX)
+}
+
 /// The fields of the client's own request this leg does not pass on: the framing of the
 /// connection the client opened, which belongs to that connection and not to the request the
 /// front door is handed.
@@ -114,8 +176,8 @@ const HEADERS_NOT_FORWARDED: &[::http::HeaderName] = &[
 /// One pipeline's ingestion-endpoint socket: the `host:port` it answers at, and the handle that
 /// keeps that port open.
 pub struct IngestSocket {
-    /// The address this pipeline's ingestion endpoint is served at, which the pipeline
-    /// PUBLISHES and its own record keeps
+    /// The address this pipeline's ingestion endpoint is served at, whose PORT the pipeline
+    /// PUBLISHES on its endpoint host and whose own spelling its record keeps
     /// ([`super::StoredPipeline::ingest_socket_authority`]) so the plane serves what arrives
     /// there.
     authority: String,
@@ -146,9 +208,9 @@ impl std::fmt::Debug for IngestSocket {
 
 /// Open the socket one pipeline's ingestion endpoint is served on, or `None` where this
 /// emulator can open none — an engine that vends no listeners, no runtime to bind a socket on,
-/// and a bind that could not be made at all. Each of those leaves the pipeline publishing the
-/// path-style address of the same surface on this emulator's own endpoint (see the module docs)
-/// rather than taking the create down with it.
+/// and a bind that could not be made at all. Each of those leaves the pipeline's endpoint host
+/// published over this emulator's own endpoint instead (see the module docs) rather than taking
+/// the create down with it.
 ///
 /// `reached` is the address the create's own caller reached this emulator at, which is the one
 /// of this machine's addresses to publish when the core bound every one of them.
@@ -164,20 +226,22 @@ pub async fn open_ingest_socket<Eng: Send + Sync + 'static>(
     // rather than passed to it.
     let served_at: ::std::sync::Arc<::std::sync::OnceLock<String>> =
         ::std::sync::Arc::new(::std::sync::OnceLock::new());
-    let handler = IngestEndpointSocket {
+    let handler = Arc::new(IngestEndpointSocket {
         callback,
         served_at: ::std::sync::Arc::clone(&served_at),
-    };
+    });
     // The runtime is asked for rather than assumed, and the bind runs on a task of its OWN: a
     // host driving this emulator in process may poll a request on another executor, or on a
     // runtime built with no IO driver, and neither can open a socket.
+    //
+    // Opened through the tree's ONE native-handler type
+    // (`service_common::native_plane::open_tcp`), so the connection-serving stack the core builds
+    // around a handler is compiled once for the whole workspace — and over a listener the CORE
+    // terminates TLS on, so the records a client sends an ingestion endpoint travel encrypted
+    // and this service never touches a key or a certificate.
     let runtime = ::tokio::runtime::Handle::try_current().ok()?;
     let opened = runtime
-        .spawn(async move {
-            listeners
-                .http(handler, ::emulator_server::HttpPolicy::default())
-                .await
-        })
+        .spawn(async move { ::service_common::native_plane::open_tcp(&listeners, handler).await })
         .await;
     let listener = match opened {
         Ok(Ok(listener)) => listener,
@@ -211,7 +275,7 @@ fn shared_engine<Eng: Send + Sync + 'static>(engine: &Eng) -> Option<&::engine::
     (engine as &dyn ::std::any::Any).downcast_ref::<::engine::InMemoryEngine>()
 }
 
-/// Serves ONE pipeline's own address: it hands every request the core accepts there to
+/// Serves ONE pipeline's own address: it hands every request it accepts there to
 /// this emulator's own front door, which verifies the credential it carries and routes it to
 /// the ingest plane (see the module docs).
 struct IngestEndpointSocket {
@@ -226,15 +290,138 @@ struct IngestEndpointSocket {
     served_at: ::std::sync::Arc<::std::sync::OnceLock<String>>,
 }
 
-impl ::emulator_server::HttpHandler for IngestEndpointSocket {
-    fn handle(
-        &self,
-        req: ::http::Request<Vec<u8>>,
-    ) -> Pin<Box<dyn Future<Output = ::http::Response<Vec<u8>>> + Send>> {
-        let callback = self.callback.clone();
-        let served_at = self.served_at.get().cloned();
-        Box::pin(async move { forwarded(&callback, served_at.as_deref(), req).await })
+impl ::emulator_server::NativeHandler for IngestEndpointSocket {
+    /// One call per accepted connection. The handles are cloned into the connection's own
+    /// future, which is what the core's `'static` handler contract asks for.
+    fn serve(&self, conn: ListenerConn) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(serve_connection(
+            self.callback.clone(),
+            self.served_at.get().cloned(),
+            conn,
+        ))
     }
+}
+
+/// Speak HTTP/1.1 on one accepted connection until the client closes it, answering each
+/// request from this emulator's own front door.
+///
+/// The connection arrives TLS-terminated by the core, so what is spoken here is the HTTP a
+/// client that dialled `https://<the published endpoint>` sent. HTTP/1.1 only, as this
+/// emulator's own front door offers: every request is fully buffered, so nothing relies on
+/// HTTP/2 streaming. The header-read deadline and the body ceiling are the core's, so a client
+/// that dribbles a request line, or sends more than one connection may carry, cannot hold the
+/// connection the core accepted for it.
+async fn serve_connection(
+    callback: EmbeddedEmulator,
+    served_at: Option<String>,
+    conn: ListenerConn,
+) {
+    let io = ::hyper_util::rt::TokioIo::new(conn);
+    let service = ::hyper::service::service_fn(move |request: ::http::Request<_>| {
+        let callback = callback.clone();
+        let served_at = served_at.clone();
+        async move {
+            // A panic anywhere behind this address — in the dispatch machinery or in the
+            // ingest plane the forwarded request reaches — is CONTAINED here and answered as
+            // the protocol-shaped internal failure, exactly as the endpoint a control call
+            // arrives on answers the same request: one client cannot take the connection, the
+            // listener or the process down with it.
+            let facts = ::emulator_server::RequestFacts::from_request(&request);
+            Ok::<_, ::std::convert::Infallible>(
+                ::emulator_server::contain_panics(facts, answer(callback, served_at, request))
+                    .await,
+            )
+        }
+    });
+    if let Err(error) = ::hyper::server::conn::http1::Builder::new()
+        .timer(::hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(request_deadline())
+        .serve_connection(io, service)
+        .await
+    {
+        // A connection the client dropped, or a request this emulator could not frame, ends
+        // here and takes nothing else with it: the next connection is served normally.
+        ::tracing::debug!(
+            %error,
+            "a connection to a pipeline's ingestion endpoint ended before its response"
+        );
+    }
+}
+
+/// Answer one request this socket accepted: the transport refusals this address decides
+/// itself, then the request handed to the front door ([`forwarded`]).
+async fn answer(
+    callback: EmbeddedEmulator,
+    served_at: Option<String>,
+    request: ::http::Request<::hyper::body::Incoming>,
+) -> ::http::Response<::http_body_util::Full<::bytes::Bytes>> {
+    let (parts, body) = request.into_parts();
+    if let Some(refused) = refused_before_dispatch(&parts) {
+        return served(refused);
+    }
+    // One permit per request IN FLIGHT, taken BEFORE a byte of the body is read: what the
+    // bodies being read hold at once is then the in-flight cap times the ceiling below, rather
+    // than the number of pipelines times it.
+    let Ok(permit) = in_flight().try_acquire_owned() else {
+        return served(worded(SERVER_BUSY_STATUS, SERVER_BUSY));
+    };
+    let answered = ::tokio::time::timeout(request_deadline(), async move {
+        // Held for the whole read and dispatch, and released with them.
+        let _permit: OwnedSemaphorePermit = permit;
+        let Ok(collected) = ::http_body_util::BodyExt::collect(::http_body_util::Limited::new(
+            body,
+            body_ceiling(),
+        ))
+        .await
+        else {
+            return worded(BODY_TOO_LARGE_STATUS, BODY_TOO_LARGE);
+        };
+        let buffered = ::http::Request::from_parts(parts, collected.to_bytes().to_vec());
+        forwarded(&callback, served_at.as_deref(), buffered).await
+    })
+    .await;
+    served(answered.unwrap_or_else(|_| worded(REQUEST_TIMED_OUT_STATUS, REQUEST_TIMED_OUT)))
+}
+
+/// One answer as the connection writes it.
+fn served(
+    response: ::http::Response<Vec<u8>>,
+) -> ::http::Response<::http_body_util::Full<::bytes::Bytes>> {
+    let (parts, body) = response.into_parts();
+    ::http::Response::from_parts(parts, ::http_body_util::Full::new(::bytes::Bytes::from(body)))
+}
+
+/// The transport-safety refusals the core applies to its OWN HTTP listeners, taken from the
+/// core's own predicates so this address and a core listener decide them alike: the WebSocket
+/// refusal and the browser check. `None` lets the request through to the dispatch below.
+///
+/// WHICH hosts this address serves is [`serves_this_endpoint`]'s question, taken with the
+/// address the pipeline was published at in hand.
+fn refused_before_dispatch(
+    parts: &::http::request::Parts,
+) -> Option<::http::Response<Vec<u8>>> {
+    let sent = |name: &str| parts.headers.get(name).and_then(|value| value.to_str().ok());
+
+    if ::emulator_server::is_websocket_upgrade(
+        sent("connection"),
+        sent("upgrade"),
+        sent(":protocol"),
+    ) {
+        return Some(worded(NO_WEBSOCKETS_STATUS, NO_WEBSOCKETS));
+    }
+    if let ::emulator_server::BrowserVerdict::Forbid(reason) =
+        ::emulator_server::classify_browser_request(
+            sent("origin"),
+            sent("sec-fetch-site"),
+            // This address is the emulator's own, reached from the machine it runs on: the
+            // same default a core HTTP listener carries, which admits no remote origin.
+            &::emulator_server::RemoteOrigins::SameOriginOnly,
+            false,
+        )
+    {
+        return Some(worded(FORBIDDEN_STATUS, reason));
+    }
+    None
 }
 
 /// Hand one request this socket accepted to the front door, and answer with what the front
@@ -285,11 +472,22 @@ async fn forwarded(
     }
 }
 
-/// Whether `req` addresses THIS endpoint: the address it states is the one this socket answers
+/// Whether `req` addresses THIS endpoint: the address it states is one this socket answers
 /// at — the same PORT, which is this endpoint's identity since this emulator opens one socket per
-/// pipeline, and the same HOST, by the name it was published under or by another spelling of the
-/// loopback interface the core binds (`emulator_server::is_loopback_host`, the core's own reading
-/// of that question).
+/// pipeline, and a HOST this port serves. Three hosts do:
+///
+/// * the spelling this socket was published under, as the pipeline's record holds it;
+/// * another spelling of the loopback interface the core binds
+///   (`emulator_server::is_loopback_host`, the core's own reading of that question), which is how
+///   a client that dialled this port addresses the interface it is bound on;
+/// * an INGESTION-ENDPOINT host of this service in a zone that resolves to that same interface
+///   (`super::ingest_address_shaped` over
+///   `service_common::data_plane_addressing::names_the_loopback_interface`, which admits every
+///   name RFC 6761 reserves under the loopback zone) — which is the form a pipeline PUBLISHES
+///   ([`super::ingest_endpoint`]), so a client that resolved the published host and wrote it as
+///   its `Host` is served at the very address it was handed. WHICH pipeline that host names is
+///   the plane's own question ([`crate::service::ingest_plane`]), answered from the records
+///   rather than here.
 ///
 /// So a request that reached this port while addressing another address of this emulator — its
 /// front door, another pipeline's endpoint, a name of an operator's own this socket was not
@@ -299,7 +497,9 @@ async fn forwarded(
 /// It fails CLOSED where this socket does not know its own address yet, and for a request stating
 /// no address at all: HTTP/1.1 requires one, and without it there is nothing to hold to this port.
 fn serves_this_endpoint(req: &::http::Request<Vec<u8>>, served_at: Option<&str>) -> bool {
-    use ::service_common::data_plane_addressing::{addressed_port, host_only};
+    use ::service_common::data_plane_addressing::{
+        addressed_port, host_only, names_the_loopback_interface,
+    };
 
     let Some(served_at) = served_at else {
         return false;
@@ -321,6 +521,7 @@ fn serves_this_endpoint(req: &::http::Request<Vec<u8>>, served_at: Option<&str>)
     stated_host.eq_ignore_ascii_case(served_host)
         || (::emulator_server::is_loopback_host(stated_host)
             && ::emulator_server::is_loopback_host(served_host))
+        || (super::ingest_address_shaped(stated_host) && names_the_loopback_interface(stated_host))
 }
 
 /// Whether `path` is one this endpoint serves at all: a path within the pipeline's own ingestion
@@ -512,8 +713,9 @@ mod tests {
     }
 
     /// RULE: a request reaching this port serves THIS endpoint only where the address it states
-    /// is the one this socket answers at — the same port, and the same host by its published
-    /// name or another spelling of the loopback interface.
+    /// is one this socket answers at — the same port, and a host that is its published spelling,
+    /// another spelling of the loopback interface, or an ingestion-endpoint host of this service
+    /// in a zone that resolves to that interface, which is the form a pipeline publishes.
     #[test]
     fn a_request_addressing_another_address_is_not_this_endpoints() {
         let served_at = "127.0.0.1:41657";
@@ -526,6 +728,31 @@ mod tests {
                 true,
             ),
             ("its port on the IPv6 loopback", Some("[::1]:41657"), true),
+            (
+                "the ingestion-endpoint host a pipeline publishes, on this port",
+                Some("orders-1a2b3c4d5e.us-west-2.osis.localhost:41657"),
+                true,
+            ),
+            (
+                "that host with the root dot written",
+                Some("orders-1a2b3c4d5e.us-west-2.osis.localhost.:41657"),
+                true,
+            ),
+            (
+                "an ingestion-endpoint host in a zone nothing of this machine resolves",
+                Some("orders-1a2b3c4d5e.us-west-2.osis.amazonaws.com:41657"),
+                false,
+            ),
+            (
+                "an ingestion-endpoint host on another pipeline's port",
+                Some("orders-1a2b3c4d5e.us-west-2.osis.localhost:44403"),
+                false,
+            ),
+            (
+                "a host of another service's own resource form",
+                Some("orders-1a2b.us-west-2.es.localhost:41657"),
+                false,
+            ),
             ("the emulator's own front door", Some("127.0.0.1:9297"), false),
             ("another pipeline's endpoint", Some("127.0.0.1:44403"), false),
             (

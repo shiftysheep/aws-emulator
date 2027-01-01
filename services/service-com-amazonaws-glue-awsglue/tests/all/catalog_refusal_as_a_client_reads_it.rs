@@ -37,8 +37,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    as_an_sdk_reports_it as as_a_client_is_told, call, carried_catalog_answer, emulator,
-    error_code, error_message, ok,
+    as_an_sdk_reports_it as as_a_client_is_told, call, carried_catalog_answer,
+    carried_catalog_document, emulator, error_code, ok, stated_message,
 };
 
 /// The `Id` a create of the catalog minted, which the rows address the record by afterwards.
@@ -402,16 +402,17 @@ async fn assert_told_the_sentence(
             .is_none(),
         "case {case:?}: the client must be told prose and not a document, got {told:?}"
     );
+    let stated = carried_catalog_document(Some(sentence));
     assert_eq!(
-        error_message(&body),
-        sentence,
-        "case {case:?}: the modelled Message must state {sentence:?}, got {body}"
+        stated_message(&body),
+        stated,
+        "case {case:?}: the modelled Message must report {stated:?}, got {body}"
     );
 }
 
 /// RULE: whatever a request did to earn a refusal of this catalog, the one text it is told is
-/// the SENTENCE that refusal states, which is also what the modelled `Message` carries — so a
-/// client reads the same prose from either member.
+/// the SENTENCE that refusal states, which is also the sentence the document the modelled
+/// `Message` reports states — so the two members cannot tell a client two different things.
 ///
 /// The rows differ along what the rule generalises over and along what the rows of the table
 /// above do NOT: how the request earned the refusal (a client token resent under the name it

@@ -199,10 +199,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx);
 
+        // The `DurableExecutionArn` is the handle this read is ADDRESSED to, and whether it is a
+        // handle of this endpoint at all is settled on the value alone — no lookup, no state
+        // (`crate::state::unaddressable_durable_execution_arn`), the same reading
+        // `CheckpointDurableExecution` takes of the same member. A handle that addresses nothing
+        // here identifies no execution for any token to be the state of, so it is named first.
+        if let Some(failure) =
+            crate::state::unaddressable_durable_execution_arn(&input.durable_execution_arn)
+        {
+            return Err(invalid_parameter(failure.into_message()));
+        }
+
         // The token "identifies the current state of the execution": it is OPAQUE, so a value
         // that is not the encoding of a token this service mints identifies no state of any
-        // execution, whatever the request's `DurableExecutionArn` names. Settled on the
-        // REQUEST, so it is answered before the execution is resolved — the same reading
+        // execution, whatever execution the request's `DurableExecutionArn` addresses. Settled
+        // on the REQUEST, so it is answered before the execution is looked up — the same reading
         // `CheckpointDurableExecution` makes of the same member
         // (`crate::state::checkpoint_token_has_minted_form`).
         if !crate::state::checkpoint_token_has_minted_form(&input.checkpoint_token) {

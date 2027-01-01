@@ -297,7 +297,7 @@ async fn deleting_a_stored_policy_id_removes_exactly_that_policy() {
     let (held, tagged) = with_store(&engine, |store| {
         (
             store.policies.keys().cloned().collect::<Vec<_>>(),
-            store.tags_by_arn.contains_key(&doomed_arn),
+            store.tags_for_arn(&doomed_arn).is_some(),
         )
     });
     assert_eq!(
@@ -307,7 +307,7 @@ async fn deleting_a_stored_policy_id_removes_exactly_that_policy() {
     );
     assert!(
         !tagged,
-        "the deleted policy's tag index entry must go with it, {doomed_arn:?} is still indexed"
+        "the deleted policy's tags must go with its record, {doomed_arn:?} still resolves to tags"
     );
 }
 

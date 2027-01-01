@@ -888,33 +888,114 @@ pub const LIST_DEAD_LETTER_SOURCE_QUEUES_DEFAULT_RESULTS: usize =
 /// refusals that DO report the value they rejected.
 pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid or expired next token.";
 
-/// Where in a listing the `NextToken` a request carried continues it, or the text of the
-/// refusal a token this listing never issued is answered with.
-///
-/// Every paged listing of this service carries its cursor the same way: the COUNT of
-/// entries already handed over. `total` is how many entries the listing holds now, and a
-/// token that is not such a count — unparseable, or past the end of the listing it claims
-/// to continue — is refused with [`INVALID_NEXT_TOKEN_MESSAGE`] rather than silently
-/// treated as "start again", which would loop a paging client forever. A request carrying
-/// no token starts at the beginning.
-///
-/// One place for the rule and its wording, so two listings cannot drift on either.
-pub fn count_cursor(token: Option<&str>, total: usize) -> Result<usize, String> {
-    match token {
-        None => Ok(0),
-        Some(token) => match token.parse() {
-            Ok(start) if start <= total => Ok(start),
-            _ => Err(INVALID_NEXT_TOKEN_MESSAGE.to_string()),
-        },
-    }
-}
-
 /// The `NextToken` a page that began at `start` and handed over `handed` of `total`
 /// entries answers with: the count the NEXT page continues from, and nothing at all for a
 /// page that reached the end of the listing, which is how a paging client stops.
 pub fn next_count_cursor(start: usize, handed: usize, total: usize) -> Option<String> {
     let next = start + handed;
     (next < total).then(|| next.to_string())
+}
+
+/// How every paged listing of this service refuses a pagination token presented with the
+/// REQUEST PARAMETERS it was issued under changed.
+///
+/// A cursor names a position in ONE listing — the listing the parameters of the call that
+/// issued it select — so the same position in a listing selected by other parameters names
+/// nothing a client asked to continue. Amazon SQS states that as wholly fixed text naming
+/// neither the parameter nor the token, and states the rule the caller has to follow: hand the
+/// token back beside the request that issued it, or start the listing again.
+pub const CHANGED_PAGINATION_PARAMETERS_MESSAGE: &str =
+    "Invalid NextToken value. If you are passing in NextToken, you must not change the other \
+     request parameters.";
+
+/// Where in a listing SELECTED BY `scope` the `NextToken` a request carried continues it, or
+/// the text of the refusal that token is answered with.
+///
+/// Every paged listing of this service carries its cursor the same way: the COUNT of entries
+/// already handed over, bound to the listing it was issued for. `total` is how many entries
+/// the listing holds now, and a token that is not such a cursor — unparseable, or past the end
+/// of the listing it claims to continue — is refused with [`INVALID_NEXT_TOKEN_MESSAGE`]
+/// rather than silently treated as "start again", which would loop a paging client forever. A
+/// request carrying no token starts at the beginning.
+///
+/// `scope` is the request parameters that SELECT WHICH ENTRIES the listing holds — the prefix
+/// a queue listing filters by, the queue a source listing is addressed at — so a token
+/// presented beside other parameters is refused
+/// ([`CHANGED_PAGINATION_PARAMETERS_MESSAGE`]) rather than seeking into a listing the position
+/// means nothing in. The page SIZE is not one of them: it says how many entries one answer
+/// hands over, not which entries the listing holds, so the same position means the same thing
+/// whatever page size asks for it. A token this service never issued, and one that no longer
+/// continues anything, keep [`INVALID_NEXT_TOKEN_MESSAGE`]: the caller has nothing to hand back
+/// differently, it has to start again.
+///
+/// The scope travels inside the token as the fixed-width stand-in the shared reading of a
+/// paging scope gives it ([`::service_common::page_tokens::scope_digest`]), so the token a
+/// listing hands out stays the same size whatever the request asked for.
+///
+/// One place for the rule and its wording, so two listings cannot drift on either.
+pub fn scoped_count_cursor(
+    token: Option<&str>,
+    scope: &str,
+    total: usize,
+) -> Result<usize, String> {
+    let Some(token) = token else {
+        return Ok(0);
+    };
+    let unissued = || Err(INVALID_NEXT_TOKEN_MESSAGE.to_string());
+    let Some((count, carried)) = token.split_once(PAGE_SCOPE_SEPARATOR) else {
+        return unissued();
+    };
+    let Ok(start) = count.parse::<usize>() else {
+        return unissued();
+    };
+    // The scope part of a token this service issued is the fixed-width digest of the listing
+    // it names ([`::service_common::page_tokens::scope_digest`]); a value of any other shape
+    // is no token of this listing at all, whatever it carries before the separator.
+    if carried.len() != ::service_common::page_tokens::SCOPE_DIGEST_BYTES * 2
+        || !carried.bytes().all(|written| written.is_ascii_hexdigit())
+    {
+        return unissued();
+    }
+    if carried != ::service_common::page_tokens::scope_digest(scope) {
+        return Err(CHANGED_PAGINATION_PARAMETERS_MESSAGE.to_string());
+    }
+    match start <= total {
+        true => Ok(start),
+        false => unissued(),
+    }
+}
+
+/// The `NextToken` a page of the listing selected by `scope` answers with: the cursor
+/// [`next_count_cursor`] names, bound to that scope — and nothing at all for a page that
+/// reached the end of the listing, which is how a paging client stops.
+pub fn next_scoped_count_cursor(
+    start: usize,
+    handed: usize,
+    total: usize,
+    scope: &str,
+) -> Option<String> {
+    next_count_cursor(start, handed, total).map(|next| {
+        format!(
+            "{next}{PAGE_SCOPE_SEPARATOR}{}",
+            ::service_common::page_tokens::scope_digest(scope)
+        )
+    })
+}
+
+/// What a pagination token writes between the position it names and the listing that
+/// position belongs to. A character no digit and no hexadecimal rendering carries, so the
+/// two parts of a token cannot run together.
+const PAGE_SCOPE_SEPARATOR: char = '.';
+
+/// The scope of one listing, written from the request parameters that select it: each
+/// parameter's value, separated so no two different requests write one scope.
+///
+/// A listing's scope is what a cursor is bound to ([`scoped_count_cursor`]), so every paged
+/// listing of this service composes it here rather than writing a spelling of its own. The
+/// separator is a byte no `QueueName`, prefix or queue address carries, which is
+/// what keeps two parameters from running together into the scope of a third request.
+pub fn listing_scope(parameters: &[&str]) -> String {
+    parameters.join("\u{1f}")
 }
 
 /// How one listing states the reason it will not take the page size it was given.
@@ -1278,6 +1359,59 @@ pub struct ReceiveAttempt {
     pub delivered: Vec<DeliveredMessage>,
     /// When the receive was served; [`RECEIVE_REQUEST_ATTEMPT_INTERVAL`] runs from here.
     pub served_at: SystemTime,
+    /// The receive parameters the call that minted the token asked for, as it supplied
+    /// them: its `MaxNumberOfMessages` and its `VisibilityTimeout`, each `None` where the
+    /// request named none.
+    ///
+    /// "It is possible to retry the same action with an identical
+    /// ReceiveRequestAttemptId": a retry is the SAME action, so a call asking for a
+    /// different batch size or a different hold is a different receive carrying a token
+    /// that already named one ([`receive_attempt_retry_refused`]).
+    pub asked_for: ReceiveParameters,
+}
+
+/// The parameters of a `ReceiveMessage` that shape the batch it hands over, exactly as the
+/// request supplied them.
+///
+/// A member a request does not carry asks for nothing of its own — the queue's own attribute
+/// decides it — so "the same action" is the same SUPPLIED parameters and not the same values
+/// they happened to resolve to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReceiveParameters {
+    /// `MaxNumberOfMessages`, "the maximum number of messages to return".
+    pub max_messages: Option<i32>,
+    /// `VisibilityTimeout`, "the duration (in seconds) that the received messages are
+    /// hidden from subsequent retrieve requests".
+    pub visibility_timeout: Option<i32>,
+}
+
+/// Whether a retry of the receive `attempt` remembers can no longer be served at `now`.
+///
+/// A `ReceiveRequestAttemptId` replays the receive it was minted for, and that receive is
+/// replayable only while it is still THE delivery of its batch:
+///
+/// * the retry has to be "the same action" — "it is possible to retry the same action with an
+///   identical ReceiveRequestAttemptId" — so a call asking for a different
+///   `MaxNumberOfMessages` or `VisibilityTimeout` is a different receive, and the token it
+///   carries names a receive it is not a retry of;
+/// * the batch has to be still HELD by that receive: the token retrieves "the same set of
+///   messages, even if their visibility timeout has not yet expired", and once the hold that
+///   receive took has lapsed the messages are the queue's to hand over again, so there is no
+///   delivery left for the token to replay.
+///
+/// Either way the token is no longer a value this call can act on, which is what the refusal
+/// states ([`receive_attempt_id_invalid_reason`]). A batch another caller MODIFIED is a
+/// different fault with its own sentence ([`Queue::receive_attempt_was_modified`]).
+pub fn receive_attempt_retry_refused(
+    attempt: &ReceiveAttempt,
+    asked_for: ReceiveParameters,
+    now: SystemTime,
+) -> bool {
+    attempt.asked_for != asked_for
+        || attempt
+            .delivered
+            .iter()
+            .any(|delivered| delivered.invisible_until <= now)
 }
 
 /// Per-service state for com-amazonaws-sqs-amazonsqs. A handler reaches it through [`service_state`].
@@ -1384,6 +1518,15 @@ pub struct Queue {
     /// that delete succeed instead of being refused. Bounded by
     /// [`MAX_DELETED_HANDLES_PER_QUEUE`]; a purge empties it with the message plane.
     pub deleted_handles: VecDeque<String>,
+    /// The receipt handles this queue minted that a PURGE discarded the message of, in the
+    /// order the purge retired them. "`PurgeQueue` deletes available messages in a queue
+    /// (including in-flight messages)", so the purge — and not the consumer holding the
+    /// handle — is what ended the delivery each of them names: a consumer RELEASING such a
+    /// message afterwards (`ChangeMessageVisibility`) asks for the message to go back on a
+    /// queue the purge already emptied, which is a request there is nothing left to do for
+    /// rather than one to refuse ([`Queue::change_visibility`]). Bounded by
+    /// [`MAX_DELETED_HANDLES_PER_QUEUE`], as every other ledger of retired handles is.
+    pub purged_handles: VecDeque<String>,
     /// The receipt handles this queue minted that a LATER receive of the same message
     /// superseded, as `(receipt handle, message id)` in the order they were superseded —
     /// "if you receive a message more than once, each time you receive it, you get a
@@ -1483,6 +1626,8 @@ impl Queue {
             handles: HashMap::new(),
             // A queue nobody has deleted a message from yet has retired no receipt handle.
             deleted_handles: VecDeque::new(),
+            // And nobody has purged one of its messages either.
+            purged_handles: VecDeque::new(),
             // Nor has any receive of it been superseded by a later one.
             superseded_handles: VecDeque::new(),
             deduplication: BTreeMap::new(),
@@ -1634,11 +1779,11 @@ impl Queue {
     }
 
     /// Whether boolean attribute `name` is set on this queue. "Valid values are true
-    /// and false", so anything else — including no value at all — is false.
+    /// and false", so anything else — including no value at all — is false. The value set
+    /// is the boolean itself, so the word is read without regard to case
+    /// ([`reads_as_true`]).
     pub fn boolean(&self, name: &str) -> bool {
-        self.attributes
-            .get(name)
-            .is_some_and(|value| value == "true")
+        self.attributes.get(name).is_some_and(|value| reads_as_true(value))
     }
 
     /// The configured value of integer attribute `name`, falling back to the
@@ -2313,14 +2458,50 @@ impl Queue {
     /// The queue's configuration — its attributes, its tags and the sequence counter
     /// whose numbers "continue to increase" — is untouched: a purge empties a queue, it
     /// does not re-create it.
+    ///
+    /// What the purge DOES remember is which handles it retired
+    /// ([`purged_handles`](Self::purged_handles)): the purge ended those deliveries, so a
+    /// consumer releasing one of them afterwards is asking for a message the purge already
+    /// took away.
     pub fn purge(&mut self, at: SystemTime) {
+        let retired: Vec<String> = self
+            .handles
+            .keys()
+            .cloned()
+            .chain(self.superseded_handles.iter().map(|(handle, _)| handle.clone()))
+            .collect();
         self.messages.clear();
         self.handles.clear();
         self.deleted_handles.clear();
         self.superseded_handles.clear();
         self.receive_attempts.clear();
         self.deduplication.clear();
+        for handle in retired {
+            self.remember_purged_handle(handle);
+        }
         self.purged_at = Some(at);
+    }
+
+    /// Remember `receipt_handle` as one a purge retired, bounded by
+    /// [`MAX_DELETED_HANDLES_PER_QUEUE`]: past the bound the handles retired earliest are
+    /// forgotten first, exactly as the deleted ones are.
+    fn remember_purged_handle(&mut self, receipt_handle: String) {
+        if self.purged_handle(&receipt_handle) {
+            return;
+        }
+        self.purged_handles.push_back(receipt_handle);
+        while self.purged_handles.len() > MAX_DELETED_HANDLES_PER_QUEUE {
+            self.purged_handles.pop_front();
+        }
+    }
+
+    /// Whether `receipt_handle` is one this queue minted whose message a PURGE discarded:
+    /// the delivery it names was ended by the purge, so there is nothing left on this queue
+    /// for a release of it to do.
+    pub fn purged_handle(&self, receipt_handle: &str) -> bool {
+        self.purged_handles
+            .iter()
+            .any(|handle| names_the_handle(handle, receipt_handle))
     }
 
     /// Whether a `PurgeQueue` on this queue is refused at `now` because the purge it
@@ -2395,12 +2576,21 @@ impl Queue {
     /// for, since "if you attempt to set the VisibilityTimeout to a value greater than the
     /// maximum time left, Amazon SQS returns an error. Amazon SQS doesn't automatically
     /// recalculate and increase the timeout to the maximum remaining time."
+    ///
+    /// A handle a PURGE retired ([`purged_handle`](Self::purged_handle)) is the one handle
+    /// naming no message that is ACCEPTED: the release asks for a message to go back on a
+    /// queue the purge already emptied, so the change has nothing left to do and nothing to
+    /// tell the caller to repair — "you can't retrieve any messages deleted from a queue", and
+    /// the consumer releasing its in-flight work after a purge is doing exactly what it should.
     pub fn change_visibility(
         &mut self,
         receipt_handle: &str,
         timeout: i64,
         now: SystemTime,
     ) -> Result<(), VisibilityRefusal> {
+        if self.purged_handle(receipt_handle) {
+            return Ok(());
+        }
         let message = self
             .message_for_handle_mut(receipt_handle)
             .map_err(|refusal| match refusal {

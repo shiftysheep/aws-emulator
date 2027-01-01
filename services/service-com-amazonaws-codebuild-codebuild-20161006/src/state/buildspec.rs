@@ -286,6 +286,9 @@ const BASE_DIRECTORY_KEY: &str = "base-directory";
 /// See [`ARTIFACTS_KEY`]: "if set to yes … the build artifact's paths are discarded and all
 /// files are placed in the root".
 const DISCARD_PATHS_KEY: &str = "discard-paths";
+/// See [`ARTIFACTS_KEY`]: the paths, relative to the same build location `files` is matched
+/// under, that are EXCLUDED from the build output artifact — the complement of `files`.
+const EXCLUDE_PATHS_KEY: &str = "exclude-paths";
 /// See [`ARTIFACTS_KEY`]: the artifacts "identified by an artifact identifier" each of the
 /// build's secondary destinations takes its files from.
 const SECONDARY_ARTIFACTS_KEY: &str = "secondary-artifacts";
@@ -321,6 +324,27 @@ const RETRY_COUNT_RANGE: ::std::ops::RangeInclusive<u32> = 1..=99;
 /// The value a buildspec's boolean members are declared ON with, beside YAML's own `true`
 /// — `discard-paths: yes`, as the buildspec reference writes it.
 const YES: &str = "yes";
+
+/// The buildspec's `version` key, "the buildspec version" the document is written to.
+const VERSION_KEY: &str = "version";
+
+/// The buildspec version whose phases run their commands in ONE shell: under version 0.2 all
+/// the commands of a phase run in the same shell instance, so a variable one of them exported
+/// and a directory it entered are there for the ones after it, while under version 0.1 each
+/// command runs in a separate instance of the build environment's shell and neither carries.
+///
+/// Documented at build-spec-ref / build-env-ref-cmd and recorded behaviour; a specification
+/// that declares NO version at all is read as the current one, which is this.
+const SHARED_SHELL_VERSION: &str = "0.2";
+
+/// Whether `read`'s phases run their commands in one shell ([`SHARED_SHELL_VERSION`]) rather
+/// than each in a shell of its own.
+fn shares_one_shell(read: &Buildspec) -> bool {
+    read.version
+        .as_deref()
+        .map(str::trim)
+        .is_none_or(|version| version == SHARED_SHELL_VERSION)
+}
 
 /// The `EnvironmentVariable$type` whose value IS the value the build sees. The other
 /// two name a parameter or a secret the build would resolve through another service,
@@ -382,6 +406,9 @@ pub struct Buildspec {
     /// The `env/shell` the phases' commands are run with — `None` for a buildspec that
     /// selects none, whose commands run under the build environment's default shell.
     pub shell: Option<String>,
+    /// The buildspec `version` the document declares — `None` for one that declares none.
+    /// It is what decides whether a phase's commands SHARE a shell ([`SHARED_SHELL_VERSION`]).
+    pub version: Option<String>,
 }
 
 /// One phase of a buildspec: the `BuildPhaseType` it is reported as, the command lines
@@ -492,6 +519,9 @@ pub struct ArtifactDeclaration {
     /// Whether `discard-paths` asks for every matched file to be stored at the root of the
     /// artifact rather than under the path it was produced at.
     pub discard_paths: bool,
+    /// The `exclude-paths` patterns, in declaration order: a file `files` names and one of
+    /// these matches is no part of the artifact. Empty when the section excludes nothing.
+    pub exclude_paths: Vec<String>,
 }
 
 /// Read `buildspec` as the phases a build runs, or WHY it could not be read: what the
@@ -508,6 +538,10 @@ pub fn read_buildspec(buildspec: &str) -> Result<Buildspec, UnreadableBuildspec>
         artifacts: mapping_get(root, ARTIFACTS_KEY)
             .and_then(::yaml_rust2::Yaml::as_hash)
             .map(read_artifacts),
+        // The specification's own version, which is what decides how its phases are RUN
+        // ([`shares_one_shell`]). Read as a scalar, so the same version written as a number,
+        // as a string or in quotes is the same version.
+        version: mapping_get(root, VERSION_KEY).and_then(scalar_string),
         ..Buildspec::default()
     };
     // A buildspec that declares an `artifacts` section this reading finds no mapping in
@@ -676,23 +710,24 @@ pub fn read_buildspec(buildspec: &str) -> Result<Buildspec, UnreadableBuildspec>
 /// and where they are stored.
 fn read_artifacts(declared: &::yaml_rust2::yaml::Hash) -> ArtifactDeclaration {
     ArtifactDeclaration {
-        files: mapping_get(declared, FILES_KEY)
-            .and_then(::yaml_rust2::Yaml::as_vec)
-            .map(|listed| listed.iter().filter_map(scalar_string).collect())
-            // A single scalar is one pattern: `files: out.txt` names the same one file
-            // `files: [out.txt]` does.
-            .or_else(|| {
-                mapping_get(declared, FILES_KEY)
-                    .and_then(scalar_string)
-                    .map(|only| vec![only])
-            })
-            .unwrap_or_default(),
+        files: declared_patterns(mapping_get(declared, FILES_KEY)),
         base_directory: mapping_get(declared, BASE_DIRECTORY_KEY)
             .and_then(scalar_string)
             .map(|directory| directory.trim().trim_matches('/').to_string())
             .filter(|directory| !directory.is_empty()),
         discard_paths: declared_on(mapping_get(declared, DISCARD_PATHS_KEY)),
+        // Read exactly as `files` is, down to a single scalar naming one pattern: the two
+        // members are the same kind of path list, one selecting and one excluding.
+        exclude_paths: declared_patterns(mapping_get(declared, EXCLUDE_PATHS_KEY)),
     }
+}
+
+/// A buildspec member that takes a list of PATH PATTERNS, as the patterns it names in
+/// declaration order — the shared reading of such a member
+/// ([`super::batchspec::declared_strings`]): the sequence it declares, or the single scalar
+/// that names one pattern (`files: out.txt` names the same one file `files: [out.txt]` does).
+fn declared_patterns(declared: Option<&::yaml_rust2::Yaml>) -> Vec<String> {
+    super::batchspec::declared_strings(declared)
 }
 
 /// Whether a buildspec member that takes a yes/no answer is ON: `true` as YAML reads it,
@@ -1402,6 +1437,9 @@ pub fn run_commands(
     }
     let mut failed = false;
     let mut aborted = false;
+    // WHETHER the commands of a phase share one shell: the specification's own version says
+    // ([`shares_one_shell`]), and it is the same answer for every phase of the build.
+    let one_shell = shares_one_shell(&read);
     // The build began executing when it left the queue, and every phase below occupies the
     // time its own commands took, measured on this clock ([`BuildClock`]).
     let mut clock = BuildClock::new(build, due_millis);
@@ -1412,7 +1450,7 @@ pub fn run_commands(
             phase_start_millis,
             declared.phase_type,
         ));
-        let reported = match run_declared_phase(&mut shell, declared, &mut clock) {
+        let reported = match run_declared_phase(&mut shell, declared, &mut clock, one_shell) {
             PhaseOutcome::Ran(reported) => reported,
             PhaseOutcome::TimedOut => {
                 // The build's execution timeout fell due while this phase was running, so
@@ -1621,13 +1659,14 @@ fn run_declared_phase(
     shell: &mut BuildShell,
     declared: &DeclaredPhase,
     clock: &mut BuildClock,
+    one_shell: bool,
 ) -> PhaseOutcome {
     let mut answered = PhaseOutcome::Ran(None);
     for attempt in 0..=declared.retries {
         if attempt > 0 {
             shell.clear_exit();
         }
-        answered = run_phase(shell, declared, clock);
+        answered = run_phase(shell, declared, clock, one_shell);
         match answered {
             // Nothing left to retry: the phase succeeded, or the build was ended in it.
             PhaseOutcome::Ran(None) | PhaseOutcome::TimedOut => break,
@@ -1654,8 +1693,9 @@ fn run_phase(
     shell: &mut BuildShell,
     declared: &DeclaredPhase,
     clock: &mut BuildClock,
+    one_shell: bool,
 ) -> PhaseOutcome {
-    let failure = match run_command_block(shell, &declared.commands, clock) {
+    let failure = match run_command_block(shell, &declared.commands, clock, one_shell) {
         Ok(failure) => failure,
         Err(TimedOut) => return PhaseOutcome::TimedOut,
     };
@@ -1663,7 +1703,7 @@ fn run_phase(
         return PhaseOutcome::Ran(failure);
     }
     shell.clear_exit();
-    match run_command_block(shell, &declared.finally, clock) {
+    match run_command_block(shell, &declared.finally, clock, one_shell) {
         // The phase failed if either block failed, and what it reports is the FIRST failure:
         // the command a client has to fix is the one that failed first.
         Ok(finally_failure) => PhaseOutcome::Ran(failure.or(finally_failure)),
@@ -1688,12 +1728,22 @@ struct TimedOut;
 /// where that command answered ([`super::build_log_lines::command_failed`]): the build's log
 /// then says which command of the phase failed and what it answered, beside what the phase
 /// itself came to.
+///
+/// `one_shell` is whether the specification's version runs the phase's commands in ONE shell
+/// ([`shares_one_shell`]). Where it does not, each command is given a shell of its own before
+/// it runs ([`BuildShell::restart_session`]), so what the command before it exported, entered
+/// or exited with reaches it no more than it does in that build environment — only what it
+/// WROTE, which is in the working tree either way.
 fn run_command_block(
     shell: &mut BuildShell,
     commands: &[String],
     clock: &mut BuildClock,
+    one_shell: bool,
 ) -> Result<Option<PhaseContext>, TimedOut> {
     for command in commands {
+        if !one_shell {
+            shell.restart_session();
+        }
         let status = shell.run(command, clock.at_millis);
         if !clock.advance(shell) {
             return Err(TimedOut);
@@ -1708,7 +1758,11 @@ fn run_command_block(
                 message: Some(command_failure_message(command, status)),
             }));
         }
-        if shell.exit_status().is_some() {
+        // An `exit` ends the SESSION the commands share, so the commands of the block after
+        // it do not run. Where each command has a shell of its own, the `exit` ended that
+        // one command's own shell and the block goes on — with the status that command
+        // answered, which is what the check above already acted on.
+        if one_shell && shell.exit_status().is_some() {
             return Ok(None);
         }
     }

@@ -13,8 +13,10 @@
 //!
 //! An admitted query is RECORDED: that record is what `GetTelemetryQueryResults` reports and
 //! `StopTelemetryQuery` addresses, and submitting it is the latest activity in its session.
-//! The run is the scan, over telemetry that is in this process, so it happens here: the
-//! record this call leaves is complete before the call answers.
+//! The submission records the query as RUNNING and hands the run over out of band of itself —
+//! "use GetTelemetryQueryResults to poll for results and check query status" — so this call
+//! answers with the query's id while its run is still in flight, and the run records what it
+//! produced on that same record afterwards.
 //!
 //! ## Shape of an operation
 //!
@@ -213,18 +215,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
         };
-        // The RUN is the engine's work over what the reading resolved, and it needs nothing of
-        // the store — so the store's lock is released for it, and one caller's query string
-        // cannot hold up another caller's request for as long as its own run takes.
+        // The RUN is the engine's work over what the reading resolved, and it belongs to the
+        // QUERY rather than to this request: a submitted query is asynchronous ("Use
+        // GetTelemetryQueryResults to poll for results and check query status"), so this call
+        // records it as running and answers with its id while the run is still in flight. That
+        // is what makes the query observable as `Running`, and so what a stop has something to
+        // act on.
         //
-        // It is a caller-written statement evaluated by a real SQL engine: work that BLOCKS,
-        // and that a thread cannot be taken off from outside. So it happens on the blocking
-        // pool rather than on the async worker this request is served on, and it is bounded
-        // three ways: a place among the runs in flight (this process evaluates only so many at
-        // once, and the place is held by the RUN, so it is free again when the engine stops),
-        // the engine's own deadline, and the wait this request holds itself to — past which
-        // the run is told to stop, which is what releases its thread, since dropping the
-        // handle below would not.
+        // It is a caller-written statement evaluated by a real SQL engine: work that BLOCKS, so
+        // it is handed to the blocking pool rather than run on an async worker, and it is
+        // bounded three ways (`crate::state`'s telemetry query run module). The place among the
+        // runs in flight is taken HERE, because a submission that finds none is the request that
+        // is throttled.
         let Some(permit) = crate::state::RunPermit::take() else {
             audit(ctx, &input.session_id, "", "refused_at_the_run_limit");
             return Err(StartTelemetryQueryErrorModeled::ThrottlingException(
@@ -236,36 +238,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let cancellation = crate::state::RunCancellation::default();
-        let stop = ::std::sync::Arc::clone(&cancellation);
-        let run = ::tokio::task::spawn_blocking(move || {
-            // The place among the runs in flight is released when the ENGINE stops, which is
-            // why the permit is held here rather than by the request.
-            let _permit = permit;
-            admitted.run_cancelled_by(&stop)
-        });
-        let scan = match ::tokio::time::timeout(crate::state::MAX_RUN_WAIT, run).await {
-            Ok(Ok(scan)) => scan,
-            // The run did not answer inside the wait, or did not answer at all. Tell it to
-            // stop, and answer the one thing that is true: this request has no result.
-            Ok(Err(_)) | Err(_) => {
-                cancellation.store(true, ::std::sync::atomic::Ordering::SeqCst);
-                audit(ctx, &input.session_id, "", "run_did_not_answer");
-                return Err(StartTelemetryQueryErrorModeled::InternalServerException(
-                    InternalServerException {
-                        message: "the telemetry query run did not complete".to_string(),
-                        error_code: None,
-                    },
-                )
-                .into());
-            }
-        };
 
         let mut store = state.lock();
-        // The record is written under the lock again, so what this run produced is in the
-        // store before the submission answers and the reader that runs next sees it.
+        // The record is written under the lock, so the query is in the store — and is a query a
+        // stop can reach — before this submission answers with its id.
         //
         // The session was checked where it is checked — before the query was admitted. A
-        // session stopped while the run was in flight does not un-submit a query the service
+        // session stopped while the run is in flight does not un-submit a query the service
         // already accepted, and the record stays the caller's to read: a stop "cannot be
         // reused" for a NEW query, which is the start that checks it.
         let seq = store.next_seq();
@@ -277,14 +256,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             owner,
             query_string: input.query_string,
             submitted_at,
-            // The run is over when the submission answers, and its status is what that run
-            // reached: complete, or failed where the run produced no result at all.
-            status: scan.status,
-            columns: scan.columns,
-            rows: scan.rows,
-            bytes_scanned: scan.bytes_scanned,
-            records_scanned: scan.records_scanned,
-            records_matched: scan.records_matched,
+            // The run has not answered yet, so the record reports the run in flight and holds
+            // no result set: what the run produces is written on it by the run itself, and a
+            // stop that reaches it first writes the terminal status of a cancelled query.
+            status: crate::state::QUERY_STATUS_RUNNING.to_string(),
+            columns: Vec::new(),
+            rows: Vec::new(),
+            bytes_scanned: 0.0,
+            records_scanned: 0,
+            records_matched: 0,
+            cancellation: ::std::sync::Arc::clone(&cancellation),
         });
         // Submitting a query is activity in the session it was submitted in, which is what
         // a session listing reports as the latest activity in it.
@@ -292,6 +273,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             session.last_activity_at = submitted_at;
         }
         drop(store);
+
+        // Handed over only once the record is in the store, so the run has a record to write
+        // what it produced on however fast it finishes.
+        crate::state::run_telemetry_query(
+            ::std::sync::Arc::clone(&self.engine),
+            query_id.clone(),
+            admitted,
+            permit,
+            cancellation,
+        );
 
         audit(ctx, &input.session_id, &query_id, "started");
         Ok(StartTelemetryQueryOutput {

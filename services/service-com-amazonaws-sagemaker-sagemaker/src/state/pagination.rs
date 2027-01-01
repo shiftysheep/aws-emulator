@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The PAGINATION slice: the ONE `NextToken` format every paginated listing of this service
-//! mints and reads, the sentence an unusable one is refused with, and the ONE walk that cuts
-//! a page out of an ordered result set.
+//! The PAGINATION slice: the `NextToken` format the paginated listings of this service mint
+//! and read, the sentence an unusable one is refused with, and the ONE walk that cuts a page
+//! out of an ordered result set.
 //!
-//! Every listing here pages the same way — a boundary named by the item the page stopped at,
-//! a page size the request may ask for and the service's own ceiling caps, and a token
-//! emitted only where a further page exists — so the walk is stated once rather than once per
-//! listing. A listing whose result set is a list of NAMES (a version, an id, a resource name)
-//! pages through [`name_page`]; a listing that holds records pages them the same way, reading
-//! the boundary through [`encode_page_token`] and [`decode_page_token`].
+//! Every listing whose token names nothing but a BOUNDARY pages the same way — a boundary
+//! named by the item the page stopped at, a page size the request may ask for and the
+//! service's own ceiling caps, and a token emitted only where a further page exists — so the
+//! walk is stated once rather than once per listing. A listing whose result set is a list of
+//! NAMES (a version, an id, a resource name) pages through [`name_page`]; a listing that
+//! holds records pages them the same way, reading the boundary through [`encode_page_token`]
+//! and [`decode_page_token`]. A listing whose own `NextToken` doc binds the token to the SORT
+//! and FILTERS that issued it carries that context in the token instead, and so mints and
+//! reads a format of its own beside this one
+//! ([`super::leaderboard_candidate_page`]).
 //!
 //! Re-exported by [`super`], so a handler names each of these as `crate::state::…` like every
 //! other slice.
@@ -19,7 +23,8 @@
 ///
 /// The token names the item the page stopped at rather than an offset, so resuming lands
 /// exactly after it even though the token is opaque to the caller. Stated once here so
-/// every paginated listing in this service mints and reads one token format.
+/// every paginated listing whose token names a boundary ALONE mints and reads one token
+/// format.
 pub fn encode_page_token(resource_name: &str) -> String {
     hex::encode(resource_name.as_bytes())
 }

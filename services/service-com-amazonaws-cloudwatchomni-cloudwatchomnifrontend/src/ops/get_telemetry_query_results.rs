@@ -6,8 +6,10 @@
 //! reached, the rows its run projected, paged at the `maxResults` the request asks for, and
 //! the statistics of that run.
 //!
-//! A READ, and only a read: the run finished when the query was submitted, so there is no
-//! transition for a poll to materialise and two reads of one query answer the same thing.
+//! A READ, and only a read: what the record holds is written by the RUN the submission handed
+//! over and by the stop that ends one, so this poll reports the status the query has reached
+//! and never advances it — a query whose run is still in flight reads `Running` with no rows,
+//! and two reads taken at one instant answer the same thing.
 //!
 //! ## Shape of an operation
 //!

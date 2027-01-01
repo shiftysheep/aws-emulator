@@ -252,6 +252,17 @@ async fn a_create_refuses_no_role_when_no_iam_answers_about_it() {
                             "MaxNumberOfTrainingJobs": 4,
                             "MaxParallelTrainingJobs": 2,
                         },
+                        // A tuning job searches over hyperparameter ranges, so a request
+                        // naming none is refused whatever its roles
+                        // (`tests/all/tuning_job_hyperparameter_ranges_required`); this
+                        // case is about the role, so it declares one range.
+                        "ParameterRanges": {
+                            "IntegerParameterRanges": [{
+                                "Name": "max_depth",
+                                "MinValue": "3",
+                                "MaxValue": "10",
+                            }],
+                        },
                         "TrainingJobEarlyStoppingType": "Off",
                     },
                     "TrainingJobDefinition": {

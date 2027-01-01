@@ -8,14 +8,16 @@
 //! established on it:
 //!
 //! * a PUBLIC zone has the features the container is about, so it reports the status each of
-//!   them is in on it, off until something turns it on: accelerated recovery, which lets a
-//!   caller "update DNS records in your public hosted zone even when the us-east-1 region is
-//!   unavailable" (`UpdateHostedZoneFeatures`), Change History, which its tier decides, and
+//!   them is in on it: Change History, which its tier decides, and
 //!   one entry per published Change Guardrail — every one of them OFF on a zone whose create
 //!   turned none on, because "Route 53 turns on the guardrails that the tier of the hosted
 //!   zone includes, so you don't need to specify them"
 //!   (`CreateHostedZone$ChangeGuardrails`) names none and each published guardrail is "the
-//!   optional Change Guardrails to turn on for the hosted zone";
+//!   optional Change Guardrails to turn on for the hosted zone". Accelerated recovery, which
+//!   lets a caller "update DNS records in your public hosted zone even when the us-east-1
+//!   region is unavailable" (`UpdateHostedZoneFeatures`), is a feature such a zone comes to
+//!   have once a features request has configured it, so a zone no request has configured
+//!   reports no status of it;
 //! * a PRIVATE zone is "visible only in the VPCs that you specify"
 //!   (`HostedZoneConfig$PrivateZone`): the feature documented FOR such a zone is public DNS
 //!   fallback, "supported only for private hosted zones"
@@ -41,8 +43,7 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::change_history::{
     CHANGE_HISTORY_DISABLED, CHANGE_HISTORY_ENABLED,
 };
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
-    ACCELERATED_RECOVERY_DISABLED, CHANGE_GUARDRAIL_ENABLED, PUBLIC_DNS_FALLBACK_DISABLED,
-    PUBLIC_DNS_FALLBACK_ENABLED,
+    CHANGE_GUARDRAIL_ENABLED, PUBLIC_DNS_FALLBACK_DISABLED, PUBLIC_DNS_FALLBACK_ENABLED,
 };
 
 // The published guardrail set and the readers come from the sibling hosted-zone suites, so
@@ -152,7 +153,7 @@ fn rows() -> [Row; 6] {
             vpc: None,
             fallback: false,
             requested: &[],
-            accelerated: Some(ACCELERATED_RECOVERY_DISABLED),
+            accelerated: None,
             fallback_status: None,
             history: Some(CHANGE_HISTORY_DISABLED),
         },
@@ -164,7 +165,7 @@ fn rows() -> [Row; 6] {
             vpc: None,
             fallback: false,
             requested: &[CONFIGURABLE_GUARDRAIL],
-            accelerated: Some(ACCELERATED_RECOVERY_DISABLED),
+            accelerated: None,
             fallback_status: None,
             history: Some(CHANGE_HISTORY_DISABLED),
         },
@@ -177,7 +178,7 @@ fn rows() -> [Row; 6] {
             vpc: None,
             fallback: false,
             requested: &[],
-            accelerated: Some(ACCELERATED_RECOVERY_DISABLED),
+            accelerated: None,
             fallback_status: None,
             history: Some(CHANGE_HISTORY_ENABLED),
         },

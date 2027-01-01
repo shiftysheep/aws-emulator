@@ -108,13 +108,25 @@ pub fn mint_load_balancer<Eng: ::std::marker::Send + ::std::marker::Sync + 'stat
         .name_to_lb_arn
         .insert(candidate.name.clone(), candidate.arn.clone());
     let arn = candidate.arn.clone();
+    // The values this load balancer is PUBLISHED at, read off the record before it is stored:
+    // what a client is handed, the name kept beside it, and the address this emulator serves it
+    // at ([`super::LoadBalancerEndpoint::announce_published_addresses`]).
+    let published_at: Vec<String> = vec![
+        candidate.dns_name.clone(),
+        candidate.published_host.clone(),
+        candidate.served_authority.clone(),
+    ];
     store.load_balancers.insert(arn.clone(), candidate);
     // The socket now has a load balancer to serve, and its handle is held for as long as that
     // load balancer is: dropping it closes the port. The address it answers on was recorded as
     // one this emulator serves when the socket was opened, so a client of the emulator's own
     // that dials exactly what the control plane answered reaches this load balancer.
-    if let Some(endpoint) = endpoint {
+    if let Some(mut endpoint) = endpoint {
         endpoint.serves(&arn);
+        // And WHICH SERVICE answers at each published value is recorded beside it, so another
+        // service's data plane does not read its own resource out of the path of a request that
+        // was addressed to this load balancer.
+        endpoint.announce_published_addresses(engine, &published_at);
         store.load_balancer_endpoints.insert(arn.clone(), endpoint);
     }
     arn

@@ -74,6 +74,7 @@
 pub mod authorization;
 pub mod constraint_clauses;
 pub mod decimal_floats;
+pub mod element_constraint_sets;
 pub mod enum_value_sets;
 pub mod malformed_input;
 pub mod query_error_envelope;

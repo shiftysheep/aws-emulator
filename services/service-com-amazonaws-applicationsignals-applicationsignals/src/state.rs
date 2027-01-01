@@ -3011,16 +3011,21 @@ pub fn same_exclusion_window(left: &ExclusionWindow, right: &ExclusionWindow) ->
 // =============================================================================
 
 /// The ONE sentence every time-ranged read of this service refuses a period that does not run
-/// forwards with: fixed text, naming neither instant.
+/// forwards with: the two instants it was asked for, each printed as a calendar date in UTC,
+/// around the requirement they broke.
 ///
-/// A requested period is refused for the RELATION between its bounds, and that relation is
-/// the whole of what the refusal states: the two instants are values the caller itself sent,
-/// so the message carries nothing of them — every such refusal of this service reads
-/// identically whichever period was asked for, and a client matching on the sentence matches
-/// on all of them. It is also the half a refusal of this service never states anywhere else:
-/// a clause names the member and the requirement and nothing of the value that was rejected
-/// ([`constraint_clause`]).
-pub const PERIOD_DOES_NOT_RUN_FORWARDS: &str = "Start time cannot be later than the end time";
+/// The fixed halves are `Invalid start time `, ` and end time ` and
+/// ` provided: start time must be before end time`; the variable halves are the period's own
+/// bounds, printed the way a Java-based validation layer prints a `Date`
+/// (`Sun Sep 06 02:00:00 UTC 2026` — [`::service_common::validation::printed_instant`], the
+/// one home for that rendering), so a client reads back the period it asked about. The
+/// requirement is stated STRICTLY — `must be before` — which is the relation
+/// [`time_range_refusal`] tests.
+fn period_does_not_run_forwards(start_time: &DateTime, end_time: &DateTime) -> String {
+    let start = ::service_common::validation::printed_instant(start_time);
+    let end = ::service_common::validation::printed_instant(end_time);
+    format!("Invalid start time {start} and end time {end} provided: start time must be before end time")
+}
 
 /// The refusal a `StartTime`/`EndTime` pair earns, or `None` when the range is one this
 /// service serves.
@@ -3028,7 +3033,7 @@ pub const PERIOD_DOES_NOT_RUN_FORWARDS: &str = "Start time cannot be later than 
 /// Every operation that takes the pair documents it as a period to report over
 /// (`smithy_query(query="operation", operation="GetService")`: both members `@required`),
 /// and a period runs forwards: the real service refuses one that does not with
-/// `ValidationException` and the one sentence above ([`PERIOD_DOES_NOT_RUN_FORWARDS`]).
+/// `ValidationException` and the one sentence above ([`period_does_not_run_forwards`]).
 ///
 /// The comparison is STRICT: a window whose start equals its end spans no time at all, so it
 /// is refused like an inverted one rather than reporting over an empty period. It is made on
@@ -3038,7 +3043,7 @@ pub fn time_range_refusal(start_time: &DateTime, end_time: &DateTime) -> Option<
     if instant_nanos(start_time) < instant_nanos(end_time) {
         return None;
     }
-    Some(PERIOD_DOES_NOT_RUN_FORWARDS.to_string())
+    Some(period_does_not_run_forwards(start_time, end_time))
 }
 
 // =============================================================================

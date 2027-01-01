@@ -5,8 +5,9 @@
 //!
 //! The rule under test: a value whose modelled shape is `Arn` is judged on the
 //! ARN's SHAPE alone — the fields a Signer ARN carries (`arn`, a partition, the
-//! `signer` service, a region, an account) plus the resource form of the kind of
-//! resource the member names, each segment present and carrying no further
+//! `signer` service, a region field the ARN format leaves omissible, an account)
+//! plus the resource form of the kind of
+//! resource the member names, each segment of that form present and carrying no further
 //! `/`-separated part — and never against the length or the character class the
 //! model places on the MEMBER that carries the same identifier directly
 //! (`ProfileName` is `@length(2, 64)` / `^[a-zA-Z0-9_]{2,}$` and `ProfileVersion`
@@ -30,7 +31,8 @@
 //! constraints, is answered 200 with `revokedEntities` present and empty — the
 //! operation models no not-found channel, so a well-formed ARN naming a resource
 //! this endpoint holds nothing for is an entity that is simply not revoked. Its
-//! rows walk the ARN's partition, region and account and its length inside `Arn`'s
+//! rows walk the ARN's partition, region (the empty field included) and account and its
+//! length inside `Arn`'s
 //! modelled band (the 2048-byte ceiling included), plus how many entries
 //! `certificateHashes` carries.
 
@@ -92,6 +94,12 @@ impl Answer {
     /// The modelled `code` member, or the empty string when there is none.
     fn code(&self) -> &str {
         self.body["code"].as_str().unwrap_or_default()
+    }
+
+    /// Whether the body carries a `code` member at all — the question a refusal of the
+    /// revocation read is held to, which a present-but-empty member must not satisfy.
+    fn carries_a_code(&self) -> bool {
+        self.body.get("code").is_some()
     }
 
     /// The modelled `message` member, or the empty string when there is none.
@@ -528,6 +536,18 @@ async fn a_well_formed_read_of_an_endpoint_holding_nothing_is_answered() {
             hashes(1),
         ),
         (
+            // The ARN format leaves the REGION field omissible, so an ARN carrying
+            // the separator and nothing between it is ARN-shaped too — and names a
+            // resource of no region, which this endpoint holds nothing for.
+            "ARNs whose region field is empty",
+            format!("arn:aws:signer::{ACCOUNT_ID}:/signing-profiles/Some_Profile/aaaaaaaaaa"),
+            format!(
+                "arn:aws:signer::{ACCOUNT_ID}:/signing-jobs/\
+                 11111111-2222-3333-4444-555555555555"
+            ),
+            hashes(1),
+        ),
+        (
             "ARNs of exactly the modelled 2048-byte ceiling",
             profile_version_arn_of_length(ARN_MAX_LENGTH),
             job_arn_of_length(ARN_MAX_LENGTH),
@@ -584,7 +604,6 @@ async fn a_value_that_is_not_arn_shaped_is_still_refused() {
         format!("arn:aws:signer:{REGION}:{ACCOUNT_ID}:/signing-profiles/Name/aaaaaaaaaa/more");
     let no_version = format!("arn:aws:signer:{REGION}:{ACCOUNT_ID}:/signing-profiles/Name");
     let other_service = format!("arn:aws:lambda:{REGION}:{ACCOUNT_ID}:function:not-signer");
-    let no_region = format!("arn:aws:signer::{ACCOUNT_ID}:/signing-profiles/Name/aaaaaaaaaa");
     let empty_job_id = format!("arn:aws:signer:{REGION}:{ACCOUNT_ID}:/signing-jobs/");
     let job_extra_segment =
         format!("arn:aws:signer:{REGION}:{ACCOUNT_ID}:/signing-jobs/one/two");
@@ -621,11 +640,6 @@ async fn a_value_that_is_not_arn_shaped_is_still_refused() {
             &other_service,
         ),
         (
-            "a profileVersionArn carrying no region",
-            "profileVersionArn",
-            &no_region,
-        ),
-        (
             "a jobArn whose id segment is empty",
             "jobArn",
             &empty_job_id,
@@ -655,10 +669,10 @@ async fn a_value_that_is_not_arn_shaped_is_still_refused() {
             "case {case:?}: expected a ValidationException, got {:?}",
             answer.body
         );
-        assert_eq!(
-            answer.code(),
-            "ValidationException",
-            "case {case:?}: expected the modelled code, got {:?}",
+        assert!(
+            !answer.carries_a_code(),
+            "case {case:?}: this read's refusals carry message alone, so the body states no \
+             code member at all, got {:?}",
             answer.body
         );
         assert_eq!(

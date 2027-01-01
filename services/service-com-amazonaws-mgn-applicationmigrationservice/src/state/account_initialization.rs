@@ -15,8 +15,8 @@
 //! [`super::VALIDATION_OTHER`]) whose sentence names which of them could not be created.
 //!
 //! What that record GATES is a different question, answered in
-//! [`super::InitializedAccounts`]: that set comes up holding the account this emulator
-//! serves, which the service is initialized in, so every OTHER account answers the modelled
+//! [`super::InitializedAccounts`]: that set comes up holding the ONE account this emulator
+//! presents credentials for, so every OTHER account answers the modelled
 //! `UninitializedAccountException` from its gated operations until an initialization records
 //! it, and a refused attempt leaves it answering that refusal because it records nothing.
 //!

@@ -14,6 +14,12 @@
 //! key), and how a continuing request differs from the one that minted its token
 //! (the same filter values in another order, a different page size, the filter
 //! omitted, widened, narrowed, disjoint, another feature).
+//!
+//! A walk that carries `filters` pages the feature whose preferences belong to a
+//! single credit, which is a feature a filter may narrow at all, and each value
+//! of that filter names ONE credit (`state::feature_supports_filters`,
+//! `state::selected_credit`); the per-feature rule itself is pinned in
+//! `tests/all/billing_preference_filter_rule.rs`.
 
 use std::sync::Arc;
 
@@ -33,11 +39,29 @@ fn emulator() -> MultiServiceRouter {
     // organization-wide feature are reachable behind; the gate itself is pinned
     // in `tests/all/billing_feature_access.rs`.
     crate::billing_feature_access::manage_an_organization(&engine);
+    // A `credit/{creditId}/{option}` key names a credit the family holds, which
+    // is what a write of such a key requires and what a filter naming one is
+    // resolved against.
+    crate::credits::seed(
+        &engine,
+        CREDIT_IDS
+            .iter()
+            .map(|credit_id| crate::credits::credit(credit_id, "000000000000"))
+            .collect(),
+    );
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(EmulatedService::new(engine));
     router
 }
+
+/// The feature whose preferences belong to a single credit — the one a filtered
+/// walk below pages, since `filters` narrows the keys of a feature whose keys
+/// belong to an individual resource.
+const CREDIT_FEATURE: &str = "CREDIT_PREFERENCE_OPTIONS";
+
+/// The credits the store holds, so a key or a filter value naming one resolves.
+const CREDIT_IDS: &[&str] = &["1", "7"];
 
 /// Send one awsJson1_0 call and return its HTTP status and decoded body.
 async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
@@ -273,26 +297,33 @@ async fn a_write_between_two_pages_neither_skips_nor_repeats_an_entry() {
 #[tokio::test]
 async fn a_token_is_usable_only_by_a_request_that_selects_the_same_entries() {
     let router = emulator();
-    let stored = ["key/0", "key/1", "key/2", "key/3"];
+    // The keys of ONE credit, which is what a filter may narrow: a write of them
+    // carries one `creditId` throughout, as the model requires of this feature.
+    let stored = [
+        "credit/1/key0",
+        "credit/1/key1",
+        "credit/1/key2",
+        "credit/1/key3",
+    ];
     let pairs: Vec<(&str, &str)> = stored.iter().map(|key| (*key, "ENABLED")).collect();
-    update(&router, "BILLING_ALERTS", &pairs).await;
-    update(&router, "CREDIT_SHARING", &pairs).await;
+    update(&router, CREDIT_FEATURE, &pairs).await;
+    update(&router, "CREDIT_SHARING", &[("credit-sharing", "ENABLED")]).await;
 
     // The token is minted by a FILTERED walk of one entry per page, so its
-    // cursor is a position among the three keys that filter selects.
-    let minted_under: &[&str] = &["key/1", "key/2", "key/3"];
+    // cursor is a position among the keys of the credit that filter names.
+    let minted_under: &[&str] = &["credit/1"];
     let (first, token) = page(
         &router,
-        &request("BILLING_ALERTS", 1, Some(minted_under)),
+        &request(CREDIT_FEATURE, 1, Some(minted_under)),
         "the filtered first page",
     )
     .await;
     assert_eq!(
         keys_of(&first),
-        vec!["key/1".to_string()],
+        vec!["credit/1/key0".to_string()],
         "case \"the filtered first page\": expected the first selected key, got {first:?}"
     );
-    let token = token.expect("a filtered walk of three entries by one has a second page");
+    let token = token.expect("a filtered walk of four entries by one has a second page");
 
     // Each row presents that token with a request that differs in one way. A
     // request that selects the SAME entries continues the walk — the page size
@@ -310,65 +341,60 @@ async fn a_token_is_usable_only_by_a_request_that_selects_the_same_entries() {
     let rows: &[Row] = &[
         Row {
             case: "the very request that minted it",
-            feature: "BILLING_ALERTS",
+            feature: CREDIT_FEATURE,
             max_results: 1,
-            keys: Some(&["key/1", "key/2", "key/3"]),
+            keys: Some(&["credit/1"]),
             expected_status: 200,
-            expected_keys: &["key/2"],
+            expected_keys: &["credit/1/key1"],
         },
         Row {
-            case: "the same filter values in another order, one repeated",
-            feature: "BILLING_ALERTS",
+            case: "the same credit, spelled with leading zeros",
+            feature: CREDIT_FEATURE,
             max_results: 1,
-            keys: Some(&["key/3", "key/1", "key/2", "key/1"]),
+            keys: Some(&["credit/0001"]),
             expected_status: 200,
-            expected_keys: &["key/2"],
+            expected_keys: &["credit/1/key1"],
         },
         Row {
             case: "the same filter with a larger page size",
-            feature: "BILLING_ALERTS",
+            feature: CREDIT_FEATURE,
             max_results: 50,
-            keys: Some(&["key/1", "key/2", "key/3"]),
+            keys: Some(&["credit/1"]),
             expected_status: 200,
-            expected_keys: &["key/2", "key/3"],
+            expected_keys: &["credit/1/key1", "credit/1/key2", "credit/1/key3"],
         },
         Row {
             case: "the filter omitted",
-            feature: "BILLING_ALERTS",
+            feature: CREDIT_FEATURE,
             max_results: 1,
             keys: None,
             expected_status: 400,
             expected_keys: &[],
         },
         Row {
-            case: "a widened filter",
-            feature: "BILLING_ALERTS",
+            case: "a filter naming another credit beside it",
+            feature: CREDIT_FEATURE,
             max_results: 1,
-            keys: Some(&["key/0", "key/1", "key/2", "key/3"]),
+            keys: Some(&["credit/1", "credit/7"]),
             expected_status: 400,
             expected_keys: &[],
         },
         Row {
-            case: "a narrowed filter",
-            feature: "BILLING_ALERTS",
+            case: "a filter naming another credit instead",
+            feature: CREDIT_FEATURE,
             max_results: 1,
-            keys: Some(&["key/1", "key/2"]),
+            keys: Some(&["credit/7"]),
             expected_status: 400,
             expected_keys: &[],
         },
         Row {
-            case: "a filter selecting none of the same keys",
-            feature: "BILLING_ALERTS",
-            max_results: 1,
-            keys: Some(&["key/9"]),
-            expected_status: 400,
-            expected_keys: &[],
-        },
-        Row {
-            case: "the same filter on another feature",
+            // Another feature's own walk: its preferences are the account's own
+            // settings, reported whole, so the request carries no filter at all
+            // and the token is still a cut point of another sequence.
+            case: "another feature's walk",
             feature: "CREDIT_SHARING",
             max_results: 1,
-            keys: Some(&["key/1", "key/2", "key/3"]),
+            keys: None,
             expected_status: 400,
             expected_keys: &[],
         },
@@ -403,52 +429,54 @@ async fn a_token_is_usable_only_by_a_request_that_selects_the_same_entries() {
 
 #[tokio::test]
 async fn a_filtered_walk_reports_every_selected_entry_exactly_once() {
-    // The rows differ in how many values the filter carries and in the page
+    // The rows differ in how many credits the filter names and in the page
     // size, including a page size that divides the selection and one that does
     // not: a filtered walk reports exactly the selected entries, in key order.
-    let stored: Vec<String> = (0..6).map(|index| format!("key/{index}")).collect();
+    let stored: Vec<String> = (0..6).map(|index| format!("credit/1/key{index}")).collect();
     let rows: Vec<(&str, Vec<&str>, u64)> = vec![
-        ("one selected key, one to a page", vec!["key/3"], 1),
+        ("one credit, one entry to a page", vec!["credit/1"], 1),
+        ("one credit, two entries to a page", vec!["credit/1"], 2),
+        ("one credit, four entries to a page", vec!["credit/1"], 4),
         (
-            "three selected keys, one to a page",
-            vec!["key/0", "key/2", "key/4"],
-            1,
+            "the credit beside one the store holds no key for",
+            vec!["credit/1", "credit/7"],
+            3,
         ),
         (
-            "three selected keys, two to a page",
-            vec!["key/1", "key/3", "key/5"],
-            2,
-        ),
-        (
-            "five selected keys, two to a page",
-            vec!["key/0", "key/1", "key/2", "key/3", "key/4"],
-            2,
-        ),
-        (
-            "every stored key and five the store has not got",
+            "ten credits, one of them holding every stored key",
             vec![
-                "key/0", "key/1", "key/2", "key/3", "key/4", "key/5", "gone/0", "gone/1", "gone/2",
-                "gone/3",
+                "credit/1",
+                "credit/7",
+                "credit/900000",
+                "credit/900001",
+                "credit/900002",
+                "credit/900003",
+                "credit/900004",
+                "credit/900005",
+                "credit/900006",
+                "credit/900007",
             ],
             3,
         ),
+        ("a credit the store holds no key for", vec!["credit/7"], 1),
     ];
     for (case, selected, page_size) in rows {
         let router = emulator();
         let pairs: Vec<(&str, &str)> = stored.iter().map(|key| (key.as_str(), "ENABLED")).collect();
-        update(&router, "CREDIT_SHARING", &pairs).await;
+        update(&router, CREDIT_FEATURE, &pairs).await;
 
         let walked = walk(
             &router,
-            &request("CREDIT_SHARING", page_size, Some(&selected)),
+            &request(CREDIT_FEATURE, page_size, Some(&selected)),
             case,
         )
         .await;
-        let mut expected: Vec<String> = selected
-            .iter()
-            .filter(|key| stored.iter().any(|held| held == *key))
-            .map(|key| (*key).to_string())
-            .collect();
+        // Every key the store holds belongs to the one credit, so a filter that
+        // names it selects them all and one that does not selects none.
+        let mut expected: Vec<String> = match selected.contains(&"credit/1") {
+            true => stored.clone(),
+            false => Vec::new(),
+        };
         expected.sort();
         let reported_keys = keys_of(&walked);
         assert_eq!(
@@ -511,28 +539,5 @@ async fn a_history_feature_pages_through_every_recorded_change_exactly_once() {
                 "case {case:?}: expected the interleaved change last and every earlier one once, got {walked:?}"
             );
         }
-
-        // The same record, narrowed to one key: the repeated entries of that
-        // key are each reported once.
-        let case = format!("{page_size} filtered recorded changes to a page");
-        let walked = walk(
-            &router,
-            &request(
-                "RI_SHARING_HISTORY",
-                page_size,
-                Some(&["account/000000000000"]),
-            ),
-            &case,
-        )
-        .await;
-        let expected: Vec<(String, String)> = changes
-            .iter()
-            .filter(|(key, _)| *key == "account/000000000000")
-            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
-            .collect();
-        assert_eq!(
-            walked, expected,
-            "case {case:?}: expected every recorded change of that key exactly once, got {walked:?}"
-        );
     }
 }

@@ -3,10 +3,20 @@
 //! @op DescribeRecommendationExportJobs
 //! "Describes recommendation export jobs created in the last seven days."
 //!
-//! A REPORT, not a write: the jobs an `Export*Recommendations` call created are read out
-//! of [`crate::state`], and a job's `JobStatus` is DERIVED from the instant it was created
-//! rather than stored, so reporting the status the clock has made due writes nothing
-//! ([`crate::state::ExportJob::status_at`]).
+//! A REPORT of the jobs an `Export*Recommendations` call created, read out of
+//! [`crate::state`]: a job's `JobStatus` is DERIVED from the instant it was created rather
+//! than stored ([`crate::state::ExportJob::status_at`]), so reporting the status the clock
+//! has made due writes nothing about the job itself, and two readers of one job can never
+//! disagree about where it has got to.
+//!
+//! The one change this read performs is the one the CLOCK had already made due at the instant
+//! of the call, owed whether or not anybody read the job: a job the clock has completed has
+//! its export objects delivered to the destination the job names, and a destination that will
+//! not take them fails the job ([`crate::state::export::write_due_exports`]) — so the job and
+//! its destination are reported in the one state. It is performed only on the way to an
+//! ANSWER: every refusal this operation decides — a malformed request, an account that is not
+//! opted in, a job id this Region reports no job for — is decided BEFORE it, so a request
+//! this operation refuses leaves both this store and the destination exactly as they were.
 //!
 //! ## Shape of an operation
 //!
@@ -271,54 +281,72 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = crate::state::now_secs();
 
+        // EVERY refusal this operation decides is decided over a snapshot of the store, BEFORE
+        // the delivery the clock owes is performed below, so a request this operation refuses
+        // leaves both this store and the export destinations exactly as they were.
+        {
+            let guard = state.lock();
+            if !guard.enrollment.is_opted_in() {
+                return Err(
+                    DescribeRecommendationExportJobsErrorModeled::OptInRequiredException(
+                        OptInRequiredException {
+                            message: Some(
+                                "The account is not opted in to Compute Optimizer.".to_string(),
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
+
+            // A named job this Region holds no reportable job for does not exist as far as
+            // this request is concerned, which is what `ResourceNotFoundException` says. What
+            // the delivery below changes about a job — the objects it still holds, and the
+            // `failureReason` a destination that would not take them leaves — changes neither
+            // the Region a job belongs to nor the window it falls in, so this refusal names
+            // the same job whichever side of that delivery it is decided on. The ids are
+            // gathered once and the named ones looked up in them, so what the refusal costs
+            // is not the product of the two lists' lengths.
+            let reportable_ids: ::std::collections::BTreeSet<&str> = guard
+                .export_jobs
+                .iter_in_order()
+                .filter(|job| is_reportable(job, &region, now))
+                .map(|job| job.job_id.as_str())
+                .collect();
+            if let Some(missing) = job_ids
+                .iter()
+                .find(|job_id| !reportable_ids.contains(job_id.as_str()))
+            {
+                return Err(
+                    DescribeRecommendationExportJobsErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: Some(format!(
+                                "A recommendation export job with the ID {missing} could not \
+                                 be found."
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
         // A job the clock has made `Complete` since the last call has its export objects
         // written now: the write is a change the clock had already made due at `now`, owed
         // whether or not anybody read the job, so performing it here reports the job and its
-        // destination in the one state. Nothing else about a job is written by this read.
+        // destination in the one state. Nothing else about a job is written by this read, and
+        // nothing at all is written by a request refused above.
         crate::state::export::write_due_exports(&*self.engine, now);
-
-        let guard = state.lock();
-        if !guard.enrollment.is_opted_in() {
-            return Err(
-                DescribeRecommendationExportJobsErrorModeled::OptInRequiredException(
-                    OptInRequiredException {
-                        message: Some(
-                            "The account is not opted in to Compute Optimizer.".to_string(),
-                        ),
-                    },
-                )
-                .into(),
-            );
-        }
 
         // "All export jobs created in the last seven days are returned if this parameter is
         // omitted" (`jobIds`): the window bounds what this operation can report at all, so
         // an older job is not reportable even when its id is named.
+        let guard = state.lock();
         let reportable: Vec<&crate::state::ExportJob> = guard
             .export_jobs
             .iter_in_order()
-            .filter(|job| job.region == region)
-            .filter(|job| job.is_reported_at(now))
+            .filter(|job| is_reportable(job, &region, now))
             .collect();
-
-        // A named job this Region holds no reportable job for does not exist as far as this
-        // request is concerned, which is what `ResourceNotFoundException` says.
-        if let Some(missing) = job_ids
-            .iter()
-            .find(|job_id| !reportable.iter().any(|job| &job.job_id == *job_id))
-        {
-            return Err(
-                DescribeRecommendationExportJobsErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(format!(
-                            "A recommendation export job with the ID {missing} could not be \
-                             found."
-                        )),
-                    },
-                )
-                .into(),
-            );
-        }
 
         // The jobs the request selects: those it named, that satisfy every filter. A member
         // the request omits selects nothing away. Each carries the BOUNDARY a page of this walk
@@ -367,6 +395,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             next_token,
         })
     }
+}
+
+/// Whether `job` is one this request reports at all: a job of the Region the request was
+/// signed for — Compute Optimizer is regional, so a reader reports that endpoint's jobs — that
+/// was created inside the seven-day window the operation "describes recommendation export jobs
+/// created in the last seven days" over.
+///
+/// The one definition of that membership, so the refusal for a job id this Region reports
+/// nothing for and the page that is reported cannot disagree about which jobs exist.
+fn is_reportable(job: &crate::state::ExportJob, region: &str, now: f64) -> bool {
+    job.region == region && job.is_reported_at(now)
 }
 
 /// The 400 `InvalidParameterValueException` this operation refuses a bad request with:

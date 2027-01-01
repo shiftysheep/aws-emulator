@@ -472,8 +472,8 @@ async fn a_table_listing_states_its_page_size_clause_before_its_cursor_clause() 
 /// gives a key of `TableArn`, length 1..1024).
 ///
 /// `quoted` is the map the clause states as the value it refused: the batched READ renders
-/// it as the JSON the request carried, the batched WRITE in the OBJECT rendering every clause
-/// about its own map carries (`request_shape_validation_classes` spans that rule).
+/// it as the JSON the request carried, the batched WRITE in the request-model rendering every
+/// clause about its own map carries (`request_shape_validation_classes` spans that rule).
 fn map_key_clause(quoted: Option<&str>) -> String {
     let value = match quoted {
         Some(rendered) => format!("Value '{rendered}' at"),
@@ -533,17 +533,16 @@ async fn a_request_items_key_that_addresses_no_table_is_refused_as_a_map_key() {
             "case {case:?}: a map key is no member of the request shape, got {stated:?}"
         );
 
+        let request_items =
+            json!({key.clone(): [{"PutRequest": {"Item": {"pk": {"S": "one"}}}}]});
         let (code, stated) = refusal(
             &router,
             case,
             "BatchWriteItem",
-            json!({"RequestItems": {key: [{"PutRequest": {"Item": {"pk": {"S": "one"}}}}]}}),
+            json!({"RequestItems": request_items.clone()}),
         )
         .await;
-        let written = format!(
-            "{{{}:[{{\"PutRequest\":{{\"Item\":{{\"pk\":{{\"S\":\"one\"}}}}}}}}]}}",
-            serde_json::Value::String(key.clone())
-        );
+        let written = crate::coral_value_rendering::write_request_items(&request_items);
         assert_eq!(
             (code.as_str(), stated.as_str()),
             (

@@ -34,8 +34,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
-    auto_scaling, auto_scaling_group_arn, create_cluster, ec2_element, ec2_form,
-    emulator_with_ec2, list, ok, poll_until, string, xml_element, SIGNED_REGION,
+    auto_scaling, auto_scaling_group_arn, create_cluster, describe_cluster_attachments, ec2_element,
+    ec2_form, emulator_with_ec2, list, ok, poll_until, string, xml_element, SIGNED_REGION,
 };
 
 /// The cluster every host below joins.
@@ -269,6 +269,17 @@ async fn a_registered_host_reports_the_capacity_provider_whose_group_launched_it
             ],
         }),
         case,
+    )
+    .await;
+
+    // The association the call above owes the cluster's attachments has to have LANDED before
+    // the cluster is mutated again: a cluster whose attachments are mid-update refuses the next
+    // such call, so this waits for the CONDITION rather than for a span.
+    poll_until(
+        case,
+        "the capacity-provider attachments update to land",
+        || describe_cluster_attachments(&router, CLUSTER, case),
+        |reported| reported["attachmentsStatus"] == json!("UPDATE_COMPLETE"),
     )
     .await;
 

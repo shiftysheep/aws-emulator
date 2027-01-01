@@ -59,8 +59,20 @@ const INVALID_RESOURCE: &str = "invalidResource";
 /// `bucketOwner` expects.
 const INSUFFICIENT_PERMISSIONS: &str = "insufficientPermissions";
 
-/// The media type the report object is stored under: it is a JSON document.
-const REPORT_MEDIA_TYPE: &str = "application/json";
+/// The media type the report object is stored under: it is a PDF document
+/// ([`super::execution_report_pdf`]).
+const REPORT_MEDIA_TYPE: &str = "application/pdf";
+
+/// What every execution report's object name begins with, after the configured prefix.
+const REPORT_NAME_PREFIX: &str = "ExecutionReport-";
+
+/// The extension the report object's name ends in: the document is a PDF.
+const REPORT_EXTENSION: &str = ".pdf";
+
+/// What separates a plan ARN's resource segment from the plan id inside it
+/// (`arn:aws:arc-region-switch::<account>:plan/<name>:<suffix>`, as `PlanArn`'s pattern
+/// spells it), which is where the report's name reads the plan id from.
+const PLAN_ARN_RESOURCE_PREFIX: &str = ":plan/";
 
 /// The optional scheme a `bucketPath` may spell the bucket with
 /// (`S3ReportOutputConfiguration$bucketPath` is `^(?:s3://)?[a-z0-9][a-z0-9-]{1,61}[a-z0-9](?:/[^/ ][^/]*)*/?$`,
@@ -161,7 +173,8 @@ impl PendingReport {
     }
 
     /// The bytes the report object is stored as: the document the finished record determined,
-    /// with the state CloudWatch holds for each alarm the plan associates read into it.
+    /// with the state CloudWatch holds for each alarm the plan associates read into it,
+    /// written as the PDF the report is delivered as.
     ///
     /// The states are read when the report is GENERATED, which is the instant the report is
     /// of; every other member is the record's, so nothing else can move between the
@@ -182,7 +195,9 @@ impl PendingReport {
         {
             *slot = alarm_documents(&self.alarms, &states);
         }
-        ::serde_json::to_vec(&document).unwrap_or_default()
+        super::execution_report_pdf::pdf_document(&super::execution_report_pdf::document_lines(
+            &document,
+        ))
     }
 
     /// Write the report and report what `generatedReportDetails` carries for it, or `None`
@@ -252,7 +267,10 @@ impl PendingReport {
         let answered = match write.send().await {
             Ok(_) => {
                 return Some(ReportOutput::s3ReportOutput(S3ReportOutput {
-                    s3_object_key: Some(key.to_string()),
+                    // The location the object store took the report at, as the full S3 URI
+                    // of the object: the bucket it went to is part of where the report IS,
+                    // so a caller reading this member reaches the object with it.
+                    s3_object_key: Some(object_uri(bucket, key)),
                 }))
             }
             Err(error) => error,
@@ -324,9 +342,50 @@ fn destination_of(
     };
     Destination::Object {
         bucket,
-        key: format!("{prefix}{}/{}.json", plan.name, execution.execution_id),
+        key: report_object_key(&prefix, plan, execution),
         owner: s3.bucket_owner.clone(),
     }
+}
+
+/// The URI an object the store took is reported at: the bucket and the key it is held
+/// under, in the one spelling an S3 location is written in.
+fn object_uri(bucket: &str, key: &str) -> String {
+    format!("{S3_SCHEME_PREFIX}{bucket}/{key}")
+}
+
+/// The key one execution's report is delivered under, below the configured prefix.
+///
+/// The name states WHOSE report it is, so one bucket can hold the reports of every plan of
+/// every account that writes into it: the account the plan belongs to, the plan id its ARN
+/// carries after its resource segment, and the execution's own id — whose Region and id are
+/// separated by a `/` ([`super::execution_id`]), which is a key separator, so it is carried
+/// as a hyphen and the whole name stays one object. The instant the run ended closes the
+/// name, so a key names one report of one execution.
+fn report_object_key(prefix: &str, plan: &Plan, execution: &StoredExecution) -> String {
+    let account = &plan.owner;
+    let plan_id = plan_id(&execution.plan_arn);
+    let run = execution.execution_id.replace('/', "-");
+    let ended = name_stamp(execution.end_time.or(Some(execution.start_time)));
+    format!("{prefix}{REPORT_NAME_PREFIX}{account}-{plan_id}-{run}-{ended}{REPORT_EXTENSION}")
+}
+
+/// The plan id a plan ARN carries: everything after its resource segment
+/// (`…:plan/<name>:<suffix>`), which is the name and the suffix that together address one
+/// plan. A value carrying no such segment is all id, so nothing of it is dropped from the
+/// name.
+fn plan_id(plan_arn: &str) -> &str {
+    plan_arn
+        .split_once(PLAN_ARN_RESOURCE_PREFIX)
+        .map_or(plan_arn, |(_, plan_id)| plan_id)
+}
+
+/// One instant as an object name carries it: the RFC 3339 rendering of the timestamp the API
+/// reports, with the punctuation a date and a time are spelled with left out so the name is
+/// one word.
+fn name_stamp(at: Option<DateTime>) -> String {
+    at.and_then(|at| at.fmt(Format::DateTime).ok())
+        .unwrap_or_default()
+        .replace([':', '-'], "")
 }
 
 /// The bucket a `bucketPath` names and the key prefix under it — ending in `/` when there
@@ -623,11 +682,12 @@ mod tests {
         }
     }
 
-    /// RULE: the object key a usable destination resolves to is the configured prefix, the
-    /// plan's name and the execution's id, so two executions of one plan never write one
-    /// object.
+    /// RULE: the object key a usable destination resolves to is the configured prefix
+    /// followed by a name stating whose report it is — the account, the plan id the ARN
+    /// carries and the execution id, with its key separator carried as a hyphen — and the
+    /// PDF extension, so two executions of one plan never write one object.
     #[test]
-    fn the_object_key_names_the_plan_and_the_execution() {
+    fn the_object_key_names_the_account_the_plan_and_the_execution() {
         let plan = plan_with(Some(s3_configuration(
             Some("reports-bucket/region-switch"),
             Some("000000000000"),
@@ -648,6 +708,13 @@ mod tests {
                             Some("000000000000"),
                             "expected the configured bucket owner, got {owner:?}"
                         );
+                        // The URI a caller reads the report back at names the bucket too.
+                        let uri = object_uri(&bucket, &key);
+                        assert_eq!(
+                            uri,
+                            format!("s3://reports-bucket/{key}"),
+                            "expected the key reported as an s3 URI, got {uri:?}"
+                        );
                         key
                     }
                     other => panic!("expected a usable destination, got {other:?}"),
@@ -657,11 +724,41 @@ mod tests {
         assert_eq!(
             keys,
             vec![
-                "region-switch/Switch/us-west-2/0123456789abcdef.json".to_string(),
-                "region-switch/Switch/us-east-1/fedcba9876543210.json".to_string(),
+                "region-switch/ExecutionReport-000000000000-Switch:abc123-us-west-2-\
+                 0123456789abcdef-20231114T221322Z.pdf"
+                    .to_string(),
+                "region-switch/ExecutionReport-000000000000-Switch:abc123-us-east-1-\
+                 fedcba9876543210-20231114T221322Z.pdf"
+                    .to_string(),
             ],
             "expected one key per execution under the configured prefix, got {keys:?}"
         );
+    }
+
+    /// RULE: the plan id in a report's name is what the plan ARN carries after its resource
+    /// segment; a value that is no plan ARN is all id, so nothing of it is dropped.
+    #[test]
+    fn the_name_carries_the_plan_id_the_arn_carries() {
+        let cases = [
+            (
+                "a plan ARN",
+                "arn:aws:arc-region-switch::000000000000:plan/Switch:abc123",
+                "Switch:abc123",
+            ),
+            (
+                "a plan ARN in another partition",
+                "arn:aws-us-gov:arc-region-switch::000000000000:plan/orders-eu:zz9900",
+                "orders-eu:zz9900",
+            ),
+            ("a value that is no ARN", "Switch", "Switch"),
+        ];
+        for (case, plan_arn, expected) in cases {
+            let read = plan_id(plan_arn);
+            assert_eq!(
+                read, expected,
+                "case {case:?}: expected the plan id {expected:?}, got {read:?}"
+            );
+        }
     }
 
     /// RULE: the document is built from the record, so it carries the execution's own state,

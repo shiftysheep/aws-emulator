@@ -51,31 +51,41 @@
 //! declares `@timestampFormat("date-time")`, so each one is an RFC 3339 STRING on the wire
 //! rather than the epoch-seconds number `restJson1` defaults to. See the method below.
 //!
-//! Around that envelope sit two more wrappers every routable request goes through:
-//! [`addressed_resource`], where a request whose URI addresses a resource by an identifier
-//! the model's pattern for it cannot admit is refused on its address with the
-//! `ValidationException` those operations model; and [`enforced_bounds`], where a request
-//! carrying a value outside a bound this service enforces ITSELF — a listing's page size,
-//! a monitor's health-event percentages — is refused with that operation's own modelled
-//! `ValidationException` rather than reaching a boundary walk that cannot word it.
+//! Around that envelope sit the wrappers every routable request goes through:
+//! [`addressed_resource`], where a request whose URI addresses a resource by an identifier no
+//! resource of this service could carry is refused on its address with the exception the
+//! operations reached through that URI model; [`missing_query_parameter`], where a request
+//! naming no value for a parameter its operation requires in the query string is refused as
+//! the incomplete request it is; [`removed_tag_keys`], where a request naming keys for removal
+//! the model does not admit is reported in the resource-tagging layer's own constraint report;
+//! and [`enforced_bounds`], where a request carrying a value outside a bound this service
+//! enforces ITSELF — a listing's page size, a monitor's health-event percentages — is refused
+//! with that operation's own modelled `ValidationException` rather than reaching a boundary
+//! walk that cannot word it.
 //!
 //! One seam more, [`override_routing_error`](Service::override_routing_error), answers the
 //! request whose route the framework's own lookup withholds because a `@required` query
 //! parameter is absent from it ([`missing_query_parameter`]): that request addresses the
 //! route its model binds, so it is refused as the incomplete request it is rather than
-//! reported as an operation nobody has written.
+//! reported as an operation nobody has written. The same refusal sits in the wrapper chain
+//! above, for the request that names such a parameter with no value at all: that lookup reads
+//! a required binding by name, so that request resolves its route and has to be refused ahead
+//! of the walk instead.
 //!
 //! `GetQueryResults` is served through one more wrapper around those
 //! ([`query_repository_body`]), for the one member of its answer no schema-driven
 //! serializer can leave out: the `Data` member of a query repository that holds no rows.
 
+pub mod addressed_health_event;
 pub mod addressed_internet_event;
 pub mod addressed_monitor;
 pub mod addressed_resource;
+pub mod addressed_tagged_resource;
 pub mod enforced_bounds;
 pub mod error_code;
 pub mod missing_query_parameter;
 pub mod query_repository_body;
+pub mod removed_tag_keys;
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
@@ -176,15 +186,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // One failure of this class is NOT worded here, because this seam cannot see which
         // part of the request failed: an identifier the request URI ADDRESSES a resource
-        // by, which [`addressed_resource`] answers with the modelled `ValidationException`
-        // ahead of this seam. A name carried in the request BODY (`CreateMonitor`'s) is a
-        // value of the body, so it is this refusal.
+        // by, which [`addressed_resource`] answers ahead of this seam with the exception the
+        // operations reached through that URI model. A name carried in the request BODY
+        // (`CreateMonitor`'s) is a value of the body, so it is this refusal.
         //
         // For the same reason, the bounds this service enforces ITSELF — a listing's page
         // size and a monitor's health-event percentages — are refused ahead of this seam,
         // with the operation's own modelled `ValidationException` and the sentence Internet
         // Monitor states for that bound ([`enforced_bounds`]); a value outside the range the
-        // MODEL publishes is still the refusal worded here.
+        // MODEL publishes is still the refusal worded here, except where a layer in front of
+        // this service reports it in its own words — the keys a tag removal names, which the
+        // resource-tagging layer reports at its own member in AWS's counted constraint report
+        // ([`removed_tag_keys`], also ahead of this seam, because such a report quotes the
+        // keys the REQUEST named).
         match refusal {
             Refusal::Invalid(_) => Some(Refused {
                 code: "BadRequestException".to_string(),

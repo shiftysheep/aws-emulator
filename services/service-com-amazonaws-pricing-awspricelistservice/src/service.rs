@@ -35,6 +35,12 @@
 //!   body). The default returns `None`, keeping the entry's protocol-correct
 //!   rendering. Return `Some(resp)` to reword it if desired.
 //!
+//! Beside those seams, [`authorization`] holds the IAM decision every operation of this
+//! service takes before it reads the catalog: whether the calling principal's identity-based
+//! policies allow `pricing:<OperationName>`. It lives here, once, rather than in the
+//! handlers — each of them only asks it — because authorization is a property of the REQUEST
+//! rather than of any one operation.
+//!
 //! The model-derived half of this service — its identity, wire protocol, routing
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
@@ -45,8 +51,10 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+pub mod authorization;
 mod enum_value_set;
 mod error_message_member;
+pub mod price_list_file;
 mod stated_error_bodies;
 
 pub use enum_value_set::enumerated_value_refusal;
@@ -67,6 +75,11 @@ const INVALID_PARAMETER_EXCEPTION: &str = "InvalidParameterException";
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The surface that answers at the addresses `GetPriceListFileUrl` publishes: the
+    /// published offer-file tree, served at this service's own endpoint
+    /// ([`price_list_file`]). An operation rather than a routing-error answer, so the
+    /// framework is told it is served unsigned and its render runs off the async runtime.
+    price_list_files: price_list_file::PriceListFileDownload,
     /// The same modelled operations the generated table holds, each wrapped so that the
     /// error bodies it answers with are the ones this service answers with
     /// ([`stated_error_bodies`]). Keyed by the routing key the protocol resolves — the key
@@ -82,6 +95,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             stated_error_bodies: stated_error_bodies::stated_error_bodies(&engine),
+            price_list_files: price_list_file::PriceListFileDownload::new(Arc::clone(&engine)),
             entry: crate::ServiceDefinition::new(engine),
         }
     }
@@ -99,16 +113,37 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // Claim a request whose resolved route key is this service's signing
         // name. Edit this for anything the model does not express — a signing
         // name shared by several services, or access-key-id-based routing.
-        match smithy_server_runtime::resolve_route_key(parts) {
-            Some(key) => key == self.entry.identity().signing_name(),
-            None => false,
+        if let Some(key) = smithy_server_runtime::resolve_route_key(parts) {
+            if key == self.entry.identity().signing_name() {
+                return true;
+            }
         }
+        // And a fetch of the published offer-file tree, which is where the Price List API
+        // serves the files `GetPriceListFileUrl` hands out the addresses of. Such a fetch
+        // carries no credential and names no modelled operation — it is made by whatever
+        // client, browser or probe holds the URL — so no routing key of this awsJson
+        // service resolves for it, and without this claim the router answers
+        // `404 UnknownService` for an address this very service published. See
+        // [`price_list_file`].
+        price_list_file::claimed(parts)
     }
 
     fn override_operation(
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
+        // The one address this service serves that no modelled operation describes: a
+        // price-list FILE of the published offer-file tree, whose URL `GetPriceListFileUrl`
+        // hands its caller. Served here, as an operation, rather than out of the
+        // routing-error seam, for two reasons: the framework is TOLD the surface is served
+        // unsigned (`auth_schemes` answers the empty set, which is how AWS serves these bulk
+        // files) instead of being bypassed, and an operation's `run` is async, so the render
+        // runs on a blocking worker rather than on the async runtime. Only a path the catalog
+        // PUBLISHES is accepted, and a target carrying a dot segment is refused, both decided
+        // before the request is routed here ([`price_list_file`]).
+        if self.price_list_files.serves(req) {
+            return Some(&self.price_list_files);
+        }
         // NOT a re-route: the key is the one the generated table's own protocol resolves,
         // and the operation it names is the one served — wrapped so that every error body
         // reports its text in the member this model declares ([`error_message_member`]).
@@ -144,15 +179,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // restatement below needs, which declines exactly what that call declines.
         //
         // The VALUE half of a clause is restored before this seam is reached, around the
-        // operation ([`super::stated_error_bodies`]): this seam is handed the violations
-        // alone, so neither the whole value the framework elided nor the collection it
-        // summarised can be recovered here.
+        // operation ([`super::stated_error_bodies`]), so the value a clause carries is the one
+        // the request sent — which is what lets the enumerated screen below tell the service's
+        // own validator's refusal from the API's. What cannot be recovered here is what that
+        // restoration does not reach: a collection the framework summarised by its SIZE.
         //
-        // The one thing restated BEFORE that call is the value set an enumerated member's
-        // clause quotes, which this service states as it publishes it rather than as the
-        // model declares it ([`enum_value_set`], which holds only this service's data and
-        // defers the restatement itself to the same shared home). The check is untouched
-        // there too: only the quoting moves.
+        // The one refusal NOT worded through that call is the second screen an ENUMERATED
+        // member carries: a value the service's own request validator ADMITS and the API does
+        // not publish is refused by the API's own parameter validation, in its own sentence
+        // rather than in a constraint clause ([`enum_value_set`], which holds both sets and
+        // the parameter the API names the member by). A value outside the stated set is the
+        // boundary's own refusal and keeps the envelope below, with that stated set quoted in
+        // it. Answered first, because it replaces the whole sentence rather than a clause
+        // inside it.
         //
         // The ORDER the clauses of ONE member are stated in is this service's as well, and
         // it is not the order the walk collected them in: the EXPRESSION a value had to
@@ -165,6 +204,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         let Refusal::Invalid(violations) = refusal else {
             return None;
         };
+        if let Some(stated) = violations.iter().find_map(enum_value_set::stated_refusal) {
+            return Some(Refused {
+                code: INVALID_PARAMETER_EXCEPTION.to_string(),
+                message: stated,
+            });
+        }
         let restated: Vec<smithy_server_runtime::Violation> = violations
             .iter()
             .map(enum_value_set::as_this_service_states_it)
@@ -192,8 +237,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // default for this service's envelope (query -> 400 InvalidAction text/xml,
         // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501). Return `Some(resp)` to
         // word that routing failure in your own envelope instead.
-        let _ = req;
-        None
+        //
+        // A fetch of the published offer-file tree that names no file the catalog publishes
+        // reaches here, because `override_operation` accepts only a published path: it is a
+        // 404 for that path and nothing else, read with no state touched beyond the
+        // published-set check that already declined it ([`price_list_file::refusal`]). Every
+        // request that addresses no part of that tree is answered `None`, which keeps the
+        // protocol-correct default for this service's envelope.
+        self.price_list_files.refusal(req)
     }
 
     fn override_framework_error(
@@ -208,5 +259,148 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // consume it on `None`.
         let _ = error;
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::OFFER_FILE_TREE_SEGMENT;
+
+    /// This service, over its own seeded catalog.
+    fn service() -> EmulatedService<::engine::InMemoryEngine> {
+        EmulatedService::new(Arc::new(::engine::InMemoryEngine::new()))
+    }
+
+    /// One fetch, as a client holding a published URL sends one: no credential, no target
+    /// header, no modelled operation named.
+    fn fetch(method: &str, path: &str) -> aws_smithy_runtime_api::http::Request {
+        let mut req = aws_smithy_runtime_api::http::Request::new(
+            ::aws_smithy_types::body::SdkBody::empty(),
+        );
+        req.set_uri(path.to_string()).expect("the test URI is valid");
+        req.set_method(method).expect("the test method is valid");
+        req
+    }
+
+    /// One published path of the seeded catalog.
+    fn a_published_path() -> String {
+        let state = ::engine::InMemoryEngine::new().state::<crate::state::PricingState>();
+        let path = state
+            .lock()
+            .price_lists
+            .values()
+            .find_map(|record| record.file_paths.values().next().cloned());
+        path.expect("the seeded catalog publishes price-list files")
+    }
+
+    /// RULE: at THIS boundary — the seams the router actually calls — a fetch is routed to
+    /// the file surface only when it names a price-list file the catalog PUBLISHES, and
+    /// every other target inside the published tree is refused with 404 rather than served.
+    ///
+    /// The rows span what the rule generalises over: a published file and the absolute-form
+    /// target an HTTP/2 or SDK-built request carries it in, a target carrying a parent
+    /// segment, an identifier the catalog publishes nothing for, the tree's own root, and the
+    /// modelled control-plane route this awsJson service is called on.
+    #[test]
+    fn only_a_published_price_list_file_is_routed_to_the_file_surface() {
+        let service = service();
+        let published = a_published_path();
+        // (case, method, target, routed to the file surface, the refusal's status if any)
+        let rows: &[(&str, &str, String, bool, Option<u16>)] = &[
+            ("a published file", "GET", published.clone(), true, None),
+            (
+                "a published file, asked what is there",
+                "HEAD",
+                published.clone(),
+                true,
+                None,
+            ),
+            (
+                "the published target in absolute form",
+                "GET",
+                format!("https://127.0.0.1:9297{published}"),
+                true,
+                None,
+            ),
+            (
+                "a parent segment reaching the published file",
+                "GET",
+                format!("/{OFFER_FILE_TREE_SEGMENT}/v1.0/..{published}"),
+                false,
+                None,
+            ),
+            (
+                "an identifier the catalog publishes nothing for",
+                "GET",
+                format!("/{OFFER_FILE_TREE_SEGMENT}/v1.0/aws/AmazonEC2/nope/us-east-1/index.json"),
+                false,
+                Some(404),
+            ),
+            (
+                "the tree's own root",
+                "GET",
+                format!("/{OFFER_FILE_TREE_SEGMENT}"),
+                false,
+                Some(404),
+            ),
+            (
+                "a published file, written to",
+                "PUT",
+                published.clone(),
+                false,
+                None,
+            ),
+            ("the modelled control-plane route", "POST", "/".to_string(), false, None),
+        ];
+        for (case, method, target, routed, refusal_status) in rows {
+            let request = fetch(method, target);
+            let served = Service::override_operation(&service, &request).is_some();
+            assert_eq!(
+                served, *routed,
+                "case {case:?}: expected {method} {target} to be routed to the file \
+                 surface: {routed:?}, got {served:?}"
+            );
+            let refused = Service::override_routing_error(&service, &request)
+                .map(|response| response.status().as_u16());
+            assert_eq!(
+                refused, *refusal_status,
+                "case {case:?}: expected the refusal {refusal_status:?}, got {refused:?}"
+            );
+        }
+    }
+
+    /// RULE: the file surface is the one surface of this service served unsigned, which is
+    /// how AWS serves the price-list bulk files; every modelled operation keeps the auth
+    /// schemes its model declares, so the claim cannot leak to the control plane.
+    #[test]
+    fn only_the_file_surface_is_served_unsigned() {
+        let service = service();
+        let published = a_published_path();
+        let file = Service::override_operation(&service, &fetch("GET", &published))
+            .expect("a published file is routed to the file surface");
+        assert_eq!(
+            file.auth_schemes(),
+            Some(&[] as &[&str]),
+            "the published file surface must declare itself served unsigned"
+        );
+        // A modelled call of this service, resolved through the very same seam.
+        let mut call = aws_smithy_runtime_api::http::Request::new(
+            ::aws_smithy_types::body::SdkBody::from("{}"),
+        );
+        call.set_uri("/").expect("the test URI is valid");
+        call.set_method("POST").expect("the test method is valid");
+        call.headers_mut()
+            .insert("x-amz-target", "AWSPriceListService.DescribeServices");
+        let modelled = Service::override_operation(&service, &call)
+            .expect("a modelled target resolves to its operation");
+        assert_ne!(
+            modelled.auth_schemes(),
+            Some(&[] as &[&str]),
+            "a modelled operation must not declare itself served unsigned: the framework \
+             skips authentication only for the EMPTY set, so a wrapper answering `None` \
+             (deferring to the schemes its model declares) is the correct non-unsigned answer \
+             and the empty set is the only wrong one"
+        );
     }
 }

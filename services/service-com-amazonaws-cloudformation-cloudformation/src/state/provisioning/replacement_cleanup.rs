@@ -322,11 +322,24 @@ pub(super) async fn take_down_replaced_resource(
         // already in the state the delete asks for.
         Some(_) if !records_a_resource(replaced) => Ok(()),
         // Boxed for the reason every other provider call of this walk is boxed.
-        Some(provisioner) => Box::pin(crate::state::service_role::on_resource(
-            crate::state::service_role::target_of(replaced),
-            provisioner.delete(ctx, region, replaced, None),
-        ))
-        .await,
+        Some(provisioner) => {
+            let accepted = Box::pin(crate::state::service_role::on_resource(
+                crate::state::service_role::target_of(replaced),
+                provisioner.delete(ctx, region, replaced, None),
+            ))
+            .await;
+            // ...and the create that follows is made only once that service no longer HOLDS the
+            // resource. A delete it accepted need not be carried out when it answers — a service
+            // that reports the resource on its way out carries the removal out afterwards — and
+            // until it has, the identity the replacement is to be created under is still taken,
+            // which is the very refusal deleting first is what avoids. So the removal is awaited
+            // from that service's own read of the resource, never from a span this crate assumed
+            // ([`await_accepted_removal`]).
+            if accepted.is_ok() {
+                Box::pin(await_accepted_removal(ctx, region, provisioner, replaced)).await;
+            }
+            accepted
+        }
         // Nothing exists in any owning service for this type, so there is nothing to take
         // down: the stack's own record IS the resource, and the record it is being replaced by
         // is the one the stack now keeps.
@@ -355,6 +368,49 @@ pub(super) async fn take_down_replaced_resource(
                 Some(reason.clone()),
             ));
             Err(reason)
+        }
+    }
+}
+
+/// Wait for the owning service to report the resource a DELETE-BEFORE-CREATE replacement just
+/// deleted as GONE, before the create that replaces it is made.
+///
+/// A delete an owning service ACCEPTS need not be carried out when it answers: a service that
+/// reports the resource on its way out — a registry answering `DELETING` — removes it afterwards,
+/// and until it has, the resource is still there under the identity the replacement is to be
+/// created under. That identity is exactly what makes such a type delete first
+/// ([`crate::state::template::replacement_deletes_first`]), so a create made while the removal is
+/// still in flight is the very refusal the ordering exists to avoid.
+///
+/// The answer comes from that service's OWN read of the resource
+/// ([`super::provisioner::Provisioner::removal`]) and never from a span this crate assumed, under
+/// the bound and the interval every other wait for an accepted removal is read at
+/// ([`super::ACCEPTED_REMOVAL_ATTEMPTS`]). A removal that service has not carried out inside the
+/// bound leaves the create to be made anyway: what a client is then told is that service's own
+/// refusal of it, rather than a sentence this crate invented. A read that is REFUSED is no
+/// evidence about the resource either way, so it ends the wait like an answered one.
+async fn await_accepted_removal(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    provisioner: owner::Owner,
+    replaced: &StoredResource,
+) {
+    for attempt in 0..super::ACCEPTED_REMOVAL_ATTEMPTS {
+        if attempt > 0 {
+            ::tokio::time::sleep(super::ACCEPTED_REMOVAL_RETRY_DELAY).await;
+        }
+        match Box::pin(provisioner.removal(
+            ctx,
+            region,
+            &replaced.physical_resource_id,
+            // The declaration the stack holds for the resource, which is what a CHILD resource
+            // is read back by its parent from.
+            Some(&replaced.properties),
+        ))
+        .await
+        {
+            Ok(Removal::Pending(_)) => continue,
+            _ => return,
         }
     }
 }

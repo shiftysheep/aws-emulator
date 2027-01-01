@@ -281,7 +281,7 @@ async fn endpoint_of_interfaces(
 /// `com.amazonaws.<region>.execute-api-fips` for its FIPS sibling — so the label next to the
 /// end names the service, and the same `execute-api[-variant]` reading this plane applies to a
 /// HOST a client addressed ([`super::endpoint_of_host`]) applies to it.
-fn reaches_this_plane(service_name: &str) -> bool {
+pub(super) fn reaches_this_plane(service_name: &str) -> bool {
     let Some(label) = service_name.rsplit('.').next() else {
         return false;
     };

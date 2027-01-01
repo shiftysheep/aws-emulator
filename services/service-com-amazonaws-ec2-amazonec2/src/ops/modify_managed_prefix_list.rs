@@ -163,8 +163,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state;
         use managed_prefix_list_entries::{
             PREFIX_LIST_STATE_MODIFY_COMPLETE, PREFIX_LIST_STATE_MODIFY_IN_PROGRESS,
-            PREFIX_LIST_STATES_ADMITTING_A_REVISION, prefix_list_not_found, read_entries,
-            read_entry_block, require_prefix_list_versions,
+            PREFIX_LIST_STATES_ADMITTING_A_REVISION, prefix_list_entry_does_not_exist,
+            prefix_list_not_found, read_entries, read_entry_block, require_prefix_list_versions,
         };
 
         // The request's own FORM first, before anything is resolved: "not a prefix list id at
@@ -225,11 +225,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(max_entries) = input.max_entries {
             // "You cannot modify the entries of a prefix list and modify the size of a prefix
             // list at the same time" (`$MaxEntries`): the two changes are refused TOGETHER
-            // rather than one of them silently winning.
+            // rather than one of them silently winning, in the sentence EC2 states for a
+            // parameter combination — the members that cannot be modified together, named as
+            // the request names them.
             if revises_entries {
                 return Err(state::invalid_parameter_combination(
-                    "You cannot modify the entries of a prefix list and modify the size of a \
-                     prefix list at the same time",
+                    "You cannot modify these parameters together in the same request: \
+                     AddEntries/RemoveEntries, MaxEntries",
                 ));
             }
             // "The maximum number of entries for the prefix list" (`$MaxEntries`). The model
@@ -381,31 +383,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let before = entries.len();
                 entries.retain(|held| held.cidr.as_deref() != Some(canonical.as_str()));
                 // A range the list does not carry has no entry to remove, so the request is
-                // told that rather than answered as though it had removed one.
+                // told that rather than answered as though it had removed one — in the
+                // prefix-list modification class, because the block itself is a well-formed
+                // CIDR of the list's own family and what cannot be done is the MODIFICATION.
                 if entries.len() == before {
-                    return Err(state::invalid_parameter_value(format!(
-                        "Value ({cidr}) for parameter cidr is invalid. The prefix list \
-                         '{prefix_list_id}' carries no entry for that CIDR block.",
-                        cidr = entry.cidr,
-                        prefix_list_id = input.prefix_list_id,
-                    )));
+                    return Err(prefix_list_entry_does_not_exist(&entry.cidr));
                 }
             }
             for addition in additions {
-                // One range is one entry: an addition of a range the revised list already
-                // carries has no defined winner, so it is refused rather than stored twice.
-                if entries
-                    .iter()
-                    .any(|held| held.cidr.as_deref() == addition.cidr.as_deref())
-                {
-                    return Err(state::invalid_parameter_value(format!(
-                        "Value ({cidr}) for parameter cidr is invalid. The prefix list \
-                         '{prefix_list_id}' already carries an entry for that CIDR block.",
-                        cidr = addition.cidr.clone().unwrap_or_default(),
-                        prefix_list_id = input.prefix_list_id,
-                    )));
+                // One range is one entry, and "a CIDR block and an optional description"
+                // (`AddPrefixListEntry`) is what an entry IS — so an addition naming a range
+                // the revised list already carries REPLACES that entry rather than being
+                // refused or stored twice: it is the documented way to re-describe an entry,
+                // and the list still holds one entry per range afterwards, in the position the
+                // range already had.
+                let held = entries
+                    .iter_mut()
+                    .find(|held| held.cidr.as_deref() == addition.cidr.as_deref());
+                match held {
+                    Some(held) => *held = addition,
+                    None => entries.push(addition),
                 }
-                entries.push(addition);
             }
 
             // "The maximum number of entries for the prefix list" is the most the list may

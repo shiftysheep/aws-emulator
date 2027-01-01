@@ -152,6 +152,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
 
+        // The tag map a request SETS is judged before the arn is resolved: a key AWS's
+        // reserved namespace claims, or one outside the length its key rule admits, refuses
+        // the whole write, and the stored tag set is left exactly as it was
+        // ([`crate::state::added_tags`]). This is a fact of the request's own map, which is
+        // why it is decided ahead of the lookup.
+        if let Some(refused) = crate::state::added_tags::refusal(&input.tags) {
+            return Err(refused);
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             TagResourceErrorModeled::InternalServerException(InternalServerException {
                 message: "the notifications store is unavailable".to_string(),

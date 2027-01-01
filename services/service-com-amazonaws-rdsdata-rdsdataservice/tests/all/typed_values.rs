@@ -362,9 +362,12 @@ async fn text_is_refused_for_a_column_and_a_cast_that_do_not_read_it() {
         ),
     ];
     for (case, projection, named, text) in casts {
-        let (status, refused) = api
-            .execute(json!({"sql": format!("SELECT {projection} AS computed")}))
-            .await;
+        let statement = format!("SELECT {projection} AS computed");
+        // The diagnostic points at the LITERAL the statement wrote, which is where the
+        // database reports an error about a value it could not read: the characters before
+        // the literal, and then the character it starts at.
+        let position = statement.find('\'').expect("the statement writes it") + 1;
+        let (status, refused) = api.execute(json!({"sql": statement})).await;
         assert_eq!(
             (status, error_code(&refused), refused["message"].clone()),
             (
@@ -372,7 +375,7 @@ async fn text_is_refused_for_a_column_and_a_cast_that_do_not_read_it() {
                 "DatabaseErrorException",
                 json!(format!(
                     "ERROR: invalid input syntax for type {named}: \"{text}\"; \
-                     SQLState: 22P02"
+                     Position: {position}; SQLState: 22P02"
                 ))
             ),
             "case {case:?}: expected the database's invalid-input diagnostic, \

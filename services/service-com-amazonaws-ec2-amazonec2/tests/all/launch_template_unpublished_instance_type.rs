@@ -436,6 +436,12 @@ async fn every_placement_from_a_template_holding_an_unpublished_type_is_refused(
                     "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId",
                     template_id,
                 ),
+                // "You must specify a value, otherwise the request fails"
+                // (`FleetLaunchTemplateSpecificationRequest$Version`).
+                p(
+                    "LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version",
+                    "$Default",
+                ),
                 p("Type", "instant"),
                 p("TargetCapacitySpecification.TotalTargetCapacity", "1"),
                 p("TargetCapacitySpecification.OnDemandTargetCapacity", "1"),
@@ -452,6 +458,11 @@ async fn every_placement_from_a_template_holding_an_unpublished_type_is_refused(
                         "SpotFleetRequestConfig.LaunchTemplateConfigs.1.\
                          LaunchTemplateSpecification.LaunchTemplateId",
                         template_id,
+                    ),
+                    p(
+                        "SpotFleetRequestConfig.LaunchTemplateConfigs.1.\
+                         LaunchTemplateSpecification.Version",
+                        "$Default",
                     ),
                 ]
             },

@@ -439,10 +439,6 @@ async fn the_access_policy_is_parsed_before_the_destination_is_resolved() {
             policy(json!({"AWS": "arn:aws:iam::210987654321:root"})),
         ),
         (
-            "a role of another account",
-            policy(json!({"AWS": "arn:aws:iam::210987654321:role/LogSender"})),
-        ),
-        (
             "two accounts",
             policy(json!({"AWS": ["210987654321", "arn:aws:iam::123456789012:root"]})),
         ),
@@ -477,4 +473,71 @@ async fn the_access_policy_is_parsed_before_the_destination_is_resolved() {
             "case {case:?}: the attached policy round-trips verbatim, got {reported:?}"
         );
     }
+
+    // What the destination carries once the documents the parser takes have been attached, so
+    // the refusals below are shown to have stored nothing.
+    let attached = described(&logs, held).await;
+    let attached_policy = attached
+        .first()
+        .and_then(|destination| destination.get("accessPolicy"))
+        .cloned();
+
+    // A principal naming one IDENTITY of an account by its ARN is refused for the DOCUMENT,
+    // whatever destination it names: what this policy grants is an ACCOUNT's claim on the
+    // destination, so an ARN naming a role or a user inside an account names an identity the
+    // grant is not about, and the refusal names that ARN. The rows span the identity kinds an
+    // account holds and the paths one may be named under.
+    let identity_arns: Vec<(&str, &str)> = vec![
+        (
+            "a role of another account",
+            "arn:aws:iam::210987654321:role/LogSender",
+        ),
+        (
+            "a role under a path",
+            "arn:aws:iam::210987654321:role/service-role/LogSender",
+        ),
+        (
+            "a user of another account",
+            "arn:aws:iam::210987654321:user/sender",
+        ),
+        (
+            "a role of this very account",
+            "arn:aws:iam::123456789012:role/LogSender",
+        ),
+    ];
+    for (case, arn) in &identity_arns {
+        let expected = format!("Principal section of policy contains ARN instead of account ID: {arn}");
+        for (where_case, name) in [
+            ("a held destination", held),
+            ("an absent destination", "absent-identity-arn"),
+        ] {
+            let (code, message) = logs
+                .refusal(
+                    PUT_POLICY,
+                    &json!({
+                        "destinationName": name,
+                        "accessPolicy": policy(json!({"AWS": arn})),
+                    }),
+                )
+                .await;
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                (INVALID_PARAMETER, expected.as_str()),
+                "case {case:?} on {where_case}: expected ({INVALID_PARAMETER}, \
+                 {expected:?}), got ({code}, {message:?})"
+            );
+        }
+    }
+
+    // Nothing of those refused puts was stored: the destination still carries the last
+    // document the parser took.
+    let after = described(&logs, held).await;
+    assert_eq!(
+        after
+            .first()
+            .and_then(|destination| destination.get("accessPolicy"))
+            .cloned(),
+        attached_policy,
+        "case after every ARN principal: a refused put leaves the attached policy, got {after:?}"
+    );
 }

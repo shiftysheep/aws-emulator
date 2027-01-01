@@ -27,7 +27,7 @@ use service_com_amazonaws_notifications_notifications::ops::types::{
 };
 use service_com_amazonaws_notifications_notifications::state::{
     NotificationEventDelivery, AGGREGATION_EVENT_TYPE_AGGREGATE, AGGREGATION_EVENT_TYPE_CHILD,
-    AGGREGATION_EVENT_TYPE_NONE, NOTIFICATION_EVENT_SCHEMA_VERSION,
+    AGGREGATION_EVENT_TYPE_NONE, INVALID_PAGE_TOKEN_MESSAGE, NOTIFICATION_EVENT_SCHEMA_VERSION,
 };
 use service_com_amazonaws_notifications_notifications::ComAmazonawsNotificationsNotificationsState;
 
@@ -727,7 +727,9 @@ async fn pages_walk_the_whole_listing() {
 }
 
 /// RULE: a `nextToken` this service did not issue is refused as a validation
-/// failure naming the member, rather than silently restarting the listing.
+/// failure stating that the token is invalid, rather than silently restarting the
+/// listing — in the one fixed sentence every listing of this service states, which
+/// renders nothing of the token that was submitted.
 #[tokio::test]
 async fn a_foreign_page_token_is_refused() {
     let (emulator, _) = seeded_emulator().await;
@@ -749,9 +751,16 @@ async fn a_foreign_page_token_is_refused() {
             "case {case:?}: expected ValidationException, got {response:?}"
         );
         assert_eq!(
-            response["fieldList"][0]["name"].as_str(),
-            Some("nextToken"),
-            "case {case:?}: the refusal must name nextToken, got {response:?}"
+            response["message"].as_str(),
+            Some(INVALID_PAGE_TOKEN_MESSAGE),
+            "case {case:?}: expected the message {INVALID_PAGE_TOKEN_MESSAGE:?}, got {response:?}"
+        );
+        assert!(
+            !response["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(&token),
+            "case {case:?}: the refusal must not render the submitted token, got {response:?}"
         );
     }
 }

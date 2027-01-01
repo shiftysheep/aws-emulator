@@ -70,7 +70,9 @@ pub(crate) fn crate_file(relative: &str) -> String {
 
 /// Every handler of this crate, as the path the assertions name and that file's source.
 /// Read off `src/ops/` itself: a handler added later is censused without being listed here.
-fn handler_sources() -> Vec<(String, String)> {
+///
+/// Reachable from the sibling suites for the same reason [`crate_file`] is.
+pub(crate) fn handler_sources() -> Vec<(String, String)> {
     let directory = format!("{}/src/ops", env!("CARGO_MANIFEST_DIR"));
     let mut handlers: Vec<(String, String)> = std::fs::read_dir(&directory)
         .unwrap_or_else(|err| panic!("expected to read {directory}: {err}"))
@@ -94,7 +96,9 @@ fn handler_sources() -> Vec<(String, String)> {
 }
 
 /// The operation a handler file serves, as its own `@op` header names it.
-fn handled_operation(source: &str, path: &str) -> String {
+///
+/// Reachable from the sibling suites for the same reason [`crate_file`] is.
+pub(crate) fn handled_operation(source: &str, path: &str) -> String {
     source
         .lines()
         .find_map(|line| line.trim_start().strip_prefix("//! @op "))
@@ -103,7 +107,9 @@ fn handled_operation(source: &str, path: &str) -> String {
 }
 
 /// Every operation the model declares, by the short name this crate's prose writes.
-fn operation_names(model: &Value) -> Vec<String> {
+///
+/// Reachable from the sibling suites for the same reason [`crate_file`] is.
+pub(crate) fn operation_names(model: &Value) -> Vec<String> {
     model["shapes"]
         .as_object()
         .unwrap_or_else(|| panic!("the model declares shapes, got {}", model["shapes"]))
@@ -157,7 +163,10 @@ fn writers_outside_the_gate(model: &Value) -> Vec<String> {
 
 /// Whether `text` names `operation` as a name of its own — a name another operation's name
 /// merely extends (`GetCampaignState` inside `GetCampaignStateBatch`) is not a mention of it.
-fn names(text: &str, operation: &str) -> bool {
+///
+/// Reachable from the sibling suites for the same reason [`crate_file`] is: a case elsewhere
+/// that reads a name out of this crate's prose reads it through this one matcher.
+pub(crate) fn names(text: &str, operation: &str) -> bool {
     let boundary = |character: Option<char>| {
         !character.is_some_and(|c| c.is_alphanumeric() || c == '_')
     };

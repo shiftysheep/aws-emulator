@@ -14,9 +14,11 @@
 //!    surface `ValidationException` naming the DECODER's own reason for a token it could not
 //!    read back at all ("Invalid nextToken: Incorrect padding") and "The provided nextToken
 //!    is invalid. Use the nextToken value returned by a previous request." for one it did
-//!    read back but cannot resume, and the payments surface
+//!    read back but cannot resume, the payments surface
 //!    `ValidationException` "The request failed a data-layer precondition. Please check your
-//!    input parameters.";
+//!    input parameters.", the memory container's extraction-job listing
+//!    `ValidationException` "Invalid next token" and the tools surface's session listings
+//!    `ValidationException` "Next token for pagination is invalid";
 //! 2. a token carries the listing it was computed over, so one issued for another resource
 //!    or another selection resumes nothing: replayed, it is refused rather than served from
 //!    a page computed for something else. `ListEvents` publishes its own sentence for the
@@ -208,7 +210,7 @@ async fn each_paginated_operation_refuses_an_unissued_token_in_its_own_words() {
             format!("/memories/{}/extractionJobs", label(MEMORY)),
             json!({}),
             "ValidationException",
-            "Invalid next token.",
+            "Invalid next token",
         ),
     ];
 

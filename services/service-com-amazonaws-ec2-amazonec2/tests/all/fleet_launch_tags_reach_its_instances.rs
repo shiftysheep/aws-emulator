@@ -418,6 +418,12 @@ async fn place(router: &MultiServiceRouter, row: &Row, index: usize) -> Vec<Stri
                     "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId",
                     &template_id,
                 ),
+                // "You must specify a value, otherwise the request fails"
+                // (`FleetLaunchTemplateSpecification$Version`).
+                c(
+                    "LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version",
+                    "$Default",
+                ),
             ];
             if with_a_subnet_override {
                 let subnet_id = subnet(router, case).await;
@@ -458,6 +464,12 @@ async fn place(router: &MultiServiceRouter, row: &Row, index: usize) -> Vec<Stri
                 p(
                     "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId",
                     &template_id,
+                ),
+                // "You must specify a value, otherwise the request fails"
+                // (`FleetLaunchTemplateSpecificationRequest$Version`).
+                p(
+                    "LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version",
+                    "$Default",
                 ),
                 // "`instant` — the EC2 Fleet places a synchronous one-time request": the
                 // instances are the call's own answer, so nothing is polled for them.
@@ -688,6 +700,10 @@ async fn a_launch_source_outside_the_documented_tag_bounds_is_refused() {
                             "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId",
                             &template_id,
                         ),
+                        p(
+                            "LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version",
+                            "$Default",
+                        ),
                         p("Type", "instant"),
                         p("TargetCapacitySpecification.TotalTargetCapacity", "1"),
                         p(
@@ -705,6 +721,10 @@ async fn a_launch_source_outside_the_documented_tag_bounds_is_refused() {
                         c(
                             "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId",
                             &template_id,
+                        ),
+                        c(
+                            "LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version",
+                            "$Default",
                         ),
                     ],
                 )

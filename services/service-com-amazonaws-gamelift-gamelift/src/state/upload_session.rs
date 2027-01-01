@@ -20,8 +20,8 @@
 //! MINTS a session is not the service that serves the calls made with it: Amazon S3's own
 //! authorizer reads the scope off the session the presented access key id names, so a call
 //! the upload scope does not allow — a read of the very key just written — is refused THERE,
-//! by S3, in the sentence IAM words for a request no session policy allows, while the upload
-//! itself is served.
+//! by S3, in the sentence IAM words for a request the documents in force withhold, while the
+//! upload itself is served.
 //!
 //! The session stands on the account's own published credential, the identity every
 //! credential this emulator did not mint for an IAM identity resolves to: that identity
@@ -40,7 +40,7 @@ use ::std::time::SystemTime;
 
 use ::emulator_server::CredentialStore;
 use ::serde_json::json;
-use ::service_com_amazonaws_s3_amazons3::state::object_arn;
+use ::service_com_amazonaws_s3_amazons3::state::{bucket_arn, object_arn};
 use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
 
 use crate::ops::types::S3Location;
@@ -189,25 +189,44 @@ pub fn forget<Eng: Send + Sync + 'static>(
 }
 
 /// The session policy one vend caps its credential with: an `Allow` of exactly the upload
-/// actions ([`UPLOAD_OBJECT_ACTIONS`]) on exactly the one object the upload writes, and
-/// nothing else.
+/// actions ([`UPLOAD_OBJECT_ACTIONS`]) on exactly the one object the upload writes, and an
+/// explicit `Deny` of every call addressed at the BUCKET that holds it.
 ///
-/// A session policy GRANTS nothing — it caps what the identity behind the credential may do
-/// — so the document needs no `Deny`: an action or a resource it says nothing about is
-/// withheld, which is what refuses a read of the uploaded object while leaving the upload
-/// itself served.
+/// A session policy GRANTS nothing — it caps what the identity behind the credential may do —
+/// so the `Allow` is what leaves the upload itself served, and an action or a resource the
+/// document says nothing about is withheld anyway: that is what refuses a read of the uploaded
+/// object, and a write to another build's key, while the upload goes through.
+///
+/// The `Deny` is what the scope says about the BUCKET itself: the credential is for ONE
+/// object's upload, so a call that acts on the collection holding it — a listing of the
+/// service's build bucket, which would enumerate every other build's files — is denied
+/// OUTRIGHT rather than merely left ungranted, which is what tells a client holding the
+/// credential that it is a scoped one.
 #[must_use]
 pub fn session_policy(bucket: &str, key: &str) -> String {
     json!({
         "Version": POLICY_VERSION,
-        "Statement": [{
-            "Effect": "Allow",
-            "Action": UPLOAD_OBJECT_ACTIONS,
-            "Resource": [object_arn(bucket, key)],
-        }],
+        "Statement": [
+            {
+                "Effect": "Allow",
+                "Action": UPLOAD_OBJECT_ACTIONS,
+                "Resource": [object_arn(bucket, key)],
+            },
+            {
+                "Effect": "Deny",
+                "Action": EVERY_OBJECT_STORE_ACTION,
+                "Resource": [bucket_arn(bucket)],
+            },
+        ],
     })
     .to_string()
 }
+
+/// Every action of the object store, which the `Deny` of [`session_policy`] names on the bucket
+/// so that no call the credential could make on the collection itself is left merely ungranted
+/// — written as the namespace wildcard IAM reads as "every action of this service"
+/// (`Action: "s3:*"`, IAM User Guide, *IAM JSON policy elements: Action*).
+const EVERY_OBJECT_STORE_ACTION: &str = "s3:*";
 
 #[cfg(test)]
 mod tests {
@@ -233,6 +252,42 @@ mod tests {
         assert!(
             document.contains("\"arn:aws:s3:::prod-gamescale-builds-us-west-2/000000000000/build-1\""),
             "case the resource: expected the one object the upload writes, got {document}"
+        );
+    }
+
+    /// The document DENIES every call addressed at the BUCKET that holds the object, so a
+    /// caller holding the credential cannot act on the collection of builds at all, while a
+    /// call on an object the scope merely does not allow meets the missing grant.
+    #[test]
+    fn the_scope_denies_every_call_on_the_bucket_that_holds_the_object() {
+        let bucket = "prod-gamescale-builds-us-west-2";
+        let key = "000000000000/build-1";
+        let document = session_policy(bucket, key);
+        let parsed: ::serde_json::Value =
+            ::serde_json::from_str(&document).expect("the scope is a JSON document");
+        let statements = parsed["Statement"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case the document: expected a statement list, got {parsed}"));
+        let denies: Vec<&::serde_json::Value> = statements
+            .iter()
+            .filter(|statement| statement["Effect"] == json!("Deny"))
+            .collect();
+        assert_eq!(
+            denies.len(),
+            1,
+            "case the document: expected exactly one Deny statement, got {parsed}"
+        );
+        let deny = denies[0];
+        assert_eq!(
+            deny["Resource"],
+            json!([bucket_arn(bucket)]),
+            "case the deny: expected the bucket holding the object, got {deny}"
+        );
+        assert_eq!(
+            deny["Action"],
+            json!(EVERY_OBJECT_STORE_ACTION),
+            "case the deny: expected every action of the object store to be denied on that \
+             bucket, got {deny}"
         );
     }
 }

@@ -7,13 +7,13 @@
 //! takes.
 //!
 //! The rule under test: the `endpoint` the control plane reports for a workspace
-//! is that workspace's own DNS NAME — its id, the fixed `grafana-workspace` label, the
-//! region and the provider's DNS suffix, with no scheme, port or path — and this emulator
-//! serves that workspace's Grafana HTTP API there: a request spliced onto the announced
-//! endpoint carrying `Authorization: Bearer <credential the control plane minted for that
-//! workspace>` is answered from the workspace record, and a credential the workspace no
-//! longer holds (deleted, expired, or belonging to a deleted workspace) authenticates
-//! nothing.
+//! is the address THIS emulator is reached at — a bare `host[:port]`, no scheme and no path —
+//! and a request spliced onto it carrying `Authorization: Bearer <credential the control
+//! plane minted for that workspace>` is answered from that workspace's record, while a
+//! credential the workspace no longer holds (deleted, expired, or belonging to a deleted
+//! workspace) authenticates nothing. The workspace's own path beneath that address and the
+//! host Amazon Managed Grafana itself publishes for it are ANSWERED beside it, for a client
+//! that names the workspace in the address rather than in a credential.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -32,17 +32,19 @@ use smithy_server_runtime::MultiServiceRouter;
 /// announces.
 const REGION: &str = "eu-west-1";
 
-/// The endpoint the workspace `id` is announced at: its own DNS name, spelled out here
-/// independently of the crate's own constants so a wrong composition in `src/state/` fails.
-/// It is also the host Amazon Managed Grafana itself publishes for that workspace, which
-/// this emulator ANSWERS for a client whose own resolver points it here.
+/// The host Amazon Managed Grafana itself publishes for the workspace `id`: its own DNS
+/// name, spelled out here independently of the crate's own constants so a wrong composition
+/// in `src/state/` fails. It is NOT what the control plane announces
+/// ([`workspace_path_endpoint`]), but it is a name this emulator ANSWERS for a client whose
+/// own resolver points it here.
 fn expected_endpoint(id: &str) -> String {
     format!("{id}.grafana-workspace.{REGION}.amazonaws.com")
 }
 
-/// The endpoint PATH this emulator also answers a workspace's Grafana API at — the
-/// addressing for a client that holds only this emulator's own address, which names no
-/// workspace.
+/// The endpoint PATH this emulator also answers a workspace's Grafana API at, beneath the
+/// address it is reached at — the addressing for a client that names the workspace in the
+/// ADDRESS rather than in a credential. Spelled out here independently of the crate's own
+/// constants.
 fn workspace_path_endpoint(authority: &str, id: &str) -> String {
     format!("{authority}/_aws/grafana/{id}")
 }
@@ -318,9 +320,10 @@ fn bearer(token: &str) -> String {
 }
 
 /// Every addressing of a workspace reaches its Grafana API: the endpoint the control plane
-/// ANNOUNCES — the workspace's own DNS name, whose first label names the workspace — the
-/// workspace's own path beneath this emulator's own address, and that bare address itself,
-/// where the credential the request presents is what names the workspace.
+/// ANNOUNCES — the bare address this emulator was reached at, where the credential the
+/// request presents is what names the workspace — the workspace's own path beneath that
+/// address, and the host Amazon Managed Grafana itself publishes for the workspace, whose
+/// first label names it.
 ///
 /// The rows differ along the addressing, and each is exercised with a credential the
 /// control plane minted for that workspace, so an address that reached the router's own
@@ -331,25 +334,28 @@ fn bearer(token: &str) -> String {
 async fn every_addressing_of_a_workspace_reaches_its_grafana_api() {
     let emulator = emulator();
     let (id, endpoint) = active_workspace(&emulator, EMULATOR_HOST, Some("addressing"), None).await;
-    let expected = expected_endpoint(&id);
     assert_eq!(
-        endpoint, expected,
-        "the announced endpoint must be the workspace's own DNS name, expected \
-         {expected:?}, got {endpoint:?}"
+        endpoint, EMULATOR_HOST,
+        "the announced endpoint must be the address this emulator was reached at, got \
+         {endpoint:?}"
     );
     let key = api_key(&emulator, EMULATOR_HOST, &id, "addressing", "ADMIN", 3_600).await;
 
     for (case, address, names_the_workspace) in [
-        ("the announced endpoint", endpoint.clone(), true),
         (
-            "the workspace's path beneath this emulator's own address",
+            "the announced endpoint, where the credential names the workspace",
+            endpoint.clone(),
+            false,
+        ),
+        (
+            "the workspace's path beneath the announced endpoint",
             workspace_path_endpoint(EMULATOR_HOST, &id),
             true,
         ),
         (
-            "this emulator's own address, where the credential names the workspace",
-            EMULATOR_HOST.to_string(),
-            false,
+            "the host Amazon Managed Grafana itself publishes for the workspace",
+            expected_endpoint(&id),
+            true,
         ),
     ] {
         let org = native(&emulator, &address, "/api/org", Some(&bearer(&key))).await;
@@ -614,13 +620,18 @@ async fn at_the_announced_endpoint_the_credential_names_the_workspace() {
     let (id, endpoint) = active_workspace(&emulator, EMULATOR_HOST, Some("mine"), None).await;
     let (other_id, other_endpoint) =
         active_workspace(&emulator, EMULATOR_HOST, Some("theirs"), None).await;
-    assert_ne!(
+    // Both workspaces are announced at the one address this emulator is reached at, which is
+    // exactly why the credential has to say which of them a request addresses.
+    assert_eq!(
         endpoint, other_endpoint,
-        "each workspace is announced at a name carrying its own id, got {endpoint:?} for both"
+        "every workspace of one emulator is announced at the address it is reached at, got \
+         {endpoint:?} and {other_endpoint:?}"
     );
-    // The address this part of the rule is about: the one this emulator answers on, which
-    // names no workspace at all.
-    let endpoint = EMULATOR_HOST.to_string();
+    assert_eq!(
+        endpoint, EMULATOR_HOST,
+        "the announced endpoint must be the address this emulator was reached at, got \
+         {endpoint:?}"
+    );
     let mine = api_key(&emulator, EMULATOR_HOST, &id, "mine", "ADMIN", 3_600).await;
     let theirs = api_key(&emulator, EMULATOR_HOST, &other_id, "theirs", "ADMIN", 3_600).await;
 
@@ -638,8 +649,8 @@ async fn at_the_announced_endpoint_the_credential_names_the_workspace() {
         let org = native(&emulator, &endpoint, "/api/org", Some(&authorization)).await;
         assert_eq!(
             org.status, 200,
-            "case {case:?}: the announced endpoint must serve the workspace the credential \
-             names, got {} with {:?}",
+            "case {case:?}: this emulator's own address must serve the workspace the \
+             credential names, got {} with {:?}",
             org.status, org.body
         );
         assert_eq!(
@@ -944,9 +955,9 @@ async fn a_route_the_emulator_does_not_serve_answers_501() {
     let key = api_key(&emulator, EMULATOR_HOST, &id, "routes", "ADMIN", 3_600).await;
 
     // Rows: real Grafana HTTP API routes this emulator has not written, the
-    // endpoint root, and a route differing only in trailing slash or casing. The
-    // addressing that names the workspace carries the endpoint root too, which at the
-    // bare announced endpoint is no Grafana route at all.
+    // endpoint root, and a route differing only in trailing slash or casing. Both
+    // addressings below name the workspace, so the endpoint root is the Grafana API's own
+    // root under each of them and is no route this emulator serves either.
     let unserved = [
         "/api/dashboards/home",
         "/api/datasources",
@@ -956,18 +967,16 @@ async fn a_route_the_emulator_does_not_serve_answers_501() {
         "/api/ORG",
         "",
     ];
-    let addressed = workspace_path_endpoint(EMULATOR_HOST, &id);
+    let addressed = workspace_path_endpoint(&endpoint, &id);
+    let published_host = expected_endpoint(&id);
     for route in unserved {
         for (addressing, address) in [
-            ("the workspace's path", &addressed),
-            ("the announced endpoint", &endpoint),
+            ("the workspace's path beneath the announced endpoint", &addressed),
+            (
+                "the host Amazon Managed Grafana itself publishes",
+                &published_host,
+            ),
         ] {
-            // The endpoint root is the Grafana API's own root only where the address
-            // names the workspace; at the announced endpoint it names nothing of this
-            // plane's.
-            if route.is_empty() && addressing == "the announced endpoint" {
-                continue;
-            }
             let answered = native(&emulator, address, route, Some(&bearer(&key))).await;
             assert_eq!(
                 answered.status, 501,
@@ -1071,8 +1080,8 @@ async fn a_route_the_emulator_does_not_serve_answers_501() {
         );
     }
 
-    // A DNS name is case-insensitive, so the name a workspace is announced at addresses it
-    // in any casing.
+    // A DNS name is case-insensitive, so the host Amazon Managed Grafana publishes for a
+    // workspace addresses it in any casing.
     let shouted = native(
         &emulator,
         &expected_endpoint(&id).to_ascii_uppercase(),
@@ -1082,7 +1091,7 @@ async fn a_route_the_emulator_does_not_serve_answers_501() {
     .await;
     assert_eq!(
         shouted.status, 200,
-        "the announced name in upper case names the same workspace, got {} with {:?}",
+        "the published name in upper case names the same workspace, got {} with {:?}",
         shouted.status, shouted.body
     );
 }
@@ -1188,7 +1197,7 @@ async fn a_request_with_no_bearer_credential_reports_no_workspace_state() {
                 workspace_path_endpoint(EMULATOR_HOST, id),
             ),
             (
-                "the name the workspace is announced at",
+                "the host Amazon Managed Grafana publishes for the workspace",
                 expected_endpoint(id),
             ),
         ] {

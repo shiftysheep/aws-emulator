@@ -4,16 +4,16 @@
 //!
 //! The rule under test: `DurableConfig$ExecutionTimeout` is "the maximum time (in seconds) that
 //! a durable execution can run before timing out. This timeout applies to the entire durable
-//! execution, not individual function invocations", so a durable version whose execution may
-//! run longer than any single invocation of a function may (Lambda's published per-invocation
-//! quota, 900 seconds) cannot deliver its outcome inside one invocation's response: a
-//! `RequestResponse` `Invoke` of it is refused with the modelled `ModeNotSupportedException`
-//! (HTTP 400, "the Lambda function doesn't support the invocation mode requested"), while the
-//! asynchronous start AWS does serve is accepted, and nothing is refused for a version whose
-//! execution fits inside one invocation or for a function configured for nothing durable.
+//! execution, not individual function invocations", and the SYNCHRONOUS path serves an execution
+//! configured to run no longer than thirty minutes: a `RequestResponse` `Invoke` of a version
+//! configured ABOVE that cap is refused with the modelled `InvalidParameterValueException`
+//! (HTTP 400) carrying AWS's own fixed sentence for the class, which names neither the function
+//! nor the span, while the asynchronous start AWS does serve is accepted, and nothing is refused
+//! for a version configured at or under the cap or for a function configured for nothing
+//! durable.
 //!
 //! The rows differ along what the rule generalises over: the `ExecutionTimeout` the version
-//! carries (at the member's floor, inside the quota, at it, one second past it, far past it,
+//! carries (at the member's floor, inside the cap, at it, one second past it, far past it,
 //! and none at all) crossed with the `InvocationType` the call asks for (the documented
 //! default of naming none, `RequestResponse`, `Event` and `DryRun`), and whether the function
 //! is durable at all.
@@ -40,10 +40,10 @@ const DURABLE_EXECUTIONS_URI: &str = "/2025-12-01/functions";
 /// The request header `Invoke$InvocationType` is bound to.
 const INVOCATION_TYPE_HEADER: &str = "x-amz-invocation-type";
 
-/// The longest a SINGLE invocation of a function may run, in seconds: Lambda's published
-/// per-invocation quota ("Function timeout: 900 seconds (15 minutes)"), which is the span a
-/// durable execution's own is weighed against.
-const SINGLE_INVOCATION_SECONDS: i64 = 900;
+/// The longest a durable execution may be configured to run and still be invoked
+/// SYNCHRONOUSLY, in seconds: the thirty-minute cap AWS names in the sentence it refuses a
+/// longer one with, inclusive at the cap.
+const SYNCHRONOUS_CAP_SECONDS: i64 = 1_800;
 
 /// The published bounds of `DurableConfig$ExecutionTimeout` (`@range(min: 1, max: 31622400)`),
 /// from `smithy_query(query="shape", shape="DurableConfig")`.
@@ -55,8 +55,13 @@ const EXECUTION_TIMEOUT_MAX: i64 = 31_622_400;
 /// the run belongs to the timeout rule.
 const GENEROUS_EXECUTION_SECONDS: i64 = 60;
 
-/// The modelled error class a refused invocation mode carries, and the status it travels with.
-const MODE_NOT_SUPPORTED: &str = "ModeNotSupportedException";
+/// The modelled error class a refused invocation carries, and AWS's whole sentence for it:
+/// entirely fixed text, naming the cap in minutes and nothing of the request or of the state.
+const INVALID_PARAMETER: &str = "InvalidParameterValueException";
+/// See [`INVALID_PARAMETER`].
+const OVER_THE_CAP: &str =
+    "You cannot synchronously invoke a durable function with an executionTimeout greater than \
+     30 minutes.";
 
 /// The function `Timeout` every function here carries, in seconds: generous against a handler
 /// that only answers a document, and well inside the per-invocation quota.
@@ -191,7 +196,7 @@ struct Row {
     refused: bool,
 }
 
-/// The table: every published bound of `ExecutionTimeout`, the quota the rule turns on and one
+/// The table: every published bound of `ExecutionTimeout`, the cap the rule turns on and one
 /// second either side of it, a configuration naming no timeout at all, and a function
 /// configured for nothing durable.
 fn rows() -> Vec<Row> {
@@ -203,27 +208,27 @@ fn rows() -> Vec<Row> {
             refused: false,
         },
         Row {
-            case: "an execution timeout well inside the per-invocation quota",
+            case: "an execution timeout well inside the cap",
             durable: true,
             execution_timeout: Some(600),
             refused: false,
         },
         Row {
-            case: "an execution timeout one second inside the quota",
+            case: "an execution timeout one second inside the cap",
             durable: true,
-            execution_timeout: Some(SINGLE_INVOCATION_SECONDS - 1),
+            execution_timeout: Some(SYNCHRONOUS_CAP_SECONDS - 1),
             refused: false,
         },
         Row {
-            case: "an execution timeout at the quota",
+            case: "an execution timeout at the cap",
             durable: true,
-            execution_timeout: Some(SINGLE_INVOCATION_SECONDS),
+            execution_timeout: Some(SYNCHRONOUS_CAP_SECONDS),
             refused: false,
         },
         Row {
-            case: "an execution timeout one second past the quota",
+            case: "an execution timeout one second past the cap",
             durable: true,
-            execution_timeout: Some(SINGLE_INVOCATION_SECONDS + 1),
+            execution_timeout: Some(SYNCHRONOUS_CAP_SECONDS + 1),
             refused: true,
         },
         Row {
@@ -279,25 +284,18 @@ async fn a_version_whose_execution_outlasts_one_invocation_is_invoked_asynchrono
                 let got = (answered.status, answered.error_code());
                 assert_eq!(
                     got,
-                    (400, MODE_NOT_SUPPORTED.to_string()),
-                    "case {:?} / InvocationType {named:?}: expected 400 {MODE_NOT_SUPPORTED}, \
+                    (400, INVALID_PARAMETER.to_string()),
+                    "case {:?} / InvocationType {named:?}: expected 400 {INVALID_PARAMETER}, \
                      got {} {}",
                     row.case,
                     answered.status,
                     String::from_utf8_lossy(&answered.body)
                 );
-                assert!(
-                    message(&answered).is_some_and(|stated| {
-                        // The refusal names the VERSION it resolved to and the execution
-                        // timeout that version's own configuration holds — both read from
-                        // state, neither echoed from the request.
-                        stated.contains(&function)
-                            && row.execution_timeout.is_none_or(|seconds| {
-                                stated.contains(&seconds.to_string())
-                            })
-                    }),
-                    "case {:?} / InvocationType {named:?}: the refusal must name the resolved \
-                     version and its execution timeout, got {}",
+                assert_eq!(
+                    message(&answered).as_deref(),
+                    Some(OVER_THE_CAP),
+                    "case {:?} / InvocationType {named:?}: expected AWS's own fixed sentence, \
+                     which names neither the function nor the span, got {}",
                     row.case,
                     String::from_utf8_lossy(&answered.body)
                 );
@@ -374,15 +372,15 @@ async fn the_mode_a_call_is_held_to_is_the_resolved_versions_own() {
     let router = router_on(&engine);
     let function = "async-only-versions";
 
-    // Published while the function's execution timeout fitted inside one invocation, so
+    // Published while the function's execution timeout was inside the synchronous cap, so
     // version 1 carries that configuration; the unpublished version is then moved past the
-    // quota, so the two versions of one function answer differently.
+    // cap, so the two versions of one function answer differently.
     create_subject(
         &router,
         &engine,
         function,
         true,
-        Some(SINGLE_INVOCATION_SECONDS),
+        Some(SYNCHRONOUS_CAP_SECONDS),
         true,
     )
     .await;
@@ -404,7 +402,7 @@ async fn the_mode_a_call_is_held_to_is_the_resolved_versions_own() {
         &router,
         "PUT",
         &format!("{FUNCTIONS_URI}/{function}/configuration"),
-        &json!({ "DurableConfig": { "ExecutionTimeout": SINGLE_INVOCATION_SECONDS + 1 } }),
+        &json!({ "DurableConfig": { "ExecutionTimeout": SYNCHRONOUS_CAP_SECONDS + 1 } }),
     )
     .await;
     assert_eq!(
@@ -418,9 +416,13 @@ async fn the_mode_a_call_is_held_to_is_the_resolved_versions_own() {
 
     let unpublished = invoke(&router, function, Some("RequestResponse")).await;
     assert_eq!(
-        (unpublished.status, unpublished.error_code()),
-        (400, MODE_NOT_SUPPORTED.to_string()),
-        "case the unpublished version: expected 400 {MODE_NOT_SUPPORTED}, got {} {}",
+        (
+            unpublished.status,
+            unpublished.error_code(),
+            message(&unpublished).unwrap_or_default(),
+        ),
+        (400, INVALID_PARAMETER.to_string(), OVER_THE_CAP.to_string()),
+        "case the unpublished version: expected 400 {INVALID_PARAMETER}, got {} {}",
         unpublished.status,
         String::from_utf8_lossy(&unpublished.body)
     );

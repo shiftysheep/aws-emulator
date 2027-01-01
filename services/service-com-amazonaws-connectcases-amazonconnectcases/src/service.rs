@@ -72,9 +72,21 @@
 //! operation that owns it, as its own modelled `ValidationException` naming what failed (a
 //! field value whose type the field does not declare, a create that supplies no value for
 //! a field the service or the chosen template requires).
+//!
+//! Two of this service's refusals need a layer BESIDE that door, because neither can be
+//! decided from the violations the framework's walk hands over:
+//!
+//! - a constraint the model declares on a UNION member is attached to no schema the walk
+//!   reads, so the walk never finds it; it is measured from the request, ahead of the door,
+//!   and answered with the door's own code and sentence ([`union_member_bounds`]);
+//! - a constraint broken by one ELEMENT of a list the request carries outside its body is
+//!   stated at the containing list member, quoting the whole collection — a value no
+//!   violation carries and only the request can answer ([`uri_list_clauses`]).
 
 pub mod body_door;
 pub mod template_wire_form;
+pub mod union_member_bounds;
+pub mod uri_list_clauses;
 
 use smithy_server_runtime::{
     http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,

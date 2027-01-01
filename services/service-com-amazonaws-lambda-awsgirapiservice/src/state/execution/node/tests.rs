@@ -3571,6 +3571,390 @@ exports.handler = async () => {
     }
 }
 
+/// RULE: the `http` module a managed runtime supplies publishes the METHOD TABLE its HTTP
+/// parser recognises — `http.METHODS`, the sorted array of method names — so a handler or a
+/// library that builds its verb set from that table reads an array of names rather than an
+/// undefined member.
+///
+/// The rows differ along the KIND of name probed: a method every HTTP caller sends, one the
+/// table carries beyond those, one whose name is not a bare word, one the table does not carry
+/// at all, and a name whose only difference from a member is its case — a table that is read
+/// case-sensitively, as the names are registered.
+#[test]
+fn the_http_module_publishes_the_method_table_its_parser_recognises() {
+    const PROBE: &str = r#"
+const http = require('http');
+exports.handler = async () => {
+    const names = http.METHODS;
+    return {
+        isArray: Array.isArray(names),
+        // What a router builds its verb table from, read exactly as such a library reads it.
+        methods: names,
+        sorted: names.every((name, at) => at === 0 || names[at - 1] < name),
+        uppercase: names.every((name) => name === name.toUpperCase()),
+        underNodeName: require('node:http').METHODS.join(',') === names.join(','),
+        hasGet: names.includes('GET'),
+        hasPatch: names.includes('PATCH')
+    };
+};
+"#;
+    // Each row: the name probed, and whether the table a managed runtime publishes carries it.
+    let probes: &[(&str, bool)] = &[
+        ("GET", true),
+        ("PATCH", true),
+        ("HEAD", true),
+        ("PROPFIND", true),
+        ("UNSUBSCRIBE", true),
+        ("M-SEARCH", true),
+        ("get", false),
+        ("Patch", false),
+        ("BREW", false),
+        ("", false),
+    ];
+    for runtime in ["nodejs20.x", "nodejs22.x", "nodejs24.x"] {
+        let finished = ran_on(
+            runtime,
+            &[("index.js", PROBE)],
+            "index.handler",
+            None,
+            &BTreeMap::new(),
+        );
+        let answered = returned(&finished, runtime);
+        for reading in [
+            "isArray",
+            "sorted",
+            "uppercase",
+            "underNodeName",
+            "hasGet",
+            "hasPatch",
+        ] {
+            assert_eq!(
+                answered[reading],
+                ::serde_json::json!(true),
+                "case {runtime:?}/{reading}: expected the method table to be published, \
+                 got {answered}"
+            );
+        }
+        let listed: Vec<String> = answered["methods"]
+            .as_array()
+            .unwrap_or_else(|| {
+                panic!("case {runtime:?}: expected an array of methods, got {answered}")
+            })
+            .iter()
+            .map(|name| name.as_str().unwrap_or_default().to_string())
+            .collect();
+        for (name, carried) in probes {
+            assert_eq!(
+                listed.iter().any(|held| held == name),
+                *carried,
+                "case {runtime:?}/{name:?}: expected the table to carry it: {carried}, \
+                 got {listed:?}"
+            );
+        }
+        assert!(
+            listed.len() > 20,
+            "case {runtime:?}: expected the parser's whole table, got {listed:?}"
+        );
+    }
+}
+
+/// RULE: a managed runtime's `process` object reports the identity of the ONE process the
+/// execution environment runs the function's own code as — a `pid` that is a positive integer,
+/// the same id every runtime of this environment answers for it, beside the parent id a first
+/// process reports — so a program that logs, correlates or keys a lock by process id reads a
+/// number rather than an undefined member.
+///
+/// The rows differ along the release line the environment is of, which is what the identity is
+/// NOT decided by: one environment runs one process whichever build serves it.
+#[test]
+fn the_process_reports_the_identity_of_the_environments_own_process() {
+    const PROBE: &str = r#"
+exports.handler = async () => ({
+    pid: process.pid,
+    pidType: typeof process.pid,
+    whole: Number.isInteger(process.pid),
+    positive: process.pid > 0,
+    ppidType: typeof process.ppid,
+    // The module a program imports the process object as, which is that same object.
+    throughTheModule: require('process').pid
+});
+"#;
+    let owed = ::serde_json::json!(
+        crate::state::execution::guest_child_process::ENVIRONMENT_PROCESS_ID
+    );
+    for runtime in ["nodejs18.x", "nodejs22.x", "nodejs26.x"] {
+        let finished = ran_on(
+            runtime,
+            &[("index.js", PROBE)],
+            "index.handler",
+            None,
+            &BTreeMap::new(),
+        );
+        let answered = returned(&finished, runtime);
+        // Each reading: what the process reports about its own identity, and what is owed.
+        let readings: &[(&str, ::serde_json::Value)] = &[
+            ("pid", owed.clone()),
+            ("pidType", ::serde_json::json!("number")),
+            ("whole", ::serde_json::json!(true)),
+            ("positive", ::serde_json::json!(true)),
+            ("ppidType", ::serde_json::json!("number")),
+            ("throughTheModule", owed.clone()),
+        ];
+        for (named, expected) in readings {
+            assert_eq!(
+                &answered[*named], expected,
+                "case {runtime:?}/{named}: expected {expected}, got {answered}"
+            );
+        }
+    }
+}
+
+/// RULE: the processor time a managed runtime reports is the work the INVOCATION's own code
+/// really did, measured from the instant the handler's phase begins — so a reading taken after
+/// the handler has done real work is a positive whole number of microseconds, through every
+/// surface the runtime publishes it on, and a reading never falls below an earlier one.
+///
+/// The rows differ along the surface the figure is read through (the processor reading, the
+/// same reading as a difference against an earlier one, the resource report), and along when it
+/// is taken — before the work and after it.
+#[test]
+fn the_processor_reading_is_the_work_the_handler_really_did() {
+    const PROBE: &str = r#"
+const crypto = require('crypto');
+exports.handler = async () => {
+    const before = process.cpuUsage();
+    // Work the run really performs, rather than a span of anything waited for: a key pair
+    // generated and a signature made with it.
+    const pair = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const signature = crypto.sign('sha256', Buffer.from('a payload to sign'), pair.privateKey);
+    const after = process.cpuUsage();
+    const spent = process.cpuUsage(before);
+    return {
+        signed: signature.length > 0,
+        before: before.user,
+        after: after.user,
+        spent: spent.user,
+        reported: process.resourceUsage().userCPUTime,
+        afterType: typeof after.user,
+        spentType: typeof spent.user,
+        reportedType: typeof process.resourceUsage().userCPUTime,
+        whole: Number.isInteger(after.user) && Number.isInteger(spent.user)
+    };
+};
+"#;
+    let runtime = "nodejs22.x";
+    let finished = ran_on(
+        runtime,
+        &[("index.js", PROBE)],
+        "index.handler",
+        None,
+        &BTreeMap::new(),
+    );
+    let answered = returned(&finished, runtime);
+    // The work really happened, which is what makes a figure of zero a defect rather than an
+    // honest reading of a handler that did nothing.
+    for (named, expected) in [
+        ("signed", ::serde_json::json!(true)),
+        ("whole", ::serde_json::json!(true)),
+        ("afterType", ::serde_json::json!("number")),
+        ("spentType", ::serde_json::json!("number")),
+        ("reportedType", ::serde_json::json!("number")),
+    ] {
+        assert_eq!(
+            answered[named], expected,
+            "case {named}: expected {expected}, got {answered}"
+        );
+    }
+    let read = |named: &str| -> i64 {
+        answered[named].as_i64().unwrap_or_else(|| {
+            panic!("case {named}: expected a figure in microseconds, got {answered}")
+        })
+    };
+    // Each row: the surface the figure is read through, and the figure it answered.
+    for named in ["after", "spent", "reported"] {
+        assert!(
+            read(named) > 0,
+            "case {named}: expected the work the handler really did, got {} ({answered})",
+            read(named)
+        );
+    }
+    assert!(
+        read("after") >= read("before"),
+        "case a reading never falls: expected at least the earlier {}, got {} ({answered})",
+        read("before"),
+        read("after")
+    );
+    assert!(
+        read("spent") >= read("after") - read("before"),
+        "case the difference against an earlier reading: expected at least the span between \
+         the two readings ({}), got {} ({answered})",
+        read("after") - read("before"),
+        read("spent")
+    );
+}
+
+/// RULE: a Temporal refusal is worded as the runtime words it — a fixed reason sentence
+/// naming the field that is out of range, never the value refused — and a field READ OFF TEXT
+/// is refused as that field rather than as text that could not be read, so a written date
+/// naming a day its month does not have is a day-range refusal and only text whose FORM the
+/// reader does not know is a reading failure.
+///
+/// The rows differ along the form the value arrives in (written text, fields handed over),
+/// which field is out of range (month, day, hour, minute, second), which way it is out (below
+/// the range, above it, above the length of the month it names, above February's length in a
+/// year that is not a leap year), and what is asked of an out-of-range field handed over
+/// (`reject` refuses, `constrain` clamps).
+#[test]
+fn a_temporal_refusal_names_the_field_that_is_out_of_range() {
+    const PROBE: &str = r#"
+exports.handler = async (event) => {
+    const attempt = (run) => {
+        try { return { value: run() }; }
+        catch (error) { return { name: error.name, message: error.message }; }
+    };
+    return {
+        fromString: event.dates.map((text) => attempt(
+            () => Temporal.PlainDate.from(text).toString())),
+        fromFields: event.fields.map((given) => attempt(
+            () => Temporal.PlainDate.from(
+                { year: given.year, month: given.month, day: given.day },
+                { overflow: given.overflow }).toString())),
+        fromTimeString: event.times.map((text) => attempt(
+            () => Temporal.PlainTime.from(text).toString()))
+    };
+};
+"#;
+    /// The refusal a field read off text earns, by the field it names.
+    fn parsed(field: &str) -> String {
+        format!("Temporal error: Parsed {field} value not in a valid range.")
+    }
+    /// The refusal a field handed over earns, by the field it names.
+    fn handed(field: &str) -> String {
+        format!("Temporal error: {field} value is not in a valid range.")
+    }
+    // Each row: the written date, the date it names when the calendar has it, and the refusal
+    // it earns otherwise (empty for a row that is answered rather than refused; the one row
+    // whose FORM cannot be read states no message of its own, which is asserted as a refusal
+    // that is not one of the field refusals).
+    let dates: &[(&str, &str, String)] = &[
+        ("2026-02-28", "2026-02-28", String::new()),
+        ("2024-02-29", "2024-02-29", String::new()),
+        ("2026-02-30", "", parsed("day")),
+        ("2026-04-31", "", parsed("day")),
+        ("2025-02-29", "", parsed("day")),
+        ("2026-01-32", "", parsed("day")),
+        ("2026-03-00", "", parsed("day")),
+        ("2026-13-01", "", parsed("month")),
+        ("2026-00-10", "", parsed("month")),
+        ("20260230", "", String::new()),
+    ];
+    // Each row: the fields handed over, what is asked of a field outside its range, the date
+    // that comes back, and the refusal it earns instead.
+    let fields: &[(i64, i64, i64, &str, &str, String)] = &[
+        (2026, 2, 30, "reject", "", handed("day")),
+        (2026, 2, 30, "constrain", "2026-02-28", String::new()),
+        (2026, 4, 31, "reject", "", handed("day")),
+        (2025, 2, 29, "reject", "", handed("day")),
+        (2026, 13, 1, "reject", "", handed("month")),
+        (2026, 13, 1, "constrain", "2026-12-01", String::new()),
+        (2026, 2, 28, "reject", "2026-02-28", String::new()),
+    ];
+    // Each row: the written time, the time it names, and the refusal it earns instead.
+    let times: &[(&str, &str, String)] = &[
+        ("23:59:59", "23:59:59", String::new()),
+        ("25:00", "", parsed("hour")),
+        ("12:60", "", parsed("minute")),
+        ("12:30:61", "", parsed("second")),
+    ];
+    let event = ::serde_json::json!({
+        "dates": dates.iter().map(|(text, _, _)| *text).collect::<Vec<_>>(),
+        "fields": fields
+            .iter()
+            .map(|(year, month, day, overflow, _, _)| ::serde_json::json!({
+                "year": year, "month": month, "day": day, "overflow": overflow
+            }))
+            .collect::<Vec<_>>(),
+        "times": times.iter().map(|(text, _, _)| *text).collect::<Vec<_>>(),
+    });
+    // The release line whose own Node build defines `Temporal` ([`super::temporal`]).
+    let runtime = "nodejs26.x";
+    let finished = ran_on(
+        runtime,
+        &[("index.js", PROBE)],
+        "index.handler",
+        Some(&event.to_string()),
+        &BTreeMap::new(),
+    );
+    let answered = returned(&finished, runtime);
+    // Each case: where the answers are, the case's own name, the value owed and the refusal
+    // owed — one row of each table above.
+    let mut cases: Vec<(&str, usize, String, String, String)> = Vec::new();
+    for (at, (text, value, refusal)) in dates.iter().enumerate() {
+        cases.push((
+            "fromString",
+            at,
+            (*text).to_string(),
+            (*value).to_string(),
+            refusal.clone(),
+        ));
+    }
+    for (at, (year, month, day, overflow, value, refusal)) in fields.iter().enumerate() {
+        cases.push((
+            "fromFields",
+            at,
+            format!("{year}-{month}-{day} {overflow}"),
+            (*value).to_string(),
+            refusal.clone(),
+        ));
+    }
+    for (at, (text, value, refusal)) in times.iter().enumerate() {
+        cases.push((
+            "fromTimeString",
+            at,
+            (*text).to_string(),
+            (*value).to_string(),
+            refusal.clone(),
+        ));
+    }
+    for (reading, at, case, value, refusal) in cases {
+        let held = &answered[reading][at];
+        if !value.is_empty() {
+            assert_eq!(
+                held["value"],
+                ::serde_json::json!(value),
+                "case {reading}/{case}: expected {value:?}, got {held}"
+            );
+            continue;
+        }
+        assert_eq!(
+            held["name"],
+            ::serde_json::json!("RangeError"),
+            "case {reading}/{case}: expected a RangeError, got {held}"
+        );
+        if refusal.is_empty() {
+            // A form the reader does not know is a READING failure, so it is worded as none of
+            // the field refusals: that distinction is the whole of what a handler reads off the
+            // message.
+            for named in ["day", "month", "hour", "minute", "second"] {
+                for worded in [parsed(named), handed(named)] {
+                    assert_ne!(
+                        held["message"],
+                        ::serde_json::json!(worded),
+                        "case {reading}/{case}: expected a refusal of the text's form rather \
+                         than of a field, got {held}"
+                    );
+                }
+            }
+            continue;
+        }
+        assert_eq!(
+            held["message"],
+            ::serde_json::json!(refusal),
+            "case {reading}/{case}: expected {refusal:?}, got {held}"
+        );
+    }
+}
+
 /// The LEGACY `url.resolve` is reference resolution over URI references: a target that states
 /// a path of its own is merged onto the base's DIRECTORY — everything up to the last separator
 /// of the base's path — so a base that states no path at all contributes nothing to merge onto

@@ -253,11 +253,19 @@ impl GameLift {
             String::from_utf8_lossy(response.body().as_ref()).to_string(),
         )
     }
+
+    /// One `iam:<action>` call over the awsQuery wire IAM speaks, with `members` as its form
+    /// parameters: the records a caller-owned storage location's role is resolved against are
+    /// the ones IAM's OWN `CreateRole`, `PutRolePolicy` and `AttachRolePolicy` write, so a
+    /// suite writes them the way a client does. Answers the HTTP status and the XML body.
+    pub(crate) async fn iam(&self, action: &str, members: &[(&str, &str)]) -> (u16, String) {
+        crate::aws_query_wire::query(&self.router, "iam", IAM_API_VERSION, action, members).await
+    }
 }
 
-/// The access key id every object call of this harness signs with unless a suite names
-/// another: a key no store holds, which the emulator resolves to the account's own published
-/// credential.
+/// The version of IAM's API an awsQuery request names
+/// (`com.amazonaws.iam#AWSIdentityManagementV20100508`).
+const IAM_API_VERSION: &str = "2010-05-08";
 pub(crate) const S3_CALLER_KEY_ID: &str = "AKIDTEST";
 
 /// The version of the token service's API an awsQuery request names

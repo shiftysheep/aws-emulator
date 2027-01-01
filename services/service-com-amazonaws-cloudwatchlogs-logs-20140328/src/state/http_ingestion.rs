@@ -561,6 +561,31 @@ pub fn message_body(message: &str) -> String {
     ::serde_json::json!({ "message": message }).to_string()
 }
 
+/// The body a request these endpoints REFUSE THE CREDENTIAL of is answered with: the
+/// two-member object CloudWatch Logs answers an API-key refusal in, carrying the sentence and
+/// the CONTEXT of the failure, which is nothing for every class of it — the context a client
+/// would read it from is the sentence.
+///
+/// RECORDED behaviour, for both member names and for the null: the credential of an API key is
+/// judged in front of the ingestion, and that layer spells its members `Context` and `Message`,
+/// where a refusal of the BATCH ([`message_body`]) is the ingestion's own and spells its one
+/// member `message`.
+#[must_use]
+pub fn credential_refusal_body(message: &str) -> String {
+    ::serde_json::json!({
+        "Context": ::serde_json::Value::Null,
+        "Message": message,
+    })
+    .to_string()
+}
+
+/// [`credential_refusal_body`] carrying the sentence a request these endpoints may not ingest
+/// FOR is refused with ([`AUTHENTICATION_FAILED_MESSAGE`]).
+#[must_use]
+pub fn authentication_failed_body() -> String {
+    credential_refusal_body(AUTHENTICATION_FAILED_MESSAGE)
+}
+
 /// The sentence every request these endpoints may not ingest FOR is refused with: one that
 /// presents no bearer credential, one presenting a token the account never issued or no longer
 /// holds, one addressed to a log group bearer token authentication was never enabled on, and

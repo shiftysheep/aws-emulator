@@ -84,6 +84,11 @@ use aws_smithy_schema_server::{ProtocolError, ServerProtocol};
 /// decision every operation of this service is served behind. See [`Gated`].
 pub mod authorization;
 
+/// Whether a request's path addresses a resource of this service at all — the stage of the
+/// front door ahead of everything else, for the one route whose recorded answer it is. See
+/// [`addressed_route`].
+mod addressed_route;
+
 /// How this service words a request the framework refused before any handler ran — the
 /// one place its `ValidationException` sentences are chosen. See [`Service::override_refusal`].
 mod validation;
@@ -263,6 +268,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // module). Keyed on the routing key the model names each operation by, so a request
         // that names no modelled operation resolves exactly as it did before.
         let key = self.entry.protocol().routing_key(req).ok()?;
+        // One route is served behind a stage AHEAD of that gate: a managed notification
+        // event read whose path label is no identifier of such an event addresses no
+        // resource to authorize at all, and the front door answers it rather than the
+        // operation (see [`addressed_route`]). The answer is the fleet's shared statement of
+        // that verdict, and nothing behind the door — the gate, the validating walk, the
+        // handler — is reached.
+        if key == <ManagedEventRead<Eng> as Operation>::NAME
+            && addressed_route::addresses_nothing::<ManagedEventRead<Eng>>(self, req)
+        {
+            return Some(&::service_common::front_door::UnauthorizedTarget);
+        }
         self.gated.get(key).map(|gated| &**gated)
     }
 
@@ -453,3 +469,10 @@ fn gated_table<Eng: Send + Sync + 'static>(
     );
     wrappers
 }
+
+/// The one route of this service served behind the front-door stage ahead of the
+/// authorization gate: the read of ONE managed notification event, whose path label is the
+/// whole identity of the event being read. See [`addressed_route`] and
+/// [`Service::override_operation`].
+type ManagedEventRead<Eng> =
+    crate::ops::get_managed_notification_event::GetManagedNotificationEvent<Eng>;

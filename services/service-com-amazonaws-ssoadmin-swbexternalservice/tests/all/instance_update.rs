@@ -452,9 +452,11 @@ async fn a_refused_update_writes_nothing() {
             "a pattern-valid InstanceArn that was never created",
             json!({"InstanceArn": UNKNOWN_INSTANCE_ARN, "Name": "Orphan"}),
             // Every refusal of a request on this awsJson1_1 surface is HTTP 400; the
-            // error code is what tells a missing instance from a bad one.
+            // error code is what tells an instance the caller is not entitled to from a
+            // malformed request. An ARN this account holds no instance under is authorized
+            // against nothing, which is an authorization outcome rather than a lookup one.
             400,
-            "ResourceNotFoundException",
+            "AccessDeniedException",
         ),
     ];
 

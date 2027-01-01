@@ -829,9 +829,11 @@ async fn deleting_a_job_deletes_its_executions() {
 /// RULE: one `CreateJob` may name at most `MAX_JOB_TARGETS` devices — at the bound it
 /// is accepted and every one of them holds its execution, one past it is refused 410
 /// `LimitExceededException` (asserted in the refusal table) — and a member this
-/// emulator cannot honour is refused rather than answered with a wrong outcome:
-/// `schedulingConfig` names a job that queues nothing until its window opens, so it
-/// is the modelled 400 and writes nothing.
+/// emulator cannot honour is refused rather than answered with a wrong outcome: a
+/// `schedulingConfig` that asks for anything beyond a `startTime` — an `endTime`, an
+/// `endBehavior`, a maintenance window — names work nothing here carries out, so it is the
+/// modelled 400 and writes nothing. (The `startTime` window itself is served: see
+/// `tests/all/scheduled_job_rollout.rs`.)
 #[tokio::test]
 async fn the_per_job_fan_out_is_bounded_and_an_unschedulable_job_is_refused() {
     let emulator = Emulator::new();
@@ -878,8 +880,15 @@ async fn the_per_job_fan_out_is_bounded_and_an_unschedulable_job_is_refused() {
             json!({"endBehavior": "STOP_ROLLOUT"}),
         ),
         (
-            "a future start time",
-            json!({"startTime": "2030-01-01T00:00:00Z", "endBehavior": "CANCEL"}),
+            "an end time with no start time",
+            json!({"endTime": "2030-01-01T00:00"}),
+        ),
+        (
+            "a recurring maintenance window",
+            json!({"maintenanceWindows": [{
+                "startTime": "cron(0 0 ? * 7 *)",
+                "durationInMinutes": 30,
+            }]}),
         ),
     ] {
         let reply = emulator

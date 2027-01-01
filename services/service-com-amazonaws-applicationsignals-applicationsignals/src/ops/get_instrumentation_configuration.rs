@@ -218,8 +218,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.expire_instrumentation_configurations(&now);
 
         match store.instrumentation_configuration(&scope, &key) {
+            // Answered through the projection every read of a configuration goes through, so
+            // this read states the record's instants in the form the create that wrote it
+            // stated them.
             Some(configuration) => Ok(GetInstrumentationConfigurationOutput {
-                configuration: configuration.clone(),
+                configuration: crate::state::stated_configuration(configuration),
             }),
             None => Err(
                 GetInstrumentationConfigurationErrorModeled::ResourceNotFoundException(

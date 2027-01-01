@@ -468,7 +468,7 @@ const PROPERTY_ROWS: &[PropertyRow] = &[
         connection_type: "SALESFORCEMARKETINGCLOUD",
         property: "SUBDOMAIN",
         required: true,
-        order: 2,
+        order: 1,
         phase: AUTHENTICATION,
     },
     PropertyRow {

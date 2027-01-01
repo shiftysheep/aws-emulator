@@ -142,6 +142,10 @@ struct Accepted {
     is_time_series: bool,
     /// The `defaultValue` the read must report, refined or inherited.
     default_value: Option<Value>,
+    /// The `isInherited` the read must report: true exactly where the
+    /// declaration being refined comes from a component type the instantiated
+    /// type EXTENDS, rather than from that type itself.
+    is_inherited: bool,
 }
 
 /// Every accepted row of the rule.
@@ -160,6 +164,7 @@ fn accepted() -> Vec<Accepted> {
             is_required_in_entity: true,
             is_time_series: false,
             default_value: None,
+            is_inherited: false,
         },
         Accepted {
             what: "refinesTwoFlagsAtOnce",
@@ -172,9 +177,10 @@ fn accepted() -> Vec<Accepted> {
             is_required_in_entity: true,
             is_time_series: true,
             default_value: None,
+            is_inherited: false,
         },
         Accepted {
-            what: "refinesTheDisplayNameAndKeepsTheInheritedDefault",
+            what: "refinesTheDisplayNameAndKeepsTheDeclaredDefault",
             entity_id: "refines-display-name",
             component_type_id: BASE,
             property: "Reading",
@@ -184,6 +190,7 @@ fn accepted() -> Vec<Accepted> {
             is_required_in_entity: false,
             is_time_series: false,
             default_value: Some(json!({"doubleValue": 1.5})),
+            is_inherited: false,
         },
         Accepted {
             what: "refinesTheDefaultValue",
@@ -196,6 +203,7 @@ fn accepted() -> Vec<Accepted> {
             is_required_in_entity: false,
             is_time_series: false,
             default_value: Some(json!({"longValue": 7})),
+            is_inherited: false,
         },
         Accepted {
             // A declaration that restates NOTHING is still a declaration, and
@@ -210,6 +218,7 @@ fn accepted() -> Vec<Accepted> {
             is_required_in_entity: false,
             is_time_series: false,
             default_value: None,
+            is_inherited: false,
         },
         Accepted {
             // The declaration being refined is TWO hops away: the component's
@@ -225,6 +234,7 @@ fn accepted() -> Vec<Accepted> {
             is_required_in_entity: true,
             is_time_series: false,
             default_value: None,
+            is_inherited: true,
         },
         Accepted {
             what: "refinesTheNearerTypesOwnDeclaration",
@@ -237,6 +247,7 @@ fn accepted() -> Vec<Accepted> {
             is_required_in_entity: false,
             is_time_series: false,
             default_value: None,
+            is_inherited: false,
         },
     ]
 }
@@ -317,14 +328,16 @@ async fn a_create_accepts_a_definition_that_inherits_its_data_type() {
             case.what
         );
 
-        // The definition reaches the component through the type it
-        // instantiates, so a read reports it as inherited however little the
-        // component restated.
+        // Where the refined declaration comes from: a declaration the
+        // instantiated type takes from a type it extends reaches the component by
+        // inheritance, while one that type makes itself is its own however little
+        // the component restated.
         assert_eq!(
             definition["isInherited"].as_bool(),
-            Some(true),
-            "case {:?}: expected the refined definition reported as inherited, got {definition:?}",
-            case.what
+            Some(case.is_inherited),
+            "case {:?}: expected isInherited {:?}, got {definition:?}",
+            case.what,
+            case.is_inherited
         );
     }
 }

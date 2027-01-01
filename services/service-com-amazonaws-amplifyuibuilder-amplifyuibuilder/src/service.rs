@@ -37,10 +37,14 @@
 //!   before any handler ran. THIS SERVICE words one here: a request that fails the
 //!   model's own input rules is answered with the exception this service's model
 //!   declares for an invalid input value, so a refusal caught at the boundary and one
-//!   caught in a handler name the same shape — except for a request BODY outside the
-//!   value set the model declares for one of its members, which AmplifyUIBuilder's
-//!   fronting layer refuses in its own envelope ahead of the modelled error channel
-//!   ([`request_validation`]). See the inline note on that method.
+//!   caught in a handler name the same shape — except for the classes the layer AHEAD
+//!   of this service answers in its own voice ([`request_validation`]): a request BODY
+//!   outside the value set the model declares for one of its members, an entity name
+//!   submitted empty ([`entity_names`]), the tag parameters the resource-tagging layer
+//!   weighs ([`tagging_layer_bounds`]) and the `appId` a codegen-job read resolves to an
+//!   app ([`app_resolution`]) — and except for the `@length` and `@range` bounds of a
+//!   value this endpoint does not apply at all ([`unapplied_value_bounds`]), which are
+//!   served rather than refused. See the inline note on that method.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. THIS SERVICE keeps the framework's own rendering
 //!   of that failure — the protocol-correct default, which for restJson1 is a 501 —
@@ -66,9 +70,13 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+pub mod app_resolution;
 pub mod codegen_artifacts;
+pub mod entity_names;
 pub mod front_door;
 pub mod request_validation;
+pub mod tagging_layer_bounds;
+pub mod unapplied_value_bounds;
 pub mod untyped_errors;
 
 /// The exception this service's model declares for an input value its own rules refuse:
@@ -220,10 +228,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // One class of refusal is NOT this service's own and is not reworded here: a
         // value outside an enum's value set inside the request BODY is refused by the
         // fronting layer, ahead of the modelled error channel, in a document of its own.
-        // That layer is the front door every operation is served behind
-        // ([`request_validation`]), which is the only place the rule can live: this seam
-        // is handed the violations alone, with no operation, so it cannot tell a body
-        // member from one bound to the URI.
+        // Nor are the three the layer ahead of this service words for ONE operation each:
+        // an entity name submitted empty, the tag parameters the resource-tagging layer
+        // weighs, and the `appId` a codegen-job read resolves to an app. That layer is the
+        // front door every operation is served behind ([`request_validation`]), which is
+        // the only place those rules can live: this seam is handed the violations alone,
+        // with no operation, so it cannot tell a body member from one bound to the URI, nor
+        // which operation carried it.
+        //
+        // And one class never reaches this seam at all: a value outside the `@length` or
+        // `@range` bound the model declares for it is ADMITTED by this endpoint, so such a
+        // request is served rather than refused ([`unapplied_value_bounds`]). What reaches
+        // here is the rest — an absent required member, a `@pattern`, a value set, a
+        // repeated element — worded as above.
         match refusal {
             Refusal::Invalid(violations) => Some(Refused {
                 code: INVALID_PARAMETER_EXCEPTION.to_string(),

@@ -6,13 +6,17 @@
 //! (`crate::state::MqttSession`), so every later reader of that session sees the
 //! disconnect, and the client's own network connection is closed with it.
 //!
-//! A client id the broker holds no OPEN connection for has nothing to close — whether it
-//! has never connected or its session is already disconnected — so it is a 404
-//! `ResourceNotFoundException`, the condition this family answers with "verify that the
-//! client is connected and try again".
+//! The call acts on the SESSION the broker holds for the client id, so a client whose
+//! PERSISTENT session is offline still has one to clean though it has no connection left to
+//! close — and the end of its session, having already been published when that connection
+//! ended, is not published a second time. A client id the broker holds no session for has
+//! neither: a client that never connected, and one whose CLEAN session went with its
+//! connection. That is a 404 `ResourceNotFoundException`, the condition this family answers
+//! with "verify that the client is connected and try again".
 //!
 //! `cleanSession=true` deletes the session state (its subscriptions and queued
-//! messages); `cleanSession=false` preserves it, which is what makes the session
+//! messages) — all of the session's information, so the client id holds no session
+//! afterwards; `cleanSession=false` preserves it, which is what makes the session
 //! persistent. Either way the connection RECORD stays for as long as the service reports
 //! a disconnected client's information
 //! (`crate::state::DISCONNECT_INFORMATION_RETENTION_MILLIS`), which is what lets
@@ -193,6 +197,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        let store = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteConnectionErrorModeled::InternalFailureException(InternalFailureException::new(
+                "An unexpected error has occurred.",
+            ))
+        })?;
         let state = crate::state::broker(&*self.engine).ok_or_else(|| {
             DeleteConnectionErrorModeled::InternalFailureException(InternalFailureException::new(
                 "An unexpected error has occurred.",
@@ -200,45 +209,81 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let now_millis = crate::state::now_millis();
+        // This plane's own store is taken FIRST and the broker's LAST, which is the order the
+        // broker's store documents: this call reads which session the client id holds through
+        // the record of the sessions this plane deleted, and writes that record when it deletes
+        // one ([`crate::state::held_sessions`]).
+        let mut deleted = store.lock();
         let mut guard = state.lock();
-        // There has to be an open connection to close: a client id the broker holds no
-        // session for, and one whose session is already disconnected, both have none.
+        // The call acts on the SESSION the broker holds for the client id: it closes the
+        // client's network connection when one is open and cleans the session state when the
+        // caller asks for it — "optionally cleans the session state" — so a client whose
+        // persistent session is OFFLINE has a session to clean though it has no connection
+        // left to close. A client id the broker holds no session for has neither — a client
+        // that never connected, and one whose session ended with its connection or was
+        // deleted — and is this family's shared not-found condition.
         let session = guard
             .session(&input.client_id, now_millis)
-            .filter(|session| session.connected)
+            .filter(|session| {
+                crate::state::session_is_held(
+                    session,
+                    deleted.deleted_sessions.of(&input.client_id),
+                )
+            })
             .ok_or_else(|| {
                 DeleteConnectionErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException::new(crate::state::CLIENT_NOT_FOUND),
                 )
             })?;
 
-        // The connection closes, and the record says the SERVICE closed it — this call is
-        // not the client hanging up. The client's own network connection is handed back so
-        // it can be closed too: this call disconnects the CLIENT, not only the record.
-        //
+        // Whether this call has a CONNECTION to close, which decides what it ends: a client
+        // that is still connected is disconnected by it, and its session's end is published
+        // with the reason the SERVICE closed it — this call is not the client hanging up. A
+        // session that was already offline ended once, when its connection did, and its end
+        // was published then: this call cleans its state and publishes nothing a second time.
+        let was_connected = session.connected;
         // What the end of that session publishes is read off it here, under the guard, and
         // published once the guard is gone: its disconnect event, and the will the client
         // left unless this caller asked for the will NOT to be published.
-        let ended = ::service_common::iot_mqtt_broker::lifecycle::EndedSession::of(
-            session,
-            crate::state::SERVER_INITIATED_DISCONNECT,
-            !input.prevent_will_message,
-        );
-        let live = session.disconnect(crate::state::SERVER_INITIATED_DISCONNECT, now_millis);
+        let ended = was_connected.then(|| {
+            ::service_common::iot_mqtt_broker::lifecycle::EndedSession::of(
+                session,
+                crate::state::SERVER_INITIATED_DISCONNECT,
+                !input.prevent_will_message,
+            )
+        });
+        // The client's own network connection is handed back so it can be closed too: this
+        // call disconnects the CLIENT, not only the record. A session that was already offline
+        // keeps the instant and the reason its own connection ended at: this call did not end
+        // it, so it does not move what the record reports about it.
+        let live = was_connected
+            .then(|| session.disconnect(crate::state::SERVER_INITIATED_DISCONNECT, now_millis))
+            .flatten();
         // The session state goes when the caller asks for it, and for a client that
         // connected with a clean session there is no persistent state to preserve, so
-        // the parameter is ignored for one.
-        if input.clean_session || session.clean_session {
+        // the parameter is ignored for one. Deleting it ends the SESSION — all of its
+        // information goes, and this plane records WHICH session it was — while the connection
+        // this call reports on stays reported.
+        let deleted_session = (input.clean_session || session.clean_session).then(|| {
             session.subscriptions.clear();
             session.queued_messages.clear();
+            session.session_identifier.clone()
+        });
+        if let Some(identifier) = &deleted_session {
+            deleted
+                .deleted_sessions
+                .remember(&input.client_id, identifier, &guard);
         }
         drop(guard);
+        drop(deleted);
         if let Some(connection) = live {
             connection.close();
         }
-        ::service_common::iot_mqtt_broker::lifecycle::publish_session_ended(
-            &state, &ended, now_millis,
-        );
+        if let Some(ended) = &ended {
+            ::service_common::iot_mqtt_broker::lifecycle::publish_session_ended(
+                &state, ended, now_millis,
+            );
+        }
 
         Ok(DeleteConnectionOutput)
     }

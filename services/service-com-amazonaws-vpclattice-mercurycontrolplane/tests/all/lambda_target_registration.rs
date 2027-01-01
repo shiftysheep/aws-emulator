@@ -72,7 +72,10 @@ enum Named {
     Arn,
 }
 
-/// What one call answered: the HTTP status, the parsed body, and the wire error code.
+/// What one call answered: the HTTP status, the parsed body, and the error SHAPE the answer
+/// names — the text an SDK resolves the shape from, which is what `x-amzn-errortype` carries
+/// before the locator this service qualifies a refused input's shape with
+/// (`service_common::error_type_locator::header_shape_named`).
 struct Answered {
     status: u16,
     body: Value,
@@ -132,7 +135,7 @@ async fn call(
         .headers()
         .get("x-amzn-errortype")
         .and_then(|value| value.to_str().ok())
-        .map(str::to_string);
+        .map(|raw| service_common::error_type_locator::header_shape_named(raw).to_string());
     let bytes = response.into_body();
     let parsed: Value = if bytes.is_empty() {
         Value::Null

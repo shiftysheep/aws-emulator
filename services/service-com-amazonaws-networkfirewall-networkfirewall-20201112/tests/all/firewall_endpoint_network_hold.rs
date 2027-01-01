@@ -251,7 +251,12 @@ async fn a_deleted_firewall_takes_every_endpoint_amazon_ec2_holds_for_it() {
                 .vpc_id(&vpc_id)
                 .service_name(&service_name)
                 .vpc_endpoint_type(::aws_sdk_ec2::types::VpcEndpointType::GatewayLoadBalancer)
-                .client_token(format!("{service_name}-unrecorded-{index}"))
+                // An Amazon EC2 `ClientToken` is at most 64 ASCII characters, so the token
+                // names the service by its own id label rather than by the whole service name.
+                .client_token(format!(
+                    "{}-unrecorded-{index}",
+                    service_name.split('.').next_back().unwrap_or(&service_name)
+                ))
                 .send()
                 .await
                 .unwrap_or_else(|error| {

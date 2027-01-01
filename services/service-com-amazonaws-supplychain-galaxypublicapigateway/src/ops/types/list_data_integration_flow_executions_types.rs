@@ -14,7 +14,9 @@
 //! it, with the same clause, once it has authorized the addressed instance. WHY the order
 //! matters, and what holds the restated constraint to the model, is
 //! [`crate::service::instance_authorization`]; `instanceId`, `nextToken` and `maxResults`
-//! keep their traits and are still refused at the boundary.
+//! keep their traits and are still refused at the boundary, the page size against the
+//! `@range` its own shape declares ([`crate::service::validation::page_size`] states the same
+//! bounds for the handler).
 #![allow(unused_imports)]
 
 use super::*;

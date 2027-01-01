@@ -38,7 +38,8 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use crate::ops::types::{
-    ControlPlaneTagFilter, DateTimeCondition, StringCondition, TagCondition,
+    CommonAttributeAndCondition, ControlPlaneAttributeFilter, ControlPlaneTagFilter,
+    DateTimeCondition, StringCondition, TagCondition,
 };
 
 /// The comparison a `StringCondition` that names none is read as: the prefix match, the
@@ -203,10 +204,44 @@ pub fn string_condition_admits(
         "EXACT" => *held == value,
         "CONTAINS" => held.contains(value),
         "STARTS_WITH" => held.starts_with(value),
+        "RELEVANCE" => relevance_admits(held, value),
         // The member targets an enum, so the request boundary has already refused every
-        // value but the three above by the time a handler asks this.
+        // value but the four above by the time a handler asks this.
         _ => false,
     }
+}
+
+/// The characters a `RELEVANCE` comparison reads as word separators, from the model's own list
+/// of them
+/// (`smithy_query(query="doc",shape="SearchTaskTemplatesRequest",member="SearchCriteria")` ->
+/// "Supported delimiters include space, tab, newline, hyphen, forward slash, and backslash. They
+/// also include pipe, parentheses, brackets, and curly braces. Other supported delimiters are
+/// <, >, \", !, ?, #, @, &, *, +, =, %, ^, ~, comma, and semicolon.").
+pub const RELEVANCE_DELIMITERS: &[char] = &[
+    ' ', '\t', '\n', '-', '/', '\\', '|', '(', ')', '[', ']', '{', '}', '<', '>', '"', '!', '?',
+    '#', '@', '&', '*', '+', '=', '%', '^', '~', ',', ';',
+];
+
+/// Whether a `RELEVANCE` comparison of `value` admits the value `held` a resource holds: every
+/// word of the value is a word of it.
+///
+/// A WORD is a run of characters between the delimiters above, which is what the comparison
+/// works over — it "cannot find words that are not separated by a supported delimiter" — so a
+/// value that is only part of a word admits nothing here while `CONTAINS` beside it admits that
+/// same value, and a value naming no word at all (empty, or delimiters alone) names nothing to
+/// find and admits nothing.
+fn relevance_admits(held: &str, value: &str) -> bool {
+    let mut wanted = value
+        .split(RELEVANCE_DELIMITERS)
+        .filter(|word| !word.is_empty())
+        .peekable();
+    if wanted.peek().is_none() {
+        return false;
+    }
+    wanted.all(|word| {
+        held.split(RELEVANCE_DELIMITERS)
+            .any(|held_word| held_word == word)
+    })
 }
 
 /// Whether the datetime leaf `condition` admits a resource whose date properties are `dates`.
@@ -339,6 +374,88 @@ pub fn tag_condition_admits(condition: &TagCondition, tags: &BTreeMap<String, St
         .tag_value
         .as_deref()
         .is_none_or(|value| held == value)
+}
+
+/// One AND node of a search filter's ATTRIBUTE conditions: the tag conditions a resource has to
+/// satisfy together.
+///
+/// The model declares one such node per plane that carries an attribute filter
+/// (`CommonAttributeAndCondition`, `TaskTemplateAttributeAndCondition`), each holding the same
+/// `TagConditions` list, so each implements this and the walk below is written once.
+pub trait AttributeAndCondition {
+    /// The tag conditions this node joins with AND, empty where it carries none.
+    fn tag_conditions(&self) -> &[TagCondition];
+}
+
+/// A search filter's attribute conditions: an OR of AND nodes, one AND node, and a single tag
+/// condition, as every attribute filter of this service is modelled
+/// (`smithy_query(query="shape",shape="ControlPlaneAttributeFilter,TaskTemplateAttributeFilter")`).
+///
+/// The same OR-of-AND reading as [`tag_filter_admits`] gives a `ControlPlaneTagFilter`, over a
+/// shape that nests its inner lists in a structure instead of a list of lists.
+pub trait AttributeFilter {
+    /// The AND node type this filter's own plane declares.
+    type And: AttributeAndCondition;
+    /// The AND nodes any one of which admits a resource, empty where the filter carries none.
+    fn or_conditions(&self) -> &[Self::And];
+    /// The AND node every condition of which has to admit a resource, where the filter carries
+    /// one.
+    fn and_condition(&self) -> Option<&Self::And>;
+    /// The single tag condition that has to admit a resource, where the filter carries one.
+    fn tag_condition(&self) -> Option<&TagCondition>;
+}
+
+/// Whether the attribute conditions `filter` carries admit a resource carrying `tags`.
+///
+/// Read exactly as [`tag_filter_admits`] reads a tag filter: every part the filter CARRIES has
+/// to admit the resource, the OR list is satisfied by any one of its AND nodes, and a part it
+/// does not carry — an absent member or a node holding no condition — constrains nothing.
+#[must_use]
+pub fn attribute_filter_admits<F: AttributeFilter>(
+    filter: &F,
+    tags: &BTreeMap<String, String>,
+) -> bool {
+    let or = filter.or_conditions();
+    filter
+        .tag_condition()
+        .is_none_or(|condition| tag_condition_admits(condition, tags))
+        && filter
+            .and_condition()
+            .is_none_or(|and| and_condition_admits(and, tags))
+        && (or.is_empty() || or.iter().any(|and| and_condition_admits(and, tags)))
+}
+
+/// Whether every tag condition one AND node carries admits a resource carrying `tags`. A node
+/// carrying none constrains nothing.
+fn and_condition_admits<A: AttributeAndCondition>(
+    and: &A,
+    tags: &BTreeMap<String, String>,
+) -> bool {
+    and.tag_conditions()
+        .iter()
+        .all(|condition| tag_condition_admits(condition, tags))
+}
+
+impl AttributeAndCondition for CommonAttributeAndCondition {
+    fn tag_conditions(&self) -> &[TagCondition] {
+        self.tag_conditions.as_deref().unwrap_or_default()
+    }
+}
+
+impl AttributeFilter for ControlPlaneAttributeFilter {
+    type And = CommonAttributeAndCondition;
+
+    fn or_conditions(&self) -> &[Self::And] {
+        self.or_conditions.as_deref().unwrap_or_default()
+    }
+
+    fn and_condition(&self) -> Option<&Self::And> {
+        self.and_condition.as_ref()
+    }
+
+    fn tag_condition(&self) -> Option<&TagCondition> {
+        self.tag_condition.as_ref()
+    }
 }
 
 #[cfg(test)]
@@ -594,6 +711,141 @@ mod tests {
             assert!(
                 !date_time_condition_admits(&condition, &held),
                 "case {field:?}: a property with no instant admits nothing"
+            );
+        }
+    }
+
+    /// RULE: a `RELEVANCE` leaf admits a resource when every word of its value is a WORD of the
+    /// value the field holds, words being what the delimiters the model lists separate.
+    ///
+    /// The rows differ along where the value sits in the held value (a whole word, part of one,
+    /// several words, a word a delimiter other than the space separates), and along the value
+    /// naming no word at all. The comparison beside it that does not read word boundaries,
+    /// `CONTAINS`, is asserted on the row a word boundary rejects.
+    #[test]
+    fn a_relevance_condition_admits_a_whole_word() {
+        let held = fields("Escalation to Sales/Marketing", Some("after-hours line"));
+        let cases: [(&str, &str, &str, bool); 9] = [
+            ("a whole word", "name", "Escalation", true),
+            ("part of a word", "name", "Escal", false),
+            ("a word a forward slash separates", "name", "Marketing", true),
+            (
+                "a value whose own delimiter splits it into two words it holds",
+                "name",
+                "Sales/Marketing",
+                true,
+            ),
+            ("two words of it", "name", "Escalation Sales", true),
+            ("one word of it and one not", "name", "Escalation Support", false),
+            ("a word a hyphen separates", "description", "hours", true),
+            ("no word at all", "name", "", false),
+            ("delimiters alone", "name", " /", false),
+        ];
+        for (case, field, value, expected) in cases {
+            let condition = leaf(field, value, Some("RELEVANCE"));
+            let actual = string_condition_admits(&condition, &held);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected admitted={expected}, got {actual} for {condition:?}"
+            );
+        }
+        // The comparison beside it that does not care about word boundaries: a value sitting
+        // INSIDE a word is admitted by CONTAINS and by nothing above.
+        let inside = leaf("name", "Escal", Some("CONTAINS"));
+        let actual = string_condition_admits(&inside, &held);
+        assert!(
+            actual,
+            "case \"part of a word under CONTAINS\": expected admitted=true, got {actual}"
+        );
+    }
+
+    /// RULE: an attribute filter admits a resource whose tags satisfy every part it carries, its
+    /// OR of AND nodes being satisfied by any one node.
+    ///
+    /// The rows are the three forms the filter takes — one condition, one AND node and an OR of
+    /// AND nodes — plus a filter carrying nothing, a node carrying no condition, and tags the
+    /// resource does not carry.
+    #[test]
+    fn an_attribute_filter_reads_an_or_of_and_nodes() {
+        let tags: BTreeMap<String, String> = [("team", "sales"), ("tier", "gold")]
+            .into_iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect();
+        let condition = |key: &str, value: Option<&str>| TagCondition {
+            tag_key: Some(key.to_string()),
+            tag_value: value.map(str::to_string),
+        };
+        let and = |conditions: Vec<TagCondition>| CommonAttributeAndCondition {
+            tag_conditions: Some(conditions),
+        };
+        let filter = |tag_condition: Option<TagCondition>,
+                      and_condition: Option<CommonAttributeAndCondition>,
+                      or: Option<Vec<CommonAttributeAndCondition>>| {
+            ControlPlaneAttributeFilter {
+                tag_condition,
+                and_condition,
+                or_conditions: or,
+            }
+        };
+        let cases: [(&str, ControlPlaneAttributeFilter, bool); 7] = [
+            ("nothing at all", filter(None, None, None), true),
+            (
+                "one condition it carries",
+                filter(Some(condition("team", Some("sales"))), None, None),
+                true,
+            ),
+            (
+                "a value it does not hold",
+                filter(Some(condition("team", Some("support"))), None, None),
+                false,
+            ),
+            (
+                "an AND node of both tags",
+                filter(
+                    None,
+                    Some(and(vec![
+                        condition("team", Some("sales")),
+                        condition("tier", Some("gold")),
+                    ])),
+                    None,
+                ),
+                true,
+            ),
+            (
+                "an AND node where one condition does not hold",
+                filter(
+                    None,
+                    Some(and(vec![
+                        condition("team", Some("sales")),
+                        condition("owner", None),
+                    ])),
+                    None,
+                ),
+                false,
+            ),
+            (
+                "an OR where the second node holds",
+                filter(
+                    None,
+                    None,
+                    Some(vec![
+                        and(vec![condition("team", Some("support"))]),
+                        and(vec![condition("tier", Some("gold"))]),
+                    ]),
+                ),
+                true,
+            ),
+            (
+                "an AND node carrying no condition",
+                filter(None, Some(and(Vec::new())), None),
+                true,
+            ),
+        ];
+        for (case, filter, expected) in cases {
+            let actual = attribute_filter_admits(&filter, &tags);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected admitted={expected}, got {actual}"
             );
         }
     }

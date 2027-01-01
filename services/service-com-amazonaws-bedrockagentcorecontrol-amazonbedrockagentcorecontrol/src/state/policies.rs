@@ -250,6 +250,11 @@ pub fn policy_engine_has_policies(policies: usize) -> ConflictException {
 /// The modelled not-found error for a policy an engine of this account does not
 /// hold, worded as [`policy_engine_not_found`] words a missing engine: the
 /// resource and the id the request carried for it.
+///
+/// Reported once the ENGINE the path names has resolved: a policy is nested in
+/// the engine that evaluates it, so a route addressed to the pair reports the
+/// engine first ([`policy_engine_not_found`]) and this policy only when the
+/// engine is there and carries no policy of that id.
 pub fn policy_not_found(policy_id: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: Some(format!("Policy with ID {policy_id} not found")),

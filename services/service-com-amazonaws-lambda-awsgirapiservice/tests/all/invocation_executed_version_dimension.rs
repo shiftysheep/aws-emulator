@@ -273,14 +273,38 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// `PublishVersion`, with a description of its own so each call publishes a new version rather
-/// than answering the last one.
-async fn publish_version(router: &MultiServiceRouter, case: &str, ordinal: u32) {
+/// A CHANGE to the function followed by `PublishVersion`, so each call publishes a new
+/// version rather than answering the last one: "Lambda doesn't publish a version if the
+/// function's configuration and code haven't changed since the last version", and what that
+/// compares is the function's own code and configuration, not a description the publish
+/// request states.
+async fn publish_version(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    case: &str,
+    ordinal: u32,
+) {
+    crate::function_lifecycle::make_update_due(engine);
+    let described = json_call(
+        router,
+        "PUT",
+        &format!("{FUNCTIONS_URI}/{FUNCTION}/configuration"),
+        &json!({ "Description": format!("snapshot {ordinal}") }),
+    )
+    .await;
+    assert_eq!(
+        described.status,
+        200,
+        "case {case:?}: describing the function for version {ordinal} must succeed, got {} {}",
+        described.status,
+        String::from_utf8_lossy(&described.body)
+    );
+    crate::function_lifecycle::make_update_due(engine);
     let answer = json_call(
         router,
         "POST",
         &format!("{FUNCTIONS_URI}/{FUNCTION}/versions"),
-        &json!({ "Description": format!("snapshot {ordinal}") }),
+        &Value::Null,
     )
     .await;
     assert_eq!(
@@ -327,8 +351,8 @@ async fn create_function_with_two_aliased_versions(
     case: &str,
 ) {
     create_active_function(router, engine, FUNCTION, &package_bytes(64)).await;
-    publish_version(router, case, 1).await;
-    publish_version(router, case, 2).await;
+    publish_version(router, engine, case, 1).await;
+    publish_version(router, engine, case, 2).await;
     create_alias(router, case, BLUE, FIRST_VERSION, None).await;
     create_alias(router, case, GREEN, SECOND_VERSION, None).await;
 }
@@ -644,8 +668,8 @@ async fn a_weighted_alias_attributes_every_series_to_the_version_that_ran() {
         String::from_utf8_lossy(&created.body)
     );
     make_activation_due(&engine);
-    publish_version(&router, case, 1).await;
-    publish_version(&router, case, 2).await;
+    publish_version(&router, &engine, case, 1).await;
+    publish_version(&router, &engine, case, 2).await;
     // "The percentage of invocation requests" the second version receives: half of them, so
     // which version runs differs per invocation and neither is a foregone conclusion.
     let mut weights = serde_json::Map::new();

@@ -396,24 +396,47 @@ fn unseen(
         let Some(position) = unapplied.iter().find(|position| position.covers(&at)) else {
             continue;
         };
-        // The aggregate budget ([`MAX_EVALUATED_VALUES`]): a request chooses how many values
-        // a collection member holds, so the number of matches it buys is bounded here as
-        // well as the steps of each one.
-        if evaluated >= MAX_EVALUATED_VALUES {
+        if let Some(violation) = unseen_at(
+            at,
+            &value,
+            position.pattern,
+            position.sensitive,
+            &mut evaluated,
+        ) {
+            violations.push(violation);
+        } else if evaluated >= MAX_EVALUATED_VALUES {
             break;
         }
-        evaluated += 1;
-        if satisfies(position.pattern, &value) != Some(false) {
-            continue;
-        }
-        violations.push(Violation {
-            path: at,
-            kind: ViolationKind::Pattern(position.pattern.to_string()),
-            value: (!position.sensitive).then(|| quoted_echo(&value).into_owned()),
-            sensitive: position.sensitive,
-        });
     }
     violations
+}
+
+/// The violation ONE value at ONE position earns from the expression declared for it, and
+/// `None` where it earns none — the per-leaf decision both walks of this module make, so the
+/// two cannot drift on the budget, the engine or the echo.
+///
+/// `evaluated` is the request's running count against [`MAX_EVALUATED_VALUES`]: a value past
+/// that budget is left ADMITTED, the treatment every other undecided value gets, and the
+/// caller stops its walk once the count is spent. A value the look-around-capable engine
+/// admits, and one no engine decides, earn nothing. A clause about a `@sensitive` position
+/// states no value.
+fn unseen_at(
+    at: String,
+    value: &str,
+    pattern: &'static str,
+    sensitive: bool,
+    evaluated: &mut usize,
+) -> Option<Violation> {
+    if *evaluated >= MAX_EVALUATED_VALUES {
+        return None;
+    }
+    *evaluated += 1;
+    (satisfies(pattern, value) == Some(false)).then(|| Violation {
+        path: at,
+        kind: ViolationKind::Pattern(pattern.to_string()),
+        value: (!sensitive).then(|| quoted_echo(value).into_owned()),
+        sensitive,
+    })
 }
 
 /// Whether `value` satisfies the modelled `pattern`, or `None` when no engine this crate
@@ -481,6 +504,23 @@ pub fn modelled_pattern_admits(pattern: &'static str, value: &str) -> bool {
         Some(compiled) => compiled.is_match(value),
         None => satisfies(pattern, value) != Some(false),
     }
+}
+
+/// Whether `value` is a value the modelled `pattern` admits under the WHOLE-VALUE reading:
+/// the expression required to account for the value end to end ([`satisfies_as_a_whole`]),
+/// AND the search a Smithy `@pattern` states ([`satisfies`]), which a whole-value match
+/// cannot be looser than. An expression NEITHER engine compiles admits every value, the
+/// framework's own treatment.
+///
+/// The same decision [`unapplied_violations_over_whole_values`] makes about one position of
+/// a built input, for ONE value a service holds to its member's expression itself: a value an
+/// operation's own handler decides, where the service's validator MATCHES rather than
+/// searches and the boundary's search therefore admits a value the model does not. The
+/// expression is a MODEL CONSTANT, as every other expression this module evaluates is, and
+/// the same compiled form is reused ([`reading`]).
+#[must_use]
+pub fn modelled_pattern_admits_the_whole_value(pattern: &'static str, value: &str) -> bool {
+    satisfies_as_a_whole(pattern, value) != Some(false) && satisfies(pattern, value) != Some(false)
 }
 
 /// The program-size ceiling an expression repeating a CHARACTER CLASS widely is compiled
@@ -1127,6 +1167,87 @@ fn unapplied_violations_read(
         return Vec::new();
     };
     unseen(&*input, schema, &unapplied)
+}
+
+/// [`unapplied_violations_under`] over the positions of the BUILT VALUE rather than over the
+/// ones a schema can NAME: every string-rendered leaf of the request whose own member declares
+/// an expression the boundary cannot compile, at WHATEVER depth it sits.
+///
+/// For a service whose model declares such an expression on a member of a structure its bodies
+/// nest at a depth no list of positions can state — a structure inside a structure inside the
+/// element of a list — where naming each of them ([`NestedBodyShapes`]) is a table that has to
+/// be kept against the model. The schema a codec writes each leaf against is that member's own
+/// and carries the expression declared for it
+/// ([`crate::validation::submitted_leaves_declaring_patterns`]), so the positions come from the
+/// model by way of the request and nothing is named here.
+///
+/// Everything else is [`unapplied_violations`]'s: each violation carries the member path the
+/// validating walk reports that position at and the member's declared expression, a value the
+/// model marks `@sensitive` is echoed by neither, an expression the boundary DOES compile is
+/// left to that walk (so one broken expression is never stated twice), and the same two bounds
+/// apply ([`PATTERN_BACKTRACK_LIMIT`] per value, [`MAX_EVALUATED_VALUES`] per request).
+#[must_use]
+// Inlined: this body names the operation's input read and its schema and hands both to the
+// shared walk below, so a copy of it per operation is a stack frame per operation of every
+// service a binary links and no work at all.
+#[inline(always)]
+pub fn unapplied_violations_everywhere<Op: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> Vec<Violation> {
+    unapplied_violations_everywhere_read(read_input::<Op::Input>, Op::INPUT_SCHEMA, protocol, req)
+}
+
+/// [`unapplied_violations_everywhere`] with the READ handed over, for the reason
+/// [`unapplied_violations_read`] takes one: one body for the whole workspace rather than one
+/// per operation.
+fn unapplied_violations_everywhere_read(
+    read: ReadInput,
+    schema: &'static Schema,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> Vec<Violation> {
+    let Ok(mut deserializer) = protocol.deserialize_input(req, schema) else {
+        return Vec::new();
+    };
+    let built = read(&mut *deserializer);
+    // The deserializer borrows the request and the input it built does not, so it is dropped
+    // here and the walk below holds the input alone.
+    drop(deserializer);
+    let Ok(input) = built else {
+        return Vec::new();
+    };
+    unseen_everywhere(&*input, schema)
+}
+
+/// Every `@pattern` violation of `input` the boundary validator will not find, over every
+/// position of the built value that declares an expression that validator cannot compile.
+///
+/// The leaf walk is [`unseen`]'s sibling and the decision per value is the SAME one
+/// ([`unseen_at`]): the model's own expression, evaluated by the look-around-capable engine,
+/// with an expression NEITHER engine compiles and a match that spends its budget left
+/// satisfied.
+fn unseen_everywhere(input: &dyn SerializableStruct, schema: &'static Schema) -> Vec<Violation> {
+    let mut violations = Vec::new();
+    let mut evaluated = 0usize;
+    for leaf in submitted_leaves_declaring_patterns(input, schema) {
+        // A value the boundary itself refuses already carries the clause that walk stated.
+        if applied_at_the_boundary(leaf.pattern) {
+            continue;
+        }
+        if let Some(violation) = unseen_at(
+            leaf.path,
+            &leaf.value,
+            leaf.pattern,
+            leaf.sensitive,
+            &mut evaluated,
+        ) {
+            violations.push(violation);
+        } else if evaluated >= MAX_EVALUATED_VALUES {
+            break;
+        }
+    }
+    violations
 }
 
 /// [`unapplied_violations`] for a service whose validator MATCHES a member's modelled

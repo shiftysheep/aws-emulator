@@ -418,7 +418,19 @@ async fn seeded() -> (Emulator, i64) {
     };
 
     let created = emulator
-        .create_command(REBOOT, &json!({ "namespace": "AWS-IoT" }))
+        .create_command(
+            REBOOT,
+            // A command of the `AWS-IoT` namespace carries the bytes its devices run, so the
+            // create carries a payload. A blob is base64 on the wire: this is
+            // `{"cmd":"reboot"}`.
+            &json!({
+                "namespace": "AWS-IoT",
+                "payload": {
+                    "content": "eyJjbWQiOiJyZWJvb3QifQ==",
+                    "contentType": "application/json",
+                },
+            }),
+        )
         .await;
     assert_eq!(
         created.status, 200,
@@ -879,7 +891,15 @@ async fn a_command_created_without_a_namespace_is_in_the_base_namespace() {
         (
             "no namespace at all",
             "listing-bare",
-            json!({}),
+            // A command of the base namespace carries the bytes its devices run, so both
+            // creates carry a payload; a blob is base64 on the wire, and this is
+            // `{"cmd":"reboot"}`.
+            json!({
+                "payload": {
+                    "content": "eyJjbWQiOiJyZWJvb3QifQ==",
+                    "contentType": "application/json",
+                },
+            }),
             "exec-bare",
             "AWS-IoT",
             "AWS-IoT-FleetWise",
@@ -887,7 +907,13 @@ async fn a_command_created_without_a_namespace_is_in_the_base_namespace() {
         (
             "the namespace named explicitly",
             "listing-named",
-            json!({ "namespace": "AWS-IoT" }),
+            json!({
+                "namespace": "AWS-IoT",
+                "payload": {
+                    "content": "eyJjbWQiOiJyZWJvb3QifQ==",
+                    "contentType": "application/json",
+                },
+            }),
             "exec-named",
             "AWS-IoT",
             "AWS-IoT-FleetWise",

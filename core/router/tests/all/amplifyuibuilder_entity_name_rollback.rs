@@ -2,7 +2,9 @@
 
 //! An `AWS::AmplifyUIBuilder::{Component,Form}` whose declared `Name` Amplify UI Builder
 //! does not accept for an entity whose source declares a React component FAILS its resource
-//! and rolls the stack back, and the entity it would have created exists nowhere.
+//! and rolls the stack back, and the entity it would have created exists nowhere — and so
+//! does one whose declared `Name` the app environment it is created in ALREADY HOLDS, under
+//! the `HandlerErrorCode` class that says the name is taken.
 //!
 //! The rule under test: **an entity name Amplify UI Builder refuses is that service's own
 //! refusal of the create, so CloudFormation reports it on the resource that failed — a
@@ -20,6 +22,19 @@
 //! found on — and an `AWS::AmplifyUIBuilder::Theme` is NOT one of them: a theme's source is
 //! a theme object rather than a component, so that service takes a lower-cased theme name
 //! and the last case below deploys one to the same app environment and reads it back.
+//!
+//! ## The second rule: WHICH class a name collision is filed under
+//!
+//! **A name the app environment already holds an entity of is refused by that service with a
+//! conflict status, and each of the three providers files that refusal under the
+//! resource-provider plugin's ALREADY-EXISTS class** — not under the class for a declaration
+//! to repair — so the failed resource's `ResourceStatusReason` closes
+//! `HandlerErrorCode: AlreadyExists` beside that service's own sentence and status
+//! ([`COLLISION_REASON`]). The class is what a deployer branches on: already-exists says the
+//! remedy is to rename or to import the entity holding the name and that a retry of the same
+//! template is pointless. The rows cover all three types, because the three are one provider
+//! family over one service's refusals, and both calls that can collide: the CREATE of a new
+//! resource, and the create of the REPLACEMENT a changed `AppId` asks for.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -56,6 +71,21 @@ const REFUSAL_REASON: &str = "Resource handler returned message: \"Entity name i
 
 /// The status a resource its provider refused carries.
 const CREATE_FAILED: &str = "CREATE_FAILED";
+
+/// The status the resource whose REPLACEMENT that service refused carries.
+const UPDATE_FAILED: &str = "UPDATE_FAILED";
+
+/// The `ResourceStatusReason` the resource whose name the app environment already holds
+/// carries, with the same three per-run values masked ([`masked_reason`]).
+///
+/// Everything else is FIXED text: the sentence Amplify UI Builder words for a name its app
+/// environment already holds, the status that refusal carries, the SDK diagnostic its client
+/// appends, and the envelope CloudFormation quotes it in — closing on the class each of the
+/// three providers files a collision under, which is the half this suite is about.
+const COLLISION_REASON: &str = "Resource handler returned message: \"Item name already exists \
+                                (Service: AmplifyUiBuilder, Status Code: 409, Request ID: \
+                                <id>) (SDK Attempt Count: <n>)\" (RequestToken: <token>, \
+                                HandlerErrorCode: AlreadyExists)";
 
 /// The emulator with the three services this suite exercises, mounted on ONE engine exactly
 /// as `core/router/src/lib.rs` mounts them.
@@ -160,6 +190,28 @@ async fn deploy(router: &MultiServiceRouter, case: &str, stack: &str, template: 
         status, 200,
         "case {case:?}: expected HTTP 200 from CreateStack, got {status} with body {body}"
     );
+    settled(router, case, stack).await
+}
+
+/// Submit a REVISED template for a deployed stack and poll it until it settles, the way
+/// [`deploy`] polls a created one.
+async fn redeploy(router: &MultiServiceRouter, case: &str, stack: &str, template: &str) -> String {
+    let (status, body) = cloudformation(
+        router,
+        "UpdateStack",
+        &[("StackName", stack), ("TemplateBody", template)],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from UpdateStack, got {status} with body {body}"
+    );
+    settled(router, case, stack).await
+}
+
+/// Poll `stack` until it first reports a status that is not in progress; answers the
+/// `DescribeStacks` body it was last read from.
+async fn settled(router: &MultiServiceRouter, case: &str, stack: &str) -> String {
     let mut last = String::new();
     for _ in 0..POLLS {
         let (status, body) = cloudformation(router, "DescribeStacks", &[("StackName", stack)]).await;
@@ -451,4 +503,229 @@ async fn a_theme_deploys_under_a_name_whose_initial_is_lower_case() {
         vec![THEME_NAME.to_string()],
         "case {case:?}: the deployed theme must be listed under {THEME_NAME:?}, got {names:?}"
     );
+}
+
+/// The three types a NAME COLLISION is asserted on: the two above — under the names that
+/// service accepts — and the theme, since the three are one provider family over one
+/// service's refusals and each files a collision the same way.
+fn collision_rows() -> Vec<Row> {
+    let mut rows = rows();
+    rows.push(Row {
+        case: "a theme",
+        type_name: THEME_TYPE,
+        collection: THEME_COLLECTION,
+        accepted_name: THEME_NAME,
+        members: || json!({"Values": [{"Key": "primaryColor", "Value": {"Value": "#047d95"}}]}),
+    });
+    rows
+}
+
+/// Every `ResourceStatusReason` a stack's events report, with the per-run values masked.
+async fn masked_reasons(router: &MultiServiceRouter, case: &str, stack: &str) -> Vec<String> {
+    let (status, events) =
+        cloudformation(router, "DescribeStackEvents", &[("StackName", stack)]).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from DescribeStackEvents, got {status} with {events}"
+    );
+    let reasons: Vec<String> = elements(&events, "ResourceStatusReason")
+        .into_iter()
+        .map(|reason| masked_reason(&reason))
+        .collect();
+    assert!(
+        elements(&events, "ResourceStatus")
+            .iter()
+            .any(|reported| reported == CREATE_FAILED || reported == UPDATE_FAILED),
+        "case {case:?}: expected a failed resource event, got {events}"
+    );
+    reasons
+}
+
+/// A declared `Name` the addressed app environment already holds an entity of is refused by
+/// Amplify UI Builder with its conflict status, and the resource's failure is filed under the
+/// plugin's ALREADY-EXISTS class — for each of the three types, with the entity that holds the
+/// name left alone.
+#[tokio::test]
+async fn a_name_the_app_environment_already_holds_is_reported_as_already_existing() {
+    for row in collision_rows() {
+        let case = row.case;
+        let router = build_router();
+
+        // The control: the entity the app environment ends up holding the name through.
+        let control = deploy(
+            &router,
+            case,
+            "uibuilder-name-taken-control",
+            &control_template(&row),
+        )
+        .await;
+        assert_eq!(
+            opt_element(&control, "StackStatus").unwrap_or_default(),
+            "CREATE_COMPLETE",
+            "case {case:?}: the control stack must reach CREATE_COMPLETE, got {control}"
+        );
+        let app_id = outputs_of(&control)
+            .get("AppIdAtt")
+            .unwrap_or_else(|| panic!("case {case:?}: no AppIdAtt output in {control}"))
+            .clone();
+
+        // The collision: the same type, in the same app environment, under the name that
+        // environment now holds.
+        let rolled_back = deploy(
+            &router,
+            case,
+            "uibuilder-name-taken",
+            &refused_template(&row, &app_id, row.accepted_name),
+        )
+        .await;
+        assert_eq!(
+            opt_element(&rolled_back, "StackStatus").unwrap_or_default(),
+            "ROLLBACK_COMPLETE",
+            "case {case:?}: a stack whose only resource collides must end ROLLBACK_COMPLETE, \
+             got {rolled_back}"
+        );
+
+        let reasons = masked_reasons(&router, case, "uibuilder-name-taken").await;
+        assert!(
+            reasons.iter().any(|reason| reason == COLLISION_REASON),
+            "case {case:?}: expected a failure reason that masks to {COLLISION_REASON:?}, got \
+             {reasons:?}"
+        );
+
+        // The entity that holds the name is untouched, and the collision added none beside it.
+        let names = listed_names(&router, row.collection, &app_id, ENVIRONMENT).await;
+        assert_eq!(
+            names,
+            vec![row.accepted_name.to_string()],
+            "case {case:?}: the app environment must still hold exactly the control entity, got \
+             {names:?}"
+        );
+    }
+}
+
+/// The other call that can collide: the create of the REPLACEMENT a changed `AppId` asks for.
+/// The component moved into an app that already holds a component of its name fails its
+/// resource under the same class, the stack settles `UPDATE_ROLLBACK_COMPLETE`, and the
+/// component stays in the app it was created in.
+#[tokio::test]
+async fn a_replacement_into_an_app_holding_the_name_is_reported_as_already_existing() {
+    let case = "a component whose AppId moves into an app holding its name";
+    let router = build_router();
+    let shared_name = "SharedCard";
+    let mover_stack = "uibuilder-name-taken-mover";
+
+    // Two apps, each with a component of the SAME name: the one that will be asked to move,
+    // and the one already holding the name in the app it would move into.
+    let mover = deploy(
+        &router,
+        case,
+        mover_stack,
+        &component_stack_template("uibuilder-mover-app", shared_name, None),
+    )
+    .await;
+    assert_eq!(
+        opt_element(&mover, "StackStatus").unwrap_or_default(),
+        "CREATE_COMPLETE",
+        "case {case:?}: the mover's stack must reach CREATE_COMPLETE, got {mover}"
+    );
+    let mover_outputs = outputs_of(&mover);
+    let mover_app = mover_outputs
+        .get("AppIdAtt")
+        .unwrap_or_else(|| panic!("case {case:?}: no AppIdAtt output in {mover}"))
+        .clone();
+    let mover_id = mover_outputs
+        .get("EntityId")
+        .unwrap_or_else(|| panic!("case {case:?}: no EntityId output in {mover}"))
+        .clone();
+
+    let resident = deploy(
+        &router,
+        case,
+        "uibuilder-name-taken-resident",
+        &component_stack_template("uibuilder-resident-app", shared_name, None),
+    )
+    .await;
+    assert_eq!(
+        opt_element(&resident, "StackStatus").unwrap_or_default(),
+        "CREATE_COMPLETE",
+        "case {case:?}: the resident's stack must reach CREATE_COMPLETE, got {resident}"
+    );
+    let resident_app = outputs_of(&resident)
+        .get("AppIdAtt")
+        .unwrap_or_else(|| panic!("case {case:?}: no AppIdAtt output in {resident}"))
+        .clone();
+
+    // The move: `AppId` is create-only, so the revised declaration asks for a REPLACEMENT in
+    // the app that already holds the name.
+    let moved = redeploy(
+        &router,
+        case,
+        mover_stack,
+        &component_stack_template("uibuilder-mover-app", shared_name, Some(&resident_app)),
+    )
+    .await;
+    assert_eq!(
+        opt_element(&moved, "StackStatus").unwrap_or_default(),
+        "UPDATE_ROLLBACK_COMPLETE",
+        "case {case:?}: a refused replacement must settle UPDATE_ROLLBACK_COMPLETE, got {moved}"
+    );
+
+    let reasons = masked_reasons(&router, case, mover_stack).await;
+    assert!(
+        reasons.iter().any(|reason| reason == COLLISION_REASON),
+        "case {case:?}: expected a failure reason that masks to {COLLISION_REASON:?}, got \
+         {reasons:?}"
+    );
+
+    // Nothing moved: the component is still the one component of its original app, the id it
+    // publishes is the one it was created under, and the other app still holds exactly the
+    // resident.
+    assert_eq!(
+        listed_names(&router, "components", &mover_app, ENVIRONMENT).await,
+        vec![shared_name.to_string()],
+        "case {case:?}: the component must stay in the app it was created in"
+    );
+    assert_eq!(
+        listed_names(&router, "components", &resident_app, ENVIRONMENT).await,
+        vec![shared_name.to_string()],
+        "case {case:?}: the target app must still hold exactly the resident"
+    );
+    assert_eq!(
+        outputs_of(&moved).get("EntityId"),
+        Some(&mover_id),
+        "case {case:?}: a rolled-back replacement must leave the component's id where it was, \
+         got {moved}"
+    );
+}
+
+/// A stack declaring one Amplify app and one component of `name` in it: with `app_id`, the
+/// component names that app LITERALLY, which is the declaration a move states.
+fn component_stack_template(app_name: &str, name: &str, app_id: Option<&str>) -> String {
+    let addressed = match app_id {
+        Some(app_id) => json!(app_id),
+        None => json!({"Fn::GetAtt": ["App", "AppId"]}),
+    };
+    json!({
+        "Resources": {
+            "App": {"Type": "AWS::Amplify::App", "Properties": {"Name": app_name}},
+            "Entity": {
+                "Type": "AWS::AmplifyUIBuilder::Component",
+                "Properties": {
+                    "AppId": addressed,
+                    "EnvironmentName": ENVIRONMENT,
+                    "Name": name,
+                    "ComponentType": "Card",
+                    "Properties": {"children": {"Value": "Quarterly report"}},
+                    "Overrides": {},
+                    "BindingProperties": {},
+                    "Variants": []
+                }
+            }
+        },
+        "Outputs": {
+            "AppIdAtt": {"Value": {"Fn::GetAtt": ["App", "AppId"]}},
+            "EntityId": {"Value": {"Fn::GetAtt": ["Entity", "Id"]}}
+        }
+    })
+    .to_string()
 }

@@ -213,9 +213,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             statistics,
         );
 
-        // The continuation token is the paginated output token: it is reported ONLY while a
-        // further page exists, so a terminal page carries no token member at all and a
-        // paginator that loops while the token is present terminates on it.
+        // The continuation token is the paginated output token: while a further page exists it
+        // is that page's cursor, on EVERY form of this listing. What a TERMINAL page reports
+        // follows the filter the request named, which is what this service is recorded to
+        // answer: a listing of the devices of one MULTICAST GROUP carries the member with the
+        // empty string, and every other form of the listing — unfiltered, or filtered by
+        // destination, type, profile or FUOTA task — carries no token member at all, so a
+        // paginator that loops while the token is non-empty terminates on either.
+        let next_token = match next_token {
+            Some(token) => Some(token),
+            None => input
+                .multicast_group_id
+                .as_deref()
+                .map(|_| String::new()),
+        };
         Ok(ListWirelessDevicesOutput {
             next_token,
             wireless_device_list: Some(page),

@@ -51,6 +51,14 @@
 //! every arrival after it, is undefined, so such a request is refused rather than planned
 //! on an undefined dwell time.
 //!
+//! A `Driver.RestCycles` schedule is held to the rules of a work-rest schedule before
+//! anything is planned on it: each of its four phases is a span of driving time within the
+//! bounds the service accepts for one, and each phase of the SHORT cycle has to be strictly
+//! shorter than the long phase it repeats inside — a short cycle that is not could never
+//! repeat before the long one came due, so it describes no schedule to plan against
+//! ([`crate::state::rest_cycles`]). Every rule the schedule breaks is reported at once, each
+//! under the phase whose own rule failed.
+//!
 //! The `PricingBucket` the answer reports is the tier THIS QUERY is charged in, read off
 //! the features the request asked for: a request that constrains its stops is charged in
 //! the premium tier, and one that only asks for an order in the tier the plain query costs
@@ -195,7 +203,10 @@ use super::types::*;
 
 use std::collections::HashMap;
 
-use crate::state::{self, Instant, Position, RoadOrientation, RoutingObjective, TravelMode, Traveller};
+use crate::state::{
+    self, rest_cycles::RestCycleDurationsS, Instant, Position, RoadOrientation, RoutingObjective,
+    TravelMode, Traveller,
+};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -469,20 +480,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `Heading` beside it is checked here for the same reason the duration is computed
         // with — both are read into the sequence's clock and its matching.
         //
-        // EVERY duration the request states is held to that cap — a stop's service time and
-        // each phase of the driver's rest cycles alike — and a request that breaks it on
-        // several members is refused for all of them at once: one `fieldList` entry per
-        // violated rule, in the order the members are read, with the refusal's own `message`
-        // the first of those sentences.
-        let mut over_cap: Vec<(String, String)> = Vec::new();
+        // A request that breaks a duration rule on several members is refused for all of them
+        // at once: one `fieldList` entry per violated rule, in the order the members are
+        // read, with the refusal's own `message` the first of those sentences.
+        //
+        // The driver's rest cycles are NOT held to that cap: a work-rest schedule carries
+        // bounds and a comparison of its own ([`state::rest_cycles`]), stated against the
+        // phase whose rule failed.
+        let mut broken: Vec<(String, String)> = Vec::new();
         for (member, seconds) in stated_durations(&input, submitted) {
             check_modelled_duration(&member, seconds)?;
             if let Err(message) = state::member_bounds::check_stated_duration(&member, seconds) {
-                over_cap.push((member, message));
+                broken.push((member, message));
             }
         }
-        if !over_cap.is_empty() {
-            return Err(invalid_fields(&over_cap));
+        broken.extend(stated_rest_cycles(&input));
+        if !broken.is_empty() {
+            return Err(invalid_fields(&broken));
         }
         for (index, waypoint) in submitted.iter().enumerate() {
             check_heading(&format!("Waypoints[{index}].Heading"), waypoint.heading)?;
@@ -1330,10 +1344,10 @@ fn check_modelled_duration(member: &str, seconds: i64) -> Result<(), OptimizeWay
         .map_err(|message| invalid(member, message))
 }
 
-/// Every duration this request STATES, as the member path that carries it and the seconds
-/// it states: the service time of each submitted waypoint and of the destination, and both
-/// phases of each of the driver's two rest cycles — in the order this handler reads them,
-/// which is the order a refusal enumerates the offending members in.
+/// Every SERVICE TIME this request states, as the member path that carries it and the
+/// seconds it states: the service time of each submitted waypoint and of the destination —
+/// in the order this handler reads them, which is the order a refusal enumerates the
+/// offending members in.
 fn stated_durations(
     input: &OptimizeWaypointsInput,
     submitted: &[WaypointOptimizationWaypoint],
@@ -1354,27 +1368,35 @@ fn stated_durations(
             options.service_duration,
         ));
     }
-    // The phases of a `Driver.RestCycles` schedule are durations the request states as well:
-    // each is added to the sequence's clock ([`Journey::advance`]), and each is a
-    // `DurationSeconds` whose own maximum the model does not carry.
-    if let Some(cycles) = input
+    stated
+}
+
+/// Every rule the `Driver.RestCycles` schedule this request states breaks, as the
+/// `(member, sentence)` pairs a refusal's `fieldList` is built from — none for a request
+/// that states no schedule at all, since there is then no phase to hold to a bound and no
+/// pair of cycles to compare. A schedule the request DOES state carries both cycles (the
+/// model makes each `@required`), with a phase the request left out stating the `0` the
+/// member defaults to.
+fn stated_rest_cycles(input: &OptimizeWaypointsInput) -> Vec<(String, String)> {
+    let Some(cycles) = input
         .driver
         .as_ref()
         .and_then(|driver| driver.rest_cycles.as_ref())
-    {
-        for (cycle, durations) in [
-            ("LongCycle", &cycles.long_cycle),
-            ("ShortCycle", &cycles.short_cycle),
-        ] {
-            for (phase, seconds) in [
-                ("RestDuration", durations.rest_duration),
-                ("WorkDuration", durations.work_duration),
-            ] {
-                stated.push((format!("Driver.RestCycles.{cycle}.{phase}"), seconds));
-            }
-        }
+    else {
+        return Vec::new();
+    };
+    state::rest_cycles::check_rest_cycles(
+        stated_cycle(&cycles.long_cycle),
+        stated_cycle(&cycles.short_cycle),
+    )
+}
+
+/// One cycle's two phases as the rest-cycle rules take them.
+fn stated_cycle(durations: &WaypointOptimizationRestCycleDurations) -> RestCycleDurationsS {
+    RestCycleDurationsS {
+        rest: durations.rest_duration,
+        work: durations.work_duration,
     }
-    stated
 }
 
 /// Refuse a heading outside the range the model declares for it.

@@ -231,18 +231,30 @@ const RUN_END_STATES: [&str; 3] = ["COMPLETE", "ABORT", "FAIL"];
 /// Every payload that is not one — text that is no JSON document, a document reporting
 /// neither a run nor a dataset, one leaving a required member out and one stating a member
 /// no value can be read from — is refused by [`NOT_A_LINEAGE_EVENT_MESSAGE`], and nothing is
-/// recorded for it.
+/// recorded for it. The one member read against a FIXED set of values, the run state of
+/// [`RUN_STATES`], is judged separately and refused by [`invalid_event_type_message`], which
+/// names that member and the values it admits.
 pub fn posted_lineage_event(payload: &str) -> Result<PostedLineageEvent, String> {
-    read_lineage_event(payload).ok_or_else(|| NOT_A_LINEAGE_EVENT_MESSAGE.to_string())
+    let not_an_event = || NOT_A_LINEAGE_EVENT_MESSAGE.to_string();
+    let document: ::serde_json::Value =
+        ::serde_json::from_str(payload).map_err(|_| not_an_event())?;
+    let object = document.as_object().ok_or_else(not_an_event)?;
+
+    // A member whose value is read against a FIXED set of values is judged on its own and
+    // refused naming that member and the values it admits ([`invalid_event_type_message`]),
+    // so the field whose value was rejected and the values it would have taken are both in
+    // the refusal rather than collapsed into the one sentence below.
+    stated_run_state(object.get(EVENT_TYPE)).ok_or_else(invalid_event_type_message)?;
+
+    read_lineage_event(object).ok_or_else(not_an_event)
 }
 
-/// The event `payload` carries, or `None` for a payload that is not one: the reading itself,
-/// with [`posted_lineage_event`] carrying the one sentence every failure of it is refused by,
-/// so no branch below can word a refusal of its own.
-fn read_lineage_event(payload: &str) -> Option<PostedLineageEvent> {
-    let document: ::serde_json::Value = ::serde_json::from_str(payload).ok()?;
-    let object = document.as_object()?;
-
+/// The event the document's members state, or `None` for a document that states none: the
+/// reading itself, with [`posted_lineage_event`] carrying the one sentence every failure of it
+/// is refused by, so no branch below can word a refusal of its own.
+fn read_lineage_event(
+    object: &::serde_json::Map<String, ::serde_json::Value>,
+) -> Option<PostedLineageEvent> {
     // The instant the event happened at: every OpenLineage event states one, so a payload
     // that states none — or states one no instant can be read from — is not an event the
     // catalog can record.
@@ -365,6 +377,18 @@ fn stated_instant(stated: &str) -> Option<::aws_smithy_types::DateTime> {
 /// `PostLineageEventRequest$Event`). Fixed text with no variable part, so one payload's
 /// contents are never echoed back.
 pub const NOT_A_LINEAGE_EVENT_MESSAGE: &str = "Event contains invalid or missing required fields";
+
+/// The message a post whose event states a run state outside [`RUN_STATES`] is refused with,
+/// carried by the same modelled `InvalidInputException` as the sentence above.
+///
+/// A member read against a fixed set of values is its OWN requirement, so its refusal names the
+/// member that was rejected and lists the values it admits, in the order the set declares them —
+/// a client repairing the document learns which field to change and what it may say. Fixed text
+/// over the catalog of allowed values, so nothing of the refused payload is echoed back.
+#[must_use]
+pub fn invalid_event_type_message() -> String {
+    format!("Invalid {}; must be one of {}", EVENT_TYPE, RUN_STATES.join(", "))
+}
 
 /// The message a node read is refused with for an identifier this catalog holds no lineage
 /// node under: the value of that refusal's `EntityNotFoundException$Message`.

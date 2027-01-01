@@ -56,6 +56,11 @@
 //! ([`submitted_values`]) and those two differences are stated once ([`reads_into`]); everything
 //! else — which class reads into which modelled type, the error class, the envelope — is shared.
 //!
+//! A TAG, which only CBOR has, is read as what it is: a marker on the value under it rather than a
+//! value of its own ([`WireValue::read_tagged`]). So the instant-tagged item is the one form an
+//! INSTANT member is read from, no tagged item is read into any other member, and a sentence about
+//! one states the scalar the tag wraps — by the same two rules every untagged scalar is stated by.
+//!
 //! # What is left to the codec, deliberately
 //!
 //! * bytes that are not a body of that encoding at all — there is no value whose class could
@@ -235,7 +240,7 @@ fn cbor_values(body: &[u8]) -> Option<Vec<(String, WireValue)>> {
             }
         }
         let key = decoder.string().ok()?;
-        members.push((key, WireValue::read_cbor(&mut decoder)?));
+        members.push((key, WireValue::read_cbor(&mut decoder, body)?));
     }
     Some(members)
 }
@@ -259,6 +264,14 @@ enum WireValue {
     /// An explicit null, which is ABSENCE rather than a type error: an absent member the
     /// model requires is the constraint layer's refusal.
     Absent,
+    /// A TAGGED item: a value carrying one of CBOR's semantic tags (RFC 8949 section 3.4).
+    /// `instant` is whether this encoding's reader reads it as the epoch-tagged item an INSTANT
+    /// is carried in; `wrapped` is the class of the item the tag marks, which is the value the
+    /// caller sent, or `None` where this layer classified it no further.
+    Tagged {
+        instant: bool,
+        wrapped: Option<Box<WireValue>>,
+    },
     /// A form this layer does not classify, which it therefore refuses nothing for.
     Unclassified,
 }
@@ -277,7 +290,19 @@ impl WireValue {
     }
 
     /// The next CBOR item's class, consuming the item; `None` when it cannot be read at all.
-    fn read_cbor(decoder: &mut ::aws_smithy_cbor::Decoder<'_>) -> Option<Self> {
+    ///
+    /// `body` is the bytes the decoder reads, so a TAGGED item can be classified by the item it
+    /// wraps ([`Self::read_tagged`]) without disturbing the walk over the rest of the body.
+    fn read_cbor(decoder: &mut ::aws_smithy_cbor::Decoder<'_>, body: &[u8]) -> Option<Self> {
+        Self::read_item(decoder, body, 0)
+    }
+
+    /// The next CBOR item's class, `depth` nested tags in.
+    fn read_item(
+        decoder: &mut ::aws_smithy_cbor::Decoder<'_>,
+        body: &[u8],
+        depth: usize,
+    ) -> Option<Self> {
         use ::aws_smithy_cbor::data::Type;
         let value = match decoder.datatype().ok()? {
             Type::String | Type::StringIndef => Self::Text(decoder.string().ok()?),
@@ -309,15 +334,54 @@ impl WireValue {
                 decoder.skip().ok()?;
                 Self::Map
             }
-            // A tagged item (the form CBOR carries an instant in) and anything else: the
-            // item is consumed so the walk over the rest of the body continues, and nothing
-            // is refused for it.
+            // A tagged item — the form CBOR carries an INSTANT in, and the form a semantic tag
+            // puts on any other value — is classified by the item it wraps and by whether this
+            // encoding's own reader reads it as an instant ([`Self::read_tagged`]).
+            Type::Tag => Self::read_tagged(decoder, body, depth)?,
+            // Anything else: the item is consumed so the walk over the rest of the body
+            // continues, and nothing is refused for it.
             _ => {
                 decoder.skip().ok()?;
                 Self::Unclassified
             }
         };
         Some(value)
+    }
+
+    /// The class of the TAGGED item the decoder is positioned at, consuming it.
+    ///
+    /// Two facts are read, both from the same reader the framework's own codec uses, so this
+    /// cannot disagree with that codec about what a tagged item is: whether the item is the
+    /// epoch-tagged one this encoding carries an INSTANT in (RFC 8949 section 3.4.2), which is
+    /// what that reader answers for it; and the class of the item the tag WRAPS, read from a
+    /// second reader over the same bytes so the walk's own position is untouched. The wrapped
+    /// class is what a sentence about such a value states, because the value a caller sent is
+    /// the scalar under the tag.
+    fn read_tagged(
+        decoder: &mut ::aws_smithy_cbor::Decoder<'_>,
+        body: &[u8],
+        depth: usize,
+    ) -> Option<Self> {
+        let head = decoder.position();
+        let wrapped = (depth < MAX_TAG_DEPTH)
+            .then(|| wrapped_item(body, head))
+            .flatten()
+            .and_then(|wrapped| {
+                let mut reader = ::aws_smithy_cbor::Decoder::new(wrapped);
+                Self::read_item(&mut reader, wrapped, depth + 1)
+            });
+        // The reader answers whether this is an instant by reading it as one. A read it rejects
+        // may have passed part of the item, so the position is put back to the item's own head
+        // and the whole item stepped over from there; a read it accepts has consumed it already.
+        let instant = decoder.timestamp().is_ok();
+        if !instant {
+            decoder.set_position(head);
+            decoder.skip().ok()?;
+        }
+        Some(Self::Tagged {
+            instant,
+            wrapped: wrapped.map(Box::new),
+        })
     }
 
     /// The same value as the JSON class it corresponds to, so the question "does this class
@@ -333,7 +397,7 @@ impl WireValue {
             // collection stands for every collection.
             Self::List => Value::Array(Vec::new()),
             Self::Map => Value::Object(serde_json::Map::new()),
-            Self::Absent | Self::Bytes | Self::Unclassified => Value::Null,
+            Self::Absent | Self::Bytes | Self::Unclassified | Self::Tagged { .. } => Value::Null,
         }
     }
 
@@ -360,9 +424,40 @@ impl WireValue {
             Self::List | Self::Map => Some(
                 ::service_common::json_wire_values::json_value_class(&self.as_json()).to_string(),
             ),
+            // A tagged item states the value the tag WRAPS: that scalar is what the caller
+            // sent, and the tag is the marker on it rather than a value of its own.
+            Self::Tagged { wrapped, .. } => wrapped.as_ref().and_then(|held| held.stated()),
             Self::Bytes | Self::Absent | Self::Unclassified => None,
         }
     }
+}
+
+/// How many nested tags this layer reads through before it classifies no further: a tagged item
+/// may wrap another tagged item, and how deeply a body nests them is the caller's choice, so a
+/// fixed few are read and a deeper one is left unclassified — which refuses nothing for it.
+const MAX_TAG_DEPTH: usize = 4;
+
+/// The bytes of the item the tag at `head` in `body` wraps: the body from just past the tag's
+/// own head, whose length is the one CBOR gives that head (RFC 8949 section 3, major type 6).
+/// `None` when `head` is not a tag head or the body ends inside it.
+///
+/// Only that OFFSET is computed here. Every item, the tag's own argument included, is decoded by
+/// the reader the framework's codec is built on, which exposes no accessor for where a tag's
+/// content begins — so the one fact this layer needs that the reader does not answer is the
+/// length of the head, which CBOR fixes at one, two, three, five or nine bytes. It is read with
+/// bounds-checked accessors alone, so no body can make it reach past itself.
+fn wrapped_item(body: &[u8], head: usize) -> Option<&[u8]> {
+    let argument = match body.get(head)? {
+        // The tag number is in the head byte itself.
+        0xc0..=0xd7 => 0,
+        // It follows the head byte, in that many bytes.
+        0xd8 => 1,
+        0xd9 => 2,
+        0xda => 4,
+        0xdb => 8,
+        _ => return None,
+    };
+    body.get(head.checked_add(1 + argument)?..)
 }
 
 /// One literal as the sentence quotes it: the text the body spells for the member, in single
@@ -414,6 +509,11 @@ fn runtime_class(value: &WireValue) -> Option<&'static str> {
         WireValue::Number(_) => "class java.lang.Long",
         WireValue::Text(_) => "class java.lang.String",
         WireValue::Flag(_) => "class java.lang.Boolean",
+        // The scalar a tag marks is the value that arrived, so it is that scalar's class that
+        // is named — the tag says what the value was MEANT as, not what it is.
+        WireValue::Tagged { wrapped, .. } => {
+            return wrapped.as_deref().and_then(runtime_class);
+        }
         WireValue::Bytes | WireValue::List | WireValue::Map => return None,
         WireValue::Absent | WireValue::Unclassified => return None,
     })
@@ -436,14 +536,22 @@ fn runtime_class(value: &WireValue) -> Option<&'static str> {
 ///   a TAGGED item (RFC 8949 section 3.4), so no untagged scalar reads into a timestamp member
 ///   over that wire, whatever epoch value or date text it spells.
 ///
-/// A class this layer does not classify — which is the class a TAGGED item falls in
-/// ([`WireValue::read_cbor`]), so a properly encoded instant is admitted — reads into anything,
-/// because refusing on it would be refusing on a form it cannot name; and a null is absence at
-/// every member on either wire.
+/// A TAGGED item is the mirror of that second difference: it reads into a timestamp member when
+/// this encoding's reader reads it as an instant, and into no other member, because a tag is a
+/// marker this protocol puts on an instant alone — except where the modelled type is one CBOR
+/// itself carries as a tagged item (an arbitrary-precision number, RFC 8949 section 3.4.3) or a
+/// `document`, which takes any form. A class this layer does not classify, and a null, read into
+/// anything: a null is absence at every member on either wire, and refusing on a form this layer
+/// cannot name would be refusing on nothing it can state.
 fn reads_into(value: &WireValue, target: ShapeType, wire: Wire) -> bool {
     match value {
         WireValue::Unclassified => true,
         WireValue::Absent => true,
+        WireValue::Tagged { instant, .. } => match target {
+            ShapeType::Timestamp => *instant,
+            ShapeType::BigInteger | ShapeType::BigDecimal | ShapeType::Document => true,
+            _ => false,
+        },
         WireValue::Bytes => matches!(target, ShapeType::Blob | ShapeType::Document),
         WireValue::Text(_) if wire == Wire::Cbor && matches!(target, ShapeType::Blob) => false,
         _ if wire == Wire::Cbor && matches!(target, ShapeType::Timestamp) => false,
@@ -517,7 +625,10 @@ fn unreadable_sentence(value: &WireValue, target: ShapeType, wire: Wire) -> Opti
         Wire::Json => {
             if matches!(
                 value,
-                WireValue::Bytes | WireValue::Absent | WireValue::Unclassified
+                WireValue::Bytes
+                    | WireValue::Absent
+                    | WireValue::Unclassified
+                    | WireValue::Tagged { .. }
             ) {
                 return None;
             }
@@ -1131,6 +1242,45 @@ mod tests {
             encoder.end();
             encoder.into_writer()
         };
+        // A body carrying one member whose value is written under `tag`, which the encoder has
+        // no call for: only the instant tag is a form it writes.
+        let under_a_tag = |member: &str, tag: u8, value: &[u8]| {
+            let mut encoder = ::aws_smithy_cbor::Encoder::new(Vec::new());
+            encoder.begin_map();
+            encoder.str(member);
+            let mut body = encoder.into_writer();
+            // A tag whose number is in its own head byte (RFC 8949 section 3, major type 6).
+            body.push(0xc0 | tag);
+            body.extend_from_slice(value);
+            let mut tail = ::aws_smithy_cbor::Encoder::new(Vec::new());
+            tail.end();
+            body.extend_from_slice(&tail.into_writer());
+            body
+        };
+        let date_time_text = {
+            let mut encoder = ::aws_smithy_cbor::Encoder::new(Vec::new());
+            encoder.str("2026-12-17T04:43:47Z");
+            encoder.into_writer()
+        };
+        let epoch_number = {
+            let mut encoder = ::aws_smithy_cbor::Encoder::new(Vec::new());
+            encoder.long(1_797_481_958);
+            encoder.into_writer()
+        };
+        let date_time_tag_at_an_instant = under_a_tag("Timestamp", 0, &date_time_text);
+        let instant_tag_wrapping_text = under_a_tag("Timestamp", 1, &date_time_text);
+        let instant_tag_at_a_string = under_a_tag("StreamName", 1, &epoch_number);
+        let date_time_tag_at_a_blob = under_a_tag("Data", 0, &date_time_text);
+        let tagged_instant_before_an_unreadable_member = {
+            let mut encoder = ::aws_smithy_cbor::Encoder::new(Vec::new());
+            encoder.begin_map();
+            encoder.str("Timestamp");
+            encoder.timestamp(&::aws_smithy_types::DateTime::from_secs(1_797_481_958));
+            encoder.str("StreamName");
+            encoder.long(12);
+            encoder.end();
+            encoder.into_writer()
+        };
 
         // (case, the body, the sentence)
         let rows: &[(&str, &[u8], Option<&str>)] = &[
@@ -1165,6 +1315,38 @@ mod tests {
             ),
             ("a tagged instant at a timestamp member", &tagged_instant, None),
             (
+                // A TAG is a marker on the value under it: at an instant member the instant tag
+                // is the one form that reads, and the sentence for any other names the runtime
+                // class of the scalar the tag wraps.
+                "a date-and-time-text tag at a timestamp member",
+                &date_time_tag_at_an_instant,
+                Some("class java.lang.String can not be converted to a Timestamp"),
+            ),
+            (
+                "the instant tag wrapping text at a timestamp member",
+                &instant_tag_wrapping_text,
+                Some("class java.lang.String can not be converted to a Timestamp"),
+            ),
+            (
+                // Away from an instant member a tagged item reads into nothing, and the value it
+                // states is the scalar under the tag.
+                "the instant tag at a string member",
+                &instant_tag_at_a_string,
+                Some("'1797481958' can not be converted to a CharSequence"),
+            ),
+            (
+                "a date-and-time-text tag at a blob member",
+                &date_time_tag_at_a_blob,
+                Some("'2026-12-17T04:43:47Z' can not be converted to a ByteBuffer"),
+            ),
+            (
+                // A tagged item the member DOES read does not end the walk either: the member
+                // after it is still judged.
+                "a tagged instant, before an unreadable member",
+                &tagged_instant_before_an_unreadable_member,
+                Some("'12' can not be converted to a CharSequence"),
+            ),
+            (
                 // A value this reader cannot narrow does not end the walk: the member after it
                 // is still judged.
                 "a whole number past the widest signed form, before an unreadable member",
@@ -1179,6 +1361,48 @@ mod tests {
             assert_eq!(
                 actual.as_ref().and_then(Unreadable::stated),
                 expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: the item a tag wraps starts just past the tag's own head, whose length is the one
+    /// CBOR gives that head — the tag number in the head byte, or in the one, two, four or eight
+    /// bytes that follow it (RFC 8949 section 3, major type 6).
+    #[test]
+    fn the_item_a_tag_wraps_starts_past_the_tags_own_head() {
+        /// One row: the case, the body, and the bytes the tag at its start wraps.
+        type Row = (&'static str, &'static [u8], Option<&'static [u8]>);
+        let rows: &[Row] = &[
+            ("a tag number in its head byte", &[0xc1, 0x01], Some(&[0x01])),
+            (
+                "the highest tag number a head byte holds",
+                &[0xd7, 0x02],
+                Some(&[0x02]),
+            ),
+            ("a one-byte tag number", &[0xd8, 0x20, 0x03], Some(&[0x03])),
+            (
+                "a two-byte tag number",
+                &[0xd9, 0x01, 0x02, 0x04],
+                Some(&[0x04]),
+            ),
+            (
+                "a four-byte tag number",
+                &[0xda, 0x00, 0x01, 0x02, 0x03, 0x05],
+                Some(&[0x05]),
+            ),
+            (
+                "an eight-byte tag number",
+                &[0xdb, 0, 0, 0, 0, 0, 0, 0, 1, 0x06],
+                Some(&[0x06]),
+            ),
+            ("an item that is no tag at all", &[0x01], None),
+            ("a body that ends inside the head", &[0xdb, 0, 0], None),
+        ];
+        for (case, body, expected) in rows.iter().copied() {
+            let actual = wrapped_item(body, 0);
+            assert_eq!(
+                actual, expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }

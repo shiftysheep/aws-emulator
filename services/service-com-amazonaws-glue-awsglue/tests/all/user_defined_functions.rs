@@ -342,30 +342,31 @@ async fn the_listing_reports_the_functions_the_pattern_selects() {
     }
 
     // (case, the database scope — `None` for every database of the catalog, the pattern, the
-    // names it reports in order).
+    // names it reports in order). The pattern is a regular expression, matched against each
+    // function's name.
     let rows: &[(&str, Option<&str>, &str, &[&str])] = &[
         (
             "every function of one database",
             Some(DATABASE),
-            "*",
+            ".*",
             &["alpha_one", "alpha_two", "beta_one"],
         ),
         (
             "a prefix pattern inside one database",
             Some(DATABASE),
-            "alpha*",
+            "alpha.*",
             &["alpha_one", "alpha_two"],
         ),
         (
             "a pattern that selects nothing",
             Some(DATABASE),
-            "delta*",
+            "delta.*",
             &[],
         ),
         (
             "every function of every database of the catalog",
             None,
-            "*",
+            ".*",
             &["alpha_one", "alpha_two", "beta_one", "gamma_one"],
         ),
     ];

@@ -579,6 +579,36 @@ pub fn tier_rejection(data_type: &str, tier: &str) -> Option<String> {
         .then(|| advanced_only_message(data_type))
 }
 
+/// The parameter `Type`s each data type may be declared on: `aws:ec2:image` only on a
+/// `String`, every other data type on any of them.
+///
+/// `aws:ec2:image` is the one data type whose documentation ties it to a type — "when you
+/// create a String parameter and specify aws:ec2:image, Amazon Web Services Systems Manager
+/// validates the parameter value is in the required format … and that the specified AMI is
+/// available in your Amazon Web Services account" (`PutParameterRequest$DataType`) — and that
+/// validation is the whole of what declaring it does ([`super::parameter_image_validation`]),
+/// so a type whose value the service never resolves as an image id cannot carry it at all.
+/// Neither `ParameterDataType` nor `ParameterType` says anything of the combination
+/// (`smithy_query(query="operation",operation="PutParameter")`), so the rule is stated here.
+const STRING_ONLY_DATA_TYPES: &[&str] = &[super::DATA_TYPE_EC2_IMAGE];
+
+/// The sentence a put declaring a data type on a parameter type that may not carry it is
+/// refused with: fixed text around the data type and the parameter TYPE in force, which are
+/// the two values of the request it carries.
+pub fn unsupported_type_message(data_type: &str, type_: &str) -> String {
+    format!("The {data_type} data type is not supported for the following input type: {type_}")
+}
+
+/// Why `data_type` may not be declared by a parameter of `type_`, or `None` when it may.
+///
+/// Both are the values IN FORCE for the version this put would append — the ones the request
+/// declared, else the ones the parameter being overwritten already carries — so an overwrite
+/// that re-types a parameter is judged on the type it is being re-typed to.
+pub fn type_rejection(data_type: &str, type_: &str) -> Option<String> {
+    (STRING_ONLY_DATA_TYPES.contains(&data_type) && type_ != super::TYPE_STRING)
+        .then(|| unsupported_type_message(data_type, type_))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -841,5 +871,52 @@ mod tests {
                 value_rejection(DATA_TYPE_BOOLEAN, value)
             );
         }
+    }
+
+    /// RULE: `aws:ec2:image` may be declared only on a `String` parameter, and every other
+    /// data type the service serves may be declared on any parameter type.
+    ///
+    /// The rows differ along what the rule generalises over: the parameter type (every value
+    /// of the modelled `ParameterType` enum) and the data type (the image one, the default,
+    /// one the documentation lists beside it, and one this module states a value form for).
+    #[test]
+    fn the_image_data_type_is_served_only_on_a_string_parameter() {
+        use crate::state::{
+            DATA_TYPE_EC2_IMAGE, DEFAULT_DATA_TYPE, TYPE_SECURE_STRING, TYPE_STRING,
+            TYPE_STRING_LIST,
+        };
+
+        // Every value of the modelled enum
+        // (`smithy_query(query="shape",shape="ParameterType")`).
+        let types = [TYPE_STRING, TYPE_STRING_LIST, TYPE_SECURE_STRING];
+        let data_types = [
+            DATA_TYPE_EC2_IMAGE,
+            DEFAULT_DATA_TYPE,
+            "aws:ssm:integration",
+            DATA_TYPE_INTEGER,
+        ];
+        for type_ in types {
+            for data_type in data_types {
+                let case = format!("{data_type} on a {type_}");
+                let refused = data_type == DATA_TYPE_EC2_IMAGE && type_ != TYPE_STRING;
+                let actual = type_rejection(data_type, type_);
+                assert_eq!(
+                    actual.as_deref(),
+                    refused
+                        .then(|| unsupported_type_message(data_type, type_))
+                        .as_deref(),
+                    "case {case:?}: expected refused={refused}, got {actual:?}"
+                );
+            }
+        }
+        // The sentence names the data type and the type in force, and nothing else of the
+        // request.
+        let message = unsupported_type_message(DATA_TYPE_EC2_IMAGE, TYPE_SECURE_STRING);
+        assert_eq!(
+            message,
+            "The aws:ec2:image data type is not supported for the following input type: \
+             SecureString",
+            "the sentence states the rule, got {message:?}"
+        );
     }
 }

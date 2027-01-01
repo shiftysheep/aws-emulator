@@ -109,15 +109,19 @@ struct DatabaseParameter {
 }
 
 /// The three the connector reading a relational engine publishes, after the four of the spill.
+///
+/// RECORDED catalog text: the version of the engine is stated as what the value is FOR, and the
+/// scale as what a scale of a numeric type is.
 const DATABASE_PARAMETERS: &[DatabaseParameter] = &[
     DatabaseParameter {
         key: "database_version",
-        description: "Database version",
+        description: "The database version being used for this connection",
         order: 5,
     },
     DatabaseParameter {
         key: "default_scale",
-        description: "Default scale",
+        description: "Default value for scale of type Numeric, representing the decimal digits \
+                      in the fractional part, to the right of the decimal point.",
         order: 6,
     },
     DatabaseParameter {
@@ -495,51 +499,83 @@ async fn a_connectors_own_oauth2_endpoints_are_published_as_its_row_records_them
 }
 
 /// One connector authorized through an OAuth2 authorization server: the grant its own flow
-/// obtains its token by, the label that grant is published under, and the account its own row
-/// records of that grant — the label where the row records no account of its own.
-const GRANTED_CONNECTORS: &[(&str, &str, &str, &str)] = &[
-    (
-        "MICROSOFTTEAMS",
-        "AUTHORIZATION_CODE",
-        "Authorization Code",
-        "Authorization Code",
-    ),
-    (
-        "BLACKBAUD",
-        "AUTHORIZATION_CODE",
-        "Authorization Code",
-        "Authorization Code",
-    ),
-    (
-        "DOMO",
-        "CLIENT_CREDENTIALS",
-        "Client Credentials",
-        "Client Credentials.",
-    ),
-    (
-        "WORKDAYICEBERGRESTCATALOG",
-        "REFRESH_TOKEN",
-        "Refresh Token",
-        "Refresh Token",
-    ),
+/// obtains its token by, and the grants its row admits — each with the label it is published
+/// under and the account its row records of it, which is the label where the row records none.
+struct GrantedConnector {
+    /// The type read.
+    connection_type: &'static str,
+    /// The grant a create that states none takes, which is the one its own flow uses.
+    grant: &'static str,
+    /// The grants its row admits, in the order the catalog lists them: the value, the label and
+    /// the account.
+    admitted: &'static [(&'static str, &'static str, &'static str)],
+    /// Whether that row records an account of the client application the caller registered: a
+    /// row that records one states its provider in its own words, so the sentence composed from
+    /// the published name is read for the rows that record none ([`provider_named_by`]).
+    names_its_own_client_application: bool,
+}
+
+/// One row per shape of recorded grant: three providers authorized by one grant each, and a
+/// table catalog whose exchange takes a signed assertion beside the refresh token it presents.
+const GRANTED_CONNECTORS: &[GrantedConnector] = &[
+    GrantedConnector {
+        connection_type: "MICROSOFTTEAMS",
+        grant: "AUTHORIZATION_CODE",
+        admitted: &[(
+            "AUTHORIZATION_CODE",
+            "Authorization Code",
+            "Authorization Code",
+        )],
+        names_its_own_client_application: false,
+    },
+    GrantedConnector {
+        connection_type: "BLACKBAUD",
+        grant: "AUTHORIZATION_CODE",
+        admitted: &[(
+            "AUTHORIZATION_CODE",
+            "Authorization Code",
+            "Authorization Code",
+        )],
+        names_its_own_client_application: false,
+    },
+    GrantedConnector {
+        connection_type: "DOMO",
+        grant: "CLIENT_CREDENTIALS",
+        admitted: &[(
+            "CLIENT_CREDENTIALS",
+            "Client Credentials",
+            "Client Credentials.",
+        )],
+        names_its_own_client_application: false,
+    },
+    GrantedConnector {
+        connection_type: "WORKDAYICEBERGRESTCATALOG",
+        grant: "REFRESH_TOKEN",
+        admitted: &[
+            ("REFRESH_TOKEN", "Refresh Token", "Refresh Token"),
+            ("JWT_BEARER", "JWT Bearer", "JWT Bearer"),
+        ],
+        names_its_own_client_application: true,
+    },
 ];
 
-/// A connector authorized through an OAuth2 authorization server publishes the ONE grant its own
-/// flow obtains its token by: the grant property admits that value and no other, takes it when a
-/// create states none, and publishes it under the label of the grant with that label as the
-/// account of it — a client is offered the grant the connector supports rather than every grant
-/// the model declares.
+/// A connector authorized through an OAuth2 authorization server publishes the grants ITS OWN
+/// ROW records: the grant property admits those values and no other, takes the one its own flow
+/// uses when a create states none, and publishes each under the label of the grant with the
+/// account its row records of it — a client is offered the grants the connector supports rather
+/// than every grant the model declares.
 #[tokio::test]
 async fn an_oauth2_connector_publishes_the_one_grant_its_flow_uses() {
     let router = emulator();
 
-    for (connection_type, grant, label, account) in GRANTED_CONNECTORS {
+    for row in GRANTED_CONNECTORS {
+        let connection_type = row.connection_type;
         let case = format!("{connection_type}/OAuth2GrantType");
         let read = describe(&router, connection_type).await;
         let descriptor = &read["AuthenticationConfiguration"]["OAuth2Properties"]["OAuth2GrantType"];
         assert_eq!(
             descriptor.get("DefaultValue").and_then(Value::as_str),
-            Some(*grant),
+            Some(row.grant),
             "case {case}: expected the grant a create that states none takes, got {descriptor}"
         );
         let admitted = descriptor["AllowedValues"]
@@ -548,28 +584,33 @@ async fn an_oauth2_connector_publishes_the_one_grant_its_flow_uses() {
             .unwrap_or_default();
         assert_eq!(
             admitted.len(),
-            1,
-            "case {case}: expected the one grant this connector's flow uses, got {descriptor}"
+            row.admitted.len(),
+            "case {case}: expected the grants this connector's row records, got {descriptor}"
         );
-        assert_eq!(
-            admitted[0]["Value"].as_str(),
-            Some(*grant),
-            "case {case}: expected {grant}, got {descriptor}"
-        );
-        assert_eq!(
-            admitted[0]["DisplayName"].as_str(),
-            Some(*label),
-            "case {case}: expected the grant labelled {label:?}, got {descriptor}"
-        );
-        assert_eq!(
-            admitted[0]["Description"].as_str(),
-            Some(*account),
-            "case {case}: expected the grant published as {account:?}, got {descriptor}"
-        );
+        for (published, (grant, label, account)) in admitted.iter().zip(row.admitted) {
+            assert_eq!(
+                published["Value"].as_str(),
+                Some(*grant),
+                "case {case}: expected {grant}, got {descriptor}"
+            );
+            assert_eq!(
+                published["DisplayName"].as_str(),
+                Some(*label),
+                "case {case}: expected the grant labelled {label:?}, got {descriptor}"
+            );
+            assert_eq!(
+                published["Description"].as_str(),
+                Some(*account),
+                "case {case}: expected the grant published as {account:?}, got {descriptor}"
+            );
+        }
         // What the grant property itself IS names the PROVIDER whose data the token it obtains
         // reaches — the same provider the descriptors of the caller's own connected app name —
         // so a client renders that provider's own field rather than one sentence shared by every
         // connector.
+        if row.names_its_own_client_application {
+            continue;
+        }
         let expected = format!(
             "The authorization grant type used when requesting access to your {} data.",
             provider_named_by(&read["AuthenticationConfiguration"]["OAuth2Properties"])

@@ -51,13 +51,19 @@ const CLUSTER: &str = "obs-metric-filter-cluster";
 /// reads.
 const NAMESPACE: &str = "EmuRds/EngineLog";
 
-/// The markers the blocks raise, one per severity: each is a bare term of the filter-pattern
-/// syntax (its word characters are the alphanumerics, `_` and `-`), so a row can name one as
-/// its whole pattern.
+/// The markers the blocks raise, one per severity. Each carries the `-` of a dashed
+/// identifier, so none of them is one WORD of the line it sits in: a row names a marker as its
+/// whole pattern through the `"…"` form below, which is how the filter-pattern syntax spells a
+/// term carrying anything but its word characters.
 const LOG_MARKER: &str = "engine-log-marker";
 const WARNING_MARKER: &str = "engine-warning-marker";
 const NOTICE_MARKER: &str = "engine-notice-marker";
 const EXCEPTION_MARKER: &str = "engine-exception-marker";
+
+/// The same three markers as a `filterPattern` spells them: the marker's own text, quoted.
+const LOG_MARKER_PATTERN: &str = "\"engine-log-marker\"";
+const WARNING_MARKER_PATTERN: &str = "\"engine-warning-marker\"";
+const NOTICE_MARKER_PATTERN: &str = "\"engine-notice-marker\"";
 
 /// The relation the one failing query names, which no database here holds: the engine refuses
 /// it, and the refusal is an `ERROR` line of its log carrying that name.
@@ -129,7 +135,7 @@ const ROWS: &[Row] = &[
     Row {
         case: "the LOG line a code block raised",
         name: "engine-log-lines",
-        pattern: LOG_MARKER,
+        pattern: LOG_MARKER_PATTERN,
         metric_value: "1",
         unit: Some("Count"),
         expected: Some((1.0, 1.0)),
@@ -137,7 +143,7 @@ const ROWS: &[Row] = &[
     Row {
         case: "the WARNING line a code block raised",
         name: "engine-warning-lines",
-        pattern: WARNING_MARKER,
+        pattern: WARNING_MARKER_PATTERN,
         metric_value: "1",
         unit: None,
         expected: Some((1.0, 1.0)),
@@ -145,7 +151,7 @@ const ROWS: &[Row] = &[
     Row {
         case: "a message the engine sent the client and did not log",
         name: "engine-notice-lines",
-        pattern: NOTICE_MARKER,
+        pattern: NOTICE_MARKER_PATTERN,
         metric_value: "1",
         unit: None,
         expected: None,

@@ -243,7 +243,11 @@ pub(crate) async fn user(
 
 /// Create an IAM role carrying `policy` as its inline policy, assume it through STS, and
 /// answer the session's access key id with the session ARN.
-async fn assumed_role(router: &MultiServiceRouter, role_name: &str, policy: &str) -> Principal {
+pub(crate) async fn assumed_role(
+    router: &MultiServiceRouter,
+    role_name: &str,
+    policy: &str,
+) -> Principal {
     let account = engine::emulator_account_id();
     let trust = json!({
         "Version": "2012-10-17",

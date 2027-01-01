@@ -79,18 +79,30 @@ pub(crate) async fn appintegrations(
     uri: &str,
     body: Option<&Value>,
 ) -> (u16, Value) {
+    appintegrations_in(router, REGION, method, uri, body).await
+}
+
+/// [`appintegrations`], addressed at `region`'s own endpoint and signed for it — AppIntegrations
+/// is Regional, so the Region a read is made in is what decides which integrations it sees.
+pub(crate) async fn appintegrations_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    method: &str,
+    uri: &str,
+    body: Option<&Value>,
+) -> (u16, Value) {
     let payload = body.map(ToString::to_string).unwrap_or_default();
     let request = http::Request::builder()
         .method(method)
         .uri(format!(
-            "https://app-integrations.{REGION}.amazonaws.com{uri}"
+            "https://app-integrations.{region}.amazonaws.com{uri}"
         ))
-        .header("host", format!("app-integrations.{REGION}.amazonaws.com"))
+        .header("host", format!("app-integrations.{region}.amazonaws.com"))
         .header("content-type", "application/json")
         .header(
             "authorization",
             format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/app-integrations/\
+                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/app-integrations/\
                  aws4_request, SignedHeaders=host, Signature=0123456789abcdef"
             ),
         )
@@ -112,14 +124,38 @@ pub(crate) async fn get_data_integration(
     router: &MultiServiceRouter,
     identifier: &str,
 ) -> (u16, Value) {
+    get_data_integration_in(router, REGION, identifier).await
+}
+
+/// [`get_data_integration`] in `region`.
+pub(crate) async fn get_data_integration_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    identifier: &str,
+) -> (u16, Value) {
     let encoded = identifier.replace(':', "%3A").replace('/', "%2F");
-    appintegrations(router, "GET", &format!("/dataIntegrations/{encoded}"), None).await
+    appintegrations_in(
+        router,
+        region,
+        "GET",
+        &format!("/dataIntegrations/{encoded}"),
+        None,
+    )
+    .await
 }
 
 /// The `(Arn, SourceURI)` pair of every data integration that service holds, which is what says
 /// whether the deployment really created one and under which identity.
 pub(crate) async fn listed_data_integrations(router: &MultiServiceRouter) -> Vec<(String, String)> {
-    let (status, body) = appintegrations(router, "GET", "/dataIntegrations", None).await;
+    listed_data_integrations_in(router, REGION).await
+}
+
+/// [`listed_data_integrations`] in `region`.
+pub(crate) async fn listed_data_integrations_in(
+    router: &MultiServiceRouter,
+    region: &str,
+) -> Vec<(String, String)> {
+    let (status, body) = appintegrations_in(router, region, "GET", "/dataIntegrations", None).await;
     assert_eq!(
         status, 200,
         "ListDataIntegrations: expected HTTP 200, got {status} with {body}"

@@ -3,21 +3,19 @@
 //! What a `BatchGetMetrics` query's own `MetricName` is held to, over the whole class of
 //! names a query can carry.
 //!
-//! RULE: a member whose modelled constraints the request boundary was told this service's
-//! handler owns (`skip_validation` in `crate::ops::types`) is judged by that handler against
-//! those constraints — so a query whose `MetricName` STATES a value outside
-//! `MetricName`'s `@length 1..255` / `@pattern ^.+$` is reported, positionally and inside a
-//! 200, as that one query's `ValidationError` with the sentence naming the requirement the
-//! value has to satisfy and NO value lists at all, exactly as the same member's same bounds
-//! are reported at a data point's own index on the write side. A name that states no value
-//! at all — absent, `null`, empty or blank — names no series rather than breaking a bound,
-//! so its query selects nothing and stays `Complete` with two empty lists, as does a name
-//! within those bounds that nothing was stored under.
+//! RULE: a query's `MetricName` is the KEY it selects a series by and is held to nothing
+//! else: the bounds that member models (`@length 1..255`, `@pattern ^.+$`, as
+//! `smithy_query(query="shape",shape="MetricName")` reports them) fail no query, so a name
+//! past them selects whatever the ingest side stored under it — which is every name, since
+//! the ingest side holds a point's own name to no such bound either. A name that states no
+//! value at all — absent, `null`, empty or blank — names no series, so its query selects
+//! nothing and stays `Complete` with two empty lists, as does a name nothing was stored
+//! under.
 //!
-//! The bound and the expression every row is built from are the model's own, as
-//! `smithy_query(query="shape",shape="MetricName")` reports them; the length is exercised AT
-//! the published maximum and past it, in single-byte and in three-byte characters alike,
-//! because a Smithy `@length` over a string counts CHARACTERS.
+//! The length is exercised AT the published maximum and past it, in single-byte and in
+//! three-byte characters alike, because a Smithy `@length` over a string counts CHARACTERS;
+//! the one class `^.+$` does not find in a value, a line break, is exercised at each position
+//! it can sit at.
 //!
 //! The suite drives the real wire path (`MultiServiceRouter::dispatch` with a restJson1
 //! request): it writes points through `BatchPutMetrics` and reads them back through
@@ -47,16 +45,6 @@ const SIBLING: &str = "anchor";
 const SIBLING_STEP: i64 = 9;
 /// See [`SIBLING_STEP`].
 const SIBLING_VALUE: f64 = 0.25;
-
-/// The sentence a name past the modelled maximum earns, as
-/// `crate::service::metric_name::Violation::Length` words it: the member and the bound the
-/// model declares for it.
-const LENGTH_MESSAGE: &str = "MetricName must have length less than or equal to 255";
-
-/// The sentence a name the modelled expression does not find earns, as
-/// `crate::service::metric_name::Violation::Pattern` words it: the member and that
-/// expression, without the anchors a whole-value pattern wraps it in.
-const PATTERN_MESSAGE: &str = "MetricName must satisfy regular expression pattern: .+";
 
 /// One emulator with this service mounted on a single shared engine, exactly as the router
 /// mounts it in production.
@@ -150,192 +138,172 @@ fn query(metric_name: Option<&Value>) -> Value {
     sent
 }
 
-/// What one query of the table must be answered with.
+/// What one query of the table must be answered with: `Complete`, with these `XAxisValues`
+/// and `MetricValues` — the empty lists for a query that selects nothing.
 #[derive(Debug, Clone, PartialEq)]
-enum Answered {
-    /// `Complete`, with these `XAxisValues` and `MetricValues` — the empty lists for a query
-    /// that selects nothing.
-    Complete(Vec<i64>, Vec<f64>),
-    /// `ValidationError` with this sentence, and no value lists at all.
-    Refused(&'static str),
-}
+struct Answered(Vec<i64>, Vec<f64>);
 
 /// Assert one `MetricQueryResult` is what the row expects of it.
 fn assert_answered(case: &str, position: &str, result: &Value, expected: &Answered) {
-    match expected {
-        Answered::Complete(x_axis_values, metric_values) => {
-            assert_eq!(
-                result["Status"].as_str(),
-                Some("Complete"),
-                "case {case:?} ({position}): expected Status Complete, got {result:?}"
-            );
-            assert!(
-                result.get("Message").is_none(),
-                "case {case:?} ({position}): a Complete result states nothing, got {result:?}"
-            );
-            let numbers = |member: &str| -> Vec<f64> {
-                result[member]
-                    .as_array()
-                    .unwrap_or_else(|| {
-                        panic!("case {case:?} ({position}): expected {member}, got {result:?}")
-                    })
-                    .iter()
-                    .map(|value| {
-                        value.as_f64().unwrap_or_else(|| {
-                            panic!(
-                                "case {case:?} ({position}): {member} entries are numbers, \
-                                 got {result:?}"
-                            )
-                        })
-                    })
-                    .collect()
-            };
-            #[allow(clippy::cast_possible_truncation)]
-            let actual_x: Vec<i64> = numbers("XAxisValues").into_iter().map(|x| x as i64).collect();
-            let actual_values = numbers("MetricValues");
-            assert_eq!(
-                (&actual_x, &actual_values),
-                (x_axis_values, metric_values),
-                "case {case:?} ({position}): expected the selection \
-                 {x_axis_values:?}/{metric_values:?}, got {actual_x:?}/{actual_values:?}"
-            );
-        }
-        Answered::Refused(message) => {
-            assert_eq!(
-                result["Status"].as_str(),
-                Some("ValidationError"),
-                "case {case:?} ({position}): expected Status ValidationError, got {result:?}"
-            );
-            assert_eq!(
-                result["Message"].as_str(),
-                Some(*message),
-                "case {case:?} ({position}): expected the sentence {message:?}, got {result:?}"
-            );
-            // A result that reports a FAILING status carries NO value lists at all, which is
-            // how a client tells a failed query from one that matched nothing.
-            for member in ["XAxisValues", "MetricValues"] {
-                assert!(
-                    result.get(member).is_none(),
-                    "case {case:?} ({position}): a failed query carries no {member}, \
-                     got {result:?}"
-                );
-            }
-        }
-    }
+    let Answered(x_axis_values, metric_values) = expected;
+    assert_eq!(
+        result["Status"].as_str(),
+        Some("Complete"),
+        "case {case:?} ({position}): expected Status Complete, got {result:?}"
+    );
+    assert!(
+        result.get("Message").is_none(),
+        "case {case:?} ({position}): a Complete result states nothing, got {result:?}"
+    );
+    let numbers = |member: &str| -> Vec<f64> {
+        result[member]
+            .as_array()
+            .unwrap_or_else(|| {
+                panic!("case {case:?} ({position}): expected {member}, got {result:?}")
+            })
+            .iter()
+            .map(|value| {
+                value.as_f64().unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?} ({position}): {member} entries are numbers, \
+                         got {result:?}"
+                    )
+                })
+            })
+            .collect()
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    let actual_x: Vec<i64> = numbers("XAxisValues").into_iter().map(|x| x as i64).collect();
+    let actual_values = numbers("MetricValues");
+    assert_eq!(
+        (&actual_x, &actual_values),
+        (x_axis_values, metric_values),
+        "case {case:?} ({position}): expected the selection \
+         {x_axis_values:?}/{metric_values:?}, got {actual_x:?}/{actual_values:?}"
+    );
 }
 
-/// RULE (see the module header): a query whose `MetricName` states a value outside that
-/// member's modelled constraints is that query's own `ValidationError`, while a name within
-/// them, or one stating no value at all, selects what the store holds for it.
+/// RULE (see the module header): a query's `MetricName` selects the series stored under it
+/// whatever the bounds that member models say about the value, and a name stating no value at
+/// all selects nothing — neither being a failure of that query.
 ///
 /// Every row is sent as the MIDDLE query of a batch whose first and last queries read a
-/// series that exists, so one query's fate is also shown to be its own: a refusal reports
-/// nothing about its siblings, and nothing about them is withheld.
+/// series that exists, so one query's answer is also shown to be its own: it reports nothing
+/// about its siblings, and nothing about them is withheld.
 #[tokio::test]
-async fn a_query_name_outside_its_modelled_constraints_is_that_querys_validation_error() {
+async fn a_query_name_selects_its_series_whatever_its_modelled_bounds_say() {
     let router = emulator();
 
     // `MetricName` is `@length 1..255` with `@pattern ^.+$` (smithy_query query="shape"
     // shape="MetricName"), and a Smithy `@length` over a string counts CHARACTERS: the bound
     // is exercised at that maximum and past it, in single-byte and in three-byte characters
-    // alike.
+    // alike, and a name past it selects its series like any other.
     let at_max_length = "n".repeat(255);
     let past_max_length = "n".repeat(256);
-    let far_past_max_length = "n".repeat(4_097);
+    // Far past that maximum, and still inside the store's own name cap, which is the one
+    // bound a name is held to (`crate::state::MAX_NAME_BYTES`).
+    let far_past_max_length = "n".repeat(1_000);
     let wide_at_max_length = "\u{640d}".repeat(255);
     let wide_past_max_length = "\u{640d}".repeat(256);
+    // The one class `^.+$` does not find in a value.
+    let with_a_line_break = "loss\nrate";
 
     // The series this suite writes: one point each, read back by the rows that name them.
     write_point(&router, SIBLING, SIBLING_STEP, SIBLING_VALUE).await;
     write_point(&router, "loss", 0, 1.5).await;
     write_point(&router, &at_max_length, 1, 2.5).await;
     write_point(&router, &wide_at_max_length, 2, 3.5).await;
+    write_point(&router, &past_max_length, 3, 4.5).await;
+    write_point(&router, &wide_past_max_length, 4, 5.5).await;
+    write_point(&router, &far_past_max_length, 5, 6.5).await;
+    write_point(&router, with_a_line_break, 6, 7.5).await;
 
     // (case, what the query carried for `MetricName`, how it must be answered)
     let rows: Vec<(&str, Option<Value>, Answered)> = vec![
         (
             "the name a point was written under",
             Some(json!("loss")),
-            Answered::Complete(vec![0], vec![1.5]),
+            Answered(vec![0], vec![1.5]),
         ),
         (
             "a name at the modelled maximum length",
             Some(json!(at_max_length)),
-            Answered::Complete(vec![1], vec![2.5]),
+            Answered(vec![1], vec![2.5]),
         ),
         (
             "a multi-byte name at the modelled maximum length",
             Some(json!(wide_at_max_length)),
-            Answered::Complete(vec![2], vec![3.5]),
+            Answered(vec![2], vec![3.5]),
         ),
         (
             "a name within the bounds that nothing was written under",
             Some(json!("unwritten")),
-            Answered::Complete(Vec::new(), Vec::new()),
+            Answered(Vec::new(), Vec::new()),
         ),
         (
             "one character past the modelled maximum length",
             Some(json!(past_max_length)),
-            Answered::Refused(LENGTH_MESSAGE),
-        ),
-        (
-            "far past the modelled maximum length",
-            Some(json!(far_past_max_length)),
-            Answered::Refused(LENGTH_MESSAGE),
+            Answered(vec![3], vec![4.5]),
         ),
         (
             "a multi-byte name one character past the modelled maximum length",
             Some(json!(wide_past_max_length)),
-            Answered::Refused(LENGTH_MESSAGE),
+            Answered(vec![4], vec![5.5]),
+        ),
+        (
+            "far past the modelled maximum length",
+            Some(json!(far_past_max_length)),
+            Answered(vec![5], vec![6.5]),
         ),
         // `^.+$` is anchored at both ends over a run of characters none of which is a line
-        // break, so a name carrying one is outside the expression wherever it sits.
+        // break, so a name carrying one is outside the expression wherever it sits — and
+        // selects its series all the same.
         (
             "a line break inside the name",
-            Some(json!("loss\nrate")),
-            Answered::Refused(PATTERN_MESSAGE),
+            Some(json!(with_a_line_break)),
+            Answered(vec![6], vec![7.5]),
         ),
         (
-            "a line break ending the name",
+            "a line break ending a name nothing was written under",
             Some(json!("loss\n")),
-            Answered::Refused(PATTERN_MESSAGE),
+            Answered(Vec::new(), Vec::new()),
         ),
         (
-            "a line break opening the name",
+            "a line break opening a name nothing was written under",
             Some(json!("\nloss")),
-            Answered::Refused(PATTERN_MESSAGE),
+            Answered(Vec::new(), Vec::new()),
         ),
         (
-            "a name of several lines",
+            "a name of several lines nothing was written under",
             Some(json!("loss\r\nrate\r\n")),
-            Answered::Refused(PATTERN_MESSAGE),
+            Answered(Vec::new(), Vec::new()),
         ),
-        // A name that states NO value names no series rather than breaking a bound, however
-        // it says nothing, so its query selects nothing and is not a refusal.
+        // A name that states NO value names no series, however it says nothing, so its query
+        // selects nothing.
         (
             "nothing at all",
             Some(json!("")),
-            Answered::Complete(Vec::new(), Vec::new()),
+            Answered(Vec::new(), Vec::new()),
         ),
         (
             "a name of blanks",
             Some(json!("   ")),
-            Answered::Complete(Vec::new(), Vec::new()),
+            Answered(Vec::new(), Vec::new()),
         ),
         (
             "a name of blanks of several kinds",
             Some(json!(" \t\r\n ")),
-            Answered::Complete(Vec::new(), Vec::new()),
+            Answered(Vec::new(), Vec::new()),
         ),
         (
             "a null name",
             Some(Value::Null),
-            Answered::Complete(Vec::new(), Vec::new()),
+            Answered(Vec::new(), Vec::new()),
         ),
-        ("no name member at all", None, Answered::Complete(Vec::new(), Vec::new())),
+        ("no name member at all", None, Answered(Vec::new(), Vec::new())),
     ];
 
-    let sibling = Answered::Complete(vec![SIBLING_STEP], vec![SIBLING_VALUE]);
+    let sibling = Answered(vec![SIBLING_STEP], vec![SIBLING_VALUE]);
     let sibling_query = query(Some(&json!(SIBLING)));
     for (case, metric_name, expected) in &rows {
         let (status, body) = send(
@@ -369,7 +337,7 @@ async fn a_query_name_outside_its_modelled_constraints_is_that_querys_validation
     }
 
     // Reading is reporting: every series this suite wrote still answers exactly what it did
-    // before the refusals above, so no refused query consumed or changed anything.
+    // before the queries above, so no query consumed or changed anything.
     let (status, body) = send(
         &router,
         "POST",
@@ -379,12 +347,12 @@ async fn a_query_name_outside_its_modelled_constraints_is_that_querys_validation
     .await;
     assert_eq!(
         status, 200,
-        "case \"after the refusals\": the read-back must be served, got {status} ({body:?})"
+        "case \"after every query\": the read-back must be served, got {status} ({body:?})"
     );
     assert_answered(
-        "after the refusals",
+        "after every query",
         "the written series",
         &body["MetricQueryResults"][0],
-        &Answered::Complete(vec![0], vec![1.5]),
+        &Answered(vec![0], vec![1.5]),
     );
 }

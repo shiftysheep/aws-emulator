@@ -771,8 +771,9 @@ async fn a_permission_set_is_reported_until_its_last_assignment_is_withdrawn() {
     assert_reports_exactly(&listed, &[kept.as_str()], "after DeletePermissionSet");
 }
 
-/// An `InstanceArn` nothing is held under is a `ResourceNotFoundException` — never an empty
-/// 200, which would tell a client the instance exists and has nothing provisioned.
+/// An `InstanceArn` nothing is held under is refused as an AUTHORIZATION outcome — the
+/// surface authorizes the call against the instance before anything is enumerated — never
+/// an empty 200, which would tell a client the instance exists and has nothing provisioned.
 ///
 /// The STATUS is the 400 this service answers every refusal of a request with, whatever
 /// 4xx the error shape's `@httpError` declares (`crate::scaffolded::modeled_error_status`),
@@ -810,8 +811,8 @@ async fn an_unknown_instance_is_not_found() {
             );
             assert_eq!(
                 error_code(&body),
-                "ResourceNotFoundException",
-                "case {case:?}: expected ResourceNotFoundException, got {body}"
+                "AccessDeniedException",
+                "case {case:?}: expected AccessDeniedException, got {body}"
             );
         }
     }

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How `Evaluate` decides WHICH reason a result carries for carrying no rating.
+//! How `Evaluate` decides whether a result carries a RATING or the reason it carries none.
 //!
-//! No result of this surface carries a rating — a rating is an evaluator's output and no
-//! judge model runs in this emulator — so what every result states instead is the
-//! `errorCode` and the sentence saying why, and that choice is what these rules are about.
+//! A unit whose span data is complete is rated, and a unit missing a log event of the span data
+//! it is rated over carries the `errorCode` and the sentence saying which span that was — and
+//! that choice is what these rules are about.
 //!
 //! THE RULES under test:
 //!
@@ -13,8 +13,8 @@
 //!    called — whether that content arrives as a span attribute (in the OpenTelemetry GenAI
 //!    or the OpenInference convention) or as a log record attached to the span. A span that
 //!    records none of them is the one whose log event is missing, and a request holding one
-//!    is reported `LogEventMissingException`; a request whose span data is complete reports
-//!    that nothing judged it instead.
+//!    is reported `LogEventMissingException`; a request whose span data is complete is rated
+//!    instead, with a label, a score inside its scale and the sentence saying what was measured.
 //! 2. A unit is rated over the spans that belong to IT, so a trace-level unit reports the span
 //!    of its OWN trace that arrived without its log event — with the fixed sentence, that span's
 //!    id and its name — and a trace whose spans each carry theirs is not reported for another
@@ -52,9 +52,6 @@ const EVALUATOR: &str = "Builtin.Helpfulness";
 
 /// The `errorCode` a result carries when the submitted span data is incomplete.
 const LOG_EVENTS_MISSING: &str = "LogEventMissingException";
-
-/// The `errorCode` a result carries when that data is complete and nothing judged it.
-const NO_JUDGE_MODEL: &str = "NoJudgeModelAvailable";
 
 /// What the span of the incomplete trace is called, which the sentence names.
 const SPAN_NAME: &str = "invoke_agent SupportDesk";
@@ -170,15 +167,39 @@ fn incomplete_span_message(span_id: &str, span_name: &str) -> String {
     )
 }
 
-/// Assert that a result carries no rating of any kind, whichever reason it states: a rating
-/// is an evaluator's output and no judge model runs here.
+/// Assert that a result carries no rating of any kind: the span data it would have been rated
+/// over is incomplete, so there is nothing to rate.
 fn assert_unrated(case: &str, result: &Value) {
     for absent in ["value", "label", "explanation", "tokenUsage"] {
         assert!(
             member(result, absent).is_null(),
-            "case {case:?}: a result must carry no {absent}, got {result:?}"
+            "case {case:?}: an unrated result must carry no {absent}, got {result:?}"
         );
     }
+}
+
+/// Assert that a result carries the RATING of a unit whose span data is complete: a label, a
+/// score inside the scale, the sentence saying what was measured, and no error of any kind.
+fn assert_scored(case: &str, result: &Value) {
+    for absent in ["errorCode", "errorMessage"] {
+        assert!(
+            member(result, absent).is_null(),
+            "case {case:?}: a rated result must carry no {absent}, got {result:?}"
+        );
+    }
+    assert!(
+        !text(result, "label").is_empty(),
+        "case {case:?}: expected the label the score falls under, got {result:?}"
+    );
+    assert!(
+        !text(result, "explanation").is_empty(),
+        "case {case:?}: expected the sentence saying what was measured, got {result:?}"
+    );
+    let value = member(result, "value").as_f64().unwrap_or(-1.0);
+    assert!(
+        (0.0..=1.0).contains(&value),
+        "case {case:?}: expected a score inside 0..=1, got {result:?}"
+    );
 }
 
 /// Rule 1: a span carries its log event whichever FORM its content arrived in, and a span
@@ -308,20 +329,11 @@ async fn a_span_carries_its_log_event_in_every_form_its_content_arrives_in() {
             "case {case:?}: expected one result, got {answered:?}"
         );
         let result = &answered_results[0];
-        assert_unrated(case, result);
         if complete {
-            assert_eq!(
-                text(result, "errorCode"),
-                NO_JUDGE_MODEL,
-                "case {case:?}: a span that records its own content leaves the session's span \
-                 data complete, got {result:?}"
-            );
-            assert!(
-                !text(result, "errorMessage").contains("missing a corresponding log event"),
-                "case {case:?}: no span of this request is missing its log event, got {result:?}"
-            );
+            assert_scored(case, result);
             continue;
         }
+        assert_unrated(case, result);
         assert_eq!(
             text(result, "errorCode"),
             LOG_EVENTS_MISSING,
@@ -415,7 +427,6 @@ async fn each_trace_reports_the_span_of_its_own_trace_that_is_missing_its_log_ev
         ];
         for (at, (trace_id, complete, span_id, span_name)) in traces.iter().enumerate() {
             let result = &answered_results[at];
-            assert_unrated(case, result);
             let context = member(result, "context")
                 .get("spanContext")
                 .cloned()
@@ -426,14 +437,10 @@ async fn each_trace_reports_the_span_of_its_own_trace_that_is_missing_its_log_ev
                 "case {case:?}: result {at} must report the trace it is about, got {result:?}"
             );
             if *complete {
-                assert_eq!(
-                    text(result, "errorCode"),
-                    NO_JUDGE_MODEL,
-                    "case {case:?}: the spans of trace {trace_id} each carry their log event, so \
-                     nothing of what it is rated over is missing, got {result:?}"
-                );
+                assert_scored(case, result);
                 continue;
             }
+            assert_unrated(case, result);
             assert_eq!(
                 text(result, "errorCode"),
                 LOG_EVENTS_MISSING,
@@ -507,7 +514,6 @@ async fn a_targeted_span_is_reported_for_its_own_log_event_alone() {
 
         for (at, (span_id, name, carries)) in turns.iter().enumerate() {
             let result = &answered_results[at];
-            assert_unrated(case, result);
             let context = member(result, "context")
                 .get("spanContext")
                 .cloned()
@@ -518,18 +524,10 @@ async fn a_targeted_span_is_reported_for_its_own_log_event_alone() {
                 "case {case:?}: result {at} must report the turn it is about, got {result:?}"
             );
             if *carries {
-                assert_eq!(
-                    text(result, "errorCode"),
-                    NO_JUDGE_MODEL,
-                    "case {case:?}: the turn {span_id} records its own content, so nothing of the \
-                     span data it is rated over is missing, got {result:?}"
-                );
-                assert!(
-                    !text(result, "errorMessage").contains("missing a corresponding log event"),
-                    "case {case:?}: the turn {span_id} is complete, got {result:?}"
-                );
+                assert_scored(case, result);
                 continue;
             }
+            assert_unrated(case, result);
             assert_eq!(
                 text(result, "errorCode"),
                 LOG_EVENTS_MISSING,

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What the two versions an alias SPLITS its invocations between have to agree on.
+//! The routing configuration an alias SPLITS its invocations by: the rules its own shape is
+//! read under, and what the two versions it spans have to agree on.
 //!
 //! "You can also map an alias to split invocation requests between two versions. Use the
 //! `RoutingConfig` parameter to specify a second version and the percentage of invocation
@@ -17,10 +18,44 @@
 //! difference like any other. Each criterion is one sentence of fixed text, because what the
 //! caller has to do about it is the same whatever the two versions carried.
 //!
+//! Two of those criteria are decided by the configuration ALONE — the version the alias
+//! invokes, and how many second versions the weights name — so they need no version resolved
+//! against the function and are read ahead of every one that does
+//! ([`routing_configuration_refusal`]); the rest compare the two versions' stored
+//! configurations ([`weighted_versions_refusal`]).
+//!
 //! The reading is shared by every operation that takes a `RoutingConfig` (`CreateAlias`,
 //! `UpdateAlias`), so one condition has one wording wherever it is reached.
 
 use super::FunctionRecord;
+
+/// The sentence refusing a routing configuration that is not one an alias could route
+/// invocations by WHATEVER the function holds — `None` for one that has to be read against
+/// the function's versions before anything more can be said about it.
+///
+/// `primary` is the version the alias invokes once the call is applied and
+/// `additional_versions` is how many second versions its weights name, which are the only two
+/// values these criteria are about: an alias that splits nothing is unconstrained by either,
+/// an alias that invokes the unpublished version may split nothing at all (its code and
+/// configuration keep changing under the weights), and an alias that splits its invocations
+/// does so between the version it invokes and ONE other.
+///
+/// The two are read in that order, so a configuration breaking both is refused for the
+/// version it invokes rather than for the length of its weight list: a caller that shortens
+/// the list would otherwise be refused again for the rule it was never told about.
+#[must_use]
+pub fn routing_configuration_refusal(primary: &str, additional_versions: usize) -> Option<String> {
+    if additional_versions == 0 {
+        return None;
+    }
+    if primary == super::VERSION_LATEST {
+        return Some(super::WEIGHTED_ALIAS_ON_UNPUBLISHED_MESSAGE.to_string());
+    }
+    if additional_versions > super::MAX_ALIAS_ADDITIONAL_VERSIONS {
+        return Some(super::TOO_MANY_ADDITIONAL_VERSIONS_MESSAGE.to_string());
+    }
+    None
+}
 
 /// The refusal a `RoutingConfig` whose versions do not share one execution role gets.
 ///

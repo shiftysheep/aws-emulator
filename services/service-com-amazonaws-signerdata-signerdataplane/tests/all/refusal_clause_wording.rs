@@ -556,16 +556,32 @@ async fn one_classification_of_an_absent_member_decides_every_wording_path() {
     }
 }
 
-/// The clause the model's own constraint on an ENTRY earns for an entry carrying nothing,
-/// at the element position `position` (the framework numbers a list's elements from one).
+/// The clause the model's own constraint on an ENTRY earns for a request whose entries are
+/// `entries`, one of which carries nothing.
 ///
 /// `CertificateHash` is `@length(min: 1, max: 2048)` in this model
 /// (`smithy_query(query="closure", operation="GetRevocationStatus")`), so an entry the
-/// request supplied with no characters in it breaks that floor.
-fn empty_entry_clause(position: usize) -> String {
+/// request supplied with no characters in it breaks that floor — and a constraint declared
+/// on a list's ELEMENT is stated at the COLLECTION member, quoting the collection the
+/// request carried and nesting the whole set an element has to satisfy.
+fn empty_entry_clause(entries: &[&str]) -> String {
+    quoted_entry_clause(&format!("'[{}]' ", entries.join(", ")))
+}
+
+/// That same clause where the refusal states NO value for the collection — the form it takes
+/// when the request's own read could not reach the value that member held, which is every
+/// refusal reporting an absent required member beside it.
+fn valueless_entry_clause() -> String {
+    quoted_entry_clause("")
+}
+
+/// The clause both forms share, with `value` the quoted collection and the space after it,
+/// or nothing at all.
+fn quoted_entry_clause(value: &str) -> String {
     format!(
-        "Value '' at '{LIST_MEMBER}.{position}.member' failed to satisfy constraint: Member \
-         must have length greater than or equal to 1"
+        "Value {value}at '{LIST_MEMBER}' failed to satisfy constraint: Member must satisfy \
+         constraint: [Member must have length less than or equal to 2048, Member must have \
+         length greater than or equal to 1]"
     )
 }
 
@@ -645,17 +661,18 @@ async fn the_list_member_sentence_is_stated_only_where_the_request_supplied_noth
         (
             "the parameter supplied with no element in it",
             with_entries(std::slice::from_ref(&empty)),
-            Answer::RefusedWith(vec![empty_entry_clause(1)]),
+            Answer::RefusedWith(vec![empty_entry_clause(&[""])]),
         ),
         (
             "the parameter supplied twice, with no element in either",
             with_entries(&[empty.clone(), empty.clone()]),
-            Answer::RefusedWith(vec![empty_entry_clause(1), empty_entry_clause(2)]),
+            // Two offending entries of ONE list are one validation error about one member.
+            Answer::RefusedWith(vec![empty_entry_clause(&["", ""])]),
         ),
         (
             "the parameter supplied with an empty element beside a well-formed one",
             with_entries(&[empty.clone(), hash.clone()]),
-            Answer::RefusedWith(vec![empty_entry_clause(1)]),
+            Answer::RefusedWith(vec![empty_entry_clause(&["", &hash])]),
         ),
         (
             "the parameter supplied with an entry outside the identifier band",
@@ -873,8 +890,10 @@ async fn every_rule_the_request_broke_is_stated_in_one_refusal() {
             vec![
                 framework_null_clause("platformId"),
                 // A `certificateHashes` entry is an unconstrained string in the CONTROL
-                // plane's copy of the model, so this clause too is this endpoint's own.
-                empty_entry_clause(1),
+                // plane's copy of the model, so this clause too is this endpoint's own. The
+                // read stopped at the absent member, so the collection the entry sat in was
+                // never built and the clause states no value for it.
+                valueless_entry_clause(),
             ],
         ),
         (

@@ -591,7 +591,7 @@ async fn a_transition_on_an_unknown_identifier_answers_resource_not_found() {
         (
             "a value carrying no kind prefix of this API",
             "mvm-does-not-exist".to_string(),
-            "<invalid-microvm-id>".to_string(),
+            "mvm-does-not-exist".to_string(),
         ),
         (
             "the longest label the member admits",

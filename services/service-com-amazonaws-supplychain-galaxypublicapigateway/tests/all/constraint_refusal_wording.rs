@@ -56,14 +56,32 @@ const MAX_RESULTS_MAX: i64 = 20;
 const DATA_MAX_LENGTH: usize = 1_048_576;
 const EVENT_GROUP_ID_MIN_LENGTH: usize = 1;
 
-/// The smallest `maxResults` any listing of this service serves a page for.
-///
-/// RECORDED behaviour, not modelled: the model's `@range` lower bound on
-/// `InstanceMaxResults`, `DataLakeDatasetMaxResults` and `DataIntegrationFlowMaxResults` is
-/// [`MAX_RESULTS_MIN`] — the other three page-size shapes of this service declare one — but
-/// the service refuses a listing asking for fewer than this, its published minimum page size,
-/// with the same constraint wording as a bound the model does express.
-const PUBLISHED_MIN_MAX_RESULTS: i64 = 1;
+/// The smallest page size that still reports an instance, so the first page of `ListInstances`
+/// leaves a record behind and the listing issues a token for it.
+const SMALLEST_REPORTING_PAGE: i64 = 1;
+
+/// The `@range` MINIMUM each paginated listing's own page-size shape declares, which is the
+/// bound a refusal of that listing's page size quotes
+/// (`smithy_query(query="shape", shape="InstanceMaxResults,DataLakeNamespaceMaxResults,DataLakeDatasetMaxResults,DataIntegrationFlowMaxResults,DataIntegrationFlowExecutionMaxResults,DataIntegrationEventMaxResults", model_path="services/service-com-amazonaws-supplychain-galaxypublicapigateway/smithy-model/com-amazonaws-supplychain-galaxypublicapigateway.json")`).
+/// Three of the six declare zero and three declare one; every one of them declares twenty as
+/// its maximum ([`MAX_RESULTS_MAX`]).
+const MODELLED_PAGE_SIZE_MINIMA: &[(&str, i64)] = &[
+    ("ListInstances", 0),
+    ("ListDataLakeNamespaces", 1),
+    ("ListDataLakeDatasets", 0),
+    ("ListDataIntegrationFlows", 0),
+    ("ListDataIntegrationFlowExecutions", 1),
+    ("ListDataIntegrationEvents", 1),
+];
+
+/// The minimum `listing`'s own page-size shape declares ([`MODELLED_PAGE_SIZE_MINIMA`]).
+fn modelled_page_size_minimum(listing: &str) -> i64 {
+    MODELLED_PAGE_SIZE_MINIMA
+        .iter()
+        .find(|(named, _)| *named == listing)
+        .map(|(_, minimum)| *minimum)
+        .unwrap_or_else(|| panic!("{listing} is a paginated listing with a declared minimum"))
+}
 
 /// The `@pattern` of the modelled `UUID` shape every `instanceId` and `executionId`
 /// targets, exactly as the model declares it
@@ -90,28 +108,31 @@ fn published(pattern: &str) -> String {
     ::service_common::validation::unanchored(pattern)
 }
 
-/// The value set of `DataIntegrationEventType`, in the order the MODEL declares its
-/// members
+/// The value set of `DataIntegrationEventType` as the SERVICE publishes it: its own
+/// enumeration order, which is the order a refusal lists the admitted values in and is neither
+/// the order the model declares its members in
 /// (`smithy_query(query="shape", shape="DataIntegrationEventType", model_path="services/service-com-amazonaws-supplychain-galaxypublicapigateway/smithy-model/com-amazonaws-supplychain-galaxypublicapigateway.json")`)
-/// — which is the order a refusal lists the admitted values in, and not the sorted order
-/// the crate's own `DATA_INTEGRATION_EVENT_TYPE_VALUES` holds them in.
-const EVENT_TYPE_VALUES_IN_MODEL_ORDER: [&str; 16] = [
-    "scn.data.forecast",
-    "scn.data.inventorylevel",
-    "scn.data.inboundorder",
-    "scn.data.inboundorderline",
-    "scn.data.inboundorderlineschedule",
-    "scn.data.outboundorderline",
-    "scn.data.outboundshipment",
-    "scn.data.processheader",
-    "scn.data.processoperation",
-    "scn.data.processproduct",
-    "scn.data.reservation",
-    "scn.data.shipment",
-    "scn.data.shipmentstop",
-    "scn.data.shipmentstoporder",
-    "scn.data.supplyplan",
+/// nor the sorted order the crate's own `DATA_INTEGRATION_EVENT_TYPE_VALUES` holds them in.
+/// Written out HERE rather than read from the crate: the set a refusal lists is the
+/// requirement, so a drift in the constant the service answers from fails this suite instead
+/// of travelling with it.
+const PUBLISHED_EVENT_TYPE_VALUES: [&str; 16] = [
     "scn.data.dataset",
+    "scn.data.processheader",
+    "scn.data.inboundorder",
+    "scn.data.supplyplan",
+    "scn.data.processoperation",
+    "scn.data.shipment",
+    "scn.data.forecast",
+    "scn.data.shipmentstop",
+    "scn.data.processproduct",
+    "scn.data.inboundorderlineschedule",
+    "scn.data.reservation",
+    "scn.data.inventorylevel",
+    "scn.data.inboundorderline",
+    "scn.data.shipmentstoporder",
+    "scn.data.outboundshipment",
+    "scn.data.outboundorderline",
 ];
 
 /// The emulator under test: one engine, one service, driven through the router.
@@ -320,33 +341,28 @@ async fn a_constraint_refusal_names_the_member_and_the_requirement_only() {
             "4096".to_string(),
         ),
         (
-            // The published minimum page size is higher than the modelled lower bound, so
-            // a value below it is refused naming the PUBLISHED bound — whether the modelled
-            // bound caught it (below zero) or only the published one does (zero itself).
+            // The clause quotes the bound the member's own shape declares, which for
+            // `InstanceMaxResults` is zero.
             "a @range minimum, one below the modelled bound",
             emulator
                 .send("GET", &format!("/api/instance?maxResults={}", MAX_RESULTS_MIN - 1), None)
                 .await,
             clause(
                 "maxResults",
-                &format!(
-                    "Member must have value greater than or equal to {PUBLISHED_MIN_MAX_RESULTS}"
-                ),
+                &format!("Member must have value greater than or equal to {MAX_RESULTS_MIN}"),
             ),
             (MAX_RESULTS_MIN - 1).to_string(),
         ),
         (
-            "a page size below the published minimum",
+            "a @range minimum, far below the modelled bound",
             emulator
-                .send("GET", &format!("/api/instance?maxResults={MAX_RESULTS_MIN}"), None)
+                .send("GET", "/api/instance?maxResults=-4096", None)
                 .await,
             clause(
                 "maxResults",
-                &format!(
-                    "Member must have value greater than or equal to {PUBLISHED_MIN_MAX_RESULTS}"
-                ),
+                &format!("Member must have value greater than or equal to {MAX_RESULTS_MIN}"),
             ),
-            String::new(),
+            "-4096".to_string(),
         ),
         (
             "a @length maximum on a @sensitive payload",
@@ -423,7 +439,7 @@ async fn a_constraint_refusal_names_the_member_and_the_requirement_only() {
                 "eventType",
                 &format!(
                     "Member must satisfy enum value set: [{}]",
-                    EVENT_TYPE_VALUES_IN_MODEL_ORDER.join(", ")
+                    PUBLISHED_EVENT_TYPE_VALUES.join(", ")
                 ),
             ),
             "scn.data.nothing".to_string(),
@@ -1133,31 +1149,33 @@ fn paginated_listings_with_query(instance_id: &str, query: &str) -> Vec<(&'stati
     ]
 }
 
-/// RULE: the page size this service publishes for a listing starts at
-/// [`PUBLISHED_MIN_MAX_RESULTS`], so a listing asked for fewer is refused
-/// `ValidationException` (HTTP 400) stating that member and the published minimum — the same
-/// refusal on every paginated listing, never a page holding nothing, which would report an
-/// empty store and hand the client no token to continue with.
+/// RULE: a listing's page size is held to the `@range` its OWN member declares, so a request
+/// asking for fewer than that member's minimum is refused `ValidationException` (HTTP 400)
+/// stating the member and the minimum the MODEL declares for it — the same wording on every
+/// paginated listing, each quoting its own bound.
 ///
 /// The rows span EVERY paginated listing of this service
-/// ([`paginated_listings_with_query`]) — including the three whose own page-size shape
-/// understates the minimum as zero and so lets the value past the boundary walk — crossed
-/// with every page size below the published minimum a client can put in the query string.
+/// ([`paginated_listings_with_query`]) — three whose page-size shape declares a minimum of
+/// zero and three that declare one — crossed with a page size at and below that member's own
+/// minimum.
 #[tokio::test]
-async fn every_paginated_listing_refuses_a_page_size_below_the_published_minimum() {
+async fn every_paginated_listing_refuses_a_page_size_below_its_members_modelled_minimum() {
     let emulator = Emulator::new();
     let instance_id = given_pageable_instance(&emulator).await;
-    let expected = one_error(&clause(
-        "maxResults",
-        &format!("Member must have value greater than or equal to {PUBLISHED_MIN_MAX_RESULTS}"),
-    ));
 
-    // Rows: the page of none the understating shapes admit, and a page size below even that.
-    for (form, max_results) in [
-        ("a page of none", MAX_RESULTS_MIN),
-        ("a page of fewer than none", MAX_RESULTS_MIN - 1),
-    ] {
-        for (listing, path) in paginated_listings_at_page_size(&instance_id, max_results) {
+    // Rows: one below the member's own minimum, and far below it.
+    for (form, steps_below) in [("a page one below its minimum", 1), ("a page far below it", 7)] {
+        for (listing, _) in paginated_listings_with_query(&instance_id, "") {
+            let minimum = modelled_page_size_minimum(listing);
+            let expected = one_error(&clause(
+                "maxResults",
+                &format!("Member must have value greater than or equal to {minimum}"),
+            ));
+            let path = paginated_listings_at_page_size(&instance_id, minimum - steps_below)
+                .into_iter()
+                .find(|(named, _)| *named == listing)
+                .map(|(_, path)| path)
+                .expect("the listing is in the table it was read from");
             let case = format!("{listing} asked for {form}");
             let (status, error_type, body) = emulator.send_detailed("GET", &path, None).await;
             assert_eq!(
@@ -1174,25 +1192,31 @@ async fn every_paginated_listing_refuses_a_page_size_below_the_published_minimum
             let message = error_message(&body);
             assert_eq!(
                 message, expected,
-                "case {case:?}: expected the published-minimum wording, got {message:?}"
+                "case {case:?}: expected the modelled minimum in the clause, got {message:?}"
             );
         }
     }
 }
 
-/// RULE, the other side of the one above: the published minimum IS a page size every listing
-/// serves, so the refusal is about the bound and not about the member being read at all.
+/// RULE, the other side of the one above: every page size its own member ADMITS is served, at
+/// both bounds of that member's range, so the refusal is about the bound and not about the
+/// member being read at all.
 #[tokio::test]
-async fn every_paginated_listing_serves_a_page_inside_the_published_bounds() {
+async fn every_paginated_listing_serves_a_page_inside_its_members_modelled_range() {
     let emulator = Emulator::new();
     let instance_id = given_pageable_instance(&emulator).await;
 
-    for (page_size, max_results) in [
-        ("the published minimum", PUBLISHED_MIN_MAX_RESULTS),
-        ("the published maximum", MAX_RESULTS_MAX),
-    ] {
-        for (listing, path) in paginated_listings_at_page_size(&instance_id, max_results) {
-            let case = format!("{listing} asked for {page_size}");
+    for (listing, _) in paginated_listings_with_query(&instance_id, "") {
+        for (bound, max_results) in [
+            ("its member's minimum", modelled_page_size_minimum(listing)),
+            ("the maximum", MAX_RESULTS_MAX),
+        ] {
+            let path = paginated_listings_at_page_size(&instance_id, max_results)
+                .into_iter()
+                .find(|(named, _)| *named == listing)
+                .map(|(_, path)| path)
+                .expect("the listing is in the table it was read from");
+            let case = format!("{listing} asked for {bound}");
             let (status, body) = emulator.send("GET", &path, None).await;
             assert_eq!(
                 status, 200,
@@ -1325,7 +1349,7 @@ async fn a_token_one_listing_issued_is_unissued_to_every_other_listing() {
     let (status, body) = emulator
         .send(
             "GET",
-            &format!("/api/instance?maxResults={PUBLISHED_MIN_MAX_RESULTS}"),
+            &format!("/api/instance?maxResults={SMALLEST_REPORTING_PAGE}"),
             None,
         )
         .await;
@@ -1352,7 +1376,9 @@ async fn a_token_one_listing_issued_is_unissued_to_every_other_listing() {
     let (status, body) = emulator
         .send(
             "GET",
-            &format!("/api/instance?maxResults={PUBLISHED_MIN_MAX_RESULTS}&nextToken={issued}"),
+            &format!(
+                "/api/instance?maxResults={SMALLEST_REPORTING_PAGE}&nextToken={issued}"
+            ),
             None,
         )
         .await;
@@ -1368,46 +1394,45 @@ async fn a_token_one_listing_issued_is_unissued_to_every_other_listing() {
     );
 }
 
-/// RULE: a request is judged against the constraints the service PUBLISHES for its own
-/// members before any judgement that needs the store, so a listing asked for a page size
-/// outside the published bounds AND carrying a `nextToken` it never issued is answered about
+/// RULE: a request is judged against the constraints the service states for its own members
+/// before any judgement that needs the store, so a listing asked for a page size outside the
+/// range its member declares AND carrying a `nextToken` it never issued is answered about
 /// `maxResults` — the member refusal, never the token one, on every paginated listing alike.
 ///
 /// The rows span EVERY paginated listing of this service ([`paginated_listings_with_query`])
-/// — including the three whose own page-size shape understates the published minimum as zero,
-/// so the value reaches the handler and the handler's own order decides the answer — crossed
-/// with each published bound a page size can fall outside of and with every way a value fails
-/// to be a token one of them issued ([`unissued_token_forms`]).
+/// — each quoting the bound its OWN page-size shape declares — crossed with each bound a page
+/// size can fall outside of and with every way a value fails to be a token one of them issued
+/// ([`unissued_token_forms`]).
 #[tokio::test]
 async fn every_paginated_listing_judges_the_page_size_before_the_page_token() {
     let emulator = Emulator::new();
     let instance_id = given_pageable_instance(&emulator).await;
 
-    // Rows: each published bound a page size can fall outside of, with the clause the
-    // refusal states for it.
-    let page_sizes = [
-        (
-            "a page of none, below the published minimum",
-            MAX_RESULTS_MIN,
-            format!("Member must have value greater than or equal to {PUBLISHED_MIN_MAX_RESULTS}"),
-        ),
-        (
-            "a page below even that",
-            MAX_RESULTS_MIN - 1,
-            format!("Member must have value greater than or equal to {PUBLISHED_MIN_MAX_RESULTS}"),
-        ),
-        (
-            "a page above the published maximum",
-            MAX_RESULTS_MAX + 1,
-            format!("Member must have value less than or equal to {MAX_RESULTS_MAX}"),
-        ),
-    ];
-
-    for (page_size, max_results, requirement) in page_sizes {
-        let expected = one_error(&clause("maxResults", &requirement));
-        for (form, token) in unissued_token_forms() {
-            let query = format!("maxResults={max_results}&nextToken={token}");
-            for (listing, path) in paginated_listings_with_query(&instance_id, &query) {
+    for (listing, _) in paginated_listings_with_query(&instance_id, "") {
+        let minimum = modelled_page_size_minimum(listing);
+        // Rows: each bound a page size can fall outside of, with the clause the refusal
+        // states for it.
+        let page_sizes = [
+            (
+                "a page below its member's minimum",
+                minimum - 1,
+                format!("Member must have value greater than or equal to {minimum}"),
+            ),
+            (
+                "a page above the maximum",
+                MAX_RESULTS_MAX + 1,
+                format!("Member must have value less than or equal to {MAX_RESULTS_MAX}"),
+            ),
+        ];
+        for (page_size, max_results, requirement) in page_sizes {
+            let expected = one_error(&clause("maxResults", &requirement));
+            for (form, token) in unissued_token_forms() {
+                let query = format!("maxResults={max_results}&nextToken={token}");
+                let path = paginated_listings_with_query(&instance_id, &query)
+                    .into_iter()
+                    .find(|(named, _)| *named == listing)
+                    .map(|(_, path)| path)
+                    .expect("the listing is in the table it was read from");
                 let case = format!("{listing} asked for {page_size} with {form}");
                 let (status, error_type, body) = emulator.send_detailed("GET", &path, None).await;
                 assert_eq!(
@@ -1432,22 +1457,27 @@ async fn every_paginated_listing_judges_the_page_size_before_the_page_token() {
     }
 }
 
-/// RULE, the other side of the one above: the token is judged once nothing the service
-/// publishes about the request's own members is broken, so a page size INSIDE the published
-/// bounds leaves the unissued-token refusal as the answer — the reordering above withholds
-/// no refusal, it only states which comes first.
+/// RULE, the other side of the one above: the token is judged once nothing the service states
+/// about the request's own members is broken, so a page size INSIDE the member's range leaves
+/// the unissued-token refusal as the answer — the order above withholds no refusal, it only
+/// states which comes first.
 #[tokio::test]
 async fn a_page_size_inside_the_published_bounds_still_refuses_an_unissued_page_token() {
     let emulator = Emulator::new();
     let instance_id = given_pageable_instance(&emulator).await;
 
-    for (bound, max_results) in [
-        ("the published minimum", PUBLISHED_MIN_MAX_RESULTS),
-        ("the published maximum", MAX_RESULTS_MAX),
-    ] {
-        for (form, token) in unissued_token_forms() {
-            let query = format!("maxResults={max_results}&nextToken={token}");
-            for (listing, path) in paginated_listings_with_query(&instance_id, &query) {
+    for (listing, _) in paginated_listings_with_query(&instance_id, "") {
+        for (bound, max_results) in [
+            ("its member's minimum", modelled_page_size_minimum(listing)),
+            ("the maximum", MAX_RESULTS_MAX),
+        ] {
+            for (form, token) in unissued_token_forms() {
+                let query = format!("maxResults={max_results}&nextToken={token}");
+                let path = paginated_listings_with_query(&instance_id, &query)
+                    .into_iter()
+                    .find(|(named, _)| *named == listing)
+                    .map(|(_, path)| path)
+                    .expect("the listing is in the table it was read from");
                 let case = format!("{listing} asked for {bound} with {form}");
                 assert_unissued_token_refusal(&emulator, &case, &path).await;
             }
@@ -2377,54 +2407,55 @@ async fn the_expression_is_the_only_size_bound_a_label_has_and_it_is_applied() {
     );
 }
 
-/// The path a clause names element `position` (0-BASED) of the `instanceNameFilter` list at:
-/// the member, the element's 1-BASED position and the collection step, which is how the
-/// framework's own constraint walk spells a position inside a collection.
-fn filter_element_path(position: usize) -> String {
-    format!("instanceNameFilter.{}.member", position + 1)
-}
+/// The path a clause names a constraint the ELEMENTS of the `instanceNameFilter` list broke
+/// at: the LIST member itself. An element's position is a reading of the request rather than a
+/// member the request's shape has, so no clause names one.
+const FILTER_MEMBER_PATH: &str = "instanceNameFilter";
 
 /// RULE, the third position of this model the same requirement reaches: a member whose shape
 /// is a LIST of a shape carrying such an expression is held to it per ELEMENT, so a filter
-/// value the expression refuses is refused at that element's own position and the listing
-/// never runs.
+/// value the expression refuses is refused before the listing runs — as ONE validation error
+/// about the LIST, whose requirement is nested in AWS's list-member wrapper, whichever element
+/// of it broke the expression.
 ///
 /// `ListInstances$instanceNameFilter` targets `InstanceNameList`, whose element targets
 /// `InstanceName` — the same look-around expression, reached through a collection
 /// (`smithy_query(query="shape", shape="InstanceNameList", model_path="services/service-com-amazonaws-supplychain-galaxypublicapigateway/smithy-model/com-amazonaws-supplychain-galaxypublicapigateway.json")`).
-/// The rows differ in WHICH element breaks it, so the clause names the position rather than
-/// the member alone.
+/// The rows differ in WHICH element breaks it, and in how many do, because neither changes the
+/// one clause the refusal states.
 #[tokio::test]
 async fn a_look_around_expression_is_applied_to_every_element_of_a_list_member() {
     let emulator = Emulator::new();
     // An instance the listing would answer a page of, so a refusal below is the expression's
     // and not an empty store's.
     emulator.given_instance().await;
-    let requirement = pattern_requirement(INSTANCE_NAME_PATTERN);
+    let requirement = format!(
+        "Member must satisfy constraint: [{}]",
+        pattern_requirement(INSTANCE_NAME_PATTERN)
+    );
 
-    // (case, the filter values the query carries, the position of the one value the
-    // expression refuses). Every value is spelt with characters a query string carries
-    // literally, so what a row varies is the value's form and its POSITION.
-    let rows: Vec<(&str, Vec<&str>, usize)> = vec![
-        ("a leading underscore, alone", vec!["_leading"], 0),
-        ("a trailing hyphen, alone", vec!["trailing-"], 0),
-        (
-            "a path separator the class excludes, alone",
-            vec!["bad/name"],
-            0,
-        ),
+    // (case, the filter values the query carries). Every value is spelt with characters a
+    // query string carries literally, so what a row varies is the value's form, its POSITION
+    // and how many values the expression refuses.
+    let rows: Vec<(&str, Vec<&str>)> = vec![
+        ("a leading underscore, alone", vec!["_leading"]),
+        ("a trailing hyphen, alone", vec!["trailing-"]),
+        ("a path separator the class excludes, alone", vec!["bad/name"]),
         (
             "a refused value after one the expression admits",
             vec!["orders-2026", "-leading"],
-            1,
         ),
         (
             "a refused value after two the expression admits",
             vec!["orders-2026", "a", "dotted.name"],
-            2,
+        ),
+        (
+            // Two offending elements of one collection are still ONE validation error.
+            "two refused values",
+            vec!["_leading", "trailing-"],
         ),
     ];
-    for (case, values, refused_at) in rows {
+    for (case, values) in rows {
         let query = values
             .iter()
             .map(|value| format!("instanceNameFilter={value}"))
@@ -2440,8 +2471,8 @@ async fn a_look_around_expression_is_applied_to_every_element_of_a_list_member()
         );
         assert_eq!(
             error_message(&body),
-            one_error(&clause(&filter_element_path(refused_at), &requirement)),
-            "case {case:?}: expected the clause to name element {refused_at}, got {body}"
+            one_error(&clause(FILTER_MEMBER_PATH, &requirement)),
+            "case {case:?}: expected one clause naming the list, got {body}"
         );
     }
 

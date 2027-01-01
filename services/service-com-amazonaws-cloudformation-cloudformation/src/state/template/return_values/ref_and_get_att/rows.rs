@@ -4920,6 +4920,30 @@ pub(crate) fn return_values(
         other if crate::state::provisioner::translate_resources::resource_of(other).is_some() => {
             translate::translate_return_values(other, region, name, attributes)
         }
+        // Amazon Comprehend's custom DOCUMENT CLASSIFIER: "Ref returns the document classifier
+        // ARN", and `Fn::GetAtt Arn` reads that same ARN — Amazon Comprehend mints neither. The
+        // classifier is created under the name its own declaration states, together with the
+        // optional `VersionName` that names the version being trained, and every call of that
+        // service on one takes the ARN built around both — so the ARN is built here exactly as
+        // that service builds one
+        // ([`crate::state::provisioner::comprehend_document_classifier::document_classifier_arn`]),
+        // and `super::super::super::provisioning` re-reports the identifier the create answered.
+        crate::state::provisioner::comprehend_document_classifier::COMPREHEND_DOCUMENT_CLASSIFIER => {
+            let version = properties
+                .get("VersionName")
+                .and_then(|value| text(value, scope, 0, budget));
+            let arn = crate::state::provisioner::comprehend_document_classifier::document_classifier_arn(
+                region,
+                name,
+                version.as_deref(),
+            );
+            attributes.insert(
+                crate::state::provisioner::comprehend_document_classifier::CLASSIFIER_ARN_ATTRIBUTE
+                    .to_string(),
+                arn.clone(),
+            );
+            (arn, attributes)
+        }
         // The IAM Identity Center identity store's own control plane: the GROUP an
         // `AWS::IdentityStore::Group` declares and the MEMBERSHIP an
         // `AWS::IdentityStore::GroupMembership` declares, whose rows live beside each other
@@ -4931,6 +4955,11 @@ pub(crate) fn return_values(
         // Region's default-view association ([`resource_explorer`]).
         other if crate::state::provisioner::resource_explorer::resource_of(other).is_some() => {
             resource_explorer::resource_explorer_return_values(other, region, name, attributes)
+        }
+        // AWS License Manager's own control plane: the license configuration, the license and the
+        // grant, whose rows live beside each other ([`license_manager`]).
+        other if crate::state::provisioner::license_manager::resource_of(other).is_some() => {
+            license_manager::license_manager_return_values(other, region, name, attributes)
         }
         _ => (name.to_string(), attributes),
     }

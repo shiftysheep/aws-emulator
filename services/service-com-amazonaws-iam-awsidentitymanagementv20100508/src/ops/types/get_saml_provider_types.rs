@@ -17,20 +17,21 @@ pub struct GetSAMLProviderInput {
     pub saml_provider_arn: String,
 }
 
-// `SAMLKeyHashes` is dropped from the derive and written beside the rendered members
-// instead: IAM names its element `SAMLKeyHash` on the wire and the model carries no
-// `@xmlName` saying so, which the derive takes every element name from. See
-// `super::saml_key_hash_wire`, the module that writes it and the one this operation
-// answers through.
-#[smithy_macros::smithy(
-    shape = "com.amazonaws.iam#GetSAMLProviderResponse",
-    unsupported = ["SAMLKeyHashes"]
-)]
+// `SAMLKeyHashes` is rendered from the model like every other member: the model declares it
+// on this shape (`smithy_query(query="shape", shape="GetSAMLProviderResponse")`,
+// `SAMLKeyHashes` targeting `SAMLKeyHashListType`) and carries no `@xmlName`, so the element
+// IAM serves the list under is the member's own name.
+#[smithy_macros::smithy(shape = "com.amazonaws.iam#GetSAMLProviderResponse")]
 #[derive(Debug, Clone, Default)]
 pub struct GetSAMLProviderOutput {
     pub saml_provider_uuid: Option<String>,
     pub saml_metadata_document: Option<String>,
     pub context_provider: Option<ContextProvider>,
+    /// "The key hashes associated with the SAML provider, grouped by identity provider
+    /// issuer" (`GetSAMLProviderResponse$SAMLKeyHashes`): one entry per issuer the stored
+    /// metadata document names, empty for a document that publishes no key to identify.
+    /// Reported either way, because the member is the report of what the document publishes.
+    pub saml_key_hashes: Option<Vec<SAMLKeyHashEntry>>,
     pub create_date: Option<::aws_smithy_types::DateTime>,
     pub valid_until: Option<::aws_smithy_types::DateTime>,
     pub tags: Option<Vec<Tag>>,
@@ -40,12 +41,8 @@ pub struct GetSAMLProviderOutput {
     pub identity_store_arn: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.iam#SAMLKeyHashEntry")]
-#[derive(Debug, Clone, Default)]
-pub struct SAMLKeyHashEntry {
-    pub issuer_url: Option<String>,
-    pub key_hashes: Option<Vec<String>>,
-}
+// `SAMLKeyHashEntry`, the entry that member's list holds, is declared beside the statement of
+// the element it travels under (`super::saml_key_hash_wire`).
 
 #[smithy_macros::smithy(shape = "com.amazonaws.iam#SAMLPrivateKey")]
 #[derive(Debug, Clone, Default)]

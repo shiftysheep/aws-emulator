@@ -1645,9 +1645,20 @@ fn whole_second_instant(at: &::aws_smithy_types::DateTime) -> String {
 ///
 /// The ONE place this service takes an ARN apart, so every resource an ARN can
 /// name — a signing profile, one of its versions, a signing job — is read out of
-/// the same fields: a non-empty partition, the `signer` service, the region the
-/// resource lives in (Signer is regional, see [`ProfileKey`]) and a non-empty
+/// the same fields: a non-empty partition, the `signer` service, the region field
+/// (the region the resource lives in, see [`ProfileKey`]) and a non-empty
 /// account. The resource is whatever follows, for the caller to judge.
+///
+/// The REGION field may be EMPTY and the ARN is still well formed: the ARN format
+/// leaves that field omissible — an ARN of a resource that is not scoped to one
+/// region carries the separator with nothing between it and the next — so a value
+/// whose region field is empty is an ARN, naming a resource of whatever kind its
+/// resource portion spells. What it is NOT is a resource of the region whose
+/// endpoint is answering, so every caller that resolves one against this store
+/// resolves it to nothing: the region a resource lives in is part of its identity
+/// ([`ProfileKey`]), and the empty field names no region at all. The ACCOUNT field
+/// is held to the opposite rule — present and non-empty — because every resource
+/// of this service belongs to an account.
 fn signer_region_and_resource(arn: &str) -> Option<(&str, &str)> {
     // `arn : partition : service : region : account : resource`, and the resource
     // is the remainder because it carries `:` of its own in other ARN forms.
@@ -1661,10 +1672,10 @@ fn signer_region_and_resource(arn: &str) -> Option<(&str, &str)> {
     if fields.next()? != "signer" {
         return None;
     }
-    // Region and account: present, and non-empty (Signer is a regional service
-    // and its resources belong to one account).
+    // Region: present, and admitted empty (see above). Account: present, and
+    // non-empty — a resource of this service belongs to one account.
     let region = fields.next()?;
-    if region.is_empty() || fields.next()?.is_empty() {
+    if fields.next()?.is_empty() {
         return None;
     }
     Some((region, fields.next()?))
@@ -2454,6 +2465,79 @@ fn certificate_hash_length_violations(
         .collect()
 }
 
+/// The requirement a clause about the entries of a `certificateHashes` states: the whole
+/// length the route's published contract declares for an ENTRY, nested inside AWS's
+/// `Member must satisfy constraint: [ … ]` sentence — the ceiling, then the floor, which is
+/// the order such a clause lists them in.
+///
+/// `pub` because the clause is stated at two points, for the same request: here, where the
+/// handler judges the published constraints this copy of the model omits (and can quote the
+/// collection, which it holds), and at the boundary, where a request that broke one of them
+/// BESIDE a constraint this copy DOES carry is refused with the walk's clauses beside these
+/// ([`crate::service`], which is handed the violations alone). One set, stated once.
+///
+/// The set is the WHOLE declared one and not the bound one entry missed: a clause stated at
+/// a collection member tells the caller what every element of that member has to satisfy.
+/// Both the wrapper and each requirement sentence come from the shared home for
+/// boundary-refusal wording, so a set this service states itself — its own copy of the
+/// model carries no constraint on the element to read one off — reads exactly like the set
+/// the endpoint whose model carries it reads off that model.
+pub fn published_certificate_hash_set() -> String {
+    ::service_common::validation_message::element_set_requirement(&[
+        ::service_common::validation_message::requirement(
+            ::aws_smithy_schema_server::ViolationKind::MaxLength(
+                REVOCATION_CERTIFICATE_HASH_MAX_LENGTH,
+            ),
+        ),
+        ::service_common::validation_message::requirement(
+            ::aws_smithy_schema_server::ViolationKind::MinLength(
+                REVOCATION_CERTIFICATE_HASH_MIN_LENGTH,
+            ),
+        ),
+    ])
+}
+
+/// The ONE clause the entries of `hashes` earn against the length the route's published
+/// contract declares for an ENTRY, or `None` when every entry falls inside it.
+///
+/// A constraint declared on a collection's ELEMENT is stated at the COLLECTION member: the
+/// clause names that member, quotes the collection the request carried and nests every
+/// requirement an element has to satisfy ([`published_certificate_hash_set`]). So one list
+/// is ONE validation error however many of its entries broke the length, and a caller reads
+/// the member it has to correct rather than an element position. WHICH entries offend is
+/// still judged per entry ([`certificate_hash_length_violations`], whose violations are
+/// what the boundary states beside the walk's own), so the two paths cannot come to admit
+/// different requests.
+///
+/// The collection is rendered the way a clause quotes one
+/// ([`::service_common::validation::rendered_list`]) and quoted only up to the one ceiling
+/// this tree restores a quoted value under
+/// ([`::service_common::validation::MAX_RESTORED_ECHO`]), measured BEFORE the rendering is
+/// built — past it the clause states no value at all, which is the fail-safe direction and
+/// the one the layer that restores such a value takes — so no request can make this refusal
+/// as large as itself.
+fn certificate_hash_length_clause(member: &str, hashes: &[String]) -> Option<String> {
+    if certificate_hash_length_violations(member, hashes).is_empty() {
+        return None;
+    }
+    // The size the rendering WOULD take is measured before it is built: the entries, the
+    // `, ` between them and the brackets. The boundary runs before this route's cap on how
+    // many entries one request may carry, so the collection is caller-sized and a rendering
+    // past the ceiling must not be materialised to be discarded.
+    let rendered_length = hashes.iter().map(String::len).sum::<usize>()
+        + hashes.len().saturating_sub(1) * ", ".len()
+        + "[]".len();
+    let quoted = (rendered_length <= ::service_common::validation::MAX_RESTORED_ECHO).then(|| {
+        let elements: Vec<&str> = hashes.iter().map(String::as_str).collect();
+        ::service_common::validation::rendered_list(&elements)
+    });
+    Some(::service_common::validation_message::collection_clause(
+        &::aws_smithy_schema_server::constraints::path::member(member),
+        quoted.as_deref(),
+        &published_certificate_hash_set(),
+    ))
+}
+
 /// How a `GET /revocations` request is refused for the published constraints of
 /// that route this service's own copy of the model OMITS, or `None` when it
 /// satisfies them: the character class of `platformId`
@@ -2478,22 +2562,27 @@ fn certificate_hash_length_violations(
 /// single envelope, in the order the model declares the members (`platformId`
 /// ahead of `certificateHashes`), so a request that breaks both reads the same at
 /// either endpoint rather than naming only the first. The clauses and the envelope
-/// are the framework's own ([`::aws_smithy_schema_server::Violation::message`],
-/// [`::aws_smithy_schema_server::envelope`]) and the clause count is held to the
-/// ceiling that walk collects under, so a constraint this service has to check
-/// itself is worded exactly like one the model carries.
+/// are the shared wording's ([`::aws_smithy_schema_server::Violation::message`] for a
+/// member's own value, [`certificate_hash_length_clause`] for the one stated at a
+/// collection, and [`::service_common::validation_message::envelope_over`] around them),
+/// so a constraint this service has to check itself is worded exactly like one the model
+/// carries.
 pub fn omitted_published_constraint_refusal(
     platform_id_member: &str,
     platform_id: &str,
     certificate_hashes_member: &str,
     certificate_hashes: &[String],
 ) -> Option<String> {
-    ::aws_smithy_schema_server::envelope(&omitted_published_constraint_violations(
-        platform_id_member,
-        platform_id,
+    let mut clauses: Vec<String> = Vec::new();
+    clauses.extend(
+        platform_id_pattern_violation(platform_id_member, platform_id)
+            .map(|violation| violation.message()),
+    );
+    clauses.extend(certificate_hash_length_clause(
         certificate_hashes_member,
         certificate_hashes,
-    ))
+    ));
+    ::service_common::validation_message::envelope_over(&clauses)
 }
 
 /// The violations of those same two published constraints, before they are put in

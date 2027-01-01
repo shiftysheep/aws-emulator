@@ -144,10 +144,7 @@ pub fn candidate_id_of_config(config: &LeaderboardCandidateConfig) -> String {
         })),
     })
     .to_string();
-    let mut digest = <::sha2::Sha256 as ::sha2::Digest>::new();
-    ::sha2::Digest::update(&mut digest, identity.as_bytes());
-    let hashed = ::sha2::Digest::finalize(digest);
-    ::hex::encode(&hashed[..16])
+    truncated_digest(&[identity.as_bytes()], OPAQUE_ID_DIGEST_BYTES)
 }
 
 /// A candidate of one leaderboard, as `GetCandidate` replays it.

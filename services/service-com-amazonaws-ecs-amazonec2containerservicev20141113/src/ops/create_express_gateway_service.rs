@@ -447,13 +447,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "This name must be unique within the specified cluster" — against every service
         // the cluster holds, Express or not, since one name there names one service. A service
-        // whose delete has run its course holds its name no longer: an `INACTIVE` record is one
-        // a create may take the name back from, exactly as `CreateService` takes a name back
-        // from an inactive service of its own.
-        let taken = guard
-            .express_gateway_services
-            .get(&key)
-            .is_some_and(|held| held.status_code != crate::state::EXPRESS_GATEWAY_INACTIVE)
+        // whose delete has run its course holds its name no longer: its record is gone with the
+        // drain, so the name is free from that instant, exactly as `CreateService` takes a name
+        // back from an inactive service of its own.
+        let taken = guard.express_gateway_services.contains_key(&key)
             || guard
                 .services
                 .get(&key)

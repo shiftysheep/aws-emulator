@@ -155,8 +155,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // AWS takes the authorization decision at the IAM layer, ahead of the service
+        // reading anything ([`crate::service::authorization`]).
+        crate::service::authorization::authorize(&*self.engine, ctx, Self::NAME)
+            .map_err(GetProductsErrorModeled::AccessDeniedException)?;
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetProductsErrorModeled::InternalErrorException(
                 InternalErrorException {
@@ -181,6 +186,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // As on every required member this model constrains no further (`smithy_query(
+        // query="shape", shape="GetProductsRequest")`: `ServiceCode` targets the plain
+        // `String`): `@required` admits an EMPTY value, and the API does not take one, so
+        // it is refused as a bad input parameter naming that member before anything is
+        // selected.
+        if input.service_code.is_empty() {
+            return Err(GetProductsErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(crate::state::empty_input_parameter_message(
+                        crate::state::SERVICE_CODE_PARAMETER,
+                    )),
+                },
+            )
+            .into());
+        }
+
         // `ServiceCode` SELECTS which products the filters run over; it does not name a
         // resource this operation resolves. The operation "returns a list of all products
         // that match the filter criteria", so a code the catalog publishes no offers for
@@ -198,23 +219,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that words that refusal (`crate::service::enumerated_value_refusal`), so this
         // layer cannot name a different value set or a different sentence from the
         // boundary's.
-        for (position, filter) in filters.iter().enumerate() {
+        for filter in filters {
             if !FILTER_TYPE_VALUES.contains(&filter.r#type.as_str()) {
-                // The path spelling is the framework's own, lowerCamel casing included
-                // (`path::member` applies it), so the handler cannot name a member
-                // differently from the boundary.
-                let path = ::aws_smithy_schema_server::constraints::path::join(&[
-                    ::aws_smithy_schema_server::constraints::path::member("Filters"),
-                    // The walk names an element by its 1-based position.
-                    ::aws_smithy_schema_server::constraints::path::element(position + 1),
-                    ::aws_smithy_schema_server::constraints::path::member("Type"),
-                ]);
                 return Err(GetProductsErrorModeled::InvalidParameterException(
                     InvalidParameterException {
                         message: Some(crate::service::enumerated_value_refusal(
-                            &path,
-                            &filter.r#type,
                             FILTER_TYPE_VALUES,
+                            crate::state::FILTER_TYPE_PARAMETER,
                         )),
                     },
                 )

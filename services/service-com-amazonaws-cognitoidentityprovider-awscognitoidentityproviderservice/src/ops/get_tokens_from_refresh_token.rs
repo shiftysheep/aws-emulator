@@ -258,7 +258,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetTokensFromRefr
             user_pool_id,
             username,
             rotation_grace,
-        } = resolve(&state.lock(), &input, now)?;
+        } = resolve(
+            &state.lock(),
+            &input,
+            // The Region the request NAMES, which decides whether the pool the app
+            // client belongs to serves this refresh there at all
+            // ([`crate::state::UserPool::region_withholds_user_requests`]).
+            crate::state::named_request_region(ctx.parts()).as_deref(),
+            now,
+        )?;
 
         // The tokens this refresh answers with are the next stage, and the pool's
         // pre-token-generation trigger gates them: "called when a user tries to refresh the
@@ -397,6 +405,7 @@ fn trigger_failed(
 fn resolve(
     state: &State,
     input: &GetTokensFromRefreshTokenInput,
+    region: Option<&str>,
     now: ::std::time::SystemTime,
 ) -> Result<Refresh, GetTokensFromRefreshTokenError> {
     // This operation models no `UserPoolId`: the app client the request names is what
@@ -405,6 +414,15 @@ fn resolve(
         .pool_of_client(&input.client_id)
         .ok_or_else(|| client_not_found(&input.client_id))?;
     let user_pool_id = pool.id.clone();
+    // A Region holding a replica that has not been ACTIVATED serves no call about one
+    // of the pool's users, and signing one in again is such a call: "the replica has
+    // been created, but is not accepting requests for end-users"
+    // (`UserPoolReplicaType.Status` in this service's model) until
+    // `UpdateUserPoolReplica` sets `ACTIVE`. Asked before the refresh token is read, so
+    // a Region that serves no refresh reads none of the user's token state either.
+    if pool.region_withholds_user_requests(region, now) {
+        return Err(operation_not_enabled_in_region());
+    }
     let client = pool
         .clients
         .get(&input.client_id)
@@ -530,6 +548,20 @@ fn refresh_token_reuse() -> GetTokensFromRefreshTokenError {
     GetTokensFromRefreshTokenErrorModeled::RefreshTokenReuseException(RefreshTokenReuseException {
         message: Some(crate::state::REFRESH_TOKEN_REUSE.to_string()),
     })
+    .into()
+}
+
+/// This operation's `OperationNotEnabledException` for a request addressed to a
+/// Region holding a replica of the pool that is not accepting requests for
+/// end-users yet. Its message is the fixed text of this error class
+/// ([`crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE`]): it interpolates
+/// neither the Region nor the pool.
+fn operation_not_enabled_in_region() -> GetTokensFromRefreshTokenError {
+    GetTokensFromRefreshTokenErrorModeled::OperationNotEnabledException(
+        OperationNotEnabledException {
+            message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
+        },
+    )
     .into()
 }
 

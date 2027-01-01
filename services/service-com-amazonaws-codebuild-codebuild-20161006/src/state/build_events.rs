@@ -20,7 +20,11 @@
 //! (`CodeBuildBuildStateChange`: `build-id`, `build-status`, `project-name` and `version`
 //! required, `current-phase` and `current-phase-context` beside them), each read off the
 //! stored build, so the event reports the build a `BatchGetBuilds` of the same instant
-//! reports and never a second, invented copy of it.
+//! reports and never a second, invented copy of it. Beside them the `detail` DESCRIBES that
+//! build — whether it has finished, who started it, when it started, the environment it ran
+//! in, the source it built, the artifact it produced, where its log went and the phases it
+//! walked ([`additional_information`]) — which is what a notification subscriber reads to
+//! report a build without calling this service back.
 //!
 //! # How a transition becomes an event
 //!
@@ -48,6 +52,10 @@
 use ::std::collections::VecDeque;
 
 use ::smithy_server_runtime::EmbeddedEmulator;
+
+mod additional_information;
+
+use additional_information::{additional_information, context_entries};
 
 use super::{build_arn, project_name_from_resource_id, ComAmazonawsCodebuildCodebuild20161006State,
     StoredBuild};
@@ -257,6 +265,12 @@ fn build_state_change_detail(
         "version".to_string(),
         ::serde_json::Value::String(BUILD_STATE_CHANGE_DETAIL_VERSION.to_string()),
     );
+    // The build ITSELF, as the event describes it: the members a subscriber reports the build
+    // from without calling this service back.
+    detail.insert(
+        "additional-information".to_string(),
+        additional_information(build),
+    );
     ::serde_json::Value::Object(detail)
 }
 
@@ -264,9 +278,9 @@ fn build_state_change_detail(
 /// as the bracketed, comma-separated list the member is worded as — [`EMPTY_PHASE_CONTEXT`]
 /// for a phase that carries none, which is every phase of a build that has failed at nothing.
 ///
-/// One context is its `statusCode` and its `message` (`PhaseContext`), in the order the phase
-/// records them; a context that states neither says nothing, so it contributes no entry
-/// rather than an empty one.
+/// What each context SAYS is read the one way this event reads it ([`context_entries`]), so
+/// this member and the phase list inside `additional-information` cannot report one context
+/// differently.
 fn current_phase_context(build: &Build) -> String {
     let Some(current) = build.current_phase.as_deref() else {
         return EMPTY_PHASE_CONTEXT.to_string();
@@ -276,17 +290,7 @@ fn current_phase_context(build: &Build) -> String {
         .iter()
         .flatten()
         .filter(|phase| phase.phase_type.as_deref() == Some(current))
-        .flat_map(|phase| phase.contexts.iter().flatten())
-        .filter_map(|context| {
-            let status_code = context.status_code.clone().unwrap_or_default();
-            let message = context.message.clone().unwrap_or_default();
-            match (status_code.is_empty(), message.is_empty()) {
-                (true, true) => None,
-                (true, false) => Some(message),
-                (false, true) => Some(status_code),
-                (false, false) => Some(format!("{status_code}: {message}")),
-            }
-        })
+        .flat_map(|phase| context_entries(phase.contexts.as_deref().unwrap_or_default()))
         .collect();
     format!("[{}]", entries.join(", "))
 }

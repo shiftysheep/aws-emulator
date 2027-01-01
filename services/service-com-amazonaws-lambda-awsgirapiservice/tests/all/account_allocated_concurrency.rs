@@ -44,12 +44,39 @@ const FUNCTIONS_URI: &str = "/2015-03-31/functions";
 
 /// `PublishVersion` (`POST /2015-03-31/functions/{FunctionName}/versions`), once per
 /// version the row needs.
-pub(crate) async fn publish_version(router: &MultiServiceRouter, function: &str, ordinal: u32) {
+///
+/// "Lambda doesn't publish a version if the function's configuration and code haven't changed
+/// since the last version", and what the rule compares is the FUNCTION's own code and
+/// configuration — not a `Description` the publish request states — so each version comes from
+/// a change to the function followed by a publish. The window the change opens is brought
+/// forward rather than waited out.
+pub(crate) async fn publish_version(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    function: &str,
+    ordinal: u32,
+) {
+    crate::function_lifecycle::make_update_due(engine);
+    let described = call(
+        router,
+        "PUT",
+        &format!("{FUNCTIONS_URI}/{function}/configuration"),
+        &json!({ "Description": format!("snapshot {ordinal}") }),
+    )
+    .await;
+    assert_eq!(
+        described.status,
+        200,
+        "describing {function:?} for snapshot {ordinal} must succeed, got {} {}",
+        described.status,
+        described.text()
+    );
+    crate::function_lifecycle::make_update_due(engine);
     let answer = call(
         router,
         "POST",
         &format!("{FUNCTIONS_URI}/{function}/versions"),
-        &json!({ "Description": format!("snapshot {ordinal}") }),
+        &Value::Null,
     )
     .await;
     assert_eq!(
@@ -397,7 +424,7 @@ async fn given(case: &Case, engine: &Arc<engine::InMemoryEngine>, router: &Multi
         create_function(router, allocation.function).await;
         make_activation_due(engine);
         for ordinal in 1..=allocation.versions {
-            publish_version(router, allocation.function, ordinal).await;
+            publish_version(router, engine, allocation.function, ordinal).await;
         }
         for (alias, version) in allocation.aliases {
             create_alias(router, allocation.function, alias, version).await;
@@ -479,11 +506,11 @@ async fn removing_an_allocation_returns_its_capacity_to_the_account() {
     for function in [reserving, provisioning] {
         create_function(&router, function).await;
         make_activation_due(&engine);
-        publish_version(&router, function, 1).await;
+        publish_version(&router, &engine, function, 1).await;
     }
     // A second version for the alias to name: provisioned concurrency belongs to the version a
     // qualifier resolves to, so the two qualifiers provisioned below name two versions.
-    publish_version(&router, provisioning, 2).await;
+    publish_version(&router, &engine, provisioning, 2).await;
     create_alias(&router, provisioning, "live", "2").await;
     let put = put_concurrency(&router, reserving, 40).await;
     assert_eq!(
@@ -642,7 +669,7 @@ async fn a_reservation_weighs_the_floor_against_provisioned_concurrency_too() {
         if case.provisioned_elsewhere > 0 {
             create_function(&router, neighbour).await;
             make_activation_due(&engine);
-            publish_version(&router, neighbour, 1).await;
+            publish_version(&router, &engine, neighbour, 1).await;
             let put =
                 put_provisioned(&router, neighbour, "1", case.provisioned_elsewhere).await;
             assert_eq!(

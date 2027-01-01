@@ -316,9 +316,10 @@ fn resolved(
              {service_name} call"
         )));
     }
-    // The three places an `AWS` integration carries the fields of a query api's request, in the
+    // The places an `AWS` integration carries the fields of a query api's request, in the
     // order a later one overrides an earlier ([`query_form`]).
-    let parameters = query_form::carried_parameters(integration, call, fixed)?;
+    let query_form::CarriedRequest { parameters, stated } =
+        query_form::carried_parameters(integration, call, fixed)?;
 
     let action = named_action
         .or_else(|| parameters.get(ACTION_PARAMETER).cloned())
@@ -340,7 +341,7 @@ fn resolved(
         region: region.to_string(),
         action,
         parameters,
-        accept: query_form::asked_serialization(integration, call),
+        accept: query_form::asked_serialization(integration, call, &stated),
     })
 }
 

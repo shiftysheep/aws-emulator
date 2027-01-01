@@ -272,6 +272,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::ROLE_NOT_ASSUMABLE_MESSAGE.to_string(),
                 ));
             }
+            // Being able to assume the role is only half of what reading those files takes: the
+            // read is made UNDER the role, so it is authorized against the permissions in force
+            // on it, and a role that is allowed no read of the named object names a location
+            // whose files this service can never fetch either
+            // ([`crate::state::storage_location_access`]). Refused here for the same reason, and
+            // before any state is locked.
+            if crate::state::storage_location_object_is_unreadable(ctx, &region, location).await {
+                return Err(invalid(crate::state::object_not_readable_message(&region)));
+            }
         }
 
         // A resource's tags are a key-value MAP ("Tags are developer defined key-value

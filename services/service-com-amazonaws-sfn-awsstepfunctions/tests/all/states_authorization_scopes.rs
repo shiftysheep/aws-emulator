@@ -120,7 +120,7 @@ async fn a_refusal_names_the_resource_pattern_of_the_apis_own_category() {
             "a definition validated with no state machine around it",
             "ValidateStateMachineDefinition",
             json!({ "definition": pass_definition() }),
-            every_resource(EVERY_TYPE),
+            every_resource(STATE_MACHINE_TYPE),
         ),
         (
             "a settlement carrying a token this service never minted",
@@ -929,7 +929,7 @@ async fn a_definition_only_call_is_judged_against_every_resource_type() {
             denies: &[],
             refused: "states:ValidateStateMachineDefinition",
             explicitly_denied: false,
-            resource_type: EVERY_TYPE,
+            resource_type: STATE_MACHINE_TYPE,
         },
         DefinitionOnlyRow {
             case: "a definition validated at a severity, denied explicitly",
@@ -944,7 +944,7 @@ async fn a_definition_only_call_is_judged_against_every_resource_type() {
             denies: &["states:ValidateStateMachineDefinition"],
             refused: "states:ValidateStateMachineDefinition",
             explicitly_denied: true,
-            resource_type: EVERY_TYPE,
+            resource_type: STATE_MACHINE_TYPE,
         },
         DefinitionOnlyRow {
             case: "a listing of state machines, an API about one resource type",
@@ -1028,6 +1028,13 @@ async fn a_grant_scoped_to_one_resource_type_does_not_cover_a_definition_only_ca
             every_resource(STATE_MACHINE_TYPE),
         ),
         (
+            // The recorded shape of the refusal this rule was reported against: a grant
+            // written at NAME-PREFIXED state machine ARNs covers no call judged against
+            // the Region's state machines, since the pattern does not match that ARN.
+            "a grant scoped to name-prefixed state machine ARNs",
+            format!("{}probe*", every_resource(STATE_MACHINE_TYPE).trim_end_matches('*')),
+        ),
+        (
             "a grant scoped to the activities of the Region",
             every_resource(ACTIVITY_TYPE),
         ),
@@ -1079,12 +1086,13 @@ async fn a_grant_scoped_to_one_resource_type_does_not_cover_a_definition_only_ca
             .await;
         for (call_case, operation, body, member, answered) in &calls {
             // A statement covers the call exactly when its `Resource` element covers the
-            // ARN the call is judged against: the both-wildcards ARN for the two
-            // definition-only APIs, and the state machines of the Region for the listing.
-            let judged = if *operation == "ListStateMachines" {
-                every_resource(STATE_MACHINE_TYPE)
-            } else {
+            // ARN the call is judged against: the state machines of the Region for the
+            // listing and for the definition validated, and the both-wildcards ARN for the
+            // state tested, the one definition-only API about no resource type.
+            let judged = if *operation == "TestState" {
                 every_resource(EVERY_TYPE)
+            } else {
+                every_resource(STATE_MACHINE_TYPE)
             };
             let covered = scope == "*" || *scope == every_resource(EVERY_TYPE) || *scope == judged;
             let (status, answer) = emulator

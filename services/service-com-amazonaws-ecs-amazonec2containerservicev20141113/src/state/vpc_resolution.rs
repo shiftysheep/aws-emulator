@@ -432,3 +432,85 @@ pub fn configured_subnets(configuration: Option<&NetworkConfiguration>) -> Vec<S
         .map(|awsvpc| awsvpc.subnets.clone())
         .unwrap_or_default()
 }
+
+impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
+    /// The network configuration ONE further task of `group` is placed with: the configuration
+    /// the placement runs under, with the subnet the task's own elastic network interface goes
+    /// in named FIRST — `None` for a placement there is nothing to choose between.
+    ///
+    /// A task allocated an interface of its own runs in the zone of the subnet that interface
+    /// was created in ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::task_availability_zone`]),
+    /// and a placement whose configuration names subnets in SEVERAL Availability Zones is
+    /// balanced across those zones: Amazon ECS spreads the tasks of such a placement over the
+    /// zones of the subnets it was given (Amazon ECS Developer Guide, "Amazon ECS availability
+    /// and reliability": tasks are distributed across the Availability Zones of the subnets in
+    /// the network configuration), which is what makes a multi-zone placement survive the loss
+    /// of one zone. So each further task goes into the zone holding the FEWEST of the group's
+    /// running tasks, and the subnets a zone holds are taken in the order the placement named
+    /// them — a placement naming one subnet, or one whose subnets are all in one zone, puts
+    /// every task in that zone, which is the same reading.
+    ///
+    /// `None` where nothing is chosen: a configuration naming fewer than two subnets, one Amazon
+    /// VPC answered no zone for (nothing is known to balance over,
+    /// [`ComAmazonawsEcsAmazonec2containerservicev20141113State::record_subnet_placements`]
+    /// is what records them), or one whose first subnet is already the balanced choice.
+    pub fn zone_balanced_network_configuration(
+        &self,
+        cluster_name: &str,
+        group: &str,
+        configuration: Option<&NetworkConfiguration>,
+    ) -> Option<NetworkConfiguration> {
+        let configuration = configuration?;
+        let awsvpc = configuration.awsvpc_configuration.as_ref()?;
+        if awsvpc.subnets.len() < 2 {
+            return None;
+        }
+        // Where each named subnet is. A subnet this emulator holds no zone for leaves the
+        // placement exactly as it was named: nothing is known about where its tasks would land,
+        // so nothing is balanced over it.
+        let zones: Vec<&str> = awsvpc
+            .subnets
+            .iter()
+            .map(|subnet| {
+                self.subnet_placements
+                    .get(subnet.as_str())
+                    .map(|placement| placement.availability_zone.as_str())
+            })
+            .collect::<Option<Vec<&str>>>()?;
+        let chosen = (0..zones.len()).min_by_key(|index| {
+            (
+                self.group_tasks_in_zone(cluster_name, group, zones[*index]),
+                *index,
+            )
+        })?;
+        if chosen == 0 {
+            return None;
+        }
+        let mut subnets = awsvpc.subnets.clone();
+        let balanced = subnets.remove(chosen);
+        subnets.insert(0, balanced);
+        Some(NetworkConfiguration {
+            awsvpc_configuration: Some(AwsVpcConfiguration {
+                subnets,
+                ..awsvpc.clone()
+            }),
+        })
+    }
+
+    /// How many tasks of `group` in `cluster_name` are running in `zone` — what the balance
+    /// above is taken over.
+    ///
+    /// A task that has reached `STOPPED` holds no place in its zone, exactly as it holds none of
+    /// its host's capacity ([`TaskRecord::is_active`]).
+    fn group_tasks_in_zone(&self, cluster_name: &str, group: &str, zone: &str) -> usize {
+        self.tasks
+            .values()
+            .filter(|task| {
+                task.cluster_name == cluster_name
+                    && task.group == group
+                    && task.is_active()
+                    && task.availability_zone.as_deref() == Some(zone)
+            })
+            .count()
+    }
+}

@@ -81,6 +81,10 @@ multer = "3.1"
 memchr = "2"
 # The one-chunk stream that parser reads the already-buffered request body from.
 futures-util = { version = "0.3", default-features = false }
+# Decodes the RFC 2047 encoded words a user-metadata value may arrive as, so the two spellings
+# of one text store as one value (`state::user_metadata`) — the MIME message-header format's own
+# implementation rather than a second reading of its grammar here.
+rfc2047-decoder = "1.1"
 # The policy a browser-form upload carries is "a UTF-8 and base64-encoded document written
 # in JSON" (`src/service/post_object.rs`), so decoding it needs that codec. It is also what
 # the other base64 values this service publishes are written with: the digest of a

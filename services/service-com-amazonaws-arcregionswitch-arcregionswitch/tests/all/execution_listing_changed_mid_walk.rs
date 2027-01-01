@@ -206,7 +206,7 @@ async fn an_event_walk_resumes_after_the_event_its_token_names() {
             store.push_detailed_event(
                 &key,
                 state::EVENT_STEP_STARTED,
-                Some("scale-up".to_string()),
+                Some(0),
                 Some(format!("event {round}")),
                 None,
                 DateTime::from_secs(1_700_000_000),

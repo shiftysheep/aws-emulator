@@ -153,7 +153,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // The store lock is taken and dropped inside `start_deletion`, so the
+        // publication below reaches EventBridge with no lock of this service held.
+        let output = self.start_deletion(input)?;
+        crate::state::publish_service_events(ctx, &self.engine).await;
+        Ok(output)
+    }
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteFHIRDatastore<Eng> {
+    /// Put the data store into the deleting transition and record it, answering what
+    /// this operation reports.
+    fn start_deletion(
+        &self,
+        input: DeleteFHIRDatastoreInput,
+    ) -> Result<DeleteFHIRDatastoreOutput, DeleteFHIRDatastoreError> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(DeleteFHIRDatastoreErrorModeled::InternalServerException(
                 InternalServerException {
@@ -212,11 +226,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::DatastoreStatus::Deleted,
         ));
 
-        Ok(DeleteFHIRDatastoreOutput {
+        let output = DeleteFHIRDatastoreOutput {
             datastore_id: datastore.id.clone(),
             datastore_arn: datastore.arn.clone(),
             datastore_status: datastore.status.as_wire().to_string(),
             datastore_endpoint: datastore.endpoint.clone(),
-        })
+        };
+        // The transient status this call answers with is published as the data
+        // store entering it, and the terminal one the clock still owes is
+        // published by the pump `publish_service_events` starts — so a client
+        // watching the bus sees the removal through to its end.
+        let id = output.datastore_id.clone();
+        store.queue_datastore_event(&id, ::std::time::SystemTime::now());
+        Ok(output)
     }
 }

@@ -23,6 +23,8 @@
 //!    never reported as a resource that is missing. A resource that lives inside a project
 //!    carries BOTH ids in the ARN's resource field (`<type>:<project-id>/<resource-id>`),
 //!    so an id that is not two non-empty segments names no resource of that type at all.
+//! 4. A request carrying both mutually exclusive device-ceiling members is refused with one
+//!    fixed `ArgumentException` sentence and writes nothing.
 //!
 //! And the lifecycle the first two meet in: `DeleteUpload` releases the upload its ARN
 //! names, so the record is gone — a later `GetUpload` reports it missing with Device Farm's
@@ -381,12 +383,132 @@ async fn device_pool_rule_operands_are_judged_the_same_on_update() {
 }
 
 /// Device Farm's `ArgumentException` message for a request that uses `clearMaxDevices`
-/// beside `maxDevices`, which `UpdateDevicePool$clearMaxDevices` documents as refused: "If
-/// you use this parameter in your request, you cannot use the maxDevices parameter in the
-/// same request."
-const EXCLUSIVE_CEILING_MESSAGE: &str = "If you use this parameter in your request, you \
-                                         cannot use the maxDevices parameter in the same \
-                                         request.";
+/// beside `maxDevices`. Spelled out here as a literal, like every other message this suite
+/// pins: the whole sentence is fixed text, with no part taken from the request — and it is
+/// the refusal's own wording, not the constraint's prose in
+/// `UpdateDevicePool$clearMaxDevices` ("If you use this parameter in your request, you
+/// cannot use the maxDevices parameter in the same request.").
+const EXCLUSIVE_CEILING_MESSAGE: &str = "You can only specify one of clearMaxDevices or \
+                                         maxDevices";
+
+/// RULE: a request that carries both of the mutually exclusive device-ceiling members is
+/// refused with HTTP 400 `ArgumentException` and ONE fixed sentence — no pool name, ceiling
+/// value or member name of the request appears in it — and the refused call writes nothing,
+/// so the pool keeps the ceiling and the name it already had.
+///
+/// The rows differ along what the refusal could have leaked into its text: the value of
+/// `maxDevices` (one, zero, a large ceiling), the value of `clearMaxDevices` (both of them —
+/// the member being present at all is what collides), the other members riding along
+/// (a name, a description, a rule list), and the ceiling the pool already holds.
+#[tokio::test]
+async fn both_device_ceiling_members_in_one_request_are_refused_with_one_fixed_sentence() {
+    let emu = Emulator::new();
+    let project_arn = arn_of(&emu.create(&json!({ "name": "exclusive-ceiling" })).await);
+    let created_rules =
+        json!([{ "attribute": "PLATFORM", "operator": "EQUALS", "value": "\"ANDROID\"" }]);
+
+    // (case, the ceiling the pool is created with, the UpdateDevicePool input beyond the arn)
+    let rows: Vec<(&str, Value, Value)> = vec![
+        (
+            "a ceiling of three asked for beside the clear",
+            json!(2),
+            json!({ "maxDevices": 3, "clearMaxDevices": true }),
+        ),
+        (
+            "a ceiling of zero asked for beside the clear",
+            json!(2),
+            json!({ "maxDevices": 0, "clearMaxDevices": true }),
+        ),
+        (
+            "a large ceiling asked for beside the clear, with a rename riding along",
+            json!(1),
+            json!({
+                "maxDevices": 100_000,
+                "clearMaxDevices": true,
+                "name": "renamed-by-the-refusal"
+            }),
+        ),
+        (
+            "clearMaxDevices false is still the member being used in the same request",
+            json!(4),
+            json!({ "maxDevices": 5, "clearMaxDevices": false }),
+        ),
+        (
+            "the pair beside a description and a rule list",
+            json!(9),
+            json!({
+                "maxDevices": 10,
+                "clearMaxDevices": true,
+                "description": "set by the refusal",
+                "rules": []
+            }),
+        ),
+        (
+            "the pair on a pool that holds no ceiling at all",
+            Value::Null,
+            json!({ "maxDevices": 6, "clearMaxDevices": true }),
+        ),
+    ];
+
+    for (case, ceiling, input) in &rows {
+        let mut create = json!({
+            "projectArn": project_arn,
+            "name": "ceiling-pool",
+            "description": "as created",
+            "rules": created_rules,
+        });
+        if !ceiling.is_null() {
+            create["maxDevices"] = ceiling.clone();
+        }
+        let (status, response) = emu.call("CreateDevicePool", REGION, &create).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected CreateDevicePool to answer 200, got {status} with {response}"
+        );
+        let arn = arn_of(&response["devicePool"]);
+
+        let mut request = input.clone();
+        request["arn"] = json!(arn);
+        let (status, response) = emu.call("UpdateDevicePool", REGION, &request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "ArgumentException",
+            "case {case:?}: expected ArgumentException, got {response}"
+        );
+        assert_eq!(
+            response["message"].as_str(),
+            Some(EXCLUSIVE_CEILING_MESSAGE),
+            "case {case:?}: expected the message {EXCLUSIVE_CEILING_MESSAGE:?}, got {:?}",
+            response["message"]
+        );
+
+        // The refusal wrote nothing: the pool is exactly as it was created.
+        let (status, response) = emu
+            .call("GetDevicePool", REGION, &json!({ "arn": arn }))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?} read back: expected 200, got {status} with {response}"
+        );
+        let pool = response["devicePool"].clone();
+        for (member, expected) in [
+            ("name", json!("ceiling-pool")),
+            ("description", json!("as created")),
+            ("rules", created_rules.clone()),
+            ("maxDevices", ceiling.clone()),
+        ] {
+            assert_eq!(
+                pool[member], expected,
+                "case {case:?} after the refusal: expected {member} {expected}, got {}",
+                pool[member]
+            );
+        }
+    }
+}
 
 /// What `UpdateDevicePool` writes and what it leaves alone, over the members that are not
 /// rules: a member the request carries replaces the stored value, a member it omits leaves

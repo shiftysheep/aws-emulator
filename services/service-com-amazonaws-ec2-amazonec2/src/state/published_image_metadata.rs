@@ -182,7 +182,7 @@ pub(super) const OS_LEAF: &str = "os";
 /// from one of these images reports it as the agent it is RUNNING (the Amazon ECS service reads
 /// this publication for `ContainerInstance$versionInfo`), which is why the two cannot be chosen
 /// apart.
-pub(super) const ECS_AGENT_VERSION: &str = "1.95.0";
+pub const ECS_AGENT_VERSION: &str = "1.95.0";
 
 /// See [`ECS_AGENT_VERSION`].
 pub(super) const ECS_RUNTIME_VERSION: &str = "Docker version 25.0.8";

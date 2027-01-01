@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AssociateHostedZone
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AssociateHostedZone`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AssociateHostedZone::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Records the association of a Route 53 private hosted zone with one resource of this service
+//! into [`crate::state`] and answers with the stored record. The zone is Route 53's resource, so
+//! an id the account holds no zone under is the modelled 404
+//! ([`crate::state::hosted_zone_not_found`]), settled BEFORE the resource the zone is tied to is
+//! resolved; a `resourceArn` this service cannot tie a zone to is the modelled 400
+//! ([`crate::state::unassociable_resource`]). `@idempotent`, keyed by the pair a disassociation
+//! addresses.
 //!
 //! ## Shape of an operation
 //!
@@ -183,18 +182,135 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AssociateHostedZone` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AssociateHostedZoneErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AssociateHostedZone"))
+        // Nothing about this association is read from the request's metadata: the record is
+        // built from the request's own members and from the two stores it resolves them in.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(AssociateHostedZoneErrorModeled::InternalServerException(
+                crate::state::state_unavailable(),
+            )
+            .into());
+        };
+
+        // The HOSTED ZONE is resolved FIRST, ahead of the resource the association ties it to:
+        // the zone is Route 53's resource and the association is a reference to it, so a request
+        // naming a zone the account does not hold is answered about THAT zone whatever else the
+        // request names. The resolution is the owning service's, taken off its live store
+        // ([`crate::state::account_hosted_zone`]), and it is what the association's reported
+        // `hostedZoneName` comes from.
+        let Some(zone) = crate::state::account_hosted_zone(&*self.engine, &input.hosted_zone_id)
+        else {
+            return Err(AssociateHostedZoneErrorModeled::ResourceNotFoundException(
+                crate::state::hosted_zone_not_found(&input.hosted_zone_id),
+            )
+            .into());
+        };
+
+        // The resource the zone is tied to is one of this service's own, named by the ARN the
+        // caller supplied. Every way that value can be unusable — a resource of this service a
+        // zone is never associated to, another vendor's resource, or a resource the account does
+        // not hold — is the one refusal this service states for it, which tells the caller to
+        // check the ARN and its permissions and nothing about whether the resource exists.
+        let Some(addressed) = crate::state::associated_resource(&input.resource_arn) else {
+            return Err(AssociateHostedZoneErrorModeled::ValidationException(
+                crate::state::unassociable_resource(),
+            )
+            .into());
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut state = state.lock();
+        state.settle(now);
+
+        // An association only exists on a resource this store holds, so an ARN naming none is
+        // refused as the unusable value it is, exactly as one naming no resolution scope at all
+        // is. Its own ready instant is read here: an association is ready only once the resource
+        // it ties the zone to is.
+        let Some(resource_ready_at) = state.associated_resource_ready_at(addressed) else {
+            return Err(AssociateHostedZoneErrorModeled::ValidationException(
+                crate::state::unassociable_resource(),
+            )
+            .into());
+        };
+
+        // The `@idempotent` replay: this operation carries no `@idempotencyToken`, and the pair
+        // a disassociation addresses — the zone and the resource — is what identifies the
+        // association, so the same request answers with the association it already made and a
+        // differently named second association of the same pair is a conflict.
+        if let Some(held) = state.hosted_zone_association_of(&zone.id, addressed) {
+            if held.name == input.name {
+                return Ok(output(held));
+            }
+            return Err(AssociateHostedZoneErrorModeled::ConflictException(
+                crate::state::hosted_zone_already_associated(
+                    &zone.id,
+                    &input.resource_arn,
+                    &held.id,
+                ),
+            )
+            .into());
+        }
+
+        // Not a replay, so this request would add an association: refuse it when the resource is
+        // already at its ceiling, rather than growing without limit.
+        if state.hosted_zone_associations_on(addressed)
+            >= crate::state::MAX_HOSTED_ZONE_ASSOCIATIONS_PER_RESOURCE
+        {
+            return Err(
+                AssociateHostedZoneErrorModeled::ServiceQuotaExceededException(
+                    crate::state::quota_exceeded(
+                        crate::state::HOSTED_ZONE_ASSOCIATION_RESOURCE,
+                        Some(addressed.id),
+                        crate::state::MAX_HOSTED_ZONE_ASSOCIATIONS_PER_RESOURCE,
+                    ),
+                )
+                .into(),
+            );
+        }
+
+        let sequence = state.next_sequence();
+        let id = crate::state::hosted_zone_association_id(sequence);
+        let association = crate::state::HostedZoneAssociation {
+            id: id.clone(),
+            // The ARN the request supplied, verbatim: it is what the caller addresses the
+            // association by, and the resource it names is resolved from it on every call.
+            resource_arn: input.resource_arn,
+            // The zone's OWN id and name, as the service holding it reports them, rather than
+            // the form the request happened to name the zone in.
+            hosted_zone_id: zone.id,
+            hosted_zone_name: zone.name,
+            name: input.name,
+            // The association is being provisioned, not ready: it reports CREATING until the
+            // clock owes it OPERATIONAL, and an association on a resource that is itself still
+            // provisioning waits for that resource first.
+            status: crate::state::HostedZoneAssociationStatus::Creating,
+            created_at: now,
+            updated_at: now,
+            operational_at: now.max(resource_ready_at) + crate::state::PROVISIONING_DELAY,
+        };
+        state.hosted_zone_associations.insert(id.clone(), association);
+        // Read the stored record back, so the response is the state rather than the value that
+        // went into it.
+        let stored = state.hosted_zone_associations.get(&id).ok_or_else(|| {
+            AssociateHostedZoneErrorModeled::InternalServerException(
+                crate::state::state_unavailable(),
+            )
+        })?;
+        Ok(output(stored))
+    }
+}
+
+/// This operation's output for a stored association — every member read off the record, so a
+/// create answers exactly what the following get answers.
+fn output(association: &crate::state::HostedZoneAssociation) -> AssociateHostedZoneOutput {
+    AssociateHostedZoneOutput {
+        id: association.id.clone(),
+        resource_arn: association.resource_arn.clone(),
+        hosted_zone_id: association.hosted_zone_id.clone(),
+        hosted_zone_name: association.hosted_zone_name.clone(),
+        name: association.name.clone(),
+        created_at: ::aws_smithy_types::DateTime::from(association.created_at),
+        updated_at: ::aws_smithy_types::DateTime::from(association.updated_at),
+        status: association.status.as_wire().to_string(),
     }
 }

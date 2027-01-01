@@ -457,7 +457,19 @@ fn create_view(
                     &input,
                     &database_name,
                     catalog_id,
-                    Some(glue_state::request_principal()),
+                    // `CreatedBy` is "the person or entity who created the table", and the
+                    // principal that created this one is the role the work runs as — the
+                    // identity every metastore call of this session is made with, and the one
+                    // the definition names as the view's definer. That is also the principal
+                    // Lake Formation renders a table's creation-time grants for, so a view
+                    // this session defines is one its definer can read back. Work that named
+                    // no role creates it as the identity this emulator's own credential
+                    // speaks for.
+                    Some(
+                        definer
+                            .role_arn
+                            .map_or_else(glue_state::request_principal, str::to_string),
+                    ),
                     now,
                 ),
             );

@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! After a `ComposeEnvironments` call there is NOTHING to tear down.
+//! After a `ComposeEnvironments` call the GROUP IS THERE to tear down.
 //!
-//! The rule under test: the composition creates no environment for any version
-//! label it resolves, so the teardown a client runs after it finds nothing —
-//! `TerminateEnvironment` and `RestartAppServer` addressed by the name a
-//! manifest asked for are refused with the service's shared not-found statement,
-//! exactly as they are for a name nothing ever created.
+//! The rule under test: the composition creates one environment per version
+//! label it resolves, so the teardown a client runs after it FINDS each of them
+//! — `TerminateEnvironment` addressed by the name a manifest asked for is
+//! served, and the environment it names then reaches `Terminated`
+//! ("Environment is not running"), where before the composition that same call
+//! was refused with the service's shared not-found statement.
 //!
-//! The rows span how such a teardown addresses what a compose would have
-//! created: a plain environment name a manifest declared, and a name the
-//! request's `GroupName` completed.
+//! The rows span how such a teardown addresses what the compose created: a plain
+//! environment name a manifest declared, and a name the request's `GroupName`
+//! completed.
 //!
 //! The manifest writer, the version upload and the composition call are the ones
 //! the `composed_environments` suite owns; the harness (the router, the form
@@ -19,7 +20,9 @@
 use crate::composed_environments::{
     compose, composed_environment_names, given_application, given_version, manifest,
 };
-use crate::harness::{Emulator, SOLUTION_STACK};
+use crate::harness::{wait_for_status, Emulator, SOLUTION_STACK};
+
+use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
 /// The group the composition names.
 const GROUP_NAME: &str = "ops";
@@ -31,11 +34,11 @@ const MANIFESTS: [(&str, &str, &str); 2] = [
     ("cgx-v-worker", "cgx-worker+", "cgx-worker-ops"),
 ];
 
-/// RULE: the group the manifests describe does not exist, so every call that
-/// would tear one of them down is refused for the environment it named — and the
-/// name it carried is one a client never created.
+/// RULE: the group the manifests describe EXISTS after the composition, so every
+/// call that tears one of them down names an environment the account holds —
+/// where the same call before the composition named nothing.
 #[tokio::test]
-async fn the_composed_group_is_not_there_to_tear_down() {
+async fn the_composed_group_is_there_to_tear_down() {
     let case = "the composed group's teardown";
     let emulator = Emulator::with_object_storage();
     given_application(&emulator, case).await;
@@ -53,6 +56,29 @@ async fn the_composed_group_is_not_there_to_tear_down() {
         .await;
     }
 
+    // BEFORE the composition the teardown finds nothing, worded in the service's
+    // shared not-found template. The sentence is written out here rather than
+    // imported, so a change to the handlers' wording fails this suite instead of
+    // moving with it.
+    for (_, _, requested_name) in MANIFESTS {
+        let expected = format!("No Environment found for EnvironmentName = '{requested_name}'.");
+        let row = format!("TerminateEnvironment for {requested_name:?} before the compose");
+        let refused = emulator
+            .call("TerminateEnvironment", &[("EnvironmentName", requested_name)])
+            .await;
+        assert_eq!(
+            refused.status, 400,
+            "case {row:?}: expected HTTP 400, got {} and body {}",
+            refused.status, refused.body
+        );
+        assert_eq!(
+            refused.error_message(),
+            expected,
+            "case {row:?}: expected {expected:?}, got {:?}",
+            refused.error_message()
+        );
+    }
+
     let labels: Vec<&str> = MANIFESTS.iter().map(|(label, _, _)| *label).collect();
     let composed = compose(&emulator, Some(GROUP_NAME), &labels).await;
     assert_eq!(
@@ -60,43 +86,44 @@ async fn the_composed_group_is_not_there_to_tear_down() {
         "case {case:?}: expected HTTP 200 from ComposeEnvironments, got {} and body {}",
         composed.status, composed.body
     );
-    // The teardown below has nothing to find: the composition answered no
-    // environment for either manifest.
-    assert!(
-        composed_environment_names(&composed).is_empty(),
-        "case {case:?}: expected no composed environment to be reported, got {:?} and body {}",
+    let expected: Vec<String> = MANIFESTS
+        .iter()
+        .map(|(_, _, requested_name)| (*requested_name).to_string())
+        .collect();
+    assert_eq!(
+        composed_environment_names(&composed),
+        expected,
+        "case {case:?}: expected one composed environment per manifest, got {:?} and body {}",
         composed_environment_names(&composed),
         composed.body
     );
 
     for (_, _, requested_name) in MANIFESTS {
-        // Both calls a client reaches for after a compose find the name ABSENT,
-        // worded in the service's shared not-found template. The sentence is
-        // written out here rather than imported, so a change to the handlers'
-        // wording fails this suite instead of moving with it.
-        let expected = format!("No Environment found for EnvironmentName = '{requested_name}'.");
-        for action in ["TerminateEnvironment", "RestartAppServer"] {
-            let row = format!("{action} for {requested_name:?} after the compose");
-            let refused = emulator
-                .call(action, &[("EnvironmentName", requested_name)])
-                .await;
-            assert_eq!(
-                refused.status, 400,
-                "case {row:?}: expected HTTP 400, got {} and body {}",
-                refused.status, refused.body
-            );
-            assert_eq!(
-                refused.error_code(),
-                "InvalidParameterValue",
-                "case {row:?}: expected InvalidParameterValue, got body {}",
-                refused.body
-            );
-            assert_eq!(
-                refused.error_message(),
-                expected,
-                "case {row:?}: expected {expected:?}, got {:?}",
-                refused.error_message()
-            );
-        }
+        let row = format!("TerminateEnvironment for {requested_name:?} after the compose");
+        // "Ready: Environment is available to have an action performed on it,
+        // such as update or terminate" — the condition the teardown waits on,
+        // polled rather than slept for.
+        wait_for_status(&emulator, &row, requested_name, eb::state::STATUS_READY).await;
+        let terminated = emulator
+            .call("TerminateEnvironment", &[("EnvironmentName", requested_name)])
+            .await;
+        assert_eq!(
+            terminated.status, 200,
+            "case {row:?}: expected HTTP 200, got {} and body {}",
+            terminated.status, terminated.body
+        );
+        assert_eq!(
+            terminated.value("EnvironmentName"),
+            Some(requested_name),
+            "case {row:?}: expected the teardown to name the composed environment, got body {}",
+            terminated.body
+        );
+        wait_for_status(
+            &emulator,
+            &row,
+            requested_name,
+            eb::state::STATUS_TERMINATED,
+        )
+        .await;
     }
 }

@@ -4,15 +4,16 @@
 //! the one a call that PUBLISHES a version as a side effect of its own `Publish` parameter
 //! reports.
 //!
-//! The rule under test: `FunctionArn` names the resource the call's subject IS. A call
-//! addressed to the function itself — `CreateFunction`, `UpdateFunctionCode` — reports the
-//! function's own unqualified ARN (`arn:<partition>:lambda:<region>:<account>:function:<name>`)
-//! whether or not it also published a version, and names that version by `Version` alone;
-//! a call whose subject is a QUALIFIER — `PublishVersion`, which creates the version, or a
-//! read addressed by one — reports that qualifier's ARN
-//! (`<function-arn>:<version>`). So `FunctionArn` plus `":" + Version` is the version ARN,
-//! qualified once rather than twice, which is how a client turns a create into the ARN of
-//! the version it just published.
+//! The rule under test: `FunctionArn` names the resource the call's subject IS. The CREATE is
+//! addressed to the function itself, so it reports the function's own unqualified ARN
+//! (`arn:<partition>:lambda:<region>:<account>:function:<name>`) whether or not it also
+//! published a version, and names that version by `Version` alone — `FunctionArn` plus
+//! `":" + Version` is the version ARN, qualified once rather than twice. A call whose subject
+//! is a QUALIFIER reports that qualifier's own ARN (`<function-arn>:<version>`):
+//! `PublishVersion`, which creates the version; every read addressed by one; and
+//! `UpdateFunctionCode`, whose subject is the identity its deployment landed on — the
+//! unpublished configuration for a plain update, and the version it published for one that
+//! published, which is the identity holding the package the call deployed.
 //!
 //! Every row drives real HTTP requests through the router and reads the function back
 //! through `GetFunction`, unqualified and qualified, so a reported ARN that no read agrees
@@ -175,15 +176,37 @@ async fn update_function_code(
     .await
 }
 
-/// `PublishVersion` with a description, so each call is a change the function has not
-/// published yet ("Lambda doesn't publish a version if the function's configuration and
-/// code haven't changed since the last version").
-async fn publish_version(router: &MultiServiceRouter, reference: &str, round: u32) -> Answer {
+/// A CHANGE to the function followed by `PublishVersion`, so each round publishes a version
+/// of its own ("Lambda doesn't publish a version if the function's configuration and code
+/// haven't changed since the last version", and what that compares is the function's own code
+/// and configuration, not a description the publish request states).
+async fn publish_version(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    reference: &str,
+    round: u32,
+) -> Answer {
+    crate::function_lifecycle::make_update_due(engine);
+    let described = call(
+        router,
+        "PUT",
+        &format!("{FUNCTIONS_URI}/{reference}/configuration"),
+        &json!({ "Description": format!("snapshot {round}") }),
+    )
+    .await;
+    assert_eq!(
+        described.status,
+        200,
+        "describing {reference:?} for round {round} must answer 200, got {} {}",
+        described.status,
+        described.text()
+    );
+    crate::function_lifecycle::make_update_due(engine);
     call(
         router,
         "POST",
         &format!("{FUNCTIONS_URI}/{reference}/versions"),
-        &json!({ "Description": format!("snapshot {round}") }),
+        &Value::Null,
     )
     .await
 }
@@ -222,6 +245,18 @@ enum Subject {
     /// `UpdateFunctionCode` of a function that already holds `versions` versions, with
     /// the `Publish` member as stated.
     UpdateCode { versions: u32, publish: bool },
+}
+
+/// The ARN a row's answer must report, given the function's unqualified ARN and the
+/// `Version` the answer names: the function's own for a call addressed to the function, and
+/// the version-qualified one for a call whose subject is the version it published.
+fn reported_arn(subject: Subject, function: &str, version: &str) -> String {
+    let unqualified = function_arn(function);
+    match subject {
+        Subject::Create(_) => unqualified,
+        Subject::UpdateCode { .. } if version == VERSION_LATEST => unqualified,
+        Subject::UpdateCode { .. } => format!("{unqualified}:{version}"),
+    }
 }
 
 /// One row: the call under test, the `FunctionName` form it is addressed by, and the
@@ -296,9 +331,9 @@ fn cases() -> Vec<Case> {
     ]
 }
 
-/// Every row: the call reports the function's own unqualified ARN, names the version it
-/// published in `Version` alone, and the version ARN a client forms from the two is the
-/// one a qualified read of that version reports.
+/// Every row: the call reports the ARN of the identity it acted on, names the version it
+/// published in `Version`, and the version ARN a client forms from the two is the one a
+/// qualified read of that version reports.
 #[tokio::test]
 async fn a_call_addressed_to_the_function_reports_the_unqualified_arn() {
     for case in cases() {
@@ -317,7 +352,7 @@ async fn a_call_addressed_to_the_function_reports_the_unqualified_arn() {
             Subject::UpdateCode { versions, publish } => {
                 create_function(&router, function, Some(versions >= 1)).await;
                 for round in 2..=versions {
-                    publish_version(&router, function, round).await;
+                    publish_version(&router, &engine, function, round).await;
                 }
                 make_activation_due(&engine);
                 (
@@ -337,12 +372,12 @@ async fn a_call_addressed_to_the_function_reports_the_unqualified_arn() {
             answer.status,
             answer.text()
         );
+        let expected_arn = reported_arn(case.subject, function, case.version);
         assert_eq!(
             answer.string("/FunctionArn"),
-            Some(function_arn(function)),
-            "case {:?}: expected the function's unqualified ARN {:?}, got {:?}",
+            Some(expected_arn.clone()),
+            "case {:?}: expected the ARN {expected_arn:?}, got {:?}",
             case.name,
-            function_arn(function),
             answer.string("/FunctionArn")
         );
         assert_eq!(
@@ -404,7 +439,7 @@ async fn a_call_addressed_to_a_qualifier_reports_the_qualified_arn() {
 
     // Three versions, so the assertion holds for more than the first number.
     for round in 1..=3u32 {
-        let answer = publish_version(&router, function, round).await;
+        let answer = publish_version(&router, &engine, function, round).await;
         assert_eq!(
             answer.status,
             201,

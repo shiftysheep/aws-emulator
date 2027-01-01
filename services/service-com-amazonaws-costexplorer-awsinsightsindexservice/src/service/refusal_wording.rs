@@ -47,7 +47,7 @@
 //!
 //! ONE more is a WORD, and belongs to the shape rather than to the model text: the expression
 //! a `@pattern` clause quotes is the one this service PUBLISHES for that shape
-//! ([`PUBLISHED_PATTERNS`]), which for two of this model's shapes is not the `@pattern`
+//! ([`PUBLISHED_PATTERNS`]), which for several of this model's shapes is not the `@pattern`
 //! literal. Everything else in the clause — the envelope, the member path, the requirement's
 //! wording and the value — stays the framework's, so neither the orders nor that expression
 //! can reword a constraint.
@@ -193,6 +193,18 @@ const FREE_TEXT_PATTERN: &str = r"^[\S\s]*$";
 /// `^`…`$` pair the model writes around it, which is the form its own constraint sets quote.
 const PUBLISHED_FREE_TEXT_PATTERN: &str = r"[\S\s]*";
 
+/// The expression Cost Explorer PUBLISHES for `CostCategoryName` and `CostCategoryValue`, the
+/// two shapes a cost category's own labels target: the declared class with `:` inside it,
+/// which is the form its own refusals of a label quote.
+///
+/// The service admits a label holding a `:` and reports the class it ENFORCES, so the class it
+/// publishes for those shapes holds that character beside the ones the model's own text names
+/// — and because the clause and the check have to advertise ONE rule for the member, this is
+/// also the text a label is held to (`super::unapplied_patterns`, which evaluates the
+/// expression the boundary's own engine cannot compile).
+pub(super) const PUBLISHED_COST_CATEGORY_LABEL_PATTERN: &str =
+    r"^(?! )[\p{L}\p{N}\p{Z}-_:]*(?<! )$";
+
 /// The expressions Cost Explorer PUBLISHES other than as the model writes them, each paired
 /// with the model's own.
 ///
@@ -206,18 +218,28 @@ const PUBLISHED_FREE_TEXT_PATTERN: &str = r"[\S\s]*";
 ///   (`crate::state::SERVICE_ARN_PATTERN`), so the two layers cannot advertise two different
 ///   rules for one member;
 /// * the date a period is made of is published without that pair as well;
-/// * so is the free-text class every unconstrained string of this model declares.
+/// * so is the free-text class every unconstrained string of this model declares;
+/// * a cost category's own label is published against the class the service ENFORCES, which
+///   holds a character the checked-in shape's class does not name
+///   ([`PUBLISHED_COST_CATEGORY_LABEL_PATTERN`]) — so a label refused anywhere in a request,
+///   at a flat member of an operation's input or inside a filter expression at any depth,
+///   cites the same class.
 ///
 /// Every other expression of this model is published exactly as the model writes it, anchors
 /// included — the timestamp `ZonedDateTime` and the recommendation detail id among them — so
-/// this is a table of the three rather than a rule over anchors.
+/// this is a table of the four rather than a rule over anchors.
 ///
-/// The CHECK always ran the model's pattern as written: a row only decides how the expression
-/// is QUOTED BACK.
+/// The CHECK runs the class the row publishes wherever the two differ in what they ADMIT
+/// rather than only in their anchors (`super::unapplied_patterns` for the label class), so no
+/// member is held to one rule and told another.
 const PUBLISHED_PATTERNS: &[(&str, &str)] = &[
     (ARN_PATTERN, SERVICE_ARN_PATTERN),
     (YEAR_MONTH_DAY_PATTERN, PUBLISHED_YEAR_MONTH_DAY_PATTERN),
     (FREE_TEXT_PATTERN, PUBLISHED_FREE_TEXT_PATTERN),
+    (
+        super::unapplied_patterns::COST_CATEGORY_LABEL_PATTERN,
+        PUBLISHED_COST_CATEGORY_LABEL_PATTERN,
+    ),
 ];
 
 /// How a clause of this service quotes a `@pattern` back: the expression Cost Explorer
@@ -1401,8 +1423,8 @@ mod tests {
     /// same expression at every member targeting it, and is the model's own text for a shape
     /// this service publishes no expression of its own for.
     ///
-    /// The table spans the three shapes with an expression of their own (reached at member
-    /// paths the issue did not cite as well, one of them nested inside a structure), the
+    /// The table spans the four shapes with an expression of their own (reached at member
+    /// paths the issue did not cite as well, two of them nested inside a structure), the
     /// shapes published as the model writes them, and a date-shaped member that takes no
     /// sentence of the service's.
     #[test]
@@ -1413,6 +1435,8 @@ mod tests {
         // pinned and not merely echoed.
         let published_arn = r"arn:aws[-a-z0-9]*:(ce):[-a-z0-9]*:[0-9]{12}:[-a-zA-Z0-9/:_]+";
         let published_date = r"(\d{4}-\d{2}-\d{2})(T\d{2}:\d{2}:\d{2}Z)?";
+        // The class AWS reports for a cost category label: the declared one with `:` inside it.
+        let published_label = r"^(?! )[\p{L}\p{N}\p{Z}-_:]*(?<! )$";
         let cases = [
             (
                 "a cost category ARN",
@@ -1467,6 +1491,26 @@ mod tests {
                 violation("searchString", ViolationKind::Pattern(FREE_TEXT_PATTERN.to_string())),
                 r"[\S\s]*",
             ),
+            (
+                "the name a cost category definition carries",
+                violation(
+                    "name",
+                    ViolationKind::Pattern(
+                        super::super::unapplied_patterns::COST_CATEGORY_LABEL_PATTERN.to_string(),
+                    ),
+                ),
+                published_label,
+            ),
+            (
+                "a cost category key inside a threshold expression",
+                violation(
+                    "anomalySubscription.thresholdExpression.costCategories.key",
+                    ViolationKind::Pattern(
+                        super::super::unapplied_patterns::COST_CATEGORY_LABEL_PATTERN.to_string(),
+                    ),
+                ),
+                published_label,
+            ),
         ];
 
         for (label, reported, published) in cases {
@@ -1494,9 +1538,11 @@ mod tests {
     }
 
     /// The other half of the table above: the published expression of a shape is the model's
-    /// own text with the wrapping pair dropped, and — for this service's ARN — its service
-    /// segment pinned to this service's namespace. Stated as a derivation so the pinned texts
-    /// cannot drift from the `@pattern`s they are published for.
+    /// own text with the wrapping pair dropped, for this service's ARN with its service
+    /// segment pinned to this service's namespace, and for a cost category label with the one
+    /// character the service admits beyond the declared class inside it. Stated as a
+    /// derivation so the pinned texts cannot drift from the `@pattern`s they are published
+    /// for.
     #[test]
     fn a_published_expression_is_the_modelled_one_this_service_scopes() {
         assert_eq!(
@@ -1513,6 +1559,15 @@ mod tests {
             "case \"this service's ARN shape\": the published expression is the declared one \
              without its wrapping pair and with the service segment pinned, got \
              {published_arn:?} against {modelled_arn:?}"
+        );
+        let declared_label = super::super::unapplied_patterns::COST_CATEGORY_LABEL_PATTERN;
+        let published_label = quoted_pattern(declared_label);
+        assert_eq!(
+            published_label.replacen(":]", "]", 1),
+            declared_label,
+            "case \"the cost category label shapes\": the published expression is the declared \
+             one with one more character inside its class, got {published_label:?} against \
+             {declared_label:?}"
         );
     }
 

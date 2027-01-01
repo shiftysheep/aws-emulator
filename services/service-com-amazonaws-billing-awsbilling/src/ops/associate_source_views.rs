@@ -14,6 +14,16 @@
 //! embedded account id is not the caller's is `AccessDeniedException` (403), so
 //! the answer never discloses what another account holds.
 //!
+//! The request names SEVERAL billing views — the one it acts on and the ones it
+//! would draw from — and each is held to the same existence rule, refused with
+//! this service's one sentence for an ARN no view answers to
+//! ([`crate::state::unresolved_billing_view_arn`]) over the ARN that resolved to
+//! nothing. The sources are resolved before the view the request acts on is
+//! reported as absent, so a request naming an unresolvable source is told about
+//! that source; what the request may do to a view that DOES resolve — the gate
+//! on a view the service maintains — is still decided first, since that follows
+//! from the kind of view it is rather than from anything it would draw from.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -155,24 +165,14 @@ fn invalid_field(member: &str, why: &str) -> AssociateSourceViewsError {
     .into()
 }
 
-/// The modeled `ResourceNotFoundException` (HTTP 404) for the `arn` this request
-/// acts on when no billing view of this account is stored under it — this
-/// service's one form for the view a request identifies by `arn`
-/// ([`crate::state::unresolved_billing_view_arn`]), shared with every other
-/// operation that resolves that member.
+/// The modeled `ResourceNotFoundException` (HTTP 404) for a billing-view ARN
+/// this request names that no view of this account answers to — this service's
+/// one form for an unresolvable billing-view ARN
+/// ([`crate::state::unresolved_billing_view_arn`]), whichever member carried it,
+/// so the refusal says WHICH of the ARNs the request named resolved to nothing.
 fn not_found(arn: &str) -> AssociateSourceViewsError {
     AssociateSourceViewsErrorModeled::ResourceNotFoundException(
         crate::state::unresolved_billing_view_arn(arn),
-    )
-    .into()
-}
-
-/// The modeled `ResourceNotFoundException` (HTTP 404) for a `sourceViews` entry
-/// no billing view is stored under — the member-named wording every writer of a
-/// view's source list shares ([`crate::state::billing_view_not_found`]).
-fn source_view_not_found(arn: &str) -> AssociateSourceViewsError {
-    AssociateSourceViewsErrorModeled::ResourceNotFoundException(
-        crate::state::billing_view_not_found(arn, "sourceViews"),
     )
     .into()
 }
@@ -239,24 +239,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let mut state = state.lock();
 
-        let Some(target) = state
+        // The views this request names are resolved against every view a read of
+        // this plane reports — the stored ones and the projected `BILLING_GROUP`
+        // ones — so one request cannot give two existence answers for one ARN.
+        //
+        // The view the request ACTS ON is read first WHERE IT RESOLVES: what a
+        // request may do to a view at all follows from the kind of view it is,
+        // and that is decided before anything the view would draw from is looked
+        // at. A target that resolves to NOTHING is reported only once the
+        // sources have been resolved, because those are the views the
+        // association would draw its data FROM: of several billing-view ARNs one
+        // request names, it is the unresolvable source that the refusal states.
+        let target = state
             .billing_views
             .get(&input.arn)
-            .or_else(|| billing_group_views.get(&input.arn))
-        else {
-            return Err(not_found(&input.arn));
-        };
-        let target_is_managed = target.is_managed();
-        // The gate below needs the status for its refusal, and the borrow cannot
-        // outlive this block, so the health is derived once and drives both the
-        // gate and its message.
-        let target_health = state.view_health(
-            target,
-            &billing_group_views,
-            management_account.as_deref(),
-            ::std::time::SystemTime::now(),
-        );
-        let mut source_views = target.source_views.clone();
+            .or_else(|| billing_group_views.get(&input.arn));
+        // The gates below need the target's own facts and the borrow cannot
+        // outlive this read, so each is derived once here and drives both its
+        // gate and that gate's message.
+        let target_facts = target.map(|target| {
+            (
+                target.is_managed(),
+                state.view_health(
+                    target,
+                    &billing_group_views,
+                    management_account.as_deref(),
+                    ::std::time::SystemTime::now(),
+                ),
+                target.source_views.clone(),
+            )
+        });
 
         // A view may not draw from itself, directly or through the chain of views
         // its sources already draw from: such a loop has no well-defined cost
@@ -284,7 +296,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A managed view's definition — which views it aggregates — is the
         // service's to maintain, not the customer's: see `BillingView::is_managed`.
-        if target_is_managed {
+        if target_facts
+            .as_ref()
+            .is_some_and(|(is_managed, _, _)| *is_managed)
+        {
             return Err(invalid_field(
                 "arn",
                 "Managed billing views cannot be modified",
@@ -293,11 +308,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Every source must name a view this account holds, or the association
         // would point at nothing: the rule every writer of this field shares,
-        // `ComAmazonawsBillingAwsbillingState::unknown_source_view`. The views
-        // this account holds are the stored ones AND the projected
-        // `BILLING_GROUP` ones already resolved above, which is the same set the
-        // `arn` target is resolved against — one request cannot give two
-        // existence answers for one ARN.
+        // `ComAmazonawsBillingAwsbillingState::unknown_source_view`. The refusal
+        // is this service's one form for a billing-view ARN that resolves to
+        // nothing, over the ENTRY that resolved to nothing, so a caller reads
+        // which of the ARNs it sent does not exist from the ARN the sentence
+        // carries.
         //
         // These entries are not the resource the request modifies — `arn` is,
         // which is why the caller-account boundary above is decided for that
@@ -309,8 +324,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // billing view of this plane answers to it, and never on whose account
         // id its ARN embeds.
         if let Some(missing) = state.unknown_source_view(&input.source_views, &billing_group_views) {
-            return Err(source_view_not_found(missing));
+            return Err(not_found(missing));
         }
+
+        // Every source the association would draw from resolves, so what is left
+        // of the request's own resolution is the view it acts on.
+        let Some((_, target_health, mut source_views)) = target_facts else {
+            return Err(not_found(&input.arn));
+        };
 
         // `BillingViewHealthStatusException`: "a billing view's health status
         // prevents an operation from being performed … if the billing view is in

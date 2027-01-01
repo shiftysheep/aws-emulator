@@ -20,12 +20,16 @@
 //! command's payload is static, and whether it has been deprecated. It also holds the
 //! PAYLOAD a command hands its device ([`CommandPayload`]), because the call that
 //! delivers it — `StartCommandExecution`, which publishes the execution's request on the
-//! device's reserved MQTT topic — is outside the control plane too. The rest of the
-//! command's own record — parameters, description, tags — stays with its owner, so this
-//! is an index and not a second copy of the resource.
+//! device's reserved MQTT topic — is outside the control plane too, and the VALUE each
+//! parameter the command declares assumes when a start assigns it none
+//! ([`IotCommandRegistry::parameter_defaults`]), because the call that MATERIALISES those
+//! values into an execution is that same one. The rest of the command's own record —
+//! its parameters' types, conditions and descriptions, its description and its tags —
+//! stays with its owner, so this is an index and not a second copy of the resource.
 //!
 //! WHO WRITES IT: the owner. `iot:CreateCommand` registers the ARN it mints here with
-//! the facts the create decided, `iot:UpdateCommand` records a deprecation it makes,
+//! the facts the create decided and the values its declared parameters assume,
+//! `iot:UpdateCommand` records a deprecation it makes,
 //! and `iot:DeleteCommand` removes the entry. A `commandArn` this index does not hold
 //! names a command that does not exist — which is exactly what
 //! `StartCommandExecution` must then refuse. The IoT control plane already carries the
@@ -88,16 +92,142 @@ pub struct CommandPayload {
     pub content_type: Option<String>,
 }
 
-/// One command's entry in the index: the facts a reader DECIDES on, and the payload a
-/// device is handed.
+/// The VALUE of one command parameter: the modelled `CommandParameterValue`, which
+/// "can only have one of the below fields listed" — one member per parameter type.
 ///
-/// The two are kept apart in the public API — [`CommandFacts`] stays a small `Copy`
+/// It lives in the shared index for the same reason [`CommandPayload`] does: the
+/// values a command DECLARES for its parameters are written by the control plane
+/// (`iot:CreateCommand`) and read by the plane that starts an execution
+/// (`iot-jobs-data:StartCommandExecution`), which is another crate, and both planes
+/// carry one parameter value in one form — the JSON a command execution's document
+/// holds it as ([`CommandParameterValue::to_json`]) — so the two cannot disagree
+/// about how a value is spelled.
+///
+/// Each member is the model's own: `S` a string, `B` a boolean, `I` a 32-bit integer,
+/// `L` a long, `D` a double, `BIN` a blob and `UL` an unsigned long, which the model
+/// carries as a DECIMAL STRING (`UnsignedLongParameterValue`, `length 1..20`,
+/// `pattern ^[0-9]*$`) rather than as a number.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CommandParameterValue {
+    /// `S`, "an attribute of type String".
+    pub s: Option<String>,
+    /// `B`, "an attribute of type Boolean".
+    pub b: Option<bool>,
+    /// `I`, "an attribute of type Integer (Thirty-Two Bits)".
+    pub i: Option<i32>,
+    /// `L`, "an attribute of type Long".
+    pub l: Option<i64>,
+    /// `D`, "an attribute of type Double (Sixty-Four Bits)".
+    pub d: Option<f64>,
+    /// `BIN`, "an attribute of type Binary" — the bytes themselves, which the wire
+    /// carries base64.
+    pub bin: Option<Vec<u8>>,
+    /// `UL`, "an attribute of type unsigned long", as the decimal string its shape
+    /// declares.
+    pub ul: Option<String>,
+}
+
+impl CommandParameterValue {
+    /// Whether this value sets a member at all: a structure with none set assigns the
+    /// parameter nothing, and is not a value an execution can carry
+    /// ("the `commandParameterValue` can only have one of the below fields listed").
+    #[must_use]
+    pub fn is_set(&self) -> bool {
+        self.s.is_some()
+            || self.b.is_some()
+            || self.i.is_some()
+            || self.l.is_some()
+            || self.d.is_some()
+            || self.bin.is_some()
+            || self.ul.is_some()
+    }
+
+    /// This value as JSON, keyed by the member the model names on the wire (`S`, `B`,
+    /// `I`, `L`, `D`, `BIN`, `UL`) — the form a command execution's job document
+    /// carries each of its parameters in, and the form the control plane reads back
+    /// out of that document to report the execution's `parameters`.
+    ///
+    /// A blob is base64, the restJson1 form. An unsigned long stays a decimal STRING, as
+    /// its shape declares: rendering it as a number would hand a client a differently
+    /// typed member than the model declares, and lose precision past 2^53. The digits are
+    /// the VALUE's own ([`canonical_unsigned_long`]), so one unsigned long reads one way
+    /// however a caller spelled it.
+    #[must_use]
+    pub fn to_json(&self) -> ::serde_json::Value {
+        let mut object = ::serde_json::Map::new();
+        if let Some(s) = self.s.as_ref() {
+            object.insert("S".to_string(), ::serde_json::Value::from(s.as_str()));
+        }
+        if let Some(b) = self.b {
+            object.insert("B".to_string(), ::serde_json::Value::from(b));
+        }
+        if let Some(i) = self.i {
+            object.insert("I".to_string(), ::serde_json::Value::from(i));
+        }
+        if let Some(l) = self.l {
+            object.insert("L".to_string(), ::serde_json::Value::from(l));
+        }
+        if let Some(d) = self.d {
+            object.insert("D".to_string(), double_json(d));
+        }
+        if let Some(bin) = self.bin.as_ref() {
+            object.insert(
+                "BIN".to_string(),
+                ::serde_json::Value::from(::aws_smithy_types::base64::encode(bin)),
+            );
+        }
+        if let Some(ul) = self.ul.as_ref() {
+            object.insert(
+                "UL".to_string(),
+                ::serde_json::Value::from(canonical_unsigned_long(ul)),
+            );
+        }
+        ::serde_json::Value::Object(object)
+    }
+}
+
+/// The canonical decimal of an unsigned long.
+///
+/// `UL` is "an attribute of type unsigned long" carried as a DECIMAL STRING
+/// (`UnsignedLongParameterValue`, `length 1..20`, `pattern ^[0-9]*$`), so what the
+/// parameter holds is the NUMBER those digits spell: `0042` and `42` are one value, and
+/// the one a command execution carries is that value's own decimal form. Digits the
+/// shape's pattern would not admit are carried through unchanged — a value no
+/// `UnsignedLongParameterValue` can hold is not one to reinterpret.
+fn canonical_unsigned_long(digits: &str) -> String {
+    digits
+        .parse::<u128>()
+        .map_or_else(|_| digits.to_string(), |value| value.to_string())
+}
+
+/// A `double` as the JSON protocols spell it. JSON has a numeric literal for every
+/// FINITE double and none at all for the three non-finite ones, which the JSON
+/// protocols carry as the strings `"NaN"`, `"Infinity"` and `"-Infinity"` — the very
+/// spelling the request reader accepted such a value in, since the member declares no
+/// range that would keep one out. Rendering a non-finite double as a number instead
+/// writes JSON `null`, a DIFFERENT value: the parameter the caller sent would be gone
+/// from the document the device fetches, and two requests carrying two different
+/// values would read alike.
+fn double_json(value: f64) -> ::serde_json::Value {
+    match ::serde_json::Number::from_f64(value) {
+        Some(number) => ::serde_json::Value::Number(number),
+        None if value.is_nan() => ::serde_json::Value::from("NaN"),
+        None if value.is_sign_positive() => ::serde_json::Value::from("Infinity"),
+        None => ::serde_json::Value::from("-Infinity"),
+    }
+}
+
+/// One command's entry in the index: the facts a reader DECIDES on, the payload a
+/// device is handed, and the values the command declares for its parameters.
+///
+/// The parts are kept apart in the public API — [`CommandFacts`] stays a small `Copy`
 /// decision record, while a payload is bytes — so a reader that only has to judge a
 /// request never copies a payload to do it.
 #[derive(Debug, Clone, Default)]
 struct CommandEntry {
     facts: CommandFacts,
     payload: Option<CommandPayload>,
+    parameter_defaults: BTreeMap<String, CommandParameterValue>,
 }
 
 /// How the IoT commands surface words a command execution that cannot be found.
@@ -198,6 +328,47 @@ impl IotCommandRegistry {
         }
     }
 
+    /// The value every parameter of the command `command_arn` names assumes when a
+    /// start assigns it none, by parameter NAME — empty for a command that declares no
+    /// parameter with a value of its own, and for a command that does not exist.
+    ///
+    /// `CommandParameter$defaultValue` is "the default value used to describe the
+    /// command. This is the value assumed by the parameter if no other value is
+    /// assigned to it", so these are the values an execution of the command carries
+    /// for the parameters its start did not supply. The reader is
+    /// `iot-jobs-data:StartCommandExecution`, in another crate, which is why they are
+    /// recorded here rather than only on the command's own record.
+    #[must_use]
+    pub fn parameter_defaults(
+        &self,
+        command_arn: &str,
+    ) -> BTreeMap<String, CommandParameterValue> {
+        self.commands
+            .get(command_arn)
+            .map(|entry| entry.parameter_defaults.clone())
+            .unwrap_or_default()
+    }
+
+    /// Record the value each parameter of the command `command_arn` names assumes when
+    /// a start assigns it none, reporting whether such a command exists.
+    ///
+    /// Set BESIDE [`Self::register`] for the same reason [`Self::set_payload`] is: a
+    /// command's declared parameters are a fact about a command and not an entry of its
+    /// own, and a command that does not exist records nothing.
+    pub fn set_parameter_defaults(
+        &mut self,
+        command_arn: &str,
+        parameter_defaults: BTreeMap<String, CommandParameterValue>,
+    ) -> bool {
+        match self.commands.get_mut(command_arn) {
+            Some(entry) => {
+                entry.parameter_defaults = parameter_defaults;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Record that the command `command_arn` names exists, with the facts its create
     /// decided, within the index's bound; `Err` says why a caller's create cannot be
     /// recorded.
@@ -216,7 +387,7 @@ impl IotCommandRegistry {
             command_arn.to_string(),
             CommandEntry {
                 facts,
-                payload: None,
+                ..CommandEntry::default()
             },
         );
         Ok(())
@@ -469,6 +640,189 @@ mod tests {
             registry.payload("arn:aws:iot:us-east-1:111122223333:command/absent"),
             None,
             "a command that never existed has no payload"
+        );
+    }
+
+    /// A parameter value renders as the members the model names on the wire, one entry
+    /// per member the value sets and none for a member it does not.
+    ///
+    /// The rows differ along what the rule generalises over: which member is set, and —
+    /// for the three members whose JSON form is not the value itself — a blob's bytes, a
+    /// double JSON has no literal for, and an unsigned long's spelling (leading zeros and
+    /// the full declared width of `UnsignedLongParameterValue`, `length 1..20`, which no
+    /// JSON number carries).
+    #[test]
+    fn a_parameter_value_renders_as_the_members_the_model_names() {
+        // (case, the value, the JSON a job document carries it as)
+        let rows: Vec<(&str, CommandParameterValue, ::serde_json::Value)> = vec![
+            (
+                "a string",
+                CommandParameterValue {
+                    s: Some("eco".to_string()),
+                    ..CommandParameterValue::default()
+                },
+                ::serde_json::json!({"S": "eco"}),
+            ),
+            (
+                "a boolean",
+                CommandParameterValue {
+                    b: Some(false),
+                    ..CommandParameterValue::default()
+                },
+                ::serde_json::json!({"B": false}),
+            ),
+            (
+                "a 32-bit integer",
+                CommandParameterValue {
+                    i: Some(-7),
+                    ..CommandParameterValue::default()
+                },
+                ::serde_json::json!({"I": -7}),
+            ),
+            (
+                "a long",
+                CommandParameterValue {
+                    l: Some(9_000_000_000),
+                    ..CommandParameterValue::default()
+                },
+                ::serde_json::json!({"L": 9_000_000_000_i64}),
+            ),
+            (
+                "a double",
+                CommandParameterValue {
+                    d: Some(0.5),
+                    ..CommandParameterValue::default()
+                },
+                ::serde_json::json!({"D": 0.5}),
+            ),
+            (
+                "a double JSON has no literal for",
+                CommandParameterValue {
+                    d: Some(f64::INFINITY),
+                    ..CommandParameterValue::default()
+                },
+                ::serde_json::json!({"D": "Infinity"}),
+            ),
+            (
+                "a blob, which the wire carries base64",
+                CommandParameterValue {
+                    bin: Some(vec![0x00, 0x01, 0x02]),
+                    ..CommandParameterValue::default()
+                },
+                ::serde_json::json!({"BIN": "AAEC"}),
+            ),
+            (
+                "an unsigned long at the full declared width",
+                CommandParameterValue {
+                    ul: Some("99999999999999999999".to_string()),
+                    ..CommandParameterValue::default()
+                },
+                ::serde_json::json!({"UL": "99999999999999999999"}),
+            ),
+            (
+                "an unsigned long spelled with leading zeros",
+                CommandParameterValue {
+                    ul: Some("0042".to_string()),
+                    ..CommandParameterValue::default()
+                },
+                ::serde_json::json!({"UL": "42"}),
+            ),
+            (
+                "an unsigned long spelled as zeros only",
+                CommandParameterValue {
+                    ul: Some("0000000000000000000".to_string()),
+                    ..CommandParameterValue::default()
+                },
+                ::serde_json::json!({"UL": "0"}),
+            ),
+            (
+                "the largest unsigned long a 64-bit field holds",
+                CommandParameterValue {
+                    ul: Some("18446744073709551615".to_string()),
+                    ..CommandParameterValue::default()
+                },
+                ::serde_json::json!({"UL": "18446744073709551615"}),
+            ),
+            (
+                "a value that sets no member",
+                CommandParameterValue::default(),
+                ::serde_json::json!({}),
+            ),
+        ];
+
+        for (case, value, expected) in &rows {
+            let actual = value.to_json();
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected {expected}, got {actual}"
+            );
+            assert_eq!(
+                value.is_set(),
+                *expected != ::serde_json::json!({}),
+                "case {case:?}: a value is set exactly when it renders a member, got \
+                 {actual}"
+            );
+        }
+    }
+
+    /// The value a parameter assumes when a start assigns it none is the one its
+    /// command's create recorded, is kept per command, and goes away with the command.
+    #[test]
+    fn the_declared_parameter_values_of_a_command_are_the_ones_its_owner_recorded() {
+        let mut registry = IotCommandRegistry::default();
+        let reboot = "arn:aws:iot:us-east-1:111122223333:command/reboot";
+        let blink = "arn:aws:iot:us-east-1:111122223333:command/blink";
+        // A parameter NAME is `CommandParameterName` (`^[.$a-zA-Z0-9_-]+$`), so a dotted
+        // name is as much a name as a plain one.
+        let declared = BTreeMap::from([
+            (
+                "mode".to_string(),
+                CommandParameterValue {
+                    s: Some("eco".to_string()),
+                    ..CommandParameterValue::default()
+                },
+            ),
+            (
+                "pump.rate_1-a".to_string(),
+                CommandParameterValue {
+                    ul: Some("42".to_string()),
+                    ..CommandParameterValue::default()
+                },
+            ),
+        ]);
+
+        assert!(
+            !registry.set_parameter_defaults(reboot, declared.clone()),
+            "a command that does not exist records no declared value"
+        );
+        for arn in [reboot, blink] {
+            registry
+                .register(arn, CommandFacts::default())
+                .unwrap_or_else(|refusal| panic!("registering {arn}: {refusal}"));
+        }
+        assert!(
+            registry.set_parameter_defaults(reboot, declared.clone()),
+            "recording the declared values of a registered command reports it exists"
+        );
+        assert_eq!(
+            registry.parameter_defaults(reboot),
+            declared,
+            "case {reboot:?}: expected the declared values the create recorded, got {:?}",
+            registry.parameter_defaults(reboot)
+        );
+        assert_eq!(
+            registry.parameter_defaults(blink),
+            BTreeMap::new(),
+            "case {blink:?}: a command whose create declared none assumes none, got {:?}",
+            registry.parameter_defaults(blink)
+        );
+
+        assert!(registry.remove(reboot), "removing the command reports it existed");
+        assert_eq!(
+            registry.parameter_defaults(reboot),
+            BTreeMap::new(),
+            "a removed command declares nothing, got {:?}",
+            registry.parameter_defaults(reboot)
         );
     }
 

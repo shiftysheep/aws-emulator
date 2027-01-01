@@ -301,30 +301,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // A branch FORKS at an event the actor's conversation already holds:
-        // `Branch$rootEventId` names where the thread splits ("The identifier of the root
-        // event for this branch", source: smithy_query query="shape" shape="Branch"), so a
-        // branch rooted at an event the container holds nothing for fails the value the
-        // request carried rather than being stored as a thread forking from nothing.
-        if let Some(root_event_id) = input
-            .branch
-            .as_ref()
-            .and_then(|branch| branch.root_event_id.as_deref())
-        {
-            if !store.holds_event(&memory_id, &input.actor_id, root_event_id) {
-                return Err(
-                    CreateEventErrorModeled::ValidationException(ValidationException {
-                        // The words this service states for a fork point that resolves to
-                        // nothing ([`crate::state::branch_root_event_not_found`]).
-                        message: crate::state::branch_root_event_not_found(root_event_id),
-                        reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
-                        field_list: None,
-                    })
-                    .into(),
-                );
-            }
-        }
-
         // `extractionConfig` steers the namespace substitution LONG-TERM extraction uses,
         // so it is stored with the event: the values it carries are what a strategy's
         // namespace templates resolve through when the extraction of this event's messages
@@ -333,11 +309,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let seq = store.next_seq();
         // A session the caller did not name is created for it, and reported back on the
-        // event so the caller can address that session afterwards.
+        // event so the caller can address that session afterwards. It is resolved BEFORE the
+        // branch below, because the session this event is written into is what the fork point
+        // has to belong to; the refusal that may follow still stores NOTHING, since the
+        // sequence only numbers the ids this write would have minted and no caller reads it.
         let session_id = input
             .session_id
             .clone()
             .unwrap_or_else(|| crate::state::mint_session_id(seq));
+
+        // A branch FORKS the conversation of ONE session: `Branch$rootEventId` names where
+        // the thread splits ("The identifier of the root event for this branch", source:
+        // smithy_query query="shape" shape="Branch"), and the split is inside the session the
+        // event is being created in. A root naming an event that session does not hold — one
+        // of another session, or none at all — therefore fails the value the request carried
+        // rather than being stored as a thread forking from outside the conversation.
+        if let Some(root_event_id) = input
+            .branch
+            .as_ref()
+            .and_then(|branch| branch.root_event_id.as_deref())
+        {
+            if !store.session_holds_event(
+                &memory_id,
+                &input.actor_id,
+                &session_id,
+                root_event_id,
+            ) {
+                return Err(
+                    CreateEventErrorModeled::ValidationException(ValidationException {
+                        // The rule the fork point broke, over the two values it was read for
+                        // ([`crate::state::branch_root_outside_session`]).
+                        message: crate::state::branch_root_outside_session(
+                            root_event_id,
+                            &session_id,
+                        ),
+                        // `ValidationExceptionReason`'s own value for a root event that
+                        // belongs to another session than the event being created (source:
+                        // smithy_query query="shape" shape="ValidationExceptionReason",
+                        // values CannotParse | FieldValidationFailed |
+                        // IdempotentParameterMismatchException | EventInOtherSession |
+                        // ResourceConflict).
+                        reason: crate::service::validation::EVENT_IN_OTHER_SESSION.to_string(),
+                        field_list: None,
+                    })
+                    .into(),
+                );
+            }
+        }
+
         let stored = crate::state::StoredEvent {
             event_id: crate::state::mint_event_id(input.event_timestamp, seq),
             memory_id: memory_id.clone(),

@@ -40,6 +40,12 @@ use crate::stack_lifecycle::acknowledging_iam;
 /// rules do compute — so the rule under test is only observable with a base set.
 const SERVED_AT: &str = "https://127.0.0.1:9297";
 
+/// The endpoint root Amazon SQS reports a queue url at for an emulator served at
+/// [`SERVED_AT`]: that service's host for the queue's own region, written in the zone the
+/// served address resolves in and carrying its port — so the url names the service and the
+/// region and still leads back to this process.
+const REPORTED_ROOT: &str = "https://sqs.us-east-1.localhost:9297/";
+
 /// A router carrying CloudFormation, AWS Lambda, Amazon SQS and IAM on ONE engine — the shape
 /// `core/router/src/lib.rs` mounts every service in.
 ///
@@ -275,8 +281,8 @@ async fn a_redeployed_stack_keeps_the_queue_amazon_sqs_reported() {
                     panic!("case {case:?}: expected the stack to publish {key}, got {described}")
                 });
                 assert!(
-                    url.starts_with(&format!("{SERVED_AT}/")),
-                    "case {case:?}: expected {queue} to be published at the served endpoint, got \
+                    url.starts_with(REPORTED_ROOT),
+                    "case {case:?}: expected {queue} to be published under {REPORTED_ROOT}, got \
                      {url:?}"
                 );
                 (*key, *queue, url)

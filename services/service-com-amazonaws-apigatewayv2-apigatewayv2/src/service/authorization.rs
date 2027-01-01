@@ -155,6 +155,26 @@ pub fn authorize<Eng: Send + Sync + 'static>(
 /// boundary sets the maximum permissions that an identity-based policy can grant" (IAM,
 /// permissions boundaries) — taking permissions away and granting none of its own.
 pub(super) fn withheld(caller: &Caller, action: &str, resource: &str) -> Option<String> {
+    withheld_reporting(caller, action, resource, resource)
+}
+
+/// [`withheld`] with the resource a REFUSAL NAMES stated apart from the one the DECISION is
+/// taken about.
+///
+/// The two are the same ARN for every gate that reports what it decided about; they differ
+/// where the surface answering the caller publishes a resource in a reduced form — an
+/// `execute-api` endpoint reports the ARN with its account masked, because it does not hand
+/// the whole account id to a caller it has just refused, while the decision itself rests on
+/// the ARN a policy statement names the resource by
+/// ([`super::invoke::iam_invoke_authorization`]). The order, the documents and the reason
+/// clause are [`withheld`]'s; only which spelling of the resource the sentence carries
+/// differs.
+pub(super) fn withheld_reporting(
+    caller: &Caller,
+    action: &str,
+    resource: &str,
+    reported: &str,
+) -> Option<String> {
     // The principal spellings travel with the request because that is what a statement's
     // `Principal` element would be matched against; an identity-based document states no
     // such element, and this service publishes no resource-based policy over these
@@ -169,7 +189,7 @@ pub(super) fn withheld(caller: &Caller, action: &str, resource: &str) -> Option<
         return Some(refusal_sentence(
             &caller.arn,
             action,
-            resource,
+            reported,
             iam::IDENTITY_POLICY_EXPLICIT_DENY,
         ));
     }
@@ -179,7 +199,7 @@ pub(super) fn withheld(caller: &Caller, action: &str, resource: &str) -> Option<
         return Some(refusal_sentence(
             &caller.arn,
             action,
-            resource,
+            reported,
             &iam::no_identity_policy_allows(action),
         ));
     }
@@ -193,7 +213,7 @@ pub(super) fn withheld(caller: &Caller, action: &str, resource: &str) -> Option<
         Decision::Denied => iam::PERMISSIONS_BOUNDARY_EXPLICIT_DENY.to_string(),
         Decision::NotStated => iam::no_permissions_boundary_allows(action),
     };
-    Some(refusal_sentence(&caller.arn, action, resource, &reason))
+    Some(refusal_sentence(&caller.arn, action, reported, &reason))
 }
 
 /// The refusal IAM states an authorization failure with: who was refused, which action, on

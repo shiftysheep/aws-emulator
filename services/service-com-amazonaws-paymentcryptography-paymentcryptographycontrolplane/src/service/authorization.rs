@@ -56,9 +56,12 @@
 //! caller learns nothing from the verdict about whether that key exists.
 //!
 //! What a REFUSAL names as the resource is what the service reports for that call, which is not
-//! always the ARN the statement was matched against: an alias is reported the way the request
-//! spelled it, `alias/<name>`, while the statement that decides it is written over the alias's
-//! whole ARN.
+//! always the ARN the statement was matched against: a resource the REQUEST named is reported
+//! by the `<type>/<id>` resource portion of its ARN ([`reported_key_resource`]) — an alias as
+//! `alias/<name>`, the way the request spelled it, and a key the request addressed as
+//! `key/<id>` — while the statement that decides it is written over that resource's whole ARN.
+//! A call that addresses no single resource is reported against the collection ARN it is
+//! judged by, since there is no one resource to name.
 //!
 //! A request that WRITES tags determines the global tag condition keys in full — one
 //! `aws:RequestTag/<key>` per tag it passes and one `aws:TagKeys` value per key it names — so
@@ -182,13 +185,44 @@ pub fn authorize_tagging<Eng: Send + Sync + 'static>(
     resource: &str,
     tags: &[Tag],
 ) -> Result<(), AccessDeniedException> {
+    authorize_tagging_reported_as(engine, ctx, operation, resource, resource, tags)
+}
+
+/// [`authorize_tagging`] for a request whose refusal NAMES another resource than the one the
+/// decision is taken against.
+///
+/// The split an ALIAS operation already needs ([`authorize_alias`]) and for the same reason:
+/// the resource a statement is written over is an ARN, while the resource the service reports
+/// for the call is the one the REQUEST named. It is the whole of what a create whose request
+/// addresses an existing resource needs — the resource being created has no ARN yet, so the
+/// decision stays over the collection, while the refusal names what the request asked about.
+pub fn authorize_tagging_reported_as<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    judged: &str,
+    reported: &str,
+    tags: &[Tag],
+) -> Result<(), AccessDeniedException> {
     decide(
         engine,
         ctx,
         operation,
-        Resource::named(resource),
+        Resource { judged, reported },
         &tag_context(tags),
     )
+}
+
+/// The resource a refusal of this service NAMES for the key identifier `identifier` the
+/// request carried: the `<type>/<id>` resource portion of its ARN.
+///
+/// The form this service reports a resource in, which is what [`authorize_alias`] already
+/// names an alias by (`alias/<name>`, the resource portion of the alias ARN a statement is
+/// written over) and what a key is named by too (`key/<id>`). An identifier that is not an
+/// ARN — the bare `alias/<name>` form the modelled `KeyArnOrKeyAliasType` admits — already IS
+/// that portion and is named as carried.
+pub fn reported_key_resource(identifier: &str) -> &str {
+    ::service_common::arn::resource(identifier).unwrap_or(identifier)
 }
 
 /// [`authorize`] for a request that REMOVES tags: the keys it names are what `aws:TagKeys`
@@ -235,10 +269,22 @@ pub fn authorize_tag_on_create<Eng: Send + Sync + 'static>(
     resource: &str,
     tags: &[Tag],
 ) -> Result<(), AccessDeniedException> {
+    authorize_tag_on_create_reported_as(engine, ctx, resource, resource, tags)
+}
+
+/// [`authorize_tag_on_create`] for a create whose refusal NAMES another resource than the one
+/// the decision is taken against ([`authorize_tagging_reported_as`]).
+pub fn authorize_tag_on_create_reported_as<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    judged: &str,
+    reported: &str,
+    tags: &[Tag],
+) -> Result<(), AccessDeniedException> {
     if tags.is_empty() {
         return Ok(());
     }
-    authorize_tagging(engine, ctx, TAGGING_OPERATION, resource, tags)
+    authorize_tagging_reported_as(engine, ctx, TAGGING_OPERATION, judged, reported, tags)
 }
 
 /// The condition context the tags a request WRITES determine: one `aws:RequestTag/<key>`

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The AWS Glue DataBrew estate a CloudFormation template declares is DEPLOYED: the dataset, the
-//! recipe, the project and the profile job are created in DataBrew itself, read back through
-//! that service's own reads for the names the stack publishes, and taken away there when the
-//! stack is deleted — and a declaration DataBrew refuses fails the RESOURCE, which rolls the
+//! recipe, the ruleset, the project and the profile job are created in DataBrew itself, read back
+//! through that service's own reads for the names the stack publishes, and taken away there when
+//! the stack is deleted — and a declaration DataBrew refuses fails the RESOURCE, which rolls the
 //! stack back.
 //!
 //! The rule under test: **a CloudFormation resource type's handler calls the owning service's
@@ -764,6 +764,238 @@ async fn a_declared_databrew_estate_is_created_in_databrew() {
         status, 404,
         "case {case:?}: expected the deleted dataset to resolve to nothing, got {status} with \
          {answered}"
+    );
+}
+
+/// Every DataBrew dataset name the account holds, out of that service's own `ListDatasets`.
+async fn listed_datasets(router: &MultiServiceRouter) -> Vec<String> {
+    listed_names(router, "/datasets", "Datasets").await
+}
+
+/// Every DataBrew ruleset name the account holds, out of that service's own `ListRulesets`.
+async fn listed_rulesets(router: &MultiServiceRouter) -> Vec<String> {
+    listed_names(router, "/rulesets", "Rulesets").await
+}
+
+/// RULE: a collection one of these types states as a LIST of entries naming a map key in one
+/// member and carrying its value in another reaches the owning create as the MAP that member is
+/// — so the resource DataBrew holds carries the substitution values and the path parameters the
+/// declaration asked for, and a declaration already stating the map itself reaches it the same
+/// way.
+///
+/// The rows differ along what the rule generalises over: which member the collection is (a
+/// rule's substitution values, whose map values are text, and a dataset's path parameters, whose
+/// map values are structures), and which of the two spellings the declaration uses.
+#[tokio::test]
+async fn a_declared_entry_list_reaches_databrew_as_the_map_it_is() {
+    let case = "the deployed rulesets";
+    let stack = "brewrules";
+    let names = Names::for_stack(stack);
+    let (router, engine) = build_router();
+
+    // (the logical id, the output, the rule's name, the check expression, the substitution
+    //  values as the declaration states them, the map the owning API is to hold)
+    let rows: &[(&str, &str, &str, &str, Value, Value)] = &[
+        (
+            "EntryRuleset",
+            "EntryRulesetRef",
+            "few duplicates",
+            "AGG(DUPLICATE_ROWS_COUNT) < :val",
+            json!([{ "ValueReference": ":val", "Value": "100" }]),
+            json!({ ":val": "100" }),
+        ),
+        (
+            "MapRuleset",
+            "MapRulesetRef",
+            "short enough",
+            "AGG(MAX_LENGTH) < :max",
+            json!({ ":max": "64" }),
+            json!({ ":max": "64" }),
+        ),
+    ];
+
+    // The dataset states its path parameters as the entry list the type publishes, and every
+    // ruleset targets that dataset by the ARN DataBrew holds it under.
+    let mut resources = serde_json::Map::new();
+    resources.insert(
+        BUCKET_ID.to_string(),
+        json!({
+            "Type": "AWS::S3::Bucket",
+            "Properties": { "BucketName": names.bucket },
+        }),
+    );
+    resources.insert(
+        DATASET_ID.to_string(),
+        json!({
+            "Type": "AWS::DataBrew::Dataset",
+            "Properties": {
+                "Name": names.dataset,
+                "Format": "CSV",
+                "Input": {
+                    "S3InputDefinition": {
+                        "Bucket": { "Ref": BUCKET_ID },
+                        "Key": "drops/{day}/turbines.csv",
+                    },
+                },
+                "PathOptions": {
+                    "FilesLimit": { "MaxFiles": "3" },
+                    "Parameters": [{
+                        "PathParameterName": "day",
+                        "DatasetParameter": {
+                            "Name": "day",
+                            "Type": "String",
+                            "CreateColumn": "true",
+                        },
+                    }],
+                },
+            },
+        }),
+    );
+    let target_arn = format!(
+        "arn:aws:databrew:{REGION}:{ACCOUNT}:dataset/{}",
+        names.dataset
+    );
+    // The target names the dataset the stack declares, which is what orders the ruleset after
+    // it: a ruleset is created over a dataset DataBrew already holds.
+    let declared_target = json!({
+        "Fn::Sub": format!(
+            "arn:aws:databrew:${{AWS::Region}}:${{AWS::AccountId}}:dataset/${{{DATASET_ID}}}"
+        ),
+    });
+    let mut outputs = serde_json::Map::new();
+    outputs.insert(
+        "DatasetRef".to_string(),
+        json!({ "Value": { "Ref": DATASET_ID } }),
+    );
+    for (logical_id, output, rule, expression, declared, _) in rows {
+        resources.insert(
+            (*logical_id).to_string(),
+            json!({
+                "Type": "AWS::DataBrew::Ruleset",
+                "Properties": {
+                    "Name": format!("{stack}-{}", logical_id.to_lowercase()),
+                    "TargetArn": declared_target,
+                    "Rules": [{
+                        "Name": rule,
+                        "CheckExpression": expression,
+                        "SubstitutionMap": declared,
+                    }],
+                },
+            }),
+        );
+        outputs.insert(
+            (*output).to_string(),
+            json!({ "Value": { "Ref": logical_id } }),
+        );
+    }
+
+    let deployed = template(resources, Value::Object(outputs));
+    let described = create_stack(&router, &engine, case, stack, &deployed).await;
+    assert_eq!(
+        stack_status(&described),
+        "CREATE_COMPLETE",
+        "case {case:?}: expected the stack to be created, got {described} with failures {:?}",
+        failed_rows(&router, stack).await
+    );
+    let outputs = outputs_of(&described);
+
+    // The dataset the stack created holds its path parameters as the MAP that member is, with
+    // the parameter's own definition under the name the entry gave it.
+    assert_eq!(
+        listed_datasets(&router).await,
+        vec![names.dataset.clone()],
+        "case {case:?}: expected ListDatasets to report the stack's dataset"
+    );
+    let (status, dataset) =
+        databrew(&router, "GET", &format!("/datasets/{}", names.dataset), None).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected DescribeDataset to answer 200, got {status} with {dataset}"
+    );
+    assert_eq!(
+        dataset["PathOptions"]["Parameters"],
+        json!({ "day": { "Name": "day", "Type": "String", "CreateColumn": true } }),
+        "case {case:?}: expected the declared path parameter as the map that member is, got \
+         {dataset}"
+    );
+    assert_eq!(
+        dataset["PathOptions"]["FilesLimit"]["MaxFiles"],
+        json!(3),
+        "case {case:?}: expected the declared files limit, got {dataset}"
+    );
+
+    // ...and every ruleset holds the substitution values of its rule as that map, whichever of
+    // the two spellings the declaration used.
+    let mut expected_names: Vec<String> = Vec::new();
+    for (logical_id, output, rule, expression, _, expected) in rows {
+        let ruleset = format!("{stack}-{}", logical_id.to_lowercase());
+        expected_names.push(ruleset.clone());
+        assert_eq!(
+            outputs.get(*output).map(String::as_str),
+            Some(ruleset.as_str()),
+            "case {case:?}/{logical_id}: expected the ruleset's Ref to be its name, got \
+             {outputs:?}"
+        );
+        let (status, held) = databrew(&router, "GET", &format!("/rulesets/{ruleset}"), None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}/{logical_id}: expected DescribeRuleset to answer 200, got {status} \
+             with {held}"
+        );
+        assert_eq!(
+            held["TargetArn"].as_str().unwrap_or_default(),
+            target_arn,
+            "case {case:?}/{logical_id}: expected the templated target, got {held}"
+        );
+        assert_eq!(
+            held["Rules"][0]["Name"].as_str().unwrap_or_default(),
+            *rule,
+            "case {case:?}/{logical_id}: expected the declared rule, got {held}"
+        );
+        assert_eq!(
+            held["Rules"][0]["CheckExpression"].as_str().unwrap_or_default(),
+            *expression,
+            "case {case:?}/{logical_id}: expected the declared check expression, got {held}"
+        );
+        assert_eq!(
+            held["Rules"][0]["SubstitutionMap"], *expected,
+            "case {case:?}/{logical_id}: expected the substitution values as the map that member \
+             is, got {held}"
+        );
+        let tags = reported_tags(&held);
+        assert_eq!(
+            tags.get(STACK_TAG_KEY).map(String::as_str),
+            Some(STACK_TAG_VALUE),
+            "case {case:?}/{logical_id}: expected the stack-level tag on the ruleset, got {tags:?}"
+        );
+    }
+    expected_names.sort();
+    assert_eq!(
+        listed_rulesets(&router).await,
+        expected_names,
+        "case {case:?}: expected ListRulesets to report every ruleset the stack created"
+    );
+
+    // Deleting the stack takes them away in DataBrew.
+    let (status, answered) = cloudformation(&router, "DeleteStack", &[("StackName", stack)]).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: DeleteStack must answer 200, got {status} with {answered}"
+    );
+    for _ in 0..SETTLING_ROUNDS {
+        settle_the_stacks(&router, &engine, case).await;
+    }
+    assert!(
+        listed_rulesets(&router).await.is_empty(),
+        "case {case:?}: expected the stack's deletion to take the rulesets away in DataBrew, \
+         ListRulesets still reports {:?}",
+        listed_rulesets(&router).await
+    );
+    assert!(
+        listed_datasets(&router).await.is_empty(),
+        "case {case:?}: expected the stack's deletion to take the dataset away in DataBrew, \
+         ListDatasets still reports {:?}",
+        listed_datasets(&router).await
     );
 }
 

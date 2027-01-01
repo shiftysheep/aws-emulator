@@ -97,6 +97,18 @@ mod script_stage_parameters;
 
 pub use script_stage_parameters::script_stage_parameter_violation;
 
+/// WHICH SSM document a script set's `ExecutionHandler` names — the document
+/// Systems Manager holds under it, and whether the hook the policy would run can
+/// be run through it at all — which both write paths judge through
+/// [`execution_handler_document_violation`] after every rule about the request's
+/// own members, and before their first write.
+mod execution_handler_document;
+
+pub use execution_handler_document::{
+    allowed_values_missing, declares_command_allowed_values, document_does_not_exist,
+    document_type_refused, execution_handler_document_violation,
+};
+
 /// Where a policy may create the snapshots of the resources it targets — the
 /// sentences pairing `CreateRule$Location` with the
 /// `PolicyDetails$ResourceLocations` beside it — which both write paths judge

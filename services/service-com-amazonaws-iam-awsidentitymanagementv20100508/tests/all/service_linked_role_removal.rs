@@ -38,17 +38,18 @@ struct DeletionCase {
     service_principal: &'static str,
     /// The `CustomSuffix` the create carries, if any.
     custom_suffix: Option<&'static str>,
-    /// Whether the ACCOUNT creates the role, or only the owning service keeps it
-    /// provisioned under the name AWS publishes.
+    /// Whether the service has PROVISIONED the role before the deletion is submitted: a
+    /// service-linked role exists in the account only once its create has been made, so a
+    /// row that leaves it out addresses a published name nothing holds a role under.
     created_by_the_account: bool,
     /// The role name the request addresses — written out rather than recomputed, so the
     /// table pins the naming instead of restating it.
     role_name: &'static str,
 }
 
-/// Rows spanning a role the account created and one only the owning service keeps
-/// provisioned, two- and three-label principals, and both presence and absence of a
-/// `CustomSuffix`.
+/// Rows spanning a role the service provisioned before the submit and a published name no
+/// role was created under, two- and three-label principals, and both presence and absence
+/// of a `CustomSuffix`.
 const DELETION_CASES: &[DeletionCase] = &[
     // The role of the service the recorded lifecycle polls for: created by the account.
     DeletionCase {
@@ -57,8 +58,7 @@ const DELETION_CASES: &[DeletionCase] = &[
         created_by_the_account: true,
         role_name: "AWSServiceRoleForElasticLoadBalancing",
     },
-    // The same published name, with no record of the account's behind it: only the
-    // owning service keeps it provisioned.
+    // The same published name, with no role created under it at all.
     DeletionCase {
         service_principal: "elasticloadbalancing.amazonaws.com",
         custom_suffix: None,
@@ -80,16 +80,16 @@ const DELETION_CASES: &[DeletionCase] = &[
         role_name: "AWSServiceRoleForEC2Fleet",
     },
     // A three-label principal whose published name names the service rather than the
-    // principal's first label, provisioned rather than created.
+    // principal's first label, with no role created under it.
     DeletionCase {
         service_principal: "ops.apigateway.amazonaws.com",
         custom_suffix: None,
         created_by_the_account: false,
         role_name: "AWSServiceRoleForAPIGateway",
     },
-    // A role of a service whose role AWS does NOT create with the account, provisioned
-    // rather than created: the account holds no record of its own under that name, which
-    // is what makes the submit a refusal.
+    // A role of a service whose role AWS does NOT create with the account, with no role
+    // created under it: the account holds nothing under that name, which is what makes the
+    // submit a refusal.
     DeletionCase {
         service_principal: "guardduty.amazonaws.com",
         custom_suffix: None,
@@ -152,10 +152,8 @@ async fn assert_role_is_gone(
 }
 
 /// RULE: a `DeleteServiceLinkedRole` submit is the account giving the named
-/// service-linked role up, so from then on NO read reports a role under that name —
-/// neither the account's own record nor the one the owning service keeps provisioned
-/// under a published name — until a role is created under that name again, which brings
-/// it back.
+/// service-linked role up, so from then on NO read reports a role under that name until a
+/// role is created under that name again, which brings it back.
 #[tokio::test]
 async fn a_submitted_deletion_leaves_no_role_under_that_name() {
     for case in DELETION_CASES {
@@ -171,17 +169,17 @@ async fn a_submitted_deletion_leaves_no_role_under_that_name() {
             );
         }
 
-        // The role is reported before the deletion, whichever record resolves it.
+        // The role is reported only where its service has provisioned it.
         let (status, body) = get_role(&router, case.role_name).await;
+        let expected_status = if case.created_by_the_account { 200 } else { 404 };
         assert_eq!(
-            status, 200,
-            "case {label:?}: the role must be reported before the deletion, got \
+            status, expected_status,
+            "case {label:?}: expected {expected_status} before the deletion, got \
              {status}: {body}"
         );
 
-        // The submit: accepted for a role the account holds its own record of, and
-        // refused for a name it holds none under — which is the account asking for that
-        // service-linked role to be gone either way.
+        // The submit: accepted for a role the account holds, and refused for a name it
+        // holds none under.
         let (status, body) = call(
             &router,
             "DeleteServiceLinkedRole",
@@ -224,7 +222,7 @@ async fn a_submitted_deletion_leaves_no_role_under_that_name() {
         } else {
             assert_eq!(
                 status, 404,
-                "case {label:?}: expected the submit to find no role of the account's, got \
+                "case {label:?}: expected the submit to find no role to delete, got \
                  {status}: {body}"
             );
             assert_eq!(
@@ -616,10 +614,10 @@ async fn a_service_linked_role_carries_the_policy_its_service_controls_it_throug
     }
 }
 
-/// RULE: what the account GIVES UP is a name some service publishes a role under, so a
-/// stream of submits for names no service publishes — which are refused, since the
-/// account holds no service-linked role under them — leaves the account holding nothing
-/// of them, and the record of given-up roles can never outgrow the published catalog.
+/// RULE: a submit names a service-linked role the account HOLDS, so a stream of submits
+/// for names no service publishes — which are refused, since the account holds no
+/// service-linked role under them — records nothing at all: no deletion task, and no role
+/// beyond the ones the account already held.
 #[tokio::test]
 async fn submits_for_names_no_service_publishes_are_held_nowhere() {
     let (router, engine) = crate::user_lifecycle::router_with_engine();
@@ -656,14 +654,6 @@ async fn submits_for_names_no_service_publishes_are_held_nowhere() {
     let held = state::service_state(&*engine).expect("the IAM store");
     let store = held.lock();
     assert!(
-        store.withdrawn_service_provisioned_roles.is_empty(),
-        "a submit for a name no service publishes must be held nowhere, got {:?}",
-        store
-            .withdrawn_service_provisioned_roles
-            .iter()
-            .collect::<Vec<&String>>()
-    );
-    assert!(
         store.service_linked_role_deletions.is_empty(),
         "a refused submit records no deletion task, got {:?}",
         store
@@ -671,10 +661,10 @@ async fn submits_for_names_no_service_publishes_are_held_nowhere() {
             .keys()
             .collect::<Vec<&String>>()
     );
-    assert!(
-        store.withdrawn_service_provisioned_roles.len()
-            <= state::PUBLISHED_SERVICE_LINKED_ROLE_NAMES.len(),
-        "the record of given-up roles must stay inside the published catalog, got {}",
-        store.withdrawn_service_provisioned_roles.len()
+    assert_eq!(
+        store.roles.keys().cloned().collect::<Vec<String>>(),
+        crate::account_creation_roles::account_creation_role_keys(),
+        "a refused submit must leave the account's roles untouched, got {:?}",
+        store.roles.keys().collect::<Vec<&String>>()
     );
 }

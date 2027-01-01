@@ -218,8 +218,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let sources = state.dead_letter_source_queue_names(&region, dead_letter_name);
 
         // Where this request's `NextToken` continues the listing, under the one cursor
-        // rule every paged listing of this service shares.
-        let start = sqs::count_cursor(input.next_token.as_deref(), sources.len())
+        // rule every paged listing of this service shares: bound to the request parameters
+        // that SELECT the entries this listing holds — the dead-letter queue it is addressed
+        // at — so a token handed back beside another queue is refused.
+        let scope = sqs::listing_scope(&[dead_letter_name]);
+        let start = sqs::scoped_count_cursor(input.next_token.as_deref(), &scope, sources.len())
             .map_err(crate::scaffolded::Scaffolded::invalid_parameter_value)?;
         // "If you do not set MaxResults, the response includes a maximum of 1,000
         // results": the upper end of the range the parameter itself publishes, which is
@@ -250,7 +253,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             queue_urls: (!queue_urls.is_empty()).then_some(queue_urls),
             // "If you set MaxResults and there are additional results to display, the
             // response includes a value for NextToken."
-            next_token: sqs::next_count_cursor(start, page.len(), sources.len()),
+            next_token: sqs::next_scoped_count_cursor(start, page.len(), sources.len(), &scope),
         })
     }
 }

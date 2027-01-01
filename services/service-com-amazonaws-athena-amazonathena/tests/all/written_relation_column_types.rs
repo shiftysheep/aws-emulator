@@ -148,7 +148,9 @@ fn type_cases() -> Vec<TypeCase> {
                 ("double", 17, 0),
                 ("decimal", 4, 1),
                 ("array", 0, 0),
-                ("varchar", VARCHAR_PRECISION, 0),
+                // The column the two rows write as character LITERALS is typed by them: the
+                // longest of `''` and `'x'`, which is one character.
+                ("varchar", 1, 0),
             ],
             row: &[
                 Some("0"),

@@ -329,7 +329,19 @@ fn families() -> Vec<Family> {
         },
         Family {
             label: "command, created with NO tags",
-            setup: vec![Call::new("PUT", "/commands/reboot".to_string(), Some(json!({})))],
+            setup: vec![Call::new(
+                "PUT",
+                "/commands/reboot".to_string(),
+                // A command of the `AWS-IoT` namespace carries the bytes its devices run, so
+                // the create carries a payload. A blob is base64 on the wire: this is
+                // `{"cmd":"reboot"}`.
+                Some(json!({
+                    "payload": {
+                        "content": "eyJjbWQiOiJyZWJvb3QifQ==",
+                        "contentType": "application/json",
+                    },
+                })),
+            )],
             arn: iot_arn("command/reboot"),
             created: vec![],
             absent_value: None,

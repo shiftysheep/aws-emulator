@@ -43,7 +43,7 @@ use service_com_amazonaws_glue_awsglue::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, error_code, error_message, ok, ACCOUNT_ID, REGION};
+use crate::wire::{call, error_code, error_message, ok, stated_message, ACCOUNT_ID, REGION};
 
 /// The published values of the modelled `ExportSetting` enum, which are the only values the
 /// `S3TablesExport` member of each export accepts.
@@ -720,10 +720,10 @@ async fn a_write_disagreeing_with_the_existing_table_bucket_is_refused() {
             error_code(&refused)
         );
         assert_eq!(
-            error_message(&refused),
+            stated_message(&refused),
             BUCKET_ENCRYPTION_CONFLICT,
             "case {case}: expected the bucket conflict wording, got {}",
-            error_message(&refused)
+            stated_message(&refused)
         );
 
         // Refused, so nothing was stored: every export is still off.

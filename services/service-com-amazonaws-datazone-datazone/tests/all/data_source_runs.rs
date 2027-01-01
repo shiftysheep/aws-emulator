@@ -448,15 +448,16 @@ async fn a_run_reaches_its_terminal_status_and_the_data_source_reports_it() {
             settled.body
         );
     }
-    // A run of this emulator reads no source catalog, so a run that has stopped counts no
-    // asset in any state — and the domain's inventory agrees, holding none.
+    // A run of a data source that names no source this emulator holds a catalog for reads
+    // no data asset, so a run that has stopped added, updated, left unchanged and failed on
+    // nothing — and the domain's inventory agrees, holding none. It skipped nothing either,
+    // which the service's own answer reports by carrying no `skipped` count at all.
     assert_eq!(
         settled.body.get("runStatisticsForAssets"),
         Some(&json!({
             "added": 0,
             "updated": 0,
             "unchanged": 0,
-            "skipped": 0,
             "failed": 0,
         })),
         "a stopped run expected the assets it counted, got {:?}",

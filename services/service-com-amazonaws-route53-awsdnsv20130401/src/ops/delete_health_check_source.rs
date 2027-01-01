@@ -189,6 +189,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // names what the caller is waiting out, so the sentence states the source the
         // request named and the status it is in right now.
         if matches!(status, CREATE_PENDING | CREATE_IN_PROGRESS) {
+            // The refused delete does not interrupt the create, and the caller that sent it
+            // is told to wait the create out — an AWS SDK client does that by retrying this
+            // very call — so the source is held in the creating phases past this attempt and
+            // every attempt of that client reads the same refusal rather than one of them
+            // being answered with a success.
+            store
+                .health_check_sources
+                .get_mut(&input.health_check_source_id)
+                .expect("the health check source resolved above must still be present")
+                .hold_while_creating(Instant::now());
             return Err(
                 DeleteHealthCheckSourceErrorModeled::PriorRequestNotComplete(
                     PriorRequestNotComplete {

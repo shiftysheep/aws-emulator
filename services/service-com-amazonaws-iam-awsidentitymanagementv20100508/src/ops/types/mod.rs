@@ -431,6 +431,7 @@ pub use get_role_template_version_types::*;
 pub use get_role_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_saml_provider_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use saml_key_hash_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_server_certificate_types::*;

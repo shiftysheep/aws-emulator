@@ -85,10 +85,11 @@ impl Answer {
         self.body["__type"].as_str().unwrap_or_default()
     }
 
-    /// The modelled `code` member, or the empty string when the body carries
-    /// none.
-    fn code(&self) -> &str {
-        self.body["code"].as_str().unwrap_or_default()
+    /// Whether the body carries a `code` member at all — the question a refusal of
+    /// the revocation read is held to, which a present-but-empty member must not
+    /// satisfy.
+    fn carries_a_code(&self) -> bool {
+        self.body.get("code").is_some()
     }
 
     /// The `message` member, or the empty string when the body carries none.
@@ -364,10 +365,10 @@ async fn a_platform_id_outside_the_published_class_is_refused_for_the_constraint
             "case {case:?}: expected a ValidationException, got {:?}",
             answer.body
         );
-        assert_eq!(
-            answer.code(),
-            "ValidationException",
-            "case {case:?}: expected the modelled code, got {:?}",
+        assert!(
+            !answer.carries_a_code(),
+            "case {case:?}: this read's refusals carry message alone, so the body states no \
+             code member at all, got {:?}",
             answer.body
         );
         assert_eq!(

@@ -635,7 +635,7 @@ fn decide(
             &caller.arn,
             &action,
             &key.arn,
-            "a resource-based policy",
+            iam::RESOURCE_POLICY_EXPLICIT_DENY,
         ));
     }
     let granting = iam::Request::new(&action, &key.arn, &caller.principals)
@@ -647,7 +647,7 @@ fn decide(
             &caller.arn,
             &action,
             &key.arn,
-            "an identity-based policy",
+            iam::IDENTITY_POLICY_EXPLICIT_DENY,
         ));
     }
     // What the SCOPE the credential was minted with leaves of whatever the authorities below
@@ -661,7 +661,7 @@ fn decide(
             &caller.arn,
             &action,
             &key.arn,
-            "a session policy",
+            iam::SESSION_POLICY_EXPLICIT_DENY,
         ));
     }
     let within_scope = || match scoped {
@@ -828,7 +828,7 @@ pub fn authorize_account_action(
             &caller.arn,
             &action,
             &resource,
-            "an identity-based policy",
+            iam::IDENTITY_POLICY_EXPLICIT_DENY,
         )),
         Decision::Allowed => within_account_scope(caller, &request, &action, &resource),
         // A caller whose identity-based half cannot refuse (see the module docs) is
@@ -861,7 +861,7 @@ fn within_account_scope(
             &caller.arn,
             action,
             resource,
-            "a session policy",
+            iam::SESSION_POLICY_EXPLICIT_DENY,
         )),
         Decision::NotStated => Err(no_session_policy_message(&caller.arn, action, resource)),
     }
@@ -1124,17 +1124,29 @@ pub fn no_resource_policy_message(principal: &str, action: &str, resource: &str)
 /// How AWS words an authorization failure a document explicitly denied, naming which kind
 /// of document denied it.
 ///
-/// The sentence ENDS, with the full stop a sentence ends with: that is what the recorded KMS
-/// answer carries for a request a key policy explicitly denies, and it is also the stop the
-/// clause pointing at the decision's published authorization details opens with
-/// ([`::service_common::iam_authorization::authorization_details_pointer`]), which such an
-/// answer may go on with. Which DOCUMENT denied it is the only thing that varies between the
-/// authorities, so one sentence words all of them.
+/// The sentence ENDS on the clause naming that document, with NOTHING after it: the refusal
+/// is a clause-terminated sentence like every sibling in its family
+/// ([`no_identity_policy_message`], [`no_resource_policy_message`],
+/// [`no_session_policy_message`]), none of which carries a sentence-terminating stop either.
+/// What a refusal may go on with is the clause pointing at the decision's published
+/// authorization details
+/// ([`::service_common::iam_authorization::authorization_details_pointer`]), and that clause
+/// brings the stop it opens with — so the stop belongs to the continuation and never to this
+/// sentence, which is why appending one here renders a message no answer of this class
+/// carries.
+///
+/// Both halves are the tree's own spellings: the sentence
+/// ([`iam::not_authorized_to_perform`]) and `reason`, the clause naming the document that
+/// denied it, which callers state as one of the shared constants
+/// ([`iam::RESOURCE_POLICY_EXPLICIT_DENY`], [`iam::IDENTITY_POLICY_EXPLICIT_DENY`],
+/// [`iam::SESSION_POLICY_EXPLICIT_DENY`]) — so this service cannot drift from the other
+/// services that answer the same refusal class. Which DOCUMENT denied it is the only thing
+/// that varies between the authorities, so one sentence words all of them.
 #[must_use]
-fn explicit_deny_message(principal: &str, action: &str, resource: &str, document: &str) -> String {
+fn explicit_deny_message(principal: &str, action: &str, resource: &str, reason: &str) -> String {
     format!(
-        "User: {principal} is not authorized to perform: {action} on resource: {resource} \
-         with an explicit deny in {document}."
+        "{} {reason}",
+        iam::not_authorized_to_perform(principal, action, resource)
     )
 }
 

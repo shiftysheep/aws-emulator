@@ -152,7 +152,7 @@ pub(super) fn as_query_plan(
     StoredResultSet {
         column_info: vec![super::column_metadata(
             QUERY_PLAN_COLUMN,
-            Some(super::ColumnType::VarChar),
+            Some(super::ColumnType::UNBOUNDED_VARCHAR),
         )],
         rows,
     }

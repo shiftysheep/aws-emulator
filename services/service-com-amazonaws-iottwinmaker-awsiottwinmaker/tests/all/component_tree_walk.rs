@@ -8,7 +8,10 @@
 //! step itself, carrying the component type the declaration its path resolves to
 //! names and no description or property group of its own — so walking a level at
 //! a time from the entity's top-level components reaches exactly the composite
-//! component paths the entity holds, and no more.
+//! component paths the entity holds, and no more. A component HOLDS the composite
+//! components its component type declares as well as the ones a create stored on
+//! it, so the walk reaches a declared path whether or not anything was stored at
+//! it.
 //!
 //! The rows differ along what the rule generalises over: HOW MANY steps of a
 //! stored path were never created (one, two, the whole chain), the DEPTH the
@@ -171,10 +174,26 @@ async fn walk(emulator: &Emulator, entity_id: &str) -> BTreeSet<String> {
     reached
 }
 
-/// Every path a created composite component makes addressable: the path itself
-/// and each of its composite ancestors, which are the steps that lead to it.
+/// Every composite component path the seed's `com.example.sensor` DECLARES
+/// below [`COMPONENT`], at every depth its declarations reach: `inner`, `nested`
+/// (whose type declares `leaf`) and `chain` (whose type declares `mid`, whose
+/// type declares `leaf`). Declaring a `compositeComponentTypes` entry is what
+/// puts a composite component on a component, so a component of that type holds
+/// all of them whatever its create carried.
+const DECLARED_PATHS: [&str; 6] = [
+    "Sensor/inner",
+    "Sensor/nested",
+    "Sensor/nested/leaf",
+    "Sensor/chain",
+    "Sensor/chain/mid",
+    "Sensor/chain/mid/leaf",
+];
+
+/// Every path a component of the seed's type makes addressable: the ones its
+/// component type declares, plus each created path and its composite ancestors,
+/// which are the steps that lead to it.
 fn addressable(composite_paths: &[&str]) -> BTreeSet<String> {
-    let mut paths = BTreeSet::new();
+    let mut paths: BTreeSet<String> = DECLARED_PATHS.iter().map(|path| path.to_string()).collect();
     for path in composite_paths {
         let segments: Vec<&str> = path.split('/').collect();
         for depth in 2..=segments.len() {
@@ -285,8 +304,9 @@ async fn a_step_whose_declaration_stopped_standing_is_still_a_row() {
 }
 
 /// RULE: walking one level per call reaches exactly the composite component
-/// paths the entity holds — every created path, and every step that leads to one
-/// — whichever steps of those paths were created themselves.
+/// paths the entity holds — every path its component type declares, every created
+/// path, and every step that leads to one — whichever steps of those paths were
+/// created themselves.
 #[tokio::test]
 async fn the_walk_reaches_every_stored_composite_component() {
     let emulator = Emulator::new();

@@ -294,11 +294,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // service shares ([`crate::state::unresolved_model`]), which owns the sentence for
             // each class as well: an ARN naming a missing resource reports that resource
             // type's own not-found sentence, and every other spelling is refused with the
-            // fixed sentence for an identifier this service cannot read as a model, quoting
-            // neither the member nor the value the configuration carried.
+            // sentence this operation states for an identifier the service cannot read as a
+            // model, NAMING the value the configuration carried — this request's models arrive
+            // inside its `inferenceConfig` and it may name two of them, so the refusal says
+            // which one was not read (`crate::state::UnresolvedModel::message_on`).
             let refusal =
                 crate::state::unresolved_model(&identifier, crate::state::EVALUATION_MODEL_RESOURCES);
-            let message = Some(refusal.message(&identifier));
+            let message = Some(refusal.message_on(Self::NAME, &identifier));
             return Err(if refusal.missing_resource() {
                 CreateEvaluationJobErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException { message },

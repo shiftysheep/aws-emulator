@@ -153,8 +153,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state as st;
 
         let _ = ctx;
-        let max_records =
-            st::resolve_max_records(input.max_records).map_err(Scaffolded::validation)?;
+        // A page size outside the window `MaxRecords` publishes is a member VALUE outside the
+        // domain that member accepts, which this control plane answers `InvalidParameterValue`
+        // for — the code a client branches on to tell a paging-argument refusal apart.
+        let max_records = st::resolve_max_records(input.max_records)
+            .map_err(Scaffolded::invalid_parameter_value)?;
         let filters = input.filters.unwrap_or_default();
         for filter in &filters {
             if !st::SUPPORTED_DESCRIBE_FILTERS.contains(&filter.name.as_str()) {

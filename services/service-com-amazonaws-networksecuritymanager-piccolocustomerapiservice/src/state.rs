@@ -17,10 +17,13 @@
 //! published version and the snapshots taken of it in [`policy_snapshots`], and a rule's
 //! in [`rule_snapshots`]. The coverage those records imply — which protected resource each
 //! entity covers, and through which deployment — is derived in [`coverage`]. The tag set any
-//! one of them carries, addressed by the ARN a tag call takes, is read in [`tags`].
+//! one of them carries, addressed by the ARN a tag call takes, is read in [`tags`]. What one
+//! `@idempotencyToken` was spent on — the digest a later call carrying it is compared
+//! against — is built in [`idempotency`].
 
 mod coverage;
 mod deployments;
+mod idempotency;
 mod policy_snapshots;
 mod references;
 mod rule_snapshots;
@@ -31,6 +34,7 @@ mod templates;
 
 pub use coverage::*;
 pub use deployments::*;
+pub use idempotency::*;
 pub use policy_snapshots::*;
 pub use references::*;
 pub use rule_snapshots::*;
@@ -798,8 +802,9 @@ fn mint_entity_id(seq: &mut u64) -> String {
 }
 
 /// What one `@idempotencyToken` already did: the resource the original call left behind,
-/// and the `EntityVersion` it left it at, so a replay can tell whether the record it
-/// would answer with is still that call's result.
+/// the `EntityVersion` it left it at, so a replay can tell whether the record it would
+/// answer with is still that call's result, and the digest of the request it was spent on,
+/// so a later call carrying the token can be told apart from a retry of that request.
 #[derive(Debug, Clone)]
 pub struct IdempotentCall {
     /// The `policyId`/`ruleId` the original call created or updated. Which store it names
@@ -807,6 +812,8 @@ pub struct IdempotentCall {
     pub resource_id: String,
     /// The entity's version as the original call left it.
     pub version: u32,
+    /// The [`RequestFingerprint`] of the members the original call spent this token on.
+    pub request_fingerprint: String,
     /// Insertion order within [`ComAmazonawsNetworksecuritymanagerPiccolocustomerapiserviceState::idempotency`],
     /// so the oldest record is the one evicted at [`MAX_IDEMPOTENCY_RECORDS`].
     seq: u64,
@@ -935,10 +942,42 @@ impl ComAmazonawsNetworksecuritymanagerPiccolocustomerapiserviceState {
         self.idempotency.get(key)
     }
 
-    /// Remember that `key` produced `resource_id` at `version`, evicting the oldest record
-    /// once the store holds [`MAX_IDEMPOTENCY_RECORDS`] of them — the bound that keeps a
-    /// caller sending fresh tokens from growing this map without limit.
-    pub fn remember_idempotent_call(&mut self, key: String, resource_id: String, version: u32) {
+    /// What the `@idempotencyToken` behind `key` may do for a request whose members digest
+    /// to `request_fingerprint`: replay the call it names (`Ok(Some)`), act as a first call
+    /// (`Ok(None)`, for an absent key or one this store does not remember), or be refused
+    /// (`Err`, carrying the sentence the refusal states).
+    ///
+    /// Every `clientToken` here is documented to replay "the result of the original
+    /// successful request" for "the same client token and the same parameters", so a token
+    /// is spent on the parameters it was first sent with: a later call carrying it with any
+    /// other parameters is not a retry of that request and is refused rather than answered
+    /// with a result it did not ask for.
+    pub fn replayable_call(
+        &self,
+        key: Option<&str>,
+        request_fingerprint: &str,
+    ) -> Result<Option<&IdempotentCall>, &'static str> {
+        let Some(call) = key.and_then(|key| self.idempotent_call(key)) else {
+            return Ok(None);
+        };
+        if call.request_fingerprint == request_fingerprint {
+            Ok(Some(call))
+        } else {
+            Err(CLIENT_TOKEN_REUSE_MESSAGE)
+        }
+    }
+
+    /// Remember that `key` produced `resource_id` at `version` for the request digesting to
+    /// `request_fingerprint`, evicting the oldest record once the store holds
+    /// [`MAX_IDEMPOTENCY_RECORDS`] of them — the bound that keeps a caller sending fresh
+    /// tokens from growing this map without limit.
+    pub fn remember_idempotent_call(
+        &mut self,
+        key: String,
+        resource_id: String,
+        version: u32,
+        request_fingerprint: String,
+    ) {
         self.next_idempotency_seq = self.next_idempotency_seq.saturating_add(1);
         let seq = self.next_idempotency_seq;
         let replaced = self.idempotency.insert(
@@ -946,6 +985,7 @@ impl ComAmazonawsNetworksecuritymanagerPiccolocustomerapiserviceState {
             IdempotentCall {
                 resource_id,
                 version,
+                request_fingerprint,
                 seq,
             },
         );

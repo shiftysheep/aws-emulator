@@ -41,6 +41,15 @@ const REGION: &str = "us-east-1";
 /// resource the authorization rows grant the storage reads on.
 const BUCKET: &str = "emr-studio-keys";
 
+/// The one sentence the Studio backend states when the `ServiceRole` cannot reach what a
+/// Studio backs its Workspaces up to — its backup location, or the KMS keys that location is
+/// encrypted under — which is what every row of this suite's authorization tables is refused
+/// with, on either writer.
+const ROLE_CANNOT_REACH_THE_KEY: &str =
+    "'ServiceRole' does not have permission to access the 'S3 Location' or associated KMS \
+     key(s). Review the policies for the service role and the resource policies for the S3 \
+     location and KMS key(s) to ensure that permission is granted.";
+
 /// A key ARN of the form AWS KMS issues one in, naming a key no `CreateKey` of this suite
 /// ever wrote — so KMS holds nothing under it.
 const ABSENT_KEY_ARN: &str =
@@ -611,28 +620,7 @@ async fn a_key_the_studios_service_role_cannot_use_is_refused() {
 
     for (index, row) in rows.iter().enumerate() {
         let role_name = format!("emr-studio-key-{index}");
-        iam_ok(
-            &router,
-            row.case,
-            "CreateRole",
-            &[
-                ("RoleName", role_name.clone()),
-                ("AssumeRolePolicyDocument", trust_policy()),
-            ],
-        )
-        .await;
-        iam_ok(
-            &router,
-            row.case,
-            "PutRolePolicy",
-            &[
-                ("RoleName", role_name.clone()),
-                ("PolicyName", "studio".to_string()),
-                ("PolicyDocument", role_policy(&row.key_statements)),
-            ],
-        )
-        .await;
-        let role_arn = format!("arn:aws:iam::{account}:role/{role_name}");
+        let role_arn = service_role(&router, row.case, &role_name, &row.key_statements).await;
 
         // The Studio itself is created BEFORE the key is named, so what the row decides is the
         // key and never the storage grant: a create this role could not make would fail here.
@@ -659,15 +647,7 @@ async fn a_key_the_studios_service_role_cannot_use_is_refused() {
                 row.case
             );
         } else {
-            assert_backend_refusal(
-                row.case,
-                status,
-                &payload,
-                "'ServiceRole' does not have permission to access the 'S3 Location' or \
-                 associated KMS key(s). Review the policies for the service role and the \
-                 resource policies for the S3 location and KMS key(s) to ensure that \
-                 permission is granted.",
-            );
+            assert_backend_refusal(row.case, status, &payload, ROLE_CANNOT_REACH_THE_KEY);
             assert_eq!(
                 reported, None,
                 "case {:?}: a refused update leaves the studio keyless, got {reported:?}",
@@ -675,4 +655,331 @@ async fn a_key_the_studios_service_role_cannot_use_is_refused() {
             );
         }
     }
+}
+
+/// A Studio service role of this suite, created with the trust policy a Studio needs and an
+/// identity policy granting the backup location plus whatever `key_statements` states about the
+/// key — answered as the role's ARN, so no case spells an ARN of its own.
+async fn service_role(
+    router: &MultiServiceRouter,
+    case: &str,
+    role_name: &str,
+    key_statements: &str,
+) -> String {
+    iam_ok(
+        router,
+        case,
+        "CreateRole",
+        &[
+            ("RoleName", role_name.to_string()),
+            ("AssumeRolePolicyDocument", trust_policy()),
+        ],
+    )
+    .await;
+    iam_ok(
+        router,
+        case,
+        "PutRolePolicy",
+        &[
+            ("RoleName", role_name.to_string()),
+            ("PolicyName", "studio".to_string()),
+            ("PolicyDocument", role_policy(key_statements)),
+        ],
+    )
+    .await;
+    format!(
+        "arn:aws:iam::{}:role/{role_name}",
+        engine::emulator_account_id()
+    )
+}
+
+/// One key-policy statement, naming `principal` and stating `effect` over `actions`.
+fn key_policy_statement(effect: &str, principal: &str, actions: &str) -> String {
+    format!(
+        "{{\"Effect\":\"{effect}\",\"Principal\":{{\"AWS\":\"{principal}\"}},\"Action\":\
+         [{actions}],\"Resource\":\"*\"}}"
+    )
+}
+
+/// One key policy document, out of the statements a row wrote.
+fn key_policy_document(statements: &[String]) -> String {
+    format!(
+        "{{\"Version\":\"2012-10-17\",\"Statement\":[{}]}}",
+        statements.join(",")
+    )
+}
+
+/// The key policy a create row attaches, stated by WHICH principal each of its statements names
+/// — the row's own service role, the ACCOUNT (by its root ARN, the way the default key policy
+/// names it), or another role of the account — so no row has to spell an ARN the fixture mints.
+#[derive(Default)]
+struct RowKeyPolicy {
+    /// `(effect, actions)` statements naming the row's own service role.
+    for_the_role: Vec<(&'static str, &'static str)>,
+    /// `(effect, actions)` statements naming the account.
+    for_the_account: Vec<(&'static str, &'static str)>,
+    /// `(effect, actions)` statements naming a role of the account no Studio assumes.
+    for_another_role: Vec<(&'static str, &'static str)>,
+}
+
+impl RowKeyPolicy {
+    /// The document, with every statement's principal resolved to the ARN it names.
+    fn document(&self, role_arn: &str, account_root: &str, another_role_arn: &str) -> String {
+        let mut statements = Vec::new();
+        for (principal, group) in [
+            (role_arn, &self.for_the_role),
+            (account_root, &self.for_the_account),
+            (another_role_arn, &self.for_another_role),
+        ] {
+            for (effect, actions) in group {
+                statements.push(key_policy_statement(effect, principal, actions));
+            }
+        }
+        key_policy_document(&statements)
+    }
+}
+
+/// One row of [`create_studio_exercises_the_keys_policy_for_its_service_role`]: what the role's
+/// own identity policies state about the Studio's key operations, what the key's own key policy
+/// states, and whether the CREATE naming that key must be served.
+struct CreateAccessRow {
+    case: &'static str,
+    /// The statements the role carries beside the storage grant.
+    key_statements: String,
+    /// The key policy the row's key carries, or `None` for the default one `CreateKey` writes.
+    key_policy: Option<RowKeyPolicy>,
+    /// Whether the create naming the row's key has to be served.
+    accepted: bool,
+}
+
+/// THE RULE, on the CREATE: a Studio encrypts under its `EncryptionKeyArn` AS its `ServiceRole`,
+/// so `CreateStudio` decides that use the way IAM decides a call the role would make — an
+/// explicit `Deny` from either the role's identity policies or the key's own key policy refuses,
+/// and otherwise an `Allow` from either grants, asked of every operation the Studio performs
+/// under the key — and a request the key cannot serve is refused with nothing created.
+///
+/// The rows differ along what the rule generalises over: which side states the permission (the
+/// role's identity policies, the key's key policy), what it states (an `Allow`, an explicit
+/// `Deny`, nothing at all), which principal the key policy names (the role itself, the account,
+/// another role), and whether a grant covers every operation the Studio performs under the key
+/// or only one of them. Every key is minted by AWS KMS itself and every role by IAM, so nothing
+/// here is asserted against a value this suite invented.
+#[tokio::test]
+async fn create_studio_exercises_the_keys_policy_for_its_service_role() {
+    let router = emulator();
+    let account = engine::emulator_account_id();
+    let account_root = format!("arn:aws:iam::{account}:root");
+    let both = "\"kms:GenerateDataKey\",\"kms:Decrypt\"";
+
+    // The principal the rows whose key policy admits nobody the Studio is name: a role of this
+    // account IAM really holds, which no Studio of this suite assumes.
+    let another_role_arn = service_role(
+        &router,
+        "the role no Studio assumes",
+        "emr-studio-create-key-bystander",
+        "",
+    )
+    .await;
+
+    let rows = [
+        CreateAccessRow {
+            case: "an identity grant and the key policy CreateKey writes",
+            key_statements: key_statement("Allow", both),
+            key_policy: None,
+            accepted: true,
+        },
+        CreateAccessRow {
+            case: "a key policy granting the role, and an identity policy silent on the key",
+            key_statements: String::new(),
+            key_policy: Some(RowKeyPolicy {
+                for_the_role: vec![("Allow", "\"kms:*\"")],
+                ..RowKeyPolicy::default()
+            }),
+            accepted: true,
+        },
+        CreateAccessRow {
+            case: "a key policy granting the account, and an identity grant",
+            key_statements: key_statement("Allow", both),
+            key_policy: Some(RowKeyPolicy {
+                for_the_account: vec![("Allow", "\"kms:*\"")],
+                ..RowKeyPolicy::default()
+            }),
+            accepted: true,
+        },
+        CreateAccessRow {
+            case: "a key policy denying the role over an identity grant",
+            key_statements: key_statement("Allow", both),
+            key_policy: Some(RowKeyPolicy {
+                for_the_account: vec![("Allow", "\"kms:*\"")],
+                for_the_role: vec![("Deny", both)],
+                ..RowKeyPolicy::default()
+            }),
+            accepted: false,
+        },
+        CreateAccessRow {
+            case: "a key policy denying the role one of the two operations",
+            key_statements: key_statement("Allow", both),
+            key_policy: Some(RowKeyPolicy {
+                for_the_account: vec![("Allow", "\"kms:*\"")],
+                for_the_role: vec![("Deny", "\"kms:GenerateDataKey\"")],
+                ..RowKeyPolicy::default()
+            }),
+            accepted: false,
+        },
+        CreateAccessRow {
+            case: "a key policy admitting neither the role nor the account, and an identity grant",
+            key_statements: key_statement("Allow", both),
+            key_policy: Some(RowKeyPolicy {
+                for_another_role: vec![("Allow", "\"kms:*\"")],
+                ..RowKeyPolicy::default()
+            }),
+            accepted: false,
+        },
+        CreateAccessRow {
+            case: "a key policy granting the role only one of the two operations",
+            key_statements: String::new(),
+            key_policy: Some(RowKeyPolicy {
+                for_the_role: vec![("Allow", "\"kms:Decrypt\"")],
+                ..RowKeyPolicy::default()
+            }),
+            accepted: false,
+        },
+        CreateAccessRow {
+            case: "the key policy CreateKey writes, and a role granted nothing on any key",
+            key_statements: String::new(),
+            key_policy: None,
+            accepted: false,
+        },
+        CreateAccessRow {
+            case: "the key policy CreateKey writes, and a role denied the key operations",
+            key_statements: format!(
+                "{}{}",
+                key_statement("Allow", both),
+                key_statement("Deny", both)
+            ),
+            key_policy: None,
+            accepted: false,
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        let role_name = format!("emr-studio-create-key-{index}");
+        let role_arn = service_role(&router, row.case, &role_name, &row.key_statements).await;
+        let policy = row
+            .key_policy
+            .as_ref()
+            .map(|policy| policy.document(&role_arn, &account_root, &another_role_arn));
+        let (_, key_arn) = created_key(&router, row.case, policy).await;
+
+        let name = format!("create-key-{index}");
+        let mut body = create_body(&name, &role_arn);
+        body["EncryptionKeyArn"] = json!(&key_arn);
+        let (status, payload) = emr(&router, "CreateStudio", body).await;
+        if row.accepted {
+            assert_eq!(
+                status, 200,
+                "case {:?}: the create must be served, got {status} with {payload}",
+                row.case
+            );
+            let studio_id = payload["StudioId"]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {:?}: CreateStudio reports a StudioId, got {payload}",
+                        row.case
+                    )
+                })
+                .to_string();
+            let reported = described_key(&router, row.case, &studio_id).await;
+            assert_eq!(
+                reported.as_deref(),
+                Some(key_arn.as_str()),
+                "case {:?}: the created studio must report the key it was given, got {reported:?}",
+                row.case
+            );
+        } else {
+            assert_backend_refusal(row.case, status, &payload, ROLE_CANNOT_REACH_THE_KEY);
+            let listed = listed_names(&router, row.case).await;
+            assert!(
+                !listed.contains(&name),
+                "case {:?}: a refused create leaves no studio, got {listed:?}",
+                row.case
+            );
+        }
+    }
+}
+
+/// THE RULE, stated over TIME: what refuses the create is the key policy AWS KMS holds at the
+/// moment of the call, so the very same request — same role, same key, same body — is refused
+/// while that policy admits the role neither directly nor through the account, and served once
+/// KMS holds a policy that grants it.
+///
+/// The key's policy admits the account the key's own administration throughout, so the only
+/// thing that changes between the two calls is what the policy says about the Studio's
+/// operations; the role's identity policies grant them from the start, so the identity half
+/// cannot be what the refusal is about.
+#[tokio::test]
+async fn a_create_refused_by_the_key_policy_is_served_once_the_policy_grants_the_role() {
+    let router = emulator();
+    let case = "a key policy that comes to grant the role";
+    let account = engine::emulator_account_id();
+    let account_root = format!("arn:aws:iam::{account}:root");
+    let both = "\"kms:GenerateDataKey\",\"kms:Decrypt\"";
+    let administration = "\"kms:PutKeyPolicy\",\"kms:GetKeyPolicy\",\"kms:DescribeKey\"";
+
+    let role_arn = service_role(
+        &router,
+        case,
+        "emr-studio-create-key-granted",
+        &key_statement("Allow", both),
+    )
+    .await;
+    let administered = key_policy_statement("Allow", &account_root, administration);
+    let (_, key_arn) = created_key(
+        &router,
+        case,
+        Some(key_policy_document(std::slice::from_ref(&administered))),
+    )
+    .await;
+
+    let name = "create-key-granted";
+    let mut body = create_body(name, &role_arn);
+    body["EncryptionKeyArn"] = json!(&key_arn);
+
+    let (status, payload) = emr(&router, "CreateStudio", body.clone()).await;
+    assert_backend_refusal(case, status, &payload, ROLE_CANNOT_REACH_THE_KEY);
+    let listed = listed_names(&router, case).await;
+    assert!(
+        !listed.contains(&name.to_string()),
+        "case {case:?}: a refused create leaves no studio, got {listed:?}"
+    );
+
+    // AWS KMS is then given a policy that grants the role the operations the Studio performs
+    // under the key, and nothing else about the request changes.
+    kms_ok(
+        &router,
+        case,
+        "PutKeyPolicy",
+        json!({
+            "KeyId": &key_arn,
+            "PolicyName": "default",
+            "Policy": key_policy_document(&[
+                administered,
+                key_policy_statement("Allow", &role_arn, both),
+            ]),
+            "BypassPolicyLockoutSafetyCheck": true,
+        }),
+    )
+    .await;
+
+    let created = emr_ok(&router, case, "CreateStudio", body).await;
+    let studio_id = created["StudioId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: CreateStudio reports a StudioId, got {created}"))
+        .to_string();
+    assert_eq!(
+        described_key(&router, case, &studio_id).await.as_deref(),
+        Some(key_arn.as_str()),
+        "case {case:?}: the studio created once the policy granted the role reports that key"
+    );
 }

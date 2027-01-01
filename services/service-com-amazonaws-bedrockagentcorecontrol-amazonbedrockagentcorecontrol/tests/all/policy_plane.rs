@@ -152,16 +152,16 @@ fn dogwood_definition(tool: &str) -> Value {
     }})
 }
 
-/// The sentence this service refuses a policy create with when the path names no policy
-/// engine of this account. The fixed text is the service's; the only variable part is the
+/// The sentence this service refuses with when the path names no policy engine of this
+/// account — the create's refusal, and the refusal of every route that acts on a policy
+/// THROUGH that engine. The fixed text is the service's; the only variable part is the
 /// id the request's path carried.
 fn engine_not_found_message(policy_engine_id: &str) -> String {
     format!("Policy engine with ID {policy_engine_id} not found")
 }
 
-/// The sentence a policy READ is refused with when no policy of this account carries the
-/// id the path named: a policy is addressed by its own id, so the refusal names that id —
-/// the engine id alongside it only routes the lookup.
+/// The sentence a policy READ is refused with once the engine the path names has resolved
+/// and carries no policy of the id asked for: the refusal names that policy id.
 fn policy_not_found_message(policy_id: &str) -> String {
     format!("Policy with ID {policy_id} not found")
 }
@@ -299,9 +299,9 @@ async fn a_create_against_an_unknown_policy_engine_is_refused() {
         let read = get_policy(&router, policy_engine_id, "AnyPolicy-0123456789").await;
         assert_eq!(
             (read.status, text(&read.body, "message")),
-            (404, policy_not_found_message("AnyPolicy-0123456789")),
-            "case {policy_engine_id:?}: a policy read through the absent engine is refused as \
-             the missing policy the route was addressed to, got {} ({})",
+            (404, engine_not_found_message(policy_engine_id)),
+            "case {policy_engine_id:?}: a policy read through the absent engine resolves that \
+             engine first and reports it, got {} ({})",
             read.status,
             read.body
         );

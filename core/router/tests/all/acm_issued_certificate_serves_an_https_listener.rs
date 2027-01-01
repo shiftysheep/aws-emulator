@@ -19,13 +19,19 @@
 //!    and then answers from its own actions — the `DefaultActions` for a request matching no
 //!    rule, a rule's own `fixed-response` for one matching its `http-header` condition — to a
 //!    real `rustls` client dialling the address the load balancer published:
+//!    `services/service-com-amazonaws-acm-certificatemanager/tests/all/issued_certificate_serves_an_https_listener.rs`,
+//!    which carries every row of this table over the four services the hand-off spans (that
+//!    crate's own test target links all four), beside
 //!    `services/service-com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10/tests/all/tls_terminating_listener_presents_the_acm_leaf.rs`
-//!    and `.../tests/all/alb_https_listener_tls.rs`, over Elastic Load Balancing beside
-//!    Certificate Manager, which that crate links for exactly this reason.
+//!    and `.../tests/all/alb_https_listener_tls.rs`, which read the same presentation rule for
+//!    an IMPORTED certificate over both load balancer families.
 //!
 //! The association the two leave behind — the load balancer reported among
 //! `CertificateDetail$InUseBy`, and given up once the listener stops serving the certificate —
-//! stays in this crate, in `all/elbv2_certificate_in_use_by_acm.rs`.
+//! is pinned in the crate that owns the certificate too, in
+//! `services/service-com-amazonaws-acm-certificatemanager/tests/all/certificate_served_by_a_load_balancer.rs`;
+//! `all/elbv2_certificate_in_use_by_acm.rs` beside this file keeps only the shared wire
+//! helpers the remaining suites of this crate call.
 //!
 //! It is moved rather than kept because this crate's one integration-test target links every
 //! service crate of the workspace, and its compiled code has to stay inside the link budget the

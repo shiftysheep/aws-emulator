@@ -4,19 +4,24 @@
 //! over the wire (`POST /` with `X-Amz-Target: AmazonSQS.<OperationName>`) through the shared
 //! harness in [`super::support`].
 //!
-//! THE RULE, stated over the classes a fault can fall in: a map carrying several faulty entries is
-//! refused for one of them by the CLASS of the fault, never by the order the request wrote its
-//! keys in. A value the attribute's published value SET does not hold is answered ahead of every
-//! other entry; then, on a WRITE, text no value of the attribute's form could be read in; then a
-//! value read and found ABOVE the largest that attribute takes, standing in one band with a NAME
-//! the call does not have for the queue it addresses, the two settled between the attribute names
-//! themselves; then, on a CREATE, that unreadable text, which a create judges after the value it
-//! could read; then a value read and found BELOW the smallest that attribute takes; and last the
-//! one change no queue admits. Within one class the attribute the model lists first is answered.
+//! THE RULE, stated over the WALK each call makes over the map: a map carrying several faulty
+//! entries is refused for the entry the call's own walk reaches first. Both calls judge a value the
+//! attribute's published value SET does not hold ahead of every other entry, and the one change no
+//! queue admits after all of them. Between those ends:
 //!
-//! These rows drive the whole of that order with EXACT answers, and each row is paired with a
-//! sibling carrying the same classes on other attributes with other values, so the rows span the
-//! classes rather than the maps one recording happened to carry.
+//! * a WRITE walks the entries in the order the REQUEST wrote them, so two faults of one step are
+//!   answered for the one written first; the entries of an attribute that applies only to the FIFO
+//!   kind of queue, then a value below the smallest its attribute takes, then the dead-letter
+//!   policy's document stand in later steps and are answered however early they were written;
+//! * a CREATE walks the attribute set in a FIXED order — a value above the largest its attribute
+//!   takes, then text no number of the attribute's form could be read in, then a name the call does
+//!   not have, then the forms it read no value in at all, then a value below the smallest — and
+//!   inside one step the attribute whose NAME comes first, so the same map in any key order draws
+//!   the same answer.
+//!
+//! These rows drive the whole of that walk with EXACT answers, and each row is paired with a
+//! sibling carrying the same steps on other attributes with other values, so the rows span the
+//! walk rather than the maps one recording happened to carry.
 //! [`super::attribute_refusal_precedence`] drives the same rule over pairs in both key orders.
 
 use super::support::{
@@ -34,8 +39,8 @@ struct Row {
     message: &'static str,
 }
 
-/// The rows, two to a class pairing: the first of each pair is a map this service's recordings
-/// pin, the second the same classes on other attributes and other values.
+/// The rows, two to a step pairing: the first of each pair is a map this service's recordings
+/// pin, the second the same steps on other attributes and other values.
 ///
 /// Source of the bounds each faulty value breaks: the `Attributes` documentation of
 /// `CreateQueue`/`SetQueueAttributes` — "An integer from 0 to 43,200" (`VisibilityTimeout`), "An
@@ -45,11 +50,112 @@ struct Row {
 /// (`DelaySeconds`), "An integer representing seconds, between 60 seconds ... and 86,400 seconds"
 /// (`KmsDataKeyReusePeriodSeconds`), and the two flags, which take `true` and `false`.
 const ROWS: &[Row] = &[
-    // A create: the value above the largest its attribute takes is answered ahead of the
-    // unreadable flag and the below-minimum size, and before the unrecognised key, which sorts
-    // after it.
+    // A WRITE answers the entry the request wrote first, so one map written both ways round draws
+    // two different answers.
     Row {
-        case: "create: above-maximum number, unreadable flag, unrecognised key sorting after it",
+        case: "write: an unreadable queue policy written before an above-maximum number",
+        on_create: false,
+        entries: &[("Policy", "not-json"), ("DelaySeconds", "901")],
+        code: "InvalidAttributeValue",
+        message: "Invalid value for the parameter Policy.",
+    },
+    Row {
+        case: "write: the same map with the keys the other way round",
+        on_create: false,
+        entries: &[("DelaySeconds", "901"), ("Policy", "not-json")],
+        code: "InvalidAttributeValue",
+        message: "Invalid value for the parameter DelaySeconds.",
+    },
+    Row {
+        case: "write: the same two steps on other attributes, the number written first",
+        on_create: false,
+        entries: &[
+            ("ReceiveMessageWaitTimeSeconds", "21"),
+            ("RedriveAllowPolicy", "not-json"),
+        ],
+        code: "InvalidAttributeValue",
+        message: "Invalid value for the parameter ReceiveMessageWaitTimeSeconds.",
+    },
+    Row {
+        case: "write: and that map the other way round",
+        on_create: false,
+        entries: &[
+            ("RedriveAllowPolicy", "not-json"),
+            ("ReceiveMessageWaitTimeSeconds", "21"),
+        ],
+        code: "InvalidAttributeValue",
+        message: "Invalid value for the parameter RedriveAllowPolicy. Reason: Amazon SQS can't \
+                  create the redrive allow policy, as it\u{2019}s in an unsupported format.",
+    },
+    // A write judges an attribute that applies only to the FIFO kind of queue, and a value below
+    // the smallest its attribute takes, after the entries every queue carries — however early the
+    // request wrote them.
+    Row {
+        case: "write: an unreadable FIFO-only flag written before an unreadable flag every queue \
+               carries, and a below-minimum number",
+        on_create: false,
+        entries: &[
+            ("ContentBasedDeduplication", "TRUE1"),
+            ("SqsManagedSseEnabled", "maybe"),
+            ("MessageRetentionPeriod", "30"),
+        ],
+        code: "InvalidAttributeValue",
+        message: "Invalid value for the parameter SqsManagedSseEnabled.",
+    },
+    Row {
+        case: "write: the same steps on other attributes",
+        on_create: false,
+        entries: &[
+            ("ContentBasedDeduplication", "1"),
+            ("MaximumMessageSize", "1023"),
+            ("ReceiveMessageWaitTimeSeconds", "21"),
+        ],
+        code: "InvalidAttributeValue",
+        message: "Invalid value for the parameter ReceiveMessageWaitTimeSeconds.",
+    },
+    // A write judges the DEAD-LETTER policy's document where it judges the link itself, after every
+    // entry judged on its own text — the permission document included.
+    Row {
+        case: "write: the two redrive documents, neither of which reads",
+        on_create: false,
+        entries: &[
+            ("RedrivePolicy", "not-json"),
+            ("RedriveAllowPolicy", "not-json"),
+        ],
+        code: "InvalidAttributeValue",
+        message: "Invalid value for the parameter RedriveAllowPolicy. Reason: Amazon SQS can't \
+                  create the redrive allow policy, as it\u{2019}s in an unsupported format.",
+    },
+    Row {
+        case: "write: an unreadable dead-letter document beside an unreadable queue policy",
+        on_create: false,
+        entries: &[("RedrivePolicy", "not-json"), ("Policy", "not-json")],
+        code: "InvalidAttributeValue",
+        message: "Invalid value for the parameter Policy.",
+    },
+    // The ends of the walk, on the write: a value outside a published value set ahead of an entry
+    // written before it, and the one change no queue admits behind one written after it.
+    Row {
+        case: "write: a value outside a published value set written after an unreadable document",
+        on_create: false,
+        entries: &[("Policy", "not-json"), ("DeduplicationScope", "group")],
+        code: "InvalidAttributeValue",
+        message: "Invalid value for the parameter DeduplicationScope. Reason: not a supported \
+                  value.",
+    },
+    Row {
+        case: "write: the queue-type designator written before an above-maximum number",
+        on_create: false,
+        entries: &[("FifoQueue", "false"), ("DelaySeconds", "901")],
+        code: "InvalidAttributeValue",
+        message: "Invalid value for the parameter DelaySeconds.",
+    },
+    // A CREATE answers the same attribute in either key order: the above-maximum number ahead of
+    // the unreadable flag and the below-minimum size, and the attribute whose name comes first
+    // where two stand in one step.
+    Row {
+        case: "create: above-maximum numbers, an unreadable flag, an unrecognised key and a \
+               below-minimum size",
         on_create: true,
         entries: &[
             ("FifoQueue", "true"),
@@ -62,7 +168,7 @@ const ROWS: &[Row] = &[
         message: "Invalid value for the parameter VisibilityTimeout.",
     },
     Row {
-        case: "create: the same classes on other attributes",
+        case: "create: the same steps on other attributes",
         on_create: true,
         entries: &[
             ("FifoQueue", "true"),
@@ -74,13 +180,12 @@ const ROWS: &[Row] = &[
         code: "InvalidAttributeValue",
         message: "Invalid value for the parameter ReceiveMessageWaitTimeSeconds.",
     },
-    // A create: the unrecognised key sorts BEFORE the above-maximum number, so the band is
-    // answered for the key — the name class, not the value class.
+    // A create reaches a name it does not have before the forms it read no value in at all, and
+    // after the numbers it read.
     Row {
-        case: "create: unrecognised key sorting before the above-maximum number",
+        case: "create: an unrecognised key beside an unreadable document and a below-minimum number",
         on_create: true,
         entries: &[
-            ("VisibilityTimeout", "43201"),
             ("Alpha", "x"),
             ("Policy", "not-json"),
             ("KmsDataKeyReusePeriodSeconds", "59"),
@@ -89,108 +194,49 @@ const ROWS: &[Row] = &[
         message: "Unknown Attribute Alpha.",
     },
     Row {
-        case: "create: the same classes on other attributes",
+        case: "create: the same steps on other attributes",
         on_create: true,
-        entries: &[
-            ("DelaySeconds", "901"),
-            ("Ant", "x"),
-            ("RedrivePolicy", "not-json"),
-        ],
+        entries: &[("RedrivePolicy", "not-json"), ("Ant", "x")],
         code: "InvalidAttributeName",
         message: "Unknown Attribute Ant.",
     },
-    // A write: an unrecognised key is answered ahead of a value below the smallest its attribute
-    // takes, whatever the two names are.
+    // Two above-maximum numbers: the attribute whose name comes first, in either key order.
     Row {
-        case: "write: unrecognised key beside a below-minimum number",
-        on_create: false,
-        entries: &[("MessageRetentionPeriod", "59"), ("Alpha", "x")],
-        code: "InvalidAttributeName",
-        message: "Unknown Attribute Alpha.",
-    },
-    Row {
-        case: "write: the same classes, the key sorting after the attribute",
-        on_create: false,
-        entries: &[("MaximumMessageSize", "1023"), ("Zulu", "x")],
-        code: "InvalidAttributeName",
-        message: "Unknown Attribute Zulu.",
-    },
-    // A write: text it could not read at all is answered ahead of the numbers it read, above and
-    // below their bounds alike.
-    Row {
-        case: "write: unreadable flag beside numbers above and below their bounds",
-        on_create: false,
-        entries: &[
-            ("MessageRetentionPeriod", "59"),
-            ("DelaySeconds", "901"),
-            ("SqsManagedSseEnabled", "maybe"),
-        ],
-        code: "InvalidAttributeValue",
-        message: "Invalid value for the parameter SqsManagedSseEnabled.",
-    },
-    Row {
-        case: "write: the same classes on other attributes",
-        on_create: false,
-        entries: &[
-            ("MaximumMessageSize", "1023"),
-            ("ReceiveMessageWaitTimeSeconds", "21"),
-            ("ContentBasedDeduplication", "maybe"),
-        ],
-        code: "InvalidAttributeValue",
-        message: "Invalid value for the parameter ContentBasedDeduplication.",
-    },
-    // Two documents neither of which reads: one class, so the attribute the model lists first is
-    // answered — the queue policy ahead of the two redrive documents, and the redrive policy
-    // ahead of the redrive permission document.
-    Row {
-        case: "write: an unreadable queue policy beside an unreadable permission document",
-        on_create: false,
-        entries: &[("RedriveAllowPolicy", "not-json"), ("Policy", "not-json")],
-        code: "InvalidAttributeValue",
-        message: "Invalid value for the parameter Policy.",
-    },
-    Row {
-        case: "write: the two redrive documents, neither of which reads",
-        on_create: false,
-        entries: &[
-            ("RedriveAllowPolicy", "not-json"),
-            ("RedrivePolicy", "not-json"),
-        ],
-        code: "InvalidAttributeValue",
-        message: "Invalid value for the parameter RedrivePolicy. Reason: Redrive policy is not a \
-                  valid JSON map.",
-    },
-    // The band is settled between the names AS WRITTEN, so a key spelled in lower case comes
-    // after every attribute name and the band is answered for the attribute.
-    Row {
-        case: "create: lower-case key beside an above-maximum number",
+        case: "create: two above-maximum numbers",
         on_create: true,
-        entries: &[("alpha", "x"), ("VisibilityTimeout", "43201")],
+        entries: &[("VisibilityTimeout", "43201"), ("DelaySeconds", "901")],
         code: "InvalidAttributeValue",
-        message: "Invalid value for the parameter VisibilityTimeout.",
-    },
-    // Two keys the call does not have: the one the request wrote FIRST is the one held, and the
-    // band is settled with it — so these two rows, one map in both orders, answer differently.
-    Row {
-        case: "create: two unrecognised keys, the first sorting before the band attribute",
-        on_create: true,
-        entries: &[("Alpha", "x"), ("VisibilityTimeout", "43201"), ("Zeta", "x")],
-        code: "InvalidAttributeName",
-        message: "Unknown Attribute Alpha.",
+        message: "Invalid value for the parameter DelaySeconds.",
     },
     Row {
         case: "create: the same map with the keys the other way round",
         on_create: true,
-        entries: &[("Zeta", "x"), ("VisibilityTimeout", "43201"), ("Alpha", "x")],
+        entries: &[("DelaySeconds", "901"), ("VisibilityTimeout", "43201")],
         code: "InvalidAttributeValue",
-        message: "Invalid value for the parameter VisibilityTimeout.",
+        message: "Invalid value for the parameter DelaySeconds.",
+    },
+    // Inside ONE step of the create's walk the names are compared AS WRITTEN, so a key spelled in
+    // lower case comes after every key spelled in upper case.
+    Row {
+        case: "create: two unrecognised keys, one of them in lower case",
+        on_create: true,
+        entries: &[("zeta", "x"), ("Alpha", "x")],
+        code: "InvalidAttributeName",
+        message: "Unknown Attribute Alpha.",
+    },
+    Row {
+        case: "create: two unrecognised keys, both in upper case",
+        on_create: true,
+        entries: &[("Omega", "x"), ("Beta", "x")],
+        code: "InvalidAttributeName",
+        message: "Unknown Attribute Beta.",
     },
 ];
 
-/// RULE: each map is refused for the attribute its classes name, with that attribute's own code
-/// and sentence.
+/// RULE: each map is refused for the attribute the walk reaches first, with that attribute's own
+/// code and sentence.
 #[tokio::test]
-async fn a_faulty_map_is_refused_for_the_attribute_its_classes_name() {
+async fn a_faulty_map_is_refused_for_the_attribute_the_walk_reaches_first() {
     for (index, row) in ROWS.iter().enumerate() {
         let router = emulator();
         // A queue the create designates as FIFO needs the name a FIFO queue carries; a create

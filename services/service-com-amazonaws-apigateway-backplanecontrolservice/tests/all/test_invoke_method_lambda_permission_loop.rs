@@ -279,7 +279,10 @@ async fn matched_once(router: &MultiServiceRouter, marker: &str) -> Vec<String> 
     let (status, body) = logs(
         router,
         "FilterLogEvents",
-        json!({ "logGroupName": FUNCTION_GROUP, "filterPattern": marker }),
+        // The marker carries the `-` of a dashed identifier, so it is no WORD of the printed
+        // line: it is spelled as a `"…"` string, the form the filter-and-pattern syntax gives a
+        // term carrying anything but its word characters.
+        json!({ "logGroupName": FUNCTION_GROUP, "filterPattern": format!("\"{marker}\"") }),
     )
     .await;
     if status != 200 {

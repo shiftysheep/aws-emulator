@@ -1175,8 +1175,9 @@ async fn owners_scope_the_report_to_the_images_those_owners_published() {
     }
 }
 
-/// `ExecutableUsers` scopes the report to the images the named users may launch: `all` the
-/// public ones, an account its own.
+/// `ExecutableUsers` scopes the report to the images the named users hold an EXPLICIT launch
+/// permission on: `all` the public ones, an account the ones SHARED with it by name — never an
+/// image merely owned by that account, whose owner's permission is implicit.
 #[tokio::test]
 async fn executable_users_scope_the_report_to_the_images_those_users_may_launch() {
     let (router, engine) = super::ec2_query::emulator();
@@ -1184,15 +1185,27 @@ async fn executable_users_scope_the_report_to_the_images_those_users_may_launch(
     let account = engine::emulator_account_id().to_string();
     let catalog = catalog_names();
 
-    let own = vec![
-        "app-golden-2026-01-x86_64",
-        "app-golden-2026-01-arm64",
-        "legacy-i386-image",
-        "app-disabled-image",
-        "app-retired-image",
-        "app-sunsetting-image",
-        "app-windows-image",
-    ];
+    // The grants the rows narrow on, written through the store's own writer: one of the
+    // account's own images shared with the caller itself, and another shared with the partner.
+    let shared_with_self = seeded.id_for("legacy-i386-image");
+    let shared_with_the_partner = seeded.id_for("app-retired-image");
+    {
+        let state = engine.state::<ec2::state::ComAmazonawsEc2Amazonec2State>();
+        let mut store = state.lock();
+        for (image_id, grantee) in [
+            (&shared_with_self, account.as_str()),
+            (&shared_with_the_partner, PARTNER_ACCOUNT),
+        ] {
+            store.grant_image_launch_permissions(
+                image_id,
+                &ec2::state::ImageLaunchPermissionGrantees {
+                    user_ids: vec![grantee.to_string()],
+                    ..ec2::state::ImageLaunchPermissionGrantees::default()
+                },
+            );
+        }
+    }
+
     // Every image with public launch permissions that this account can see.
     let mut public: Vec<&str> = borrowed(&catalog);
     public.extend([
@@ -1203,9 +1216,9 @@ async fn executable_users_scope_the_report_to_the_images_those_users_may_launch(
 
     let cases: Vec<(Vec<String>, Vec<&str>)> = vec![
         (vec!["all".into()], public.clone()),
-        (vec!["self".into()], own.clone()),
-        (vec![account.clone()], own.clone()),
-        (vec![PARTNER_ACCOUNT.into()], vec!["partner-public-image"]),
+        (vec!["self".into()], vec!["legacy-i386-image"]),
+        (vec![account.clone()], vec!["legacy-i386-image"]),
+        (vec![PARTNER_ACCOUNT.into()], vec!["app-retired-image"]),
         (vec!["444455556666".into()], vec![]),
     ];
 
@@ -1322,8 +1335,10 @@ async fn image_ids_narrow_the_report_to_the_ids_named() {
 }
 
 /// An `ImageIds` entry the account can see no image for is refused: `InvalidAMIID.Malformed`
-/// for something that is not an AMI id at all, `InvalidAMIID.NotFound` for a well-formed id
-/// no visible image has — even alongside ids that do exist.
+/// for something this report cannot read as an AMI id — a value that is not one at all, and a
+/// long-form identifier no mint of this service could have allotted — and
+/// `InvalidAMIID.NotFound` for a readable id no visible image has, even alongside ids that do
+/// exist.
 #[tokio::test]
 async fn an_image_id_that_names_no_visible_image_is_refused() {
     let (router, engine) = super::ec2_query::emulator();
@@ -1334,11 +1349,10 @@ async fn an_image_id_that_names_no_visible_image_is_refused() {
     let invisible = seeded.id_for("partner-private-image");
 
     let not_found: Vec<Vec<String>> = vec![
-        vec!["ami-0ffffffffffffffff".to_string()],
         vec!["ami-0abc1234".to_string()],
         vec![invisible.clone()],
-        vec![known.clone(), "ami-0ffffffffffffffff".to_string()],
-        vec!["ami-0ffffffffffffffff".to_string(), known.clone()],
+        vec![known.clone(), invisible.clone()],
+        vec![invisible.clone(), known.clone()],
     ];
     for ids in not_found {
         let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
@@ -1360,13 +1374,17 @@ async fn an_image_id_that_names_no_visible_image_is_refused() {
     }
 
     // Rows: another resource's id, an id with a non-hex digit, one with the wrong number
-    // of digits, an uppercase suffix, and free text.
+    // of digits, an uppercase suffix, free text, and the long-form identifiers no mint of this
+    // service could have allotted — above the runs it allots from and below them — which this
+    // report's own decode cannot read back to any AMI.
     let malformed = [
         "i-0123456789abcdef0",
         "ami-0123456789abcdefg",
         "ami-0123456",
         "ami-0123456789ABCDEF0",
         "not-an-ami",
+        "ami-0ffffffffffffffff",
+        "ami-0000000000000000f",
     ];
     for id in malformed {
         let (status, body) = describe(&router, &indexed("ImageId", &[id])).await;
@@ -1656,7 +1674,7 @@ async fn dry_run_reports_the_permitted_outcome_without_describing() {
 
     // A dry run of a request that would have been REFUSED is refused with that reason
     // instead: the flag asks whether the request would have succeeded.
-    let mut params = indexed("ImageId", &["ami-0ffffffffffffffff"]);
+    let mut params = indexed("ImageId", &["ami-0abc1234"]);
     params.push(param("DryRun", "true"));
     let (status, body) = describe(&router, &params).await;
     assert_eq!(

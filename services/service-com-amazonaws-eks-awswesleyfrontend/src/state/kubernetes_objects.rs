@@ -190,6 +190,15 @@ pub struct ClusterObjects {
     /// [`super::kubernetes_storage_classes::MAX_STORAGE_CLASSES_PER_CLUSTER`].
     pub storage_classes:
         BTreeMap<String, super::kubernetes_storage_classes::StorageClassObject>,
+    /// The CUSTOM RESOURCE DEFINITIONS it holds, by name — the resource types its API
+    /// server serves beyond the built-in ones, among them the ones the controllers of a
+    /// managed capability register
+    /// ([`super::kubernetes_custom_resource_definitions`]). Bounded by
+    /// [`super::kubernetes_custom_resource_definitions::MAX_CUSTOM_RESOURCE_DEFINITIONS_PER_CLUSTER`].
+    pub custom_resource_definitions: BTreeMap<
+        String,
+        super::kubernetes_custom_resource_definitions::CustomResourceDefinitionObject,
+    >,
     /// The cluster-scoped PERSISTENT VOLUMES it holds, by name — the storage behind
     /// its claims, each carrying the files the pods that mounted it wrote
     /// ([`super::kubernetes_persistent_volumes`]). Bounded by
@@ -1221,6 +1230,7 @@ impl ClusterObjects {
             // identity feature admits every pod unmutated.
             pod_identity: super::kubernetes_pod_identity::PodIdentityAdmission::default(),
             storage_classes: BTreeMap::new(),
+            custom_resource_definitions: BTreeMap::new(),
             persistent_volumes: BTreeMap::new(),
             released_volume_handles: Vec::new(),
         }

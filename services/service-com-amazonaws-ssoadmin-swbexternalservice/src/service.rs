@@ -53,7 +53,14 @@
 //!
 //! Every surface this service serves is a modelled operation, so nothing here routes anything
 //! the generated table cannot name.
+//!
+//! One refusal is worded beside those two seams rather than in them: a value outside the
+//! `@pattern` the model DECLARES for a member whose expression the framework's own validating
+//! engine cannot compile, which that walk therefore never applies. [`declared_patterns`]
+//! holds the rule and the handler that carries such a member asks it, in this service's one
+//! clause form.
 
+pub mod declared_patterns;
 pub mod refusal;
 
 use smithy_server_runtime::{

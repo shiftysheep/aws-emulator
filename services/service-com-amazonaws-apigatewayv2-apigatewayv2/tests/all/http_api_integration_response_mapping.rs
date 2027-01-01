@@ -272,7 +272,10 @@ async fn a_status_keyed_response_mapping_transforms_the_backends_answer() {
         },
         // Keyed on a success, mapping headers only: the status the backend named stands.
         "201": {
-            "overwrite:header.x-from-backend": "$request.header.x-caller",
+            // A source the RESPONSE leg may select from — a context variable of the
+            // invocation. A `$request.…` source is prohibited in this map and is refused
+            // where it is written (`response_parameter_request_source_refusal`).
+            "overwrite:header.x-from-backend": "$context.stage",
             // A `remove` operates on the header its key names and reads no value, so its
             // value is the empty STATIC value the mapping language spells quoted: a value
             // carried truly empty names no source, so the write stores no mapping for it
@@ -301,7 +304,7 @@ async fn a_status_keyed_response_mapping_transforms_the_backends_answer() {
             201,
             201,
             None,
-            Some("the-client"),
+            Some(STAGE),
         ),
         ("a status the integration maps nothing for", 200, 200, None, Some("yes")),
     ];

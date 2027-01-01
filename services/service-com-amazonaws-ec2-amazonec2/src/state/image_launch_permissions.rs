@@ -352,6 +352,25 @@ impl ComAmazonawsEc2Amazonec2State {
         if image.owner_id.as_deref() == Some(user_id) {
             return true;
         }
+        self.image_is_shared_with(image, user_id)
+    }
+
+    /// Does `image` carry an EXPLICIT launch permission for the account `user_id` — a grant
+    /// `ModifyImageAttribute` recorded by name?
+    ///
+    /// [`Self::image_is_launchable_by`] without the OWNER's implicit permission, which is the
+    /// reading of a scope that "scopes the images by users with explicit launch permissions"
+    /// (`DescribeImagesRequest$ExecutableUsers`): an owner may launch its own AMI, so the wider
+    /// reading is what admits a launch, while such a scope selects the images SHARED with the
+    /// account it names — "if you specify `self` or your own Amazon Web Services account ID,
+    /// AMIs shared with your account are returned" — and an image whose owner has granted
+    /// nothing carries no such permission to select it by.
+    ///
+    /// An organization or OU grant names no account id — this emulator holds no organization
+    /// membership, so it cannot say which accounts one covers — so it is reported as a
+    /// permission ([`Self::image_launch_permissions_of`]) without being read as a permission of
+    /// any particular account here, exactly as the wider reading treats it.
+    pub fn image_is_shared_with(&self, image: &Image, user_id: &str) -> bool {
         image
             .image_id
             .as_deref()

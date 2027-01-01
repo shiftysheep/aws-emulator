@@ -435,11 +435,13 @@ const ROWS: &[Row] = &[
         .unit("Gigabytes")
         .fixed(),
     row("panorama", "L-F66DA511", "Rate of deployments", 200.0).fixed(),
+    // The rate of ONE control-plane API, published at one request a second — far below the
+    // deployment plane's figure.
     row(
         "panorama",
         "L-02C701B0",
         "Rate of DescribePackage API requests",
-        200.0,
+        1.0,
     )
     .fixed(),
 ];

@@ -239,8 +239,8 @@ async fn an_unsigned_request_routes_by_the_modelled_route_it_addresses() {
             "case {case:?}: expected the modelled 400, got {status} with {refused}"
         );
         assert!(
-            error_shape(&refused).contains("InvalidGrantException"),
-            "case {case:?}: expected InvalidGrantException, got {refused}"
+            refused["error"].as_str() == Some("invalid_grant"),
+            "case {case:?}: expected the invalid-grant refusal of the handler, got {refused}"
         );
 
         // A registration the service refuses -> the modelled 400
@@ -260,8 +260,8 @@ async fn an_unsigned_request_routes_by_the_modelled_route_it_addresses() {
             "case {case:?}: expected the modelled 400, got {status} with {refused}"
         );
         assert!(
-            error_shape(&refused).contains("InvalidClientMetadataException"),
-            "case {case:?}: expected InvalidClientMetadataException, got {refused}"
+            refused["error"].as_str() == Some("invalid_client_metadata"),
+            "case {case:?}: expected the invalid-client-metadata refusal, got {refused}"
         );
     }
 }
@@ -381,17 +381,23 @@ async fn served_with_authentication_on(
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(true);
     router.register_service(ssooidc::EmulatedService::new(Arc::clone(&engine)));
-    let (status, body) = dispatch(&router, request).await;
+    let (status, _error_type, body) = dispatch(&router, request).await;
     (status, body, router, engine)
 }
 
-/// Dispatch one request through `router` and read the status and the JSON body.
+/// Dispatch one request through `router` and read the status, the `x-amzn-errortype`
+/// header the error shape is named by, and the JSON body.
 async fn dispatch(
     router: &MultiServiceRouter,
     request: http::Request<bytes::Bytes>,
-) -> (u16, Value) {
+) -> (u16, Option<String>, Value) {
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
+    let error_type = response
+        .headers()
+        .get("x-amzn-errortype")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
     let body = if response.body().is_empty() {
         Value::Null
     } else {
@@ -402,7 +408,7 @@ async fn dispatch(
             )
         })
     };
-    (status, body)
+    (status, error_type, body)
 }
 
 /// RULE: the claim decides only WHICH service answers; whether a claimed request needs a
@@ -443,7 +449,7 @@ async fn authentication_decides_the_signature_and_the_claim_decides_the_service(
 
     // StartDeviceAuthorization, unsigned: served too, and from the state the register
     // call persisted in this same emulator.
-    let (status, started) = dispatch(
+    let (status, _error_type, started) = dispatch(
         &router,
         unsigned(
             &endpoint,
@@ -465,7 +471,7 @@ async fn authentication_decides_the_signature_and_the_claim_decides_the_service(
 
     // CreateToken, unsigned: served, and answered by the handler — the modelled error for
     // a grant nothing issued, not a refusal from the boundary.
-    let (status, refused) = dispatch(
+    let (status, _error_type, refused) = dispatch(
         &router,
         unsigned(
             &endpoint,
@@ -485,22 +491,24 @@ async fn authentication_decides_the_signature_and_the_claim_decides_the_service(
         "expected the modelled 400 for an unissued grant, got {status} with {refused}"
     );
     assert!(
-        error_shape(&refused).contains("InvalidGrantException"),
-        "expected InvalidGrantException, got {refused}"
+        refused["error"].as_str() == Some("invalid_grant"),
+        "expected the invalid-grant refusal of the handler, got {refused}"
     );
 
     // CreateTokenWithIAM on the same nameless endpoint: the route is claimed, so the
     // refusal comes from the authenticator the model's `sigv4` scheme requires — never
     // the router's `UnknownService`.
-    let (status, denied) = dispatch(
+    let (status, error_type, denied) = dispatch(
         &router,
         unsigned(&endpoint, "POST", "/token?aws_iam=t", &json!({"grantType": "refresh_token"})),
     )
     .await;
     assert_claimed("CreateTokenWithIAM unsigned", status, &denied);
     assert!(
-        error_shape(&denied).contains(ACCESS_DENIED),
+        error_type
+            .as_deref()
+            .is_some_and(|named| named.contains(ACCESS_DENIED)),
         "expected the authenticator's {ACCESS_DENIED} for an unsigned CreateTokenWithIAM, got \
-         {status} with {denied}"
+         {status} with {denied} (x-amzn-errortype: {error_type:?})"
     );
 }

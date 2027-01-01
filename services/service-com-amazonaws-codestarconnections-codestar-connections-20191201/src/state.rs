@@ -959,13 +959,13 @@ pub const CREATE_CONNECTION_PROVIDER_REQUIRED_MESSAGE: &str =
 /// whether the ARN was never minted, names another account, region or partition, or named
 /// a connection a delete has since freed.
 ///
-/// A CONSTANT sentence with NO variable part: the recorded answer states that no
-/// connection matches the ARN the caller already holds and interpolates NOTHING from the
-/// request — not the ARN, not the account, not the connection id. The same sentence this
-/// API answers under the name it was renamed to
-/// (`crate`'s sibling `codeconnections` endpoint), which is what a client that branches on
-/// the text reads from either endpoint. The HOST and repository-link wordings beside it do
-/// name their ARN; that is their own recorded wording, not this one's.
+/// A FIXED sentence with no variable part at all: whatever the ARN was, the refusal reads
+/// `No connection exists with the ARN` (corpus `simparity-wire-aws-v1`, the `GetConnection`
+/// expectations of `codestar-connections-connection-error-paths` and
+/// `codestar-connections-connection-lifecycle-and-tags`). The ARN is a value the caller
+/// itself sent, and the service interpolates none of it — not the account field, not the
+/// region, not the resource id. The HOST and repository-link wordings beside it DO name their
+/// ARN; that is their own recorded wording, not this one's.
 ///
 /// One constant, so `GetConnection`, `DeleteConnection` and a tag operation addressing a
 /// connection word the refusal the same way.

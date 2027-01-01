@@ -194,7 +194,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // Removing the record removes the group's streams and their events with it.
+        // The large log objects of this group go FIRST, while the events their pointers address
+        // parts of are still held: a pointer the store would otherwise keep addresses a field of
+        // an event that is gone ([`crate::state::large_log_objects::Store::remove_group`]).
+        // Removing the group record then removes the group's streams and their events with it.
+        store
+            .large_log_objects
+            .remove_group(&input.log_group_name);
         store.log_groups.remove(&input.log_group_name);
 
         Ok(DeleteLogGroupOutput)

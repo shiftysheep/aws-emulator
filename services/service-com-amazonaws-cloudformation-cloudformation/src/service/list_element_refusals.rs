@@ -36,7 +36,7 @@
 //!
 //! The walk this module makes is also the ONE walk the other choice about a clause's value half
 //! is read out of — how much of a single value a clause quotes, which this model needs stated
-//! for the member it declares longer than the shared default
+//! for every member it declares longer than the shared default
 //! ([`super::quoted_submitted_values`]) — so a request is not read twice to answer two questions
 //! about the same violations.
 //!
@@ -72,10 +72,12 @@ type Collect = fn(&dyn ServerHttpProtocol, &RtRequest) -> Option<(Vec<Violation>
 macro_rules! collected_per_operation {
     ( $( $module:ident :: $operation:ident ),* $(,)? ) => {
         /// The collector for the operation `key` names, or `None` for one whose input
-        /// declares no list of scalar values — directly or inside a structure it nests (an
-        /// operation's deployment targets, its operation preferences) — since those are the
-        /// members a clause of this class can be about at all. An operation with no such list
-        /// has no list element to report a constraint at, so it is not read twice for nothing.
+        /// declares neither a list of scalar values — directly or inside a structure it nests
+        /// (an operation's deployment targets, its operation preferences) — nor a member a
+        /// caller SIZES, since those are the members a clause of either class can be about at
+        /// all. An operation with no such member has no list element to report a constraint
+        /// at and no value the shared ceiling would elide, so it is not read twice for
+        /// nothing.
         fn collector(key: &str) -> Option<Collect> {
             $(
                 if key == <crate::ops::$module::$operation<()> as Operation>::NAME {
@@ -89,11 +91,12 @@ macro_rules! collected_per_operation {
     };
 }
 
-// Every operation of this service whose input declares such a list, or the `TemplateURL` whose
-// refusal is quoted under this service's own ceiling ([`super::quoted_submitted_values`]). The
-// operation TYPE is named with a placeholder engine, because nothing here constructs one: only
-// the operation's name and its input schema are read, and both are associated constants of the
-// type.
+// Every operation of this service whose input declares such a list, or a member a caller SIZES
+// — a template or a stack policy submitted by value or by reference, an extension's package
+// location, a type policy document — whose refusal quotes the value whole
+// ([`super::quoted_submitted_values`]). The operation TYPE is named with a placeholder engine,
+// because nothing here constructs one: only the operation's name and its input schema are read,
+// and both are associated constants of the type.
 collected_per_operation!(
     continue_update_rollback::ContinueUpdateRollback,
     create_change_set::CreateChangeSet,
@@ -114,6 +117,9 @@ collected_per_operation!(
     list_stack_refactors::ListStackRefactors,
     list_stack_set_operation_results::ListStackSetOperationResults,
     list_stacks::ListStacks,
+    put_type_policy::PutTypePolicy,
+    register_type::RegisterType,
+    set_stack_policy::SetStackPolicy,
     update_generated_template::UpdateGeneratedTemplate,
     update_stack::UpdateStack,
     update_stack_instances::UpdateStackInstances,
@@ -148,8 +154,8 @@ fn stated_from_request<O: Operation>(
         .iter()
         .any(|violation| list_of_element(&violation.path).is_some())
     {
-        // ...except for the one member this model declares longer than the shared per-clause
-        // ceiling, whose own clause quotes the value whole
+        // ...except for a clause about a member this model declares longer than the shared
+        // per-clause ceiling, which quotes the value whole
         // ([`super::quoted_submitted_values`]) — the same sentence the framework words, over
         // the echo this walk collected.
         return super::quoted_submitted_values::stated(&violations)
@@ -304,9 +310,10 @@ pub fn stated(
 mod tests {
     use super::*;
 
-    /// RULE: an operation whose input declares a list of scalars or a template by REFERENCE is
-    /// collected, and one that declares neither is not — so no request is read twice for a
-    /// clause that cannot arise in it.
+    /// RULE: an operation whose input declares a list of scalars, or a member a caller sizes —
+    /// a template or a stack policy submitted by value or by reference, an extension's package
+    /// location, a type policy document — is collected, and one that declares neither is not —
+    /// so no request is read twice for a clause that cannot arise in it.
     #[test]
     fn the_operations_collected_are_the_ones_with_a_list_input() {
         for key in [
@@ -316,6 +323,9 @@ mod tests {
             "DeleteStack",
             "ValidateTemplate",
             "GetTemplateSummary",
+            "SetStackPolicy",
+            "RegisterType",
+            "PutTypePolicy",
         ] {
             assert!(
                 collector(key).is_some(),

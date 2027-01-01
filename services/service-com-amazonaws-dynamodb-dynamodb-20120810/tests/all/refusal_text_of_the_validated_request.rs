@@ -703,7 +703,7 @@ async fn a_batched_write_states_each_request_map_constraint_where_it_belongs() {
     describe_when_active(&router, "the batched table", "RefusalTextBatched").await;
 
     // The KEY half: a key that names no table, over the ways a key can fail to name one. The
-    // clause quotes the map as the JSON the request carried, whichever key was refused.
+    // clause quotes the map in the request-model rendering, whichever key was refused.
     for (case, key) in [
         ("a key below the form's floor", "ab".to_string()),
         ("a key the form's pattern excludes", "bad name!".to_string()),
@@ -712,15 +712,16 @@ async fn a_batched_write_states_each_request_map_constraint_where_it_belongs() {
             format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/RefusalTextBatched/index/by-pk"),
         ),
     ] {
+        let request_items =
+            json!({key.clone(): [{"PutRequest": {"Item": {"pk": {"S": "k0"}}}}]});
         let stated = refusal(
             &router,
             case,
             "BatchWriteItem",
-            json!({"RequestItems": {key.clone(): [{"PutRequest": {"Item": {"pk": {"S": "k0"}}}}]}}),
+            json!({"RequestItems": request_items.clone()}),
         )
         .await;
-        let quoted = json!({key.clone(): [{"PutRequest": {"Item": {"pk": {"S": "k0"}}}}]})
-            .to_string();
+        let quoted = crate::coral_value_rendering::write_request_items(&request_items);
         let expected = validation_envelope(&[format!(
             "Value '{quoted}' at 'requestItems' failed to satisfy constraint: Map keys must \
              satisfy constraint: [Member must have length less than or equal to 255, Member must \

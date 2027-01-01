@@ -16,8 +16,9 @@ use std::time::Duration;
 /// file systems this suite's harness mints and reach that harness through it, the snapshot
 /// suite, which takes its snapshots of the volumes those file systems are created with, the
 /// data-repository-task suite, which runs its tasks on them, the VPC-tenancy suite, which
-/// places them in the VPCs that admit a file system at all, and the request-id suite, which
-/// tags and reads back the file systems the harness mints.
+/// places them in the VPCs that admit a file system at all, the request-id suite, which
+/// tags and reads back the file systems the harness mints, and the file-cache suite, which
+/// places its caches in the same account's subnets.
 ///
 /// Declared here rather than in `tests/all.rs`, which the merge gate refuses a fix that
 /// edits: a file under `tests/all/<suite>/` is declared by its own parent module, so this is
@@ -26,6 +27,8 @@ use std::time::Duration;
 mod audited_request_ids;
 #[path = "file_system_lifecycle/data_repository_tasks.rs"]
 mod data_repository_tasks;
+#[path = "file_system_lifecycle/file_caches.rs"]
+mod file_caches;
 #[path = "file_system_lifecycle/ontap_cluster_peers.rs"]
 mod ontap_cluster_peers;
 #[path = "file_system_lifecycle/ontap_policies.rs"]

@@ -662,10 +662,12 @@ fn filter(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), Execu
 
 /// `parse`: extract ephemeral fields out of a field's text.
 ///
-/// Two forms, both of which the language documents: a regular expression whose NAMED capture
-/// groups name the fields, and a glob pattern whose `*`s are named by the `as` clause in the
-/// order they appear. The fields it creates are columns of the result ([`declare_fields`]), so
-/// a pipeline that parses and projects nothing further reports what it parsed.
+/// Three forms, all of which the language documents: a regular expression whose NAMED capture
+/// groups name the fields, a glob pattern whose `*`s are named by the `as` clause in the order
+/// they appear, and the `csv` keyword, which reads the field's text as one row of
+/// comma-separated values and names its columns in order ([`parsed_csv_columns`]). The fields it
+/// creates are columns of the result ([`declare_fields`]), so a pipeline that parses and
+/// projects nothing further reports what it parsed.
 fn parse_stage(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), ExecutionFailure> {
     let (text, aliases) = split_alias_list(arguments);
     let source = text
@@ -678,6 +680,11 @@ fn parse_stage(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), 
         .strip_prefix(source.as_str())
         .unwrap_or(&text)
         .trim();
+    // `parse <field> csv as <names>` reads the field's text as a ROW rather than matching a
+    // pattern against it, so the columns are assigned where the row is read.
+    if rest.eq_ignore_ascii_case(CSV) {
+        return parse_csv(rows, &source, aliases, budget);
+    }
     let pattern = if let Some(literal) = rest.strip_prefix('/') {
         expression::compile_pattern(literal.trim_end_matches('/'))
             .map_err(ExecutionFailure::new)?
@@ -722,6 +729,72 @@ fn parse_stage(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), 
     // reports them.
     declare_fields(rows, names);
     Ok(())
+}
+
+/// The keyword a `parse` command reads its field as a row of comma-separated values with,
+/// lowercased the way every keyword of a command is matched.
+const CSV: &str = "csv";
+
+/// `parse <field> csv as <names>`: read each record's `field` as ONE row of comma-separated
+/// values and put its columns on the record under the names the `as` clause gives, in order.
+///
+/// The columns are assigned POSITIONALLY: the first column goes under the first name, the second
+/// under the second, and a row holding more columns than the command names leaves the extra ones
+/// unnamed and so unreported. A column the row writes as EMPTY is the empty text it is — a value
+/// the record carries — while a name the row has no column for at all gets no field, the rule
+/// every other command that defines a field follows. A row of ONE value is one column, so a
+/// standalone value goes under the first name.
+///
+/// The row is read by the CSV reader this crate already reads a lookup table's body with, so
+/// quoting is read as CSV defines it: a quoted column carries the separator and the quotes
+/// around it are no part of the value.
+fn parse_csv(
+    rows: &mut Rows,
+    source: &str,
+    names: Vec<String>,
+    budget: &Budget,
+) -> Result<(), ExecutionFailure> {
+    if names.is_empty() {
+        return Err(ExecutionFailure::new(
+            "a csv parse names the fields its columns are read into",
+        ));
+    }
+    for record in &mut rows.records {
+        // Reading one record's row is work the run pays for, whether or not it holds columns.
+        if !budget.tick() {
+            break;
+        }
+        let Some(subject) = record.get(source).map(ToString::to_string) else {
+            continue;
+        };
+        for (name, column) in names.iter().zip(parsed_csv_columns(&subject)) {
+            store(record, name, column, budget);
+        }
+    }
+    // The fields this stage extracted are fields of the records it produced, so the result
+    // reports them.
+    declare_fields(rows, names);
+    Ok(())
+}
+
+/// The columns one row of comma-separated values holds, in order — nothing at all for text that
+/// is no CSV row.
+///
+/// One line is one row: text carrying a newline is read as the row its FIRST line writes, because
+/// a log event's field is one row of values and not a document of several.
+fn parsed_csv_columns(text: &str) -> Vec<String> {
+    let mut reader = ::csv::ReaderBuilder::new()
+        .has_headers(false)
+        // A row holds whatever number of columns it was written with, so a row shorter or
+        // longer than another is read rather than refused.
+        .flexible(true)
+        .from_reader(text.as_bytes());
+    reader
+        .records()
+        .next()
+        .and_then(Result::ok)
+        .map(|row| row.iter().map(ToString::to_string).collect())
+        .unwrap_or_default()
 }
 
 /// The regular expression one glob pattern stands for: every `*` captures the text it
@@ -872,9 +945,36 @@ fn stats(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), Execut
     // thing the command computes.
     let mut aggregates: Vec<Aggregate> = Vec::new();
     let mut computed: Vec<(String, Expr)> = Vec::new();
+    // The columns the items name, in the order the command writes them.
+    let mut item_columns: Vec<String> = Vec::new();
+    // The RANKINGS the command writes, each keeping the values the most records carry.
+    let mut rankings: Vec<Ranking> = Vec::new();
+    // The keys a RANKING groups the records by, which stand before the keys a `by` clause names.
+    let mut ranked_keys: Vec<(String, Grouping)> = Vec::new();
     for item in split_items(&aggregate_text) {
         let (text, alias) = split_alias(&item);
         let expression = expression::parse(&text).map_err(ExecutionFailure::new)?;
+        // An item that RANKS the values of a field is read as the GROUPING it is: a ranking
+        // answers the values the records carry most often, which is a group per value and how
+        // many records fall in it, rather than one value computed over a group.
+        if let Some(ranking) = ranking_call(&expression) {
+            let column = alias.unwrap_or_else(|| reported_name(&expression, &text));
+            // The field is a key of the aggregation and the item's own column is how many
+            // records each of its groups holds.
+            ranked_keys.push((ranking.field.clone(), Grouping::Value(ranking.over)));
+            computed.push((column.clone(), Expr::Field(aggregate_field(aggregates.len()))));
+            aggregates.push(Aggregate {
+                function: expression::AggregateFunction::Count,
+                over: None,
+            });
+            rankings.push(Ranking {
+                key: ranking.field,
+                column: column.clone(),
+                keep: ranking.keep,
+            });
+            item_columns.push(column);
+            continue;
+        }
         let called = aggregates.len();
         // An item is an EXPRESSION over aggregates — `count(*)` itself, and equally
         // `max(toMillis(@timestamp)) - <instant>` — so each aggregate call inside it is read
@@ -885,10 +985,9 @@ fn stats(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), Execut
                 "{text} is not an aggregate of the query language"
             )));
         }
-        computed.push((
-            alias.unwrap_or_else(|| reported_name(&expression, &text)),
-            over_aggregates,
-        ));
+        let column = alias.unwrap_or_else(|| reported_name(&expression, &text));
+        computed.push((column.clone(), over_aggregates));
+        item_columns.push(column);
     }
     if aggregates.is_empty() {
         return Err(ExecutionFailure::new(
@@ -903,7 +1002,7 @@ fn stats(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), Execut
         )));
     }
 
-    let mut groupings: Vec<(String, Grouping)> = Vec::new();
+    let mut groupings: Vec<(String, Grouping)> = ranked_keys;
     for item in group_text.iter().flat_map(|text| split_items(text)) {
         let (text, alias) = split_alias(&item);
         let expression = expression::parse(&text).map_err(ExecutionFailure::new)?;
@@ -966,7 +1065,7 @@ fn stats(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), Execut
     }
 
     let mut columns: Vec<String> = groupings.iter().map(|(name, _)| name.clone()).collect();
-    columns.extend(computed.iter().map(|(name, _)| name.clone()));
+    columns.extend(item_columns);
     rows.records = groups
         .into_iter()
         .map(|(key, collected)| {
@@ -1015,9 +1114,86 @@ fn stats(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), Execut
             record
         })
         .collect();
+    // A RANKING keeps the values the most records carry: a record carrying NO value under the
+    // ranked field has no value to be ranked, so the group those records form is no value of the
+    // ranking; the rest are ordered by the count the ranking's own column carries, the most
+    // first, and only that many of them are reported.
+    for ranking in &rankings {
+        rows.records
+            .retain(|record| record.get(&ranking.key).is_some());
+        rows.records.sort_by(|left, right| {
+            counted(right, &ranking.column).total_cmp(&counted(left, &ranking.column))
+        });
+        rows.records.truncate(ranking.keep);
+    }
     rows.columns = Some(columns);
     rows.aggregated = true;
     Ok(())
+}
+
+/// One RANKING a `stats` command writes: the column carrying the value each group stands for,
+/// the column carrying how many records carry it, and how many of the values the command keeps.
+#[derive(Debug, Clone)]
+struct Ranking {
+    /// The column the ranked value stands under, which is the field the ranking groups by.
+    key: String,
+    /// The column the count stands under.
+    column: String,
+    /// How many values are reported.
+    keep: usize,
+}
+
+/// The count `record` carries under `column`, and zero where it carries none — the figure a
+/// ranking orders its groups by.
+fn counted(record: &Record, column: &str) -> f64 {
+    record
+        .get(column)
+        .and_then(expression::number_of)
+        .unwrap_or_default()
+}
+
+/// What one `stats` item RANKS: the expression the records are grouped by, the name that grouping
+/// is reported under, and how many of its values the ranking keeps.
+#[derive(Debug, Clone)]
+struct RankedField {
+    /// The expression the records are grouped by.
+    over: Expr,
+    /// The name that grouping is reported under.
+    field: String,
+    /// How many of its values the ranking keeps.
+    keep: usize,
+}
+
+/// Read `expression` as a `stats` item that RANKS a field's values, or `None` for one that
+/// computes a value over the group instead.
+///
+/// A ranking is written over the field it ranks and how many of its values it answers, in either
+/// order (`topk(2, verb)`, `topk(verb, 2)`): the count is a number of the query string and the
+/// field is read off the records, so which argument is which follows from what each one is. A
+/// call that names no count answers [`expression::DEFAULT_TOP_RANKED_VALUES`] of them.
+fn ranking_call(expression: &Expr) -> Option<RankedField> {
+    let Expr::Call { name, args, .. } = expression else {
+        return None;
+    };
+    if !expression::AggregateFunction::parse(name)?.is_top_ranked() {
+        return None;
+    }
+    let over = args
+        .iter()
+        .find(|argument| literal_number(argument).is_none())
+        .cloned()?;
+    let field = match &over {
+        Expr::Field(field) => field.clone(),
+        _ => return None,
+    };
+    let keep = args
+        .iter()
+        .find_map(literal_number)
+        .filter(|count| *count >= 1.0)
+        .map_or(expression::DEFAULT_TOP_RANKED_VALUES, |count| {
+            (count as usize).min(MAX_GROUPS)
+        });
+    Some(RankedField { over, field, keep })
 }
 
 /// `expression` with every aggregate CALL inside it replaced by a reference to the field that
@@ -1122,13 +1298,17 @@ fn reported_name(expression: &Expr, text: &str) -> String {
 
 /// `pattern`: group the records by the SHAPE of a field's text, which is what that command
 /// finds ("automatically cluster your log data into patterns"). Each group reports the
-/// pattern, how many records carry it and what share of the records that is.
+/// pattern, the tokens it is made up of, how many records carry it and what share of the
+/// records that is.
 ///
 /// A record carrying no value under the clustered field has no shape to be clustered by, so
 /// it joins no pattern — the rule an aggregation's grouping follows as well
 /// ([`Grouping::key`]). The share a pattern reports is still of the records ANALYSED —
 /// `@ratio` is "the ratio of events that match the pattern compared to the total number of
 /// events analyzed" — so a record that joined no pattern counts in that total.
+///
+/// The shape is taken from the CLUSTERED FIELD alone, so a `pattern` over a field a `parse`
+/// extracted clusters that field's text and nothing the record carries around it.
 fn pattern(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), ExecutionFailure> {
     let field = split_items(arguments)
         .into_iter()
@@ -1137,7 +1317,7 @@ fn pattern(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), Exec
         .filter(|field| !field.is_empty())
         .unwrap_or_else(|| FIELD_MESSAGE.to_string());
     let total = rows.records.len();
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut clusters: BTreeMap<String, Cluster> = BTreeMap::new();
     for record in &rows.records {
         if !budget.tick() {
             break;
@@ -1145,22 +1325,40 @@ fn pattern(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), Exec
         let Some(text) = record.get(&field) else {
             continue;
         };
-        *counts.entry(message_pattern(text)).or_default() += 1;
-        if counts.len() > MAX_GROUPS {
+        let (shape, varying) = message_shape(text);
+        let cluster = clusters.entry(shape).or_default();
+        cluster.count += 1;
+        // What the varying tokens of this record held is what the pattern's own tokens report
+        // the values found for ([`Cluster::enumerations`]).
+        for (at, value) in varying.into_iter().enumerate() {
+            if cluster.enumerations.len() <= at {
+                cluster.enumerations.push(BTreeMap::new());
+            }
+            if let Some(found) = cluster.enumerations.get_mut(at) {
+                if found.len() < MAX_TOKEN_VALUES || found.contains_key(&value) {
+                    if !budget.store(value.len()) {
+                        break;
+                    }
+                    *found.entry(value).or_default() += 1;
+                }
+            }
+        }
+        if clusters.len() > MAX_GROUPS {
             return Err(ExecutionFailure::new(format!(
                 "a pattern command clusters the records into at most {MAX_GROUPS} patterns"
             )));
         }
     }
-    rows.records = counts
+    rows.records = clusters
         .into_iter()
-        .map(|(pattern, count)| {
+        .map(|(pattern, cluster)| {
             let mut record = Record::default();
+            store(&mut record, FIELD_TOKENS, cluster.tokens(&pattern), budget);
             store(&mut record, FIELD_PATTERN, pattern, budget);
             store(
                 &mut record,
                 FIELD_SAMPLE_COUNT,
-                expression::render_number(count as f64),
+                expression::render_number(cluster.count as f64),
                 budget,
             );
             store(
@@ -1169,7 +1367,7 @@ fn pattern(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), Exec
                 expression::render_number(if total == 0 {
                     0.0
                 } else {
-                    count as f64 / total as f64
+                    cluster.count as f64 / total as f64
                 }),
                 budget,
             );
@@ -1177,7 +1375,7 @@ fn pattern(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), Exec
         })
         .collect();
     rows.columns = Some(
-        [FIELD_PATTERN, FIELD_SAMPLE_COUNT, FIELD_RATIO]
+        [FIELD_PATTERN, FIELD_SAMPLE_COUNT, FIELD_RATIO, FIELD_TOKENS]
             .iter()
             .map(|column| (*column).to_string())
             .collect(),
@@ -1186,8 +1384,103 @@ fn pattern(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), Exec
     Ok(())
 }
 
+/// What one CLUSTER of a `pattern` command holds: how many records share its shape, and the
+/// values their VARYING tokens were found with.
+#[derive(Debug, Default)]
+struct Cluster {
+    /// How many records carry this shape.
+    count: usize,
+    /// One entry per varying token of the shape, in the order the shape writes them, each
+    /// carrying the values found at that token and how many times each was found — which is what
+    /// the pattern's tokens report ("Contains the values found for a dynamic token, and the
+    /// number of times each value was found").
+    enumerations: Vec<BTreeMap<String, usize>>,
+}
+
+impl Cluster {
+    /// The TOKENS this cluster's shape is made up of, as the JSON list a row reports them in:
+    /// one entry per piece of the shape, the pieces that VARY carrying the placeholder, their
+    /// place among the varying tokens — "the dynamic token that appears first has a value of 1" —
+    /// and the values found for them, and the pieces every record SHARES carrying the text they
+    /// share. Writing the tokens' text out in order reproduces the pattern.
+    fn tokens(&self, pattern: &str) -> String {
+        let mut tokens: Vec<::serde_json::Value> = Vec::new();
+        let mut shared = String::new();
+        let mut varying = 0usize;
+        for (index, piece) in pattern.split(' ').enumerate() {
+            if index > 0 {
+                shared.push(' ');
+            }
+            if piece != PATTERN_PLACEHOLDER {
+                shared.push_str(piece);
+                continue;
+            }
+            if !shared.is_empty() {
+                tokens.push(token(false, std::mem::take(&mut shared), 0, None));
+            }
+            varying += 1;
+            tokens.push(token(
+                true,
+                PATTERN_PLACEHOLDER.to_string(),
+                varying,
+                self.enumerations.get(varying - 1),
+            ));
+        }
+        if !shared.is_empty() {
+            tokens.push(token(false, shared, 0, None));
+        }
+        ::serde_json::Value::Array(tokens).to_string()
+    }
+}
+
+/// ONE token of a pattern, as the JSON object a row reports it as: whether it is one of the
+/// pieces that VARY, the text it stands for, where it stands among the varying tokens (zero for
+/// a piece every record shares, which is no varying token) and the values found for it.
+fn token(
+    dynamic: bool,
+    text: String,
+    position: usize,
+    found: Option<&BTreeMap<String, usize>>,
+) -> ::serde_json::Value {
+    let mut enumerations = ::serde_json::Map::new();
+    for (value, seen) in found.into_iter().flatten() {
+        enumerations.insert(
+            value.clone(),
+            ::serde_json::Value::Number((*seen as u64).into()),
+        );
+    }
+    ::serde_json::json!({
+        TOKEN_POSITION_MEMBER: position,
+        TOKEN_IS_DYNAMIC_MEMBER: dynamic,
+        TOKEN_STRING_MEMBER: text,
+        TOKEN_ENUMERATIONS_MEMBER: ::serde_json::Value::Object(enumerations),
+    })
+}
+
+/// The member one reported token carries the answer to "whether this is a dynamic token" in.
+const TOKEN_IS_DYNAMIC_MEMBER: &str = "isDynamic";
+
+/// The member it carries "the string represented by this token" in.
+const TOKEN_STRING_MEMBER: &str = "tokenString";
+
+/// The member it carries "where in the pattern that this token appears, related to other
+/// dynamic tokens" in.
+const TOKEN_POSITION_MEMBER: &str = "dynamicTokenPosition";
+
+/// The member it carries "the values found for a dynamic token, and the number of times each
+/// value was found" in.
+const TOKEN_ENUMERATIONS_MEMBER: &str = "enumerations";
+
+/// THE EMULATOR'S OWN CEILING on how many distinct values ONE token of a pattern reports: the
+/// values come from the records, so a token standing for a value that is different in every
+/// record would otherwise hold one entry per record.
+const MAX_TOKEN_VALUES: usize = 100;
+
 /// The shared shape a `pattern` group reports.
 const FIELD_PATTERN: &str = "@pattern";
+
+/// The tokens that shape is made up of, as the JSON list of them ([`Cluster::tokens`]).
+const FIELD_TOKENS: &str = "@tokens";
 
 /// How many records of the group carry that shape.
 const FIELD_SAMPLE_COUNT: &str = "@sampleCount";
@@ -1419,20 +1712,23 @@ fn change(now: usize, before: usize) -> String {
 }
 
 /// The shape of one message: the text it shares with the messages of its cluster, with every
-/// token that VARIES — a number, or a token carrying one — replaced by a placeholder.
-fn message_pattern(text: &str) -> String {
+/// token that VARIES — a number, or a token carrying one — replaced by a placeholder, beside the
+/// values those varying tokens held in THIS message, in the order the shape writes them.
+fn message_shape(text: &str) -> (String, Vec<String>) {
     let mut pattern = String::new();
+    let mut varying: Vec<String> = Vec::new();
     for token in text.split_whitespace() {
         if !pattern.is_empty() {
             pattern.push(' ');
         }
         if token.chars().any(char::is_numeric) {
             pattern.push_str(PATTERN_PLACEHOLDER);
+            varying.push(token.to_string());
         } else {
             pattern.push_str(token);
         }
     }
-    pattern
+    (pattern, varying)
 }
 
 /// `sort`: order the records by the keys the stage names.
@@ -1996,6 +2292,12 @@ impl Aggregate {
             return None;
         };
         let function = expression::AggregateFunction::parse(name)?;
+        // A ranking is no aggregate of a group: it is read as the GROUPING it is, where the
+        // command's items are read ([`collecting_call`]), so a call to one standing anywhere
+        // else inside an item computes nothing.
+        if function.is_top_ranked() {
+            return None;
+        }
         let over = args.first().cloned();
         if over.is_none()
             && !(*wildcard || matches!(function, expression::AggregateFunction::Count))
@@ -2035,33 +2337,32 @@ fn literal_number(expression: &Expr) -> Option<f64> {
 enum Grouping {
     /// An expression evaluated per record, whose value is the key.
     Value(Expr),
-    /// `bin(<width>)` / `span(<field>, <width>)`: the record's timestamp truncated to a whole
-    /// multiple of the width, which is what puts the records of one span of time into one
-    /// group.
+    /// `bin(<period>)` / `span(<field>, <period>)`: the record's timestamp bucketed by that
+    /// period, which is what puts the records of one span of time into one group.
     Bin {
         /// The timestamp field the span is taken over.
         field: String,
-        /// The span's width, in milliseconds.
-        width: i64,
+        /// The period one bucket spans.
+        span: expression::Period,
     },
 }
 
 impl Grouping {
     /// Read one parsed expression as a grouping key.
     ///
-    /// A span is written with its width alone (`bin(5m)`) or with the field it is taken over
-    /// and then the width (`span(@timestamp, 1m)`), so the WIDTH is whichever argument is
-    /// written as a span of time and the field is whichever one names a field.
+    /// A span is written with its period alone (`bin(5m)`) or with the field it is taken over
+    /// and then the period (`span(@timestamp, 1m)`), so the PERIOD is whichever argument is
+    /// written as one and the field is whichever one names a field.
     fn read(expression: &Expr) -> Result<Self, ExecutionFailure> {
         if let Expr::Call { name, args, .. } = expression {
             if name == BIN || name == SPAN {
-                // The field and the width are read the ONE way a span call is read
+                // The field and the period are read the ONE way a span call is read
                 // ([`expression::span_arguments`]), so grouping by a span and computing one
                 // over a single record read the same call alike.
-                let (field, width) = expression::span_arguments(args).ok_or_else(|| {
+                let (field, span) = expression::span_arguments(args).ok_or_else(|| {
                     ExecutionFailure::new("a bin groups by a span of time, such as bin(5m)")
                 })?;
-                return Ok(Self::Bin { field, width });
+                return Ok(Self::Bin { field, span });
             }
         }
         Ok(Self::Value(expression.clone()))
@@ -2077,12 +2378,12 @@ impl Grouping {
                 Value::Null => None,
                 value => Some(value.rendered()),
             },
-            Self::Bin { field, width } => {
+            Self::Bin { field, span } => {
                 // A record whose timestamp field is absent, or carries text that is no
                 // instant, has no instant to be grouped by — so it carries no value for this
                 // key rather than the instant the epoch stands at. The span is read the ONE
                 // way an expression reads one ([`expression::span_bucket`]).
-                expression::span_bucket(record, field, *width).map(super::format_timestamp)
+                expression::span_bucket(record, field, *span).map(super::format_timestamp)
             }
         }
     }

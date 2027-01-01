@@ -15,6 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
+pub mod build_uploads;
 pub mod fleet_events;
 pub mod game_server_groups;
 pub mod instance_limits;
@@ -23,9 +24,11 @@ pub mod matchmaking;
 pub mod matchmaking_events;
 pub mod selector_refusal;
 pub mod session_search;
+pub mod storage_location_access;
 pub mod storage_location_trust;
 pub mod upload_session;
 
+pub use build_uploads::*;
 pub use fleet_events::*;
 pub use game_server_groups::*;
 pub use instance_limits::*;
@@ -33,6 +36,7 @@ pub use managed_locations::*;
 pub use matchmaking::*;
 pub use matchmaking_events::*;
 pub use selector_refusal::*;
+pub use storage_location_access::*;
 pub use storage_location_trust::*;
 
 use crate::ops::types::{
@@ -2523,10 +2527,14 @@ fn service_owned_buckets(
 /// where they are.
 ///
 /// `Build$Status`: "`READY` -- the game build has been successfully uploaded", so a location
-/// holding nothing is a build whose files nobody has uploaded. The CURRENT object at the
-/// location's key, so a key whose object has been deleted again reads as absent, exactly as
-/// a `GetObject` of it would — and its size is the size that `GetObject` would answer with,
-/// which is what the build reports as `SizeOnDisk` once it is `READY`.
+/// holding nothing is a build whose files nobody has uploaded. The object the location
+/// ADDRESSES: the version its `ObjectVersion` names — "use this parameter to specify a
+/// specific version of the file[;] if not set, the latest version of the file is retrieved" —
+/// and the key's current object when it names none, so a key whose object has been deleted
+/// again reads as absent, exactly as a `GetObject` of it would. Its size is the size that
+/// `GetObject` would answer with, which is what the build reports as `SizeOnDisk` once it is
+/// `READY` — so a build pinned to a version reports that version's bytes however often the key
+/// is overwritten afterwards.
 ///
 /// The same LOCK ORDER as [`provision_build_upload_bucket`], and a pure read of that store.
 pub fn build_files_size<Eng: Send + Sync + 'static>(
@@ -2538,7 +2546,9 @@ pub fn build_files_size<Eng: Send + Sync + 'static>(
     };
     let state = ::service_com_amazonaws_s3_amazons3::state::service_state(engine)?;
     let store = state.lock();
-    let object = store.bucket(bucket)?.object(key)?;
+    let object = store
+        .bucket(bucket)?
+        .addressed_object(key, location.object_version.as_deref())?;
     Some(i64::try_from(object.body.len()).unwrap_or(i64::MAX))
 }
 

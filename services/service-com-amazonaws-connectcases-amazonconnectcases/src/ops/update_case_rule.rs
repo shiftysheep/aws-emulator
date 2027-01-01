@@ -233,12 +233,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let unknown =
             domain.unknown_field_ids(referenced_fields.iter().map(::std::string::String::as_str));
         if !unknown.is_empty() {
-            return Err(UpdateCaseRuleErrorModeled::ValidationException(
-                // `rule` is the input member the references rode in, which the
-                // refusal attributes them to.
-                crate::state::unknown_fields_in("rule", &unknown),
-            )
-            .into());
+            // `rule` is the input member the references rode in, which the
+            // refusal attributes them to, and the options the rule names on a
+            // field that does not exist cannot exist either. An update carrying
+            // no rule references no field, so this is only reached with one.
+            let refused = match input.rule.as_ref() {
+                Some(rule) => crate::state::unresolvable_case_rule_rule("rule", rule, &unknown),
+                None => crate::state::unknown_fields_in("rule", &unknown),
+            };
+            return Err(UpdateCaseRuleErrorModeled::ValidationException(refused).into());
         }
 
         // Only the members the request carries are written: a member the request

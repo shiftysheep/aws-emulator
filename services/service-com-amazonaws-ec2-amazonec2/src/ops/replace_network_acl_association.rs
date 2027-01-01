@@ -183,19 +183,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let network_acl_vpc_id = network_acl.vpc_id.clone();
 
         // "Changes which network ACL a subnet is associated with": a network ACL controls
-        // the traffic of ONE VPC (`NetworkAcl$VpcId`), so a subnet can only be associated
-        // with an ACL of the VPC the subnet is in — the rules would otherwise govern a
-        // network the subnet is not part of. `AssociateRouteTable` refuses the same
-        // cross-VPC pairing for a route table, in the same words.
+        // the traffic of ONE VPC (`NetworkAcl$VpcId`), so a subnet can only be associated with
+        // an ACL of the VPC the subnet is in — the rules would otherwise govern a network the
+        // subnet is not part of. EC2 states that pair in the sentence it words a cross-network
+        // pair with ([`crate::state::network_acl_subnet_network_mismatch`]), naming the ACL the
+        // request asked for and the subnet the association binds.
         let subnet_vpc_id = store
             .subnets
             .get(&subnet_id)
             .and_then(|subnet| subnet.vpc_id.clone());
         if subnet_vpc_id != network_acl_vpc_id {
-            return Err(state::invalid_parameter_value(format!(
-                "network acl {network_acl_id} and subnet {subnet_id} \
-                 belong to different networks"
-            )));
+            return Err(state::network_acl_subnet_network_mismatch(
+                network_acl_id,
+                &subnet_id,
+            ));
         }
 
         // The request is one that would have succeeded, so a dry run stops HERE: "If you

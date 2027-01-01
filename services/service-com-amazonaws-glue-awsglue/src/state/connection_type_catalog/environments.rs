@@ -224,13 +224,19 @@ pub const EXPORTING_WAREHOUSE_ENVIRONMENTS: &[EnvironmentProfile] = &[
 /// location is the warehouse's to write and the query reads it, so a create that names none is
 /// served by the connector's own default rather than refused, which is what makes the property
 /// optional. The catalog records the POSITION it presents each of these at, which is what a
-/// client renders this environment's own form in ([`PropertySpec::at_position`]).
+/// client renders this environment's own form in ([`PropertySpec::at_position`]). The engine a
+/// warehouse runs and the scale it reads a decimal at are published here too, because they are
+/// the parameters of the connector that queries a RELATIONAL ENGINE and an exporting warehouse
+/// is one ([`FEDERATED_DATABASE_QUERY_PROPERTIES`] publishes them for the engines read without
+/// an export).
 pub const EXPORTED_QUERY_SPILL_PROPERTIES: &[PropertySpec] = &[
     SPILL_KMS_KEY_ID,
     SPILL_ENCRYPTION_SWITCH,
     SPILL_BUCKET,
     SPILL_PREFIX,
     EXPORT_BUCKET.at_position(5),
+    DATABASE_VERSION.at_position(6),
+    DEFAULT_SCALE.at_position(7),
 ];
 
 /// The location an EXPORTING warehouse writes a queried result set to; see
@@ -335,12 +341,8 @@ const FEDERATED_DATABASE_QUERY_PROPERTIES: &[PropertySpec] = &[
     SPILL_ENCRYPTION_SWITCH,
     SPILL_BUCKET,
     SPILL_PREFIX,
-    PropertySpec::new("database_version", "Database version")
-        .documented()
-        .at_position(5),
-    PropertySpec::new("default_scale", "Default scale")
-        .documented()
-        .at_position(6),
+    DATABASE_VERSION.at_position(5),
+    DEFAULT_SCALE.at_position(6),
     PropertySpec::new(
         "is_fips_enabled",
         "Whether the connector calls the FIPS 140-3 validated endpoints of the services it \
@@ -351,6 +353,27 @@ const FEDERATED_DATABASE_QUERY_PROPERTIES: &[PropertySpec] = &[
     .admitting(FIPS_CHOICES)
     .defaulting_to("false"),
 ];
+
+/// The version of the engine the connector is reading, as the catalog publishes the descriptor;
+/// see [`FEDERATED_DATABASE_QUERY_PROPERTIES`]. RECORDED catalog text, and recorded as a value a
+/// later update may rewrite — the engine a connection reads is upgraded without the connection
+/// being created again.
+const DATABASE_VERSION: PropertySpec = PropertySpec::new(
+    "database_version",
+    "The database version being used for this connection",
+)
+.documented()
+.updatable_after_creation();
+
+/// The scale a decimal value with none of its own is read at; see
+/// [`FEDERATED_DATABASE_QUERY_PROPERTIES`]. RECORDED catalog text: what a scale IS, stated the
+/// way the catalog states it.
+const DEFAULT_SCALE: PropertySpec = PropertySpec::new(
+    "default_scale",
+    "Default value for scale of type Numeric, representing the decimal digits in the fractional \
+     part, to the right of the decimal point.",
+)
+.documented();
 
 /// The two values the FIPS switch admits, in the order the catalog publishes them: the switch
 /// is published with the literal it is left at first and the one that turns it on after it,

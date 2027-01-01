@@ -209,10 +209,10 @@ fn infrastructure_read_sentence(arn: &str) -> String {
     arn_sentence(arn)
 }
 
-/// The DISTRIBUTION configuration's own read quotes the ARN alone too: the sentence a read
-/// whose whole subject is one configuration's ARN carries, whichever family it belongs to.
+/// The DISTRIBUTION configuration's own read names the kind its ARN identifies, as every
+/// other route that resolves one of them reports it.
 fn distribution_read_sentence(arn: &str) -> String {
-    arn_sentence(arn)
+    kind_sentence("DistributionConfiguration", arn)
 }
 
 const DISTRIBUTION: Family = Family {

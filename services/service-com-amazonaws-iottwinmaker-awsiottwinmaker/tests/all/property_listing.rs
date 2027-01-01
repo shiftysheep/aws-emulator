@@ -437,11 +437,17 @@ async fn a_row_agrees_with_the_other_readers_of_the_property() {
 
     // The definition of an INHERITED property is the component type's own —
     // whichever type on the chain declared it — except for `isInherited`, which
-    // describes the READER's relationship to the definition: a component that
-    // never declared the property reports it inherited, while the component type
-    // that declared it reports its own definition.
-    let definitions: Vec<(&str, &str)> = vec![("Tag", BASE), ("Serial", BASE), ("Pressure", DERIVED)];
-    for (property_name, component_type_id) in definitions {
+    // describes where the definition reaches the READER from: a definition a
+    // parent of the instantiated type declares reaches the component through
+    // that type's `extendsFrom` chain and is reported inherited, while one the
+    // instantiated type declares itself is its own on the component exactly as
+    // it is on the component type that declared it.
+    let definitions: Vec<(&str, &str, bool)> = vec![
+        ("Tag", BASE, true),
+        ("Serial", BASE, true),
+        ("Pressure", DERIVED, false),
+    ];
+    for (property_name, component_type_id, component_inherits) in definitions {
         let read = emulator
             .get_component_type(WORKSPACE, component_type_id)
             .await;
@@ -460,9 +466,10 @@ async fn a_row_agrees_with_the_other_readers_of_the_property() {
                 listed_definition["isInherited"].as_bool(),
                 declared_definition["isInherited"].as_bool(),
             ),
-            (Some(true), Some(false)),
-            "case {property_name:?}: the component inherits this definition and the component \
-             type declares it, got {row:?} and {declared_definition:?}"
+            (Some(component_inherits), Some(false)),
+            "case {property_name:?}: expected the component to report isInherited \
+             {component_inherits:?} and the declaring component type to report its own \
+             definition, got {row:?} and {declared_definition:?}"
         );
         listed_definition["isInherited"] = Value::Null;
         declared_definition["isInherited"] = Value::Null;

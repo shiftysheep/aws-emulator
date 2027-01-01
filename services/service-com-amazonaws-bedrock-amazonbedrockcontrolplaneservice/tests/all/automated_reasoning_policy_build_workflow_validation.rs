@@ -33,10 +33,15 @@
 //!    "an operation to process and incorporate new content into the policy, extracting
 //!    additional rules and concepts"
 //!    (`smithy_query(query="shape",shape="AutomatedReasoningPolicyAnnotation")`) — the work of a
-//!    document ingestion rather than of a repair.
+//!    document ingestion rather than of a repair, so a repair carrying one is refused in the
+//!    sentence that NAMES the offending annotation ([`unsupported_annotation`]), the member
+//!    the request stated it under.
 //!
-//! The refusal is the sentence Amazon Bedrock words this validation with ([`INVALID_CONTENT`]),
-//! entirely fixed text; a request the MODEL refuses first — a union variant's own `@required`
+//! The refusal of a source the workflow type cannot be built from is the sentence Amazon
+//! Bedrock words that validation with ([`INVALID_CONTENT`]), entirely fixed text, while an
+//! annotation policy repair does not perform is refused in a sentence naming that annotation
+//! ([`unsupported_annotation`]); a request the MODEL refuses first — a union variant's own
+//! `@required`
 //! member left out — keeps the constraint envelope, whose member path names every member on the
 //! way to the absent one, the union variant the traversal crossed included
 //! ([`absent_member_envelope`]).
@@ -52,6 +57,13 @@ use crate::support::{emulator, label, Emulator, Reply};
 /// The sentence Amazon Bedrock refuses a start whose source content is not content its
 /// workflow type can be built from with — wholly fixed text.
 const INVALID_CONTENT: &str = "Invalid content for workflow type.";
+
+/// The sentence Amazon Bedrock refuses a repair carrying an annotation it does not perform
+/// with: the offending `AutomatedReasoningPolicyAnnotation` member, as the request stated it,
+/// and the fixed text naming the work it is not an annotation of.
+fn unsupported_annotation(member: &str) -> String {
+    format!("{member} is not a supported annotation type for policy repair")
+}
 
 /// The sentence Amazon Bedrock refuses a policy definition document stating a format version it
 /// does not publish with — wholly fixed text, carrying neither the token the request spelled nor
@@ -476,39 +488,63 @@ async fn a_repair_carrying_an_ingest_content_annotation_is_refused() {
     let emu = emulator();
 
     // Rows differ along the corrections the repair carries: the operations that repair the
-    // policy's rules, variables and types are accepted, and the one that INGESTS content is
-    // not — alone, and beside repairs.
+    // policy's rules, variables and types are accepted — the annotation member the request
+    // states them under is read off the union's members
+    // (`smithy_query(query="shape",shape="AutomatedReasoningPolicyAnnotation")`) — and the one
+    // that INGESTS content is not, alone and in either order beside repairs. A refused row
+    // states which annotation the service rejected, so the row carries that member name.
     let ingest = json!({
         "ingestContent": { "content": "returns close thirty days after receipt" },
     });
     let add_rule = json!({ "addRule": { "expression": "returnWindow == Open" } });
     let delete_rule = json!({ "deleteRule": { "ruleId": "R00000000001" } });
-    let rows: Vec<(&str, Value, bool)> = vec![
-        ("one repair", json!([add_rule.clone()]), true),
+    let add_variable = json!({
+        "addVariable": {
+            "name": "returnWindow",
+            "type": "RETURN_WINDOW",
+            "description": "whether the return window is open",
+        },
+    });
+    let rows: Vec<(&str, Value, Option<&str>)> = vec![
+        ("one repair", json!([add_rule.clone()]), None),
         (
             "several repairs",
             json!([add_rule.clone(), delete_rule.clone()]),
-            true,
+            None,
+        ),
+        (
+            "a repair of the policy's variables",
+            json!([add_variable.clone()]),
+            None,
         ),
         (
             "the empty set the list's minimum admits",
             json!([]),
-            true,
+            None,
         ),
-        ("an ingest-content annotation alone", json!([ingest.clone()]), false),
+        (
+            "an ingest-content annotation alone",
+            json!([ingest.clone()]),
+            Some("ingestContent"),
+        ),
         (
             "an ingest-content annotation beside a repair",
             json!([add_rule.clone(), ingest.clone()]),
-            false,
+            Some("ingestContent"),
         ),
         (
             "an ingest-content annotation ahead of a repair",
             json!([ingest.clone(), delete_rule.clone()]),
-            false,
+            Some("ingestContent"),
+        ),
+        (
+            "an ingest-content annotation between two repairs",
+            json!([add_variable.clone(), ingest.clone(), delete_rule.clone()]),
+            Some("ingestContent"),
         ),
     ];
 
-    for (index, (case, annotations, accepted)) in rows.into_iter().enumerate() {
+    for (index, (case, annotations, offending)) in rows.into_iter().enumerate() {
         let policy_arn = policy(
             &emu,
             &format!("repaired policy {index}"),
@@ -524,10 +560,18 @@ async fn a_repair_carrying_an_ingest_content_annotation_is_refused() {
             }),
         )
         .await;
-        if accepted {
-            assert_started(&emu, case, &policy_arn, &reply).await;
-        } else {
-            assert_started_nothing(&emu, case, &policy_arn, &reply).await;
+        match offending {
+            None => assert_started(&emu, case, &policy_arn, &reply).await,
+            Some(member) => {
+                assert_refused_with(
+                    &emu,
+                    case,
+                    &policy_arn,
+                    &reply,
+                    &unsupported_annotation(member),
+                )
+                .await;
+            }
         }
     }
 }

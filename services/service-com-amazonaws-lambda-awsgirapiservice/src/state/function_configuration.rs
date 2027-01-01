@@ -14,6 +14,23 @@
 
 use super::*;
 
+/// The `StateReasonCode` a function carries while the deployment package it has just been
+/// given is being put in place, from the model's `StateReasonCode` enum
+/// (`smithy_query(query="shape", shape="StateReasonCode")`, which declares `Restoring`
+/// beside `Creating`).
+///
+/// Replacing a package is not the creation of the function: the function exists and keeps
+/// serving the deployment it already had, and what the service does for the window the change
+/// opens is bring the new package up — which is the phase this value names. See
+/// [`FunctionRecord::reported_state`].
+pub const STATE_REASON_CODE_RESTORING: &str = "Restoring";
+
+/// The `StateReason` that accompanies [`STATE_REASON_CODE_RESTORING`].
+///
+/// Entirely FIXED text, in the same form as [`STATE_REASON_CREATING`]: it names the PHASE the
+/// function is in and carries nothing of the request.
+pub const STATE_REASON_RESTORING: &str = "The function is being restored.";
+
 /// The configuration of one function version — the members `FunctionConfiguration`
 /// reports that a published version freezes.
 ///
@@ -166,7 +183,10 @@ pub struct FunctionVersionRecord {
     ///
     /// A version of a function Lambda places on its OWN fleet has nothing to be taken on by,
     /// so it carries none of this: "creates a version from the current code and
-    /// configuration of a function" is all it takes to publish one.
+    /// configuration of a function" is all it takes to publish one — unless the PACKAGE it
+    /// froze is one the function has only just been given and is still being brought up
+    /// ([`FunctionRecord::code_deployment_in_flight`]), in which case its creation finishes
+    /// when that deployment does and this instant is the deployment's own.
     pub creating_due: Option<SystemTime>,
     /// The lifecycle this version carries of its OWN, for a version whose state is not simply
     /// the function's: a SnapStart version, which is usable only once the snapshot of an

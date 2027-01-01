@@ -1014,9 +1014,11 @@ async fn an_unissued_next_token_is_refused() {
     }
 }
 
-/// RULE 3 — every operation in this slice that names a resource answers
-/// `ResourceNotFoundException` when that resource does not exist, at the HTTP 400 this
-/// awsJson1_1 service answers every refusal of a request with.
+/// RULE 3 — every operation in this slice that names a resource refuses a resource that
+/// does not exist, at the HTTP 400 this awsJson1_1 service answers every refusal of a
+/// request with: an `InstanceArn` nothing answers for is the AUTHORIZATION decision the
+/// surface takes before any lookup, a `PermissionSetArn` the instance does not hold is
+/// `ResourceNotFoundException`.
 #[tokio::test]
 async fn an_unknown_resource_is_not_found_for_every_operation_that_names_one() {
     let (router, instance_arn) = organization_router();
@@ -1097,7 +1099,15 @@ async fn an_unknown_resource_is_not_found_for_every_operation_that_names_one() {
         ),
     ];
 
-    for (operation, request) in unknown_instance.into_iter().chain(unknown_permission_set) {
+    for (operation, request, expected) in unknown_instance
+        .into_iter()
+        .map(|(operation, request)| (operation, request, "AccessDeniedException"))
+        .chain(
+            unknown_permission_set
+                .into_iter()
+                .map(|(operation, request)| (operation, request, "ResourceNotFoundException")),
+        )
+    {
         let (status, body) = call(&router, operation, &request).await;
         assert_eq!(
             status, 400,
@@ -1105,8 +1115,8 @@ async fn an_unknown_resource_is_not_found_for_every_operation_that_names_one() {
         );
         assert_eq!(
             error_code(&body),
-            "ResourceNotFoundException",
-            "case {operation}: expected ResourceNotFoundException, got {body}"
+            expected,
+            "case {operation}: expected {expected}, got {body}"
         );
     }
 

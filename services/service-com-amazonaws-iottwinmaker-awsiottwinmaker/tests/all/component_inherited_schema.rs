@@ -6,8 +6,8 @@
 //! component effectively has — every property and property group the component
 //! type it instantiates, or a type that type extends, defines, merged under the
 //! ones the entity declared inline — with each one marked `isInherited` exactly
-//! when the component type it instantiates, or a type that type extends,
-//! declares it (whether or not the entity also restated it), and `definedIn`
+//! when a component type the instantiated type EXTENDS declares it (whether or
+//! not the instantiated type or the entity also restated it), and `definedIn`
 //! naming the component type the
 //! inherited definition set came from (absent when nothing was resolved). Every
 //! reader of a component answers alike: `GetEntity`, `ListComponents` and
@@ -121,11 +121,11 @@ const COMPONENT: &str = "Spec";
 fn cases() -> Vec<Case> {
     vec![
         Case {
-            what: "inheritsEveryDefinitionOfItsType",
+            what: "takesEveryDefinitionItsOwnTypeDeclares",
             entity_id: "inherits-all",
             component: json!({"componentTypeId": BASE}),
-            properties: vec![("Serial", "STRING", true), ("Tag", "STRING", true)],
-            groups: vec![("Readings", true)],
+            properties: vec![("Serial", "STRING", false), ("Tag", "STRING", false)],
+            groups: vec![("Readings", false)],
             defined_in: Some(BASE),
         },
         Case {
@@ -133,7 +133,7 @@ fn cases() -> Vec<Case> {
             entity_id: "inherits-chain",
             component: json!({"componentTypeId": DERIVED}),
             properties: vec![
-                ("Pressure", "DOUBLE", true),
+                ("Pressure", "DOUBLE", false),
                 ("Serial", "STRING", true),
                 ("Tag", "STRING", true),
             ],
@@ -141,7 +141,7 @@ fn cases() -> Vec<Case> {
             defined_in: Some(DERIVED),
         },
         Case {
-            what: "theEntitysOwnDeclarationWinsOverTheInheritedOne",
+            what: "theEntitysOwnDeclarationWinsOverItsTypesOwn",
             entity_id: "overrides-one",
             component: json!({
                 "componentTypeId": BASE,
@@ -153,12 +153,12 @@ fn cases() -> Vec<Case> {
                     "Readings": {"groupType": "TABULAR", "propertyNames": ["Serial"]},
                 },
             }),
-            properties: vec![("Serial", "LONG", true), ("Tag", "STRING", true)],
-            groups: vec![("Readings", true)],
+            properties: vec![("Serial", "LONG", false), ("Tag", "STRING", false)],
+            groups: vec![("Readings", false)],
             defined_in: Some(BASE),
         },
         Case {
-            what: "anEntityLocalPropertyIsReportedBesideTheInheritedOnes",
+            what: "anEntityLocalPropertyIsReportedBesideTheTypesOwn",
             entity_id: "declares-extra",
             component: json!({
                 "componentTypeId": BASE,
@@ -169,10 +169,10 @@ fn cases() -> Vec<Case> {
             }),
             properties: vec![
                 ("Extra", "BOOLEAN", false),
-                ("Serial", "STRING", true),
-                ("Tag", "STRING", true),
+                ("Serial", "STRING", false),
+                ("Tag", "STRING", false),
             ],
-            groups: vec![("Readings", true), ("Spares", false)],
+            groups: vec![("Readings", false), ("Spares", false)],
             defined_in: Some(BASE),
         },
         Case {
@@ -246,8 +246,8 @@ fn reported_groups(component: &Value) -> BTreeMap<String, Option<bool>> {
 /// RULE: `GetEntity` reports every property and property group the component
 /// effectively has — the entity's own declarations merged over the ones its
 /// component type (or a type that type extends) defines — each marked
-/// `isInherited` exactly when that chain declares it, and `definedIn` names the
-/// component type the inherited definition set came from.
+/// `isInherited` exactly when a type the instantiated type EXTENDS declares it,
+/// and `definedIn` names the component type the definition set came from.
 #[tokio::test]
 async fn a_component_reports_the_whole_schema_of_the_type_it_instantiates() {
     let emulator = Emulator::new();

@@ -282,3 +282,46 @@ fn manifest_links(manifest: &::yaml_rust2::yaml::Hash) -> Vec<(String, String)> 
         .take(MAX_MANIFEST_ENVIRONMENT_LINKS)
         .collect()
 }
+
+/// The LINKS an environment composed from `manifest` carries: "a list of links
+/// to other environments in the same group", each naming the environment the
+/// manifest linked to.
+///
+/// `EnvironmentLink$EnvironmentName` is "the name of the linked environment (the
+/// dependency)", so the manifest name the link points at is completed by the
+/// group exactly as the environment's own name is
+/// ([`composed_environment_name`]): one manifest set composed into two groups
+/// links each group's components to each other rather than across the groups.
+/// `LinkName` is "the name of the link" as the manifest wrote it.
+pub fn manifest_environment_links(
+    manifest: &EnvironmentManifest,
+    group_name: Option<&str>,
+) -> Vec<EnvironmentLink> {
+    manifest
+        .links
+        .iter()
+        .map(|(link_name, target)| EnvironmentLink {
+            link_name: Some(link_name.clone()),
+            environment_name: Some(composed_environment_name(target, group_name)),
+        })
+        .collect()
+}
+
+impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
+    /// Record the links the manifest an environment was COMPOSED from declared,
+    /// on the one stored record every reader of that environment reads.
+    ///
+    /// A link is "defined in the environment's manifest", so it is written only
+    /// for an environment a composition launched, and written once the launch
+    /// has minted the record it belongs to. Nothing happens for a record that is
+    /// already gone.
+    pub fn record_environment_links(
+        &mut self,
+        environment_id: &str,
+        environment_links: Vec<EnvironmentLink>,
+    ) {
+        if let Some(environment) = self.environments.get_mut(environment_id) {
+            environment.environment_links = environment_links;
+        }
+    }
+}

@@ -71,12 +71,11 @@ async fn naming_too_many_managed_session_policies_is_refused_in_sts_s_own_words(
         sts::state::MAX_MANAGED_SESSION_POLICIES
     );
 
-    // One row per (operation, count): the operations whose input carries `PolicyArns` and
-    // whose over-limit leg is reachable over the wire. `AssumeRoleWithWebIdentity` carries
-    // `PolicyArns` too and emits the same sentence, but it decides the WEB IDENTITY TOKEN
-    // first (see its handler), so a request of it never reaches the cap unless the token is
-    // one this emulator issued; `web_identity_federation.rs` owns that operation's wire
-    // behaviour.
+    // One row per (operation, count): the operations whose over-limit leg is reachable with a
+    // long-term credential alone. `AssumeRoleWithSAML` and `AssumeRoleWithWebIdentity` carry
+    // `PolicyArns` too and emit the same sentence — they read the member ahead of the identity
+    // material the request presents (see their handlers) — and
+    // `request_members_precede_identity_material.rs` owns those two operations' rows.
     let over_limit = [
         sts::state::MAX_MANAGED_SESSION_POLICIES + 1,
         sts::state::MAX_MANAGED_SESSION_POLICIES + 2,

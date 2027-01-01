@@ -81,7 +81,9 @@ pub struct Request {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Addressed {
     /// The workspace the ADDRESS named: the endpoint path under this emulator's own
-    /// endpoint, or the host the real service publishes for that workspace.
+    /// endpoint, or the host the real service publishes for that workspace. Naming it is
+    /// routing and not authority: [`serve`] still requires a live credential OF that
+    /// workspace before it reports anything about the record.
     Workspace(String),
     /// The workspace the CREDENTIAL names. A request to the announced endpoint is addressed
     /// to this emulator's own `host[:port]`, which names no workspace, so the bearer key it
@@ -165,8 +167,9 @@ pub fn route(dialled: &Dialled<'_>) -> Option<Request> {
 /// Three addressings reach one workspace, because a client reaches this emulator either at
 /// the address the control plane announced or at a name that carries the workspace itself:
 ///
-/// * the ANNOUNCED endpoint ([`crate::state::workspace_endpoint`]) — this emulator's own
-///   `host[:port]`, which names no workspace — under the Grafana HTTP API's own path
+/// * the ANNOUNCED endpoint ([`crate::state::announced_authority`]) — this emulator's own
+///   `host[:port]`, which names no workspace — under the Grafana HTTP
+///   API's own path
 ///   ([`GRAFANA_API_PREFIX`]), presenting a bearer credential: the credential names the
 ///   workspace ([`Addressed::Credential`]). Both of those are required, because at such an
 ///   address nothing else distinguishes a Grafana request from any other request this
@@ -188,6 +191,11 @@ pub fn route(dialled: &Dialled<'_>) -> Option<Request> {
 /// * the host the real service publishes for the workspace
 ///   ([`crate::state::workspace_id_at_endpoint_host`]), for a client whose own resolver
 ///   points that name here; such a host carries no path, so the whole path is the route.
+///
+/// Each of the three says only WHICH workspace a request names; none of them authenticates
+/// it. [`serve`] requires a bearer credential on every request to this plane, and requires it
+/// to be a live credential of the workspace the request named, before it reports anything
+/// about a record.
 fn addressed_workspace(dialled: &Dialled<'_>) -> Option<(Addressed, String)> {
     use ::service_common::data_plane_addressing as addressing;
 

@@ -185,9 +185,9 @@ pub async fn released_versions(router: &MultiServiceRouter, extension: &str) -> 
 
 /// What the service applies to an entry that states no version policy of its own, and the
 /// release the entry then runs — both derived from the extension's published release
-/// history (`ListExtensionVersions`) rather than listed in a suite: NO policy at all, since
-/// a request that states none constrains nothing, and the extension's NEWEST release as
-/// the one the entry tracks.
+/// history (`ListExtensionVersions`) rather than listed in a suite: the service's own
+/// policy, which tracks new releases automatically within the MAJOR of the release the entry
+/// resolved, and the extension's NEWEST release as the one the entry tracks.
 ///
 /// Here rather than in a suite because more than one suite creates an entry that states no
 /// version policy and has to say what the service then applies.
@@ -205,8 +205,14 @@ pub async fn default_version_binding(
         .iter()
         .max()
         .unwrap_or_else(|| panic!("case {extension:?}: the catalog publishes no release"))
-        .to_string();
-    (Value::Null, running)
+        .clone();
+    (
+        ::serde_json::json!({
+            "updateStrategy": "AUTOMATIC",
+            "versionSelector": format!("{}.x.x", running.major),
+        }),
+        running.to_string(),
+    )
 }
 
 /// One value percent-escaped the way an AWS SDK escapes a single URI path segment or one

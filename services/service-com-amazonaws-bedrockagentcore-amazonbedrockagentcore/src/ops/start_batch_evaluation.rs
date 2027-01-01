@@ -19,10 +19,15 @@
 //!
 //! The response is 202 Accepted, so the job is `PENDING` and runs through the rest of
 //! its lifecycle on the clock ([`crate::state::BatchEvaluationRecord::status_as_of`]) —
-//! nothing is slept for here. What the job DOES is carried out by the run this call sets
-//! going ([`crate::state::run_batch_evaluation`]): the agent sessions the data source holds
-//! are read out of the log groups it names and one result per session is written where the
-//! resolved output configuration says the results go.
+//! nothing is slept for here. What the job DOES is carried out by the run this call makes
+//! ([`crate::state::run_batch_evaluation`]), inside the call itself: the agent sessions the
+//! data source holds are read out of the log groups it names and one result per session is
+//! written where the resolved output configuration says the results go. The work is done in
+//! the call rather than handed to a task left behind by it, because work this process may
+//! never get back to is work a client was told was accepted and that never happens — and the
+//! job would then report no session until a run could no longer be going at all. The job's
+//! STATUS is still the clock's, so a caller reading the job straight back still sees it
+//! `PENDING` on its way.
 //!
 //! A start may also ask for a DATASET RUN (`datasetExecutionConfig`): the scenarios of a
 //! dataset version are sent to an agent runtime endpoint and the sessions they produce
@@ -40,9 +45,12 @@
 //! the job's own REQUEST a replay is judged against
 //! ([`crate::state::batch_evaluation_request_fingerprint`]): the same token beside the same
 //! payload is that replay, and the same token beside any other payload is a second request,
-//! which is refused rather than answered with a job it did not ask for. Two starts that carry no
-//! token, or different ones, are two jobs even when they name the same `batchEvaluationName`:
-//! each gets its own `batchEvaluationId`.
+//! which is refused rather than answered with a job it did not ask for. The job's NAME is the
+//! account's own, and it is checked separately from the token: a start under a
+//! `batchEvaluationName` this account already holds a job under asks for a second resource of
+//! one name and is refused `ConflictException`
+//! ([`crate::state::batch_evaluation_name_taken_message`]), so exactly one job stays listed
+//! under a name until a delete frees it.
 //!
 //! ## Shape of an operation
 //!
@@ -236,6 +244,22 @@ fn spent_token(client_token: &str) -> StartBatchEvaluationErrorModeled {
     StartBatchEvaluationErrorModeled::ConflictException(ConflictException {
         message: Some(crate::state::batch_evaluation_client_token_mismatch_message(
             client_token,
+        )),
+    })
+}
+
+/// Refuse a start whose `batchEvaluationName` this account already holds a job under.
+///
+/// A batch evaluation job is a NAMED resource of the account, so a second job under one name is
+/// the resource that already exists `ConflictException` (409) is modelled for on this operation,
+/// not malformed input — the name is well formed, it is simply taken
+/// ([`crate::state::batch_evaluation_name_taken_message`]). It is a DIFFERENT refusal from the
+/// spent-token one above: a replayed token answers with the job that token started, while a
+/// fresh token under a taken name asks for a second job and gets this.
+fn name_taken(batch_evaluation_name: &str) -> StartBatchEvaluationErrorModeled {
+    StartBatchEvaluationErrorModeled::ConflictException(ConflictException {
+        message: Some(crate::state::batch_evaluation_name_taken_message(
+            batch_evaluation_name,
         )),
     })
 }
@@ -605,6 +629,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The NAME is the account's own: a job is addressed by it in every listing and every
+        // piece of name-keyed bookkeeping a client keeps, so a second job under a name this
+        // account already holds one under is refused rather than started. This is decided after
+        // the token replay above and separately from it: a client that replays its token is
+        // answered with the job it already started, and only a request asking for a SECOND job
+        // under a taken name is refused.
+        if state
+            .lock()
+            .holds_batch_evaluation_named(&input.batch_evaluation_name)
+        {
+            return Err(name_taken(&input.batch_evaluation_name).into());
+        }
+
         // What a start that asks for a dataset run has to carry beside it.
         dataset_run_companions(&input)?;
         // Where the data source reads the traces from, and where the results may be written:
@@ -708,46 +745,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.insert_batch_evaluation(record, input.client_token);
         }
 
-        // The job RUNS, and this call does not wait for it: the response is 202 Accepted and a
-        // client polls `GetBatchEvaluation` for where the run got to. So the run is a task of
-        // this process — it reads the agent sessions out of the log groups the data source
-        // names, rates each of them, writes one result per session where the output
-        // configuration says they go, over the in-process callback into this same emulator, and
-        // publishes one datapoint per score into the metrics namespace it resolved to
+        // The job's RUN is carried out HERE, as part of the call that was accepted for it: the
+        // agent sessions are read out of the log groups the data source names, each is rated,
+        // one result per session is written where the output configuration says they go, over
+        // the in-process callback into this same emulator, and one datapoint per score is
+        // published into the metrics namespace the start resolved
         // ([`crate::state::run_batch_evaluation`]).
-        if ::tokio::runtime::Handle::try_current().is_ok() {
-            let run = ::tokio::spawn(crate::state::run_batch_evaluation(
-                ::std::sync::Arc::clone(&self.engine),
-                ctx.callback().clone(),
-                region.clone(),
-                started_id.clone(),
-                ::std::sync::Arc::clone(&self.runs),
-            ));
-            // The task is held by the store, so the run it carries can be stopped: a delete of
-            // this job aborts it.
-            state
-                .lock()
-                .register_batch_evaluation_run(&started_id, run);
-        } else {
-            // There is no async runtime to carry the run out on, which only a host that drives
-            // this operation outside one can arrange. The job is accepted either way, so say
-            // that its results are not coming rather than leaving a client to wait for them —
-            // and the job is told its run is already over, so its lifecycle still settles on the
-            // clock rather than reporting work in progress that nothing is carrying out
-            // ([`crate::state::BatchEvaluationRecord::finished_at`]).
-            ::tracing::warn!(
-                batch_evaluation_id = %started_id,
-                "this batch evaluation was accepted with no runtime to carry its run out on, so \
-                 no session will be evaluated and no result written",
-            );
-            if let Some(held) = state
-                .lock()
-                .batch_evaluations
-                .get_mut(&started_id)
-            {
-                held.record_run_finished(created_at);
-            }
-        }
+        //
+        // IN THE CALL, not in a task left behind by it: work handed to a task this process may
+        // never get back to is work a client is told was accepted and that never happens — the
+        // job would then report no session for as long as a run could still have been going
+        // ([`crate::state::BATCH_EVALUATION_RUN_CEILING`]) and only settle after it, which a
+        // caller polling for a terminal status cannot tell from a job that hung. The sibling
+        // plane of this service reads the same log groups the same way, inside the call that
+        // starts a dataset generation ([`crate::state::generation_results_of`]). The
+        // LIFECYCLE is still the clock's and nothing is slept for here: the response is 202
+        // Accepted with the job `PENDING`, and it reaches `IN_PROGRESS` and then its terminal
+        // status as the spans the clock owes pass
+        // ([`crate::state::BatchEvaluationRecord::status_as_of`]) — so what the run did is
+        // already true of the job by the time any status reports it.
+        crate::state::run_batch_evaluation(
+            ::std::sync::Arc::clone(&self.engine),
+            ctx.callback().clone(),
+            region.clone(),
+            started_id.clone(),
+            ::std::sync::Arc::clone(&self.runs),
+        )
+        .await;
 
         Ok(output)
     }

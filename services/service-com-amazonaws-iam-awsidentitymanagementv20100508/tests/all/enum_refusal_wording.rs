@@ -23,6 +23,7 @@
 //! in this crate share.
 
 use crate::role_lifecycle::{borrowed, param};
+use crate::saml_providers::{MetadataForm, metadata_document};
 use crate::user_lifecycle::{account_id, call, element, error_code, router};
 
 /// One row: the call to make, the member path the clause must name, the admissible set the
@@ -38,13 +39,16 @@ struct EnumCase {
 
 /// The admissible set of a managed-policy listing's `Scope` (`iam#policyScopeType`), of the
 /// account's global-endpoint token version (`iam#globalEndpointTokenVersion`), of the
-/// status of a credential the account holds (`iam#statusType`) and of the entity kind an
-/// attachment listing is narrowed to (`iam#EntityType`), in the order this service states each.
+/// status of a credential the account holds (`iam#statusType`), of the entity kind an
+/// attachment listing is narrowed to (`iam#EntityType`) and of a SAML provider's assertion
+/// encryption setting (`iam#assertionEncryptionModeType`), in the order this service states
+/// each.
 ///
 /// These are the enums of this service whose published order is not the order the model
 /// declares the values in (`All, AWS, Local`, `v1Token, v2Token`, `Active, Inactive,
-/// Expired` and `User, Role, Group, LocalManagedPolicy, AWSManagedPolicy` respectively); the
-/// renderer's order is replaced by them in `src/service/refusal_clauses.rs`.
+/// Expired`, `User, Role, Group, LocalManagedPolicy, AWSManagedPolicy` and `Required,
+/// Allowed` respectively); the renderer's order is replaced by them in
+/// `src/service/refusal_clauses.rs`.
 const POLICY_SCOPE: &[&str] = &["All", "Local", "AWS"];
 const GLOBAL_ENDPOINT_TOKEN_VERSION: &[&str] = &["v2Token", "v1Token"];
 pub(crate) const CREDENTIAL_STATUS: &[&str] = &["Expired", "Active", "Inactive"];
@@ -55,6 +59,7 @@ const ENTITY_TYPE: &[&str] = &[
     "Role",
     "Group",
 ];
+const ASSERTION_ENCRYPTION_MODE: &[&str] = &["Allowed", "Required"];
 
 /// The admissible sets of the other enums under test, each in the model's declaration
 /// order (`smithy_query(query="shape",
@@ -246,6 +251,41 @@ fn enum_cases() -> Vec<EnumCase> {
             member: "globalEndpointTokenVersion",
             admissible: GLOBAL_ENDPOINT_TOKEN_VERSION,
             rejected: "v3Token".to_string(),
+        },
+        // The same two-value set reached through BOTH writes of a SAML provider, each
+        // carrying every other member its operation requires, so the enum is the only thing
+        // either request breaks: the order belongs to the enum, so both state it alike.
+        EnumCase {
+            case: "a created provider's encryption mode outside its set".to_string(),
+            params: vec![
+                param("Name", "EncryptionModeOutsideTheSet"),
+                param(
+                    "SAMLMetadataDocument",
+                    &metadata_document(MetadataForm::Entity, "https://idp.example.com", None),
+                ),
+                param("AssertionEncryptionMode", "Mandatory"),
+            ],
+            action: "CreateSAMLProvider",
+            member: "assertionEncryptionMode",
+            admissible: ASSERTION_ENCRYPTION_MODE,
+            rejected: "Mandatory".to_string(),
+        },
+        EnumCase {
+            case: "an updated provider's encryption mode in the wrong case".to_string(),
+            params: vec![
+                param(
+                    "SAMLProviderArn",
+                    &format!(
+                        "arn:aws:iam::{}:saml-provider/a-provider-not-held",
+                        account_id()
+                    ),
+                ),
+                param("AssertionEncryptionMode", "required"),
+            ],
+            action: "UpdateSAMLProvider",
+            member: "assertionEncryptionMode",
+            admissible: ASSERTION_ENCRYPTION_MODE,
+            rejected: "required".to_string(),
         },
     ]
 }

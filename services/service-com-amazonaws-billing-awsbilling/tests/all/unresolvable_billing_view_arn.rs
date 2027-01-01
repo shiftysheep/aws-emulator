@@ -29,9 +29,10 @@
 //! longest resource id the pattern admits, a nested id, one spelling every
 //! punctuation character the pattern allows, a partition other than `aws`, and
 //! an ARN the store answered for once and answers for no longer. The controls
-//! are the same operations over an ARN that DOES resolve, and the refusal of an
-//! unresolvable `sourceViews` entry, which is a different case and keeps its own
-//! member-named wording.
+//! are the same operations over an ARN that DOES resolve, and a `sourceViews`
+//! entry that resolves to nothing, which states the SOURCE's own ARN in the same
+//! sentence — so a caller reads which of the billing views a request named does
+//! not exist from the ARN the sentence carries.
 //!
 //! The harness (`call`, `emulator_with_engine`, `plant_source_views`, …) is the
 //! one `billing_views.rs` owns.
@@ -52,7 +53,11 @@ fn view_arn(account: &str, view_id: &str) -> String {
 /// serialize — written out here, independently of the service code that builds
 /// it, so the suite pins the text rather than whatever the helper happens to
 /// return.
-fn expected_message(arn: &str) -> String {
+///
+/// `pub(crate)` because it is ONE sentence for the class: the suites that refuse
+/// a billing-view ARN carried by another member — a source view a request would
+/// draw from — assert the same text over that member's ARN.
+pub(crate) fn expected_message(arn: &str) -> String {
     format!("[{arn}] is an invalid billing view arn")
 }
 
@@ -255,12 +260,12 @@ async fn the_same_operations_answer_an_arn_that_resolves() {
 }
 
 #[tokio::test]
-async fn an_unresolvable_source_view_keeps_its_own_member_named_refusal() {
-    // The other case the rule does NOT cover: a billing-view ARN a request names
-    // BESIDE the view it acts on — a source that view would draw from — is
-    // refused in the wording that names the member it arrived in, so a caller
-    // can tell "the view you asked about does not exist" from "a source you
-    // named does not exist".
+async fn an_unresolvable_source_view_states_the_source_views_own_arn() {
+    // The other ARN one request can name: a billing view a request names BESIDE
+    // the view it acts on — a source that view would draw from — is refused with
+    // the same sentence over ITS OWN ARN, so a caller can tell "the view you
+    // asked about does not exist" from "a source you named does not exist" by
+    // the ARN the sentence carries.
     let (router, _deleted) = world().await;
     let sources = held_sources();
 
@@ -294,8 +299,8 @@ async fn an_unresolvable_source_view_keeps_its_own_member_named_refusal() {
     );
     assert_eq!(
         message(&refused),
-        format!("sourceViews: billing view {absent} does not exist"),
-        "the refusal must name the member that carried the ARN, got {:?}",
+        expected_message(&absent),
+        "the refusal must state the ARN that resolved to nothing, got {:?}",
         message(&refused)
     );
     assert_eq!(
@@ -303,5 +308,28 @@ async fn an_unresolvable_source_view_keeps_its_own_member_named_refusal() {
         Some(absent.as_str()),
         "expected the unresolvable source as resourceId, got {:?}",
         refused["resourceId"]
+    );
+
+    // And when NEITHER the view the request acts on nor the source it would draw
+    // from resolves, the refusal states the source: the views the association
+    // would draw from are resolved before the view it acts on is reported as
+    // absent.
+    let absent_target = view_arn(ACCOUNT_ID, "no-such-target");
+    let (status, refused) = call(
+        &router,
+        "AssociateSourceViews",
+        &json!({ "arn": absent_target, "sourceViews": [absent.clone()] }),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&refused).as_str()),
+        (404, "ResourceNotFoundException"),
+        "two unresolvable ARNs are still a 404, got {status} {refused:?}"
+    );
+    assert_eq!(
+        message(&refused),
+        expected_message(&absent),
+        "the refusal must state the source's ARN, got {:?}",
+        message(&refused)
     );
 }

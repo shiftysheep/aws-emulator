@@ -770,12 +770,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             false => crate::state::bucket_arn(&input.bucket),
         };
         // The condition context the decision is taken under carries the canned ACL this
-        // create names, which is a published S3 request-header condition key
-        // (`s3:x-amz-acl`): a grant whose clause is written over the ACL a create may set
-        // decides for this request rather than standing undecided. The other write members
-        // of that context belong to an OBJECT write and are absent from a create.
+        // create names and the NAMESPACE it asks the bucket to be created in, both published
+        // S3 request-header condition keys (`s3:x-amz-acl`,
+        // `s3:x-amz-bucket-namespace`): a grant whose clause is written over either member of
+        // a create decides for this request rather than standing undecided. The other write
+        // members of that context belong to an OBJECT write and are absent from a create.
         let conditions = crate::service::authorization::ObjectWriteContext {
             acl: input.acl.as_deref(),
+            bucket_namespace: input.bucket_namespace.as_deref(),
             ..Default::default()
         }
         .conditions();

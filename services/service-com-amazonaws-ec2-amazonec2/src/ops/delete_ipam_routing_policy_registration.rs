@@ -324,7 +324,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .insert_ipam_routing_policy_registration_delta(
                 state::IpamRoutingPolicyRegistrationDeltaSpec {
                     ipam_internet_registry_association_id: association_id.to_string(),
-                    cidr: cidr.clone(),
+                    cidrs: vec![cidr.clone()],
                     delta_json: delete_delta_json(
                         &registration.view,
                         input.force.unwrap_or(false),

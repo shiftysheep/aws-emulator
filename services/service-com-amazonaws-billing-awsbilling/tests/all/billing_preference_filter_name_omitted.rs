@@ -8,29 +8,42 @@
 //! (`smithy_query(query="shape", shape="BillingFeatureFilter")`), so a filter
 //! that omits the member still names that value — the values it carries narrow
 //! what the read reports exactly as they do for a filter that spells the name
-//! out, and a filter carrying no values narrows nothing either way. The table
-//! spans what the rule generalises over: the feature (stored keys, the credit
-//! feature whose keys name a credit, a history feature whose entries repeat a
-//! key), the key shape (plain, account-list, `credit/{creditId}/{option}`), how
-//! many values the filter carries (one, several, the modelled maximum of ten)
-//! and whether a value names a stored entry. The same rule is pinned across a
-//! paged walk, and a filter whose `name` IS present and unsupported is still
+//! out, and a filter carrying no values narrows nothing either way.
+//!
+//! The rows run over the features a filter may narrow at all — the one whose
+//! keys belong to a single credit and the one whose keys belong to a single
+//! Reserved Instance or Savings Plan (`state::feature_supports_filters`, pinned
+//! in `tests/all/billing_preference_filter_rule.rs`) — and span what the rule
+//! generalises over: the FORM of the value (the `credit/{creditId}` identifier a
+//! credit's keys are scoped under, a benefit identifier), how many values the
+//! filter carries (one, several, the modelled maximum of ten), and whether a
+//! value names a credit the store holds a key for. The same rule is pinned across
+//! a paged walk, and a filter whose `name` IS present and unsupported is still
 //! refused.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::billing_views::{call, error_code, standalone_emulator_with_engine, ACCOUNT_ID};
+use crate::billing_views::{call, error_code, standalone_emulator_with_engine};
 
 /// A ceiling on the pages one walk below may take, so a walk that fails to make
 /// progress fails the test instead of running forever.
 const MAX_PAGES: usize = 32;
 
-/// The account-list key naming the account every request here authenticates as,
-/// which is a member of its own consolidated billing family.
-fn account_key() -> String {
-    format!("account/{ACCOUNT_ID}")
-}
+/// The feature whose preference keys belong to a single credit.
+const CREDIT_FEATURE: &str = "CREDIT_PREFERENCE_OPTIONS";
+
+/// The feature whose preference keys belong to a single Reserved Instance or
+/// Savings Plan, read by NAMING that benefit.
+const BENEFIT_FEATURE: &str = "BENEFIT_LEVEL_SHARING";
+
+/// The benefit the world below holds keys for, in the documented
+/// `benefit/{ri|sp}/{benefitId}` form.
+const BENEFIT_IDENTIFIER: &str = "benefit/ri/AAA";
+
+/// The credits the world below holds, so a key or a filter value naming one
+/// resolves against the ledger.
+const CREDIT_IDS: &[&str] = &["1", "7"];
 
 /// `UpdateBillingPreferences` for one feature and one or more key/value pairs.
 async fn update(router: &MultiServiceRouter, feature: &str, pairs: &[(&str, &str)]) {
@@ -97,45 +110,42 @@ async fn read(router: &MultiServiceRouter, body: &Value, case: &str) -> Vec<(Str
     reported(&reply)
 }
 
-/// The world every row reads: the keys this suite stores under each feature, in
-/// the order it writes them — which is also the order the history feature
-/// records them in. The last write moves a key that was already set, so the
-/// history holds that key twice.
-///
-/// `CREDIT_SHARING`, `CREDIT_LEVEL_SHARING`, `CREDIT_PREFERENCE_OPTIONS` and
-/// `CREDIT_SHARING_HISTORY` are an account's own preferences rather than
-/// organization-wide ones (`state::ORGANIZATION_SCOPED_FEATURES`), so the
-/// default state reaches them and this suite is about the filter rather than the
-/// access gate (pinned in `tests/all/billing_feature_access.rs`).
+/// The world every row reads: the keys this suite stores under each of the two
+/// features a filter narrows, in the order it writes them. Each
+/// `CREDIT_PREFERENCE_OPTIONS` request carries one `creditId` throughout, which
+/// is what the model requires of that feature's keys.
 async fn seeded_emulator() -> MultiServiceRouter {
     let (router, engine) = standalone_emulator_with_engine();
     // A `credit/{creditId}/{option}` key names a credit the family holds, so
-    // that credit goes in the store exactly as the credit suites put it there.
-    crate::billing_feature_access::seed_credit(&engine);
-    let account = account_key();
+    // those credits go in the store exactly as the credit suites put them there.
+    crate::credits::seed(
+        &engine,
+        CREDIT_IDS
+            .iter()
+            .map(|credit_id| crate::credits::credit(credit_id, crate::billing_views::ACCOUNT_ID))
+            .collect(),
+    );
     update(
         &router,
-        "CREDIT_SHARING",
+        CREDIT_FEATURE,
         &[
-            (account.as_str(), "DISABLED"),
-            ("credit-sharing", "ENABLED"),
-            ("key/0", "ENABLED"),
-            ("key/1", "ENABLED"),
-            ("key/2", "DISABLED"),
+            ("credit/1/status", "ENABLED"),
+            ("credit/1/sharing", "DISABLED"),
+            ("credit/1/mode", "ENABLED"),
         ],
     )
     .await;
-    update(&router, "CREDIT_SHARING", &[(account.as_str(), "ENABLED")]).await;
+    update(&router, CREDIT_FEATURE, &[("credit/7/status", "DISABLED")]).await;
     update(
         &router,
-        "CREDIT_LEVEL_SHARING",
-        &[("credit-level-sharing", "ENABLED"), ("key/0", "DISABLED")],
-    )
-    .await;
-    update(
-        &router,
-        "CREDIT_PREFERENCE_OPTIONS",
-        &[("credit/1/status", "ENABLED"), ("credit/1/sharing", "DISABLED")],
+        BENEFIT_FEATURE,
+        &[
+            (
+                "benefit/ri/AAA/sharing/mode/prioritized",
+                "ENABLED",
+            ),
+            ("benefit/ri/AAA/sharing/ruleName/team", "ENABLED"),
+        ],
     )
     .await;
     router
@@ -157,67 +167,73 @@ fn entry(key: &str, value: &str) -> (String, String) {
 }
 
 fn rows() -> Vec<Row> {
-    let account = account_key();
     // Ten values — the modelled `BillingFeatureFilterValues` maximum — of which
-    // three name a stored key.
-    let mut ten_values = vec![
-        "key/0".to_string(),
-        "key/1".to_string(),
-        "key/2".to_string(),
-    ];
-    ten_values.extend((0..7).map(|index| format!("gone/{index}")));
+    // two name a credit the store holds keys for.
+    let mut ten_values = vec!["credit/1".to_string(), "credit/7".to_string()];
+    ten_values.extend((0..8).map(|index| format!("credit/90000{index}")));
     vec![
         Row {
-            case: "one stored key",
-            feature: "CREDIT_SHARING",
-            values: vec!["key/1".to_string()],
-            expected: vec![entry("key/1", "ENABLED")],
-        },
-        Row {
-            case: "a plain key and an account-list key",
-            feature: "CREDIT_SHARING",
-            values: vec!["key/2".to_string(), account.clone()],
-            expected: vec![entry(&account, "ENABLED"), entry("key/2", "DISABLED")],
-        },
-        Row {
-            case: "one value naming no stored key",
-            feature: "CREDIT_SHARING",
-            values: vec!["key/9".to_string()],
-            expected: vec![],
-        },
-        Row {
-            case: "ten values, three of them stored",
-            feature: "CREDIT_SHARING",
-            values: ten_values,
+            case: "the credit its keys are scoped under",
+            feature: CREDIT_FEATURE,
+            values: vec!["credit/1".to_string()],
             expected: vec![
-                entry("key/0", "ENABLED"),
-                entry("key/1", "ENABLED"),
-                entry("key/2", "DISABLED"),
+                entry("credit/1/mode", "ENABLED"),
+                entry("credit/1/sharing", "DISABLED"),
+                entry("credit/1/status", "ENABLED"),
             ],
         },
         Row {
-            case: "another feature's key of the same name",
-            feature: "CREDIT_LEVEL_SHARING",
-            values: vec!["key/0".to_string()],
-            expected: vec![entry("key/0", "DISABLED")],
+            case: "the same credit, spelled with leading zeros",
+            feature: CREDIT_FEATURE,
+            values: vec!["credit/0001".to_string()],
+            expected: vec![
+                entry("credit/1/mode", "ENABLED"),
+                entry("credit/1/sharing", "DISABLED"),
+                entry("credit/1/status", "ENABLED"),
+            ],
         },
         Row {
-            case: "a key naming a credit",
-            feature: "CREDIT_PREFERENCE_OPTIONS",
-            values: vec!["credit/1/status".to_string()],
-            expected: vec![entry("credit/1/status", "ENABLED")],
+            case: "both credits the store holds keys for",
+            feature: CREDIT_FEATURE,
+            values: vec!["credit/1".to_string(), "credit/007".to_string()],
+            expected: vec![
+                entry("credit/1/mode", "ENABLED"),
+                entry("credit/1/sharing", "DISABLED"),
+                entry("credit/1/status", "ENABLED"),
+                entry("credit/7/status", "DISABLED"),
+            ],
         },
         Row {
-            case: "a history feature, a key it recorded twice",
-            feature: "CREDIT_SHARING_HISTORY",
-            values: vec![account.clone()],
-            expected: vec![entry(&account, "DISABLED"), entry(&account, "ENABLED")],
+            case: "a credit the store holds no key for",
+            feature: CREDIT_FEATURE,
+            values: vec!["credit/900".to_string()],
+            expected: vec![],
         },
         Row {
-            case: "a history feature, two keys it recorded once each",
-            feature: "CREDIT_SHARING_HISTORY",
-            values: vec!["key/0".to_string(), "key/1".to_string()],
-            expected: vec![entry("key/0", "ENABLED"), entry("key/1", "ENABLED")],
+            case: "ten values, two of them naming a credit with keys",
+            feature: CREDIT_FEATURE,
+            values: ten_values,
+            expected: vec![
+                entry("credit/1/mode", "ENABLED"),
+                entry("credit/1/sharing", "DISABLED"),
+                entry("credit/1/status", "ENABLED"),
+                entry("credit/7/status", "DISABLED"),
+            ],
+        },
+        Row {
+            case: "a benefit identifier, which names every key of that benefit",
+            feature: BENEFIT_FEATURE,
+            values: vec![BENEFIT_IDENTIFIER.to_string()],
+            expected: vec![
+                entry("benefit/ri/AAA/sharing/mode/prioritized", "ENABLED"),
+                entry("benefit/ri/AAA/sharing/ruleName/team", "ENABLED"),
+            ],
+        },
+        Row {
+            case: "a benefit nothing is stored for",
+            feature: BENEFIT_FEATURE,
+            values: vec!["benefit/sp/BBB".to_string()],
+            expected: vec![],
         },
     ]
 }
@@ -226,23 +242,13 @@ fn rows() -> Vec<Row> {
 async fn a_filter_that_omits_the_optional_name_narrows_by_its_values() {
     let router = seeded_emulator().await;
     for row in rows() {
-        let named = read(
-            &router,
-            &request(row.feature, &row.values, true),
-            row.case,
-        )
-        .await;
+        let named = read(&router, &request(row.feature, &row.values, true), row.case).await;
         assert_eq!(
             named, row.expected,
             "case {:?}: expected the named filter to select the entries it names, got {named:?}",
             row.case
         );
-        let nameless = read(
-            &router,
-            &request(row.feature, &row.values, false),
-            row.case,
-        )
-        .await;
+        let nameless = read(&router, &request(row.feature, &row.values, false), row.case).await;
         assert_eq!(
             nameless, row.expected,
             "case {:?}: expected a filter omitting its name to select the same entries, got {nameless:?}",
@@ -255,64 +261,54 @@ async fn a_filter_that_omits_the_optional_name_narrows_by_its_values() {
 async fn a_filter_carrying_no_value_narrows_nothing_whether_or_not_it_is_named() {
     let router = seeded_emulator().await;
     // A filter that names nothing to match narrows nothing, so the read reports
-    // the feature's whole set — the rows are the forms such a filter takes.
-    for feature in [
-        "CREDIT_SHARING",
-        "CREDIT_LEVEL_SHARING",
-        "CREDIT_PREFERENCE_OPTIONS",
-        "CREDIT_SHARING_HISTORY",
+    // the feature's whole set — the rows are the forms such a filter takes. The
+    // benefit feature is not among them: its filter is REQUIRED to name exactly
+    // one benefit (`tests/all/benefit_level_sharing_filter.rs`).
+    let unfiltered = read(
+        &router,
+        &json!({ "features": [CREDIT_FEATURE] }),
+        CREDIT_FEATURE,
+    )
+    .await;
+    assert!(
+        !unfiltered.is_empty(),
+        "case {CREDIT_FEATURE:?}: expected the feature to hold entries, got {unfiltered:?}"
+    );
+    for (case, filter) in [
+        ("the filter names nothing at all", json!({})),
+        (
+            "the filter names only its name",
+            json!({ "name": "PREFERENCE_KEY" }),
+        ),
     ] {
-        let unfiltered = read(
+        let reported = read(
             &router,
-            &json!({ "features": [feature] }),
-            feature,
+            &json!({ "features": [CREDIT_FEATURE], "filters": [filter] }),
+            case,
         )
         .await;
-        assert!(
-            !unfiltered.is_empty(),
-            "case {feature:?}: expected the feature to hold entries, got {unfiltered:?}"
+        assert_eq!(
+            reported, unfiltered,
+            "case {case:?}: expected the whole set, got {reported:?}"
         );
-        for (case, filter) in [
-            ("the filter names nothing at all", json!({})),
-            (
-                "the filter names only its name",
-                json!({ "name": "PREFERENCE_KEY" }),
-            ),
-        ] {
-            let case = format!("{feature}: {case}");
-            let reported = read(
-                &router,
-                &json!({ "features": [feature], "filters": [filter] }),
-                &case,
-            )
-            .await;
-            assert_eq!(
-                reported, unfiltered,
-                "case {case:?}: expected the whole set, got {reported:?}"
-            );
-        }
     }
 }
 
 #[tokio::test]
 async fn a_filter_omitting_its_name_pages_the_selection_it_names() {
     let router = seeded_emulator().await;
-    let values: Vec<String> = vec![
-        "key/0".to_string(),
-        "key/1".to_string(),
-        "key/2".to_string(),
-    ];
+    let values: Vec<String> = vec!["credit/1".to_string()];
     let expected = vec![
-        entry("key/0", "ENABLED"),
-        entry("key/1", "ENABLED"),
-        entry("key/2", "DISABLED"),
+        entry("credit/1/mode", "ENABLED"),
+        entry("credit/1/sharing", "DISABLED"),
+        entry("credit/1/status", "ENABLED"),
     ];
 
     // One entry to a page: the walk reports exactly the selected entries, so the
     // filter narrows every page of it, not just the first.
     for page_size in [1_u64, 2, 50] {
         let case = format!("{page_size} selected entries to a page");
-        let mut body = request("CREDIT_SHARING", &values, false);
+        let mut body = request(CREDIT_FEATURE, &values, false);
         body["maxResults"] = json!(page_size);
         let mut walked: Vec<(String, String)> = Vec::new();
         for taken in 0..MAX_PAGES {
@@ -340,7 +336,7 @@ async fn a_filter_omitting_its_name_pages_the_selection_it_names() {
     // The two filter forms select the SAME entries, so a token one of them
     // minted continues the walk for the other: a page boundary is a position in
     // the selection, and both forms name one selection.
-    let mut nameless = request("CREDIT_SHARING", &values, false);
+    let mut nameless = request(CREDIT_FEATURE, &values, false);
     nameless["maxResults"] = json!(1);
     let (status, reply) = call(&router, "GetBillingPreferences", &nameless).await;
     assert_eq!(
@@ -352,13 +348,13 @@ async fn a_filter_omitting_its_name_pages_the_selection_it_names() {
         .and_then(Value::as_str)
         .expect("a selection of three entries taken one to a page has a second page")
         .to_string();
-    let mut named = request("CREDIT_SHARING", &values, true);
+    let mut named = request(CREDIT_FEATURE, &values, true);
     named["maxResults"] = json!(1);
     named["nextToken"] = json!(token);
     let continued = read(&router, &named, "the named form continues the walk").await;
     assert_eq!(
         continued,
-        vec![entry("key/1", "ENABLED")],
+        vec![entry("credit/1/sharing", "DISABLED")],
         "case \"the named form continues the walk\": expected the entry after the boundary, got {continued:?}"
     );
 }
@@ -374,8 +370,8 @@ async fn a_filter_naming_an_unsupported_filter_name_is_still_refused() {
             &router,
             "GetBillingPreferences",
             &json!({
-                "features": ["CREDIT_SHARING"],
-                "filters": [{ "name": name, "value": ["key/0"] }],
+                "features": [CREDIT_FEATURE],
+                "filters": [{ "name": name, "value": ["credit/1"] }],
             }),
         )
         .await;

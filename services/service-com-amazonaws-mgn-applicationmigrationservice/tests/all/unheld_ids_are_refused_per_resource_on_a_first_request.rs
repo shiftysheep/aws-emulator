@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What an operation that ADDRESSES a resource by its typed id answers for an id the account
-//! holds no such resource under, on a client's VERY FIRST request — nothing called on the
-//! emulator ahead of it — end to end over HTTP.
+//! holds no such resource under, on a client's first request after its onboarding call — nothing
+//! else called on the emulator ahead of it — end to end over HTTP.
 //!
-//! THE RULE UNDER TEST: the account this emulator serves is one this service is initialized in
-//! from the moment its store comes up, so the account precondition is NOT the answer for a
+//! THE RULE UNDER TEST: an account an `InitializeService` call recorded an onboarding for is one
+//! this service is initialized in, so the account precondition is NOT the answer for a
 //! request acting on it; an operation that resolves a typed id against the account's records
 //! answers an id the account holds no such resource under with the resource-not-found refusal
 //! — HTTP 404, the shape `ResourceNotFoundException` in the `x-amzn-errortype` header and in
@@ -240,10 +240,10 @@ fn assert_error_shape(case: &str, error_type: Option<&str>, body: &Value, expect
     );
 }
 
-/// RULE: on the account this emulator serves, an id the account holds no such resource under is
-/// answered — with NOTHING called ahead of the request — with the resource-not-found refusal
-/// naming the kind and quoting the id the request asked for, never with the account
-/// precondition.
+/// RULE: on an account whose onboarding this service holds a record of, an id the account holds
+/// no such resource under is answered — with nothing but that onboarding called ahead of the
+/// request — with the resource-not-found refusal naming the kind and quoting the id the request
+/// asked for, never with the account precondition.
 #[tokio::test]
 async fn an_unheld_id_is_the_modeled_not_found_on_a_first_request() {
     for Addressed {
@@ -254,9 +254,10 @@ async fn an_unheld_id_is_the_modeled_not_found_on_a_first_request() {
         kind,
     } in addressed_rows()
     {
-        // A fresh emulator per row with NOTHING called on it: the answer below is the one a
-        // client gets with its very first request.
+        // A fresh emulator per row with nothing but the onboarding called on it: the answer
+        // below is the one a client gets with its first request after that call.
         let mgn = Mgn::new();
+        mgn.initialize().await;
         let (status, error_type, answer) = mgn.call_reporting_error_type(operation, &body).await;
         assert_eq!(
             (status, error_code(&answer)),
@@ -285,7 +286,7 @@ async fn an_unheld_id_is_the_modeled_not_found_on_a_first_request() {
 
 /// RULE: the account precondition is what an account this service holds NO initialization of is
 /// answered with, ahead of the id lookup — so the same requests answer the modelled account
-/// exception and its fixed sentence once the served account's record is taken back out, and the
+/// exception and its fixed sentence once the account's record is taken back out, and the
 /// not-found verdict above is not the precondition being absent.
 #[tokio::test]
 async fn the_same_requests_are_the_account_refusal_once_no_record_is_held() {
@@ -297,6 +298,8 @@ async fn the_same_requests_are_the_account_refusal_once_no_record_is_held() {
     } in addressed_rows()
     {
         let mgn = Mgn::new();
+        // The served account comes up initialized, so the position this rule is about is
+        // reached by taking that record back out.
         mgn.withdraw_initialization();
         let (status, error_type, answer) = mgn.call_reporting_error_type(operation, &body).await;
         assert_eq!(
@@ -316,15 +319,16 @@ async fn the_same_requests_are_the_account_refusal_once_no_record_is_held() {
 }
 
 /// RULE: an id the account DOES hold is served by the operation's own contract on the same
-/// first-request emulator — so the refusals above follow the id LOOKUP rather than refusing
+/// freshly onboarded emulator — so the refusals above follow the id LOOKUP rather than refusing
 /// every id of their kind, and the records they resolve against are the ones this service's own
 /// calls minted.
 #[tokio::test]
 async fn an_id_the_account_holds_is_served_on_a_first_request() {
     let mgn = Mgn::new();
+    mgn.initialize().await;
 
     // The application and the wave come from this service's own creates, which are themselves
-    // account-gated calls answered without an onboarding call ahead of them.
+    // account-gated calls answered because the onboarding above is recorded.
     let (status, application) = mgn
         .call("CreateApplication", &json!({"name": "billing-app"}))
         .await;

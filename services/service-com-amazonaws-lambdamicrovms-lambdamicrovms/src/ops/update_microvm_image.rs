@@ -239,6 +239,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The constraints `environmentVariables`' KEY shape declares are the one class the
+        // request boundary does not reach (`crate::service::map_key_constraints`), applied
+        // here on the same rule the create applies to the same member: before anything the
+        // request names is resolved and before anything is persisted.
+        if let Some(message) = crate::service::map_key_constraints::ENVIRONMENT_VARIABLES
+            .refusal_of(input.environment_variables.as_ref())
+        {
+            return Err(validation(message));
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(unavailable());
         };

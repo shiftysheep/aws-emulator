@@ -336,9 +336,10 @@ pub struct ComAmazonawsS3filesS3filesState {
     /// the same nanosecond still get different ids.
     minted: u64,
     /// `<scope>/<clientToken>` -> the resource id the FIRST request carrying that
-    /// token minted, so an `@idempotencyToken` replay returns that resource instead of
-    /// creating a second one. The scope is the operation plus, for a child resource,
-    /// the parent it was created under, so one token cannot be shared across parents.
+    /// token minted, so a create carrying a token already consumed is refused with the
+    /// conflict naming that resource instead of creating a second one. The scope is the
+    /// operation plus, for a child resource, the parent it was created under, so one token
+    /// cannot be shared across parents.
     client_tokens: HashMap<String, String>,
     /// The keys of [`Self::client_tokens`] in the order they were first recorded, so
     /// the oldest is the one evicted at [`MAX_REMEMBERED_CLIENT_TOKENS`].
@@ -455,14 +456,18 @@ impl ComAmazonawsS3filesS3filesState {
         self.client_tokens.get(&token_key(scope, token)).cloned()
     }
 
-    /// The file system a previous request recorded under this creation token in this
-    /// `scope`, when that file system is still held.
+    /// The resource a previous request consumed this `clientToken` under in this `scope`,
+    /// when this store still holds that resource.
     ///
-    /// A record naming a file system this store no longer holds cannot name a conflict:
-    /// the token is free again, exactly as it is once the record has been evicted.
-    pub fn creation_token_owner(&self, scope: &str, client_token: &str) -> Option<String> {
+    /// A `clientToken` is consumed by the create that succeeds under it, so the record it
+    /// leaves names the resource a later create carrying the same token conflicts with. A
+    /// record naming a resource this store no longer holds cannot name a conflict: the token
+    /// is free again, exactly as it is once the record has been evicted. The `scope` already
+    /// carries the operation (and, for a child resource, its parent), so one lookup answers
+    /// for whichever kind of resource that scope's creates mint.
+    pub fn consumed_client_token_owner(&self, scope: &str, client_token: &str) -> Option<String> {
         self.replayed_id(scope, Some(client_token))
-            .filter(|id| self.file_systems.contains_key(id))
+            .filter(|id| self.file_systems.contains_key(id) || self.access_points.contains_key(id))
     }
 
     /// Record which resource a `clientToken` minted in this `scope`, evicting the
@@ -981,18 +986,56 @@ pub fn conflict(
 /// reports the one spelling.
 pub const RESOURCE_TYPE_FILE_SYSTEM: &str = "FileSystem";
 
-/// The modelled 409 for a `CreateFileSystem` whose creation token has already been
-/// consumed, naming the file system that holds it.
+/// The [`RESOURCE_TYPE_FILE_SYSTEM`] rule for the other resource a create of this service
+/// mints under a `clientToken`, spelled with the model's own shape name the same way.
+pub const RESOURCE_TYPE_ACCESS_POINT: &str = "AccessPoint";
+
+/// How a refusal over a consumed `clientToken` names a file system in its sentence.
 ///
-/// `CreateFileSystemRequest$clientToken` targets `CreationToken`: the token is a
-/// single-use creation guard, so the refusal has to hand the caller back the id of the
-/// file system the token already created — in `resourceId` and in the sentence — which
-/// is the only way a caller that lost the first response recovers it.
-pub fn creation_token_in_use(owner_file_system_id: &str) -> ConflictException {
+/// The resource's own name as S3 Files words it in that message, which is not the
+/// `resourceType` spelling ([`RESOURCE_TYPE_FILE_SYSTEM`]): the message is prose.
+const FILE_SYSTEM_IN_MESSAGE: &str = "File system";
+
+/// [`FILE_SYSTEM_IN_MESSAGE`] for an access point.
+const ACCESS_POINT_IN_MESSAGE: &str = "Access Point";
+
+/// The modelled 409 for a create whose `clientToken` has already been consumed, naming the
+/// resource that holds it.
+///
+/// A `clientToken` on a create of this service is a SINGLE-USE guard rather than an
+/// idempotent replay key: the token is consumed by the create that succeeds under it, so the
+/// refusal has to hand the caller back the id of the resource the token already created — in
+/// `resourceId` and in the sentence — which is the only way a caller that lost the first
+/// response recovers it. `named` is how the sentence words the kind of resource and
+/// `resource_type` how `resourceType` spells it; the id is the only part taken from the
+/// store.
+pub fn client_token_in_use(
+    owner_id: &str,
+    resource_type: &str,
+    named: &str,
+) -> ConflictException {
     conflict(
+        owner_id,
+        resource_type,
+        format!("{named} '{owner_id}' already exists with this clientToken."),
+    )
+}
+
+/// [`client_token_in_use`] for a `CreateFileSystem` whose creation token is already held.
+pub fn creation_token_in_use(owner_file_system_id: &str) -> ConflictException {
+    client_token_in_use(
         owner_file_system_id,
         RESOURCE_TYPE_FILE_SYSTEM,
-        format!("File system '{owner_file_system_id}' already exists with this clientToken."),
+        FILE_SYSTEM_IN_MESSAGE,
+    )
+}
+
+/// [`client_token_in_use`] for a `CreateAccessPoint` whose client token is already held.
+pub fn access_point_token_in_use(owner_access_point_id: &str) -> ConflictException {
+    client_token_in_use(
+        owner_access_point_id,
+        RESOURCE_TYPE_ACCESS_POINT,
+        ACCESS_POINT_IN_MESSAGE,
     )
 }
 
@@ -1015,6 +1058,14 @@ pub struct Page<T> {
 /// A `nextToken` no listing of this service ever minted.
 #[derive(Debug, Clone, Copy)]
 pub struct MalformedCursor;
+
+/// What a listing of this service refuses a `nextToken` it never issued with.
+///
+/// The whole sentence is fixed text, carrying nothing of the token the request sent: it is
+/// the API-surface message every `@paginated` operation of this service answers, so a client
+/// branching on the invalid-token reason — the "restart the walk from the first page" path —
+/// matches one sentence however it was addressed.
+pub const INVALID_PAGINATION_TOKEN_MESSAGE: &str = "The provided pagination token is invalid.";
 
 /// Encode the resume cursor that follows the item with sequence number `sequence`.
 ///

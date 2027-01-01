@@ -70,6 +70,12 @@ const SERVICE: &str = "enum-service";
 /// The one error code this service models for a request refused before any handler ran.
 const INVALID_PARAMETER: &str = "InvalidParameterException";
 
+/// The class Amazon ECS answers a request it will not serve at all with, which is what a
+/// task-definition registration's own members earn
+/// (`smithy_query(query="operation",operation="RegisterTaskDefinition")`: `ClientException`,
+/// `errorKind` client, `httpError` 400).
+const CLIENT_EXCEPTION: &str = "ClientException";
+
 /// A router holding one cluster with capacity, one `awsvpc` revision of [`FAMILY`] and
 /// one service, so every row below is refused for the value under test rather than for a
 /// resource it could not resolve.
@@ -233,40 +239,6 @@ async fn a_value_outside_an_enumerated_members_set_is_refused_naming_the_member_
             "type should be one of [CODE_DEPLOY,ECS,EXTERNAL]",
         ),
         (
-            "an upper-case networkMode on a registration",
-            "RegisterTaskDefinition",
-            json!({
-                "family": "upper-case-mode",
-                "networkMode": "AWSVPC",
-                "containerDefinitions": [container("web", "public.ecr.aws/nginx/nginx:latest")],
-            }),
-            "network mode should be one of [awsvpc,bridge,host,none]",
-        ),
-        (
-            // A LIST element: the member the sentence names is the list, never the
-            // position the element sat at.
-            "a lower-case requiresCompatibilities element on a registration",
-            "RegisterTaskDefinition",
-            json!({
-                "family": "lower-case-compat",
-                "networkMode": "awsvpc",
-                "requiresCompatibilities": ["fargate"],
-                "containerDefinitions": [container("web", "public.ecr.aws/nginx/nginx:latest")],
-            }),
-            "requires compatibilities should be one of [EC2,EXTERNAL,FARGATE,MANAGED_INSTANCES]",
-        ),
-        (
-            "a second list element outside the set on a registration",
-            "RegisterTaskDefinition",
-            json!({
-                "family": "second-element-compat",
-                "networkMode": "awsvpc",
-                "requiresCompatibilities": ["FARGATE", "SERVERLESS"],
-                "containerDefinitions": [container("web", "public.ecr.aws/nginx/nginx:latest")],
-            }),
-            "requires compatibilities should be one of [EC2,EXTERNAL,FARGATE,MANAGED_INSTANCES]",
-        ),
-        (
             "a sort order outside its two values on a list",
             "ListTaskDefinitions",
             json!({ "sort": "ASCENDING" }),
@@ -299,6 +271,62 @@ async fn a_value_outside_an_enumerated_members_set_is_refused_naming_the_member_
                 && !message.contains("deploymentController"),
             "case {case:?}: the sentence must not state the member's position, got \
              {message:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_registrations_own_members_are_refused_in_amazon_ecss_sentence_for_each_of_them() {
+    let router = fixture().await;
+
+    // `RegisterTaskDefinition` words a value outside one of ITS members' sets in that member's
+    // own sentence and answers it as the client error it is, rather than in the clause above: the
+    // mode a task's containers run under states the modes it takes, and the launch types the
+    // revision is validated against state the subject alone.
+    let rows: Vec<EnumRow> = vec![
+        (
+            "an upper-case networkMode on a registration",
+            "RegisterTaskDefinition",
+            json!({
+                "family": "upper-case-mode",
+                "networkMode": "AWSVPC",
+                "containerDefinitions": [container("web", "public.ecr.aws/nginx/nginx:latest")],
+            }),
+            "Invalid parameter for NetworkMode. Must be one of [bridge,host,none,awsvpc]",
+        ),
+        (
+            // A LIST element: the sentence is about the member the list arrived in, never about
+            // the position the element sat at.
+            "a lower-case requiresCompatibilities element on a registration",
+            "RegisterTaskDefinition",
+            json!({
+                "family": "lower-case-compat",
+                "networkMode": "awsvpc",
+                "requiresCompatibilities": ["fargate"],
+                "containerDefinitions": [container("web", "public.ecr.aws/nginx/nginx:latest")],
+            }),
+            "Invalid parameter for Compatibilities",
+        ),
+        (
+            "a second list element outside the set on a registration",
+            "RegisterTaskDefinition",
+            json!({
+                "family": "second-element-compat",
+                "networkMode": "awsvpc",
+                "requiresCompatibilities": ["FARGATE", "SERVERLESS"],
+                "containerDefinitions": [container("web", "public.ecr.aws/nginx/nginx:latest")],
+            }),
+            "Invalid parameter for Compatibilities",
+        ),
+    ];
+
+    for (case, operation, request, expected) in rows {
+        let (code, message) = refusal(&router, operation, request, case).await;
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            (CLIENT_EXCEPTION, expected),
+            "case {case:?}: expected the registration's own sentence for the member, got \
+             {code:?} with {message:?}"
         );
     }
 }

@@ -53,7 +53,11 @@ use crate::ops::types::{
 /// The name the relayed envelope names the called service by: the name the SDK layer that
 /// relays a Key Management Service call reports it under, which is neither that service's
 /// signing name (`kms`) nor the casing of its `sdkId`.
-const KMS_SDK_SERVICE_NAME: &str = "AWSKMS";
+///
+/// Public because every refusal this crate relays from that service names it the same way,
+/// including the one a machine learning transform's own key read answers with
+/// ([`super::ml_transform_encryption_key::relayed_describe_key_denial`]).
+pub const KMS_SDK_SERVICE_NAME: &str = "AWSKMS";
 
 /// The `CatalogEncryptionMode` values under which a catalog write is encrypted with a KMS
 /// key named by `EncryptionAtRest$SseAwsKmsKeyId`.

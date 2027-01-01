@@ -58,8 +58,7 @@ use std::sync::LazyLock;
 
 use aws_smithy_schema::{Schema, ShapeType};
 use aws_smithy_schema_server::constraints::path;
-use service_common::validation::SubmittedEcho;
-use service_common::validation_message as message;
+use service_common::validation_message::{self as message, FormatPosition};
 use smithy_server_runtime::Violation;
 
 /// The JSON Schema `format` attribute a numeric property is declared with, and where the
@@ -75,34 +74,34 @@ use smithy_server_runtime::Violation;
 struct NumericFormat {
     /// The attribute, as the schema spells it.
     attribute: &'static str,
-    /// Whether the finding about it comes before the finding about the value.
-    leading: bool,
+    /// Where the finding about it sits among the findings about the value.
+    position: FormatPosition,
 }
 
 /// The attribute a double-precision member owes, stated ahead of its value's finding.
 const DOUBLE: NumericFormat = NumericFormat {
     attribute: "double",
-    leading: true,
+    position: FormatPosition::Leading,
 };
 
 /// The attribute a single-precision member owes. No report of one is recorded; it takes the
 /// position of the other fractional class.
 const FLOAT: NumericFormat = NumericFormat {
     attribute: "float",
-    leading: true,
+    position: FormatPosition::Leading,
 };
 
 /// The attribute a 32-bit integer member owes, stated after its value's finding.
 const INT32: NumericFormat = NumericFormat {
     attribute: "int32",
-    leading: false,
+    position: FormatPosition::Trailing,
 };
 
 /// The attribute a 64-bit integer member owes. No report of one is recorded; it takes the
 /// position of the other integral class.
 const INT64: NumericFormat = NumericFormat {
     attribute: "int64",
-    leading: false,
+    position: FormatPosition::Trailing,
 };
 
 /// The shapes whose members a request of this service can carry in its BODY and which
@@ -183,34 +182,13 @@ fn numeric_format(shape_type: ShapeType) -> Option<NumericFormat> {
 /// The findings are listed in the order the validating walk found the violations, each with
 /// the `format` finding its member's declared type owes beside it ([`unchecked_format`]).
 pub(super) fn constraint_report(violations: &[Violation]) -> Option<String> {
-    if violations.is_empty() {
-        return None;
-    }
-    let mut findings: Vec<String> = Vec::with_capacity(violations.len());
-    for violation in violations {
-        let format = unchecked_format(violation);
-        if let Some(leading) = format.filter(|format| format.leading) {
-            findings.push(message::format_attribute_not_supported(leading.attribute));
-        }
-        // The ONE dispatch from a violation class to the sentence this layer states about
-        // it, so nothing here can word a finding differently from another service handed
-        // the same violation — and a class that dispatch states nothing for leaves the
-        // whole refusal to the framework's envelope.
-        findings.push(message::schema_finding(violation, &submitted(violation))?);
-        if let Some(trailing) = format.filter(|format| !format.leading) {
-            findings.push(message::format_attribute_not_supported(trailing.attribute));
-        }
-    }
-    Some(message::bracketed_findings(&findings))
-}
-
-/// How a finding can state the value `violation` is about: the rendering the framework
-/// stored for it, or nothing at all for a member that was absent.
-fn submitted(violation: &Violation) -> SubmittedEcho {
-    match violation.value.as_deref() {
-        Some(value) => SubmittedEcho::Rendered(value.to_string()),
-        None => SubmittedEcho::Absent,
-    }
+    // The ONE envelope and the ONE dispatch from a violation class to the sentence this
+    // layer states about it, so nothing here can word a finding differently from another
+    // service handed the same violation — and a class that dispatch states nothing for
+    // leaves the whole refusal to the framework's envelope.
+    message::schema_constraint_report(violations, &|violation| {
+        unchecked_format(violation).map(|format| (format.attribute, format.position))
+    })
 }
 
 /// The `format` the schema of the member `violation` is about declares and the validator

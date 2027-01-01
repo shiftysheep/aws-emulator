@@ -357,8 +357,7 @@ fn one_validation_error(clause: String) -> String {
 /// MEMBER, not only the entry that broke the rule.
 ///
 /// Each KEY is elided to what a refusal may echo (a key arrives unbounded); each value is
-/// interpolated as given, being already within `TagValue`'s own bound — or, when it is
-/// what broke that bound, already rendered by the validator that refused it.
+/// interpolated as the caller sent it, whether or not it is the one that broke a bound.
 pub fn echoed_tags<'a>(tags: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
     let entries: Vec<String> = tags
         .into_iter()
@@ -705,64 +704,23 @@ pub fn target_batch_size_cap(target: &str) -> Option<(&str, i32)> {
 /// a supplied one), so this constant is read back only where no write ever named one. A pipe
 /// that wants another number says so.
 ///
-/// What bounds it is the other half of the pipe: a target handed ONE event per delivery takes
-/// no batch at all, and the value in force for such a pipe is
-/// [`SINGLE_RECORD_BATCH_SIZE`] ([`effective_batch_size`]).
+/// It is the ONE number in force for every pipe whose configuration names none, whatever the
+/// pipe delivers to ([`effective_batch_size`]): the value is the SOURCE's — how many records
+/// one poll of the source collects — and the model gives the member no `@default` to vary by
+/// target, so no kind of target changes it.
 pub const DEFAULT_BATCH_SIZE: i32 = 10;
 
-/// The same value for a pipe whose TARGET is delivered ONE event per invocation
-/// ([`SINGLE_RECORD_TARGETS`]): such a target takes a single record per delivery, so a single
-/// record is the batch the pipe has in force where its configuration names none.
-///
-/// RECORDED, from reads of pipes created over a queue source whose parameters name no
-/// `BatchSize` at all: a pipe delivering to such a target reports ONE record per batch where
-/// one delivering to a target that takes a batch reports ten ([`DEFAULT_BATCH_SIZE`]). It is
-/// inside every `BatchSize` member's own `@range` (1..10000), so a read reports a value the
-/// member can carry, and it is read back only where no write ever named one.
-pub const SINGLE_RECORD_BATCH_SIZE: i32 = 1;
-
-/// The targets a pipe delivers ONE event to per invocation, by the target's ARN service
-/// namespace.
-///
-/// Each is a target whose delivery is one call of that service's own API BUILT from a single
-/// event: the `PipeTargetParameters` member that configures it describes one invocation whose
-/// values are resolved per record — `EcsTaskParameters` one Amazon ECS task
-/// (`TaskDefinitionArn`, one set of overrides), `BatchJobParameters` one AWS Batch job
-/// submission (`JobDefinition`, `JobName`), `SageMakerPipelineParameters` one pipeline
-/// execution's parameter list, `RedshiftDataParameters` one set of statements run against one
-/// database, `TimestreamParameters` one record's time, version and dimension mappings
-/// (`smithy-model/com-amazonaws-pipes-pipes.json`). None of them can be handed a batch, so a
-/// pipe to such a target has one record per delivery in force.
-///
-/// Every OTHER target is handed the batch itself — the batch APIs whose per-call entry limit
-/// [`TARGET_BATCH_SIZE_CAPS`] states, and the targets that take the whole batch as the payload
-/// of one call (a Lambda function, a Step Functions state machine, an HTTP destination) — so
-/// the batch in force for a pipe to one of those is the service's own default.
-const SINGLE_RECORD_TARGETS: &[&str] = &[
-    "batch",
-    "ecs",
-    "redshift",
-    "redshift-serverless",
-    "sagemaker",
-    "timestream",
-];
-
 /// The `BatchSize` a pipe to `target` has IN FORCE where its source parameters name none: the
-/// service's own default, bounded by what that target takes in ONE delivery.
+/// service's own default ([`DEFAULT_BATCH_SIZE`]).
 ///
 /// The one reading of that number, so the batch a read of the pipe reports
 /// ([`PipeRecord::reported_source_parameters`]) and the batch its poller actually takes
-/// ([`data_plane`]) cannot drift apart. It turns on the TARGET and not on the request: a
+/// ([`data_plane`]) cannot drift apart. It turns on neither the request nor the target: a
 /// `BatchSize` a configuration names is reported and polled with verbatim, for every kind of
-/// source and target.
-pub fn effective_batch_size(target: &str) -> i32 {
-    let single_record = ::service_common::arn::vendor(target)
-        .is_some_and(|vendor| SINGLE_RECORD_TARGETS.contains(&vendor));
-    if single_record {
-        SINGLE_RECORD_BATCH_SIZE
-    } else {
-        DEFAULT_BATCH_SIZE
-    }
+/// source and target, and one that names none reads back as the service's default for every
+/// kind of source and target alike.
+pub fn effective_batch_size(_target: &str) -> i32 {
+    DEFAULT_BATCH_SIZE
 }
 
 /// The largest batch a source read PER SHARD — a DynamoDB or a Kinesis stream — may be
@@ -2251,9 +2209,6 @@ mod tests {
     /// a whole batch.
     const IN_FORCE: i32 = 10;
 
-    /// The same for a pipe whose TARGET is delivered one event per invocation
-    /// ([`SINGLE_RECORD_BATCH_SIZE`]), written out for the same reason: one record per batch.
-    const IN_FORCE_FOR_A_SINGLE_RECORD_TARGET: i32 = 1;
 
     /// Sizes a configuration can NAME: both published bounds of every `BatchSize` member
     /// (`@range(min: 1, max: 10000)` on the `LimitMax10000` shape each of them targets), the
@@ -2384,9 +2339,9 @@ mod tests {
         )
     }
 
-    /// A `Target` of each kind of pipe target, paired with the records that kind takes in ONE
-    /// delivery: one for a target built from a single event ([`SINGLE_RECORD_TARGETS`]), the
-    /// whole batch for every other.
+    /// A `Target` of each kind of pipe target, paired with the `BatchSize` a pipe delivering
+    /// to it reports where its configuration names none — the service's one default, for every
+    /// kind of target alike, including the kinds whose delivery is built from a single event.
     ///
     /// Source: the kinds `PipeTargetParameters` configures ([`TARGET_TYPE_MEMBERS`]), each
     /// named by an ARN of the vendor such a target is addressed by, including kinds no
@@ -2420,29 +2375,57 @@ mod tests {
         ),
         (
             "arn:aws:ecs:us-west-2:000000000000:cluster/orders",
-            IN_FORCE_FOR_A_SINGLE_RECORD_TARGET,
+            IN_FORCE,
         ),
         (
             "arn:aws:batch:us-west-2:000000000000:job-queue/orders",
-            IN_FORCE_FOR_A_SINGLE_RECORD_TARGET,
+            IN_FORCE,
         ),
         (
             "arn:aws:sagemaker:us-west-2:000000000000:pipeline/orders",
-            IN_FORCE_FOR_A_SINGLE_RECORD_TARGET,
+            IN_FORCE,
         ),
         (
             "arn:aws:timestream:us-west-2:000000000000:database/orders/table/events",
-            IN_FORCE_FOR_A_SINGLE_RECORD_TARGET,
+            IN_FORCE,
         ),
         (
             "arn:aws:redshift:us-west-2:000000000000:cluster:orders",
-            IN_FORCE_FOR_A_SINGLE_RECORD_TARGET,
+            IN_FORCE,
         ),
         (
             "arn:aws:redshift-serverless:us-west-2:000000000000:workgroup/orders",
-            IN_FORCE_FOR_A_SINGLE_RECORD_TARGET,
+            IN_FORCE,
         ),
     ];
+
+    /// RULE: the `BatchSize` a pipe has IN FORCE where its configuration names none is the
+    /// service's own default — ONE number, whatever the pipe delivers to — because the value is
+    /// the SOURCE's (how many records one poll collects) and the model gives the member no
+    /// `@default` to vary by target.
+    ///
+    /// The rows span every kind of target `PipeTargetParameters` configures ([`TARGETS`]),
+    /// including the ones whose delivery is one call built from a single event, plus a target
+    /// whose value is no ARN at all.
+    #[test]
+    fn one_default_batch_size_is_in_force_for_every_kind_of_target() {
+        for (target, _) in TARGETS {
+            let in_force = effective_batch_size(target);
+            assert_eq!(
+                in_force, IN_FORCE,
+                "case {target:?}: expected the service's default batch size {IN_FORCE} in force, \
+                 got {in_force}"
+            );
+        }
+        for case in ["", "smk://broker.example:9092", "not-an-arn"] {
+            let in_force = effective_batch_size(case);
+            assert_eq!(
+                in_force, IN_FORCE,
+                "case {case:?}: expected the service's default batch size {IN_FORCE} in force, \
+                 got {in_force}"
+            );
+        }
+    }
 
     /// RULE: a `BatchSize` a configuration NAMES is reported exactly as it was written, for
     /// every kind of source and every kind of target — the number in force is filled into an
@@ -2478,8 +2461,8 @@ mod tests {
     }
 
     /// RULE: where a configuration names no `BatchSize`, a read reports the value the service
-    /// has IN FORCE for that pipe — its own default bounded by the records the pipe's TARGET
-    /// takes in one delivery — and never a number derived from the request.
+    /// has IN FORCE — its own default, whatever the pipe's target — and never a number derived
+    /// from the request.
     #[test]
     fn an_absent_batch_size_is_reported_as_the_one_value_in_force() {
         // (case, the source type, the configuration as stored, the BatchSize a read reports)
@@ -2526,9 +2509,8 @@ mod tests {
 
         // The same holds for every source type the table names crossed with every kind of
         // target, including the ones no recording covers: a member left unnamed reads back as
-        // the number in force for that PIPE — one record for a target each delivery hands a
-        // single event to, the service's default for a target handed the batch — or as nothing
-        // at all, never as a size of some other choosing.
+        // the number in force — the service's own default, whatever the pipe delivers to — or
+        // as nothing at all, never as a size of some other choosing.
         for entry in SOURCE_TYPE_MEMBERS {
             for (target, expected) in TARGETS {
                 let reported = pipe_to(

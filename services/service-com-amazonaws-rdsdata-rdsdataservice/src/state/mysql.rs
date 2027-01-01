@@ -47,6 +47,9 @@ const ER_UNKNOWN_SYSTEM_VARIABLE: u16 = 1193;
 /// waiting for it would have closed a cycle.
 const ER_LOCK_WAIT_TIMEOUT: u16 = 1205;
 const ER_LOCK_DEADLOCK: u16 = 1213;
+/// ... and the one a login the server did not authenticate raises
+/// (`ER_ACCESS_DENIED_ERROR`).
+const ER_ACCESS_DENIED_ERROR: u16 = 1045;
 
 /// And their SQLSTATEs, as MySQL's own reference lists them for each error number:
 /// class 23 for an integrity-constraint violation, `42S02` for a base table that is not
@@ -62,6 +65,29 @@ const SQLSTATE_SYNTAX_OR_ACCESS_ERROR: &str = "42000";
 /// (serialization failure) for the deadlock the server broke.
 const SQLSTATE_GENERAL_ERROR: &str = "HY000";
 const SQLSTATE_SERIALIZATION_FAILURE: &str = "40001";
+/// And the one a login it did not authenticate carries: class 28, an invalid authorization
+/// specification.
+const SQLSTATE_INVALID_AUTHORIZATION: &str = "28000";
+
+/// How the MySQL family states that it did not authenticate a login: its
+/// `ER_ACCESS_DENIED_ERROR` sentence, which names the ACCOUNT it tried — the user and the
+/// host the client connected from — and whether a password was supplied at all, under its own
+/// error number and SQLSTATE.
+///
+/// The one diagnostic for either half of the credentials, exactly as
+/// [`super::postgres::password_authentication_failed`] is for the other family: the server
+/// answers the same sentence for an account it does not have and for a password that does not
+/// match.
+pub(super) fn access_denied(user: &str, host: &str, with_password: bool) -> String {
+    mysql_error(
+        &format!(
+            "Access denied for user '{user}'@'{host}' (using password: {})",
+            if with_password { "YES" } else { "NO" }
+        ),
+        ER_ACCESS_DENIED_ERROR,
+        SQLSTATE_INVALID_AUTHORIZATION,
+    )
+}
 
 /// How many characters of the statement MySQL's parse error QUOTES: the server echoes the
 /// statement from the point it stopped reading it, and no more of it than this, which is

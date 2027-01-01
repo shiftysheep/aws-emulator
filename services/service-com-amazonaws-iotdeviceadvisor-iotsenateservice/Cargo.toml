@@ -43,6 +43,11 @@ tokio = { workspace = true, features = ["sync"] }
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # Percent-encodes the `awsQuery` form fields that suite sends to IAM.
 percent-encoding = "2.3"
+# The THING a suite run's primary device names is resolved against the plane that owns thing
+# records, so the suite that pins that rule mounts the AWS IoT control plane beside this
+# service on one engine and registers the things through IoT's own `CreateThing`
+# (`tests/all/suite_lifecycle/primary_device_thing_registry.rs`).
+service-com-amazonaws-iot-awsiotservice = { workspace = true }
 
 [lints]
 workspace = true

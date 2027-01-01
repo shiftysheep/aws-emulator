@@ -294,6 +294,13 @@ async fn describe_replays_every_member_the_create_stored() {
         "Strategy": "Random",
         "ResourceLimits": { "MaxParallelTrainingJobs": 1 },
     });
+    // The configuration carries no optional member here, so the ranges the search needs
+    // travel on the training job definition instead: a tuning job that searches over no
+    // hyperparameter at all is refused
+    // (`tests/all/tuning_job_hyperparameter_ranges_required`).
+    minimal["TrainingJobDefinition"]["HyperParameterRanges"] = json!({
+        "IntegerParameterRanges": [{ "Name": "max_depth", "MinValue": "3", "MaxValue": "10" }],
+    });
     minimal
         .as_object_mut()
         .expect("an object body")

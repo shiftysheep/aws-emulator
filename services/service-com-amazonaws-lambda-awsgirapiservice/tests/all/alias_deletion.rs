@@ -187,7 +187,7 @@ async fn a_delete_leaves_the_function_holding_no_alias_of_that_name() {
         let label = case.name;
         let engine = Arc::new(engine::InMemoryEngine::new());
         let router = router_on(&engine);
-        create_function(&router, case.function, 2).await;
+        create_function(&router, &engine, case.function, 2).await;
 
         // A second alias that no delete names: it must survive every row.
         let bystander = create_alias(
@@ -272,7 +272,7 @@ async fn a_delete_leaves_the_function_holding_no_alias_of_that_name() {
 async fn deleting_an_alias_takes_the_function_url_addressed_by_its_arn_with_it() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
-    create_function(&router, "da-cascade", 1).await;
+    create_function(&router, &engine, "da-cascade", 1).await;
     for alias in ["live", "staging"] {
         let created = create_alias(
             &router,
@@ -365,7 +365,7 @@ async fn an_alias_with_provisioned_concurrency_attached_is_not_deleted() {
     ] {
         let engine = Arc::new(engine::InMemoryEngine::new());
         let router = router_on(&engine);
-        create_function(&router, function, 1).await;
+        create_function(&router, &engine, function, 1).await;
         let created = create_alias(
             &router,
             function,
@@ -460,7 +460,7 @@ async fn an_alias_with_provisioned_concurrency_attached_is_not_deleted() {
 async fn a_delete_that_names_no_function_or_no_alias_namespace_is_refused() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
-    create_function(&router, "da-refusals", 1).await;
+    create_function(&router, &engine, "da-refusals", 1).await;
     let created = create_alias(
         &router,
         "da-refusals",
@@ -559,7 +559,7 @@ async fn a_qualified_function_name_must_not_derive_a_second_qualifier() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     let function = "da-qualified";
-    create_function(&router, function, 1).await;
+    create_function(&router, &engine, function, 1).await;
 
     // One row per kind of qualifier the member's pattern admits, each addressed in every
     // documented form of the member. Only the unpublished version derives no second

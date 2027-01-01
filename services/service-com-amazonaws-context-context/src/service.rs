@@ -40,6 +40,8 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+use crate::ops::agentic_retrieve_stream::{AgenticRetrieveStream, AGENTIC_RETRIEVE_STREAM};
+use service_common::event_stream::EventStreamRoute;
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
 };
@@ -89,6 +91,13 @@ fn refused(refusal: &Refusal) -> Option<Refused> {
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// Serves `AgenticRetrieveStream`, whose output is a `@streaming` event-stream union.
+    /// The generated `ErasedOperation` shim of such an operation declines the request (it
+    /// cannot drive `serialize_as_event_stream<P>` through an object-safe `run`), so this
+    /// copy is held behind an [`EventStreamRoute`] and routed by
+    /// [`Service::override_operation`]. It owns the shared engine, so the graph it reads is
+    /// the one every other handler of this service writes.
+    agentic_retrieve_stream: EventStreamRoute<AgenticRetrieveStream<Eng>>,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -97,6 +106,9 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
+            agentic_retrieve_stream: EventStreamRoute(AgenticRetrieveStream::new(Arc::clone(
+                &engine,
+            ))),
             entry: crate::ServiceDefinition::new(engine),
         }
     }
@@ -132,12 +144,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // `AgenticRetrieveStream` answers an event-stream body, which the generated shim for
+        // a `@streaming`-output operation cannot serialize — it declines the request — so
+        // this seam routes it to the hand-authored handler, which reads its own request and
+        // refuses a constraint violation in this service's own words.
+        //
+        // The request is recognised by the key the model's OWN route table resolves for it
+        // (`POST /service/Context/operation/AgenticRetrieveStream`), not by a path written
+        // here, so this seam cannot drift from the surface the model binds. Every other
+        // request answers `None` and resolves through that same table.
+        let key = self.entry.protocol().routing_key(req).ok()?;
+        (key == AGENTIC_RETRIEVE_STREAM)
+            .then_some(&self.agentic_retrieve_stream as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

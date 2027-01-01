@@ -22,13 +22,15 @@
 //!    environment with HTTP 404 and the WIRE error code the service publishes for them,
 //!    `NotFoundException` — the code a client's error dispatch branches on. Rows vary the
 //!    partition, the region, the environment segment and the operation.
-//! 3. A `@pattern` violation quotes the expression WITHOUT the `^` / `$` anchors the model
-//!    spells it with, and leaves every other violation class worded as the framework words
-//!    it. Rows vary the operation, the member, where the member is bound (body, nested
-//!    structure, URI label) and which anchors the pattern carries (both, leading only,
-//!    none); each row's pattern is quoted from the shape named in its comment. The ONE
-//!    member outside this rule is the tagging surface's `ResourceArn`, which that surface
-//!    words itself (`tests/all/tagging_resource_arn_refusal.rs`).
+//! 3. A `@pattern` violation quotes the expression the WHOLE value must match rather than
+//!    the find the model declares: the `^` / `$` anchors that made the find total are gone,
+//!    and an end the model leaves open carries a run of any characters. Every other
+//!    violation class stays worded as the framework words it. Rows vary the operation, the
+//!    member, where the member is bound (body, nested structure, URI label) and which
+//!    anchors the pattern carries (both, leading only, none); each row's pattern is quoted
+//!    from the shape named in its comment. The ONE member outside this rule is the tagging
+//!    surface's `ResourceArn`, which that surface words itself
+//!    (`tests/all/tagging_resource_arn_refusal.rs`).
 //! 4. `CreateWebLoginToken` and `CreateCliToken` mint a token for an environment that
 //!    EXISTS and report it with the web-server host that environment's own stored
 //!    `WebserverUrl` carries — the address this emulator answers that environment's Apache
@@ -460,8 +462,9 @@ struct PatternCase {
     path: &'static str,
     /// The `@pattern` the member's shape declares, quoted from the model.
     modelled: &'static str,
-    /// That expression as AWS advertises it: the model's pattern with a leading `^` and a
-    /// trailing `$` removed, and nothing else changed.
+    /// That expression as AWS advertises it: the expression the WHOLE value must match —
+    /// the model's pattern with the anchors that made its find total removed, and a run of
+    /// any characters spelled at an end the model leaves open.
     advertised: &'static str,
 }
 
@@ -519,8 +522,9 @@ fn pattern_cases() -> Vec<PatternCase> {
             modelled: r"^(((arn:aws(-[a-z]+)?:kms:[a-z]{2}-[a-z]+-\d:\d+:)?key\/)?[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}|(arn:aws(-[a-z]+)?:kms:[a-z]{2}-[a-z]+-\d:\d+:)?alias/.+)$",
             advertised: r"(((arn:aws(-[a-z]+)?:kms:[a-z]{2}-[a-z]+-\d:\d+:)?key\/)?[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}|(arn:aws(-[a-z]+)?:kms:[a-z]{2}-[a-z]+-\d:\d+:)?alias/.+)",
         },
-        // `WeeklyMaintenanceWindowStart`: NO anchors at all, so the rule must leave the
-        // expression exactly as the model spells it.
+        // `WeeklyMaintenanceWindowStart`: NO anchors at all, so the find the model declares
+        // is advertised as the full-match expression it is equivalent to — the expression
+        // with a run of any characters at each end it leaves open.
         PatternCase {
             label: "CreateEnvironment.WeeklyMaintenanceWindowStart",
             method: "PUT",
@@ -532,7 +536,7 @@ fn pattern_cases() -> Vec<PatternCase> {
             value: "XYZ:99:99",
             path: "weeklyMaintenanceWindowStart",
             modelled: r"(MON|TUE|WED|THU|FRI|SAT|SUN):([01]\d|2[0-3]):(00|30)",
-            advertised: r"(MON|TUE|WED|THU|FRI|SAT|SUN):([01]\d|2[0-3]):(00|30)",
+            advertised: r".*(MON|TUE|WED|THU|FRI|SAT|SUN):([01]\d|2[0-3]):(00|30).*",
         },
         // `EnvironmentName` on an `@httpLabel`: a member bound to the URI, not the body.
         PatternCase {
@@ -549,7 +553,7 @@ fn pattern_cases() -> Vec<PatternCase> {
 }
 
 #[tokio::test]
-async fn a_pattern_violation_quotes_the_expression_without_the_model_anchors() {
+async fn a_pattern_violation_quotes_the_expression_the_whole_value_must_match() {
     let harness = Harness::new();
 
     for case in pattern_cases() {
@@ -577,13 +581,15 @@ async fn a_pattern_violation_quotes_the_expression_without_the_model_anchors() {
             "case {label:?}: the clause must quote the advertised pattern, got {:?}",
             answer.message()
         );
-        // The point of the rule, stated as its own assertion: the anchored form the model
-        // carries never reaches the wire (unless the model spells it without anchors, in
-        // which case the two forms are the same string).
+        // The point of the rule, stated as its own assertion: the form the MODEL carries is
+        // never the expression the clause advertises (unless the two are the same string,
+        // for a model expression that already describes the whole value).
         if case.modelled != case.advertised {
+            let model_text = format!("regular expression pattern: {}", case.modelled);
             assert!(
-                !answer.message().contains(case.modelled),
-                "case {label:?}: the anchored pattern must not appear in {:?}",
+                !answer.message().ends_with(&model_text),
+                "case {label:?}: the model's own expression must not be the advertised one in \
+                 {:?}",
                 answer.message()
             );
         }

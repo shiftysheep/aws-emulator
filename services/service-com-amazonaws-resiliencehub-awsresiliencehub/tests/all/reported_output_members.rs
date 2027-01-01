@@ -12,6 +12,10 @@
 //!   identity — recorded behaviour, pinned by `resource_tags`);
 //! * `ResiliencyPolicy$dataLocationConstraint`: the constraint the policy holds, the
 //!   one that constrains nothing when the caller stated none;
+//! * `ResiliencyPolicy$policyDescription`: the policy's description, the EMPTY string
+//!   for a policy created without one — `EntityDescription`'s modelled `@length` is
+//!   0..500 (`smithy_query query="shape" shape="EntityDescription"`), so the empty
+//!   string is a VALUE of the member rather than a stand-in for absence;
 //! * `ResiliencyPolicy$estimatedCostTier`: computed by the service from the policy's
 //!   content;
 //! * `AppVersionSummary$identifier`: the ordering key of every listed version, the
@@ -435,6 +439,161 @@ async fn add_a_component(router: &MultiServiceRouter, app_arn: &str, id: &str) {
     )
     .await;
     reply.ok(id);
+}
+
+/// The top of `EntityDescription`'s modelled `@length` — the shape
+/// `ResiliencyPolicy$policyDescription` targets (`smithy_query query="shape"
+/// shape="EntityDescription"`: length 0..500). Its MINIMUM is zero, which is why the
+/// empty string is a value of the member and not a stand-in for absence.
+const DESCRIPTION_MAX_LENGTH: usize = 500;
+
+/// A row of the description table: what the create states for `policyDescription`,
+/// and what every body carrying that policy must then report.
+struct DescriptionCase {
+    label: &'static str,
+    /// The `policyDescription` the create request carries, or `None` when it carries
+    /// none.
+    stated: Option<String>,
+    /// The `policyDescription` the create, the read and the update must answer.
+    reported: String,
+}
+
+/// The disruption set every policy of the description table states — the three
+/// failure types a policy has to carry (`smithy_query query="shape"
+/// shape="DisruptionType"`).
+fn a_disruption_set() -> Value {
+    json!({
+        "Software": {"rtoInSecs": 600, "rpoInSecs": 300},
+        "Hardware": {"rtoInSecs": 1200, "rpoInSecs": 600},
+        "AZ": {"rtoInSecs": 1800, "rpoInSecs": 900},
+    })
+}
+
+/// `policyDescription` is reported by every operation whose body carries the policy —
+/// the create, the read and the update — and a request that stated no description
+/// still gets the member, as the empty string.
+///
+/// The rows differ along what the rule generalises over: whether the request states
+/// the member at all, and what it states — the empty string the member's zero minimum
+/// admits, ordinary text, text at the top of the modelled 500, and text outside the
+/// ASCII range.
+#[tokio::test]
+async fn a_policy_reports_its_description_on_every_body_that_carries_it() {
+    let router = emulator();
+
+    let table = [
+        DescriptionCase {
+            label: "no policyDescription member at all",
+            stated: None,
+            reported: String::new(),
+        },
+        DescriptionCase {
+            label: "the empty string, which the member's zero minimum admits",
+            stated: Some(String::new()),
+            reported: String::new(),
+        },
+        DescriptionCase {
+            label: "ordinary text",
+            stated: Some("recovery objectives for the orders tier".to_string()),
+            reported: "recovery objectives for the orders tier".to_string(),
+        },
+        DescriptionCase {
+            label: "text at the top of the modelled length",
+            stated: Some("d".repeat(DESCRIPTION_MAX_LENGTH)),
+            reported: "d".repeat(DESCRIPTION_MAX_LENGTH),
+        },
+        DescriptionCase {
+            label: "text outside the ASCII range",
+            stated: Some("récupération après sinistre — niveau 1".to_string()),
+            reported: "récupération après sinistre — niveau 1".to_string(),
+        },
+    ];
+
+    for (index, row) in table.iter().enumerate() {
+        let case = row.label;
+        let expected = json!(row.reported);
+
+        let mut request = json!({
+            "policyName": format!("description-policy-{index}"),
+            "tier": "NonCritical",
+            "policy": a_disruption_set(),
+        });
+        if let Some(stated) = &row.stated {
+            request["policyDescription"] = json!(stated);
+        }
+
+        let created = post(&router, "/create-resiliency-policy", &request).await;
+        let created_policy = created.ok(case)["policy"].clone();
+        assert_eq!(
+            created_policy["policyDescription"], expected,
+            "case {case:?}: CreateResiliencyPolicy must report policyDescription \
+             {expected:?}, got {:?}",
+            created_policy["policyDescription"]
+        );
+
+        let policy_arn = created_policy["policyArn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: a minted policyArn, got {created_policy:?}"))
+            .to_string();
+        let described = post(
+            &router,
+            "/describe-resiliency-policy",
+            &json!({"policyArn": &policy_arn}),
+        )
+        .await;
+        assert_eq!(
+            described.ok(case)["policy"]["policyDescription"],
+            expected,
+            "case {case:?}: DescribeResiliencyPolicy must report what was persisted, got {:?}",
+            described.body["policy"]
+        );
+
+        // A PARTIAL update that restates none of it leaves the stored description —
+        // and so the reported member — exactly where the create left it.
+        let updated = post(
+            &router,
+            "/update-resiliency-policy",
+            &json!({"policyArn": &policy_arn, "tier": "Important"}),
+        )
+        .await;
+        assert_eq!(
+            updated.ok(case)["policy"]["policyDescription"],
+            expected,
+            "case {case:?}: UpdateResiliencyPolicy must report the stored description, got {:?}",
+            updated.body["policy"]
+        );
+    }
+}
+
+/// A replayed `clientToken` still replays the first create rather than conflicting,
+/// although the stored policy carries the empty description the request never sent:
+/// the idempotency check compares what the request WOULD be stored as, not what it
+/// literally carried.
+#[tokio::test]
+async fn an_undescribed_create_is_still_idempotent_on_a_replayed_client_token() {
+    let router = emulator();
+    let request = json!({
+        "policyName": "idempotent-undescribed",
+        "tier": "NonCritical",
+        "policy": a_disruption_set(),
+        "clientToken": "undescribed-token",
+    });
+
+    let first = post(&router, "/create-resiliency-policy", &request).await;
+    let first_policy = first.ok("the first create")["policy"].clone();
+    assert_eq!(
+        first_policy["policyDescription"],
+        json!(""),
+        "the stored policy carries the empty description, got {first_policy:?}"
+    );
+
+    let replayed = post(&router, "/create-resiliency-policy", &request).await;
+    assert_eq!(
+        replayed.ok("the replayed create")["policy"],
+        first_policy,
+        "the replayed token must answer the policy the first call created, got {:?}",
+        replayed.body
+    );
 }
 
 /// `ListAppVersions` for `app_arn`.

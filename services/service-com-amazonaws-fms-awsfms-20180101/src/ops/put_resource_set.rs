@@ -374,7 +374,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        let arn = record.arn.clone();
         // Derived from the administrative scope governing the resource set, on
         // this read of it, exactly as `GetResourceSet` and the `ListResourceSets`
         // summary derive it: a write does not get to report a status of its own.
@@ -384,9 +383,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             resource_set_arn: record.arn.clone(),
         };
         store.resource_sets.insert(record.id.clone(), record);
-        // The ARN-keyed tag index is maintained from the record just written, by
-        // the store's single index writer.
-        store.refresh_tag_index(&arn);
         Ok(output)
     }
 }

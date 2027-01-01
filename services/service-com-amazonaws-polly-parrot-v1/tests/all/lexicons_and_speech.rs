@@ -22,6 +22,16 @@ const REGION: &str = "us-east-1";
 /// The account id every generated emulator presents.
 const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
 
+/// The access key id every call of this harness signs with unless a suite names another:
+/// one neither STS nor IAM holds a record for, so it speaks for the ACCOUNT's own published
+/// credential, which carries no identity-based policy.
+pub(crate) const ACCOUNT_KEY_ID: &str = "AKIDEXAMPLE";
+
+/// Whether IAM lets a request to this service perform the action it asks for, driven over
+/// the same surface the suites above drive.
+#[path = "lexicons_and_speech/identity_policy_authorization.rs"]
+mod identity_policy_authorization;
+
 /// One emulator with Polly mounted on it, driven exactly as the router drives it.
 ///
 /// `pub(crate)` because the whole `tests/all/` tree is ONE test crate: the other
@@ -144,13 +154,31 @@ impl Polly {
         headers: &[(&str, &str)],
         body: Vec<u8>,
     ) -> http::Response<Bytes> {
+        self.call_bytes_as(ACCOUNT_KEY_ID, region, method, path, headers, body)
+            .await
+    }
+
+    /// The same call signed with `access_key_id`, which is what names the PRINCIPAL the
+    /// request speaks for — the one thing an authorization decision turns on
+    /// (`crate::lexicons_and_speech::identity_policy_authorization`). Every call of this
+    /// harness goes through here, so one definition says how a test request is signed and
+    /// addressed whoever signs it.
+    pub(crate) async fn call_bytes_as(
+        &self,
+        access_key_id: &str,
+        region: &str,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Vec<u8>,
+    ) -> http::Response<Bytes> {
         let mut request = http::Request::builder()
             .method(method)
             .uri(format!("https://polly.{region}.amazonaws.com{path}"))
             .header(
                 "authorization",
                 format!(
-                    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/polly/aws4_request, \
+                    "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{region}/polly/aws4_request, \
                      SignedHeaders=host, Signature=0"
                 ),
             );

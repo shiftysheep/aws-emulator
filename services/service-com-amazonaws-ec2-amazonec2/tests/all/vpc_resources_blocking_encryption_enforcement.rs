@@ -98,6 +98,11 @@ async fn create_vpc(case: &str, router: &MultiServiceRouter, cidr_block: &str) -
     element(&body, "vpcId").unwrap_or_else(|| panic!("case {case:?}: no <vpcId> in {body}"))
 }
 
+/// The Availability Zone every subnet here is created in: the zone whose published offering
+/// set names every instance type [`TYPE_ROWS`] launches, so which zone a launch lands in cannot
+/// decide whether it is refused the type (`ec2::state::zone_offers_instance_type`).
+const ZONE: &str = "us-west-2b";
+
 /// A subnet of `vpc_id` with `cidr_block`, as its id.
 async fn create_subnet(
     case: &str,
@@ -109,7 +114,11 @@ async fn create_subnet(
         case,
         router,
         "CreateSubnet",
-        &[param("VpcId", vpc_id), param("CidrBlock", cidr_block)],
+        &[
+            param("VpcId", vpc_id),
+            param("CidrBlock", cidr_block),
+            param("AvailabilityZone", ZONE),
+        ],
     )
     .await;
     element(&body, "subnetId").unwrap_or_else(|| panic!("case {case:?}: no <subnetId> in {body}"))

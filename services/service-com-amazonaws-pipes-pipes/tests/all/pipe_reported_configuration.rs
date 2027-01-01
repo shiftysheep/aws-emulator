@@ -1060,13 +1060,9 @@ struct ByTarget {
     in_force: i64,
 }
 
-/// A record of one record per delivery: what a target built from a SINGLE event leaves in
-/// force.
-const ONE_RECORD: i64 = 1;
-
-/// The `BatchSize` the rows below NAME: a size between the two numbers a target can leave in
-/// force, and inside the per-call entry limit of every target that has one (ten entries for a
-/// queue, a topic and an event bus), so no row is refused for the size itself.
+/// The `BatchSize` the rows below NAME: a size inside the per-call entry limit of every
+/// target that has one (ten entries for a queue, a topic and an event bus), so no row is
+/// refused for the size itself.
 const NAMED_SIZE: i64 = 5;
 
 /// Every kind of pipe target, named by an ARN of the vendor it is addressed by, with the
@@ -1074,10 +1070,10 @@ const NAMED_SIZE: i64 = 5;
 /// `PipeTargetParameters` in `smithy-model/com-amazonaws-pipes-pipes.json`, each with the kind
 /// of resource it configures and the `@required` members of its own shape.
 ///
-/// Each target whose delivery is one call of that service's API built from ONE event — an
-/// Amazon ECS task, an AWS Batch job, a SageMaker pipeline execution, a Timestream write, a
-/// Redshift Data statement — takes a single record per delivery; every other target is handed
-/// the batch itself, so the pipe's own default stands.
+/// The batch in force is the SOURCE's — how many records one poll collects — so it is the
+/// service's own default for every one of these kinds, the targets whose delivery is one call
+/// built from a single event (an Amazon ECS task, an AWS Batch job, a SageMaker pipeline
+/// execution, a Timestream write, a Redshift Data statement) included.
 fn by_target() -> Vec<ByTarget> {
     vec![
         ByTarget {
@@ -1129,7 +1125,7 @@ fn by_target() -> Vec<ByTarget> {
                 "TaskDefinitionArn": "arn:aws:ecs:us-west-2:000000000000:task-definition/orders:1",
                 "TaskCount": 1,
             }}),
-            in_force: ONE_RECORD,
+            in_force: DEFAULT_BATCH_SIZE,
         },
         ByTarget {
             case: "batch-job",
@@ -1138,13 +1134,13 @@ fn by_target() -> Vec<ByTarget> {
                 "JobDefinition": "orders:1",
                 "JobName": "orders",
             }}),
-            in_force: ONE_RECORD,
+            in_force: DEFAULT_BATCH_SIZE,
         },
         ByTarget {
             case: "sagemaker-pipeline",
             target: "arn:aws:sagemaker:us-west-2:000000000000:pipeline/orders",
             parameters: Value::Null,
-            in_force: ONE_RECORD,
+            in_force: DEFAULT_BATCH_SIZE,
         },
         ByTarget {
             case: "timestream-table",
@@ -1158,7 +1154,7 @@ fn by_target() -> Vec<ByTarget> {
                     "DimensionValueType": "VARCHAR",
                 }],
             }}),
-            in_force: ONE_RECORD,
+            in_force: DEFAULT_BATCH_SIZE,
         },
         ByTarget {
             case: "redshift-cluster",
@@ -1167,7 +1163,7 @@ fn by_target() -> Vec<ByTarget> {
                 "Database": "orders",
                 "Sqls": ["select 1"],
             }}),
-            in_force: ONE_RECORD,
+            in_force: DEFAULT_BATCH_SIZE,
         },
         ByTarget {
             case: "redshift-serverless-workgroup",
@@ -1176,20 +1172,19 @@ fn by_target() -> Vec<ByTarget> {
                 "Database": "orders",
                 "Sqls": ["select 1"],
             }}),
-            in_force: ONE_RECORD,
+            in_force: DEFAULT_BATCH_SIZE,
         },
     ]
 }
 
 /// RULE: the `BatchSize` a read reports where the configuration names none is the batch the
-/// pipe has IN FORCE — the service's own default bounded by the records the pipe's TARGET
-/// takes in one delivery — so a pipe to a target built from a single event reports one record
-/// per batch and a pipe to a target handed the batch reports the default; a `BatchSize` the
-/// configuration DOES name is reported verbatim whichever kind of target the pipe delivers to.
+/// pipe has IN FORCE — the service's own default, whatever kind of target the pipe delivers to
+/// — and a `BatchSize` the configuration DOES name is reported verbatim, for every kind of
+/// target alike.
 ///
 /// The rows span every kind of target `PipeTargetParameters` configures (`by_target`),
 /// including kinds no recording of this service covers, each read back both with no size
-/// configured and with one named — the one past the default, which no target lowers.
+/// configured and with one named.
 #[tokio::test]
 async fn a_pipe_reports_the_batch_size_its_target_leaves_in_force() {
     for (index, row) in by_target().into_iter().enumerate() {
@@ -1222,7 +1217,7 @@ async fn a_pipe_reports_the_batch_size_its_target_leaves_in_force() {
             described.member("SourceParameters")
         );
 
-        // The same pipe with a size NAMED: the target decides nothing about it.
+        // The same pipe with a size NAMED: the target decides nothing about it either.
         let named = NAMED_SIZE;
         let name = format!("named{index}");
         let mut body = minimal_body(SOURCE_SQS, row.target);

@@ -290,6 +290,64 @@ impl SerializableStruct for NotFoundException {
 
 /// An operation's error channel: either the synthetic scaffold signal, or one of the
 /// operation's own modeled errors.
+/// The `message` member of the synthetic `AccessDeniedException` error shape.
+static ACCESS_DENIED_EXCEPTION_MESSAGE: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#AccessDeniedException$message",
+        "smithy.framework",
+        "message",
+    ),
+    ShapeType::String,
+    "message",
+    0,
+)
+.with_xml_name("Message");
+
+/// Schema for the synthetic `AccessDeniedException` error shape.
+///
+/// In the `smithy.framework` namespace for the same reason as the shapes above: this
+/// service's model declares no `AccessDeniedException`
+/// (`smithy_query(query="shape",shape="AccessDeniedException")` finds none), while AWS
+/// refuses a call the policies in force do not authorize under that code — the decision taken
+/// ahead of the service, which no service model lists among its own errors.
+pub static ACCESS_DENIED_EXCEPTION_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "smithy.framework#AccessDeniedException",
+        "smithy.framework",
+        "AccessDeniedException",
+    ),
+    ShapeType::Structure,
+    &[&ACCESS_DENIED_EXCEPTION_MESSAGE],
+);
+
+/// The wire error code an authorization refusal carries.
+pub const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
+
+/// The HTTP status an authorization refusal carries: AWS answers a request the policies in
+/// force do not authorize with 403.
+pub const ACCESS_DENIED_STATUS: u16 = 403;
+
+/// The payload of an `AccessDeniedException`: why the caller may not perform the call.
+#[derive(Debug, Clone)]
+pub struct AccessDeniedException {
+    pub message: String,
+}
+
+impl std::fmt::Display for AccessDeniedException {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{ACCESS_DENIED_CODE}: {}", self.message)
+    }
+}
+
+impl std::error::Error for AccessDeniedException {}
+
+impl SerializableStruct for AccessDeniedException {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        s.write_string(&ACCESS_DENIED_EXCEPTION_MESSAGE, self.message.as_str())?;
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 pub enum Scaffolded<E> {
     /// The operation is generated but has no implementation. Renders as HTTP 501.
@@ -326,6 +384,13 @@ pub enum Scaffolded<E> {
     /// other not-found of this service is the modelled 404, which names the profiling
     /// group it could not find.
     NotFoundException(NotFoundException),
+    /// The policies in force on the caller do not authorize the call. Renders as HTTP 403
+    /// with the error code `AccessDeniedException`.
+    ///
+    /// The refusal AWS takes ahead of the service: a call no document in force allows is
+    /// answered with it and performs nothing. `crate::service::authorization` is the only
+    /// place that decides and words it.
+    AccessDenied(AccessDeniedException),
 }
 
 impl<E> Scaffolded<E> {
@@ -385,6 +450,15 @@ impl<E> Scaffolded<E> {
     pub fn not_found(message: impl Into<String>) -> Self {
         Self::NotFoundException(NotFoundException::new(message))
     }
+
+    /// Refuse the request because the policies in force do not authorize it: HTTP 403
+    /// `AccessDeniedException` carrying `message`, which `crate::service::authorization`
+    /// words from the principal, the action and the resource the request named.
+    pub fn access_denied(message: impl Into<String>) -> Self {
+        Self::AccessDenied(AccessDeniedException {
+            message: message.into(),
+        })
+    }
 }
 
 impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
@@ -395,6 +469,7 @@ impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
             Self::ValidationException(e) => write!(f, "{e}"),
             Self::BadRequestException(e) => write!(f, "{e}"),
             Self::NotFoundException(e) => write!(f, "{e}"),
+            Self::AccessDenied(e) => write!(f, "{e}"),
         }
     }
 }
@@ -409,6 +484,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
             Self::ValidationException(e) => e.source(),
             Self::BadRequestException(e) => e.source(),
             Self::NotFoundException(e) => e.source(),
+            Self::AccessDenied(e) => e.source(),
         }
     }
 }
@@ -425,6 +501,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::ValidationException(e) => e,
             Self::BadRequestException(e) => e,
             Self::NotFoundException(e) => e,
+            Self::AccessDenied(e) => e,
         }
     }
 
@@ -435,6 +512,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
             Self::BadRequestException(_) => &BAD_REQUEST_EXCEPTION_SCHEMA,
             Self::NotFoundException(_) => &NOT_FOUND_EXCEPTION_SCHEMA,
+            Self::AccessDenied(_) => &ACCESS_DENIED_EXCEPTION_SCHEMA,
         }
     }
 
@@ -449,6 +527,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::ValidationException(_) => "ValidationException",
             Self::BadRequestException(_) => ::service_common::front_door::BAD_REQUEST_EXCEPTION,
             Self::NotFoundException(_) => "NotFoundException",
+            Self::AccessDenied(_) => ACCESS_DENIED_CODE,
         }
     }
 
@@ -466,6 +545,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::BadRequestException(_) => 400,
             // A not-found is a 404 whichever code names it.
             Self::NotFoundException(_) => 404,
+            Self::AccessDenied(_) => ACCESS_DENIED_STATUS,
         }
     }
 
@@ -480,6 +560,8 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::ValidationException(_) => None,
             Self::BadRequestException(_) => None,
             Self::NotFoundException(_) => None,
+            // Same reason: the synthetic shape carries no `awsQueryError` trait.
+            Self::AccessDenied(_) => None,
         }
     }
 }

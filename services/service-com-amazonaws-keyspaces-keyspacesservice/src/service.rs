@@ -39,10 +39,27 @@
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
+//!
+//! ## The audit record of every call it serves
+//!
+//! Every request this front door serves is served through this service's AUDITED routing
+//! table ([`management_events`]), which records the call as a CloudTrail management event of
+//! `cassandra.amazonaws.com` and — while a trail of the Region is logging management events —
+//! has it published onto the account's default event bus as `AWS API Call via CloudTrail`. The
+//! table is wired in where the entry is built below, so the table every layer resolves an
+//! operation from is the audited one.
+
+/// This front door's AUDIT leg: every call it serves recorded as a CloudTrail management event
+/// of `cassandra.amazonaws.com`. See the module docs of that file.
+pub mod management_events;
+/// The CQL statement a schema-changing call RAN, which is what its record reports as the
+/// call's parameters. See the module docs of that file.
+pub mod recorded_cql;
 
 use aws_smithy_schema_server::{Violation, ViolationKind};
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, ErasedServiceDefinition, PreDispatchProtocol, Refusal, Refused,
+    Service,
 };
 use std::sync::Arc;
 
@@ -52,7 +69,13 @@ use std::sync::Arc;
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated entry, serving every request through this service's AUDITED routing table
+    /// ([`management_events`]) — the rows filed with this service's JSON envelope.
+    entry: management_events::AuditedDefinition<crate::ServiceDefinition<Eng>>,
+    /// The same operations, audited by the same recorder, filed with the envelope a request
+    /// that arrived over `rpcv2Cbor` has its pre-dispatch failures rendered in
+    /// ([`Service::override_operation`]).
+    cbor: smithy_server_runtime::OperationRoutingTable,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -61,7 +84,13 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            // The AUDIT leg sits INNERMOST, so the routing table every layer above resolves an
+            // operation from is the audited one ([`management_events`]).
+            entry: management_events::AuditedDefinition::new(
+                crate::ServiceDefinition::new(Arc::clone(&engine)),
+                management_events::audited_table_in(&engine, management_events::JSON_ENVELOPE),
+            ),
+            cbor: management_events::audited_table_in(&engine, management_events::CBOR_ENVELOPE),
         }
     }
 }
@@ -95,12 +124,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // NOT a re-route: the key is the one the request's OWN protocol resolves, and the
+        // operation it names is the one the audited table serves. The only thing decided here
+        // is WHICH of the two audited tables serves it: a request that arrived over `rpcv2Cbor`
+        // is served by the rows filed with that protocol's pre-dispatch envelope, so a refusal
+        // the framework words ahead of the handler is rendered in the wire the caller spoke.
+        // Every `awsJson1_0` request resolves to `None` here and is served by the audited table
+        // the entry answers with.
+        let wire = self.entry.wire_protocol(req);
+        if !matches!(wire.envelope(), PreDispatchProtocol::RpcV2Cbor) {
+            return None;
+        }
+        let key = wire.protocol().routing_key(req).ok()?;
+        self.cbor.get(key)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

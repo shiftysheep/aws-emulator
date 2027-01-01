@@ -286,6 +286,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // still must include the two braces" — an execution with no input data is the
         // empty JSON object, which is what the interpreter receives.
         let execution_input = input.input.clone().unwrap_or_else(|| "{}".to_string());
+        // An input the request DOES carry and that holds no document at all is refused by
+        // the fixed sentence the service states for it, as the asynchronous start refuses
+        // it ([`crate::state::INVALID_EXECUTION_INPUT`]): there is nothing to diagnose, so
+        // nothing about the submitted value is quoted.
+        if input
+            .input
+            .as_deref()
+            .is_some_and(crate::state::carries_no_document)
+        {
+            return Err(StartSyncExecutionErrorModeled::InvalidExecutionInput(
+                InvalidExecutionInput {
+                    message: Some(crate::state::resource_error_message(
+                        crate::state::INVALID_STATE_MACHINE_EXECUTION_INPUT,
+                        crate::state::INVALID_EXECUTION_INPUT,
+                    )),
+                },
+            )
+            .into());
+        }
         if let Err(error) = serde_json::from_str::<serde_json::Value>(&execution_input) {
             return Err(StartSyncExecutionErrorModeled::InvalidExecutionInput(
                 InvalidExecutionInput {

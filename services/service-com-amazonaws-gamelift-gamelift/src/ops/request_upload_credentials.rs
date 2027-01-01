@@ -173,6 +173,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let credentials = ctx.credential_store();
         let now = ::std::time::SystemTime::now();
+        // The build files a caller uploaded to this build's storage location are what makes it
+        // `READY`, and they live in another service's store — so the upload is observed before
+        // the guard is taken, and the change it owes is materialised by the tick below
+        // ([`crate::state::build_uploads`]). A build that has received its files is therefore
+        // seen as `READY` here, which is what the status guard below turns on.
+        crate::state::settle_build_uploads(&*self.engine, now);
 
         // WHICH build the credentials are for, and the location its files belong at: the
         // credentials are scoped to the upload of THAT location, so it is read before
@@ -187,12 +193,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 state
                     .builds
                     .get(&build_id)
-                    .map(|build| (build_id, build.storage_location.clone()))
+                    .map(|build| (build_id, build.storage_location.clone(), build.status.clone()))
             })
         };
-        let Some((build_id, location)) = located else {
+        let Some((build_id, location, status)) = located else {
             return Err(not_found());
         };
+
+        // "Retrieves a fresh set of credentials for use when uploading a NEW set of game build
+        // files ... this is done as part of the build creation process": the credentials are
+        // for the upload a build is still waiting for, and a build that has had its files is
+        // past that — `READY` is "the game build has been successfully uploaded", and "after
+        // you upload build files to the Amazon GameLift Servers Amazon S3 location, you can't
+        // update them" (`CreateBuild`). So a build outside `INITIALIZED` — "a new build has
+        // been defined, but no files have been uploaded" — is vended nothing, which is the
+        // modelled `InvalidRequestException` ("one or more parameter values in the request are
+        // invalid"): the build this one names is not one an upload is owed for.
+        if status != crate::state::BUILD_STATUS_INITIALIZED {
+            return Err(RequestUploadCredentialsErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(crate::state::upload_credentials_refused_message(
+                        &build_id, &status,
+                    )),
+                },
+            )
+            .into());
+        }
 
         // "If successful, a new set of credentials are returned": this operation's whole
         // purpose is to MINT, so it writes where a reporting operation would not. What it

@@ -116,6 +116,11 @@ impl Emulator {
             .register_service(EmulatedService::new(Arc::clone(&engine)));
         let emulator = Self { router, engine };
         emulator.publish_app_instance(APP_INSTANCE);
+        // The identity every request below is made as EXISTS: a create records its caller as
+        // the channel's creator and as its first participant, so the bearer is registered the
+        // way Chime SDK Identity registers an identity it creates
+        // ([`crate::channel_membership::publish_identities`]).
+        crate::channel_membership::publish_identities(&emulator.engine, &[BEARER]);
         emulator
     }
 

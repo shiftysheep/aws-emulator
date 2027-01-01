@@ -413,6 +413,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ) {
                 return Err(refusal);
             }
+            // And the STRATEGY this refresh would run under has to be one the configuration can
+            // be refreshed by: a refresh that replaces root volumes replaces each instance's
+            // volume onto an image, so every override of the configuration's mixed instances
+            // policy has to carry the image its instance type is replaced onto
+            // ([`crate::state::refresh_strategy::override_image_error`]). Decided from the
+            // request's own members, before any refresh is recorded, so a refused request leaves
+            // the group's refresh history as it was.
+            if let Some(refusal) = crate::state::refresh_strategy::override_image_error(
+                &strategy,
+                desired.mixed_instances_policy.as_ref(),
+            ) {
+                return Err(refusal);
+            }
             // And the caller has to be allowed to USE it, exactly as it must when a group is
             // created or updated: the instances the refresh replaces are launched from the
             // template the desired configuration names, so the launch from it and the hand-over

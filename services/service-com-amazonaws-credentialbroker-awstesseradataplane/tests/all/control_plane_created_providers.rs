@@ -80,7 +80,7 @@ const STATUS_READY: &str = "READY";
 /// A pool of this account, created through the control plane's own front door and polled to
 /// `READY` the way its documentation says to ("poll until the status is READY"). Answers the
 /// pool id it minted.
-async fn ready_pool(broker: &Broker, case: &str, name: &str) -> String {
+pub(crate) async fn ready_pool(broker: &Broker, case: &str, name: &str) -> String {
     let created = broker.control(CREATE_POOL_ROUTE, &json!({"name": name})).await;
     assert_eq!(
         created.status, 202,
@@ -109,7 +109,7 @@ async fn ready_pool(broker: &Broker, case: &str, name: &str) -> String {
 /// A provider in `pool_id`, created through the control plane with `configuration` and polled
 /// to `READY`. Answers the read of the settled provider, whose `credentialProviderArn` is the
 /// ARN the data plane is then called with.
-async fn ready_provider(
+pub(crate) async fn ready_provider(
     broker: &Broker,
     case: &str,
     pool_id: &str,

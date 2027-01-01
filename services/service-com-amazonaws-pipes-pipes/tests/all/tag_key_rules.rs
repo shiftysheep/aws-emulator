@@ -75,7 +75,8 @@ enum Broken {
     /// tags arrived on, and lists both published bounds.
     KeyBound(String),
     /// A VALUE of the map is outside `TagValue`'s bound. Caught by the boundary validator
-    /// (a map's values ARE walked), which has only the entry that broke the bound to echo.
+    /// (a map's values ARE walked) and echoed the same way a refused KEY is: every entry of
+    /// the member, in key order, as the request sent them.
     ValueBound(String),
     /// The reserved key prefix, which no modelled constraint expresses: the fixed
     /// documented sentence, naming nothing from the request.
@@ -122,9 +123,10 @@ pub(crate) fn shown(pairs: &[(&str, &str)]) -> String {
     format!("{{{}}}", entries.join(", "))
 }
 
-/// A value past `TagValue`'s bound as a refusal echoes it: the boundary validator elides
-/// an echoed value at 256 bytes, on a character boundary, and states the full byte count,
-/// so a request cannot be amplified into an arbitrarily long response.
+/// A tag KEY a refusal echoes ELIDED: the boundary validator renders a refused list element
+/// at most 256 bytes long, on a character boundary, and states the full byte count, so a
+/// request cannot be amplified into an arbitrarily long response. The tags a write INSTALLS
+/// are echoed as the request sent them, entry by entry — see [`shown`].
 pub(crate) fn elided(value: &str) -> String {
     format!("{}... [{} bytes]", &value[..MAX_TAG_VALUE_LEN], value.len())
 }
@@ -195,10 +197,23 @@ fn rows() -> Vec<(&'static str, Value, Option<Broken>)> {
         (
             "value-one-character-past-its-bound",
             tags_of(vec![("env".to_string(), past_value_bound.clone())]),
-            Some(Broken::ValueBound(shown(&[(
-                "env",
-                &elided(&past_value_bound),
-            )]))),
+            Some(Broken::ValueBound(shown(&[("env", &past_value_bound)]))),
+        ),
+        (
+            // Several tags in one request, the VALUE of one of them past its bound: what the
+            // sentence echoes is the whole MEMBER here too, every entry in key order — the
+            // same echo the key rows above pin.
+            "a-legal-tag-beside-a-value-past-its-bound",
+            tags_of(vec![
+                ("env".to_string(), "prod".to_string()),
+                ("over".to_string(), past_value_bound.clone()),
+                ("team".to_string(), "core".to_string()),
+            ]),
+            Some(Broken::ValueBound(shown(&[
+                ("env", "prod"),
+                ("over", &past_value_bound),
+                ("team", "core"),
+            ]))),
         ),
         (
             "unicode-key-exactly-at-its-bound",

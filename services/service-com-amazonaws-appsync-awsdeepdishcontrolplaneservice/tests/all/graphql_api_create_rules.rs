@@ -406,15 +406,26 @@ async fn an_absent_or_unknown_member_value_is_refused_naming_the_member() {
         "case complete: expected the enhancedMetricsConfig back, got {created:?}"
     );
 
-    // A member the configuration REQUIRES that the request did not carry never reaches the
-    // operation: the validation in front of it refuses the request, naming the member by the
-    // path it sits on.
+    // A member the configuration REQUIRES that the request did not carry is a value that
+    // member does not admit, so it is refused in AppSync's own sentence for that member —
+    // the same one a value outside its enumerated set takes — and not in the validating
+    // layer's absent-member clause. The label is the one AppSync states the member under,
+    // which for two of the three is a plural short of the member's own name.
     let members = [
-        "resolverLevelMetricsBehavior",
-        "dataSourceLevelMetricsBehavior",
-        "operationLevelMetricsConfig",
+        (
+            "resolverLevelMetricsBehavior",
+            "Invalid resolverLevelMetricBehavior given.",
+        ),
+        (
+            "dataSourceLevelMetricsBehavior",
+            "Invalid dataSourceLevelMetricsBehavior given.",
+        ),
+        (
+            "operationLevelMetricsConfig",
+            "Invalid operationLevelMetricConfig given.",
+        ),
     ];
-    for member in members {
+    for (member, sentence) in members {
         let mut config = complete.clone();
         config
             .as_object_mut()
@@ -433,19 +444,13 @@ async fn an_absent_or_unknown_member_value_is_refused_naming_the_member() {
         .await;
         assert_eq!(
             status, 400,
-            "case without {member}: expected a 400 for an absent required member, got {status} \
-             {body:?}"
+            "case without {member}: expected a 400 for a member carried with no value, got \
+             {status} {body:?}"
         );
         assert_eq!(
             body["message"].as_str(),
-            Some(
-                format!(
-                    "1 validation error detected: Value at 'enhancedMetricsConfig.{member}' \
-                     failed to satisfy constraint: Member must not be null"
-                )
-                .as_str()
-            ),
-            "case without {member}: the clause must name the member, got {body:?}"
+            Some(sentence),
+            "case without {member}: expected the member's own sentence, got {body:?}"
         );
     }
 

@@ -242,18 +242,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // exactly one type.
         let update = sole_update(&input)?;
 
-        // Every `BucketARN` the update names, and every member the model constrains to a
-        // NON-BLANK value, are judged against the modelled patterns the request boundary
-        // could not apply, in the words that boundary would have used — the same gate the
-        // create path applies, because they are the same modelled shapes whichever operation
-        // takes them. One refusal states a clause per constraint the request broke, so both
-        // are stated in the ONE report that boundary would have worded
-        // (`crate::service::check_constraints`) rather than the bucket gate hiding a blank
-        // endpoint name behind it, and the clauses are collected in the order the
-        // destination update's own shape declares the members they sit at: it declares its
-        // endpoint and request configurations ahead of the Amazon S3 update that carries the
-        // bucket.
-        let named_buckets = bucket_arns(&input);
+        // Every `BucketARN` the update names, every custom Amazon S3 object-key prefix it
+        // names, and every member the model constrains to a NON-BLANK value, are judged
+        // against the modelled patterns the request boundary could not apply, in the words
+        // that boundary would have used — the same gate the create path applies, because they
+        // are the same modelled shapes whichever operation takes them. One refusal states a
+        // clause per constraint the request broke, so all of them are stated in the ONE report
+        // that boundary would have worded (`crate::service::check_constraints`) rather than
+        // the bucket gate hiding a blank endpoint name behind it, and the clauses are
+        // collected in the order the destination update's own shape declares the members they
+        // sit at: it declares its endpoint and request configurations ahead of the Amazon S3
+        // update, which names its bucket ahead of the prefixes it writes objects under.
+        let s3 = s3_members(&input);
+        let named_buckets = s3.bucket_arns;
         let violations: Vec<::smithy_server_runtime::Violation> =
             crate::service::non_blank_violations(crate::service::non_blank_http_endpoint_members(
                 HTTP_ENDPOINT_DESTINATION_MEMBER,
@@ -272,6 +273,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .iter()
                     .map(|(path, bucket_arn)| (path.clone(), *bucket_arn)),
             ))
+            .chain(crate::service::prefix_violations(s3.prefixes))
             .collect();
         crate::service::check_constraints(&violations)
             .map_err(crate::scaffolded::Scaffolded::validation)?;
@@ -718,162 +720,230 @@ fn role_arns(input: &UpdateDestinationInput) -> Vec<&str> {
     crate::state::distinct_role_arns(found)
 }
 
-/// Every Amazon S3 bucket ARN the update names, each at the dotted path it was submitted
-/// at.
+/// The members of the Amazon S3 locations an update names that this handler judges against a
+/// modelled `@pattern` the request boundary could not apply, each at the dotted path it was
+/// submitted at.
 ///
-/// The same collection as [`role_arns`], over the other resource a destination
-/// configuration names: an object Firehose delivers goes to the bucket of a `BucketARN`,
-/// whichever member of whichever destination type carried it — a plain or extended Amazon
-/// S3 destination's own, the `S3Update` every other destination kind delivers or backs up
-/// through, an extended or Redshift destination's `S3BackupUpdate`, and an Iceberg
-/// destination's `S3Configuration`. An update member that names no bucket contributes
-/// none: an update changes only what it carries, so a bucket it leaves alone was already
-/// resolved when it was written. One bucket named twice is one question for Amazon S3,
-/// which [`crate::state::absent_destination_bucket`] settles over the bucket NAMES it asks
-/// about rather than over the ARNs that spell them.
-fn bucket_arns<'a>(input: &'a UpdateDestinationInput) -> Vec<(String, &'a str)> {
-    let mut found: Vec<(String, &str)> = Vec::new();
-    let mut bucket = |members: &[&str], bucket_arn: Option<&'a str>| {
+/// The same collection the create path makes over the configurations it carries
+/// (`crate::ops::create_delivery_stream`), over the UPDATE shapes: one walk
+/// ([`s3_members`]) over every location an update names, so a location is read for all of
+/// its judged members at once and no destination kind can be judged by one of these rules
+/// and skipped by the other.
+#[derive(Default)]
+struct S3Members<'a> {
+    /// Every Amazon S3 bucket ARN the update names. Every one is the modelled `BucketARN`
+    /// shape, so one rule answers for them all.
+    bucket_arns: Vec<(String, &'a str)>,
+    /// Every custom object-key prefix the update names — `Prefix` and `ErrorOutputPrefix`,
+    /// both targeting a shape whose expression is an unanchored run of any character.
+    prefixes: Vec<(String, &'a str)>,
+}
+
+impl<'a> S3Members<'a> {
+    /// Take the judged members of one `S3DestinationUpdate`, submitted at `at`, when the
+    /// update carries one: an update changes only what it carries, and a member it leaves
+    /// alone carries no value to judge.
+    fn update(&mut self, at: &[&str], update: Option<&'a S3DestinationUpdate>) {
+        let Some(update) = update else {
+            return;
+        };
+        self.members(
+            at,
+            update.bucket_arn.as_deref(),
+            update.prefix.as_deref(),
+            update.error_output_prefix.as_deref(),
+        );
+    }
+
+    /// Take the judged members of one `S3DestinationConfiguration` — the shape an Apache
+    /// Iceberg destination's update carries — submitted at `at`.
+    fn location(&mut self, at: &[&str], config: Option<&'a S3DestinationConfiguration>) {
+        let Some(config) = config else {
+            return;
+        };
+        self.members(
+            at,
+            Some(config.bucket_arn.as_str()),
+            config.prefix.as_deref(),
+            config.error_output_prefix.as_deref(),
+        );
+    }
+
+    /// Take them value by value, for the EXTENDED Amazon S3 destination's update, which
+    /// declares the same members under a shape of its own.
+    fn members(
+        &mut self,
+        at: &[&str],
+        bucket_arn: Option<&'a str>,
+        prefix: Option<&'a str>,
+        error_output_prefix: Option<&'a str>,
+    ) {
         if let Some(bucket_arn) = bucket_arn {
-            let segments: Vec<String> = members.iter().map(|member| path::member(member)).collect();
-            found.push((path::join(&segments), bucket_arn));
+            self.bucket_arns
+                .push((member_at(at, BUCKET_ARN_MEMBER), bucket_arn));
         }
-    };
+        self.prefix(at, PREFIX_MEMBER, prefix);
+        self.prefix(at, ERROR_OUTPUT_PREFIX_MEMBER, error_output_prefix);
+    }
+
+    /// Take one prefix member, when the update carries a value there.
+    fn prefix(&mut self, at: &[&str], member: &str, prefix: Option<&'a str>) {
+        if let Some(prefix) = prefix {
+            self.prefixes.push((member_at(at, member), prefix));
+        }
+    }
+}
+
+/// The dotted path of `member` inside the update submitted at `location`, spelled by the
+/// framework's own path builder so a refusal this handler states names the member exactly
+/// as a refusal the request boundary states does.
+fn member_at(location: &[&str], member: &str) -> String {
+    let segments: Vec<String> = location
+        .iter()
+        .chain(::std::iter::once(&member))
+        .map(|member| path::member(member))
+        .collect();
+    path::join(&segments)
+}
+
+/// Every Amazon S3 location the update names, read for the members above.
+///
+/// The same collection as [`role_arns`], over the other resources and values a destination
+/// update names: an object Firehose delivers goes to the bucket of a `BucketARN` under the
+/// key its prefixes build, whichever member of whichever destination type carried them — a
+/// plain or extended Amazon S3 destination's own, the `S3Update` every other destination kind
+/// delivers or backs up through, an extended or Redshift destination's `S3BackupUpdate`, an
+/// Iceberg destination's `S3Configuration` and the per-table error output prefix its tables
+/// report their own failures under. An update member that names nothing contributes nothing:
+/// an update changes only what it carries, so a value it leaves alone was already judged when
+/// it was written. One bucket named twice is one question for Amazon S3, which
+/// [`crate::state::absent_destination_bucket`] settles over the bucket NAMES it asks about
+/// rather than over the ARNs that spell them.
+fn s3_members(input: &UpdateDestinationInput) -> S3Members<'_> {
+    let mut found = S3Members::default();
 
     if let Some(update) = input.s3_destination_update.as_ref() {
-        bucket(
-            &["S3DestinationUpdate", BUCKET_ARN_MEMBER],
+        found.members(
+            &[S3_DESTINATION_UPDATE_MEMBER],
             update.bucket_arn.as_deref(),
+            update.prefix.as_deref(),
+            update.error_output_prefix.as_deref(),
         );
     }
     if let Some(update) = input.extended_s3_destination_update.as_ref() {
-        bucket(
-            &["ExtendedS3DestinationUpdate", BUCKET_ARN_MEMBER],
+        found.members(
+            &[EXTENDED_S3_DESTINATION_UPDATE_MEMBER],
             update.bucket_arn.as_deref(),
+            update.prefix.as_deref(),
+            update.error_output_prefix.as_deref(),
         );
-        bucket(
-            &[
-                "ExtendedS3DestinationUpdate",
-                S3_BACKUP_UPDATE_MEMBER,
-                BUCKET_ARN_MEMBER,
-            ],
-            s3_update_bucket(update.s3_backup_update.as_ref()),
+        found.update(
+            &[EXTENDED_S3_DESTINATION_UPDATE_MEMBER, S3_BACKUP_UPDATE_MEMBER],
+            update.s3_backup_update.as_ref(),
         );
     }
     if let Some(update) = input.redshift_destination_update.as_ref() {
-        bucket(
-            &[
-                "RedshiftDestinationUpdate",
-                S3_UPDATE_MEMBER,
-                BUCKET_ARN_MEMBER,
-            ],
-            s3_update_bucket(update.s3_update.as_ref()),
+        found.update(
+            &["RedshiftDestinationUpdate", S3_UPDATE_MEMBER],
+            update.s3_update.as_ref(),
         );
-        bucket(
-            &[
-                "RedshiftDestinationUpdate",
-                S3_BACKUP_UPDATE_MEMBER,
-                BUCKET_ARN_MEMBER,
-            ],
-            s3_update_bucket(update.s3_backup_update.as_ref()),
+        found.update(
+            &["RedshiftDestinationUpdate", S3_BACKUP_UPDATE_MEMBER],
+            update.s3_backup_update.as_ref(),
         );
     }
     if let Some(update) = input.elasticsearch_destination_update.as_ref() {
-        bucket(
-            &[
-                "ElasticsearchDestinationUpdate",
-                S3_UPDATE_MEMBER,
-                BUCKET_ARN_MEMBER,
-            ],
-            s3_update_bucket(update.s3_update.as_ref()),
+        found.update(
+            &["ElasticsearchDestinationUpdate", S3_UPDATE_MEMBER],
+            update.s3_update.as_ref(),
         );
     }
     if let Some(update) = input.amazonopensearchservice_destination_update.as_ref() {
-        bucket(
-            &[
-                "AmazonopensearchserviceDestinationUpdate",
-                S3_UPDATE_MEMBER,
-                BUCKET_ARN_MEMBER,
-            ],
-            s3_update_bucket(update.s3_update.as_ref()),
+        found.update(
+            &["AmazonopensearchserviceDestinationUpdate", S3_UPDATE_MEMBER],
+            update.s3_update.as_ref(),
         );
     }
     if let Some(update) = input.splunk_destination_update.as_ref() {
-        bucket(
-            &[
-                "SplunkDestinationUpdate",
-                S3_UPDATE_MEMBER,
-                BUCKET_ARN_MEMBER,
-            ],
-            s3_update_bucket(update.s3_update.as_ref()),
+        found.update(
+            &["SplunkDestinationUpdate", S3_UPDATE_MEMBER],
+            update.s3_update.as_ref(),
         );
     }
     if let Some(update) = input.http_endpoint_destination_update.as_ref() {
-        bucket(
-            &[
-                "HttpEndpointDestinationUpdate",
-                S3_UPDATE_MEMBER,
-                BUCKET_ARN_MEMBER,
-            ],
-            s3_update_bucket(update.s3_update.as_ref()),
+        found.update(
+            &[HTTP_ENDPOINT_DESTINATION_MEMBER, S3_UPDATE_MEMBER],
+            update.s3_update.as_ref(),
         );
     }
     if let Some(update) = input
         .amazon_open_search_serverless_destination_update
         .as_ref()
     {
-        bucket(
+        found.update(
             &[
                 "AmazonOpenSearchServerlessDestinationUpdate",
                 S3_UPDATE_MEMBER,
-                BUCKET_ARN_MEMBER,
             ],
-            s3_update_bucket(update.s3_update.as_ref()),
+            update.s3_update.as_ref(),
         );
     }
     if let Some(update) = input.snowflake_destination_update.as_ref() {
-        bucket(
-            &[
-                "SnowflakeDestinationUpdate",
-                S3_UPDATE_MEMBER,
-                BUCKET_ARN_MEMBER,
-            ],
-            s3_update_bucket(update.s3_update.as_ref()),
+        found.update(
+            &["SnowflakeDestinationUpdate", S3_UPDATE_MEMBER],
+            update.s3_update.as_ref(),
         );
     }
     if let Some(update) = input.iceberg_destination_update.as_ref() {
-        bucket(
-            &[
-                "IcebergDestinationUpdate",
-                S3_CONFIGURATION_MEMBER,
-                BUCKET_ARN_MEMBER,
-            ],
-            update
-                .s3_configuration
-                .as_ref()
-                .map(|config| config.bucket_arn.as_str()),
+        found.location(
+            &[ICEBERG_DESTINATION_UPDATE_MEMBER, S3_CONFIGURATION_MEMBER],
+            update.s3_configuration.as_ref(),
         );
+        // A destination table reports its own failures under a prefix of its own, which
+        // targets the same modelled shape as every other error output prefix, so it is judged
+        // as one — at the position in the list it was submitted at.
+        for (index, table) in update
+            .destination_table_configuration_list
+            .iter()
+            .flatten()
+            .enumerate()
+        {
+            if let Some(prefix) = table.s3_error_output_prefix.as_deref() {
+                found.prefixes.push((
+                    path::join(&[
+                        path::member(ICEBERG_DESTINATION_UPDATE_MEMBER),
+                        path::member("DestinationTableConfigurationList"),
+                        path::element(index + 1),
+                        path::member("S3ErrorOutputPrefix"),
+                    ]),
+                    prefix,
+                ));
+            }
+        }
     }
 
     found
 }
 
-/// The members a destination update names its Amazon S3 bucket, and the nested
-/// configuration carrying it, by. Spelled as the model declares them; the path builder is
-/// what re-cases them.
+
+/// The members a destination update names its Amazon S3 bucket, its custom object-key
+/// prefixes, and the nested configuration carrying them, by. Spelled as the model declares
+/// them; the path builder is what re-cases them.
 const BUCKET_ARN_MEMBER: &str = "BucketARN";
+const PREFIX_MEMBER: &str = "Prefix";
+const ERROR_OUTPUT_PREFIX_MEMBER: &str = "ErrorOutputPrefix";
 const S3_UPDATE_MEMBER: &str = "S3Update";
 const S3_BACKUP_UPDATE_MEMBER: &str = "S3BackupUpdate";
 const S3_CONFIGURATION_MEMBER: &str = "S3Configuration";
 
+/// The member the Apache Iceberg Tables destination is updated at, spelled as the model
+/// declares it. (The extended Amazon S3 destination's member is named below, with the pair
+/// it excludes.)
+const ICEBERG_DESTINATION_UPDATE_MEMBER: &str = "IcebergDestinationUpdate";
+
 /// The member an HTTP endpoint destination's update is submitted at, spelled as the model
 /// declares it.
 const HTTP_ENDPOINT_DESTINATION_MEMBER: &str = "HttpEndpointDestinationUpdate";
-
-/// The bucket a nested `S3DestinationUpdate` names, when it names one.
-fn s3_update_bucket(update: Option<&S3DestinationUpdate>) -> Option<&str> {
-    update.and_then(|s3| s3.bucket_arn.as_deref())
-}
 
 /// The role a nested `S3DestinationUpdate` names, when it names one.
 fn s3_update_role(update: Option<&S3DestinationUpdate>) -> Option<&str> {

@@ -194,12 +194,6 @@ const SCOPED_ROWS: &[(&str, &str, &str)] = &[
 /// on answering a row — a code AWS publishes a quota under that resolved nothing would make a
 /// quota that exists in AWS look nonexistent.
 const MOVED_ONTO: &[(&str, &str, &str)] = &[
-    (
-        "sns",
-        "L-6635B4C9",
-        "PutDataProtectionPolicy Transactions per Second",
-    ),
-    ("sns", "L-BCD4AAF3", "FIFO Topics per Account"),
     ("sns", "L-CC5551AD", "Message Attributes per Message"),
 ];
 
@@ -209,6 +203,8 @@ const MOVED_ONTO: &[(&str, &str, &str)] = &[
 const UNPUBLISHED: &[(&str, &str)] = &[
     ("sns", "Message Size"),
     ("sns", "GetDataProtectionPolicy Transactions per Second"),
+    ("sns", "FIFO Topics per Account"),
+    ("sns", "PutDataProtectionPolicy Transactions per Second"),
     ("timestream", "Measure values per record"),
     ("timestream", "Query request rate"),
     ("timestream", "DescribeEndpoints request rate"),

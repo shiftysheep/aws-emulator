@@ -90,9 +90,10 @@ pub use job_steps::{
 };
 
 pub use hosting_address::{
-    addressed_hosted_site, announced_default_domain, default_domain_prefix, hosted_branch_host,
-    hosted_site_host, hosted_site_path, hosting_plane_prefix, is_default_domain_prefix,
-    HostedSiteAddress, HOSTING_DOMAIN_LABEL, HOSTING_PLANE_LABEL,
+    addressed_hosted_site, announced_default_domain, announced_zone, default_domain_prefix,
+    hosted_branch_host, hosted_site_host, hosted_site_path, hosting_domain_of,
+    hosting_plane_prefix, is_default_domain_prefix, HostedSiteAddress, HOSTING_DOMAIN_LABEL,
+    HOSTING_PLANE_LABEL,
 };
 
 pub use hosting_edge_address::{hosting_edge_addresses, HOSTING_EDGE_BLOCK_FIRST_OCTET};
@@ -1712,12 +1713,10 @@ impl ComAmazonawsAmplifyAmplifyState {
     ///   composition addresses that branch's site. The match is case-insensitive and ignores
     ///   any port, because a host is; and the composition always carries the branch's own
     ///   label ahead of the domain, so a request addressed to the domain ITSELF is no site's
-    ///   address and reaches the control plane as it always did. The announced domain is an
-    ///   HOST of this emulator's (`announced_default_domain`), the same host for every app
-    ///   it serves, so what such a host names is the branch label alone: a label exactly one
-    ///   app of this emulator holds a branch under names that app's site, a label two of them
-    ///   hold names no single site and none is served for it, and a label no app holds a branch
-    ///   under addresses no site either \u2014 WHICH app is what the path below carries;
+    ///   address and reaches the control plane as it always did. The announced domain is led
+    ///   by the APP's own id (`announced_default_domain`), so such a host names one app's
+    ///   branch and no other's: two apps of this emulator holding a branch under the same
+    ///   label are addressed at two hosts, each serving its own site;
     /// * by PATH, where the app is named by its id and the branch by that same display name
     ///   ([`hosted_site_path`]) — compared case-insensitively too, because it is the same
     ///   label. This is the addressing that names the APP, so it is how a client reaches one

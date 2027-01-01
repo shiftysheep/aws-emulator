@@ -152,6 +152,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
 
+        // The Region a hub is deregistered in has to BE a Region: the modelled
+        // `Region` constrains a code's shape and nothing else, so a value shaped
+        // like a Region code that names none is refused here, before any hub is
+        // looked up — otherwise a caller that mistyped the Region is told no hub
+        // is registered there and takes a typo for an already-finished
+        // deregistration.
+        if let Some(refusal) =
+            crate::state::region_outside_the_partition(&input.notification_hub_region)
+        {
+            return Err(
+                DeregisterNotificationHubErrorModeled::ValidationException(refusal).into(),
+            );
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeregisterNotificationHubErrorModeled::InternalServerException(
                 InternalServerException {

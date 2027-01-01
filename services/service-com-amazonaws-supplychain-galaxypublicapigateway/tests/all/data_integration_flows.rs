@@ -3421,11 +3421,11 @@ async fn a_configuration_the_declared_type_does_not_configure_is_refused() {
 // validation failure, and the listing changes nothing a later caller sees.
 // --------------------------------------------------------------------------------------
 
-/// The published bounds of a page of this listing: `DataIntegrationFlowMaxResults` is
-/// modelled `@range(min: 0, max: 20)`, but the page size this service publishes for every
-/// listing starts at ONE — a listing asked for fewer is refused rather than answered a page
-/// holding nothing (`src/service/validation.rs`, and the recorded refusal it states).
-const FLOW_MAX_RESULTS_MIN: i64 = 1;
+/// The bounds of a page of this listing, as the model declares them:
+/// `DataIntegrationFlowMaxResults` is `@range(min: 0, max: 20)`
+/// (`smithy_query(query="shape", shape="DataIntegrationFlowMaxResults")`), and that is the
+/// range the listing holds its page size to, both ends inclusive.
+const FLOW_MAX_RESULTS_MIN: i64 = 0;
 const FLOW_MAX_RESULTS_MAX: i64 = 20;
 
 /// The `@default` the model gives `maxResults`, applied when a request omits it.
@@ -3782,12 +3782,13 @@ async fn flow_listing_max_results_is_served_at_its_bounds_and_refused_outside_th
         );
     }
 
-    // Rows: both published bounds of a page of this listing, and one past each. The minimum
-    // is the page size the SERVICE publishes, which the modelled `@range` of
-    // `DataIntegrationFlowMaxResults` understates as zero.
+    // Rows: both modelled bounds of a page of this listing, and one past each. The minimum is
+    // the one `DataIntegrationFlowMaxResults` declares, which is zero: a page of nothing is a
+    // page this listing serves, carrying the token that resumes it.
     let rows: Vec<(&str, i64, u16)> = vec![
         ("one below the minimum", FLOW_MAX_RESULTS_MIN - 1, 400),
         ("the minimum", FLOW_MAX_RESULTS_MIN, 200),
+        ("one above the minimum", FLOW_MAX_RESULTS_MIN + 1, 200),
         ("the maximum", FLOW_MAX_RESULTS_MAX, 200),
         ("one past the maximum", FLOW_MAX_RESULTS_MAX + 1, 400),
     ];
@@ -3816,9 +3817,9 @@ async fn flow_listing_max_results_is_served_at_its_bounds_and_refused_outside_th
             expected,
             "case {row_case:?}: expected {expected} flows on the page, got {listed:?}"
         );
-        // Every page a served page size cuts holds at least one flow, so a page the instance
-        // has more flows behind carries a token the client can advance with — and the
-        // smallest served page is a page of one flow, never a false empty page.
+        // A page the instance has more flows behind carries a token the client can advance
+        // with — a page of nothing included, so a client asking for the smallest page the
+        // member admits is never told the instance holds no flow.
         assert_eq!(
             listing_next_token(&body).is_some(),
             expected < SEEDED,
@@ -3950,21 +3951,25 @@ async fn a_flow_listing_for_an_unknown_instance_is_an_authorization_failure() {
     let emulator = Emulator::new();
 
     // Rows differ along what else the request carries, so the authorization step is shown
-    // to run before the token is read at all: an `instanceId` of the modelled `UUID` shape
-    // that names no instance, with no query, with the largest page this service publishes,
-    // with the smallest, and with a token. (A page size OUTSIDE the published range is
-    // refused as an input constraint before the instance is looked up, so it is not a row
-    // here.)
+    // to run before the token and before the page size's MAXIMUM is read at all: an
+    // `instanceId` of the modelled `UUID` shape that names no instance, with no query, with
+    // the largest page the member admits, with the smallest, with one PAST the largest, and
+    // with a token. (A page size below the member's modelled MINIMUM is refused as an input
+    // constraint before the instance is looked up, so it is not a row here.)
     let unknown_instance = "00000000-0000-4000-8000-000000000000";
     let rows: Vec<(&str, String)> = vec![
         ("no query at all", String::new()),
         (
-            "the largest published page",
+            "the largest page the member admits",
             format!("maxResults={FLOW_MAX_RESULTS_MAX}"),
         ),
         (
-            "the smallest published page",
+            "the smallest page the member admits",
             format!("maxResults={FLOW_MAX_RESULTS_MIN}"),
+        ),
+        (
+            "a page size past the member's maximum",
+            format!("maxResults={}", FLOW_MAX_RESULTS_MAX + 1),
         ),
         (
             "a token of another instance's listing",

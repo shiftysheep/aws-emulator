@@ -49,3 +49,12 @@ pub mod contact_flow_wire;
 
 #[allow(unused_imports)]
 pub use contact_flow_wire::*;
+
+/// The granular access control a security profile read answers with, whose schema and codec
+/// are written out member by member because the snapshot declares no shape at all for the
+/// data-classification sub-structure the wire carries.
+#[path = "../types/granular_access_control_wire.rs"]
+pub mod granular_access_control_wire;
+
+#[allow(unused_imports)]
+pub use granular_access_control_wire::*;

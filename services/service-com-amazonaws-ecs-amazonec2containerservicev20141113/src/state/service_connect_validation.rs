@@ -56,17 +56,19 @@ pub fn service_connect_port_name_message(port_name: &str) -> String {
 /// `ClientException$message` for a `discoveryName` outside the shape that member documents.
 ///
 /// RECORDED wording: the member Amazon ECS calls it in prose, the uniqueness it is held to and
-/// the shape the name has to take — the bound and then the characters — the sentences being the
-/// rule `ServiceConnectService$discoveryName` states ("This must be unique within the Cloud Map
-/// namespace. The name can contain up to 64 characters. The name can include lowercase letters,
-/// numbers, underscores (_), and hyphens (-). The name can't start with a hyphen"). Entirely
-/// fixed text and ONE sentence per way a name can be wrong, because the member states one rule:
-/// the name Amazon ECS would create the Cloud Map service under has to be a name that service
-/// accepts. The value the request sent is the caller's own and is not quoted back.
+/// the shape the name has to take — the bound, then the characters, then where a hyphen may not
+/// stand. Entirely fixed text, with no variable part at all: the value the request sent is the
+/// caller's own and is not quoted back, and EVERY way a name can be outside the shape earns this
+/// one sentence, because the member states one rule — the name Amazon ECS would create the Cloud
+/// Map service under has to be a name that service accepts. The closing sentence is the
+/// REFUSAL's own wording ("A hyphen can’t be the first character.", with the right single
+/// quotation mark Amazon ECS words it with), not the member documentation's way of stating the
+/// same rule.
 pub fn service_connect_discovery_name_message() -> String {
     "The discovery name that you provided is invalid. This must be unique within the AWS Cloud \
      Map namespace. Up to 64 characters are allowed. The characters can include lowercase \
-     letters, numbers, underscores (_), and hyphens (-). The name can't start with a hyphen."
+     letters, numbers, underscores (_), and hyphens (-). A hyphen can\u{2019}t be the first \
+     character."
         .to_string()
 }
 

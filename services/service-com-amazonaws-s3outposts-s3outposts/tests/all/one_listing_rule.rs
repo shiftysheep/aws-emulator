@@ -5,8 +5,8 @@
 //! `ListOutpostsWithS3`, `ListEndpoints` and `ListSharedEndpoints` differ only in the
 //! store map they walk, the form of their cursor, which records they report and the
 //! shape they project each record into. Everything else is one rule: a `NextToken`
-//! this service never issued is refused with a 400 `ValidationException` naming the
-//! listing that never issued it; otherwise the walk resumes at the first key at or
+//! this service never issued is refused with a 400 `ValidationException` carrying the
+//! one fixed sentence every listing states for such a token; otherwise the walk resumes at the first key at or
 //! after the cursor, serves at most `MaxResults` records in the store map's own key
 //! order, and carries back the key of the first record it did NOT serve as
 //! `NextToken`.
@@ -19,6 +19,8 @@
 //! The harness those rows are built from — which listing a row drives, the request it
 //! builds, the fixture it drives, the keys it reads out of the store and the cursor
 //! tables — lives once in [`crate::endpoint_lifecycle`].
+
+use service_com_amazonaws_s3outposts_s3outposts::state::INVALID_NEXT_TOKEN_MESSAGE;
 
 use crate::endpoint_lifecycle::listing_fixture;
 
@@ -138,8 +140,8 @@ async fn every_listing_resumes_at_the_key_its_cursor_names() {
 }
 
 /// A `NextToken` no listing of this service issued is refused by EVERY listing with the
-/// same 400 `ValidationException`, worded alike and naming the operation that never
-/// issued it — never served as an arbitrary page.
+/// same 400 `ValidationException`, worded alike with the one fixed sentence — never served
+/// as an arbitrary page, and never quoting the token back.
 ///
 /// The rows differ along the way the token fails the listing's own cursor form, the
 /// other listing's cursor form included (see
@@ -175,12 +177,9 @@ async fn every_listing_refuses_a_token_it_never_issued() {
             );
             assert_eq!(
                 answer.message(),
-                format!(
-                    "NextToken {token:?} is not a token returned by {}",
-                    listing.operation()
-                ),
-                "case {case:?} on {}: every listing words the refusal alike and names \
-                 itself, got {:?}",
+                INVALID_NEXT_TOKEN_MESSAGE,
+                "case {case:?} on {}: every listing words the refusal alike, with the one \
+                 fixed sentence, got {:?}",
                 listing.operation(),
                 answer.message()
             );

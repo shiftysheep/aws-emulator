@@ -285,11 +285,11 @@ fn rows() -> Vec<Row> {
             answer: Expect::served(),
         },
         Row {
-            // Every call of this suite carries the one `ClientToken` below, so this probe
-            // repeats the scores a seeding submission recorded under that identifier —
-            // which is still a request to take the reward-received transition a second
-            // time, and is refused by the status that submission established.
-            case: "a submission repeating the scores already recorded",
+            // Every call of this suite carries the one `ClientToken` below, so this probe is
+            // the RETRY of the seeding submission: the same identifier repeating the scores
+            // that submission recorded, which asks for the state the trajectory is already
+            // in and is answered with the success that submission was answered.
+            case: "a submission retrying the scores already recorded under its identifier",
             category: EVALUATION_CATEGORY,
             job_name: "eval-run",
             arn: job_arn(
@@ -304,11 +304,7 @@ fn rows() -> Vec<Row> {
             seal: Some("ready"),
             prior_rewards: Some(vec![0.1, -0.2, 7.5]),
             rewards: vec![0.1, -0.2, 7.5],
-            answer: Expect::refused(
-                400,
-                "ValidationException",
-                transition_sentence(&at_max_id, "reward_received"),
-            ),
+            answer: Expect::served(),
         },
         Row {
             case: "scores that would replace the ones already recorded",

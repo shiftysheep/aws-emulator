@@ -1,15 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetIpamPrefixListResolverVersionEntries
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetIpamPrefixListResolverVersionEntries`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: reports the CIDRs one VERSION of an IPAM prefix list resolver snapshotted — "the
+//! actual CIDRs that were selected and synchronized at a particular point in time" — read out of
+//! the snapshot the store took when that version was created
+//! ([`crate::state::ComAmazonawsEc2Amazonec2State::ipam_prefix_list_resolver_version_entries_of`]),
+//! paged in prefix order. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetIpamPrefixListResolverVersionEntries::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "The version number of the resolver for which to retrieve CIDR entries. If not specified, the
+//! latest version is used" (`IpamPrefixListResolverVersion`): the member is modelled `@required`,
+//! so a request that OMITS it is refused at the boundary before this handler runs, and the only
+//! form "not specified" can take on the wire is the zero a client sends for an unset long — which
+//! is answered with the resolver's latest version, as that sentence asks.
+//!
+//! The refusals, in the order the service answers them: a `DryRun` request a caller holds the
+//! permissions for is `DryRunOperation`, answered before any parameter is resolved — the recorded
+//! behaviour of these IPAM reads, which answer it even for a request whose id is malformed: the
+//! flag asks whether the CALLER holds the permissions, which nothing else in the request bears
+//! on. Then a `NextToken` that is not a position in THIS resolver's walk is refused rather than
+//! resumed, the resolver id is resolved by the one resolver of that id
+//! ([`crate::state::require_known_ipam_prefix_list_resolver`]) — a value that is no id of this
+//! kind at all is `InvalidIpamPrefixListResolverId.Malformed` and an id this account holds no
+//! resolver for is `InvalidIpamPrefixListResolverId.NotFound` naming it — and a version number
+//! the resolver holds no snapshot of is `InvalidParameterValue` naming it.
 //!
 //! ## Shape of an operation
 //!
@@ -77,6 +90,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -145,18 +159,101 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetIpamPrefixListResolverVersionEntries` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetIpamPrefixListResolverVersionEntriesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetIpamPrefixListResolverVersionEntries"))
+        // `ctx` carries request metadata only; this operation reads none of it — the resolver and
+        // the version are both named in the request. The store is reached through the engine held
+        // on `self`.
+        let _ = ctx;
+
+        let resolver_id = input.ipam_prefix_list_resolver_id.as_str();
+
+        // "A check for whether you have the required permissions for the action without actually
+        // making the request" (`DryRun`): a question about the CALLER, which nothing else in the
+        // request bears on, so it is answered FIRST — the recorded behaviour of these IPAM reads,
+        // which answer `DryRunOperation` even for a request whose id is malformed. Every caller
+        // of this emulator is permitted, and nothing is read.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        // "The token for the next page of results" (`NextToken`), SCOPED to the resolver it was
+        // minted for: a token from another resolver's walk is refused rather than resumed inside
+        // this one.
+        let cursor = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(
+                state::decode_scoped_page_token(token, resolver_id)
+                    .ok_or_else(|| state::invalid_pagination_token_for(token))?,
+            ),
+        };
+
+        // "A check for whether you have the required permissions for the action without actually
+        // making the request" (`DryRun`) is answered above, before any parameter is resolved.
+        let handle = state::require_service_state(&*self.engine)?;
+        let mut store = handle.lock();
+        // The clock-owed moves this read is allowed to apply: a resolver whose creation has
+        // fallen due has CREATED its first version and taken its snapshot by now, whether or not
+        // anybody called.
+        store.materialize_due_transitions();
+
+        // The resolver itself, through the one resolver of this id: a value that is no id of this
+        // kind at all is refused before any lookup, and an id the account holds no resolver for —
+        // a tombstone of a deleted one included — is refused with the resolver's own `NotFound`.
+        state::require_known_ipam_prefix_list_resolver(&store, resolver_id)?;
+
+        // Which version this report is of: the one the request named, or the resolver's LATEST
+        // when it named none ("if not specified, the latest version is used" — the zero a client
+        // sends for an unset long is the only form that can take, the member being modelled
+        // `@required`). A number the resolver holds no snapshot of names no snapshot to report,
+        // so it is refused with the value at fault rather than answered with an empty set that
+        // would read as "that version selected nothing".
+        let held = store.ipam_prefix_list_resolver_held_versions(resolver_id);
+        let requested = input.ipam_prefix_list_resolver_version;
+        let version = if requested > 0 {
+            requested
+        } else {
+            held.iter().copied().next_back().unwrap_or_default()
+        };
+        let Some(entries) = store.ipam_prefix_list_resolver_version_entries_of(resolver_id, version)
+        else {
+            return Err(state::invalid_parameter_value(format!(
+                "Invalid value '{version}' for IpamPrefixListResolverVersion. The IPAM Prefix \
+                 List Resolver has no such version"
+            )));
+        };
+
+        // "The CIDR block that was selected and synchronized in this resolver version"
+        // (`IpamPrefixListResolverVersionEntry$Cidr`): the snapshot as it was taken, in the
+        // ascending prefix order the store keeps it in — which is the order the cursor names a
+        // position in.
+        let selected: Vec<IpamPrefixListResolverVersionEntry> = entries
+            .iter()
+            .map(|cidr| IpamPrefixListResolverVersionEntry {
+                cidr: Some(cidr.clone()),
+            })
+            .collect();
+
+        // "The maximum number of items to return for this request" (`MaxResults`): a request
+        // naming none is not paged at all and its answer carries no token.
+        let limit = input
+            .max_results
+            .and_then(|max_results| usize::try_from(max_results).ok())
+            .map(|max_results| max_results.min(state::MAX_PAGE_SIZE));
+
+        // The token names the prefix the page just answered ended at, scoped to the resolver it
+        // was minted for; a walk's position is a prefix, so it means the same thing in any
+        // version of one resolver.
+        let (page, next_token) = state::scoped_page_from_cursor(
+            resolver_id,
+            &selected,
+            cursor.as_deref(),
+            limit,
+            state::PageTokenRule::WhenAnotherItemFollows,
+            |entry| entry.cidr.as_deref().unwrap_or_default(),
+        );
+
+        Ok(GetIpamPrefixListResolverVersionEntriesOutput {
+            entries: Some(page.to_vec()),
+            next_token,
+        })
     }
 }

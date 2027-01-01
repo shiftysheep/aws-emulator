@@ -9,7 +9,7 @@
 //! `SubCheckResultId`. An `OperationId` that names no configuration check operation of
 //! this account and Region is refused with the only client error the model gives this
 //! operation, the 400 `ValidationException` (see
-//! [`crate::state::no_configuration_check_operation_message`], the same refusal
+//! [`crate::state::no_operation_message`], the same refusal
 //! `GetConfigurationCheckOperation` gives such an id) — this operation models no 404.
 //!
 //! ## Shape of an operation
@@ -171,7 +171,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get(&input.operation_id)
         else {
             return Err(ListSubCheckResultsErrorModeled::ValidationException(
-                crate::state::validation(crate::state::no_configuration_check_operation_message(
+                crate::state::validation(crate::state::no_operation_message(
                     &input.operation_id,
                 )),
             )

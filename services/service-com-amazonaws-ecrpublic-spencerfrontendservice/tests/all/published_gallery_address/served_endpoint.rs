@@ -175,7 +175,7 @@ fn stated_endpoints() -> Vec<Stated> {
         Stated {
             case: "an endpoint carried only on the request target",
             fields: &[],
-            target: "https://127.0.0.1:35205/",
+            target: "https://127.0.0.1:18443/",
         },
         Stated {
             case: "a front end stating the host it was dialled at",
@@ -186,7 +186,12 @@ fn stated_endpoints() -> Vec<Stated> {
             case: "a front end stating the host and the port separately",
             fields: &[
                 ("x-forwarded-host", "proxy.example.test"),
-                ("x-forwarded-port", "35205"),
+                // A port the kernel hands out to nobody: this field's value is a bare
+                // number, so a port inside the ephemeral range would be a substring of the
+                // published authority on the run where the gallery's own socket was assigned
+                // it — an assertion decided by the port the host handed this process rather
+                // than by what the registry publishes.
+                ("x-forwarded-port", "18443"),
                 ("host", SERVED_AUTHORITY),
             ],
             target: "/",

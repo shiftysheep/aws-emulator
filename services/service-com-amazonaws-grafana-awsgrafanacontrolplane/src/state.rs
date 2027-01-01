@@ -76,6 +76,16 @@ pub use tagging_refusal::{
     TAG_NOT_FOUND_SENTENCE,
 };
 
+/// The ONE report a tag collection carrying an entry outside the window the model publishes
+/// for it is refused with, whichever layer of this service weighs the collection.
+pub mod tag_entry_report;
+pub use tag_entry_report::{tag_entry_report, ADDED_TAGS_MEMBER, MIN_TAG_VALUE_LENGTH};
+
+/// Whether the Key Management Service key a `kmsKeyId` names EXISTS — resolved against the
+/// service that owns keys before a workspace is minted under it.
+pub mod kms_key;
+pub use kms_key::{kms_key_not_found_message, unresolved_kms_key};
+
 /// The Grafana versions this emulator supports, OLDEST FIRST.
 ///
 /// This is the emulator's single statement of the supported set: the catalogue
@@ -952,18 +962,22 @@ impl Workspace {
     }
 
     /// The `WorkspaceDescription` the create / describe / update / delete
-    /// operations return, announced in the `region` the request was served in.
+    /// operations return, announced to the caller of `ctx`.
     ///
-    /// The endpoint is composed per read rather than stored, because what it names is this
-    /// workspace's own DNS name in the region the reading request was signed for
+    /// The endpoint is read per request rather than stored, because what it names is the
+    /// address THIS emulator answers this workspace's Grafana HTTP API on, which is a
+    /// property of the process and the request rather than of the record
     /// ([`announced_endpoint`]).
-    pub fn to_description(&self, region: &str) -> WorkspaceDescription {
+    pub fn to_description(
+        &self,
+        ctx: &::smithy_server_runtime::OperationContext<'_>,
+    ) -> WorkspaceDescription {
         WorkspaceDescription {
             account_access_type: Some(self.account_access_type.clone()),
             created: ::aws_smithy_types::DateTime::from(self.created),
             data_sources: self.data_sources.clone(),
             description: self.description.clone(),
-            endpoint: workspace_endpoint(&self.id, region),
+            endpoint: announced_authority(ctx),
             grafana_version: self.grafana_version.clone(),
             id: self.id.clone(),
             modified: ::aws_smithy_types::DateTime::from(self.modified),
@@ -1007,13 +1021,16 @@ impl Workspace {
         }
     }
 
-    /// The `WorkspaceSummary` projection `ListWorkspaces` returns, announced in the
-    /// `region` the request was served in (see [`Workspace::to_description`]).
-    pub fn to_summary(&self, region: &str) -> WorkspaceSummary {
+    /// The `WorkspaceSummary` projection `ListWorkspaces` returns, announced to the caller
+    /// of `ctx` (see [`Workspace::to_description`]).
+    pub fn to_summary(
+        &self,
+        ctx: &::smithy_server_runtime::OperationContext<'_>,
+    ) -> WorkspaceSummary {
         WorkspaceSummary {
             created: ::aws_smithy_types::DateTime::from(self.created),
             description: self.description.clone(),
-            endpoint: workspace_endpoint(&self.id, region),
+            endpoint: announced_authority(ctx),
             grafana_version: self.grafana_version.clone(),
             id: self.id.clone(),
             modified: ::aws_smithy_types::DateTime::from(self.modified),
@@ -2126,57 +2143,6 @@ fn repeated_list_entry(member: &str, entries: &[String]) -> Option<ValidationExc
             message: format!("{duplicate} appears more than once; duplicates not allowed"),
         }]),
     })
-}
-
-/// The modelled `ValidationException` for a tag whose key or value is outside the
-/// bounds `TagKey` / `TagValue` are modelled with, or `None` when the pair is
-/// within them.
-///
-/// The request-boundary validator refuses a modelled constraint on a member, but
-/// does not walk a map's KEY and VALUE constraints, so the handler that writes
-/// tags is what enforces these two. Lengths are counted in characters, as
-/// `@length` on a string is defined.
-pub fn out_of_bounds_tag(key: &str, value: &str) -> Option<ValidationException> {
-    let key_length = key.chars().count();
-    let value_length = value.chars().count();
-    let message = if !(MIN_TAG_KEY_LENGTH..=MAX_TAG_KEY_LENGTH).contains(&key_length) {
-        format!(
-            "tag key {key:?} is {key_length} characters long; a tag key is \
-             {MIN_TAG_KEY_LENGTH} to {MAX_TAG_KEY_LENGTH} characters"
-        )
-    } else if value_length > MAX_TAG_VALUE_LENGTH {
-        format!(
-            "the value of tag key {key:?} is {value_length} characters long; a tag \
-             value is at most {MAX_TAG_VALUE_LENGTH} characters"
-        )
-    } else {
-        return None;
-    };
-    Some(ValidationException {
-        message: message.clone(),
-        reason: "FIELD_VALIDATION_FAILED".to_string(),
-        field_list: Some(vec![ValidationExceptionField {
-            name: "tags".to_string(),
-            message,
-        }]),
-    })
-}
-
-/// The modelled `ValidationException` for the first pair of `tags` that is outside
-/// the bounds `TagKey` / `TagValue` are modelled with, or `None` when every pair is
-/// within them.
-///
-/// This is what EVERY handler that writes a caller-supplied `TagMap` runs before it
-/// persists anything, so one map does not reach the store through a path that checks
-/// less than another. Walking a sorted copy makes the refusal deterministic when more
-/// than one pair is out of bounds.
-pub fn out_of_bounds_tag_in<'a>(
-    tags: impl IntoIterator<Item = (&'a str, &'a str)>,
-) -> Option<ValidationException> {
-    let sorted: BTreeMap<&str, &str> = tags.into_iter().collect();
-    sorted
-        .into_iter()
-        .find_map(|(key, value)| out_of_bounds_tag(key, value))
 }
 
 /// The modelled `ValidationException` for a `licenseType` outside the value set

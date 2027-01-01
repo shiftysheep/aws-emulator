@@ -10,8 +10,10 @@
 //! which is what this call is for, so the role becomes part of the stored environment
 //! ([`crate::state::Environment::associate_role`], the one place it is written) and the
 //! change is DEPLOYED the same asynchronous way the environment's creation is: a settled
-//! environment leaves `ACTIVE` for `UPDATING` under an UPDATE deployment of its own, and the
-//! clock owes it `ACTIVE` again. Giving an environment the role it already holds asks for
+//! environment leaves the status it settled in for `UPDATING` under an UPDATE deployment of
+//! its own, and the clock then settles it in the status the role it now holds earns — `ACTIVE`,
+//! since it holds one, which is the transition that takes a role-less `DISABLED` environment
+//! into service. Giving an environment the role it already holds asks for
 //! what is recorded, so it writes nothing and deploys nothing. The operation answers no
 //! members at all, so what it changed is read back through `GetEnvironment`.
 //!

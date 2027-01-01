@@ -50,9 +50,11 @@
 //! * [`unreadable_values`] — the request-DESERIALIZATION layer `override_operation` runs
 //!   ahead of dispatch: a value the modelled member it is bound to cannot be read from is a
 //!   protocol-level serialization failure, not one of this service's modelled refusals.
-//! * `override_refusal` — a value the framework read and then found outside a modelled
-//!   bound is stated the way AWS's own boundary validator states it, through
-//!   `service_common::validation_message`.
+//! * [`validation`] — how a request the framework refused before any handler ran is stated:
+//!   a value outside a modelled bound is worded the way AWS's own boundary validator words
+//!   it (through `service_common::validation_message`), EXCEPT at a member the request
+//!   addresses its target by, whose undecodable value is the input-FORMAT failure that
+//!   member's own verdict states. `override_refusal` delegates there whole.
 //! * [`wire_status`] — the HTTP status this service puts a modelled error on the wire at.
 //!
 //! ## Naming the request a response answers
@@ -70,11 +72,11 @@
 //! alone — awsJson1_0 has no envelope element for the id) and wires it at the two layers
 //! every response of this service passes through:
 //!
-//! * [`RequestIdHeaderOperation`], which `override_operation` hands the router in place of
-//!   each modelled operation, so the report covers everything an operation answers — a
-//!   success, a modelled error, and a constraint refusal raised while that operation was
-//!   being served — and [`RequestIdReportingOperation::header`] around the one refusal this
-//!   service answers ahead of dispatch ([`unreadable_values`]);
+//! * [`RequestIdReportingOperation::header`] around the wrapper `override_operation` hands
+//!   the router in place of each modelled operation, so the report covers everything an
+//!   operation answers — a success, a modelled error, and a constraint refusal raised while
+//!   that operation was being served, whichever layer worded it — and around the one refusal
+//!   this service answers ahead of dispatch ([`unreadable_values`]);
 //! * [`RequestIdEnvelopeDefinition::header_only`], the definition wrapper
 //!   [`Service::definition`] hands back, covers a response NO operation produced: a routing
 //!   failure, a transport failure detected up front, and a pre-dispatch authentication
@@ -106,12 +108,16 @@ pub mod management_events;
 pub mod refusals;
 /// The refusal of a value no modelled member can be read from.
 mod unreadable_values;
+/// How a request the framework refused before any handler ran is stated. See the module docs
+/// of that file.
+pub mod validation;
 /// The status a modelled error of this service is served at.
 pub mod wire_status;
 
 use service_common::query_error_envelope::{
-    RequestIdEnvelopeDefinition, RequestIdHeaderOperation, RequestIdReportingOperation,
+    RequestIdEnvelopeDefinition, RequestIdReportingOperation,
 };
+use service_common::restated_refusal::RestatedRefusalOperation;
 use smithy_server_runtime::{
     http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,
 };
@@ -131,9 +137,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
         management_events::AuditedDefinition<crate::ServiceDefinition<Eng>>,
     >,
     /// Serves every modelled operation — the very one the generated routing table names for
-    /// the request — and names the request on whatever it answered. Held, not built per
-    /// request: `override_operation` hands back a reference to it.
-    served: RequestIdHeaderOperation,
+    /// the request — completes the body of a refusal that operation's walk raised with the
+    /// CLASS this service stated for it ([`validation::stated_body`]), and names the request
+    /// on whatever it answered. Held, not built per request: `override_operation` hands back
+    /// a reference to it.
+    served: RequestIdReportingOperation<RestatedRefusalOperation>,
     /// Answers a request whose body carries a value no modelled member it is bound to can be
     /// read from ([`unreadable_values`]), inside the same report every other answer of this
     /// service passes through.
@@ -153,7 +161,9 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 crate::ServiceDefinition::new(Arc::clone(&engine)),
                 management_events::audited_table(&engine),
             )),
-            served: RequestIdHeaderOperation,
+            served: RequestIdReportingOperation::header(RestatedRefusalOperation::new(
+                validation::stated_body,
+            )),
             unreadable_values: RequestIdReportingOperation::header(
                 unreadable_values::UnreadableValues,
             ),
@@ -226,19 +236,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this service
-        // reword it. Amazon Keyspaces answers such a request as AWS's own boundary
-        // validator does — `400 ValidationException` with the
-        // `N validation error(s) detected: Value '<value>' at '<member>' failed to
-        // satisfy constraint: <requirement>` envelope, and a `@pattern` requirement
-        // quoted WITHOUT the anchors a whole-value pattern wraps it in: the anchors say
-        // the whole value must match, which the sentence already says, so the expression
-        // a caller is shown is the one it has to match. `service_common` states exactly
-        // that envelope, so neither it nor a clause is written here — and Amazon
-        // Keyspaces, the control plane these streams follow, states its own boundary
-        // refusals through the same place
-        // (`services/service-com-amazonaws-keyspaces-keyspacesservice/src/service.rs`),
-        // so the two halves of one family cannot word one refusal differently.
-        service_common::validation_message::aws_validation_refusal(refusal)
+        // reword it. Which words those are is [`validation`]'s whole subject — the
+        // envelope AWS's own boundary validator states, with the renderings and the
+        // orders this service's recordings show, and the input-FORMAT verdict a member
+        // the request addresses its target by states instead — and none of it is
+        // written here, so a refusal this seam answers and one the layer that restores a
+        // clause's value half answers are the same words.
+        validation::stated_refusal(refusal)
     }
 
     fn override_routing_error(

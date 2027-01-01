@@ -9,10 +9,11 @@
 //! Four rules are under test, each over a TABLE that spans its class rather than the
 //! one request that exposed it:
 //!
-//! 1. a value outside the `@pattern` of the member it was sent for is refused with the
-//!    service's bracketed constraint report, naming the expression and the value —
-//!    whichever operation and whichever member carried it; every OTHER modelled
-//!    constraint keeps the common framework wording;
+//! 1. a value one of the rules this service's request schema declares refused is reported
+//!    as that validator's own bracketed findings — the expression, the bound, the count or
+//!    the value set the rule declares, beside what the request carried — whichever
+//!    operation and whichever member carried it; a violation that validator states no
+//!    finding for keeps the common framework wording;
 //! 2. an `appArn` under which nothing is stored is the same sentence from every
 //!    operation that resolves one, and likewise a `policyArn`;
 //! 3. a `CreateApp`/`UpdateApp` that cannot attach the policy it names states the
@@ -295,34 +296,211 @@ async fn one_report_holds_an_entry_per_member_outside_its_pattern() {
     }
 }
 
-/// Only the `@pattern` class is reported that way: a value breaking any other
-/// modelled constraint keeps the framework wording this service's handler-side
-/// refusals also state, so one rule is not reported in two formats.
+/// The values the modelled `AppAssessmentScheduleType` admits, in the order the model
+/// declares them (`smithy_query(query="shape",shape="AppAssessmentScheduleType")`): the
+/// value set a finding about a value outside it lists.
+const ASSESSMENT_SCHEDULE_VALUES: [&str; 2] = ["Disabled", "Daily"];
+
+/// A value of exactly `characters` characters, for a row that is about a member's
+/// `@length` ceiling rather than about what the value says.
+fn value_of(characters: usize) -> String {
+    "x".repeat(characters)
+}
+
+/// One row of the findings table: a request carrying one value outside one rule its
+/// request schema declares, and the WHOLE report that rule's class is stated with.
+struct FindingCase {
+    label: &'static str,
+    target: &'static str,
+    body: Value,
+    /// The report the refusal must carry, bracketed list and all.
+    report: String,
+}
+
+/// EVERY modelled-constraint class this service's request schema refuses is reported as
+/// that validator's own bracketed findings — the bound, the count, the value set or the
+/// expression the rule declares, beside what the request carried — and never in the
+/// AWS-wide `N validation error(s) detected: Value '…' at '…' failed to satisfy
+/// constraint: …` envelope.
+///
+/// The rows differ along the CLASS of rule broken (a string under its floor and over its
+/// ceiling, an array under and over its element bounds, a number under its floor and over
+/// its ceiling, a value outside an enumerated set), along WHERE in the request the value
+/// travelled (a top-level member, a list element's member, a map entry's member) and along
+/// WHICH operation and member carried it — the report names no member path either way. A
+/// MAP is the request's own JSON object, so its own ceiling is a property count: that is the
+/// one row whose finding is about the object rather than about a value.
 #[tokio::test]
-async fn a_violation_of_another_constraint_keeps_the_framework_wording() {
+async fn a_value_outside_a_modelled_constraint_is_refused_with_the_validators_findings() {
     let router = emulator();
-    let app_arn = create_an_app(&router, "other-constraints-app").await;
+    let app_arn = create_an_app(&router, "constraint-findings-app").await;
+    // One character past `String255`'s ceiling, and one past `Sort$field`'s own.
+    let past_string255 = value_of(256);
+    // An objective for every failure type a policy has to state, with ONE value put under
+    // its modelled floor: the other five stay inside their range, so the report holds the
+    // one finding about the value that broke a rule.
+    let mut negative_rto = required_objectives(3600);
+    negative_rto["Software"]["rtoInSecs"] = json!(-1);
+    let entry = |id: usize| json!({"groupingRecommendationId": format!("grouping-{id}")});
+    let request_entry = |id: usize| {
+        json!({
+            "entryId": format!("entry-{id}"),
+            "referenceId": format!("reference-{id}"),
+            "excluded": true,
+        })
+    };
+    // 51 entries: one past `TagMap`'s modelled maximum of 50.
+    let overlarge_tags: Value = (1..=51)
+        .map(|entry| (format!("key{entry}"), json!(format!("value{entry}"))))
+        .collect::<serde_json::Map<String, Value>>()
+        .into();
+
+    let cases = vec![
+        FindingCase {
+            label: "CreateApp clientToken under its modelled length floor",
+            target: "/create-app",
+            body: json!({"name": "token-floor-app", "clientToken": ""}),
+            report: r#"[string "" is too short (length: 0, required minimum: 1)]"#.to_string(),
+        },
+        FindingCase {
+            label: "DeleteApp clientToken under the same floor on another operation",
+            target: "/delete-app",
+            body: json!({"appArn": app_arn.clone(), "clientToken": ""}),
+            report: r#"[string "" is too short (length: 0, required minimum: 1)]"#.to_string(),
+        },
+        FindingCase {
+            label: "ListMetrics dataSource past its modelled length ceiling",
+            target: "/list-metrics",
+            body: json!({"dataSource": past_string255.clone()}),
+            report: format!(
+                "[string \"{past_string255}\" is too long (length: 256, maximum allowed: 255)]"
+            ),
+        },
+        FindingCase {
+            label: "ListMetrics sorts entry field past the same ceiling, nested in a list",
+            target: "/list-metrics",
+            body: json!({"sorts": [{"field": past_string255.clone(), "ascending": true}]}),
+            report: format!(
+                "[string \"{past_string255}\" is too long (length: 256, maximum allowed: 255)]"
+            ),
+        },
+        FindingCase {
+            label: "RejectResourceGroupingRecommendations entries past their element ceiling",
+            target: "/reject-resource-grouping-recommendations",
+            body: json!({
+                "appArn": app_arn.clone(),
+                "entries": (1..=31).map(entry).collect::<Vec<Value>>(),
+            }),
+            report: "[array is too long: must have at most 30 elements but instance has 31 \
+                     elements]"
+                .to_string(),
+        },
+        FindingCase {
+            label: "BatchUpdateRecommendationStatus requestEntries past their own ceiling",
+            target: "/batch-update-recommendation-status",
+            body: json!({
+                "appArn": app_arn.clone(),
+                "requestEntries": (1..=51).map(request_entry).collect::<Vec<Value>>(),
+            }),
+            report: "[array is too long: must have at most 50 elements but instance has 51 \
+                     elements]"
+                .to_string(),
+        },
+        FindingCase {
+            label: "RejectResourceGroupingRecommendations entries under their element floor",
+            target: "/reject-resource-grouping-recommendations",
+            body: json!({"appArn": app_arn.clone(), "entries": []}),
+            report: "[array is too short: must have at least 1 elements but instance has 0 \
+                     elements]"
+                .to_string(),
+        },
+        FindingCase {
+            label: "CreateResiliencyPolicy rtoInSecs under its modelled range floor",
+            target: "/create-resiliency-policy",
+            body: json!({
+                "policyName": "range-floor-policy",
+                "tier": "Critical",
+                "policy": negative_rto,
+            }),
+            report: "[numeric instance is lower than the required minimum (minimum: 0, found: \
+                     -1), format attribute \"int32\" not supported]"
+                .to_string(),
+        },
+        FindingCase {
+            label: "ListAppVersions maxResults under its modelled range floor",
+            target: "/list-app-versions",
+            body: json!({"appArn": app_arn.clone(), "maxResults": 0}),
+            report: "[numeric instance is lower than the required minimum (minimum: 1, found: \
+                     0), format attribute \"int32\" not supported]"
+                .to_string(),
+        },
+        FindingCase {
+            label: "ListAppVersions maxResults past its modelled range ceiling",
+            target: "/list-app-versions",
+            body: json!({"appArn": app_arn.clone(), "maxResults": 101}),
+            report: "[numeric instance is greater than the required maximum (maximum: 100, \
+                     found: 101), format attribute \"int32\" not supported]"
+                .to_string(),
+        },
+        FindingCase {
+            label: "CreateApp assessmentSchedule outside its modelled value set",
+            target: "/create-app",
+            body: json!({"name": "schedule-set-app", "assessmentSchedule": "Hourly"}),
+            report: format!(
+                "[instance value (\"Hourly\") not found in enum (possible values: [{}])]",
+                ASSESSMENT_SCHEDULE_VALUES
+                    .iter()
+                    .map(|value| format!("\"{value}\""))
+                    .collect::<Vec<String>>()
+                    .join(",")
+            ),
+        },
+        FindingCase {
+            label: "CreateApp tags past their modelled entry maximum",
+            target: "/create-app",
+            body: json!({"name": "tag-ceiling-app", "tags": overlarge_tags}),
+            report: "[object has too many properties (found 51 but schema requires at most \
+                     50)]"
+                .to_string(),
+        },
+    ];
+
+    for case in cases {
+        let refused = post(&router, case.target, &case.body).await;
+        refused.refused(case.label, 400, "ValidationException");
+        let actual = message(&refused);
+        assert_eq!(
+            actual, case.report,
+            "case {:?}: expected the validator's findings {:?}, got {actual:?}",
+            case.label, case.report
+        );
+        assert!(
+            !actual.contains("validation error") && !actual.contains("at '"),
+            "case {:?}: the report states findings, never the counted envelope or a member \
+             path, got {actual:?}",
+            case.label
+        );
+    }
+}
+
+/// A refusal the validator states no finding for keeps the framework's whole wording rather
+/// than being reported half in one voice and half in the other: a `@required` member the
+/// request left out, which a JSON Schema states about the OBJECT as the properties it is
+/// missing — named as the schema spells them, which the refusal seam is not handed.
+#[tokio::test]
+async fn a_violation_with_no_finding_keeps_the_framework_wording() {
+    let router = emulator();
 
     for (case, target, body) in [
-        (
-            "maxResults below its modelled range",
-            "/list-app-versions",
-            json!({"appArn": app_arn, "maxResults": 0}),
-        ),
-        (
-            "clientToken shorter than its modelled length",
-            "/delete-app",
-            json!({"appArn": app_arn, "clientToken": ""}),
-        ),
         (
             "a required member the request left out",
             "/create-app",
             json!({"description": "no name at all"}),
         ),
         (
-            "assessmentSchedule outside its modelled value set",
-            "/create-app",
-            json!({"name": "scheduled-app", "assessmentSchedule": "Hourly"}),
+            "a second required member left out, on another operation",
+            "/describe-app",
+            json!({}),
         ),
     ] {
         let refused = post(&router, target, &body).await;

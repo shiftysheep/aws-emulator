@@ -501,7 +501,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             environment_configuration_name: input.environment_configuration_name.clone(),
             // An environment is created WITHOUT an environment role: this create takes none
             // (smithy_query operation="CreateEnvironment"), and `AssociateEnvironmentRole` is
-            // what supplies one afterwards.
+            // what supplies one afterwards — so the status the clock owes this environment is
+            // the DISABLED one a role-less environment settles in
+            // (`crate::state::Environment::settled_status`), and only an association of a role
+            // makes it the ACTIVE one.
             environment_role_arn: None,
             deployment_id,
             // The deployment this create starts is the CREATE one; a change to the settled

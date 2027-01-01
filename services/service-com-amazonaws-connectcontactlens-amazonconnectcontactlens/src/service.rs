@@ -44,17 +44,18 @@
 //! # How this service answers a request it never ran
 //!
 //! Three decisions are taken before the operation a request names is dispatched — the
-//! `InstanceId` is resolved to an Amazon Connect instance, IAM is asked about the action on
-//! the contact the request addresses, and the body is judged against the model's own
+//! identifiers the request addresses its resource by are resolved (the `InstanceId` to an
+//! Amazon Connect instance, the `ContactId` to a contact under it), IAM is asked about the
+//! action on the contact the request addresses, and the body is judged against the model's own
 //! constraints — and each has its own code, status and wording. The framework's pre-dispatch
 //! renderer can state none of them: its only seam, `override_refusal`, carries a code and a
 //! sentence, takes its status from the protocol, and is handed the violations alone, so it
 //! can neither answer the front door's 401 nor see which members the request carried.
 //!
 //! Every operation is therefore served through [`front_door::FrontDoor`], which takes those
-//! three decisions in AWS's own order. [`instance_id`], [`authorization`] and
-//! [`invalid_request`] own one decision each, and `override_refusal` below words anything the
-//! framework still renders from the same helpers, so the two paths cannot disagree.
+//! three decisions in AWS's own order. [`instance_id`] with [`contact_id`], [`authorization`]
+//! and [`invalid_request`] own one decision each, and `override_refusal` below words anything
+//! the framework still renders from the same helpers, so the two paths cannot disagree.
 
 use smithy_server_runtime::{
     http, ErasedOperation, Operation, Refusal, Refused, Service,
@@ -63,16 +64,24 @@ use std::sync::Arc;
 
 /// Whether IAM lets the caller perform the action the request names.
 mod authorization;
+/// Resolving the request's `ContactId` to a contact of the instance it names.
+mod contact_id;
+/// What every error answer of this service carries beside the sentence.
+mod error_envelope;
 /// The stages every request passes before its operation is dispatched.
 mod front_door;
 /// How a request refused for a modelled input constraint is stated.
 mod invalid_request;
-/// Resolving the request's `InstanceId` to an Amazon Connect instance.
-mod instance_id;
+/// Resolving the request's `InstanceId` to an Amazon Connect instance. Visible to the crate
+/// because the instance an identifier addresses ([`instance_id::addressed_instance`]) is what
+/// this service's stored state is keyed by as well as what the judged resource names.
+pub(crate) mod instance_id;
 /// What a not-found answer of this service carries beside the sentence.
 mod not_found_envelope;
 /// The one modelled requirement this service does not apply on the wire.
 mod unapplied_condition_list_cap;
+/// The refusal the front door answers an unresolvable address with.
+mod unauthorized;
 
 /// The operation this service serves, as the generated routing table names it.
 type ListRealtimeContactAnalysisSegments<Eng> =

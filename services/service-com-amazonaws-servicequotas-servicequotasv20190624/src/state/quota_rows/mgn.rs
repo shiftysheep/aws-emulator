@@ -82,5 +82,19 @@ pub(in crate::state) fn mgn_quotas() -> Vec<QuotaRow> {
         ),
         mgn_plane("L-CBE9E36A", "Max applications per wave", 1000.0).fixed(),
         mgn_plane("L-DC1BBA2A", "Max target FSx file systems per account", 5.0),
+        // The ARCHIVED application plane of the account, the sibling of the archived waves
+        // above and published as NOT adjustable like it, at the name and limit the recorded
+        // listing states for its code.
+        mgn_plane("L-391504A2", "Max archived applications", 10_000.0).fixed(),
+        // The JOB planes: the source servers a job may take and the jobs a source server may
+        // be in, each at the name and limit the recorded listing states for its code. Their
+        // adjustability is not among the data available here, so each carries the flag this
+        // service publishes its catalog at — the hard limit nine of its ten stated planes
+        // state — and is replaced the moment its own flag can be sourced (see the module
+        // header of [`super`]).
+        mgn_plane("L-4FF77426", "Max Source Servers in all Jobs", 200.0).fixed(),
+        mgn_plane("L-F1FD732F", "Max Source Servers in a single Job", 200.0).fixed(),
+        mgn_plane("L-615F978B", "Max concurrent Jobs per Source Server", 1.0).fixed(),
+        mgn_plane("L-FE2EBE17", "Concurrent jobs in progress", 20.0).fixed(),
     ]
 }

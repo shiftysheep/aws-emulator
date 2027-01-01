@@ -123,34 +123,41 @@ pub fn gateway_page_size_violation_within(max_results: i32, ceiling: i32) -> Opt
 /// two cannot word one condition differently.
 pub const GATEWAY_INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid nextToken";
 
-/// The `status` a gateway listing will not filter its results by: the FIRST value `requested`
-/// names that is not one the listing's own enum publishes (`published`), and `None` for a filter
-/// whose every entry names one.
+/// The `status` a gateway listing will not filter its results by: the FIRST value among the
+/// entries the member ADMITS that is not one the listing's own enum publishes (`published`), and
+/// `None` whenever every admitted entry names a status the resource can be in.
 ///
 /// A `status` member of this surface is a FILTER — "The <resource> status to filter the results
 /// by" — so what it names is a SET of statuses to report: the set two entries name is the set
-/// one of them names, and a filter naming more statuses than the member's modelled list admits
-/// still names a set of them. So the listing judges the VALUES, and nothing about how many
-/// entries carry them or how often one is repeated — RECORDED behaviour of this surface, which
-/// serves a filter that repeats a status and one that carries more statuses than that maximum.
+/// one of them names, and the member's own modelled list therefore admits exactly as many entries
+/// as the resource has statuses to be in (`GatewayStatusList` `@length max 5` over five statuses,
+/// `GatewayRouteStatusList` 7 over seven, `GatewayClusterAssociationStatusList` 3 over three,
+/// each `@uniqueItems`). The entries PAST that many are past what the member admits and are not
+/// read at all, so neither how many entries carry the statuses nor how often one is repeated
+/// decides the answer — RECORDED behaviour of this surface, which serves a filter that repeats a
+/// status, one that carries more entries than that maximum, and one whose entries past the
+/// maximum name no status the resource is ever in.
 ///
-/// Each VALUE is held to the listing's own enum ([`crate::ops::types::GATEWAY_STATUS_VALUES`],
-/// [`crate::ops::types::GATEWAY_ROUTE_STATUS_VALUES`]): a value outside it names no
-/// status the resource is ever in, so the filter states a set this listing cannot read and is
-/// refused ([`gateway_status_filter_message`]) naming the first such value — whatever else the
-/// filter carries, a published status of the resource beside it included. A caller that names a
-/// status of another resource, a misspelling or a status of a newer or older enum learns which
-/// value the listing could not read rather than being served a page filtered by the rest.
+/// Every entry the member does admit is read against that enum
+/// ([`crate::ops::types::GATEWAY_STATUS_VALUES`],
+/// [`crate::ops::types::GATEWAY_ROUTE_STATUS_VALUES`]): an entry naming no status the resource is
+/// ever in names nothing this listing could filter by, wherever in the filter it sits and
+/// whatever travels beside it, and the request is refused
+/// ([`gateway_status_filter_message`]) naming the first such entry — RECORDED behaviour of this
+/// surface, which refuses a filter carrying a status of a SIBLING resource of the surface among
+/// the entries it admits and serves one carrying that status only past them.
 ///
 /// The GATEWAY, the GATEWAY-ROUTE and the gateway-cluster ASSOCIATION listings all read their
 /// filters this way, each over the set its own member publishes — which is why the set is handed
-/// in rather than read off the operation here.
+/// in rather than read off the operation here, and is also what the count of admitted entries is
+/// read off.
 pub fn gateway_status_filter_violation<'a>(
     requested: &'a [String],
     published: &[&str],
 ) -> Option<&'a str> {
     requested
         .iter()
+        .take(published.len())
         .map(String::as_str)
         .find(|value| !published.contains(value))
 }
@@ -1073,6 +1080,124 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 break;
             };
             self.deleted_gateways.remove(&oldest);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The three `status` filters of this surface: the member's own modelled maximum
+    /// (`smithy_query(query="shape",shape="GatewayStatusList,GatewayRouteStatusList,\
+    /// GatewayClusterAssociationStatusList")`: `@length max` 5, 7 and 3, each `@uniqueItems`) and
+    /// the statuses its listing's enum publishes.
+    const FILTERS: [(&str, usize, &[&str]); 3] = [
+        (
+            "ListGateways",
+            5,
+            crate::ops::types::GATEWAY_STATUS_VALUES,
+        ),
+        (
+            "ListGatewayRoutes",
+            7,
+            crate::ops::types::GATEWAY_ROUTE_STATUS_VALUES,
+        ),
+        (
+            "ListGatewayClusterAssociations",
+            3,
+            crate::ops::types::GATEWAY_CLUSTER_ASSOCIATION_STATUS_VALUES,
+        ),
+    ];
+
+    /// RULE: the member admits one entry per status the listed resource can be in — its modelled
+    /// maximum IS the count of statuses its enum publishes — which is what the count of entries
+    /// the reading below takes is read off, so the two cannot come to disagree.
+    #[test]
+    fn each_filter_admits_one_entry_per_published_status() {
+        for (operation, modelled_maximum, published) in FILTERS {
+            assert_eq!(
+                published.len(),
+                modelled_maximum,
+                "case {operation:?}: expected the member's modelled maximum to be the count of \
+                 statuses {published:?} publishes"
+            );
+        }
+    }
+
+    /// RULE: every entry the member admits has to name a status the resource can be in, whatever
+    /// travels beside it and wherever it sits; the entries past that count are not read at all.
+    #[test]
+    fn the_first_admitted_entry_naming_no_status_of_the_resource_is_the_one_reported() {
+        for (operation, _, published) in FILTERS {
+            let held = published[0];
+            let unheld = published[1];
+            // (case, the filter, the entry the listing could not read)
+            let rows: Vec<(&str, Vec<String>, Option<&str>)> = vec![
+                ("no filter at all", vec![], None),
+                ("one published status", vec![held.to_string()], None),
+                (
+                    "two published statuses",
+                    vec![held.to_string(), unheld.to_string()],
+                    None,
+                ),
+                (
+                    "the same status twice over",
+                    vec![held.to_string(), held.to_string()],
+                    None,
+                ),
+                (
+                    "one entry it cannot read, alone",
+                    vec!["RETIRED".to_string()],
+                    Some("RETIRED"),
+                ),
+                (
+                    "one it cannot read behind a published status",
+                    vec![held.to_string(), "RETIRED".to_string()],
+                    Some("RETIRED"),
+                ),
+                (
+                    "one it cannot read ahead of a published status",
+                    vec!["RETIRED".to_string(), held.to_string()],
+                    Some("RETIRED"),
+                ),
+                (
+                    "a published status spelled in another case",
+                    vec![held.to_lowercase()],
+                    Some("case"),
+                ),
+                (
+                    "two it cannot read, the first of them reported",
+                    vec!["RETIRED".to_string(), "NOT_A_STATUS".to_string()],
+                    Some("RETIRED"),
+                ),
+                (
+                    // Every published status fills the entries the member admits, so what
+                    // follows them is past the filter and is not read.
+                    "one it cannot read past the admitted entries",
+                    published
+                        .iter()
+                        .map(|status| (*status).to_string())
+                        .chain(["RETIRED".to_string()])
+                        .collect(),
+                    None,
+                ),
+            ];
+            for (case, requested, unreadable) in rows {
+                let answer = gateway_status_filter_violation(&requested, published);
+                let expected = match unreadable {
+                    // The lower-cased row's expected entry is the value it sent, which is built
+                    // from the listing's own first status rather than spelled out per listing.
+                    Some("case") => Some(held.to_lowercase()),
+                    other => other.map(str::to_string),
+                };
+                assert_eq!(
+                    answer.map(str::to_string),
+                    expected,
+                    "case {operation:?}: {case:?}: expected {expected:?} from {requested:?}, got \
+                     {answer:?}"
+                );
+            }
         }
     }
 }

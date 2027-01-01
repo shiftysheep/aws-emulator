@@ -357,18 +357,33 @@ async fn a_create_whose_tag_list_repeats_a_key_is_refused_and_stores_nothing() {
                  TagList, got {tag_body:?} against {body:?}"
             );
 
-            // A refused create persisted nothing: no resource of the kind, and
-            // no tag entry under any ARN.
+            // A refused create persisted nothing: no resource of the kind, so no
+            // tag state either — a resource's tags are held on its own record and
+            // nowhere else.
             let stored = writer.stored_count(&engine);
             assert_eq!(
                 stored, 0,
                 "case {case:?}: a refused create must store no resource, got {stored}"
             );
-            let indexed = with_store(&engine, |store| store.tags_by_arn.len());
+            let tagged = with_store(&engine, |store| {
+                store
+                    .policies
+                    .values()
+                    .map(|record| record.tags.len())
+                    .chain(store.resource_sets.values().map(|record| record.tags.len()))
+                    .chain(
+                        store
+                            .protocols_lists
+                            .values()
+                            .map(|record| record.tags.len()),
+                    )
+                    .chain(store.apps_lists.values().map(|record| record.tags.len()))
+                    .sum::<usize>()
+            });
             assert_eq!(
-                indexed, 0,
-                "case {case:?}: a refused create must leave no tag state behind, got {indexed} \
-                 indexed ARNs"
+                tagged, 0,
+                "case {case:?}: a refused create must leave no tag state behind, got {tagged} \
+                 stored tags"
             );
         }
     }

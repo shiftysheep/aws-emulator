@@ -1,15 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ImportPolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ImportPolicy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Imports a V1 resilience policy into V2 and STORES the V2 policy it wrote, so every later
+//! `GetPolicy` reads what this call imported. This is the ONLY file to touch for this
+//! operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ImportPolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! ## What an import is made of
+//!
+//! The imported policy is derived from TWO places: the V1 policy `v1PolicyArn` names —
+//! whose `AZ` and `Region` scenarios carry the RTO/RPO objectives V2 holds as `multiAz` and
+//! `multiRegion` targets, and whose name and description the V2 policy carries over — and
+//! the members the request states beside it (`availabilitySlo`, the two disaster recovery
+//! approaches, `kmsKeyId`, `tags`). The V1 half is read from the V1 Resilience Hub service's
+//! OWN store in the same shared engine and is held in [`crate::state::v1_policy_import`];
+//! everything written here goes through the SAME `PolicyRecord` every other policy operation
+//! reads, so an import cannot drift from a create.
+//!
+//! ## What this operation does not refuse
+//!
+//! The model declares `ResourceNotFoundException` for `ImportPolicy` and nothing here answers
+//! it. The only resource an import resolves is the V1 policy, and the recorded response for a
+//! `v1PolicyArn` that no V1 record of this emulator's answers for is the imported policy
+//! itself — see [`crate::state::v1_policy_import`], which holds that reading and the reason for
+//! it. A value naming no V1 resiliency policy AT ALL is a fault in the request rather than a
+//! resource that is not there, so it earns the modelled `ValidationException` instead.
 //!
 //! ## Shape of an operation
 //!
@@ -159,18 +173,166 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ImportPolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ImportPolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ImportPolicy"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ImportPolicyErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the resiliencehub service store is unavailable".to_string(),
+                },
+            )
+            .into());
+        };
+        // The availability SLO an imported policy is given has to name one of the service
+        // levels this service offers — the same rule a created policy's does, taken through
+        // the one place that states it — and is judged before anything is read or written,
+        // so a refused import leaves no policy and no consumed token behind.
+        if let Some(rejection) =
+            crate::state::availability_slo_rejection(input.availability_slo.as_ref())
+        {
+            return Err(ImportPolicyErrorModeled::ValidationException(rejection).into());
+        }
+        // What the V1 policy contributes, read from the V1 service's own records in the same
+        // shared engine. The V1 guard is released inside this call, before this service's
+        // store is locked.
+        let imported = crate::state::v1_policy_import(&*self.engine, &input.v1_policy_arn)
+            .map_err(ImportPolicyErrorModeled::ValidationException)?;
+        // An imported policy is named after the V1 policy it came from — the request carries
+        // no `name` member — so an ARN yielding no name this service can hold names no policy
+        // to import.
+        let Some(name) =
+            crate::state::imported_policy_name(&imported, &input.v1_policy_arn).map(str::to_string)
+        else {
+            return Err(ImportPolicyErrorModeled::ValidationException(
+                crate::state::arn_validation_error(),
+            )
+            .into());
+        };
+        let now = ::std::time::SystemTime::now();
+        let region = crate::state::request_region(ctx.parts());
+        // The policy THIS import asks for, which is what a `clientToken` compares a repeat
+        // against: the V1 half and the request's own members together.
+        let requested = crate::state::PolicyCreateRequest::new(
+            name,
+            // An imported policy carries no description of the caller's — the request has no
+            // such member — so it is described by where it came from.
+            Some(crate::state::migrated_description(&input.v1_policy_arn)),
+            input.availability_slo,
+            crate::state::imported_multi_az(
+                imported.multi_az,
+                input.multi_az_disaster_recovery_approach,
+            ),
+            crate::state::imported_multi_region(
+                imported.multi_region,
+                input.multi_region_disaster_recovery_approach,
+            ),
+            // V1 states no interval between backups — its scenarios carry recovery
+            // objectives alone — so an imported policy has no data recovery target.
+            None,
+            // `ImportPolicy` carries no `sharingEnabled` member, so an imported policy takes
+            // the service's default: cross-account sharing off.
+            None,
+            input.kms_key_id,
+            input.tags,
+        );
+        let mut store = state.lock();
+
+        // A policy name identifies one policy within the account, and an imported policy's
+        // name is the V1 policy's rather than the caller's: importing the same V1 policy a
+        // second time asks for a policy this account already holds, so it is refused as the
+        // conflict it is — whatever `clientToken` it carries, because the token says the
+        // caller is repeating a request while the name says the result of that request is
+        // already there as a policy of its own.
+        if store.policy_named(&requested.name).is_some() {
+            return Err(ImportPolicyErrorModeled::ConflictException(ConflictException {
+                message: crate::state::name_already_exists_message(
+                    crate::state::POLICY_RESOURCE_TYPE,
+                    &requested.name,
+                ),
+            })
+            .into());
+        }
+
+        // `clientToken` is an @idempotencyToken: one token stands for one write. A token
+        // already used for a DIFFERENT import — another V1 policy, or the same one with other
+        // members — is two requests wearing one token and is refused, writing nothing; a token
+        // used for THIS import replays the policy it created, which is reached once that
+        // policy no longer holds the name (an `UpdatePolicy` renamed it, or a `DeletePolicy`
+        // removed it and the replay falls through to a fresh import).
+        if let Some(consumed) = input
+            .client_token
+            .as_deref()
+            .and_then(|token| store.policy_idempotency.get(token))
+            .cloned()
+        {
+            if consumed.request != requested {
+                return Err(ImportPolicyErrorModeled::ConflictException(ConflictException {
+                    message: crate::state::two_requests_one_token_message(
+                        input.client_token.as_deref().unwrap_or_default(),
+                    ),
+                })
+                .into());
+            }
+            if let Some(policy) = store.policy_view(&consumed.policy_arn) {
+                return Ok(ImportPolicyOutput { policy });
+            }
+        }
+
+        // The store is BOUNDED before it is written, by the same ceiling a create is bounded
+        // by and over the same three maps an import grows: an unauthenticated caller must not
+        // be able to grow the process's memory without limit by repeating this call.
+        if store.policies.len() >= crate::state::MAX_POLICIES
+            || store.policy_names.len() >= crate::state::MAX_POLICIES
+            || store.policy_idempotency.len() >= crate::state::MAX_POLICIES
+        {
+            return Err(ImportPolicyErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: format!(
+                        "The maximum number of resilience policies for this account has \
+                         been reached: {}. Delete a policy before creating another.",
+                        crate::state::MAX_POLICIES
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // The import writes a policy of this service: an ARN of its own, which NAMES the
+        // policy it imported, and the next creation-order position, like any other policy in
+        // this store.
+        let policy_arn = crate::state::mint_imported_policy_arn(&region, &requested.name);
+        let sequence = store.next_sequence();
+        let record = crate::state::PolicyRecord {
+            policy_arn: policy_arn.clone(),
+            name: requested.name.clone(),
+            description: requested.description.clone(),
+            availability_slo: requested.availability_slo.clone(),
+            multi_az: requested.multi_az.clone(),
+            multi_region: requested.multi_region.clone(),
+            data_recovery: requested.data_recovery.clone(),
+            sharing_enabled: requested.sharing_enabled.unwrap_or(false),
+            kms_key_id: requested.kms_key_id.clone(),
+            tags: requested.tags.clone(),
+            created_at: now,
+            updated_at: now,
+            sequence,
+        };
+
+        store
+            .policy_names
+            .insert(record.name.clone(), policy_arn.clone());
+        if let Some(token) = input.client_token {
+            store.policy_idempotency.insert(
+                token,
+                crate::state::PolicyIdempotencyRecord {
+                    policy_arn: policy_arn.clone(),
+                    request: requested,
+                },
+            );
+        }
+        // `associatedServiceCount` is counted from the services that reference this ARN —
+        // zero for a just-imported one — through the same projection every later read answers
+        // from.
+        let policy = record.to_policy(store.associated_service_count(&policy_arn));
+        store.policies.insert(policy_arn, record);
+        Ok(ImportPolicyOutput { policy })
     }
 }

@@ -929,9 +929,13 @@ async fn a_creation_that_points_the_training_at_nothing_is_refused() {
             true,
         ),
         (
+            // A native document model is trained on the labelled CSV at `S3Uri` AND the
+            // documents that CSV names, which `Documents` locates, so a create that asks
+            // for one carries both.
             "a native-document training set",
             json!({
                 "DocumentType": "SEMI_STRUCTURED_DOCUMENT",
+                "S3Uri": "s3://bucket/labels.csv",
                 "Documents": { "S3Uri": "s3://bucket/natives/" },
             }),
             true,

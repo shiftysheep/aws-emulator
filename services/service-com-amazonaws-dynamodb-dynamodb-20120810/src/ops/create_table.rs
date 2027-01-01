@@ -431,6 +431,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "CreateTable with {member}"
             )));
         }
+        // Whether the table replicates its SETTINGS, and which of them: a created table is a
+        // regional table of its own — a replication group is established by `UpdateTable` — so
+        // it takes the two plain modes and is refused the one that lets a replica override
+        // settings it has no replica to override
+        // ([`crate::state::resolved_settings_replication_mode`]).
+        let settings_replication_mode = crate::state::resolved_settings_replication_mode(
+            input.global_table_settings_replication_mode.as_deref(),
+            None,
+            false,
+        )
+        .map_err(lift)?;
         // The warm throughput the table starts life with: the request's values where it
         // named them, otherwise the pair the table's own capacity keeps warm, in force
         // from creation. A table created in the ON-DEMAND capacity mode is held to the
@@ -440,6 +451,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::check_warm_throughput_over_on_demand_initial(
             input.warm_throughput.as_ref(),
             provisioned_throughput.as_ref(),
+            crate::state::WARM_THROUGHPUT_TABLE,
         )
         .map_err(lift)?;
         let warm_throughput = crate::state::resolved_warm_throughput(
@@ -586,6 +598,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             encryption,
             on_demand_throughput: crate::state::OnDemandCeilings::default()
                 .apply(input.on_demand_throughput.as_ref()),
+            settings_replication_mode,
         });
         let description = table.describe(now);
         let encryption = table.encryption.clone();
@@ -857,9 +870,6 @@ fn unsupported_member(input: &CreateTableInput) -> Option<&'static str> {
     if input.global_table_source_arn.is_some() {
         return Some("GlobalTableSourceArn");
     }
-    if input.global_table_settings_replication_mode.is_some() {
-        return Some("GlobalTableSettingsReplicationMode");
-    }
     None
 }
 
@@ -961,35 +971,31 @@ impl<'d> DeclaredTable<'d> {
         // limit either way ([`crate::state::check_vector_index_count`]).
         crate::state::check_vector_index_count(self.vector_indexes.len())?;
         for index in self.vector_indexes {
-            clamped_search_schema(
-                &index.index_name,
-                index.search_schema.as_ref().map_or(0, Vec::len),
-            )?;
+            clamped_search_schema(index.search_schema.as_deref())?;
         }
         Ok(())
     }
 }
 
-/// Hold ONE vector index's search schema to the elements it may carry.
+/// Hold ONE vector index's search schema to the elements of each ROLE it may carry.
 ///
 /// The caller-chosen list is both WALKED (once per element, against the table's attribute
 /// definitions) and STORED, so it is clamped before either happens — and it is clamped
 /// wherever a vector index is declared, so `CreateTable` and `UpdateTable`'s `Create` state
 /// one rule with one sentence. Each caller applies it where its own request is still
-/// request-level, which is why this is a check of a COUNT rather than part of
+/// request-level, which is why this is a check of the role COUNTS rather than part of
 /// [`DeclaredVectorIndex::validated`]: that runs with the store already locked.
+///
+/// The two roles are the whole of `SearchSchemaElementType`, so holding each to its own
+/// count ([`crate::state::check_search_schema_partition_keys`],
+/// [`crate::state::check_search_schema_inline_filters`]) bounds the list's length too.
 pub(crate) fn clamped_search_schema(
-    index_name: &str,
-    elements: usize,
+    search_schema: Option<&[SearchSchemaElement]>,
 ) -> Result<(), crate::state::RequestError> {
-    if elements > crate::state::MAX_VECTOR_SEARCH_SCHEMA_ELEMENTS {
-        return Err(crate::state::RequestError::Validation(format!(
-            "Invalid SearchSchema for index {index_name}: a vector index's search schema may \
-             carry at most {} elements, got {elements}",
-            crate::state::MAX_VECTOR_SEARCH_SCHEMA_ELEMENTS
-        )));
-    }
-    Ok(())
+    let (partition_keys, inline_filters) =
+        crate::state::search_schema_role_counts(search_schema.unwrap_or_default());
+    crate::state::check_search_schema_partition_keys(partition_keys)?;
+    crate::state::check_search_schema_inline_filters(inline_filters)
 }
 
 /// The English ordinal DynamoDB names a `KeySchemaElement` by, for every position a key
@@ -1533,6 +1539,17 @@ pub(crate) fn validated_indexes(
         // (`GlobalSecondaryIndex$WarmThroughput`): the member is read by the same rule
         // the table's own is, so an index the request names no warm throughput for keeps
         // warm the capacity it is provisioned for.
+        // The same floor as the table's own pair, for the index's: an index of an ON-DEMAND
+        // table may not be asked to keep less warm than such a resource serves from the
+        // moment it exists, and the sentence names the index it was asked for
+        // ([`crate::state::check_warm_throughput_over_on_demand_initial`]). `throughput` is
+        // the capacity the index carries, which the capacity-mode check above resolved to
+        // `None` for exactly the on-demand mode.
+        crate::state::check_warm_throughput_over_on_demand_initial(
+            index.warm_throughput.as_ref(),
+            throughput.as_ref(),
+            &crate::state::warm_throughput_index(&index.index_name),
+        )?;
         let warm_throughput = crate::state::resolved_warm_throughput(
             index.warm_throughput.as_ref(),
             &crate::state::WarmThroughputSettings::tracking(throughput.as_ref(), now),

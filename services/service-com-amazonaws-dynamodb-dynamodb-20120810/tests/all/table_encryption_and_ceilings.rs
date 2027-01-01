@@ -21,10 +21,10 @@
 //! > refused with HTTP 400 `ValidationException`.
 //!
 //! > a description reports an optional SETTING block only for a resource that carries that
-//! > setting: a table on which no on-demand maximum has been set carries no
-//! > `OnDemandThroughput` at all, rather than one built out of the -1 that REMOVES a
-//! > maximum; once either dimension is capped the block is reported, and the dimension
-//! > without a maximum reads as that same -1.
+//! > setting: a table no on-demand maximum has ever been named for carries no
+//! > `OnDemandThroughput` at all; and the -1 that REMOVES a maximum is one of the values that
+//! > member takes, so a dimension cleared with it reads back as that same -1 rather than
+//! > leaving the block.
 //!
 //! The rows of each table below differ along what the rule generalises over: the FORM the
 //! key identifier takes, the operation that carries the specification, which ceiling the
@@ -509,7 +509,7 @@ async fn each_on_demand_ceiling_is_set_and_cleared_through_its_own_member() {
             "clearing the read ceiling",
             json!({"MaxReadRequestUnits": -1}),
             json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": 9}),
-            json!({"MaxWriteRequestUnits": 9}),
+            json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": 9}),
         ),
         (
             "re-setting the read ceiling at the documented minimum",
@@ -521,13 +521,13 @@ async fn each_on_demand_ceiling_is_set_and_cleared_through_its_own_member() {
             "clearing both ceilings",
             json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": -1}),
             json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": -1}),
-            Value::Null,
+            json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": -1}),
         ),
         (
             "a ceiling re-set after both were cleared",
             json!({"MaxWriteRequestUnits": 40}),
-            json!({"MaxWriteRequestUnits": 40}),
-            json!({"MaxWriteRequestUnits": 40}),
+            json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": 40}),
+            json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": 40}),
         ),
     ];
 
@@ -624,9 +624,9 @@ async fn an_on_demand_maximum_is_reported_only_for_a_table_that_carries_one() {
         }
     }
 
-    // A maximum that is REMOVED leaves the table in the state of one that never had it: the
-    // answer to the call that removed it states that removal through the member it was asked
-    // through, and from the next read on there is no setting to report at all.
+    // A maximum that is REMOVED is removed through the member that carries it, and the value
+    // it is removed with is the one the setting then carries for that dimension: the answer to
+    // the call states it, and so does every later read.
     let cleared = ok_in(
         &router,
         REGION,
@@ -645,10 +645,11 @@ async fn an_on_demand_maximum_is_reported_only_for_a_table_that_carries_one() {
          {answered} in {cleared}"
     );
     let described = described_table(&router, "Maximum4").await;
-    assert!(
-        described.get("OnDemandThroughput").is_none(),
-        "case both maxima removed: a later read carries no OnDemandThroughput member, got \
-         {described}"
+    assert_eq!(
+        described["OnDemandThroughput"],
+        json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": -1}),
+        "case both maxima removed: a later read reports the removal value the setting carries, \
+         got {described}"
     );
 }
 

@@ -348,7 +348,7 @@ async fn the_refusal_precedes_every_check_on_the_region() {
 
 /// The restriction belongs to a RESOLVED instance, so an `InstanceArn` this account holds
 /// no instance under is still each operation's own missing-resource answer: the
-/// `AccessDeniedException` (HTTP 403) that is `AddRegion`'s only not-found channel, and the
+/// `AccessDeniedException` that is `AddRegion`'s only not-found channel, and the
 /// `ResourceNotFoundException` `RemoveRegion` models.
 #[tokio::test]
 async fn an_unknown_instance_is_still_the_operations_own_not_found() {
@@ -359,7 +359,7 @@ async fn an_unknown_instance_is_still_the_operations_own_not_found() {
     );
 
     let rows = [
-        ("AddRegion", 403u16, "AccessDeniedException"),
+        ("AddRegion", 400u16, "AccessDeniedException"),
         ("RemoveRegion", 400u16, "ResourceNotFoundException"),
     ];
     for (operation, expected_status, expected_code) in rows {

@@ -803,6 +803,11 @@ pub fn inverted_data_rate_window(requested: &LoRaWANServiceProfile) -> Option<Va
 /// `UpdateResourceEventConfiguration` sets it.
 pub const EVENT_TOPIC_DISABLED: &str = "Disabled";
 
+/// The `EventNotificationTopicStatus` an event topic carries once an update has enabled
+/// it — the other value [`crate::ops::types::EVENT_NOTIFICATION_TOPIC_STATUS_VALUES`]
+/// lists, and what `ListEventConfigurations` selects a resource on.
+pub const EVENT_TOPIC_ENABLED: &str = "Enabled";
+
 /// One resource's event configuration: which of its event topics are enabled, held as
 /// the modelled sections `UpdateResourceEventConfiguration` writes and
 /// `GetResourceEventConfiguration` reports.
@@ -914,7 +919,57 @@ fn merge_connection_status(
     }
 }
 
+/// Collect the statuses one `{ Sidewalk: { AmazonIdEventTopic }, WirelessDeviceIdEventTopic }`
+/// section holds — the three distinct modelled structures with those members, so one rule
+/// serves all three, exactly as the merge above does for a write.
+macro_rules! push_sidewalk_section {
+    ($statuses:ident, $section:expr) => {
+        if let Some(section) = &$section {
+            $statuses.extend(section.wireless_device_id_event_topic.as_deref());
+            if let Some(sidewalk) = &section.sidewalk {
+                $statuses.extend(sidewalk.amazon_id_event_topic.as_deref());
+            }
+        }
+    };
+}
+
 impl ResourceEventConfiguration {
+    /// Every event-topic status this record holds, section by section and including each
+    /// technology sub-structure's own topic — the statuses, not which topic carries them.
+    ///
+    /// One walk of the modelled sections, so a question asked of the configuration as a
+    /// whole ([`Self::has_enabled_topic`]) covers every topic the service can store rather
+    /// than the ones a caller remembered to name.
+    pub fn topic_statuses(&self) -> Vec<&str> {
+        let mut statuses: Vec<&str> = Vec::new();
+        push_sidewalk_section!(statuses, self.device_registration_state);
+        push_sidewalk_section!(statuses, self.proximity);
+        push_sidewalk_section!(statuses, self.message_delivery_status);
+        if let Some(join) = &self.join {
+            statuses.extend(join.wireless_device_id_event_topic.as_deref());
+            if let Some(lorawan) = &join.lo_ra_wan {
+                statuses.extend(lorawan.dev_eui_event_topic.as_deref());
+            }
+        }
+        if let Some(connection_status) = &self.connection_status {
+            statuses.extend(connection_status.wireless_gateway_id_event_topic.as_deref());
+            if let Some(lorawan) = &connection_status.lo_ra_wan {
+                statuses.extend(lorawan.gateway_eui_event_topic.as_deref());
+            }
+        }
+        statuses
+    }
+
+    /// Whether at least one of this resource's event topics is ENABLED — the question
+    /// `ListEventConfigurations` selects a resource on.
+    ///
+    /// A topic a write left at [`EVENT_TOPIC_DISABLED`] is not an enabled one, so a
+    /// resource whose every stored status is disabled is in no different position from one
+    /// nobody ever configured.
+    pub fn has_enabled_topic(&self) -> bool {
+        self.topic_statuses().contains(&EVENT_TOPIC_ENABLED)
+    }
+
     /// Take every event-topic status `requested` carries into this record, leaving a
     /// topic it does not name with the status it already had.
     ///

@@ -694,7 +694,7 @@ async fn a_target_or_request_id_that_resolves_to_nothing_is_refused() {
                 "TargetType": TARGET_TYPE_ONE_ACCOUNT,
             }),
             400,
-            "ResourceNotFoundException",
+            "AccessDeniedException",
         ),
         (
             "a permission set nothing is held under".to_string(),
@@ -727,7 +727,7 @@ async fn a_target_or_request_id_that_resolves_to_nothing_is_refused() {
                 "ProvisionPermissionSetRequestId": minted_request_id,
             }),
             400,
-            "ResourceNotFoundException",
+            "AccessDeniedException",
         ),
         (
             "a describe of a request id nothing was minted under".to_string(),

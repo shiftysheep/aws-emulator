@@ -1084,11 +1084,14 @@ async fn describe_policies_pages_and_filters_by_resource_and_dimension() {
     ];
 
     for (case, filter, expected) in rows {
-        // Walk every page, so the count is of the whole filtered set and not of one page.
+        // Walk every page, so the count is of the whole filtered set and not of one page. The
+        // request names no `MaxResults`: a page size BELOW the service's own cuts the listing
+        // instead of paging it (`listing_page_bounds`), so a filtered set is counted at the
+        // service's own page size.
         let mut total = 0;
         let mut next_token: Option<String> = None;
         loop {
-            let mut request = json!({"ServiceNamespace": namespace, "MaxResults": 3});
+            let mut request = json!({"ServiceNamespace": namespace});
             for (member, value) in filter.as_object().expect("the filter is an object") {
                 request[member] = value.clone();
             }

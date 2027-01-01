@@ -16,7 +16,10 @@
 //! them, keeps it across its commit ([`TRANSACTION_COMMIT_WINDOW`]) and gives it back when
 //! the call is done, whether it committed or rolled back. So the window a concurrent writer
 //! observes is the window the transaction is actually in, and an item no transaction is
-//! committing is never refused for one. The lease travels as a GUARD
+//! committing is never refused for one. A TRANSACTIONAL READ is held to the same registry from
+//! the other side: an item a transaction is committing is one no atomic read can answer a
+//! consistent view of, so such a read is cancelled for the conflict
+//! ([`TransactionLocks::held`]). The lease travels as a GUARD
 //! ([`HeldTransactionItems`]), so the items are given back when the holder's future ends
 //! however it ends — answered, returned early, or dropped at the await inside its commit
 //! window by a client that disconnected or a task that was aborted. A lease nothing gave
@@ -95,11 +98,19 @@ impl TransactionLocks {
     ///
     /// A lease is taken for the length of ONE call and given back when that call is done, so
     /// every lease this answers about belongs to a transaction still in flight — which is
-    /// what both refusals this registry decides are about.
+    /// what every refusal this registry decides is about: a write of that item is rejected for
+    /// the ongoing transaction, and a transactional READ of it, which could answer no
+    /// consistent view of an item being committed, is cancelled for the conflict.
     pub fn held(&self, region: &str, table: &str, key: &ItemKey, now: SystemTime) -> bool {
+        self.lease(region, table, key, now).is_some()
+    }
+
+    /// The lease standing over one item at `now`, or `None` where none is: an elapsed lease
+    /// is free ([`LEASE_LIFETIME`]).
+    fn lease(&self, region: &str, table: &str, key: &ItemKey, now: SystemTime) -> Option<&Lease> {
         self.held
             .get(&(region.to_string(), table.to_string(), key.clone()))
-            .is_some_and(|lease| now < lease.expires_at)
+            .filter(|lease| now < lease.expires_at)
     }
 
     /// Take a lease over `items` for one transaction, or report WHICH of them another

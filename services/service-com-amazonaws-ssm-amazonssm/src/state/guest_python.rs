@@ -1340,30 +1340,31 @@ fn performed(program: PerformedProgram<'_>, spans: RunSpans) -> Ran {
                         source: SERVING_LAYER_MODULE.to_string(),
                     },
                 ];
-                python::run_against_rooted_in(
-                    &python::Run {
-                        modules: &modules,
-                        handler: KERNEL_HANDLER,
+                // The run is served in an execution environment this process already has
+                // STANDING where there is one ([`warm_pool::serve_program`]): standing one up
+                // is the larger half of what a run costs and none of it depends on the program,
+                // so a client that reads its machines through one program after another pays
+                // that half once rather than per program. An environment a program has run in
+                // is not kept, and one that finds none standing builds its own on THIS thread
+                // — so what a program observes is the same either way.
+                ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::warm_pool::serve_program(
+                    ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::warm_pool::GuestServed {
+                        modules,
+                        handler: KERNEL_HANDLER.to_string(),
                         // The environment the program runs with: the variables the session
                         // holds, which the engine installs where a program reads them
                         // (`os.environ`) before any of its code is read. Nothing of THIS
                         // process's own environment is in it — the session's variables are the
                         // machine's and the script's.
-                        environment: &environment,
+                        environment,
                         // The instruction set the environment the program runs in has, which
                         // the run reports as its own machine. The guest names none here — what
                         // `uname` answers in the guest is the machine's own program's answer —
                         // so it is the one the engine reports when none is named.
                         architecture:
-                            ::service_com_amazonaws_lambda_awsgirapiservice::state::DEFAULT_ARCHITECTURE,
-                        event: Some(&event),
-                        request_id: "",
-                        invoked_function_arn: "",
-                        client_context: None,
-                        tenant_id: None,
-                        // Nor an Amazon Cognito identity: the machine's program is this
-                        // service's own run, made by no identity a pool vended credentials to.
-                        cognito_identity: None,
+                            ::service_com_amazonaws_lambda_awsgirapiservice::state::DEFAULT_ARCHITECTURE
+                                .to_string(),
+                        event: Some(event),
                         budget: run_budget(spans.ceiling),
                         // How the program reaches the rest of this emulator through the AWS
                         // SDK the interpreter supplies: the MACHINE's own seam, signed as the
@@ -1371,38 +1372,36 @@ fn performed(program: PerformedProgram<'_>, spans: RunSpans) -> Ran {
                         // carries ([`super::guest_execution::guest_sdk_access`]). A machine
                         // this emulator can sign no call for is given none, and its programs
                         // report every call as one that was not made.
-                        aws: aws.as_ref(),
-                        // It is no Lambda durable execution's run either, so it takes no step
-                        // of one and checkpoints nothing onto one.
-                        durable: None,
+                        aws,
                         // And it mounts no Amazon EFS file system as a FUNCTION does — but the
                         // MACHINE may have mounted one, and a path of a filesystem the machine
                         // mounted is that filesystem's own rather than the machine's storage,
                         // so it is served live out of the one tree every client of it shares
                         // ([`GuestInterpreter::exports`]). Every other path is the machine's
                         // own, served at its root ([`super::guest_machine_files`]).
-                        file_systems: &file_systems,
+                        file_systems,
+                        // The run's writable storage is the MACHINE's own, served at its root:
+                        // the files the program opens are the machine's, at the paths the
+                        // commands of the same script name them by
+                        // ([`super::guest_machine_files`]).
+                        storage_root: GUEST_STORAGE_ROOT.to_string(),
+                        // ... and the programs a CHILD of this program is resolved against are
+                        // the machine's own ([`MachinePrograms`]): a program of a guest starts
+                        // the guest's programs, so `subprocess` reaches the AWS CLI the image
+                        // ships exactly as the line of the script around it does.
+                        guest: python::GuestEnvironment::providing(machine.as_ref()),
+                        // The clock the run's own span is read against: one the RUN drives, a
+                        // tick per traced event it delivers and the waits it asks for, stating
+                        // beside it what the run may take of THIS host.
+                        //
+                        // A wait the program asks for REALLY passes ([`Clock::waiting`]): a
+                        // program of a guest is observed WHILE IT IS IN FLIGHT by whatever runs
+                        // beside it — the program a command delivered to another node of the
+                        // same shared filesystem, which the two exchange barrier files through
+                        // — so a wait spent on the run's own clock alone would be a wait
+                        // nothing else could make progress during.
+                        clock: Clock::driven(CLOCK_TICK).within(spans.host_ceiling).waiting(),
                     },
-                    // The clock the run's own span is read against: one the RUN drives, a tick
-                    // per traced event it delivers and the waits it asks for, stating beside it
-                    // what the run may take of THIS host.
-                    //
-                    // A wait the program asks for REALLY passes ([`Clock::waiting`]): a program
-                    // of a guest is observed WHILE IT IS IN FLIGHT by whatever runs beside it —
-                    // the program a command delivered to another node of the same shared
-                    // filesystem, which the two exchange barrier files through — so a wait
-                    // spent on the run's own clock alone would be a wait nothing else could
-                    // make progress during.
-                    &Clock::driven(CLOCK_TICK).within(spans.host_ceiling).waiting(),
-                    // The run's writable storage is the MACHINE's own, served at its root: the
-                    // files the program opens are the machine's, at the paths the commands of
-                    // the same script name them by ([`super::guest_machine_files`]).
-                    GUEST_STORAGE_ROOT,
-                    // ... and the programs a CHILD of this program is resolved against are the
-                    // machine's own ([`MachinePrograms`]): a program of a guest starts the
-                    // guest's programs, so `subprocess` reaches the AWS CLI the image ships
-                    // exactly as the line of the script around it does.
-                    machine.as_ref(),
                 )
             };
             let contained =
@@ -1754,6 +1753,13 @@ import traceback
 # is stopped at, and the connection one request is handed to the server on.
 import _served_program
 
+# The two CROSSINGS of the MACHINE's own storage, supplied by the runtime this program is run
+# by (`…lambda…::state::execution::guest_ephemeral`, whose `_machine_storage_serve` registers
+# this module): what the machine holds is put in this run's filesystem through ONE call, and
+# what the run holds afterwards is read back through one more — rather than a filesystem call
+# per file in each direction, which is what handing over a machine's tree used to cost.
+import _machine_storage
+
 
 class _WrittenBytes:
     """The BINARY BUFFER under a standard stream the program WRITES, which is what
@@ -1927,73 +1933,22 @@ def _held(storage):
     """Put what the MACHINE holds in this run's filesystem, before a line of the program is read:
     the directories it has, then the files the commands around the program wrote, at the
     machine's own paths.
-    """
-    for path in storage["directories"]:
-        try:
-            if not os.path.isdir(path):
-                os.makedirs(path)
-        except OSError:
-            pass
-    sent = storage["files"]
-    for path in sorted(sent):
-        _put(path, sent[path])
-    return sent
 
-
-def _put(path, encoded):
-    """Write the BYTES `encoded` carries at `path`, with the directories above it.
-
-    A file of a machine's storage is bytes, so the content crosses this boundary as base64 and is
-    written as the bytes it is — a program that opens an object its script fetched reads that
+    The crossing is ONE call into the storage itself (`_machine_storage.restore`), which holds
+    every entry the way a write through the filesystem's own calls holds one and charges it the
+    same: a file of a machine's storage is BYTES, so the content crosses this boundary as base64
+    and is held as the bytes it is — a program that opens an object its script fetched reads that
     object, not a reading of it as text.
     """
-    directory = path.rsplit("/", 1)[0]
-    try:
-        if directory and not os.path.isdir(directory):
-            os.makedirs(directory)
-        with open(path, "wb") as stream:
-            stream.write(base64.b64decode(encoded))
-    except OSError:
-        pass
-    except ValueError:
-        pass
-
-
-def _content(path, limit):
-    """What the file at `path` holds, as the base64 that crosses back — `None` for a file larger
-    than one of this crossing may be, and for one this run cannot read at all."""
-    try:
-        with open(path, "rb") as stream:
-            held = stream.read(limit + 1)
-    except OSError:
-        return None
-    except ValueError:
-        return None
-    if len(held) > limit:
-        return None
-    return base64.b64encode(held).decode("ascii"), len(held)
-
-
-def _walked(path, depth, found, held, storage):
-    """Collect the files under the directory `path`, in path order and within the bounds."""
-    if depth <= 0:
-        return
-    try:
-        names = sorted(os.listdir(path))
-    except OSError:
-        return
-    for name in names:
-        entry = path.rstrip("/") + "/" + name
-        if os.path.isdir(entry):
-            _walked(entry, depth - 1, found, held, storage)
+    sent = storage["files"]
+    held = {}
+    for path in sent:
+        try:
+            held[path] = base64.b64decode(sent[path])
+        except ValueError:
             continue
-        if len(found) >= storage["maxFiles"] or held[0] >= storage["maxBytes"]:
-            return
-        content = _content(entry, storage["maxFileBytes"])
-        if content is None:
-            continue
-        held[0] = held[0] + content[1]
-        found[entry] = content[0]
+    _machine_storage.restore(storage["directories"], held)
+    return sent
 
 
 def _left(storage, sent):
@@ -2002,15 +1957,27 @@ def _left(storage, sent):
 
     The DIFFERENCE from what the run was handed, so what crosses back is what the program really
     changed: a file it only read is not written again, and a path it removed is reported as
-    removed rather than as a file the walk did not find (which a bound could also be).
+    removed rather than as a file a bound left out. What the storage holds is read back through
+    ONE call (`_machine_storage.contents`) and compared here, within the same bounds a walk of it
+    was held to — how many files cross back, how large one of them may be and how many bytes they
+    come to between them.
     """
     found = {}
-    _walked(storage["root"], storage["maxDepth"], found, [0], storage)
+    bytes_found = 0
+    holds = _machine_storage.contents()
+    for path in sorted(holds):
+        content = holds[path]
+        if len(content) > storage["maxFileBytes"]:
+            continue
+        if len(found) >= storage["maxFiles"] or bytes_found >= storage["maxBytes"]:
+            break
+        bytes_found = bytes_found + len(content)
+        found[path] = base64.b64encode(content).decode("ascii")
     written = {}
     for path in sorted(found):
         if sent.get(path) != found[path]:
             written[path] = found[path]
-    removed = [path for path in sorted(sent) if not os.path.exists(path)]
+    removed = [path for path in sorted(sent) if path not in holds]
     return written, removed
 
 

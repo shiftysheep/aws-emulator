@@ -349,11 +349,16 @@ impl<'a> Probe<'a> {
 
     /// The unlock of a snapshot: an operation nobody has written, addressing the snapshot the
     /// request names.
+    ///
+    /// A snapshot's ARN carries an EMPTY account section, as the resource type's published
+    /// template spells it (`arn:${Partition}:ec2:${Region}::snapshot/${SnapshotId}`, "Resource
+    /// types defined by Amazon EC2", IAM Service Authorization Reference), so that is the ARN
+    /// the decision is taken against and the one a refusal names.
     fn unlock_snapshot() -> Probe<'static> {
         Probe {
             operation: UNWRITTEN_OPERATION,
             members: vec![("SnapshotId", PROBED_SNAPSHOT)],
-            judged_on: ::engine::emulator_arn("ec2", REGION, &format!("snapshot/{PROBED_SNAPSHOT}")),
+            judged_on: format!("arn:aws:ec2:{REGION}::snapshot/{PROBED_SNAPSHOT}"),
         }
     }
 

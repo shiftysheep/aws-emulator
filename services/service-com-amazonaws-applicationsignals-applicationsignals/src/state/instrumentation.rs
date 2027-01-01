@@ -39,6 +39,46 @@ pub const BREAKPOINT_MAX_EXPIRY: Duration = BREAKPOINT_DEFAULT_EXPIRY;
 /// suggests exactly that floor.
 pub const SYNC_INTERVAL_SECONDS: i32 = 60;
 
+/// `at` stated at the resolution the dynamic instrumentation operations report an instant at:
+/// WHOLE epoch seconds, carrying no sub-second part.
+///
+/// `restJson1` renders a `Timestamp` as epoch seconds, and every `Timestamp` these operations
+/// STATE — a configuration's `CreatedAt`, its `ExpiresAt`, and the `SyncedAt` a listing hands
+/// back for the next sync — is a whole-second number in the recorded responses of these
+/// operations, so that is the numeric form a client reads: one it can send in again as an
+/// input `Timestamp` or compare against an epoch-second clock, and one that reports the same
+/// digits each time the same configuration is read instead of differing sub-second noise.
+///
+/// It is the resolution an instant is STATED at rather than the one the store keeps, which is
+/// the clock's own: this service's change history is ordered across BOTH its resource kinds
+/// ([`ComAmazonawsApplicationsignalsApplicationsignalsState::change_records`]), and the other
+/// kind states its instants to the millisecond ([`wire_instant`]), so a stored instrumentation
+/// instant rounded to its second would date a configuration written after an objective before
+/// it.
+///
+/// The sub-second part is DROPPED rather than rounded to the nearest second — the instant is
+/// the one the call was served at, and rounding up would state one that had not arrived yet —
+/// which is the direction [`wire_instant`] settles an instant in for the same reason.
+pub fn instrumentation_instant(at: DateTime) -> DateTime {
+    DateTime::from_secs(at.secs())
+}
+
+/// A stored configuration as a response STATES it: every member as the store holds it, with
+/// each instant stated at the resolution these operations report one at
+/// ([`instrumentation_instant`]).
+///
+/// The ONE projection the create's own answer and every later read of the record go through,
+/// so a create and the read that follows it cannot state one configuration's instants
+/// differently — including the `ExpiresAt` a request named, which is stated in the form this
+/// service states an instant in whichever way the record came by it.
+pub fn stated_configuration(stored: &InstrumentationConfiguration) -> InstrumentationConfiguration {
+    InstrumentationConfiguration {
+        created_at: instrumentation_instant(stored.created_at),
+        expires_at: stored.expires_at.map(instrumentation_instant),
+        ..stored.clone()
+    }
+}
+
 /// The page `ListInstrumentationConfigurations` returns when the caller names no
 /// `MaxResults`: the member's modelled `@default` of 50 ("The default is 50 and the maximum
 /// is 100").
@@ -886,15 +926,24 @@ impl ComAmazonawsApplicationsignalsApplicationsignalsState {
     /// Strictly after: a caller that synced at the instant of the last change already saw
     /// it, which is what makes an unchanged-since poll answer `Changed: false`. A scope that
     /// has never held a configuration has nothing new either.
+    ///
+    /// Both instants are compared at the resolution this operation STATES a sync watermark at
+    /// ([`instrumentation_instant`]): `SyncedAt` is what a page hands a caller to send back on
+    /// its next poll, so a watermark is compared in the domain the caller received it in —
+    /// comparing the clock's finer reading against it would report a change the caller was
+    /// already served, on every poll that followed a change inside one second.
     pub fn instrumentation_changed_since(
         &self,
         scope: &InstrumentationScope,
         since: &DateTime,
     ) -> bool {
+        let watermark = instant_nanos(&instrumentation_instant(*since));
         self.instrumentation_configurations
             .get(scope)
             .and_then(|set| set.last_changed_at)
-            .is_some_and(|changed| instant_nanos(&changed) > instant_nanos(since))
+            .is_some_and(|changed| {
+                instant_nanos(&instrumentation_instant(changed)) > watermark
+            })
     }
 
     /// One page of `scope`'s configurations, in key order, starting strictly after `cursor`,
@@ -1269,25 +1318,30 @@ pub(super) fn stable_hash(fields: &[Option<&str>]) -> String {
 /// A stored configuration as a list reports it: every member of the record except the
 /// service and environment, "because they are provided in the request" and the page states
 /// them once.
+///
+/// The members it keeps are the ones [`stated_configuration`] states, so a listing and a read
+/// of one configuration state its instants in the same form.
 pub fn without_service_env(
     stored: &InstrumentationConfiguration,
 ) -> InstrumentationConfigurationWithoutServiceEnv {
+    let stated = stated_configuration(stored);
     InstrumentationConfigurationWithoutServiceEnv {
-        instrumentation_type: stored.instrumentation_type.clone(),
-        signal_type: stored.signal_type.clone(),
-        location: stored.location.clone(),
-        location_hash: stored.location_hash.clone(),
-        description: stored.description.clone(),
-        expires_at: stored.expires_at,
-        attribute_filters: stored.attribute_filters.clone(),
-        capture_configuration: stored.capture_configuration.clone(),
-        created_at: stored.created_at,
-        arn: stored.arn.clone(),
+        instrumentation_type: stated.instrumentation_type,
+        signal_type: stated.signal_type,
+        location: stated.location,
+        location_hash: stated.location_hash,
+        description: stated.description,
+        expires_at: stated.expires_at,
+        attribute_filters: stated.attribute_filters,
+        capture_configuration: stated.capture_configuration,
+        created_at: stated.created_at,
+        arn: stated.arn,
     }
 }
 
-/// The member path a refusal of the `ExpiresAt` rule names, spelled the way the boundary
-/// validator spells a member path for this service ([`START_TIME_MEMBER_PATH`]).
+/// The WIRE name of the expiry member, which every refusal of its rules names: lower camel
+/// case, the spelling a member path carries for this service ([`START_TIME_MEMBER_PATH`]) and
+/// the one each sentence below opens with.
 pub(super) const EXPIRES_AT_MEMBER_PATH: &str = "expiresAt";
 
 /// The `ExpiresAt` a create stores for an `InstrumentationType`, or `Err` with the refusal
@@ -1302,11 +1356,13 @@ pub(super) const EXPIRES_AT_MEMBER_PATH: &str = "expiresAt";
 /// The window is measured from the instant the create is served, which is what makes the
 /// stored expiry a lifetime rather than a wall-clock instant the caller may pick freely.
 ///
-/// Every refusal is worded through the service's one constraint-violation builder
-/// ([`constraint_clause`], under [`validation_envelope`]), like the conditional requirement on
-/// the location this same create enforces beside it: a constraint the model cannot express
-/// names its member path and its requirement exactly as a modelled one refused at the
-/// boundary does.
+/// Each refusal states the RULE, as a plain sentence naming the wire member, the bound in the
+/// units the rule publishes and the instrumentation type the rule is keyed to — the whole of it
+/// fixed text, with no value of the request in it. The aggregated constraint-violation envelope
+/// ([`constraint_clause`], under [`validation_envelope`]) is what a violation of a constraint
+/// the MODEL declares is reported in; these two are rules of the operation that no member
+/// constraint can express, so reporting them as member constraints would frame an API rule as
+/// one, and a client that routes the two apart would take the wrong branch.
 pub fn requested_expiry(
     instrumentation_type: &str,
     requested: Option<&DateTime>,
@@ -1314,15 +1370,9 @@ pub fn requested_expiry(
 ) -> Result<Option<DateTime>, String> {
     if instrumentation_type != INSTRUMENTATION_TYPE_BREAKPOINT {
         return match requested {
-            // The type is taken from the REQUEST rather than from the constant, so the clause
-            // states the type the rule fired on whichever type it fires for.
-            Some(_) => Err(validation_envelope(&[constraint_clause(
-                EXPIRES_AT_MEMBER_PATH,
-                &format!(
-                    "Member must be null for a {instrumentation_type} instrumentation \
-                     configuration"
-                ),
-            )])),
+            // The type is taken from the REQUEST rather than from the constant, so the sentence
+            // names the type the rule fired on whichever type it fires for.
+            Some(_) => Err(expiry_unsupported_refusal(instrumentation_type)),
             None => Ok(None),
         };
     }
@@ -1332,34 +1382,70 @@ pub fn requested_expiry(
     };
 
     let lifetime = instant_nanos(requested).saturating_sub(instant_nanos(now));
-    // The two ends of the window are stated separately, each as the bound it violated, the
-    // way the boundary validator states a minimum and a maximum.
+    // The two ends of the window are stated separately, each as the bound it violated, in the
+    // units the rule publishes it in.
     if lifetime < duration_nanos(BREAKPOINT_MIN_EXPIRY) {
         return Err(expiry_window_refusal(
-            "greater than or equal to",
-            BREAKPOINT_MIN_EXPIRY.as_secs(),
+            EXPIRY_AT_LEAST,
+            BREAKPOINT_MIN_EXPIRY,
         ));
     }
     if lifetime > duration_nanos(BREAKPOINT_MAX_EXPIRY) {
-        return Err(expiry_window_refusal(
-            "less than or equal to",
-            BREAKPOINT_MAX_EXPIRY.as_secs(),
-        ));
+        return Err(expiry_window_refusal(EXPIRY_AT_MOST, BREAKPOINT_MAX_EXPIRY));
     }
     Ok(Some(*requested))
 }
 
-/// The refusal an `ExpiresAt` outside the documented lifetime window earns: the bound it
-/// violated, in seconds from the time of the request, worded through the service's one
-/// constraint-violation builder.
-pub(super) fn expiry_window_refusal(comparison: &str, bound_secs: u64) -> String {
-    validation_envelope(&[constraint_clause(
-        EXPIRES_AT_MEMBER_PATH,
-        &format!(
-            "Member must have value {comparison} {bound_secs} seconds after the time of the \
-             request"
-        ),
-    )])
+/// How a window refusal names the bound the request fell short of.
+pub(super) const EXPIRY_AT_LEAST: &str = "at least";
+
+/// [`EXPIRY_AT_LEAST`] for the bound a request overshot.
+pub(super) const EXPIRY_AT_MOST: &str = "at most";
+
+/// The sentence an `ExpiresAt` outside the lifetime window earns: the member, the side of the
+/// window it fell outside (`at least` / `at most`), the bound in the units the rule publishes,
+/// and the type the window belongs to.
+///
+/// Fixed text throughout: the submitted instant, the lifetime it works out to and the instant
+/// the request was served are all caller- or clock-derived values the sentence never carries,
+/// so one refusal of this rule reads exactly like every other.
+pub(super) fn expiry_window_refusal(side: &str, bound: Duration) -> String {
+    format!(
+        "{EXPIRES_AT_MEMBER_PATH} must be {side} {} in the future for \
+         {INSTRUMENTATION_TYPE_BREAKPOINT} type.",
+        published_duration(bound)
+    )
+}
+
+/// The sentence an `ExpiresAt` on a configuration type that never expires earns: the member and
+/// the type that does not support it, and nothing else.
+pub(super) fn expiry_unsupported_refusal(instrumentation_type: &str) -> String {
+    format!(
+        "{EXPIRES_AT_MEMBER_PATH} is not supported for {instrumentation_type} instrumentation \
+         type."
+    )
+}
+
+/// A window bound as the rule STATES it rather than as a count of seconds: `ExpiresAt`'s own
+/// doc publishes the window as "between 5 min and 24 hours", so a bound is rendered in whole
+/// hours when it divides into them and in whole minutes otherwise — the coarsest unit that
+/// states it exactly, which is the unit the rule is written in.
+///
+/// Both published bounds are whole minutes, so no finer unit is reachable from them; a bound
+/// that was not would be stated in seconds rather than rounded to a unit it does not fill.
+pub(super) fn published_duration(bound: Duration) -> String {
+    const MINUTE: u64 = 60;
+    const HOUR: u64 = 60 * MINUTE;
+    let seconds = bound.as_secs();
+    let (count, unit) = if seconds >= HOUR && seconds.is_multiple_of(HOUR) {
+        (seconds / HOUR, "hour")
+    } else if seconds >= MINUTE && seconds.is_multiple_of(MINUTE) {
+        (seconds / MINUTE, "minute")
+    } else {
+        (seconds, "second")
+    };
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {unit}{plural}")
 }
 
 /// The modelled `ConflictException` for a create that names a configuration already stored.

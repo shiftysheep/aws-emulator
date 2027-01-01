@@ -25,15 +25,25 @@
 //!   service's own sentence for that condition and delivers nothing, and a request asking
 //!   for delivery confirmation — which no client in this emulator can send — is the
 //!   modelled 504.
-//! * `DeleteConnection` closes the connection and records that the SERVICE closed it,
-//!   discarding the session state only when the caller asks for it (or when the client
-//!   connected with a clean session, for which there is no persistent state to keep).
+//! * `DeleteConnection` acts on the session the broker holds: it closes the connection when
+//!   one is open, recording that the SERVICE closed it, and DELETES the session state when
+//!   the caller asks for it (or when the client connected with a clean session, for which
+//!   there is no persistent state to keep) — which ends the session, so an OFFLINE persistent
+//!   session is still one it can clean while a client id holding none is refused.
+//! * A session is what the operations ABOUT a session read: a clean session does not outlive
+//!   the connection that opened it, and deleting a session's state ends it too, so from then
+//!   on the client id holds no session and `ListSubscriptions` and `SendDirectMessage` answer
+//!   the family's shared not-found condition for it — which is how a caller tells a cleaned-up
+//!   session from a connected client subscribed to nothing. The CONNECTION information is
+//!   reported either way, for as long as the model documents.
 //! * A disconnected client's record is reported for exactly as long as the model
 //!   documents, and is released once the clock has passed that window.
-//! * A page cursor is a LISTING'S OWN opaque value, so every listing of this plane refuses
-//!   one it did not issue — whatever form the submitted token takes — in that listing's
-//!   fixed sentence for the condition, stating nothing of the cursor the caller sent, and
-//!   goes on answering a cursor it did issue.
+//! * A page cursor is a LISTING'S OWN opaque value — padded base64 carrying no position and
+//!   nothing of the request — so every listing of this plane refuses one it did not issue,
+//!   whatever form the submitted token takes, including an invented position, a cursor of
+//!   another client's subscriptions and an issued cursor with one character changed, in that
+//!   listing's fixed sentence for the condition, stating nothing of the cursor the caller
+//!   sent, and goes on answering a cursor it did issue.
 //!
 //! A session is opened by an MQTT CONNECT on the broker's own endpoint, which is a
 //! transport these cases do not stand up: they put sessions in the broker's table
@@ -616,7 +626,10 @@ async fn list_subscriptions_pages_over_the_sessions_topic_filters() {
             loop {
                 let query = match &token {
                     None => format!("?maxResults={page_size}"),
-                    Some(token) => format!("?maxResults={page_size}&nextToken={token}"),
+                    Some(token) => format!(
+                        "?maxResults={page_size}&nextToken={}",
+                        encode_component(token)
+                    ),
                 };
                 let answer = harness.list_subscriptions(&client_id, &query).await;
                 assert_eq!(
@@ -1405,12 +1418,13 @@ async fn delete_connection_closes_the_connection_and_optionally_the_session_stat
     let harness = Harness::new();
 
     // Rows differing in what the caller asked for and in how the client connected: the
-    // session state goes when the caller asks for it, and for a clean session there is no
-    // persistent state to keep, so the parameter is ignored for one.
-    for (case, clean_session_request, clean_session_client, keeps_state) in [
+    // session state goes when the caller asks for it, and deleting it ENDS the session, so
+    // only the row that preserves it leaves a session behind. A CLEAN session does not
+    // outlive its connection either way, so the parameter is moot for one.
+    for (case, clean_session_request, clean_session_client, keeps_the_session) in [
         ("a persistent session, state preserved", false, false, true),
         ("a persistent session, state discarded", true, false, false),
-        ("a clean session, parameter ignored", false, true, false),
+        ("a clean session, the session ends with it", false, true, false),
     ] {
         let client_id = format!("close-{clean_session_request}-{clean_session_client}");
         let mut session = connected_session(&client_id);
@@ -1434,7 +1448,8 @@ async fn delete_connection_closes_the_connection_and_optionally_the_session_stat
             closed.text()
         );
 
-        // The connection is closed, and the record says the SERVICE closed it.
+        // The connection is closed, and the record says the SERVICE closed it — a record the
+        // broker reports whatever session kind the connection asked for.
         let reported = harness.get_connection(&client_id, false).await;
         assert_eq!(
             reported.status,
@@ -1464,45 +1479,54 @@ async fn delete_connection_closes_the_connection_and_optionally_the_session_stat
             reported.text()
         );
 
-        // The session state is kept only where the rule says it is.
+        // What it holds a SESSION for afterwards: the row that preserved the state still has
+        // one, with the filters it was holding; the rows whose state was deleted — by the
+        // caller's parameter or because the session was clean — have none, so the listing is
+        // this family's not-found condition rather than an empty page.
         let listed = harness.list_subscriptions(&client_id, "").await;
-        assert_eq!(
-            listed.status,
-            200,
-            "case {case:?}: expected an offline session to still be listable, got {} with body {}",
-            listed.status,
-            listed.text()
-        );
-        let filters = subscriptions_of(case, &listed);
-        if keeps_state {
+        if keeps_the_session {
+            assert_eq!(
+                listed.status,
+                200,
+                "case {case:?}: expected an offline session to still be listable, got {} with \
+                 body {}",
+                listed.status,
+                listed.text()
+            );
+            let filters = subscriptions_of(case, &listed);
             assert_eq!(
                 filters.len(),
                 2,
-                "case {case:?}: expected the persistent session's subscriptions to be kept, got \
-                 {filters:?}"
+                "case {case:?}: expected the persistent session's subscriptions to be kept, \
+                 got {filters:?}"
             );
         } else {
-            assert!(
-                filters.is_empty(),
-                "case {case:?}: expected the session state to be discarded, got {filters:?}"
+            assert_eq!(
+                listed.status,
+                404,
+                "case {case:?}: expected the deleted session to hold nothing to list, got {} \
+                 with body {}",
+                listed.status,
+                listed.text()
+            );
+            assert_eq!(
+                listed.error_code(),
+                "ResourceNotFoundException",
+                "case {case:?}: expected ResourceNotFoundException, got {}",
+                listed.text()
             );
         }
 
-        // There is no connection left to close, so closing it again is not found.
+        // Closing it again: a session the first call left behind is still one to clean, so
+        // the call is served; a session it ended is gone, so there is nothing left to act on.
         let again = harness
             .delete_connection(&client_id, clean_session_request, true)
             .await;
         assert_eq!(
             again.status,
-            404,
-            "case {case:?}: expected a second close to be 404, got {} with body {}",
+            if keeps_the_session { 200 } else { 404 },
+            "case {case:?}: expected a second close to follow the session, got {} with body {}",
             again.status,
-            again.text()
-        );
-        assert_eq!(
-            again.error_code(),
-            "ResourceNotFoundException",
-            "case {case:?}: expected ResourceNotFoundException, got {}",
             again.text()
         );
     }
@@ -1588,10 +1612,13 @@ async fn a_disconnected_sessions_record_is_reported_for_the_documented_window() 
     );
 }
 
-/// The sentence the named-shadow and subscription listings refuse a page cursor they did not
-/// issue in, written out here rather than read from the crate so the wording is pinned
-/// independently of the handlers under test.
+/// The sentence the named-shadow listing refuses a page cursor it did not issue in, written
+/// out here rather than read from the crate so the wording is pinned independently of the
+/// handlers under test.
 const INVALID_NEXT_TOKEN_SENTENCE: &str = "Invalid nextToken";
+
+/// The sentence the SUBSCRIPTION listing words that same condition in: its own.
+const INVALID_SUBSCRIPTION_NEXT_TOKEN_SENTENCE: &str = "This nextToken isn't valid";
 
 /// The sentence the RETAINED-MESSAGE listing words that same condition in: its own, and one
 /// word.
@@ -1618,7 +1645,7 @@ fn cursor_listings(client_id: &str, token: &str) -> Vec<(&'static str, String, &
                 "/connections/{}/subscriptions?nextToken={cursor}",
                 encode_component(client_id)
             ),
-            INVALID_NEXT_TOKEN_SENTENCE,
+            INVALID_SUBSCRIPTION_NEXT_TOKEN_SENTENCE,
         ),
         (
             "ListRetainedMessages",
@@ -1661,11 +1688,16 @@ async fn an_unissued_page_cursor_is_refused_in_the_listings_own_fixed_sentence()
     harness.connect(session);
 
     // Token forms spanning what "a cursor this listing never issued" generalises over:
-    // alphabetic text, a negative offset, a fractional one, an empty value, one that is
-    // only whitespace, a forged base64-looking cursor, a decimal far past any offset a
-    // store could reach, and a non-decimal radix.
+    // alphabetic text, the position a listing starts at, a position one page in, a negative
+    // offset, a fractional one, an empty value, one that is only whitespace, a forged
+    // base64-looking cursor, a decimal far past any offset a store could reach, and a
+    // non-decimal radix. A POSITION a caller wrote itself is among them: the cursor is the
+    // listing's own authenticated value, so a plain index is no more a cursor it issued than
+    // any other invented text.
     for token in [
         "not-a-token",
+        "0",
+        "1",
         "-1",
         "1.5",
         "",
@@ -1731,7 +1763,10 @@ async fn an_unissued_page_cursor_is_refused_in_the_listings_own_fixed_sentence()
             )
         });
     let continued = harness
-        .list_subscriptions(client_id, &format!("?maxResults=1&nextToken={issued}"))
+        .list_subscriptions(
+            client_id,
+            &format!("?maxResults=1&nextToken={}", encode_component(&issued)),
+        )
         .await;
     assert_eq!(
         continued.status,
@@ -1755,17 +1790,283 @@ async fn an_unissued_page_cursor_is_refused_in_the_listings_own_fixed_sentence()
         continued.text()
     );
 
-    // The sibling listings answer the offset they themselves issue from the top of a
-    // listing — `0` — rather than refusing every stated cursor.
+    // Every listing goes on answering a request that names NO cursor at all, which is what
+    // asks for the top of the listing: refusing an invented position is not refusing the
+    // first page.
     for (operation, uri, _) in cursor_listings(client_id, "0") {
-        let answer = harness.send("GET", &uri, Vec::new()).await;
+        let (unpaged, _) = uri
+            .split_once("?nextToken=")
+            .expect("every cursor listing's URI names the cursor it is continued from");
+        let answer = harness.send("GET", unpaged, Vec::new()).await;
         assert_eq!(
             answer.status,
             200,
-            "case {operation:?}: expected the listing to accept the offset it issues, got {} \
+            "case {operation:?}: expected the listing to answer its first page, got {} \
              with body {}",
             answer.status,
             answer.text()
         );
+    }
+}
+
+/// Whether `token` is padded base64 — groups of four characters of that alphabet with `=`
+/// only as padding at the end — which is the form these APIs issue a continuation value in.
+///
+/// Written out here rather than read from the crate: what a client sees is the token's text,
+/// so the shape is pinned independently of whatever mints it.
+fn is_padded_base64(token: &str) -> bool {
+    let padding = token.chars().rev().take_while(|c| *c == '=').count();
+    let body: String = token.chars().take(token.len() - padding).collect();
+    !token.is_empty()
+        && token.len().is_multiple_of(4)
+        && padding <= 2
+        && body
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/')
+}
+
+/// The smallest continuation value AWS is recorded to issue for this listing: padded base64
+/// of at least this many characters, which an index into a result set can never be.
+const MIN_CURSOR_CHARACTERS: usize = 16;
+
+#[tokio::test]
+async fn an_issued_page_cursor_is_opaque_and_continues_only_the_listing_that_issued_it() {
+    let harness = Harness::new();
+
+    // Two clients, so a cursor issued for one is tried against the other: the sessions differ
+    // in how many filters they hold and in the page a row asks for, which is what the cursor's
+    // position generalises over.
+    let first_client = "cursor-opacity-client";
+    let second_client = "cursor-opacity-other";
+    for (client_id, count) in [(first_client, 4usize), (second_client, 7)] {
+        let mut session = connected_session(client_id);
+        for index in 0..count {
+            session
+                .subscriptions
+                .insert(format!("filter/{index:03}/#"), 0);
+        }
+        harness.connect(session);
+    }
+
+    for page_size in [1usize, 2, 3] {
+        let case = format!("a page of {page_size}");
+        let answer = harness
+            .list_subscriptions(first_client, &format!("?maxResults={page_size}"))
+            .await;
+        assert_eq!(
+            answer.status,
+            200,
+            "case {case:?}: expected 200, got {} with body {}",
+            answer.status,
+            answer.text()
+        );
+        let issued = answer
+            .json()
+            .get("nextToken")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected a continuation token while entries remain, got {}",
+                    answer.text()
+                )
+            });
+
+        // The cursor is OPAQUE: padded base64 of substantial length, carrying neither the
+        // position it names nor the client id the listing was asked about, so nothing of the
+        // service's internals or of the request leaks into a value a client logs or stores.
+        assert!(
+            is_padded_base64(&issued) && issued.chars().count() >= MIN_CURSOR_CHARACTERS,
+            "case {case:?}: expected padded base64 of at least {MIN_CURSOR_CHARACTERS} \
+             characters, got {issued:?}"
+        );
+        assert_ne!(
+            issued, page_size.to_string(),
+            "case {case:?}: expected a cursor rather than the position the next page starts \
+             at, got {issued:?}"
+        );
+        assert!(
+            !issued.contains(first_client),
+            "case {case:?}: expected the cursor to carry nothing of the request, got {issued:?}"
+        );
+
+        // It continues THIS listing of THIS client: the page it names starts where the first
+        // ended.
+        let continued = harness
+            .list_subscriptions(
+                first_client,
+                &format!("?maxResults={page_size}&nextToken={}", encode_component(&issued)),
+            )
+            .await;
+        assert_eq!(
+            continued.status,
+            200,
+            "case {case:?}: expected the issued cursor to be accepted, got {} with body {}",
+            continued.status,
+            continued.text()
+        );
+        assert_ne!(
+            subscriptions_of(&case, &continued),
+            subscriptions_of(&case, &answer),
+            "case {case:?}: expected the continued page to start where the first ended, got {}",
+            continued.text()
+        );
+
+        // And nothing else: the same cursor names no position in another client's
+        // subscriptions, and an issued cursor with ONE character changed — at either end or in
+        // the middle — is not a cursor this listing issued at all.
+        let characters: Vec<char> = issued.chars().collect();
+        let mut forged: Vec<(String, String)> = vec![(
+            "another client's subscriptions".to_string(),
+            issued.clone(),
+        )];
+        for at in [0usize, characters.len() / 2, characters.len() - 1] {
+            let mut altered = characters.clone();
+            altered[at] = if altered[at] == 'A' { 'B' } else { 'A' };
+            forged.push((
+                format!("the issued cursor, character {at} changed"),
+                altered.into_iter().collect(),
+            ));
+        }
+        for (what, token) in forged {
+            let client = if what == "another client's subscriptions" {
+                second_client
+            } else {
+                first_client
+            };
+            let refused = harness
+                .list_subscriptions(
+                    client,
+                    &format!("?maxResults={page_size}&nextToken={}", encode_component(&token)),
+                )
+                .await;
+            assert_eq!(
+                refused.status,
+                400,
+                "case {case:?} with {what}: expected 400 for a cursor this listing did not \
+                 issue, got {} with body {}",
+                refused.status,
+                refused.text()
+            );
+            assert_eq!(
+                refused.error_code(),
+                "InvalidRequestException",
+                "case {case:?} with {what}: expected InvalidRequestException, got {}",
+                refused.text()
+            );
+            assert_eq!(
+                refused.message(),
+                INVALID_SUBSCRIPTION_NEXT_TOKEN_SENTENCE,
+                "case {case:?} with {what}: expected the sentence \
+                 {INVALID_SUBSCRIPTION_NEXT_TOKEN_SENTENCE:?}, got {:?}",
+                refused.message()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_clean_sessions_client_id_holds_no_session_once_its_connection_ends() {
+    let harness = Harness::new();
+
+    // The rows span what the rule generalises over: the session kind the CONNECT asked for,
+    // and whether the client's connection is still open. Only the session a clean CONNECT
+    // opened and then closed is gone; the other three are sessions the broker holds.
+    for (case, clean_session, connected, holds_a_session) in [
+        ("a connected persistent session", false, true, true),
+        ("a connected clean session", true, true, true),
+        ("an offline persistent session", false, false, true),
+        ("a clean session whose client disconnected", true, false, false),
+    ] {
+        let client_id = format!("session-kind-{clean_session}-{connected}");
+        let mut session = if connected {
+            connected_session(&client_id)
+        } else {
+            offline_session(&client_id, 30_000)
+        };
+        session.clean_session = clean_session;
+        session.subscriptions.insert("orders/+".to_string(), 1);
+        harness.connect(session);
+
+        // What the broker holds a SESSION for decides the listing: a client id whose session
+        // went with its connection is the family's shared not-found condition — which is what
+        // tells a caller the session was cleaned up, rather than the empty page a connected
+        // client subscribed to nothing would also answer.
+        let listed = harness.list_subscriptions(&client_id, "").await;
+        if holds_a_session {
+            assert_eq!(
+                listed.status,
+                200,
+                "case {case:?}: expected the session's subscriptions to be listed, got {} with \
+                 body {}",
+                listed.status,
+                listed.text()
+            );
+        } else {
+            assert_eq!(
+                listed.status,
+                404,
+                "case {case:?}: expected the not-found condition, got {} with body {}",
+                listed.status,
+                listed.text()
+            );
+            assert_eq!(
+                listed.error_code(),
+                "ResourceNotFoundException",
+                "case {case:?}: expected ResourceNotFoundException, got {}",
+                listed.text()
+            );
+            assert_eq!(
+                listed.message(),
+                CLIENT_NOT_FOUND,
+                "case {case:?}: expected the client-id sentence, got {:?}",
+                listed.message()
+            );
+        }
+
+        // A message addressed to the client follows the same rule: a session is what a
+        // delivery joins — a live connection, or the queue a persistent session keeps — so a
+        // client id holding none is refused rather than answered 200 for a delivery nothing
+        // could make.
+        let sent = harness
+            .send_direct_message(&client_id, "orders/new", false, b"take this".to_vec())
+            .await;
+        assert_eq!(
+            sent.status,
+            if holds_a_session { 200 } else { 404 },
+            "case {case:?}: expected SendDirectMessage to follow the session, got {} with body \
+             {}",
+            sent.status,
+            sent.text()
+        );
+
+        // The CONNECTION information is reported either way, for as long as the model
+        // documents: the clean session's SESSION is what ended with its connection, not the
+        // broker's report of that connection.
+        let reported = harness.get_connection(&client_id, false).await;
+        assert_eq!(
+            reported.status,
+            200,
+            "case {case:?}: expected the connection to be reported, got {} with body {}",
+            reported.status,
+            reported.text()
+        );
+        assert_eq!(
+            reported.json().get("connected").and_then(Value::as_bool),
+            Some(connected),
+            "case {case:?}: expected connected={connected}, got {}",
+            reported.text()
+        );
+        if !connected {
+            assert!(
+                reported
+                    .json()
+                    .get("disconnectedSince")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|instant| instant > 0),
+                "case {case:?}: expected the instant the client disconnected, got {}",
+                reported.text()
+            );
+        }
     }
 }

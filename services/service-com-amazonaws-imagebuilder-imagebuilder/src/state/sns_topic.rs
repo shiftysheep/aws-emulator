@@ -75,12 +75,12 @@ pub const SNS_TOPIC_ARN_MEMBER: &str = "snsTopicArn";
 
 /// Why a create or an update naming a topic that does not exist is refused.
 ///
-/// This class is recorded in the SENTENCE rendering of a refused parameter value, `The value
+/// Stated in the one sentence this service states every refused parameter value in, `The value
 /// supplied for parameter '<member>' is not valid. <requirement>`
-/// (`::service_common::validation_message::parameter_value_mismatch`). Which of the two
-/// renderings a refusal takes follows the CLASS and not the service: the instance profile a
-/// configuration names is a resource the account has to already hold too, and THAT class is
-/// recorded in the colon rendering instead
+/// (`::service_common::validation_message::parameter_value_mismatch`), closing on the
+/// requirement this class states. What the class decides is that requirement and nothing else:
+/// the instance profile a configuration names is a resource the account has to already hold
+/// too, and its refusal states its own requirement in that same sentence
 /// ([`super::missing_instance_profile_message`]). The
 /// member the value arrived in is the only variable part: the ARN the request carried is
 /// WITHHELD.

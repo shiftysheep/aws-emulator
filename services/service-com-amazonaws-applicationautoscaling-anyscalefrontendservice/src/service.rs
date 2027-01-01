@@ -174,17 +174,35 @@ struct WithSubmittedValues<O, Eng> {
     engine: Arc<Eng>,
 }
 
+/// The expressions this service publishes exactly as the model declares them, anchors
+/// included, keyed by the expression itself — what a service publishes belongs to the SHAPE,
+/// so one row reaches every member targeting it.
+///
+/// One row: `AmazonResourceName`, the shape the tagging family's `ResourceARN` targets
+/// (`smithy_query(query="shape",shape="com.amazonaws.applicationautoscaling#AmazonResourceName")`).
+/// Its expression is an ARN grammar rather than a character class, and its `^` and `$` are part
+/// of what the service publishes for it: a caller that compiles the quoted expression to check
+/// an ARN before sending it must get the whole-value grammar, which an unanchored rendering is
+/// not. Every other expression of this model is published without the pair ([`as_published`]).
+const PUBLISHED_AS_DECLARED: &[&str] =
+    &[r"^arn:.+:application-autoscaling:.+:[0-9]+:scalable-target\/[a-zA-Z0-9-]+$"];
+
 /// A `@pattern` requirement quoted as the expression this service PUBLISHES.
 ///
 /// A Smithy `@pattern` is a find, so a model that requires the whole value to match writes
-/// the expression with `^` and `$` around it; those anchors are the model's wrapping and not
-/// part of the grammar a value has to satisfy, so a refusal quotes the expression without
-/// them ([`service_common::validation::unanchored`], which is where that one reading lives).
+/// the expression with `^` and `$` around it; for nearly every member of this service those
+/// anchors are the model's wrapping and not part of the grammar a value has to satisfy, so a
+/// refusal quotes the expression without them ([`service_common::validation::unanchored`],
+/// which is where that one reading lives) — except for the expressions the service publishes
+/// as declared ([`PUBLISHED_AS_DECLARED`]).
 /// The CHECK is still against the pattern as the model declares it: only the rendering
 /// changes, and it changes for EVERY `@pattern` member of this service rather than for one
 /// operation's — the one a member the walk reported broke, and the one nested in the
 /// constraint set a COLLECTION member's clause states.
 fn as_published(declared: &str) -> String {
+    if PUBLISHED_AS_DECLARED.contains(&declared) {
+        return declared.to_string();
+    }
     service_common::validation::unanchored(declared)
 }
 

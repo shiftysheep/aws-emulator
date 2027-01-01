@@ -25,6 +25,14 @@
 //! applied here ([`encounter_context_within_its_members`]) — both refused with this
 //! endpoint's one fixed request-validation sentence, before anything is minted.
 //!
+//! The clinical `text` is bounded here too, and for the reason those member rules are: its
+//! target shape declares no `@length` at all, so nothing at the boundary measures the note,
+//! while the service states a ceiling on the text it codes
+//! ([`crate::state::MAX_MEDICAL_CODING_TEXT_CHARS`]) and refuses a longer note at SUBMIT
+//! time rather than minting a job for work it will not do. That refusal names the limit it
+//! enforced ([`crate::service::error_detail::text_over_limit_message`]) and nothing of the
+//! note itself, which is `@sensitive`.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -220,6 +228,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The rules this request's own members declare that the boundary walk does not
         // apply, judged before anything is minted and refused as this endpoint refuses a
         // request its shapes reject.
+        if input.text.chars().count() > crate::state::MAX_MEDICAL_CODING_TEXT_CHARS {
+            // The note is past the ceiling this service enforces on the text it codes: the
+            // job is refused at submit time, so no id, ARN or record is minted for work that
+            // would never run. Stated in the endpoint's own sentence for this bound rather
+            // than the fixed request-validation one, because the refusal names the limit.
+            return Err(StartMedicalCodingJobErrorModeled::ValidationException(
+                crate::state::invalid_request(crate::service::error_detail::text_over_limit_message(
+                    crate::state::MAX_MEDICAL_CODING_TEXT_CHARS,
+                )),
+            )
+            .into());
+        }
         if !encounter_context_within_its_members(input.encounter_context.as_ref()) {
             return Err(StartMedicalCodingJobErrorModeled::ValidationException(
                 crate::state::invalid_request(

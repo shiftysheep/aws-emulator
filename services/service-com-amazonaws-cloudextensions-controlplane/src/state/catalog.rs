@@ -311,6 +311,21 @@ fn semantic_version(version: &str) -> Option<::semver::Version> {
     ::semver::Version::parse(version).ok()
 }
 
+/// The `SemanticVersionSelector` that pins the MAJOR of `version` and leaves its minor and
+/// patch open — `1.x.x` for `1.0.0` — or `None` for text that is no semantic version at all.
+///
+/// The selector a profile entry created under no policy of its own is given: under the
+/// `AUTOMATIC` strategy a selector names the releases that are "eligible"
+/// (`VersionPolicy$versionSelector`), and the major of the release the entry resolved is the
+/// prefix that keeps it tracking every later release of that major. A selector is a version
+/// PREFIX, with every segment it leaves open spelled as the wildcard its own expression admits
+/// ([`VersionPrefix`]).
+#[must_use]
+pub fn major_version_selector(version: &str) -> Option<String> {
+    let version = semantic_version(version)?;
+    Some(format!("{}.x.x", version.major))
+}
+
 /// A `SemanticVersionSelector` as the version prefix it is: the segments it pins, with
 /// the rest left open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -381,8 +396,6 @@ const RELEASED_2026_05_20: i64 = 1_779_235_200_000;
 const RELEASED_2026_07_08: i64 = 1_783_468_800_000;
 /// `2026-09-01T00:00:00Z`, as epoch milliseconds.
 const RELEASED_2026_09_01: i64 = 1_788_220_800_000;
-/// `2026-10-14T00:00:00Z`, as epoch milliseconds.
-const RELEASED_2026_10_14: i64 = 1_791_936_000_000;
 /// `2026-06-03T00:00:00Z`, as epoch milliseconds.
 const RELEASED_2026_06_03: i64 = 1_780_444_800_000;
 /// `2026-11-02T00:00:00Z`, as epoch milliseconds.
@@ -565,29 +578,14 @@ pub(super) fn seeded_catalog() -> BTreeMap<String, Extension> {
                  operation only when the TTL is expired."
                     .to_string(),
             ),
-            versions: vec![
-                ExtensionVersion {
-                    version: "1.0.0".to_string(),
-                    overview: Some(PARAMETERSTORE_OVERVIEW.to_string()),
-                    documentation_link: Some(PARAMETERSTORE_DOCUMENTATION.to_string()),
-                    release_notes: Some("Initial version of extension".to_string()),
-                    released_at_millis: RELEASED_2026_05_20,
-                    configuration: Some(parameterstore_configuration()),
-                },
-                ExtensionVersion {
-                    version: "2.1.0".to_string(),
-                    overview: Some(PARAMETERSTORE_OVERVIEW.to_string()),
-                    documentation_link: Some(PARAMETERSTORE_DOCUMENTATION.to_string()),
-                    release_notes: Some(
-                        "Reads up to 10 parameters in one call to Parameter Store, and counts \
-                         cached errors against the cache size so a parameter that does not \
-                         exist is not read again on every request."
-                            .to_string(),
-                    ),
-                    released_at_millis: RELEASED_2026_10_14,
-                    configuration: Some(parameterstore_configuration()),
-                },
-            ],
+            versions: vec![ExtensionVersion {
+                version: "1.0.0".to_string(),
+                overview: Some(PARAMETERSTORE_OVERVIEW.to_string()),
+                documentation_link: Some(PARAMETERSTORE_DOCUMENTATION.to_string()),
+                release_notes: Some("Initial version of extension".to_string()),
+                released_at_millis: RELEASED_2026_05_20,
+                configuration: Some(parameterstore_configuration()),
+            }],
         },
         Extension {
             id: LOCALCACHE_EXTENSION.to_string(),

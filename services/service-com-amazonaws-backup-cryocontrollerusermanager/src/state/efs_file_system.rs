@@ -150,6 +150,47 @@ pub async fn captured_file_system(
     metadata
 }
 
+/// The tags Amazon EFS holds for the file system `resource_arn` names, for the recovery point a
+/// backup of it is about to store (`super::captured_resource_tags`).
+///
+/// Asked through that service's own read of a resource's tags — "lists all tags for a top-level
+/// EFS resource", whose `ResourceId` "specifies the EFS resource you want to retrieve tags for"
+/// (Amazon EFS's doc for `ListTagsForResource`) — rather than off a description, so the capture
+/// reads the tag set that service reports rather than a copy composed here. One page covers it:
+/// that read returns up to 100 tag objects by default and Amazon EFS publishes a quota of 50 tags
+/// per file system.
+///
+/// An empty map is "nothing was captured": a file system that service does not hold, and one
+/// carrying no tags, both leave the recovery point carrying only the tags the start put on it.
+///
+/// Asked with NO store guard held: it makes one in-process call and opens no socket.
+pub async fn captured_file_system_tags(
+    callback: &EmbeddedEmulator,
+    region: &str,
+    resource_arn: &str,
+) -> BTreeMap<String, String> {
+    let Some(file_system_id) = file_system_id_of(resource_arn) else {
+        return BTreeMap::new();
+    };
+    let listed = efs_client(callback, region)
+        .list_tags_for_resource()
+        .resource_id(file_system_id)
+        .send()
+        .await;
+    listed
+        .ok()
+        .map(|answer| {
+            answer
+                .tags
+                .unwrap_or_default()
+                .into_iter()
+                .map(|tag| (tag.key, tag.value))
+                .filter(|(key, _)| !key.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Perform the restore of an Amazon EFS recovery point: create the file system its metadata
 /// describes, in Amazon EFS itself, and answer what that came to.
 ///

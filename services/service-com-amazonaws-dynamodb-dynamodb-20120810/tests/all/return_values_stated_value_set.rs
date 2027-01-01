@@ -7,11 +7,15 @@
 //! the SERVICE words it, which is a property of the service's sentence and not of the model. The
 //! member a single-item write and a keyed update name the report they want under is one this
 //! service checks itself, and the clause that check states names the set
-//! `[ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]` — the spellings
+//! `[ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]` — the spellings
 //! `smithy_query(query="shape", shape="com.amazonaws.dynamodb#ReturnValue")` declares
 //! (`NONE ALL_OLD UPDATED_OLD ALL_NEW UPDATED_NEW`), read out with the value that reports nothing
-//! LAST rather than first. A value the set does not list — a declared spelling in another case, a
-//! prefix of one, one with a trailing space — is refused by that very sentence.
+//! LAST rather than first and the value that reports the updated attributes spelled the way the
+//! SERVICE's own sentence spells it (`UPDATE_NEW`) rather than the way the member declares it. A
+//! value the set does not list — a declared spelling in another case, a prefix of one, one with a
+//! trailing space — is refused by that very sentence, and so is the listed spelling the enum does
+//! not declare: what the sentence names is the set the service PRINTS, not the set the API
+//! accepts.
 //!
 //! The rows differ along what the rule generalises over: WHICH operation carries the member (a
 //! single-item put, a single-item delete, a keyed update) and HOW the value sits outside the
@@ -34,7 +38,7 @@ const TABLE: &str = "ReturnValuesStatedSet";
 /// The clause this service's own check of the member states: the requirement alone, over the
 /// set that check names.
 const CLAUSE: &str = "Failed to satisfy constraint: Member must satisfy enum value set: \
-                      [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]";
+                      [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]";
 
 /// The operations that carry the member, each with a well-formed request for `TABLE` so the only
 /// thing a row can be refused for is the value it names the member with.
@@ -65,7 +69,7 @@ async fn a_value_outside_the_declared_enum_is_refused_over_the_set_the_service_s
     let expected = validation_envelope(&[CLAUSE.to_string()]);
 
     for (case, value) in [
-        ("a declared value with one letter missing", "UPDATE_NEW"),
+        ("the listed spelling the enum does not declare", "UPDATE_NEW"),
         ("a declared value in another case", "updated_new"),
         ("a prefix of a declared value", "UPDATED"),
         ("a declared value with trailing space", "ALL_NEW "),
@@ -88,9 +92,10 @@ async fn a_value_outside_the_declared_enum_is_refused_over_the_set_the_service_s
     }
 }
 
-/// RULE: the set the clause states names every spelling the enum declares, so each of them is
-/// SERVED by the keyed update that admits all five declared values, and reports what that value
-/// asks for, as do the two a single-item write admits.
+/// RULE: the set the clause states is the service's own wording, so each spelling the member's
+/// enum DECLARES is served by the keyed update that admits all five declared values, and reports
+/// what that value asks for, as do the two a single-item write admits — the one the clause lists
+/// instead of a declared spelling is refused by the test above.
 ///
 /// Each row gets an ITEM of its own, seeded with the same pre-image, so no row reads what another
 /// wrote and the report asserted is the one that row's own value asks for.

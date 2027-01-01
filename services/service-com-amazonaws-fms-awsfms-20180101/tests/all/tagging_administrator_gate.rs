@@ -365,9 +365,8 @@ async fn tags_written_with_no_association_are_read_back_and_removed() {
 }
 
 /// A refused tagging call writes NOTHING: after every malformed and every
-/// naming-nothing row has been refused, the stored resources carry no tags, the
-/// ARN-keyed tag index holds no entry, and the ARNs that named nothing still
-/// name nothing.
+/// naming-nothing row has been refused, the stored resources carry no tags and
+/// the ARNs that named nothing still name nothing.
 #[tokio::test]
 async fn a_refused_tagging_call_leaves_no_tag_state_behind() {
     let protocols_arn = state::protocols_list_arn(REGION, PROTOCOLS_LIST_ID);
@@ -391,11 +390,6 @@ async fn a_refused_tagging_call_leaves_no_tag_state_behind() {
                 "a refused tagging call must leave {arn:?} carrying no tags, got {held:?}"
             );
         }
-        assert!(
-            store.tags_by_arn.is_empty(),
-            "a refused tagging call must write no tag index entry, got {:?}",
-            store.tags_by_arn
-        );
     });
 
     for arn in [&protocols_arn, &apps_arn] {

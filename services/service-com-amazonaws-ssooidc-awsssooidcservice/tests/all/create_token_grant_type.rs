@@ -2,15 +2,16 @@
 
 //! `CreateToken`'s `grantType`, end to end over the wire.
 //!
-//! RULE: `CreateToken` serves exactly the three grants its model enumerates, and a
-//! `grantType` carrying any other value names no grant flow of the endpoint at all —
-//! which is the condition the model declares `UnsupportedGrantTypeException` for
-//! ("indicates that the grant type in the request is not supported by the service"), so
-//! the request is refused as that: HTTP 400, `UnsupportedGrantTypeException`, OAuth
-//! `error` `unsupported_grant_type`, and the fixed text of that class, whatever grant
-//! types the presenting client registered, whatever credential it presented and
-//! whatever the rejected value looks like, while each of the three served grants keeps
-//! flowing to grant resolution and gets its own modeled refusal (or a token).
+//! RULE: `CreateToken` matches `grantType` EXACTLY against the three grants it serves,
+//! and a value outside them names no grant flow of the endpoint at all — the request
+//! asks for something this endpoint does not do, so it is refused as the malformed
+//! request it is: HTTP 400, `InvalidRequestException`, OAuth `error` `invalid_request`
+//! and the fixed text of that class, whatever grant types the presenting client
+//! registered, whatever credential it presented and whatever the rejected value looks
+//! like. The device-code and refresh-token grants keep flowing to grant resolution and
+//! get their own modeled refusal (or a token), while the authorization-code grant —
+//! whose codes are minted at an authorization endpoint this API does not serve — is
+//! refused as that same malformed request before any code or credential is read.
 //!
 //! Every case drives the service through the router the production emulator serves,
 //! using the harness the device-flow suite beside this file builds.
@@ -18,15 +19,14 @@
 use serde_json::{json, Value};
 
 use ssooidc::state::{
-    DESCRIPTION_AUTHORIZATION_CODE_REQUIRED, DESCRIPTION_DEVICE_CODE_REQUIRED,
-    DESCRIPTION_INVALID_AUTHORIZATION_CODE, DESCRIPTION_INVALID_DEVICE_CODE,
-    DESCRIPTION_INVALID_REFRESH_TOKEN, DESCRIPTION_UNSUPPORTED_GRANT_TYPE,
+    DESCRIPTION_DEVICE_CODE_REQUIRED, DESCRIPTION_INVALID_DEVICE_CODE,
+    DESCRIPTION_INVALID_REFRESH_TOKEN, DESCRIPTION_INVALID_REQUEST,
     GRANT_TYPE_AUTHORIZATION_CODE, GRANT_TYPE_DEVICE_CODE, GRANT_TYPE_REFRESH_TOKEN,
 };
 use service_com_amazonaws_ssooidc_awsssooidcservice as ssooidc;
 
 use crate::device_authorization_flow::{
-    assert_failure, device_flow_token, error_shape, text, Emulator, REGION,
+    assert_error_shape, assert_failure, device_flow_token, text, Emulator, REGION,
 };
 
 /// The route `CreateToken` is bound to.
@@ -94,9 +94,9 @@ fn unserved_grant_types() -> Vec<Unserved> {
 }
 
 /// Assert the whole refusal of one out-of-enum `grantType`: the status, the modeled
-/// shape named by both the body and the error-type header, the OAuth `error` code,
-/// the fixed text, and that the rejected value is not echoed back.
-async fn assert_unsupported_grant_type(emulator: &Emulator, case: &str, body: &Value) {
+/// shape the error-type header names, the OAuth `error` code, the fixed text, and that
+/// the rejected value is not echoed back.
+async fn assert_unserved_grant_type(emulator: &Emulator, case: &str, body: &Value) {
     let (status, error_type, response) = emulator
         .post_with_error_type(TOKEN_PATH, REGION, body)
         .await;
@@ -104,27 +104,14 @@ async fn assert_unsupported_grant_type(emulator: &Emulator, case: &str, body: &V
         status, 400,
         "case {case:?}: expected HTTP 400, got {status} with {response}"
     );
-    assert!(
-        error_shape(&response).contains("UnsupportedGrantTypeException"),
-        "case {case:?}: expected the UnsupportedGrantTypeException shape, got {response}"
-    );
-    assert!(
-        error_type
-            .as_deref()
-            .is_some_and(|named| named.contains("UnsupportedGrantTypeException")),
-        "case {case:?}: expected the UnsupportedGrantTypeException error-type header, \
-         got {error_type:?}"
-    );
+    assert_error_shape(case, error_type.as_deref(), "InvalidRequestException");
     assert_eq!(
         (
             response["error"].as_str(),
             response["error_description"].as_str(),
         ),
-        (
-            Some("unsupported_grant_type"),
-            Some(DESCRIPTION_UNSUPPORTED_GRANT_TYPE)
-        ),
-        "case {case:?}: expected the fixed unsupported-grant-type refusal, got {response}"
+        (Some("invalid_request"), Some(DESCRIPTION_INVALID_REQUEST)),
+        "case {case:?}: expected the fixed invalid-request refusal, got {response}"
     );
     let rejected = body["grantType"].as_str().unwrap_or_default();
     assert!(
@@ -138,10 +125,10 @@ async fn assert_unsupported_grant_type(emulator: &Emulator, case: &str, body: &V
 }
 
 /// RULE (above): a `grantType` outside the three `CreateToken` serves is refused as the
-/// unsupported grant type it is, whatever grant types the client registered. The table
+/// malformed request it is, whatever grant types the client registered. The table
 /// spans the unserved values; the registrations span what the client itself registered.
 #[tokio::test]
-async fn create_token_refuses_an_unserved_grant_type_as_an_unsupported_grant_type() {
+async fn create_token_refuses_an_unserved_grant_type_as_a_malformed_request() {
     let emulator = Emulator::new();
 
     // What the presenting client registered must make no difference: one client
@@ -170,7 +157,7 @@ async fn create_token_refuses_an_unserved_grant_type_as_an_unsupported_grant_typ
         let (client_id, client_secret) = emulator.registered_client(extra).await;
         for Unserved { case, grant_type } in unserved_grant_types() {
             let case = format!("{case} presented by {registration}");
-            assert_unsupported_grant_type(
+            assert_unserved_grant_type(
                 &emulator,
                 &case,
                 &json!({
@@ -244,7 +231,7 @@ async fn an_unserved_grant_type_is_refused_whatever_else_the_request_carries() {
     ];
 
     for (case, body) in rows {
-        assert_unsupported_grant_type(&emulator, case, &body).await;
+        assert_unserved_grant_type(&emulator, case, &body).await;
     }
 
     // The live refresh token was not spent by any of the refused requests: the
@@ -263,10 +250,113 @@ async fn an_unserved_grant_type_is_refused_whatever_else_the_request_carries() {
     );
 }
 
-/// RULE (above): the three served grants keep flowing to grant resolution — each one
-/// is answered from the state it resolves to, not from the grant-type check, so a
-/// served grant presented with nothing stored is an invalid grant and one presented
-/// without its member is the malformed request naming that member.
+/// RULE (above): the authorization-code grant is refused BEFORE the credential and the
+/// code are read — no endpoint of this API mints an authorization code, so the grant is
+/// unusable here for every client — and the same credentials still reach grant resolution
+/// on a grant this endpoint does serve, which pins the ordering. The rows span the
+/// credential presented (a registration's own pair, the same id with a malformed secret,
+/// and a `clientId` no registration carries) and what the request carries beside the grant
+/// (a code with a redirect URI and an RFC 7636 code verifier, and nothing at all).
+#[tokio::test]
+async fn the_authorization_code_grant_is_refused_before_the_credential_and_the_code() {
+    let emulator = Emulator::new();
+    let (client_id, client_secret) = emulator.registered_client(json!({})).await;
+
+    // (case, the clientId, the clientSecret)
+    let credentials: Vec<(&str, String, String)> = vec![
+        (
+            "a registration presenting its own secret",
+            client_id.clone(),
+            client_secret.clone(),
+        ),
+        (
+            "the same registration presenting a malformed secret",
+            client_id.clone(),
+            "not-this-registrations-secret".to_string(),
+        ),
+        (
+            "a clientId that was never registered",
+            "a-client-id-no-registration-carries".to_string(),
+            "a-secret-no-registration-was-minted".to_string(),
+        ),
+    ];
+    // (case, what the request carries beside the grant)
+    let carried: Vec<(&str, Value)> = vec![
+        (
+            "a code, a redirectUri and a codeVerifier",
+            json!({
+                "code": "5baa61e4c9b93f3f0682250b6cf8331b",
+                "redirectUri": "https://example.com/callback",
+                "codeVerifier": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+            }),
+        ),
+        ("no code at all", json!({})),
+        ("an empty code", json!({"code": ""})),
+    ];
+
+    for (credential_case, id, secret) in &credentials {
+        for (carried_case, members) in &carried {
+            let case = format!("{credential_case} with {carried_case}");
+            let mut body = json!({
+                "clientId": id,
+                "clientSecret": secret,
+                "grantType": GRANT_TYPE_AUTHORIZATION_CODE,
+            });
+            for (member, value) in members.as_object().cloned().unwrap_or_default() {
+                body[member] = value;
+            }
+            let (status, error_type, response) = emulator
+                .post_with_error_type(TOKEN_PATH, REGION, &body)
+                .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} with {response}"
+            );
+            assert_error_shape(&case, error_type.as_deref(), "InvalidRequestException");
+            assert_eq!(
+                (
+                    response["error"].as_str(),
+                    response["error_description"].as_str(),
+                ),
+                (Some("invalid_request"), Some(DESCRIPTION_INVALID_REQUEST)),
+                "case {case:?}: expected the fixed invalid-request refusal, got {response}"
+            );
+        }
+    }
+
+    // The same credentials are not broken: the device-code grant of the registered pair
+    // reaches device-code lookup, so the refusal above is the GRANT's and not the
+    // credential's.
+    let (status, refused) = emulator
+        .create_token(&json!({
+            "clientId": client_id,
+            "clientSecret": client_secret,
+            "grantType": GRANT_TYPE_DEVICE_CODE,
+            "deviceCode": "a-device-code-nothing-issued",
+        }))
+        .await;
+    assert_failure(
+        "the device-code grant of the same credentials",
+        status,
+        &refused,
+        400,
+        "InvalidGrantException",
+        "invalid_grant",
+    );
+    assert_eq!(
+        refused["error_description"].as_str(),
+        Some(DESCRIPTION_INVALID_DEVICE_CODE),
+        "case \"the device-code grant of the same credentials\": expected the device-code \
+         refusal, got {refused}"
+    );
+}
+
+/// RULE (above): the two grants built on a record this service issues keep flowing to
+/// grant resolution — each one is answered from the state it resolves to, not from the
+/// grant-type check, so a served grant presented with nothing stored is an invalid grant
+/// and one presented without its member is the malformed request naming that member —
+/// while the authorization-code grant, which this API mints no code for, is refused as
+/// the malformed request it is however it is presented.
 #[tokio::test]
 async fn every_served_grant_type_still_reaches_grant_resolution() {
     let emulator = Emulator::new();
@@ -306,7 +396,7 @@ async fn every_served_grant_type_still_reaches_grant_resolution() {
             json!({"grantType": GRANT_TYPE_AUTHORIZATION_CODE}),
             "InvalidRequestException",
             "invalid_request",
-            DESCRIPTION_AUTHORIZATION_CODE_REQUIRED,
+            DESCRIPTION_INVALID_REQUEST,
         ),
         (
             "the authorization-code grant with a fabricated code",
@@ -314,9 +404,9 @@ async fn every_served_grant_type_still_reaches_grant_resolution() {
                 "grantType": GRANT_TYPE_AUTHORIZATION_CODE,
                 "code": "aGVsbG8td29ybGQ",
             }),
-            "InvalidGrantException",
-            "invalid_grant",
-            DESCRIPTION_INVALID_AUTHORIZATION_CODE,
+            "InvalidRequestException",
+            "invalid_request",
+            DESCRIPTION_INVALID_REQUEST,
         ),
     ];
 

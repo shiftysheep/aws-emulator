@@ -11,7 +11,8 @@
 //!    time, so a step that cannot be applied — a member of a value that is not an object
 //!    or that does not carry that member, an index of a value that is not an array or
 //!    that the array does not reach — fails with `States.ReferencePathConflict` and the
-//!    conflict's own sentence, naming the step and the document it was applied to;
+//!    conflict's own sentence, naming the step and the WHOLE document the path was
+//!    applied to, whichever step of it failed;
 //! 2. the state's own error handling is matched against the error the state REPORTED:
 //!    the first `Retry` entry naming it decides, and `Catch` is consulted only once no
 //!    retrier has an attempt left, the FIRST matching catcher taking the failure over.
@@ -78,18 +79,19 @@ fn detail(answered: &Value, member: &str) -> Option<i64> {
 // ---------------------------------------------------------------------------
 
 /// One row of the reference-path table: the `ItemsPath` the `Map` state reads its items
-/// through, the input it reads it against, and the step the path could not apply with the
-/// document it was applied to — `None` where every step applies.
+/// through, the input it reads it against, and the step the path could not apply —
+/// `None` where every step applies.
 struct PathRow {
     case: &'static str,
     items_path: &'static str,
     input: &'static str,
-    conflict: Option<(&'static str, &'static str)>,
+    conflict: Option<&'static str>,
 }
 
 /// RULE 1: every step of a reference path is APPLIED to the value it reaches, so one that
 /// names no place in that value is the conflict `States.ReferencePathConflict` reports,
-/// naming the step and the document.
+/// naming the step and the document the path was applied to — the state's input WHOLE,
+/// and never the sub-document the traversal had narrowed to by the step that failed.
 ///
 /// The rows differ along what the rule generalises over: WHICH step fails (a member, an
 /// index), WHY it fails (the value is of the wrong kind, or does not carry the place), the
@@ -103,43 +105,43 @@ async fn a_reference_path_step_that_names_no_place_is_the_conflict_it_is() {
             case: "a member the object it applies to does not carry",
             items_path: "$.v",
             input: r#"{"xs": [{"v": 1}, {"v": 2}]}"#,
-            conflict: Some(("v", r#"{"xs": [{"v": 1}, {"v": 2}]}"#)),
+            conflict: Some("v"),
         },
         PathRow {
             case: "the same member written in its bracket form",
             items_path: "$['v']",
             input: r#"{"xs":[1]}"#,
-            conflict: Some(("v", r#"{"xs":[1]}"#)),
+            conflict: Some("v"),
         },
         PathRow {
             case: "a member applied to a value that is not an object",
             items_path: "$.v",
             input: r#""just text""#,
-            conflict: Some(("v", r#""just text""#)),
+            conflict: Some("v"),
         },
         PathRow {
             case: "a SECOND member the nested object does not carry",
             items_path: "$.batch.items",
             input: r#"{"batch":{"other":[1]}}"#,
-            conflict: Some(("items", r#"{"other":[1]}"#)),
+            conflict: Some("items"),
         },
         PathRow {
             case: "a second member applied to a number",
             items_path: "$.batch.items",
             input: r#"{"batch":7}"#,
-            conflict: Some(("items", "7")),
+            conflict: Some("items"),
         },
         PathRow {
             case: "an index past the end of the array it applies to",
             items_path: "$.items[3]",
             input: r#"{"items":[1,2]}"#,
-            conflict: Some(("3", "[1,2]")),
+            conflict: Some("3"),
         },
         PathRow {
             case: "an index applied to a value that is not an array",
             items_path: "$.items[0]",
             input: r#"{"items":{"a":1}}"#,
-            conflict: Some(("0", r#"{"a":1}"#)),
+            conflict: Some("0"),
         },
         // The control: every step applies and names a place the document carries.
         PathRow {
@@ -175,7 +177,7 @@ async fn a_reference_path_step_that_names_no_place_is_the_conflict_it_is() {
         let answered = emulator.ok("TestState", &body).await;
 
         match conflict {
-            Some((step, applied_to)) => {
+            Some(step) => {
                 assert_eq!(
                     (
                         answered.get("status").and_then(Value::as_str),
@@ -184,7 +186,9 @@ async fn a_reference_path_step_that_names_no_place_is_the_conflict_it_is() {
                     (Some("FAILED"), Some(CONFLICT)),
                     "case {case:?}: expected FAILED with {CONFLICT}, got {answered:?}"
                 );
-                let expected = format!("Unable to apply step \"{step}\" to input {applied_to}");
+                // The document the cause names is the one the path was applied to, as the
+                // request wrote it — not the value the failing step was reached at.
+                let expected = format!("Unable to apply step \"{step}\" to input {input}");
                 let cause = string(&answered, "cause");
                 assert_eq!(
                     cause, expected,

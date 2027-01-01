@@ -407,20 +407,12 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         }
         // The drain a `DeleteExpressGatewayService` started: "After all tasks stop, the
         // service and infrastructure are permanently removed", so once the drain is due the
-        // service is INACTIVE — whether or not anybody called to look. The record is KEPT at
-        // that terminal status, exactly as a service deleted through `DeleteService` is
-        // ([`EXPRESS_GATEWAY_INACTIVE`]), so the caller waiting for the delete to finish reads
-        // it; the ECS service behind it reaches its own terminal status on the same clock.
-        for service in self.express_gateway_services.values_mut() {
-            if service.removal_due_at.is_some_and(|due| due <= now) {
-                service.removal_due_at = None;
-                service.status_code = EXPRESS_GATEWAY_INACTIVE.to_string();
-                // A service that keeps nothing running publishes no entry point, and the
-                // configurations it was running are no longer active.
-                service.configurations.clear();
-                service.ingress_paths.clear();
-            }
-        }
+        // record is GONE — whether or not anybody called to look — and the `serviceArn` it
+        // was addressed by resolves to nothing from that instant, exactly as one that was
+        // never created does. The ECS service behind it reaches its own terminal status on
+        // the same clock, and is the one `DescribeServices` still reports.
+        self.express_gateway_services
+            .retain(|_, service| service.removal_due_at.is_none_or(|due| due > now));
         // The update an `UpdateGateway` accepted: once it is due the change has been applied to
         // the load balancers the gateway manages, whether or not anybody called to look, so the
         // gateway reports the update complete (see [`super::gateways`]).
@@ -837,15 +829,13 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// and private IPv4 address are reported once it is in place
     /// ([`AttachmentRecord::report_allocated_interface`]).
     ///
-    /// `host` is the container instance the task is being placed on, and `None` for a task on
-    /// the infrastructure Amazon Web Services manages or one not placed anywhere yet: a host
-    /// of this account runs the agent that COMPLETES the attach, which is what Amazon ECS
-    /// leaves the attachment `ATTACHING` for ([`AGENT_ATTACH_WINDOW`]).
+    /// The attach takes the same documented steps whoever hosts the task: the container agent
+    /// on a host of this account ACKNOWLEDGES the last of them rather than being waited for
+    /// (see [`super::task_interfaces`]).
     pub fn mint_task_attachments(
         &mut self,
         network_mode: &str,
         configuration: Option<&NetworkConfiguration>,
-        host: Option<&str>,
         now: SystemTime,
     ) -> Vec<AttachmentRecord> {
         if network_mode != NETWORK_MODE_AWSVPC {
@@ -869,7 +859,6 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             status: ATTACHMENT_STATUS_PRECREATED.to_string(),
             details,
             next_status_due_at: Some(now + INTERFACE_STEP_SPAN),
-            awaits_agent_attach: host.is_some(),
             // The interface itself is created in Amazon VPC by the pass that runs with no
             // guard of this store held ([`super::awsvpc_interfaces`]), which is also where
             // its identity comes from.
@@ -1011,11 +1000,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         task.report_connected(now);
         // A task does not reach `PENDING` before the interface it was allocated is IN PLACE
         // ([`placement_schedule`]), and this report is what put it there: the move falls due
-        // at the instant of the REPORT rather than at the end of the window this emulator
-        // gives the agent to make it in ([`AGENT_ATTACH_WINDOW`]), because the task is no
-        // longer waiting for anything. Never before the one transition every placement takes,
-        // so the status the placement put the task in is still one a caller reading straight
-        // after that placement observes.
+        // at the instant of the REPORT rather than at the end of the attach the clock was
+        // taking, because the task is no longer waiting for anything. Never before the one
+        // transition every placement takes, so the status the placement put the task in is
+        // still one a caller reading straight after that placement observes.
         if task.interfaces_attached() {
             if let Some(due) = task.pending_due_at {
                 let placed = SystemTime::try_from(task.created_at)
@@ -2274,12 +2262,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 }
             }
             let placed_at = now + TRANSITION_SPAN;
-            // The attach this placement begins is completed by the agent of the host it was
-            // placed on, where it HAS one ([`AttachmentRecord::begin_attaching`]).
-            let agent_attaches = task.container_instance_arn.is_some();
             let mut attached_at: Option<SystemTime> = None;
             for attachment in &mut task.attachments {
-                attachment.begin_attaching(now, agent_attaches);
+                attachment.begin_attaching(now);
                 if let Some(at) = attachment.attached_due_at() {
                     attached_at = Some(attached_at.map_or(at, |seen: SystemTime| seen.max(at)));
                 }
@@ -4107,13 +4092,25 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         }
         let task_id = self.next_task_id();
         let task_arn = task_arn(region, &service.cluster_name, &task_id);
+        // WHICH subnet of the placement's own network configuration this task's interface goes
+        // in: the tasks of a service are balanced across the Availability Zones of the subnets
+        // it was given, so each further task goes into the zone holding the fewest of them
+        // ([`Self::zone_balanced_network_configuration`]). A placement with nothing to choose
+        // between runs under the configuration exactly as it was named.
+        let balanced = self.zone_balanced_network_configuration(
+            &service.cluster_name,
+            &group,
+            placement.network_configuration.as_ref(),
+        );
+        let network_configuration = balanced
+            .as_ref()
+            .or(placement.network_configuration.as_ref());
         // The interface an `awsvpc` task is allocated is allocated to EVERY task of it,
         // whoever places it, out of the network configuration the placement runs under —
         // for a service's task, the service's own.
         let attachments = self.mint_task_attachments(
             &definition.network_mode,
-            placement.network_configuration.as_ref(),
-            container_instance_arn.as_deref(),
+            network_configuration,
             now,
         );
         let schedule = placement_schedule(awaiting_capacity, &attachments, now);
@@ -4158,7 +4155,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         // resolved above — before anything of the task was minted.
         let availability_zone = self.task_availability_zone(
             container_instance_arn.as_deref(),
-            &configured_subnets(placement.network_configuration.as_ref()),
+            &configured_subnets(network_configuration),
         );
         // The HOST ports the containers of a task placed on a container instance are bound to,
         // recorded once the host is known ([`super::host_port_bindings`]).
@@ -4260,10 +4257,8 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // its scheduler placed carries none of its own.
             volume_configurations: Vec::new(),
             // The networking the placement runs under, which for a service's task is the
-            // service's own — the placement the image fetch is decided against.
-            awsvpc_configuration: placement
-                .network_configuration
-                .as_ref()
+            // service's own, with the subnet this task was balanced into named first.
+            awsvpc_configuration: network_configuration
                 .and_then(|configuration| configuration.awsvpc_configuration.clone()),
             // Whether the images this task's containers run can be fetched from that
             // placement is the launching call's to decide, with this store's guard

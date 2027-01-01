@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op TagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `TagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`TagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Associates the request's tags with the resource its `resourceARN` names, MERGING them
+//! with the tags that resource already carries: a key it already holds takes the request's
+//! value, and every other key it holds is left as it was. The resolution of the ARN, the
+//! tag set itself and the bound on how many tags one resource carries are [`crate::state::tags`],
+//! shared with `UntagResource` and `ListTagsForResource`.
 //!
 //! ## Shape of an operation
 //!
@@ -113,6 +110,24 @@ impl From<TagResourceErrorModeled> for TagResourceError {
     }
 }
 
+/// Lift an ARN that reaches no taggable resource onto this operation's own modelled errors.
+///
+/// The resolution lives in [`crate::state::tags`], shared with every tagging operation, so
+/// all three refuse the same ARN with the same sentence under the error each one's model
+/// declares.
+fn refusal(unreachable: crate::state::tags::UntaggableResource) -> TagResourceError {
+    let message = Some(unreachable.message().to_string());
+    match unreachable {
+        crate::state::tags::UntaggableResource::InvalidArn(_) => {
+            TagResourceErrorModeled::ArgumentException(ArgumentException { message })
+        }
+        crate::state::tags::UntaggableResource::NotFound(_) => {
+            TagResourceErrorModeled::NotFoundException(NotFoundException { message })
+        }
+    }
+    .into()
+}
+
 /// The `TagResource` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -149,18 +164,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `TagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(TagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("TagResource"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models no server error, and a store it cannot reach is a call
+            // that was "not successful" and may be retried — which is what
+            // `TagOperationException` reports.
+            return Err(TagResourceErrorModeled::TagOperationException(
+                TagOperationException {
+                    message: Some("the Device Farm state store is unavailable".to_string()),
+                    resource_name: Some(input.resource_arn.clone()),
+                },
+            )
+            .into());
+        };
+
+        let written = crate::state::tags::tag_set(input.tags);
+        let mut store = state.lock();
+        let held = store.tags_of(&input.resource_arn).map_err(refusal)?;
+
+        // A tag is identified by its key, so the resulting set is counted by key: rewriting
+        // a key the resource already holds needs no room for a new tag.
+        if crate::state::tags::resulting_tag_count(&held, &written) > crate::state::tags::TAG_QUOTA
+        {
+            return Err(TagResourceErrorModeled::TooManyTagsException(TooManyTagsException {
+                message: Some(crate::state::tags::too_many_tags_message()),
+                resource_name: Some(input.resource_arn.clone()),
+            })
+            .into());
+        }
+
+        store
+            .merge_tags(&input.resource_arn, written)
+            .map_err(refusal)?;
+
+        Ok(TagResourceOutput {})
     }
 }

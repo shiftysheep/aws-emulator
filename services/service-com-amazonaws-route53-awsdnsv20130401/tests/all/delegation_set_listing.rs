@@ -420,29 +420,33 @@ async fn a_marker_resumes_the_listing_after_the_set_it_names() {
         }
     }
 
-    // A marker this listing never issued still names the POSITION its value sorts at in the
-    // listing's own id order, so the page holds the sets past that position rather than a
-    // refusal. The rows differ in the FORM the marker departs from an issued one by.
+    // A marker this listing never issued names no reusable delegation set of it, so it
+    // identifies no page and is refused rather than served one taken from where its value
+    // sorts. The rows differ in the FORM the marker departs from an issued one by.
     for (case, marker) in [
         ("a marker no set id resembles", "not-a-marker"),
         ("an id-shaped value no set of the account holds", "NZZZZZZZZZZZZZZ"),
+        ("a value below every set id of the account", "A"),
     ] {
-        let page = list_sets(&router, &format!("?marker={marker}")).await;
+        let refused = list_sets(&router, &format!("?marker={marker}")).await;
         assert_eq!(
-            page.status, 200,
-            "case {case:?}: expected 200, got {} with body {}",
-            page.status, page.body
+            refused.status, 400,
+            "case {case:?}: expected 400, got {} with body {}",
+            refused.status, refused.body
         );
-        let past_the_marker: Vec<String> = all
-            .iter()
-            .filter(|id| bare_set_id(id) > marker)
-            .cloned()
-            .collect();
         assert_eq!(
-            listed_ids(&page),
-            past_the_marker,
-            "case {case:?}: the listing must hold the sets past the marker; body {}",
-            page.body
+            refused.error_code(),
+            "InvalidInput",
+            "case {case:?}: expected the modelled InvalidInput, got {:?}; body {}",
+            refused.error_code(),
+            refused.body
+        );
+        assert_eq!(
+            refused.first("Error/Message"),
+            Some("The specified marker is not valid."),
+            "case {case:?}: expected the fixed sentence for the class, got {:?}; body {}",
+            refused.first("Error/Message"),
+            refused.body
         );
     }
 }

@@ -430,6 +430,13 @@ const AURORA_CAPACITY_UNIT: &str = "ACUs";
 /// model_path="services/service-com-amazonaws-neptune-amazonrdsv19/smithy-model/com-amazonaws-neptune-amazonrdsv19.json")`).
 const NEPTUNE_CAPACITY_UNIT: &str = "NCUs";
 
+/// The capacity units the DOCUMENT engine's serverless form is measured in, as its own control
+/// plane publishes them: "the maximum number of Amazon DocumentDB capacity units (DCUs) for an
+/// instance in an Amazon DocumentDB Serverless cluster"
+/// (`::service_common::docdb_engine_catalog::SERVERLESS_CAPACITY_UNIT`, read from there rather
+/// than written here so both views of this one front door name the unit the same way).
+const DOCDB_CAPACITY_UNIT: &str = ::service_common::docdb_engine_catalog::SERVERLESS_CAPACITY_UNIT;
+
 /// Where the capacity window a platform version publishes for one engine comes from.
 ///
 /// `ServerlessV2FeaturesSupport` reports "any Aurora Serverless v2 properties or limits that
@@ -464,17 +471,18 @@ struct PlatformEngine {
 
 /// The cluster engines whose platform versions this report publishes, in the order it
 /// publishes them: the two Aurora engines this operation's `Engine` member names ("Valid
-/// Values: aurora-mysql, aurora-postgresql") and the GRAPH engine, whose own control plane —
-/// another view of this one front door (`src/service.rs`) — publishes the same report and
-/// whose serverless clusters this door creates, scales and reports a platform version for.
+/// Values: aurora-mysql, aurora-postgresql"), then the DOCUMENT engine and the GRAPH engine,
+/// whose own control planes — further views of this one front door (`src/service.rs`) —
+/// publish a report of their own and whose serverless clusters this door creates, scales and
+/// reports a platform version for.
 ///
 /// The report is GROUPED by engine in this order, so the order of the rows below is the
 /// order of the report's rows and the order its `Marker` walks.
 ///
-/// An engine runs on the platform exactly where its engine versions publish a serverless
-/// capacity window: the window is what a cluster of it is configured in, so an engine that
-/// publishes none runs no serverless capacity at all and this catalogue carries no platform
-/// version for it ([`catalogue`]).
+/// An engine runs on the platform exactly where it publishes a serverless capacity window: the
+/// window is what a cluster of it is configured in, so an engine that publishes none runs no
+/// serverless capacity at all and this catalogue carries no platform version for it
+/// ([`catalogue`]).
 const PLATFORM_ENGINES: &[PlatformEngine] = &[
     PlatformEngine {
         engine: "aurora-postgresql",
@@ -487,6 +495,11 @@ const PLATFORM_ENGINES: &[PlatformEngine] = &[
         capacity: PublishedCapacity::PerRelease,
     },
     PlatformEngine {
+        engine: ::service_common::docdb_engine_catalog::ENGINE,
+        capacity_unit: DOCDB_CAPACITY_UNIT,
+        capacity: PublishedCapacity::PerEngineVersion,
+    },
+    PlatformEngine {
         engine: crate::state::NEPTUNE_ENGINE,
         capacity_unit: NEPTUNE_CAPACITY_UNIT,
         capacity: PublishedCapacity::PerEngineVersion,
@@ -495,13 +508,23 @@ const PLATFORM_ENGINES: &[PlatformEngine] = &[
 
 /// The serverless capacity window `engine` itself publishes: the one its DEFAULT engine
 /// version reports in `ServerlessV2FeaturesSupport`
-/// (`crate::ops::describe_db_engine_versions`), and `None` for an engine whose versions
-/// publish none at all.
+/// (`crate::ops::describe_db_engine_versions`) for an engine of this door's own control plane,
+/// the window the engine's own catalog publishes for an engine of a sibling one, and `None` for
+/// an engine that publishes none at all.
 ///
-/// Read from that catalogue rather than written here so the engine-version report, this
-/// platform report and the gate a scaling configuration is held to cannot disagree about the
-/// window a cluster of the engine scales in.
+/// Read from the engine's own published facts rather than written here so the engine-version
+/// report, this platform report and the gate a scaling configuration is held to cannot disagree
+/// about the window a cluster of the engine scales in.
 fn engine_version_capacity(engine: &str) -> Option<(f64, f64)> {
+    // The DOCUMENT engine's window is published by its own control plane rather than by this
+    // door's engine-version catalogue — that catalogue carries the capability answers of this
+    // engine from the same shared place
+    // (`crate::ops::describe_db_engine_versions`, which reads
+    // `::service_common::docdb_engine_catalog`) — so it is read from there, and the two views
+    // of this one front door cannot publish different windows for one engine.
+    if engine.eq_ignore_ascii_case(::service_common::docdb_engine_catalog::ENGINE) {
+        return Some(::service_common::docdb_engine_catalog::SERVERLESS_CAPACITY_WINDOW);
+    }
     crate::ops::describe_db_engine_versions::resolve_version(engine, None)
         .ok()
         .flatten()

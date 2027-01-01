@@ -478,7 +478,7 @@ fn run_rows() -> Vec<Row> {
             ],
             success: 1,
             error: 1,
-            terminal_status: "PartiallyCompleted",
+            terminal_status: "Completed",
         },
         Row {
             case: "two records invoked through the Converse endpoint",
@@ -506,7 +506,7 @@ fn run_rows() -> Vec<Row> {
             lines: vec![record(Some("RECORD00001"), converse_input("hello"))],
             success: 0,
             error: 1,
-            terminal_status: "Failed",
+            terminal_status: "Completed",
         },
         Row {
             case: "three records embedded on an Amazon text-embedding model, one of which is \
@@ -523,7 +523,7 @@ fn run_rows() -> Vec<Row> {
             ],
             success: 2,
             error: 1,
-            terminal_status: "PartiallyCompleted",
+            terminal_status: "Completed",
         },
         Row {
             case: "two records embedded on another provider's text-embedding model, in that \
@@ -673,15 +673,29 @@ async fn a_job_that_has_begun_has_run_the_model_over_its_input_and_written_its_r
                 }
                 None => {
                     failed += 1;
-                    let message = result
-                        .get("error")
-                        .and_then(|error| error.get("errorMessage"))
-                        .and_then(Value::as_str);
+                    let null = Value::Null;
+                    let error = result.get("error").unwrap_or(&null);
+                    let message = error.get("errorMessage").and_then(Value::as_str);
                     assert!(
                         message.is_some_and(|message| !message.is_empty()),
                         "case {case:?}: result {position} carries no modelOutput, so it must \
                          say why, got {result:?}"
                     );
+                    // The refusal is reported as the inference plane itself refuses that
+                    // body: the client-error status, and neither a record a retry would
+                    // change nor one the job's timeout ran out on.
+                    for (member, expected) in [
+                        ("errorCode", json!(400)),
+                        ("retryable", json!(false)),
+                        ("expired", json!(false)),
+                    ] {
+                        assert_eq!(
+                            error.get(member),
+                            Some(&expected),
+                            "case {case:?}: result {position} must report {member} as \
+                             {expected}, got {result:?}"
+                        );
+                    }
                 }
             }
         }
@@ -709,11 +723,11 @@ async fn a_job_that_has_begun_has_run_the_model_over_its_input_and_written_its_r
             record.ended_at.is_some(),
             "case {case:?}: a job that has ended reports when it ended"
         );
-        let message_expected = row.success == 0;
-        assert_eq!(
-            record.message.is_some(),
-            message_expected,
-            "case {case:?}: a job no record of which was processed reports why, got {:?}",
+        assert!(
+            record.message.is_none(),
+            "case {case:?}: a job that ran to the end of its input did not fail, so it reports \
+             no failure message — why a record was refused is reported on that record, got \
+             {:?}",
             record.message
         );
     }

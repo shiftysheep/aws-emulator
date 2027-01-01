@@ -27,7 +27,10 @@
 //! A zone id read off the RESOURCE instead — an API's `regionalHostedZoneId`, an
 //! interface endpoint's `HostedZoneId` — fixes no domain and names no zone of
 //! this account, so there is nothing to hold a target against and every target it
-//! names is accepted.
+//! names is accepted. Such an id is still an IDENTIFIER, though: a hosted zone id is
+//! encoded rather than free text, so a value that decodes as no identifier at all names no
+//! zone of any of these kinds and is refused ahead of the rule above
+//! ([`alias_target_zone_id_problem`]).
 //!
 //! A target that names an ADDRESS rather than a name is held against the SERVICE
 //! whose resource answers there. A resource's endpoint in this emulator is
@@ -54,7 +57,10 @@
 //! Read from `smithy_query(query="doc",shape="AliasTarget",member="HostedZoneId")`
 //! and the same query for `DNSName`.
 
-use crate::state::{dns_name_address, name_is_in_zone, normalize_zone_id};
+use crate::state::{
+    decodes_as_a_hosted_zone_id, dns_name_address, invalid_hosted_zone_id_message, name_is_in_zone,
+    normalize_zone_id,
+};
 
 /// The target zones AWS publishes ONE id for, each with the domain the names of
 /// the resources it holds lie in and the signing name of the service those
@@ -237,6 +243,24 @@ pub fn published_target_zone_service(zone_id: &str) -> Option<&'static str> {
         .iter()
         .any(|(id, _)| id.eq_ignore_ascii_case(zone_id))
         .then_some(S3_WEBSITE_TARGET_ZONE_SERVICE)
+}
+
+/// Why the `HostedZoneId` of an alias target is no hosted zone identifier AT ALL, if it is
+/// not — the question that stands ahead of asking which zone it names.
+///
+/// `AliasTarget$HostedZoneId` names the hosted zone the target lives in, and a hosted zone id
+/// is an ENCODED identifier rather than free text: Route 53 decodes it back to the zone it
+/// stands for ([`decodes_as_a_hosted_zone_id`]), so a string that is no such encoding decodes
+/// to nothing and names no zone — of this account, of a service whose zone AWS publishes the
+/// id of, or of a resource the caller read the id off. The modelled `@length 0..32` of
+/// `ResourceId` bounds the FIELD and says nothing about the encoding, so a value inside it can
+/// still be no identifier.
+///
+/// Reported as one problem of the refused change batch, in the sentence this service words
+/// such a value with wherever it reaches it ([`invalid_hosted_zone_id_message`]).
+#[must_use]
+pub fn alias_target_zone_id_problem(zone_id: &str) -> Option<String> {
+    (!decodes_as_a_hosted_zone_id(zone_id)).then(|| invalid_hosted_zone_id_message(zone_id))
 }
 
 /// The problem a change that writes such an alias is refused with.

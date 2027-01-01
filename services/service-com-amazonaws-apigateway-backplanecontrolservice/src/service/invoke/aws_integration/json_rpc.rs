@@ -43,7 +43,7 @@ use crate::ops::types::GetIntegrationOutput;
 
 use super::super::{MethodRequest, UnservedIntegration};
 use super::{
-    integration_request_body, named_service, substituted, unanswered, Answered,
+    integration_request, named_service, substituted, unanswered, Answered,
     ACTION_FORM_PREFIX, APIGATEWAY_VENDOR,
 };
 
@@ -333,7 +333,11 @@ fn resolved(
             service = api.service_name,
         )));
     }
-    let body = integration_request_body(integration, call)?;
+    // The body is the whole integration request such a call carries: an AWS JSON api takes its
+    // operation in the target and its inputs in the document, so no header of the integration
+    // request decides anything about the call and nothing the template states about one is read
+    // here.
+    let body = integration_request(integration, call)?.body;
     Ok(Call {
         api,
         partition: arn.partition.to_string(),

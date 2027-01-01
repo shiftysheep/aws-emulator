@@ -259,6 +259,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::SessionIssuer::SoftwareTokenAssociation,
             now,
         );
+        // The session this call arrived on is CONSUMED by it: the setup it began is
+        // carried forward by the session handed out above — "the session ID from an
+        // `AssociateSoftwareToken` request" is what the verification of this key takes
+        // (`VerifySoftwareToken.Session` in this service's model) — so the value that
+        // started it begins no second enrolment, and a caller presenting it again is
+        // answered as the replay it is
+        // ([`crate::state::SESSION_ALREADY_USED_MESSAGE`], which this operation already
+        // words a spent session with). A call an access token authorized presents no
+        // session and spends none.
+        if let Some(presented) = input.session.as_deref() {
+            guard.end_session(presented);
+        }
 
         Ok(AssociateSoftwareTokenOutput {
             secret_code: Some(secret_code),

@@ -45,8 +45,8 @@
 use super::types::*;
 
 use crate::state::{
-    request_region, service_state, terminology_not_found, withdraw_terminology_files, WireRefusal,
-    TERMINOLOGY_METADATA_RESOURCE,
+    request_region, retire_key_grant, service_state, terminology_not_found,
+    withdraw_terminology_files, WireRefusal, TERMINOLOGY_METADATA_RESOURCE,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -167,6 +167,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The resource is gone, so nothing is served where its locations pointed.
         withdraw_terminology_files(ctx, &region, &removed).await;
+        // Nothing is left holding this service's authorization on the customer
+        // managed key the removed resource was sealed under.
+        if let Some(grant) = &removed.key_grant {
+            retire_key_grant(ctx, &region, grant).await;
+        }
         Ok(DeleteTerminologyOutput)
     }
 }

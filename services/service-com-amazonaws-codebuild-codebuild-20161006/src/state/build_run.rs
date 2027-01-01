@@ -60,6 +60,14 @@
 //! (`::service_common::posix_shell_session`), whatever form that command takes — and what it
 //! costs the CALLER is bounded too: the claims one pass may hold ([`UnhandedClaims`]) and the
 //! runs this process performs at once ([`super::build_queue`]).
+//!
+//! HOW LONG one run may take is bounded the same way, because a step of it is a call to another
+//! service and a build whose step never answers must still reach an outcome: a step that does not
+//! answer inside the time one takes established NOTHING and the run goes on without it
+//! ([`answered_within`]), and a whole run that does not answer inside the time one takes ends its
+//! build on the build's own `FAULT` ([`performed_run`]). Both are what keeps the claim a run holds
+//! ALWAYS resolved — a claim that is neither recorded nor given back is a build every later reader
+//! reports `IN_PROGRESS`, in its `QUEUED` phase, for the rest of this emulator's life.
 
 use ::std::time::Duration;
 
@@ -77,6 +85,103 @@ use crate::ops::types::{Build, BuildArtifacts, PhaseContext, ProjectArtifacts};
 const RUN_DID_NOT_ANSWER_MESSAGE: &str =
     "The build environment stopped answering, so no outcome of this build's commands was \
      recorded";
+
+/// How long ONE STEP of a build's run may take to answer before the run goes on without it.
+///
+/// Every step of a run that is not the build's own commands is a call to another service of this
+/// emulator, answered in process: it costs microseconds, so this is orders of magnitude above
+/// what any of them takes and bounds only a step that is not answering AT ALL. What a step that
+/// does not answer established is nothing — which is exactly what each of the steps bounded by it
+/// reads a silent answer as anyway — so the run goes on rather than resting on that step for the
+/// rest of the emulator's life.
+const STEP_ANSWER_CEILING: Duration = Duration::from_secs(5);
+
+/// How long ONE WHOLE RUN may take to answer before the build it belongs to is ENDED on the
+/// build's own `FAULT` ([`RUN_DID_NOT_ANSWER_MESSAGE`]).
+///
+/// It is not a timeout on the build — a build's own wait is its `timeoutInMinutes`, which
+/// [`super::buildspec`] enforces on the build's own clock. It is the bound that makes the claim a
+/// run holds ALWAYS resolved: a run this service cannot carry through ends the build on a terminal
+/// `StatusType` rather than leaving the record as it was, which is a build every later reader
+/// reports `IN_PROGRESS` in its `QUEUED` phase for ever.
+///
+/// So it is set FAR above what a run costs rather than close to it: every step of a run that
+/// reaches another service is bounded on its own ([`STEP_ANSWER_CEILING`]), which leaves this one
+/// catching in-process work that is not finishing at all — and a run that is merely SLOW, on a
+/// host running this emulator beside everything else, must still reach the outcome its commands
+/// came to rather than the service's own fault. The heaviest run of this workspace, a build that
+/// composes and pushes a container image, answers in well under a second.
+const RUN_ANSWER_CEILING: Duration = Duration::from_secs(120);
+
+/// What `step` of the run of `build_id` answered, or `None` when it did not answer inside
+/// [`STEP_ANSWER_CEILING`].
+///
+/// `step` names the step for an operator reading the log, and `build_id` the build it belongs to —
+/// `None` for a step that is about every build a pass touched rather than one of them. Neither is
+/// part of what a build reports.
+async fn answered_within<T>(
+    step: &'static str,
+    build_id: Option<&str>,
+    work: impl ::std::future::Future<Output = T>,
+) -> Option<T> {
+    match ::tokio::time::timeout(STEP_ANSWER_CEILING, work).await {
+        Ok(answer) => Some(answer),
+        Err(_elapsed) => {
+            ::tracing::warn!(
+                step,
+                build = ?build_id,
+                seconds = STEP_ANSWER_CEILING.as_secs(),
+                "a step of a build's run did not answer inside the time one takes, so the build \
+                 goes on without what it would have established"
+            );
+            None
+        }
+    }
+}
+
+/// What to record for the run of `build_id` once `performing` answers, and the build's own `FAULT`
+/// when it does not answer inside [`RUN_ANSWER_CEILING`].
+///
+/// Split out of [`performed_run`] so the rule it carries — a claimed run is recorded whether or
+/// not the run answers — is decided in one place, over any future, and can be driven on a clock a
+/// test holds.
+async fn recorded_within(
+    build_id: &str,
+    start_millis: i64,
+    due_millis: i64,
+    performing: impl ::std::future::Future<Output = RecordedRun>,
+) -> RecordedRun {
+    match ::tokio::time::timeout(RUN_ANSWER_CEILING, performing).await {
+        Ok(recorded) => recorded,
+        // The run is still not answering once the time one takes has passed: it is given up on
+        // here, so the build reaches its outcome rather than holding a claim for ever.
+        Err(_elapsed) => {
+            ::tracing::warn!(
+                build = %build_id,
+                seconds = RUN_ANSWER_CEILING.as_secs(),
+                "a build's run did not answer inside the time one takes, so the build is ended \
+                 on its own fault"
+            );
+            run_that_did_not_answer(start_millis, due_millis)
+        }
+    }
+}
+
+/// What to record for a build whose run answered NOTHING: the build's own `FAULT`, as the phase
+/// that provisions it states the condition ([`RUN_DID_NOT_ANSWER_MESSAGE`]).
+///
+/// Nothing of such a build is claimed to have happened: it reports no artifacts, no cache, no
+/// report run and no log object.
+fn run_that_did_not_answer(start_millis: i64, due_millis: i64) -> RecordedRun {
+    RecordedRun {
+        run: super::run_faulted(start_millis, due_millis, RUN_DID_NOT_ANSWER_MESSAGE),
+        artifacts: None,
+        secondary_artifacts: Vec::new(),
+        cache_saved_millis: None,
+        reports: Vec::new(),
+        log_object: None,
+    }
+}
 
 /// How many of these background settles ONE STORE has performed at once.
 ///
@@ -342,8 +447,14 @@ pub async fn settle_due_builds<Eng: Send + Sync + 'static>(
                     // whose caller went away is metered and published exactly as one whose
                     // caller waited ([`super::build_metrics`], [`super::build_events`]).
                     super::build_metrics::publish_completed_builds(&*engine, &completed);
-                    super::build_events::publish_build_state_changes(&callback, &state, &region)
-                        .await;
+                    let _ = answered_within(
+                        "build-state-change-events",
+                        Some(run.id.as_str()),
+                        super::build_events::publish_build_state_changes(
+                            &callback, &state, &region,
+                        ),
+                    )
+                    .await;
                 }
             })
         })
@@ -354,6 +465,19 @@ pub async fn settle_due_builds<Eng: Send + Sync + 'static>(
     for performed in performing {
         let _ = performed.await;
     }
+    // The AUTOMATIC RETRIES this store owes: a build that has settled on `FAILED` under a
+    // project's auto-retry limit is retried by CodeBuild itself, so the retry is owed from
+    // the instant that build failed — materialised here, with the runs that could have
+    // failed one already recorded, so the retry is minted in the same pass the failure was
+    // ([`super::auto_retry`]). The build it mints is owed its own run, which the next pass
+    // over this store performs.
+    let retried = state.lock().start_due_auto_retries(region, now_millis());
+    if !retried.is_empty() {
+        ::tracing::debug!(
+            retries = retried.len(),
+            "this account's failed builds were retried under their projects' auto-retry limits"
+        );
+    }
     // The interface of every build the runs above FINISHED is torn down here, before this call
     // answers: a build that has finished runs nothing in its VPC any more, so a client that
     // polled the build until it was done and then takes its subnet and security groups down
@@ -362,8 +486,14 @@ pub async fn settle_due_builds<Eng: Send + Sync + 'static>(
     // Every build state change a concurrent call left unpublished goes onto the account's
     // default EventBridge bus, with this service's own store no longer held: a client that
     // gates on build state reads the events rather than the build record
-    // ([`super::build_events`]).    // the build record ([`super::build_events`]).
-    super::build_events::publish_build_state_changes(callback, state, region).await;
+    // ([`super::build_events`]).
+    let _ = answered_within(
+        "build-state-change-events",
+        // Every build this pass left unpublished, rather than one of them.
+        None,
+        super::build_events::publish_build_state_changes(callback, state, region),
+    )
+    .await;
 }
 
 /// How long the task that performs this store's due runs waits before each of its passes.
@@ -698,7 +828,8 @@ async fn deliver_log(
 
 
 /// What to record for one claimed build, WHATEVER its run came to: what the run answered
-/// ([`perform`]), and the build's own `FAULT` when the task performing it was LOST.
+/// ([`perform`]), and the build's own `FAULT` when the task performing it was LOST or did not
+/// answer inside [`RUN_ANSWER_CEILING`].
 ///
 /// Every claimed run is recorded, because a claim that is neither recorded nor given back is a
 /// build no reader can ever report an outcome for: the run is performed in a task of its OWN
@@ -713,7 +844,7 @@ async fn performed_run<Eng: Send + Sync + 'static>(
     claimed: &ClaimedRun,
     state: &::engine::ServiceState<ComAmazonawsCodebuildCodebuild20161006State>,
 ) -> RecordedRun {
-    let performing = ::tokio::spawn({
+    let mut performing = ::tokio::spawn({
         let callback = callback.clone();
         let engine = ::std::sync::Arc::clone(engine);
         let region = region.to_string();
@@ -721,32 +852,34 @@ async fn performed_run<Eng: Send + Sync + 'static>(
         let state = state.clone();
         async move { perform(&callback, &*engine, &region, &claimed, &state).await }
     });
-    match performing.await {
-        Ok(recorded) => recorded,
-        // The run answered nothing at all: the task performing it was lost, so this build has
-        // no account of itself to record, which is what its `FAULT` states.
-        Err(lost) => {
-            ::tracing::warn!(
-                build = %claimed.id,
-                %lost,
-                "a build's run answered nothing, so the build is ended on its own fault"
-            );
-            RecordedRun {
-                run: super::run_faulted(
-                    claimed.start_millis,
-                    claimed.due_millis,
-                    RUN_DID_NOT_ANSWER_MESSAGE,
-                ),
-                artifacts: None,
-                secondary_artifacts: Vec::new(),
-                // Nothing this build did is claimed, so nothing it would have produced is
-                // reported: no artifacts, no cache, no report run and no log object.
-                cache_saved_millis: None,
-                reports: Vec::new(),
-                log_object: None,
+    // The run answers inside the time one takes or it does not answer at all: a step this
+    // service cannot carry through must not leave the claim this run holds unresolved, which is
+    // the one state a build may never be left in.
+    let recorded = {
+        let id = claimed.id.as_str();
+        let start_millis = claimed.start_millis;
+        let due_millis = claimed.due_millis;
+        // What the TASK answered: the run, or the build's own `FAULT` for a task that was lost —
+        // its run answered nothing at all, so this build has no account of itself to record.
+        let answered = async {
+            match (&mut performing).await {
+                Ok(recorded) => recorded,
+                Err(lost) => {
+                    ::tracing::warn!(
+                        build = %id,
+                        %lost,
+                        "a build's run answered nothing, so the build is ended on its own fault"
+                    );
+                    run_that_did_not_answer(start_millis, due_millis)
+                }
             }
-        }
-    }
+        };
+        recorded_within(id, start_millis, due_millis, answered).await
+    };
+    // Nothing more is waited for from a run that was given up on; a task that has already
+    // answered is unaffected.
+    performing.abort();
+    recorded
 }
 
 /// Perform one claimed build's run: its input, its commands, and its output.
@@ -768,9 +901,21 @@ async fn perform<Eng: Send + Sync + 'static>(
     // build happens, because every later step reports what it did into it: a build whose role
     // does not let CodeBuild deliver there gets no environment at all — nothing runs, nothing
     // is delivered, and the phase that provisions it carries why.
-    if let Some(context) =
-        withheld_log_delivery(callback, region, &claimed.build, &claimed.id).await
-    {
+    //
+    // This step is a DECISION about a permission, so a silent answer is not read as a granted
+    // one: a decision that does not answer inside the time one takes leaves the service unable
+    // to establish whether this build may deliver at all, which is a build it cannot carry
+    // through rather than one it may run ([`run_that_did_not_answer`]).
+    let Some(withheld) = answered_within(
+        "log-delivery-permissions",
+        Some(claimed.id.as_str()),
+        withheld_log_delivery(callback, region, &claimed.build, &claimed.id),
+    )
+    .await
+    else {
+        return run_that_did_not_answer(claimed.start_millis, claimed.due_millis);
+    };
+    if let Some(context) = withheld {
         return RecordedRun {
             run: super::environment_failure(claimed.start_millis, claimed.due_millis, context),
             artifacts: None,
@@ -899,7 +1044,13 @@ async fn perform<Eng: Send + Sync + 'static>(
     );
     if claimed.cache_restorable {
         seed.files.extend(
-            build_cache::restore(callback, region, &cache, project_name, &cache_paths).await,
+            answered_within(
+                "cache-restore",
+                Some(claimed.id.as_str()),
+                build_cache::restore(callback, region, &cache, project_name, &cache_paths),
+            )
+            .await
+            .unwrap_or_default(),
         );
     }
 
@@ -995,7 +1146,12 @@ async fn perform<Eng: Send + Sync + 'static>(
             // by that very session rather than by the emulator itself.
             session: claimed.role_session.clone(),
         });
-    deliver_log(callback, region, &claimed.build, &records).await;
+    let _ = answered_within(
+        "log-delivery",
+        Some(claimed.id.as_str()),
+        deliver_log(callback, region, &claimed.build, &records),
+    )
+    .await;
     // The same log also goes to the BUCKET the build's log configuration names, when that
     // delivery is enabled: ONE compressed object at the configured location, written as the
     // build, which the build then addresses ([`super::build_log_object`]).
@@ -1004,10 +1160,13 @@ async fn perform<Eng: Send + Sync + 'static>(
         &claimed.id,
         claimed.build.encryption_key.as_deref(),
     ) {
-        Some(destination) => {
-            super::deliver_log_object(callback, region, &destination, &records, identity.as_ref())
-                .await
-        }
+        Some(destination) => answered_within(
+            "log-object-delivery",
+            Some(claimed.id.as_str()),
+            super::deliver_log_object(callback, region, &destination, &records, identity.as_ref()),
+        )
+        .await
+        .flatten(),
         None => None,
     };
 
@@ -1143,9 +1302,13 @@ async fn perform<Eng: Send + Sync + 'static>(
     // The cache the next build of this project restores is saved by the build that ran,
     // from the paths its own buildspec declared.
     let cached = match spec.as_ref().map(|spec| spec.cache_paths.clone()) {
-        Some(paths) if !paths.is_empty() => {
-            build_cache::save(callback, region, &cache, project_name, &paths, &produced).await
-        }
+        Some(paths) if !paths.is_empty() => answered_within(
+            "cache-save",
+            Some(claimed.id.as_str()),
+            build_cache::save(callback, region, &cache, project_name, &paths, &produced),
+        )
+        .await
+        .unwrap_or(false),
         _ => false,
     };
 
@@ -1156,5 +1319,171 @@ async fn perform<Eng: Send + Sync + 'static>(
         cache_saved_millis: cached.then_some(claimed.due_millis),
         reports,
         log_object,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Epoch millis a build of these tests was started at, and the instant its run became due
+    /// — one provisioning span later ([`super::super::BUILD_SETTLE_MILLIS`]).
+    const STARTED_MILLIS: i64 = 1_700_000_000_000;
+    /// See [`STARTED_MILLIS`].
+    const DUE_MILLIS: i64 = STARTED_MILLIS + super::super::BUILD_SETTLE_MILLIS;
+
+    /// What the rows below have their step answer with, so a step that answered can be told
+    /// from one that was given up on.
+    const ANSWER: &str = "answered";
+
+    /// RULE: a step of a build's run answers inside the time one takes, or it does not answer at
+    /// all — a step that is still silent at that point established NOTHING and the run goes on
+    /// without it, rather than resting on that step for the rest of the emulator's life.
+    ///
+    /// The rows differ along what the rule generalises over: how long the step takes to answer —
+    /// none at all, well inside the ceiling, a hair inside it, a hair past it, and never.
+    ///
+    /// The clock here is tokio's own, started PAUSED: every span below is virtual, so these rows
+    /// wait on no wall clock and take the same time on any host.
+    #[tokio::test(start_paused = true)]
+    async fn a_step_that_does_not_answer_inside_its_ceiling_establishes_nothing() {
+        // (case, how long the step takes to answer — `None` for a step that never answers)
+        let rows: [(&str, Option<Duration>); 5] = [
+            ("a step that answers at once", Some(Duration::ZERO)),
+            (
+                "a step that answers well inside the ceiling",
+                Some(Duration::from_millis(1)),
+            ),
+            (
+                "a step that answers a hair inside the ceiling",
+                Some(STEP_ANSWER_CEILING - Duration::from_millis(1)),
+            ),
+            (
+                "a step that answers a hair past the ceiling",
+                Some(STEP_ANSWER_CEILING + Duration::from_millis(1)),
+            ),
+            ("a step that never answers", None),
+        ];
+
+        for (case, answers_after) in rows {
+            let answered = answered_within("probe", Some("a-project:a-build"), async move {
+                match answers_after {
+                    Some(after) => ::tokio::time::sleep(after).await,
+                    None => ::std::future::pending::<()>().await,
+                }
+                ANSWER
+            })
+            .await;
+            let expected = match answers_after {
+                Some(after) if after < STEP_ANSWER_CEILING => Some(ANSWER),
+                _ => None,
+            };
+            assert_eq!(
+                answered, expected,
+                "case {case:?}: expected the step to be read as {expected:?}, got {answered:?}"
+            );
+        }
+    }
+
+    /// RULE: a claimed run that answered nothing is still RECORDED — the build ENDS on the one
+    /// `StatusType` value a build this service could not carry through reports
+    /// (`smithy_query(query="shape",shape="StatusType")`: SUCCEEDED, FAILED, FAULT, TIMED_OUT,
+    /// IN_PROGRESS, STOPPED), with the phase that provisions it carrying the condition, and
+    /// nothing the build would have produced is claimed.
+    #[test]
+    fn a_run_that_did_not_answer_ends_the_build_on_its_own_fault() {
+        let recorded = run_that_did_not_answer(STARTED_MILLIS, DUE_MILLIS);
+
+        assert_eq!(
+            recorded.run.status,
+            super::super::BUILD_STATUS_FAULT,
+            "a build whose run answered nothing ends on its own fault, got {:?}",
+            recorded.run.status
+        );
+        let carried: Vec<String> = recorded
+            .run
+            .phases
+            .iter()
+            .flat_map(|phase| phase.contexts.iter().flatten())
+            .filter_map(|context| context.message.clone())
+            .collect();
+        assert_eq!(
+            carried,
+            vec![RUN_DID_NOT_ANSWER_MESSAGE.to_string()],
+            "the phase that provisions the build carries why it ended, got {carried:?}"
+        );
+        let produced = (
+            recorded.artifacts.is_some(),
+            !recorded.secondary_artifacts.is_empty(),
+            recorded.cache_saved_millis.is_some(),
+            !recorded.reports.is_empty(),
+            recorded.log_object.is_some(),
+        );
+        assert_eq!(
+            produced,
+            (false, false, false, false, false),
+            "nothing of a build whose run answered nothing is claimed, got {produced:?}"
+        );
+    }
+
+    /// RULE: the claim a run holds is ALWAYS resolved — a run that answers inside the time one
+    /// takes is recorded as it answered, and one that does not answer at all is recorded as the
+    /// build's own `FAULT`, so no build rests in its `QUEUED` phase waiting for a run nothing
+    /// will ever record.
+    ///
+    /// The rows differ along what the rule generalises over: how long the run takes to answer —
+    /// none at all, well inside the ceiling, a hair inside it, a hair past it, and never.
+    ///
+    /// The clock is tokio's own, started PAUSED: every span below is virtual, so these rows wait
+    /// on no wall clock and take the same time on any host.
+    #[tokio::test(start_paused = true)]
+    async fn a_run_that_does_not_answer_inside_its_ceiling_ends_the_build() {
+        // (case, how long the run takes to answer — `None` for a run that never answers)
+        let rows: [(&str, Option<Duration>); 5] = [
+            ("a run that answers at once", Some(Duration::ZERO)),
+            (
+                "a run that answers well inside the ceiling",
+                Some(Duration::from_millis(1)),
+            ),
+            (
+                "a run that answers a hair inside the ceiling",
+                Some(RUN_ANSWER_CEILING - Duration::from_millis(1)),
+            ),
+            (
+                "a run that answers a hair past the ceiling",
+                Some(RUN_ANSWER_CEILING + Duration::from_millis(1)),
+            ),
+            ("a run that never answers", None),
+        ];
+
+        for (case, answers_after) in rows {
+            // What a run that DID answer came to: a status no ceiling produces, so the record
+            // this call returns says which of the two happened.
+            let answered_status = "SUCCEEDED";
+            let recorded = recorded_within(
+                "a-project:a-build",
+                STARTED_MILLIS,
+                DUE_MILLIS,
+                async move {
+                    match answers_after {
+                        Some(after) => ::tokio::time::sleep(after).await,
+                        None => ::std::future::pending::<()>().await,
+                    }
+                    let mut run = run_that_did_not_answer(STARTED_MILLIS, DUE_MILLIS);
+                    run.run.status = answered_status.to_string();
+                    run
+                },
+            )
+            .await;
+            let expected = match answers_after {
+                Some(after) if after < RUN_ANSWER_CEILING => answered_status,
+                _ => super::super::BUILD_STATUS_FAULT,
+            };
+            assert_eq!(
+                recorded.run.status, expected,
+                "case {case:?}: expected the build to be recorded {expected}, got {:?}",
+                recorded.run.status
+            );
+        }
     }
 }

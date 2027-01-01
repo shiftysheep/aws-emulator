@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartAssessment
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartAssessment`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartAssessment::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: starts one assessment run for a project — one record per control it covers, in
+//! progress until its outcome falls due — and answers the identifier the run was minted with. A
+//! run that named no control covers every leaf control of the framework version. What the run
+//! scores, and the remediation tasks its gaps open in the project, live in
+//! [`crate::state::assessments`]; an environment, a framework version, a project or a control
+//! nothing created is the modelled `ResourceNotFoundException`, and a framework version the
+//! project does not enable, or a project already holding as many assessments as it may, is the
+//! modelled `ValidationException`.
 //!
 //! ## Shape of an operation
 //!
@@ -155,20 +154,135 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartAssessment` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartAssessmentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartAssessment"))
+        use crate::state::assessments;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartAssessmentErrorModeled::InternalServerException(InternalServerException {
+                message: crate::state::no_store_message(),
+            })
+        })?;
+
+        // A bad request this operation models no error of its own for is a 400 `ValidationException`.
+        let refused = |message: String| -> StartAssessmentError {
+            StartAssessmentErrorModeled::ValidationException(ValidationException { message }).into()
+        };
+        let not_found = |message: String| -> StartAssessmentError {
+            StartAssessmentErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message,
+            })
+            .into()
+        };
+
+        let started_at = crate::state::now();
+        // The instant a run of this emulator is measured against, read before the store is locked.
+        let now = ::service_common::clock::now(&*self.engine);
+        let mut store = state.lock();
+
+        // What this run covers is resolved before anything is written, so a refused start leaves
+        // the project exactly as it was.
+        let control_ids = {
+            let environment = store
+                .environment_mut(&input.environment_arn)
+                .ok_or_else(|| {
+                    not_found(crate::state::environment_not_found_message(
+                        &input.environment_arn,
+                    ))
+                })?;
+            // Every run this environment already owes an outcome for is materialised first, so
+            // this start neither re-scores one nor hides one behind itself.
+            environment.settle_due_assessments(now, started_at);
+
+            // An assessment is OF the controls of one version of one framework name, so the
+            // version is resolved before the controls are.
+            let framework = environment
+                .framework(&input.framework, &input.framework_version)
+                .ok_or_else(|| {
+                    not_found(crate::state::framework_version_not_found_message(
+                        &input.framework,
+                        &input.framework_version,
+                    ))
+                })?;
+            // `StartAssessmentInput$controlId`: "Optional. If omitted, the operation applies to
+            // the full framework" — which is every LEAF control the version holds, because a leaf
+            // control is what carries the requirements a run scores and what
+            // `AssessmentSummary$controlId` names one record by.
+            let control_ids: Vec<String> = match &input.control_id {
+                Some(control_id) => {
+                    if !framework.controls.contains_key(control_id) {
+                        return Err(not_found(crate::state::control_not_found_message(
+                            &input.framework,
+                            control_id,
+                        )));
+                    }
+                    vec![control_id.clone()]
+                }
+                None => framework.controls.keys().cloned().collect(),
+            };
+            // A run exists to produce an outcome about a control, so a version holding no leaf
+            // control to score is refused rather than answered with the identifier of a run that
+            // would cover nothing.
+            if control_ids.is_empty() {
+                return Err(refused(assessments::no_assessable_controls_message(
+                    &input.framework,
+                    &input.framework_version,
+                )));
+            }
+
+            let project = environment
+                .projects
+                .get(&input.project)
+                .ok_or_else(|| not_found(crate::state::project_not_found_message(&input.project)))?;
+            // A framework version is assessed for a project that ENABLED it: the enable is what
+            // chooses how assessments run for the framework in that project, so a version the
+            // project does not assess against has no run of its controls to start.
+            if !project.enables(&input.framework, &input.framework_version) {
+                return Err(refused(assessments::framework_not_enabled_message(
+                    &input.framework,
+                    &input.framework_version,
+                    &input.project,
+                )));
+            }
+            // The project's history of runs is bounded, so a caller looping on start meets a
+            // refusal rather than this process's memory limit. Only a start that would GROW the
+            // project past the bound is held to it, and it is judged before anything is written.
+            if project
+                .assessments_held()
+                .saturating_add(control_ids.len())
+                > assessments::MAX_ASSESSMENTS_PER_PROJECT
+            {
+                return Err(refused(assessments::assessment_quota_message(
+                    &input.project,
+                )));
+            }
+            control_ids
+        };
+
+        // Minted only once the start is going to be served, so no identifier is spent on a refused
+        // one.
+        let (sequence, assessment_id) = store.next_assessment_identity();
+        let project = store
+            .environment_mut(&input.environment_arn)
+            .and_then(|environment| environment.projects.get_mut(&input.project))
+            .ok_or_else(|| not_found(crate::state::project_not_found_message(&input.project)))?;
+        project.start_assessment(assessments::AssessmentRun {
+            assessment_id: assessment_id.clone(),
+            framework: input.framework,
+            framework_version: input.framework_version,
+            control_ids,
+            context: input.context,
+            started_at,
+            // "The assessment is running" (`AssessmentStatus$IN_PROGRESS`) until this instant, at
+            // which the outcome of every record of the run falls due.
+            finishes_at: now + assessments::ASSESSMENT_RUN_SPAN,
+            sequence,
+        });
+
+        // "The identifier of the newly started assessment" (`StartAssessmentOutput$assessmentId`),
+        // which is what every record of this run is addressed by.
+        Ok(StartAssessmentOutput {
+            assessment_id: Some(assessment_id),
+        })
     }
 }

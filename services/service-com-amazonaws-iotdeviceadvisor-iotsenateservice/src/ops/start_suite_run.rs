@@ -2,9 +2,10 @@
 
 //! @op StartSuiteRun
 //!
-//! Creates and PERSISTS a suite run of one definition version: a new UUID id, the ARN, the
-//! endpoint the run's primary device connects to (the address this emulator serves the
-//! Device Advisor endpoint at), and the `PENDING` status the run starts in.
+//! Creates and PERSISTS a suite run of one definition version: a newly minted id
+//! ([`crate::state::new_resource_id`]), the ARN, the endpoint the run's primary device connects
+//! to (the address this emulator serves the Device Advisor endpoint at), and the `PENDING`
+//! status the run starts in.
 //!
 //! ## The run executes what its suite names, for as long as that takes
 //!
@@ -55,6 +56,15 @@
 //! ([`crate::state::suite_definition_not_found_message`]) and no version label, which is a
 //! pointer into a definition's history rather than a resource of its own. No run is minted
 //! on that path, so a following `ListSuiteRuns` of the definition is unchanged.
+//!
+//! ## The device a run drives has to exist
+//!
+//! `SuiteRunConfiguration$primaryDevice` names the device the run connects, by its thing or by
+//! its certificate. A thing is a record of the AWS IoT control plane, so a start RESOLVES the
+//! `thingArn` against that plane before it schedules anything and refuses a device naming a
+//! thing that plane holds no record for with the modelled `ValidationException` — no run is
+//! minted, so the definition's run list is unchanged. See
+//! [`crate::state::thing_registry`].
 //!
 //! ## Shape of an operation
 //!
@@ -236,6 +246,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `crate::state::run_configuration_violation`.
         if let Some(violation) =
             crate::state::run_configuration_violation(&input.suite_run_configuration)
+        {
+            return Err(trail.refused(
+                StartSuiteRunErrorModeled::ValidationException(ValidationException {
+                    message: Some(violation),
+                })
+                .into(),
+            ));
+        }
+
+        // WHICH device the run drives: the primary device's `thingArn` names a record of the
+        // AWS IoT control plane, not of this service, so the start resolves it against that
+        // plane before it schedules anything and refuses a device naming a thing that plane
+        // holds no record for with the modelled client-input error — nothing is minted, so the
+        // definition's run list is unchanged. Asked with no store guard held, because it
+        // awaits; see `crate::state::thing_registry`.
+        if let Some(violation) = crate::state::absent_primary_device_violation(
+            ctx,
+            &region,
+            &input.suite_run_configuration,
+        )
+        .await
         {
             return Err(trail.refused(
                 StartSuiteRunErrorModeled::ValidationException(ValidationException {

@@ -331,6 +331,12 @@ async fn an_instance_a_fleet_placed_comes_up_in_the_groups_its_template_declares
                     "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId",
                     template_id,
                 ),
+                // "You must specify a value, otherwise the request fails"
+                // (`FleetLaunchTemplateSpecificationRequest$Version`).
+                p(
+                    "LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version",
+                    "$Default",
+                ),
                 p(
                     "LaunchTemplateConfigs.1.Overrides.1.SubnetId",
                     network.subnet.clone(),

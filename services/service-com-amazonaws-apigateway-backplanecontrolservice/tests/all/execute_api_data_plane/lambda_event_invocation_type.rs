@@ -3,22 +3,27 @@
 //! WHICH INVOCATION of its Lambda function a method's integration makes, and what the caller
 //! is served for it.
 //!
-//! RULE: `Integration$requestParameters` maps values onto the INTEGRATION REQUEST, and AWS
-//! Lambda's `Invoke` binds its `InvocationType` to the request header
+//! RULE: `Integration$requestParameters` maps values onto the INTEGRATION REQUEST and the
+//! integration's own REQUEST TEMPLATE states them onto that same request
+//! (`#set($context.requestOverride.header.<name> = …)`, which is final over a mapping of the
+//! same header), and AWS Lambda's `Invoke` binds its `InvocationType` to the request header
 //! `X-Amz-Invocation-Type` (`smithy_query(query="operation", operation="Invoke")` of the
-//! Lambda model) — so the value an integration maps onto that header of the integration
-//! request is the invocation type API Gateway makes the call under, and an integration that
-//! maps none makes the synchronous call `Invoke` documents as its default. An invocation that
+//! Lambda model) — so the value the integration request carries on that header is the
+//! invocation type API Gateway makes the call under, and an integration request
+//! carrying none makes the synchronous call `Invoke` documents as its default. An invocation
+//! that
 //! is not the synchronous one is answered before any run has produced a payload — `Event`
 //! "invoke[s] the function asynchronously […] The API response only includes a status code",
 //! `DryRun` "validate[s] parameter values and verif[ies] that the user or role has permission
 //! to invoke the function" and runs nothing — so the caller is answered at once, with no body
 //! from the run, and an `Event` invocation's function runs in the background all the same.
 //!
-//! The rows span what the rule generalises over: the MAPPING FORM (none at all, a static
-//! value in single quotes, a method request header the caller supplies), the INVOCATION TYPE
-//! named (`RequestResponse`, `Event`, `DryRun`) and the INTEGRATION TYPE that makes the call
-//! (`AWS` and `AWS_PROXY`, the two types whose backend is the function-invoking action).
+//! The rows span what the rule generalises over: the FORM the value is stated in (no mapping
+//! at all, a static value in single quotes, a method request header the caller supplies, a
+//! request template's own statement, and a statement over a mapping of the same header), the
+//! INVOCATION TYPE named (`RequestResponse`, `Event`, `DryRun`) and the INTEGRATION TYPE that
+//! makes the call (`AWS` and `AWS_PROXY`, the two types whose backend is the function-invoking
+//! action — and only the first of them carries a request template at all).
 //!
 //! What makes a run OBSERVABLE: the handler writes one marker item into a DynamoDB table,
 //! keyed by the resource path it was reached through, before it answers. So a row asserts
@@ -192,7 +197,7 @@ pub(super) async fn wait_until_table_active(router: &MultiServiceRouter) {
 }
 
 /// One method of the api: the integration type in front of the one function, and what its
-/// `requestParameters` map onto the invocation type header.
+/// `requestParameters` map and its request template states onto the invocation type header.
 struct Method {
     /// The path part, which is also the resource path the handler marks its run by.
     part: &'static str,
@@ -202,6 +207,11 @@ struct Method {
     /// `integration.request.header.X-Amz-Invocation-Type`, or `None` for an integration that
     /// maps nothing onto it.
     mapped: Option<&'static str>,
+    /// The value the integration's own REQUEST TEMPLATE states onto that same header of the
+    /// integration request (`#set($context.requestOverride.header.X-Amz-Invocation-Type = …)`),
+    /// or `None` for a template that states nothing. Only an integration whose request is
+    /// MAPPED carries a template at all, so this is `None` for every `AWS_PROXY` row.
+    states: Option<&'static str>,
 }
 
 /// The methods the api carries, each on its own path so one deployment serves every row and
@@ -211,21 +221,25 @@ const METHODS: &[Method] = &[
         part: "sync-default",
         kind: "AWS",
         mapped: None,
+        states: None,
     },
     Method {
         part: "sync-stated",
         kind: "AWS",
         mapped: Some("'RequestResponse'"),
+        states: None,
     },
     Method {
         part: "async",
         kind: "AWS",
         mapped: Some("'Event'"),
+        states: None,
     },
     Method {
         part: "dry-run",
         kind: "AWS",
         mapped: Some("'DryRun'"),
+        states: None,
     },
     // Two methods mapping the invocation type from a HEADER THE CALLER SENDS, so the rows can
     // drive both values through one mapping form.
@@ -233,26 +247,58 @@ const METHODS: &[Method] = &[
         part: "mapped-async",
         kind: "AWS",
         mapped: Some("method.request.header.X-Invocation-Type"),
+        states: None,
     },
     Method {
         part: "mapped-sync",
         kind: "AWS",
         mapped: Some("method.request.header.X-Invocation-Type"),
+        states: None,
+    },
+    // Four methods whose REQUEST TEMPLATE states the invocation type onto the integration
+    // request instead: each type named that way, and one stating a type over a mapping of the
+    // same header, which the statement replaces.
+    Method {
+        part: "stated-async",
+        kind: "AWS",
+        mapped: None,
+        states: Some("Event"),
+    },
+    Method {
+        part: "stated-dry-run",
+        kind: "AWS",
+        mapped: None,
+        states: Some("DryRun"),
+    },
+    Method {
+        part: "stated-sync",
+        kind: "AWS",
+        mapped: None,
+        states: Some("RequestResponse"),
+    },
+    Method {
+        part: "stated-over-mapped",
+        kind: "AWS",
+        mapped: Some("'RequestResponse'"),
+        states: Some("Event"),
     },
     Method {
         part: "proxy-sync",
         kind: "AWS_PROXY",
         mapped: None,
+        states: None,
     },
     Method {
         part: "proxy-async",
         kind: "AWS_PROXY",
         mapped: Some("'Event'"),
+        states: None,
     },
     Method {
         part: "proxy-dry-run",
         kind: "AWS_PROXY",
         mapped: Some("'DryRun'"),
+        states: None,
     },
 ];
 
@@ -418,10 +464,18 @@ async fn deployed(router: &MultiServiceRouter) -> String {
         }
         if method.kind == "AWS" {
             // An `AWS` integration's event is the integration request its own template
-            // renders; the proxy type maps nothing and passes the method request through.
-            integration["requestTemplates"] = json!({
-                "application/json": "{\"pk\":\"$context.resourcePath\"}",
-            });
+            // renders; the proxy type maps nothing and passes the method request through. A
+            // row that states the invocation type says so in that same template, which is
+            // where `$context.requestOverride` states a parameter of the integration request.
+            let rendered = r#"{"pk":"$context.resourcePath"}"#;
+            let template = match method.states {
+                Some(stated) => format!(
+                    "#set($context.requestOverride.header.X-Amz-Invocation-Type = '{stated}')\n\
+                     {rendered}"
+                ),
+                None => rendered.to_string(),
+            };
+            integration["requestTemplates"] = json!({ "application/json": template });
         }
         apigw(
             router,
@@ -522,11 +576,12 @@ struct Row {
     ran: bool,
 }
 
-/// RULE: the invocation type the integration maps onto the integration request's
-/// `X-Amz-Invocation-Type` header decides the call API Gateway makes — so a mapping that names
+/// RULE: the invocation type the integration request carries on `X-Amz-Invocation-Type` —
+/// whatever the integration maps onto it and whatever its request template states onto it,
+/// the statement being final — decides the call API Gateway makes: a value naming
 /// the asynchronous invocation answers the caller 200 with no body while the function runs in
-/// the background, one that names the validating invocation answers the same with nothing run
-/// at all, and an integration that maps none (or names the synchronous invocation) serves what
+/// the background, one naming the validating invocation answers the same with nothing run
+/// at all, and a request carrying none (or naming the synchronous invocation) serves what
 /// the run produced.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_mapped_invocation_type_decides_the_call_the_integration_makes() {
@@ -574,6 +629,35 @@ async fn the_mapped_invocation_type_decides_the_call_the_integration_makes() {
             part: "mapped-sync",
             sent: Some("RequestResponse"),
             served: Served::TheRun,
+            ran: true,
+        },
+        Row {
+            case: "a request template stating the asynchronous invocation, with nothing mapped",
+            part: "stated-async",
+            sent: None,
+            served: Served::Nothing,
+            ran: true,
+        },
+        Row {
+            case: "a request template stating the validating invocation, which runs nothing",
+            part: "stated-dry-run",
+            sent: None,
+            served: Served::Nothing,
+            ran: false,
+        },
+        Row {
+            case: "a request template stating the synchronous invocation",
+            part: "stated-sync",
+            sent: None,
+            served: Served::TheRun,
+            ran: true,
+        },
+        Row {
+            case: "a request template stating the asynchronous invocation over a mapping of \
+                   the synchronous one, which the statement replaces",
+            part: "stated-over-mapped",
+            sent: None,
+            served: Served::Nothing,
             ran: true,
         },
         Row {

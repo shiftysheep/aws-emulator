@@ -187,14 +187,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &*self.engine,
                 &entry.registry_id,
             )?;
-            let registry_id = crate::state::registry_id_from_identifier(&entry.registry_id);
             for requested in &entry.record_ids {
-                // A record ARN names its own registry; one that names a different
-                // registry than the entry does not resolve here, the same as any
-                // other identifier this registry does not expose.
+                // A record ARN names a record of its own registry; one that names a
+                // different registry than the entry does not resolve here, the same as any
+                // other identifier this registry does not expose. WHICH registry the ARN
+                // names is read from it the one way this service reads a registry
+                // identifier ([`crate::state::registry_named_by`]) — the same reading the
+                // entry's own registry was resolved by — so the identifier is judged as
+                // sent: an ARN of another partition or another account names a registry
+                // this service does not hold, and therefore no record of this one.
                 let (named_registry, record_id) =
                     crate::state::record_identifier_parts(requested);
-                let in_scope = named_registry.is_none_or(|named| named == registry_id);
+                let in_scope = named_registry.is_none_or(|named| {
+                    crate::state::registry_named_by(named)
+                        == Some(registry.registry_id.as_str())
+                });
                 let record = in_scope
                     .then(|| registry.discoverable_record(record_id))
                     .flatten();

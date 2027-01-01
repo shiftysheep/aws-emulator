@@ -74,9 +74,13 @@ pub struct Gated<Eng> {
     /// routing table holds the operation itself under.
     operation: &'static str,
     /// The operation's modelled INPUT, which says which members its body may carry and what
-    /// each of them is: the one thing the readability stage needs
-    /// ([`super::unreadable_values::sentence`]).
+    /// each of them is: the one thing the readability stage's walk of the body's top level
+    /// needs ([`super::unreadable_values::sentence`]).
     input: &'static Schema,
+    /// How this operation's own input is READ, which is what carries the readability stage
+    /// into the values nested inside the body ([`super::unreadable_values::nested_sentence`]):
+    /// the codec descends for itself, so the stage covers a value at any depth.
+    read: unreadable_values::InputRead,
     judged: JudgedResource,
     refusal: MemberRefusal,
     /// How this operation's union-typed input values are judged, and `None` for an operation
@@ -93,6 +97,7 @@ impl<Eng: Send + Sync + 'static> Gated<Eng> {
             engine,
             operation: Op::NAME,
             input: Op::INPUT_SCHEMA,
+            read: unreadable_values::read_of::<Op>(),
             judged: |_, _| authorization::account_resources(),
             refusal: validation::refusal_of::<Op>,
             arity: None,
@@ -149,7 +154,7 @@ impl<Eng: Send + Sync + 'static> Gated<Eng> {
             ));
         }
         if let Some(message) =
-            unreadable_values::sentence(self.input, req.body().bytes().unwrap_or_default())
+            unreadable_values::refusing_sentence(self.read, self.input, protocol, req)
         {
             return Some(stated(
                 protocol,

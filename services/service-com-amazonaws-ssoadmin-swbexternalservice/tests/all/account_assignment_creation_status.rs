@@ -470,25 +470,30 @@ async fn an_unresolvable_request_id_is_a_missing_resource() {
         arn
     });
 
-    // (case, instance arn, request id)
-    let rows: [(&str, &str, &str); 3] = [
+    // (case, instance arn, request id, the wire code expected: an unresolvable instance is
+    // the authorization decision taken before any lookup, a request id the instance does
+    // not track is the not-found)
+    let rows: [(&str, &str, &str, &str); 3] = [
         (
             "a request id nothing was ever minted for",
             instance_arn.as_str(),
             UNMINTED_REQUEST_ID,
+            "ResourceNotFoundException",
         ),
         (
             "a minted request id under an instance that does not exist",
             UNKNOWN_INSTANCE_ARN,
             request_id.as_str(),
+            "AccessDeniedException",
         ),
         (
             "a request id minted under another instance",
             other_instance_arn.as_str(),
             request_id.as_str(),
+            "ResourceNotFoundException",
         ),
     ];
-    for (label, instance, id) in rows {
+    for (label, instance, id, expected) in rows {
         let (status, body) = describe(&router, instance, id).await;
         assert_eq!(
             status, 400,
@@ -496,8 +501,8 @@ async fn an_unresolvable_request_id_is_a_missing_resource() {
         );
         assert_eq!(
             error_code(&body),
-            "ResourceNotFoundException",
-            "case {label:?}: expected ResourceNotFoundException, got {body}"
+            expected,
+            "case {label:?}: expected {expected}, got {body}"
         );
     }
 

@@ -106,3 +106,23 @@ fn query_string(request: &RtRequest) -> &str {
         .split_once('?')
         .map_or("", |(_, query)| query)
 }
+
+/// The parameter PATH `parameter` spells the member `member` under — everything before it — or
+/// `None` when the path does not end in that member.
+///
+/// An ec2Query parameter path ends in the member whose value it carries
+/// (`TagSpecification.1.Tag.1.Key` carries a `Tag`'s `Key`, `LaunchTemplateData.
+/// IamInstanceProfile.Name` an `IamInstanceProfileSpecification`'s `Name`), so a reading that
+/// is about a MEMBER rather than about one operation's parameter names asks for it this way.
+/// Compared without regard to ASCII case, the way the ec2Query key of a member is.
+///
+/// Read as character positions rather than byte offsets: a parameter name is the caller's to
+/// spell and may carry text that is not ASCII at all, which indexing by bytes would split
+/// through. Shared by the readings that need it ([`super::request_conditions`],
+/// [`super::passed_roles`]) so one request's parameter names are read one way.
+#[must_use]
+pub fn path_spelling_member<'a>(parameter: &'a str, member: &str) -> Option<&'a str> {
+    let at = parameter.len().checked_sub(member.len())?;
+    let (path, ending) = (parameter.get(..at)?, parameter.get(at..)?);
+    ending.eq_ignore_ascii_case(member).then_some(path)
+}

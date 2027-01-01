@@ -59,6 +59,11 @@ struct Fixture {
     user_pool_id: String,
     /// The `Session` the `MFA_SETUP` challenge of the user's sign-in handed out, which
     /// authorizes an association.
+    ///
+    /// A SECOND sign-in's session: the one the fixture's own association was authorized
+    /// by is consumed by that call — the setup it began is carried on the session the
+    /// association handed out — so a row presenting a session to an association presents
+    /// one no call has used.
     sign_in_session: String,
     /// The `Session` the association handed out, which authorizes a verification.
     association_session: String,
@@ -130,6 +135,23 @@ async fn fixture(router: &MultiServiceRouter, name: &str) -> Fixture {
     let association_session = associated["Session"]
         .as_str()
         .unwrap_or_else(|| panic!("an association carries the setup forward, got {associated}"))
+        .to_string();
+    // A second sign-in of the same user, whose own `MFA_SETUP` session nothing has used:
+    // the first one was spent by the association above.
+    let challenged = ok(
+        router,
+        "AdminInitiateAuth",
+        &json!({
+            "UserPoolId": &user_pool_id,
+            "ClientId": &client_id,
+            "AuthFlow": "ADMIN_USER_PASSWORD_AUTH",
+            "AuthParameters": { "USERNAME": USERNAME, "PASSWORD": GOOD_PASSWORD },
+        }),
+    )
+    .await;
+    let sign_in_session = challenged["Session"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the setup challenge hands out a session, got {challenged}"))
         .to_string();
 
     Fixture {

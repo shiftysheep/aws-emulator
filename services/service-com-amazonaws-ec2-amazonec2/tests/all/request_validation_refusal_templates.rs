@@ -666,7 +666,8 @@ async fn a_member_an_endpoint_type_cannot_honour_names_the_supported_types() {
     let interface_id = member(case, &interface, "vpcEndpointId");
 
     /// The sentence EC2 words for `label`, listing `types` — written out here rather than
-    /// imported, so the suite pins the wire text a client reads.
+    /// imported, so the suite pins the wire text a client reads. The ROUTE TABLE member has a
+    /// sentence of its own, worded below.
     fn unsupported(label: &str, types: &[&str]) -> String {
         format!(
             "{label} are only supported for {} type VPC Endpoints.",
@@ -684,9 +685,9 @@ async fn a_member_an_endpoint_type_cannot_honour_names_the_supported_types() {
         "Security Group IDs",
         &[ec2::state::VPC_ENDPOINT_TYPE_INTERFACE],
     );
-    let table_sentence = unsupported(
-        "Route Table IDs",
-        &[ec2::state::VPC_ENDPOINT_TYPE_GATEWAY],
+    let table_sentence = format!(
+        "Route table IDs are only supported for {} type VPC Endpoint.",
+        ec2::state::VPC_ENDPOINT_TYPE_GATEWAY
     );
 
     // (case, the action, the members the request carries, the sentence it must be refused with)

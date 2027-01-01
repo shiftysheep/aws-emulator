@@ -140,9 +140,10 @@ type WriteRow = (
     (u16, &'static str),
 );
 
-/// One row of the metadata-read table: the case, the encryption headers the read carries, and
-/// the status a HEAD of an EXISTING object stored under no customer key answers it with.
-type HeaderSetRow = (&'static str, Vec<(&'static str, String)>, u16);
+/// One row of the metadata-read table: the case, the encryption headers the read carries, the
+/// status a HEAD of an EXISTING object stored under no customer key answers it with, and the
+/// status a HEAD of an address holding NOTHING answers it with.
+type HeaderSetRow = (&'static str, Vec<(&'static str, String)>, u16, u16);
 
 /// Assert `answer` is the authorization refusal naming `action` on `resource`.
 fn assert_explicit_deny(case: &str, answer: &Answer, action: &str, resource: &str) {
@@ -252,21 +253,25 @@ async fn a_write_an_explicit_deny_refuses_is_answered_before_its_encryption_key_
     }
 }
 
-/// RULE, on a COPY: a copy whose COPY-SOURCE precondition does not hold is answered about that
-/// condition — 412 with the code's fixed sentence and the header in `<Condition>` — before the
-/// destination's encryption key is resolved, and a copy whose conditions all hold still relays
-/// KMS's answer about that key.
+/// RULE, on a COPY: a copy's destination encryption key is resolved BEFORE its copy-source
+/// precondition is judged, so a copy naming a key the key store holds nothing for is answered
+/// about that key whether or not its conditions hold — and a copy whose destination key resolves
+/// is answered about a condition that does not hold, 412 with the code's fixed sentence and the
+/// header in `<Condition>`.
 ///
 /// The rows differ along which condition is stated and in which sense, which is what the rule
 /// generalises over: the entity tag the source carries and one it does not, in both the
-/// `if-match` and the `if-none-match` reading.
+/// `if-match` and the `if-none-match` reading — each driven at BOTH destinations, the one whose
+/// default key resolves to nothing and the one that asks for no key at all.
 #[tokio::test]
-async fn a_copy_whose_source_condition_fails_is_answered_before_the_destination_key_is_resolved() {
+async fn a_copy_resolves_its_destination_key_before_judging_its_source_condition() {
     let router = router_with_kms();
     let source = "copy-source-before-the-key";
-    let destination = "copy-destination-before-the-key";
+    let dangling = "copy-destination-before-the-key";
+    let resolvable = "copy-destination-with-no-default-key";
     bucket(&router, source).await;
-    bucket_defaulting_to_an_unresolvable_key(&router, destination).await;
+    bucket_defaulting_to_an_unresolvable_key(&router, dangling).await;
+    bucket(&router, resolvable).await;
     let written = put_object(&router, source, "original.txt", BODY, &[]).await;
     assert_eq!(
         written.status, 200,
@@ -307,10 +312,35 @@ async fn a_copy_whose_source_condition_fails_is_answered_before_the_destination_
     ];
 
     for (case, (header, value), condition) in rows {
+        // The destination whose own default names a key the key store holds nothing for: every
+        // row is answered about that key, the conditions that do not hold included.
         let answer = send_bytes(
             &router,
             "PUT",
-            &format!("/{destination}/copied.txt"),
+            &format!("/{dangling}/copied.txt"),
+            &[
+                ("x-amz-copy-source", &format!("/{source}/original.txt")),
+                (header, value.as_str()),
+            ],
+            b"",
+        )
+        .await;
+        assert_eq!(
+            (answer.status, answer.error_code()),
+            (400, KMS_NOT_FOUND_CODE.to_string()),
+            "case {case:?}: expected the copy to be answered about the destination key, HTTP \
+             400 {KMS_NOT_FOUND_CODE}, got {} {:?} with body {:?}",
+            answer.status,
+            answer.error_code(),
+            text(&answer)
+        );
+
+        // The destination that asks for no key at all: the condition is what the copy is
+        // answered about.
+        let answer = send_bytes(
+            &router,
+            "PUT",
+            &format!("/{resolvable}/copied.txt"),
             &[
                 ("x-amz-copy-source", &format!("/{source}/original.txt")),
                 (header, value.as_str()),
@@ -342,15 +372,12 @@ async fn a_copy_whose_source_condition_fails_is_answered_before_the_destination_
                     answer.element("Condition")
                 );
             }
-            // The CONTROL: a copy whose conditions hold reaches the destination's encryption
-            // key, which the destination bucket's default names and KMS holds nothing for.
+            // The CONTROL: a copy whose conditions hold and whose destination asks for no key
+            // is carried out.
             None => assert_eq!(
-                (answer.status, answer.error_code()),
-                (400, KMS_NOT_FOUND_CODE.to_string()),
-                "case {case:?}: expected the copy to reach the destination key and be answered \
-                 HTTP 400 {KMS_NOT_FOUND_CODE}, got {} {:?} with body {:?}",
+                answer.status, 200,
+                "case {case:?}: expected the copy to be served, got {} with body {:?}",
                 answer.status,
-                answer.error_code(),
                 text(&answer)
             ),
         }
@@ -367,10 +394,11 @@ async fn a_copy_whose_source_condition_fails_is_answered_before_the_destination_
 ///
 /// A metadata read whose parameters DO NOT DESCRIBE the version it addressed — a version
 /// sealed under a customer-provided key read with none, or one sealed under none read with a
-/// key — is answered as a read of something that is not there: the plaintext of a sealed
-/// version comes of its key, so without it there is nothing to describe, and a key that does
-/// not apply to a version describes nothing of it either. This response carries no body to
-/// state a code or a sentence in, so the status is the whole of the answer. A member S3 cannot
+/// key — is answered the status the comparison earns, the same one the GET of that address
+/// carries, since there IS a version there to be told about: this response carries no body to
+/// state the code or the sentence in, so the status is the whole of the answer. Only a read
+/// that names a PART of such a version is answered as a read of something that is not there,
+/// there being no part to describe without the key. A member S3 cannot
 /// USE keeps the class every reader of such a value answers, and a key that is not the
 /// object's own is the authorization refusal; the GET of the same address carries S3's own
 /// document for each (the customer-key suites beside this one pin those).
@@ -380,15 +408,20 @@ fn encryption_header_sets() -> Vec<HeaderSetRow> {
     let key_header = "x-amz-server-side-encryption-customer-key";
     let digest = "x-amz-server-side-encryption-customer-key-md5";
     vec![
-        ("no encryption header at all", Vec::new(), 200),
+        ("no encryption header at all", Vec::new(), 200, 404),
         (
+            // Usable on the request's own terms, so the address decides: against the stored
+            // object the parameters do not apply to it, and against an address holding nothing
+            // there is no version to compare them with.
             "the whole customer-key triple, for an object stored under none",
             presenting(&key),
+            400,
             404,
         ),
         (
             "the algorithm alone",
             vec![(algorithm, "AES256".to_string())],
+            400,
             400,
         ),
         (
@@ -398,10 +431,13 @@ fn encryption_header_sets() -> Vec<HeaderSetRow> {
                 (digest, key_digest(&key)),
             ],
             400,
+            400,
         ),
         (
+            // Usable on the request's own terms as well: a digest is not required of a read.
             "the algorithm and the key, with no digest",
             vec![(algorithm, "AES256".to_string()), (key_header, key.clone())],
+            400,
             404,
         ),
         (
@@ -412,6 +448,7 @@ fn encryption_header_sets() -> Vec<HeaderSetRow> {
                 (digest, key_digest(&customer_key(29))),
             ],
             400,
+            400,
         ),
         (
             "an algorithm outside the published value",
@@ -421,21 +458,24 @@ fn encryption_header_sets() -> Vec<HeaderSetRow> {
                 (digest, key_digest(&key)),
             ],
             400,
+            400,
         ),
         (
             "the header a WRITE names its encryption in",
             vec![("x-amz-server-side-encryption", "AES256".to_string())],
             400,
+            400,
         ),
     ]
 }
 
-/// RULE, on a METADATA READ: a HEAD of an address this bucket holds nothing at is the 404 it
-/// would be with no header at all, whatever encryption headers accompany it — and the same
-/// headers against an object that IS there are still judged, so the ordering is what changed
-/// and not the judgement.
+/// RULE, on a METADATA READ: what a HEAD's encryption headers say about the REQUEST is answered
+/// before the address is resolved, so a header set S3 cannot use is refused for that header at
+/// an address holding nothing just as it is at one holding an object; a set the request's own
+/// terms admit leaves the HEAD of an address holding nothing the 404 it would be with no header
+/// at all.
 #[tokio::test]
-async fn a_metadata_read_of_an_absent_address_is_a_404_whatever_encryption_headers_it_carries() {
+async fn a_metadata_read_answers_its_own_headers_before_the_address_it_names() {
     let router = router_with_kms();
     let name = "head-before-the-key";
     bucket(&router, name).await;
@@ -447,10 +487,10 @@ async fn a_metadata_read_of_an_absent_address_is_a_404_whatever_encryption_heade
         text(&written)
     );
 
-    for (case, headers, against_the_object) in encryption_header_sets() {
+    for (case, headers, against_the_object, against_nothing) in encryption_header_sets() {
         let headers = borrowed(&headers);
         // The key this bucket holds nothing at, and a bucket this emulator does not hold:
-        // both are an address that holds nothing, and a HEAD of either is a 404.
+        // both are an address that holds nothing.
         for (address, bucket_name, key) in [
             ("a key this bucket holds nothing at", name, "never-written.txt"),
             (
@@ -461,8 +501,8 @@ async fn a_metadata_read_of_an_absent_address_is_a_404_whatever_encryption_heade
         ] {
             let answer = head_object(&router, bucket_name, key, "", &headers).await;
             assert_eq!(
-                answer.status, 404,
-                "case {case:?} against {address}: expected HTTP 404, got {}",
+                answer.status, against_nothing,
+                "case {case:?} against {address}: expected HTTP {against_nothing}, got {}",
                 answer.status
             );
         }

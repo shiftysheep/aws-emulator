@@ -31,11 +31,11 @@ use smithy_server_runtime::MultiServiceRouter;
 /// The region these cases sign for.
 const REGION: &str = "us-east-1";
 
-/// The published bounds of a page of this listing: `DataLakeDatasetMaxResults` is modelled
-/// `@range(min: 0, max: 20)`, but the page size this service publishes for every listing
-/// starts at ONE — a listing asked for fewer is refused rather than answered a page holding
-/// nothing (`src/service/validation.rs`, and the recorded refusal it states).
-const MAX_RESULTS_MIN: i64 = 1;
+/// The bounds of a page of this listing, as the model declares them:
+/// `DataLakeDatasetMaxResults` is `@range(min: 0, max: 20)`
+/// (`smithy_query(query="shape", shape="DataLakeDatasetMaxResults")`), and that is the range
+/// the listing holds its page size to, both ends inclusive.
+const MAX_RESULTS_MIN: i64 = 0;
 const MAX_RESULTS_MAX: i64 = 20;
 
 /// The `@default` the model gives `maxResults`, applied when a request omits it.
@@ -497,12 +497,13 @@ async fn max_results_is_served_at_its_bounds_and_refused_outside_them() {
             .await;
     }
 
-    // Rows: both published bounds of a page of this listing, and one past each. The
-    // minimum is the page size the SERVICE publishes, which the modelled `@range` of
-    // `DataLakeDatasetMaxResults` understates as zero.
+    // Rows: both modelled bounds of a page of this listing, and one past each. The minimum is
+    // the one `DataLakeDatasetMaxResults` declares, which is zero: a page of nothing is a page
+    // this listing serves, carrying the token that resumes it.
     let rows: Vec<(&str, i64, u16)> = vec![
         ("one below the minimum", MAX_RESULTS_MIN - 1, 400),
         ("the minimum", MAX_RESULTS_MIN, 200),
+        ("one above the minimum", MAX_RESULTS_MIN + 1, 200),
         ("the maximum", MAX_RESULTS_MAX, 200),
         ("one past the maximum", MAX_RESULTS_MAX + 1, 400),
     ];
@@ -533,9 +534,9 @@ async fn max_results_is_served_at_its_bounds_and_refused_outside_them() {
             expected,
             "case {case:?}: expected {expected} datasets on the page, got {listed:?}"
         );
-        // Every page a served page size cuts holds at least one dataset, so a page the
-        // store has more datasets behind carries a token the client can advance with — and
-        // the smallest served page is a page of one dataset, never a false empty page.
+        // A page the store has more datasets behind carries a token the client can advance
+        // with — a page of nothing included, so a client asking for the smallest page the
+        // member admits is never told the namespace holds no dataset.
         assert_eq!(
             next_token(&body).is_some(),
             expected < SEEDED,

@@ -32,11 +32,19 @@
 //!   list it and a second delete of it is a `ResourceNotFoundException`.
 //! * A mutation that names a group this emulator does not hold, or carries a rule list it
 //!   refuses, leaves every stored group exactly as it was.
+//! * Every control-plane call this service SERVES is recorded as a management event of
+//!   `workspaces.amazonaws.com` in the account's event history — the one store CloudTrail's
+//!   `LookupEvents` reports from — carrying the operation's own `readOnly`, the account it
+//!   was served for, the Region it was served in, the parameters it was dispatched with,
+//!   what a mutating call answered, and the code and message a refusal was answered with,
+//!   under the id that very response named the request by. A call this emulator has not
+//!   implemented, and a request refused before it was dispatched, are recorded nowhere.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+use service_common::management_events::{ManagementEvent, ManagementEventLog};
 use service_com_amazonaws_workspaces_workspacesservice::state::{
     service_state, MAX_IP_GROUP_TEXT_CHARS, MAX_RULES_PER_IP_GROUP, MAX_STORED_IP_GROUPS,
     MAX_TAGS_PER_RESOURCE,
@@ -44,7 +52,7 @@ use service_com_amazonaws_workspaces_workspacesservice::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::account_links::error_code;
-use super::workspace_lifecycle::{call, emulator_with_engine};
+use super::workspace_lifecycle::{call, call_reported, emulator_with_engine};
 
 /// Call `CreateIpGroup` with `request` and return `(status, body)`.
 async fn create(router: &MultiServiceRouter, request: &Value) -> (u16, Value) {
@@ -1437,4 +1445,363 @@ async fn a_rule_mutation_on_a_group_that_is_not_stored_is_refused() {
         expected_user_rules(&stored_rules),
         "a refused rule mutation must not change the stored rules, got {reported}"
     );
+}
+
+/// The `eventSource` CloudTrail stamps on a management event of this service, spelled here
+/// independently of the crate under test.
+const EVENT_SOURCE: &str = "workspaces.amazonaws.com";
+
+/// The Region the harness signs every call for (the credential scope in
+/// `workspace_lifecycle::call`), which is the Region a record of that call names.
+const RECORDED_REGION: &str = "us-east-1";
+
+/// Every record the shared management-event log holds, oldest first — the one store
+/// CloudTrail's `LookupEvents` reports from, reached here without mounting a second service.
+fn recorded(engine: &Arc<engine::InMemoryEngine>) -> Vec<ManagementEvent> {
+    let log = engine.state::<ManagementEventLog>();
+    let guard = log.lock();
+    guard.iter().cloned().collect()
+}
+
+/// The ONE record of `records` that names request `request_id` — the join a client holding a
+/// response makes into event history — as the document CloudTrail reports in an event's
+/// `CloudTrailEvent`.
+fn joined_by_request_id(case: &str, records: &[ManagementEvent], request_id: &str) -> Value {
+    let found: Vec<&ManagementEvent> = records
+        .iter()
+        .filter(|record| record.request_id == request_id)
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "case {case:?}: expected exactly one record naming request {request_id:?}, got \
+         {found:?}"
+    );
+    found[0].to_cloudtrail_event_json()
+}
+
+/// The id a response named the request it answered by, which a record carries as its
+/// `requestID`.
+fn reported_request_id(case: &str, headers: &::http::HeaderMap) -> String {
+    headers
+        .get("x-amzn-requestid")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: every response names the request it answers, got {headers:?}")
+        })
+        .to_string()
+}
+
+/// One call under test and what its record must carry.
+struct Audited {
+    case: &'static str,
+    operation: &'static str,
+    body: Value,
+    /// The HTTP status the caller must see.
+    status: u16,
+    /// The event's `readOnly`: the operation's own property, whatever the call answered.
+    read_only: bool,
+    /// The `errorCode` the record must carry, and `None` for a call that was served.
+    error_code: Option<&'static str>,
+    /// `(pointer, value)` pairs its `requestParameters` must hold.
+    parameters: Vec<(&'static str, Value)>,
+    /// `(pointer, value)` pairs its `responseElements` must hold, and `None` for a record
+    /// that carries no `responseElements` at all — a reporting call, a refused call, and a
+    /// mutating call whose modelled output declares no member, there being no response data
+    /// to record.
+    answered: Option<Vec<(&'static str, Value)>>,
+}
+
+/// RULE: every control-plane call this service serves is a management event of
+/// `workspaces.amazonaws.com` in the account's event history — the call it served and the call
+/// its handler refused alike — carrying the operation's own `readOnly`, the account and Region
+/// it was served for, the parameters it was dispatched with, what a mutating call answered,
+/// and the code and message the caller was answered with, under the id that response named the
+/// request by.
+///
+/// The rows span what the rule generalises over: which operation was called (a create, two
+/// rule mutations that differ in the shape of the list they carry, a replacement of the whole
+/// rule set, a read that names the group, a delete), and both outcomes a call can have — one
+/// served and one its handler refused.
+#[tokio::test]
+async fn every_ip_group_call_is_recorded_as_a_management_event() {
+    let (router, engine) = emulator_with_engine();
+    let group_name = "audited-ip-group";
+    let group_id = create_one(
+        &router,
+        &json!({ "GroupName": group_name, "GroupDesc": "the audited group" }),
+    )
+    .await;
+    // The group the refused delete names: an id of the modelled form this emulator holds no
+    // group for.
+    let absent = "wsipg-00000000absent";
+
+    let rows = vec![
+        Audited {
+            case: "a create the registry accepted",
+            operation: "CreateIpGroup",
+            body: json!({ "GroupName": "audited-second-group" }),
+            status: 200,
+            read_only: false,
+            error_code: None,
+            parameters: vec![("/groupName", json!("audited-second-group"))],
+            // That the id recorded is the id the create MINTED is the next test's row; this
+            // one states only that a write answering values records what it answered.
+            answered: Some(Vec::new()),
+        },
+        Audited {
+            case: "a create refused because the name is taken",
+            operation: "CreateIpGroup",
+            body: json!({ "GroupName": group_name }),
+            status: 400,
+            read_only: false,
+            error_code: Some("ResourceAlreadyExistsException"),
+            parameters: vec![("/groupName", json!(group_name))],
+            answered: None,
+        },
+        Audited {
+            case: "a rule authorization, carrying only the rule it sent",
+            operation: "AuthorizeIpRules",
+            body: json!({
+                "GroupId": &group_id,
+                "UserRules": [{ "ipRule": "198.51.100.0/24", "ruleDesc": "audited" }],
+            }),
+            status: 200,
+            read_only: false,
+            error_code: None,
+            parameters: vec![
+                ("/groupId", json!(&group_id)),
+                (
+                    "/userRules",
+                    json!([{ "ipRule": "198.51.100.0/24", "ruleDesc": "audited" }]),
+                ),
+            ],
+            // `AuthorizeIpRulesResult` declares no member: the write answered nothing.
+            answered: None,
+        },
+        Audited {
+            case: "a rule revocation, whose rule list is a list of ranges",
+            operation: "RevokeIpRules",
+            body: json!({ "GroupId": &group_id, "UserRules": ["198.51.100.0/24"] }),
+            status: 200,
+            read_only: false,
+            error_code: None,
+            parameters: vec![
+                ("/groupId", json!(&group_id)),
+                ("/userRules", json!(["198.51.100.0/24"])),
+            ],
+            answered: None,
+        },
+        Audited {
+            case: "a replacement of the whole rule set",
+            operation: "UpdateRulesOfIpGroup",
+            body: json!({
+                "GroupId": &group_id,
+                "UserRules": [{ "ipRule": "203.0.113.0/24" }],
+            }),
+            status: 200,
+            read_only: false,
+            error_code: None,
+            parameters: vec![
+                ("/groupId", json!(&group_id)),
+                ("/userRules", json!([{ "ipRule": "203.0.113.0/24" }])),
+            ],
+            answered: None,
+        },
+        Audited {
+            case: "a read of the group",
+            operation: "DescribeIpGroups",
+            body: json!({ "GroupIds": [&group_id] }),
+            status: 200,
+            read_only: true,
+            error_code: None,
+            parameters: vec![("/groupIds", json!([&group_id]))],
+            answered: None,
+        },
+        Audited {
+            case: "a delete the handler refused",
+            operation: "DeleteIpGroup",
+            body: json!({ "GroupId": absent }),
+            status: 400,
+            read_only: false,
+            error_code: Some("ResourceNotFoundException"),
+            parameters: vec![("/groupId", json!(absent))],
+            answered: None,
+        },
+        Audited {
+            case: "a delete of the group",
+            operation: "DeleteIpGroup",
+            body: json!({ "GroupId": &group_id }),
+            status: 200,
+            read_only: false,
+            error_code: None,
+            parameters: vec![("/groupId", json!(&group_id))],
+            answered: None,
+        },
+    ];
+
+    for row in rows {
+        let (status, headers, parsed) = call_reported(&router, row.operation, &row.body).await;
+        assert_eq!(
+            status, row.status,
+            "case {:?}: expected HTTP {}, got {status} with {parsed}",
+            row.case, row.status
+        );
+        let request_id = reported_request_id(row.case, &headers);
+        let record = joined_by_request_id(row.case, &recorded(&engine), &request_id);
+        assert_eq!(
+            (
+                record.get("eventName"),
+                record.get("eventSource"),
+                record.get("awsRegion"),
+                record.get("readOnly"),
+                record.get("recipientAccountId"),
+            ),
+            (
+                Some(&json!(row.operation)),
+                Some(&json!(EVENT_SOURCE)),
+                Some(&json!(RECORDED_REGION)),
+                Some(&json!(row.read_only)),
+                Some(&json!(engine::emulator_account_id())),
+            ),
+            "case {:?}: expected this call's own record, got {record}",
+            row.case
+        );
+        assert_eq!(
+            record.get("errorCode"),
+            row.error_code.map(|code| json!(code)).as_ref(),
+            "case {:?}: expected errorCode {:?}, got {record}",
+            row.case,
+            row.error_code
+        );
+        // The message a record carries is the one the CALLER was answered with, byte for byte.
+        let answered_message = parsed.get("message").and_then(Value::as_str);
+        assert_eq!(
+            record.get("errorMessage").and_then(Value::as_str),
+            answered_message,
+            "case {:?}: expected the caller's own message {answered_message:?}, got {record}",
+            row.case
+        );
+        for (pointer, expected) in &row.parameters {
+            assert_eq!(
+                record.pointer(&format!("/requestParameters{pointer}")),
+                Some(expected),
+                "case {:?}: expected requestParameters{pointer} to be {expected}, got {record}",
+                row.case
+            );
+        }
+        match &row.answered {
+            None => assert_eq!(
+                record.get("responseElements"),
+                Some(&Value::Null),
+                "case {:?}: a read, a refusal and a write whose output declares no member \
+                 record no responseElements, got {record}",
+                row.case
+            ),
+            Some(pairs) => {
+                assert_ne!(
+                    record.get("responseElements"),
+                    Some(&Value::Null),
+                    "case {:?}: a mutating call records what it answered, got {record}",
+                    row.case
+                );
+                for (pointer, expected) in pairs {
+                    assert_eq!(
+                        record.pointer(&format!("/responseElements{pointer}")),
+                        Some(expected),
+                        "case {:?}: expected responseElements{pointer} to be {expected}, got \
+                         {record}",
+                        row.case
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// RULE: a create records the identifier it MINTED, which no request carried — the one value
+/// of such a record a client auditing who created a group joins on.
+#[tokio::test]
+async fn an_accepted_create_records_the_group_id_it_minted() {
+    let (router, engine) = emulator_with_engine();
+    // The rows differ in what the create carried beside the name, which is what the record's
+    // parameters report back; the minted id is reported the same way whatever it carried.
+    for (case, request) in [
+        ("a bare create", json!({ "GroupName": "audited-minted-bare" })),
+        (
+            "a create carrying a description and rules",
+            json!({
+                "GroupName": "audited-minted-full",
+                "GroupDesc": "minted",
+                "UserRules": [{ "ipRule": "192.0.2.0/24" }],
+            }),
+        ),
+    ] {
+        let (status, headers, body) = call_reported(&router, "CreateIpGroup", &request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CreateIpGroup must answer 200, got {status} with {body}"
+        );
+        let group_id = body["GroupId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: a minted GroupId, got {body}"));
+        let request_id = reported_request_id(case, &headers);
+        let record = joined_by_request_id(case, &recorded(&engine), &request_id);
+        assert_eq!(
+            record.pointer("/responseElements/groupId"),
+            Some(&json!(group_id)),
+            "case {case:?}: the record reports the id the create answered, got {record}"
+        );
+        assert_eq!(
+            record.pointer("/requestParameters/groupName"),
+            request.get("GroupName"),
+            "case {case:?}: the record reports the name the create carried, got {record}"
+        );
+    }
+}
+
+/// RULE, the other side: event history is the record of the calls an account's APIs actually
+/// SERVED, so a call this emulator has not implemented and a request refused before it was
+/// dispatched are recorded nowhere.
+///
+/// The rows span both: an operation that answers 501 because it is still a scaffold, and two
+/// requests the framework refuses ahead of the handler — a `@required` member absent, and a
+/// member outside the enum its target declares.
+#[tokio::test]
+async fn a_call_that_was_never_served_is_recorded_nowhere() {
+    let (router, engine) = emulator_with_engine();
+    let before = recorded(&engine).len();
+    for (case, operation, request, status) in [
+        (
+            "an operation this emulator has not implemented",
+            "AssociateIpGroups",
+            json!({ "DirectoryId": "d-1234567890", "GroupIds": ["wsipg-0000000000"] }),
+            501,
+        ),
+        (
+            "a create whose required GroupName is absent",
+            "CreateIpGroup",
+            json!({ "GroupDesc": "no name at all" }),
+            400,
+        ),
+        (
+            "a read whose MaxResults is outside the range the model declares",
+            "DescribeIpGroups",
+            json!({ "MaxResults": 0 }),
+            400,
+        ),
+    ] {
+        let (answered, body) = call(&router, operation, &request).await;
+        assert_eq!(
+            answered, status,
+            "case {case:?}: expected HTTP {status}, got {answered} with {body}"
+        );
+        let after = recorded(&engine).len();
+        assert_eq!(
+            after, before,
+            "case {case:?}: expected no management event for a call that was never served, got \
+             {} new record(s)",
+            after - before
+        );
+    }
 }

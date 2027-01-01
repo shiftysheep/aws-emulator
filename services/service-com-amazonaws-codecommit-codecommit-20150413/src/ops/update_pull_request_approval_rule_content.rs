@@ -109,12 +109,23 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-/// The read that reports the SHA-256 signature of a pull request's own approval rule, as
-/// the API names it: the read `existingRuleContentSha256` itself documents ("You can
-/// retrieve this information by using GetPullRequest"), and the one the refusal below tells
-/// a caller holding a stale digest to call — where the sibling
-/// `UpdateApprovalRuleTemplateContent` names the template's read instead.
-const READ_REPORTING_THE_SIGNATURE: &str = "GetPullRequest";
+/// `InvalidRuleContentSha256Exception`'s message on THIS operation: a FIXED sentence pair
+/// naming nothing from the request and disclosing no digest at all.
+///
+/// RECORDED: the error shape's own documentation sentence ("The SHA-256 hash signature for
+/// the rule content is not valid.") followed by the read that reports the signature of a
+/// pull request's own approval rule — the read `existingRuleContentSha256` itself documents
+/// ("You can retrieve this information by using GetPullRequest"), so a caller holding a
+/// stale digest knows which call refreshes it. Neither the digest the request carried nor
+/// the one the store holds appears: the caller already has its own, and the stored one is
+/// read off that named operation.
+///
+/// Deliberately NOT the sentence the sibling `UpdateApprovalRuleTemplateContent` answers
+/// for this same error code ([`crate::state::rule_content_sha256_mismatch_message`]): the
+/// two operations word this class differently, so they do not share a formatter.
+const INVALID_RULE_CONTENT_SHA256_MESSAGE: &str =
+    "The SHA-256 hash signature for the rule content is not valid. You can retrieve the \
+     signature for this rule by using GetPullRequest.";
 
 /// `CannotModifyApprovalRuleFromTemplateException`'s message: a FIXED sentence naming
 /// nothing from the request.
@@ -365,17 +376,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     UpdatePullRequestApprovalRuleContentErrorModeled::InvalidRuleContentSha256Exception(
                         InvalidRuleContentSha256Exception {
-                            // The one sentence this service words a failed content-signature
-                            // precondition in
-                            // ([`crate::state::rule_content_sha256_mismatch_message`]): the
-                            // hash the CALLER supplied, quoted back, and the read that reports
-                            // the one this rule holds.
-                            message: Some(
-                                crate::state::rule_content_sha256_mismatch_message(
-                                    supplied,
-                                    READ_REPORTING_THE_SIGNATURE,
-                                ),
-                            ),
+                            // The ONE fixed sentence this operation words a failed
+                            // content-signature precondition in: it states that the
+                            // signature is not valid and names the read that reports the
+                            // current one. No digest — neither the supplied nor the stored
+                            // one — reaches the wire.
+                            message: Some(INVALID_RULE_CONTENT_SHA256_MESSAGE.to_string()),
                         },
                     )
                     .into(),

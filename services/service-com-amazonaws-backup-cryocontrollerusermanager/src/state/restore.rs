@@ -69,11 +69,11 @@ pub const RESTORE_JOB_STATUS_FAILED: &str = "FAILED";
 /// single store write ([`super::LEGAL_HOLD_SETTLE_AFTER`],
 /// [`super::FRAMEWORK_SETTLE_AFTER`]).
 ///
-/// It is not what decides WHEN the job ends: the restore is performed as a task of its own
-/// (`crate::ops::start_restore_job`), and the instant that task finishes creating the resource
-/// is the instant the job's terminal status falls due — the work is what the span stands for,
-/// so a restore whose work ended sooner owes no further wait, and one still working owes no
-/// completion however long ago it started.
+/// It is not what decides WHEN the job ends: the restore is performed by the call that accepts it
+/// (`crate::ops::start_restore_job`), and the instant that work finishes creating the resource is
+/// the instant the job's terminal status falls due — the work is what the span stands for,
+/// so a restore whose work ended sooner owes no further wait, and one whose work created
+/// nothing owes no completion however long ago it started.
 pub const RESTORE_JOB_SETTLE_AFTER: Duration = Duration::from_secs(3);
 
 /// `PercentDone` of a restore job that has not ended yet.

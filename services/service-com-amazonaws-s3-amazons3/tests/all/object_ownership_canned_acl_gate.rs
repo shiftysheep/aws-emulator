@@ -12,19 +12,23 @@
 //! * "Buckets that use this setting only accept PUT requests that don't specify an ACL or PUT
 //!   requests that specify bucket owner full control ACLs … PUT requests that contain other
 //!   ACLs … fail and return a 400 error with the error code `AccessControlListNotSupported`"
-//!   (`PutObjectRequest$ACL`, and `CopyObjectRequest$ACL` says the same of a copy) — so the
-//!   setting that disables ACLs admits a write naming NO ACL and one naming the
-//!   `bucket-owner-full-control` canned ACL, and refuses every other: every other canned value
-//!   the member publishes (`smithy_query(query="shape",shape="ObjectCannedACL")`) whatever that
-//!   value grants, and every ACL named through the explicit `x-amz-grant-*` headers whichever
-//!   grantee and permission it names, since the sentence's remaining admitted form, "an
-//!   equivalent form of this ACL expressed in the XML format", is a document an object write
-//!   carries none of.
+//!   (`PutObjectRequest$ACL`, and `CopyObjectRequest$ACL` says the same of a copy). Disabling
+//!   ACLs is what makes the bucket owner the owner of every object in the bucket, so what such a
+//!   bucket refuses is an ACL that would give somebody ELSE something: an ACL reaching no
+//!   further than that owner leaves permissions as the setting already has them and the write is
+//!   served. So the gate is over the GRANTEES the ACL names — the canned values whose published
+//!   *Canned ACL* row names the owner alone (`private`, `bucket-owner-read`,
+//!   `bucket-owner-full-control`) and the explicit `x-amz-grant-*` headers naming that owner are
+//!   admitted, and every value naming a predefined group or another account
+//!   (`smithy_query(query="shape",shape="ObjectCannedACL")` for the published set) is refused.
 //! * The gate belongs to the WRITE, not to one operation: `CreateMultipartUpload`'s own `ACL`
 //!   member is the same `x-amz-acl` header targeting the same enum, and "when you initiate a
 //!   multipart upload, you specify the options you want on the finished object" — so an
 //!   initiation naming an ACL the bucket does not allow is refused before any upload exists,
 //!   which `ListMultipartUploads` is what shows.
+//! * An ACL such a bucket admits leaves the object with the owner's `FULL_CONTROL` alone:
+//!   "requests to read ACLs are still supported and return the bucket-owner-full-control ACL"
+//!   (`GetObjectAcl`'s own documentation).
 //! * A refusal is the published envelope: `AccessControlListNotSupported` with "The bucket
 //!   does not allow ACLs" at HTTP 400 (Amazon S3 "Error responses", list of error codes), and
 //!   it leaves nothing behind — no object at the key and no open upload.
@@ -34,14 +38,17 @@
 use service_com_amazonaws_s3_amazons3::state::{
     canonical_user_id, ACL_NOT_SUPPORTED_CODE, ACL_NOT_SUPPORTED_MESSAGE, ACL_REFUSAL_STATUS,
     ALL_USERS_GROUP_URI, LOG_DELIVERY_GROUP_URI, OBJECT_CANNED_A_C_L_VALUES,
+    PERMISSION_FULL_CONTROL,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
+use super::bucket_acl::{reported_grants, user_grant};
 use super::bucket_lifecycle::{create_bucket, router, send, send_bytes, Answer};
 use super::bucket_ownership_controls::put_ownership_controls;
 use super::bucket_public_access_block::put_public_access_block;
 use super::kms_key_references::{copy_object, create_multipart_upload};
 use super::multipart_upload_completion::{checksummed_completion_payload, complete, upload_part};
+use super::object_acl::get_object_acl;
 use super::object_and_tagging_roundtrip::{get_object, put_object, text};
 
 /// The bytes every object in this suite is written with: the gate is about WHO may reach the
@@ -58,28 +65,25 @@ type AclRow = (&'static str, Vec<(&'static str, String)>, bool);
 /// The ACLs an object-creating write can name, each with whether a bucket whose ownership
 /// setting disables ACLs accepts it.
 ///
-/// The canned rows are every value `ObjectCannedACL` publishes: such a bucket "only accept[s]
-/// PUT requests that don't specify an ACL or PUT requests that specify bucket owner full control
-/// ACLs, such as the bucket-owner-full-control canned ACL" (`PutObjectRequest$ACL`), so the one
-/// value it takes is that canned ACL and every other published value is an ACL it does not take
-/// — `private` and `bucket-owner-read` included, whatever the published *Canned ACL* table says
-/// each of them grants, because what is admitted is that one ACL and not every ACL whose effect
-/// resembles it.
+/// The canned rows are every value `ObjectCannedACL` publishes, with the published *Canned ACL*
+/// table's own rows deciding each: `private` ("owner gets FULL_CONTROL. No one else has access
+/// rights"), `bucket-owner-read` and `bucket-owner-full-control` name nobody but the bucket
+/// owner, which such a bucket accepts; `public-read`, `public-read-write` and
+/// `authenticated-read` name a predefined group and `aws-exec-read` names the Amazon EC2
+/// account, which it refuses.
 ///
 /// The grant-header rows are the member's other form — "specify access permissions explicitly
 /// to … grant access permissions to specific Amazon Web Services accounts or groups"
-/// (`PutObjectRequest$GrantRead`) — and such a bucket takes none of them, the owner's own
-/// `FULL_CONTROL` spelled out in a header included: the other form the sentence admits is "an
-/// equivalent form of this ACL expressed in the XML format", a document, which a write whose
-/// payload is the object's bytes carries none of.
+/// (`PutObjectRequest$GrantRead`) — judged by the same question: the owner's own grants are
+/// admitted whichever permission they carry, and a grant naming a group is refused.
 fn acl_rows() -> Vec<AclRow> {
     let owner = canonical_user_id();
     let mut rows: Vec<AclRow> = vec![
-        ("the canned ACL private", vec![("x-amz-acl", "private".to_string())], false),
+        ("the canned ACL private", vec![("x-amz-acl", "private".to_string())], true),
         (
             "the canned ACL bucket-owner-read",
             vec![("x-amz-acl", "bucket-owner-read".to_string())],
-            false,
+            true,
         ),
         (
             "the canned ACL bucket-owner-full-control",
@@ -112,12 +116,12 @@ fn acl_rows() -> Vec<AclRow> {
         (
             "the explicit grant of the owner's FULL_CONTROL",
             vec![("x-amz-grant-full-control", format!("id={owner}"))],
-            false,
+            true,
         ),
         (
-            "the explicit grant of the owner's READ alone, which is not full control",
+            "the explicit grant of the owner's READ alone",
             vec![("x-amz-grant-read", format!("id={owner}"))],
-            false,
+            true,
         ),
         (
             "an explicit READ grant to every user",
@@ -304,7 +308,7 @@ async fn the_table_covers_every_canned_acl_the_model_publishes() {
 }
 
 #[tokio::test]
-async fn a_bucket_with_acls_disabled_admits_only_a_bucket_owner_full_control_acl() {
+async fn a_bucket_with_acls_disabled_admits_an_acl_reaching_no_further_than_its_owner() {
     let router = router();
     let bucket = "ownership-gate-enforced";
     bucket_with_ownership(&router, bucket, "BucketOwnerEnforced").await;
@@ -318,8 +322,8 @@ async fn a_bucket_with_acls_disabled_admits_only_a_bucket_owner_full_control_acl
                 assert_eq!(
                     attempted.answer.status,
                     200,
-                    "case {case:?} on {route}: a write naming no ACL, or the canned \
-                     bucket-owner-full-control ACL, must be served, got {} with body {:?}",
+                    "case {case:?} on {route}: a write naming no ACL, or one reaching no further \
+                     than the bucket owner, must be served, got {} with body {:?}",
                     attempted.answer.status,
                     text(&attempted.answer)
                 );
@@ -389,12 +393,12 @@ async fn a_bucket_whose_ownership_setting_enables_acls_takes_every_one_of_them()
 }
 
 #[tokio::test]
-async fn a_bucket_owner_full_control_canned_acl_carries_a_copy_and_a_multipart_upload_through() {
+async fn an_owner_only_canned_acl_carries_a_copy_and_a_multipart_upload_through() {
     let router = router();
     let bucket = "ownership-gate-owner-only";
     bucket_with_ownership(&router, bucket, "BucketOwnerEnforced").await;
 
-    // The one canned value a bucket with ACLs disabled admits, carried through a copy and a
+    // One of the canned values a bucket with ACLs disabled admits, carried through a copy and a
     // whole multipart upload.
     let canned = "bucket-owner-full-control";
     {
@@ -476,5 +480,74 @@ async fn a_bucket_owner_full_control_canned_acl_carries_a_copy_and_a_multipart_u
             owed.iter().all(|key| held.contains(key)),
             "case {canned:?}: the bucket must hold {owed:?}, got {held:?}"
         );
+    }
+}
+
+/// RULE: an ACL such a bucket ADMITS leaves the object with the bucket owner's `FULL_CONTROL`
+/// alone — "requests to read ACLs are still supported and return the bucket-owner-full-control
+/// ACL with the owner being the account that created the bucket" (`GetObjectAcl`'s own
+/// documentation) — so every admitted spelling stores one and the same access control list.
+///
+/// The rows are the ACLs the gate admits: no ACL at all, each canned value whose published row
+/// names the owner alone, and the owner's own grant in each of the two grant headers that can
+/// name it.
+#[tokio::test]
+async fn an_admitted_acl_leaves_the_object_with_the_owners_full_control_alone() {
+    let router = router();
+    let bucket = "ownership-gate-stored-acl";
+    bucket_with_ownership(&router, bucket, "BucketOwnerEnforced").await;
+    let owner = canonical_user_id();
+    let owed = vec![user_grant(&owner, PERMISSION_FULL_CONTROL)];
+
+    let rows: Vec<(&str, Vec<(&str, String)>)> = vec![
+        ("no ACL at all", Vec::new()),
+        ("the canned ACL private", vec![("x-amz-acl", "private".to_string())]),
+        (
+            "the canned ACL bucket-owner-read",
+            vec![("x-amz-acl", "bucket-owner-read".to_string())],
+        ),
+        (
+            "the canned ACL bucket-owner-full-control",
+            vec![("x-amz-acl", "bucket-owner-full-control".to_string())],
+        ),
+        (
+            "the explicit grant of the owner's FULL_CONTROL",
+            vec![("x-amz-grant-full-control", format!("id={owner}"))],
+        ),
+        (
+            "the explicit grant of the owner's READ alone",
+            vec![("x-amz-grant-read", format!("id={owner}"))],
+        ),
+    ];
+
+    for (index, (case, headers)) in rows.iter().enumerate() {
+        let borrowed: Vec<(&str, &str)> = headers
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        for route in ["PutObject", "CopyObject"] {
+            let key = format!("stored-acl/{index}-{route}.bin");
+            let attempted = attempt(&router, route, bucket, &key, &borrowed).await;
+            assert_eq!(
+                attempted.answer.status,
+                200,
+                "case {case:?} on {route}: the write must be served, got {} with body {:?}",
+                attempted.answer.status,
+                text(&attempted.answer)
+            );
+            let read = get_object_acl(&router, bucket, &key, "", &[]).await;
+            assert_eq!(
+                read.status,
+                200,
+                "case {case:?} on {route}: the ACL must be readable, got {} with body {:?}",
+                read.status,
+                text(&read)
+            );
+            let grants = reported_grants(&read);
+            assert_eq!(
+                grants, owed,
+                "case {case:?} on {route}: expected {owed:?}, got {grants:?}"
+            );
+        }
     }
 }

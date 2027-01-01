@@ -149,6 +149,8 @@ use super::types::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::state::held_components;
+
 use ::aws_smithy_types::{Document, Number};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -1424,7 +1426,7 @@ const HIERARCHY_RELATIONSHIP_NAME: &str = "isChildOf";
 /// One relationship of the graph: either the stored parent of an entity, or a property
 /// of one of its components whose value points at another entity of the same workspace.
 #[derive(Debug)]
-struct GraphEdge<'a> {
+struct GraphEdge {
     source: usize,
     target: usize,
     /// The relationship's own name, which is the label `-[:name]->` matches: the name of
@@ -1437,7 +1439,11 @@ struct GraphEdge<'a> {
     /// held between the entities themselves rather than on a component of either. A
     /// composite component is named by its own name, the last segment of its path, the
     /// way `GetEntity` keys it.
-    component_name: Option<&'a str>,
+    ///
+    /// OWNED for the reason the name above is: a composite component a
+    /// `compositeComponentTypes` declaration puts on a component is named by that
+    /// declaration rather than by anything the entity stores.
+    component_name: Option<String>,
     /// The component at the far end the relationship names, owned for the same reason
     /// the name is: it comes out of the value a read of the property RESOLVED, which a
     /// default declared on the component type contributes to.
@@ -1458,8 +1464,8 @@ struct Graph<'a> {
     entities: Vec<&'a crate::state::Entity>,
     /// Each entity's node labels: the `componentTypeId` of each of its components, at
     /// every path the entity holds one at.
-    labels: Vec<BTreeSet<&'a str>>,
-    edges: Vec<GraphEdge<'a>>,
+    labels: Vec<BTreeSet<String>>,
+    edges: Vec<GraphEdge>,
     /// Edge indices by source entity, and by target entity.
     outgoing: Vec<Vec<usize>>,
     incoming: Vec<Vec<usize>>,
@@ -1475,19 +1481,21 @@ impl<'a> Graph<'a> {
             .enumerate()
             .map(|(index, entity)| (entity.entity_id.as_str(), index))
             .collect();
-        // Every component the entity holds, walked through the one scan every
-        // component-scoped reader of this crate shares
-        // ([`crate::state::Entity::components_at_every_path`]): a composite component is a
-        // component of the entity too, with a `componentTypeId` and properties of its
-        // own, so the type it instantiates labels the node just as a top-level
-        // component's does.
-        let labels: Vec<BTreeSet<&str>> = entities
+        // Every component the entity holds: its top-level components and, inside
+        // each, every composite component it has — the records stored in it and
+        // the ones its component type declares
+        // ([`crate::state::component_composite_components`], the set every reader
+        // of a component reports). A composite component is a component of the
+        // entity too, with a `componentTypeId` and properties of its own, so the
+        // type it instantiates labels the node just as a top-level component's
+        // does.
+        let labels: Vec<BTreeSet<String>> = entities
             .iter()
             .copied()
             .map(|entity| {
-                entity
-                    .components_at_every_path()
-                    .filter_map(|component| component.component_type_id())
+                held_components(snapshot, entity)
+                    .iter()
+                    .filter_map(|held| held.at_path().component_type_id().map(str::to_string))
                     .collect()
             })
             .collect();
@@ -1512,7 +1520,8 @@ impl<'a> Graph<'a> {
                 outgoing[source].push(index);
                 incoming[parent].push(index);
             }
-            for component in entity.components_at_every_path() {
+            for held in held_components(snapshot, entity).iter() {
+                let component = held.at_path();
                 // Every property the component HAS, each with the value a read of it
                 // reports — so a relationship a component only inherits from its
                 // component type, and one the time-series data plane wrote last, is an
@@ -1538,7 +1547,7 @@ impl<'a> Graph<'a> {
                         source,
                         target,
                         relationship_name: property_name,
-                        component_name: Some(component.component_name()),
+                        component_name: Some(component.component_name().to_string()),
                         target_component_name: relationship.target_component_name.clone(),
                     });
                     outgoing[source].push(index);
@@ -1592,11 +1601,11 @@ impl<'a> Graph<'a> {
         }
     }
 
-    fn edge_member(&self, edge: &GraphEdge<'_>, field: &str) -> Option<Document> {
+    fn edge_member(&self, edge: &GraphEdge, field: &str) -> Option<Document> {
         match field {
             "relationshipName" => Some(text(&edge.relationship_name)),
             "sourceEntityId" => Some(text(&self.entities[edge.source].entity_id)),
-            "sourceComponentName" => edge.component_name.map(text),
+            "sourceComponentName" => edge.component_name.as_deref().map(text),
             "targetEntityId" => Some(text(&self.entities[edge.target].entity_id)),
             "targetComponentName" => edge.target_component_name.as_deref().map(text),
             _ => None,
@@ -1648,10 +1657,12 @@ fn node_member(
     }
 }
 
-/// The entity's stored components, each with every property it HAS and the value that
-/// property reads as ([`component_property_values`]): every component the entity holds,
-/// at every path it holds one at, so a composite component is reported as the component
-/// of the entity it is. A composite component carries the `componentPath` it is addressed
+/// The entity's components, each with every property it HAS and the value that
+/// property reads as ([`component_property_values`]): every component the entity has, at
+/// every path it has one at ([`crate::state::held_components`]), so a composite component
+/// is reported as the component of the entity it is — the ones a
+/// `compositeComponentTypes` declaration puts there included. A composite component
+/// carries the `componentPath` it is addressed
 /// by, the member this service reports one by (`ComponentSummary::componentPath`), which
 /// a top-level component — addressed by name alone — does not have.
 fn components_document(
@@ -1659,9 +1670,10 @@ fn components_document(
     entity: &crate::state::Entity,
 ) -> Document {
     Document::Array(
-        entity
-            .components_at_every_path()
-            .map(|component| {
+        held_components(workspace, entity)
+            .iter()
+            .map(|held| {
+                let component = held.at_path();
                 let mut members = HashMap::from([(
                     "componentName".to_string(),
                     text(component.component_name()),
@@ -1827,12 +1839,11 @@ fn whole_number(value: i64) -> Number {
     }
 }
 
-/// A stored instant as the seconds since the epoch a row data document carries.
+/// A stored instant as the seconds since the epoch a row data document carries —
+/// at the resolution every instant this service reports is rendered at
+/// (`crate::state::epoch_seconds`).
 fn epoch_seconds(at: SystemTime) -> Document {
-    let since_epoch = at
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default();
-    Document::Number(Number::Float(since_epoch.as_secs_f64()))
+    Document::Number(Number::Float(crate::state::epoch_seconds(at)))
 }
 
 // ---------------------------------------------------------------------------

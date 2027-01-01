@@ -21,11 +21,14 @@
 //! whether it carried an `ExpectedBucketOwner`, the number of tags and the size of the
 //! `Name`:
 //!
-//! 1. A delete reaches a terminal, observable outcome AT ONCE: the first read of the
-//!    deleted id is the family's ABSENCE — the condition a confirm-delete waiter
-//!    waits for, so the wait ends on its first call.
-//! 2. Nothing the confirmation sees describes a live set: the read answers the
-//!    absence refusal and no set body at all, where the same read before the delete
+//! 1. A delete reaches a terminal, observable outcome: the read right after it
+//!    reports the DELETION itself — `DELETE_PENDING`, then the terminal `DELETED` —
+//!    and the confirm-delete poll then ENDS in the family's ABSENCE once the clock has
+//!    retired the record, so the wait terminates instead of reading one answer for as
+//!    long as it cares to ask.
+//! 2. Nothing the confirmation sees describes a live set: every answer along the way
+//!    reports one of the two statuses a deletion puts a set in, and the refusal that
+//!    ends it reports no set body at all, where the same read before the delete
 //!    reported a status the family's modelled catalog carries.
 //! 3. The ending is terminal, and the set is no longer one the detector holds: the
 //!    read, an update and a repeated delete are all
@@ -39,7 +42,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
-use crate::set_delete_terminality::assert_entity_set_absent;
+use crate::set_delete_terminality::{assert_entity_set_absent, assert_entity_set_reports_deletion};
 use service_com_amazonaws_guardduty_guarddutyapiservice::ops::types::{
     THREAT_ENTITY_SET_STATUS_VALUES, TRUSTED_ENTITY_SET_STATUS_VALUES,
 };
@@ -295,27 +298,42 @@ impl Family {
         }
     }
 
-    /// The confirmation itself: read `set_id` and assert it is GONE — the family's
-    /// absence refusal, which is how a client establishes that a deletion has
-    /// completed. The read reports no set at all, so nothing it sees describes a live
-    /// one.
+    /// The confirmation itself: read `set_id` until the read is the family's ABSENCE
+    /// refusal — the condition a confirm-delete waiter waits for — asserting that every
+    /// answer along the way reports the DELETION rather than a set in service, and that
+    /// the refusal reports no set at all.
     ///
-    /// Rule 1 is that this answers on the FIRST call; rules 2 and 3 are asserted on
-    /// what it reports.
-    async fn assert_read_is_absent(
+    /// The wait ends on the CONDITION, never on a fixed pause;
+    /// [`CONFIRMATION_DEADLINE`] is only the deadline past which a deletion that never
+    /// ends is reported as the defect it is.
+    async fn poll_until_absent(
         &self,
         router: &Router,
         detector_id: &str,
         set_id: &str,
         case: &str,
     ) {
-        let (status, body) = self.get(router, detector_id, set_id).await;
-        assert_entity_set_absent(case, status, &body, set_id);
-        for member in ["name", "format", "location", "status"] {
+        let deadline = Instant::now() + CONFIRMATION_DEADLINE;
+        loop {
+            let (status, body) = self.get(router, detector_id, set_id).await;
+            if status != 200 {
+                assert_entity_set_absent(case, status, &body, set_id);
+                for member in ["name", "format", "location", "status"] {
+                    assert!(
+                        body.get(member).is_none(),
+                        "case {case:?}: the confirmation must report no set, got {member} in \
+                         {body:?}"
+                    );
+                }
+                return;
+            }
+            assert_entity_set_reports_deletion(case, status, &body);
             assert!(
-                body.get(member).is_none(),
-                "case {case:?}: the confirmation must report no set, got {member} in {body:?}"
+                Instant::now() < deadline,
+                "case {case:?}: the delete of {set_id} never ended — the read still answers \
+                 {body:?}"
             );
+            tokio::time::sleep(POLL_INTERVAL).await;
         }
     }
 }
@@ -416,11 +434,21 @@ async fn a_confirm_delete_read_answers_the_absence_of_the_deleted_set() {
         }
     }
 
-    // Phase 2: rules 1 and 2 — the confirmation a client makes after a delete answers
-    // the absence of a deletion that completed, and reports no set at all.
+    // Phase 2: rules 1 and 2 — the read right after the delete reports the deletion,
+    // and the confirmation a client polls ends in the absence of a deletion that
+    // completed, reporting no set at all.
+    for row in &prepared {
+        let (status, body) = row
+            .family
+            .get(&row.router, &row.detector_id, &row.set_id)
+            .await;
+        if status == 200 {
+            assert_entity_set_reports_deletion(&row.case, status, &body);
+        }
+    }
     for row in &prepared {
         row.family
-            .assert_read_is_absent(&row.router, &row.detector_id, &row.set_id, &row.case)
+            .poll_until_absent(&row.router, &row.detector_id, &row.set_id, &row.case)
             .await;
     }
 

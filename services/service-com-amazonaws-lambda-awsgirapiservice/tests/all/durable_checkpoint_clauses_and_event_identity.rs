@@ -177,9 +177,10 @@ async fn a_checkpoints_clauses_are_stated_in_the_order_its_requirements_are_eval
         "CHAINED_INVOKE",
         "EXECUTION",
     ];
-    // …and `OperationAction`, for which this service publishes no order of its own, so the
-    // clause lists it as the model declares it.
-    const DECLARED_ACTIONS: &[&str] = &["START", "SUCCEED", "FAIL", "RETRY", "CANCEL"];
+    // …and `OperationAction`, which this service states in the order a recorded refusal of a
+    // value outside it lists (`crate::service`'s reported-enum-order table states the source),
+    // which is not the order the model declares.
+    const STATED_ACTIONS: &[&str] = &["SUCCEED", "START", "RETRY", "CANCEL", "FAIL"];
 
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
@@ -243,7 +244,7 @@ async fn a_checkpoints_clauses_are_stated_in_the_order_its_requirements_are_eval
             message: envelope(&[clause(
                 "PAUSE",
                 "updates.1.member.action",
-                &enum_set(DECLARED_ACTIONS),
+                &enum_set(STATED_ACTIONS),
             )]),
         },
     ];

@@ -14,17 +14,29 @@
 //!   it ([`crate::state::invalid_identifier_message`]) for a value this service will not take,
 //!   and [`crate::state::NO_RESOURCE_IDENTIFIER`] when the request carries no value at all;
 //! * a request naming an ADD ON resource by a value that is not a well-formed id for it
-//!   ([`crate::state::INVALID_RESOURCE_ID`]): this surface reads the id itself, ahead of the
-//!   member's modelled `@length`/`@pattern`, so a value outside them is answered with that
-//!   sentence rather than with the counted report;
+//!   ([`crate::state::INVALID_RESOURCE_ID`]): this surface reads the id itself, for every value
+//!   the member's modelled MAXIMUM length admits, so a value that is no id but is within that
+//!   length is answered with that sentence rather than with the counted report;
 //! * a rule set whose action names a role that is not an IAM role ARN
-//!   ([`crate::state::rule_action_role`]): the role is likewise read ahead of the member's
-//!   modelled bounds, and the sentence names the value it will not take as a role. The handler
-//!   states the same refusal for a WELL-FORMED value that is no ARN, so the two halves of one
-//!   rule answer alike.
+//!   ([`crate::state::rule_action_role`]): the role is likewise read itself, for every value the
+//!   member's modelled `@pattern` admits, and the sentence names the value it will not take as a
+//!   role. The handler states the same refusal for a value the walk admitted, so the two halves of
+//!   one rule answer alike.
+//!
+//! WHICH of a member's modelled constraints the request-validation layer refuses a value on, and
+//! which values this service's own reading answers for, is a property of the MEMBER: a value that
+//! layer refuses travels in the counted report, naming every constraint that value broke, and only
+//! a value it admits reaches the reading above and the sentence that reading words. The two
+//! carve-outs named there are what the recordings of these members show, so every other violation
+//! of them — an add-on id past its maximum length, a role outside the expression its member
+//! declares — is stated as [`super::constraint_refusal`] states every other constraint refusal.
 //!
 //! The handlers already state the first of each pair for a value that reaches them; this seam
 //! is the other half, for a value the framework refuses first.
+//!
+//! Every OTHER value outside a modelled constraint keeps the counted report that layer travels
+//! in, worded as [`super::constraint_refusal`] words it — this service names the position and the
+//! requirement, and never the value the request carried.
 //!
 //! Two things are needed to say that, and both are reached through the workspace's own
 //! plumbing rather than inlined here:
@@ -77,17 +89,24 @@ pub(super) fn restated(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
     };
-    let operation = ::service_common::restated_refusal::served_operation()?;
-    let message = job_identifier_message(&operation, violations)
-        .or_else(|| addon_resource_id_message(&operation, violations))
-        .or_else(|| role_arn_message(&operation, violations))?;
-    // Recorded for the response the framework is about to render, which is where the envelope
-    // this service answers in can be stated.
-    ::service_common::restated_refusal::note_refusal(&message);
-    Some(Refused {
-        code: VALIDATION_EXCEPTION.to_string(),
-        message,
-    })
+    if let Some(operation) = ::service_common::restated_refusal::served_operation() {
+        if let Some(message) = job_identifier_message(&operation, violations)
+            .or_else(|| addon_resource_id_message(&operation, violations))
+            .or_else(|| role_arn_message(&operation, violations))
+        {
+            // Recorded for the response the framework is about to render, which is where the
+            // envelope this service answers these three classes in can be stated.
+            ::service_common::restated_refusal::note_refusal(&message);
+            return Some(Refused {
+                code: VALIDATION_EXCEPTION.to_string(),
+                message,
+            });
+        }
+    }
+    // Every other value outside a modelled constraint keeps the counted report — and the member
+    // the framework writes it in, so nothing is noted — but states its clauses the way this
+    // service states them ([`super::constraint_refusal`]).
+    super::constraint_refusal::restated(refusal)
 }
 
 /// The sentence a refusal of the member `operation` addresses its JOB by carries, or `None`
@@ -115,15 +134,21 @@ fn job_identifier_message(operation: &str, violations: &[Violation]) -> Option<S
 /// A request that carries no value for the member at all is left to the framework: what this
 /// sentence states is that the value it was handed is not an id, which is not what an absent
 /// member failed.
+///
+/// So is a value LONGER than the member admits: the request-validation layer refuses that one
+/// before this surface reads it, in the counted report naming every constraint the value broke —
+/// the maximum and the expression an id is written with — which is the refusal the recordings of
+/// such a value show ([`super::constraint_refusal`] words it). Every value within that maximum is
+/// this reading's to answer.
 fn addon_resource_id_message(operation: &str, violations: &[Violation]) -> Option<String> {
     let member = super::job_identifier::addon_resource_member_of(operation)?;
     let path = constraints::path::member(member);
-    violations
-        .iter()
-        .find(|violation| {
-            violation.path == path
-                && !matches!(violation.kind, ViolationKind::MissingRequiredMember)
-        })
+    let stated = || violations.iter().filter(|violation| violation.path == path);
+    if stated().any(|violation| matches!(violation.kind, ViolationKind::MaxLength(_))) {
+        return None;
+    }
+    stated()
+        .find(|violation| !matches!(violation.kind, ViolationKind::MissingRequiredMember))
         .map(|_| crate::state::INVALID_RESOURCE_ID.to_string())
 }
 
@@ -136,7 +161,10 @@ fn addon_resource_id_message(operation: &str, violations: &[Violation]) -> Optio
 ///
 /// A value LONGER than the member admits is refused as a value the service's resource-ARN
 /// reader cannot read at all ([`crate::state::INVALID_RESOURCE_ARN`]), which states nothing of
-/// it; every other value is read exactly as the handler reads one the walk admitted
+/// it; a value outside the EXPRESSION the member declares is refused by the request-validation
+/// layer instead, in the counted report quoting that expression
+/// ([`super::constraint_refusal`]), which is the refusal the recordings of such a value show.
+/// Every other value is read exactly as the handler reads one the walk admitted
 /// (`crate::state::rule_action_role::role_arn_refusal`), under the sentence the ACTION it sits
 /// in words such a refusal with — which is read off the path segment ahead of the member, the
 /// `RuleAction` variant the walk descended through.
@@ -150,6 +178,9 @@ fn role_arn_message(operation: &str, violations: &[Violation]) -> Option<String>
     })?;
     if matches!(violation.kind, ViolationKind::MaxLength(_)) {
         return Some(crate::state::INVALID_RESOURCE_ARN.to_string());
+    }
+    if matches!(violation.kind, ViolationKind::Pattern(_)) {
+        return None;
     }
     let submitted = violation.value.as_deref()?;
     // The segment ahead of the member names the action variant; a path that carries none

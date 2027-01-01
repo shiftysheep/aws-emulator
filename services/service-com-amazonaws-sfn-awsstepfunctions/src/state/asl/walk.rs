@@ -2317,9 +2317,10 @@ impl Interpreter<'_> {
             return Ok(Duration::from_secs(whole));
         }
 
-        let (member, timestamp) = match (state.get("Timestamp"), state.get("TimestampPath")) {
+        let (member, path, timestamp) = match (state.get("Timestamp"), state.get("TimestampPath")) {
             (Some(timestamp), _) => (
                 "Timestamp",
+                None,
                 Some(self.typed_field(
                     language,
                     timestamp,
@@ -2331,6 +2332,7 @@ impl Interpreter<'_> {
             ),
             (None, Some(Value::String(path))) => (
                 "TimestampPath",
+                Some(path.as_str()),
                 Some(
                     member_path_value("TimestampPath", path, input, context)
                         .map_err(runtime)?,
@@ -2341,7 +2343,7 @@ impl Interpreter<'_> {
                     "'TimestampPath' must be a JSONPath string, not {other}"
                 )));
             }
-            (None, None) => ("Timestamp", None),
+            (None, None) => ("Timestamp", None, None),
         };
         if let Some(timestamp) = timestamp {
             let instant = timestamp.as_str().and_then(|text| {
@@ -2350,15 +2352,23 @@ impl Interpreter<'_> {
             let Some((text, due_millis)) = instant else {
                 // A value that IS a string and merely denotes no instant could not be
                 // READ, which is a different failure from a value of another type and
-                // is reported as the parse failure it is
-                // ([`field_not_an_instant`]); every other type never named an instant
-                // at all.
+                // is reported as the parse failure it is; WHICH sentence it earns is
+                // what the definition wrote the instant as: a `*Path` member is a
+                // PARAMETER that references a value, so the diagnosis names the path it
+                // was written as and the value that path selected
+                // ([`parameter_not_an_instant`]), while the member carrying the instant
+                // ITSELF names no reference and states that the field could not be
+                // parsed ([`field_not_an_instant`]). Every other type never named an
+                // instant at all.
                 return Err(match timestamp.as_str() {
                     Some(written) => self.unreadable_field_value(
                         language,
                         state.get(member),
                         member,
-                        field_not_an_instant(member, written),
+                        match path {
+                            Some(path) => parameter_not_an_instant(member, path, written),
+                            None => field_not_an_instant(member, written),
+                        },
                     ),
                     None => self.invalid_field_value(
                         language,

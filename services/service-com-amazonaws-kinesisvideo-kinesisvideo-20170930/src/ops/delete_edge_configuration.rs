@@ -203,6 +203,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // itself is owed by the clock, which is what leaves a caller reading straight
             // back on `DELETING`.
             //
+            // NO state gate on the stream record, unlike the sibling submission, and the
+            // model is what parts them: that one declares `ResourceInUseException` and
+            // this one declares none, so a record the store holds in a transient status
+            // is not a condition this call can report to its caller at all. The gate
+            // reaches exactly as far as that failure is modeled
+            // ([`crate::state::Stream::is_active`], where the census is stated once).
+            //
             // A second delete inside that window starts no second process: the deletion
             // already running keeps the instant it was started with, so a repeated call
             // cannot postpone the removal it asks for.

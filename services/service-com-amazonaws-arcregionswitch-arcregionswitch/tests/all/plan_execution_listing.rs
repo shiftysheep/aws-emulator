@@ -731,8 +731,9 @@ async fn a_next_token_this_service_never_issued_is_refused() {
         );
         assert_eq!(
             error_code(&body),
-            "IllegalArgumentException",
-            "case {case:?}: expected IllegalArgumentException, got {body}"
+            "ValidationException",
+            "case {case:?}: expected the code a page marker nothing can be resumed from is \
+             refused under, got {body}"
         );
     }
 

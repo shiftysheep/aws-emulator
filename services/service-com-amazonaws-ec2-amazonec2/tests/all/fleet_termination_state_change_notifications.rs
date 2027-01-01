@@ -98,6 +98,12 @@ async fn ec2_fleet(
                 "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId",
                 template_id,
             ),
+            // "You must specify a value, otherwise the request fails"
+            // (`FleetLaunchTemplateSpecificationRequest$Version`).
+            p(
+                "LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version",
+                "$Default",
+            ),
             p("Type", fleet_type),
             p(
                 "TargetCapacitySpecification.TotalTargetCapacity",

@@ -1,21 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ATTACH of an `awsvpc` task's elastic network interface is the AGENT's to complete, so
-//! Amazon ECS leaves the attachment `ATTACHING` long enough for that agent to read it there
-//! and report it — driven end to end over the shared wire harness in [`crate::ecs_wire`].
+//! The ATTACH of an `awsvpc` task's elastic network interface is part of that task's own
+//! LAUNCH — driven end to end over the shared wire harness in [`crate::ecs_wire`].
 //!
 //! The rule under test, over the class rather than over one request:
 //!
-//! > The step that takes a task's `ElasticNetworkInterface` attachment to `ATTACHED` is the
-//! > one the container agent on the host reports (`SubmitAttachmentStateChanges` is "sent to
-//! > acknowledge that an attachment changed states" and its one accepted status is
-//! > `ATTACHED`), so Amazon ECS creates the interface, takes it as far as `ATTACHING`, and
-//! > leaves it there while that report is outstanding — a window that OUTLASTS the cadence a
-//! > client reads a task back at, or the agent plane could never be reached. The report then
-//! > applies to the attachment it named, which `DescribeTasks` reports `ATTACHED`, and the
-//! > task — which does not run before its networking is in place — comes up. A task whose
-//! > host runs no agent of this account's is attached by Amazon ECS itself, so no task is
-//! > left provisioning for a report nobody is going to make.
+//! > Amazon ECS creates the elastic network interface an `awsvpc` task is allocated and
+//! > attaches it while the task provisions, one documented `Attachment$status` at a time, so
+//! > every such task reaches `RUNNING` with that attachment `ATTACHED` and its connectivity
+//! > `CONNECTED` — whoever hosts it, a container instance registered to the cluster as much as
+//! > the infrastructure Amazon Web Services manages, and whichever launch placed it. The
+//! > container agent on a host of this account ACKNOWLEDGES that attach
+//! > (`SubmitAttachmentStateChanges` is "sent to acknowledge that an attachment changed states"
+//! > and its one accepted status is `ATTACHED`), and such a report applies to the attachment it
+//! > names — but no task's launch is held waiting for one, because a task whose host reports
+//! > nothing would otherwise provision for a report that never comes.
 //!
 //! The docs the rule is read off:
 //!
@@ -30,24 +29,19 @@
 //!   with is in place.
 //!
 //! The rows differ along which launch path placed the task (`RunTask`, `StartTask`, a
-//! service's own scheduler) and along WHOSE agent completes the attach — the agent of a
+//! service's own scheduler) and along WHOSE agent would complete the attach — the agent of a
 //! container instance registered to the cluster, and the infrastructure Amazon Web Services
 //! manages, which runs none of this account's.
 //!
 //! Every wait here is a wait for a CONDITION, never for a span, and nothing reaches into the
 //! state struct: every value asserted is read back through `DescribeTasks`.
 
-use std::time::{Duration, Instant};
-
 use serde_json::{json, Value};
-use service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::{
-    AGENT_ATTACH_WINDOW, TASK_READ_INTERVAL,
-};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
     awsvpc_network_configuration, cluster_with_capacity, list, ok, poll_until, register_capacity,
-    service, string, AWSVPC_START, POLL_BUDGET,
+    service, string,
 };
 use crate::task_lifecycle::container;
 
@@ -57,10 +51,8 @@ const IMAGE: &str = "public.ecr.aws/nginx/nginx:latest";
 /// `Attachment$type` of the interface an `awsvpc` task is allocated.
 const ELASTIC_NETWORK_INTERFACE: &str = "ElasticNetworkInterface";
 
-/// The `Attachment$status` Amazon ECS takes the interface to and LEAVES it at for the agent.
-const ATTACHING: &str = "ATTACHING";
-
-/// The `Attachment$status` the agent's report names — the one state change it sends.
+/// The `Attachment$status` an interface that is in place carries — the one state change an
+/// agent's report may name.
 const ATTACHED: &str = "ATTACHED";
 
 /// Which launch placed the task of one row.
@@ -205,74 +197,88 @@ fn only_attachment(task: &Value, case: &str) -> Value {
     attachments[0].clone()
 }
 
-/// How long a poll of these suites keeps looking: the whole start of an `awsvpc` task plus
-/// the shared, generous budget — so only a condition that never holds ends a row.
-fn deadline() -> Instant {
-    Instant::now() + AWSVPC_START + POLL_BUDGET
-}
-
-/// Look at `task_arn` AT THE CADENCE a client reads a task back at, until the interface it
-/// was allocated is reported `ATTACHING`, and answer that attachment.
-///
-/// This is the poll the agent plane is reached through: the `tasks-running` waiter AWS ships
-/// for this service polls `DescribeTasks` every [`TASK_READ_INTERVAL`], so a client that
-/// waits on a task the way AWS tells it to sees `ATTACHING` only if the window Amazon ECS
-/// leaves the interface in it OUTLASTS that cadence. A poll, not a wait: it stops the instant
-/// the status holds, and only gives up at a deadline generous enough for a loaded machine.
-async fn attaching_at_the_read_cadence(
+/// That same task once it is running on an interface that is in place, looked for until it is.
+async fn running_on_its_interface(
     router: &MultiServiceRouter,
     cluster: &str,
     task_arn: &str,
     case: &str,
 ) -> Value {
-    let give_up = deadline();
-    loop {
-        let task = describe_task(router, cluster, task_arn, case).await;
-        let attachment = only_attachment(&task, case);
-        if string(&attachment, "status", case) == ATTACHING {
-            return attachment;
-        }
-        assert!(
-            Instant::now() < give_up,
-            "case {case:?}: expected a client reading at the cadence AWS's own task waiters \
-             use to find the interface ATTACHING, got {task}"
-        );
-        ::tokio::time::sleep(TASK_READ_INTERVAL).await;
-    }
+    poll_until(
+        case,
+        "the task to run with the interface it was allocated attached",
+        || describe_task(router, cluster, task_arn, case),
+        |task| {
+            task["lastStatus"] == json!("RUNNING")
+                && task["attachments"][0]["status"] == json!(ATTACHED)
+        },
+    )
+    .await
 }
 
 #[tokio::test]
-async fn amazon_ecs_leaves_an_interface_attaching_for_the_agent_that_completes_the_attach() {
-    // The rows span the launch paths that place a task of this service — the attach is the
-    // agent's to complete whoever placed the task it belongs to.
-    let rows: [(&str, Launch); 3] = [
-        ("RunTask", Launch::RunTask),
-        ("StartTask", Launch::StartTask),
-        ("a service's own scheduler", Launch::CreateService),
+async fn an_awsvpc_task_comes_up_with_its_interface_attached_whoever_hosts_it() {
+    // The rows span the launch paths that place a task of this service and WHOSE agent would
+    // complete the attach: the agent of a container instance registered to the cluster, which
+    // nothing here has report, and the infrastructure Amazon Web Services manages, which runs
+    // no agent of this account at all. Neither is left provisioning.
+    let rows: [(&str, Launch, &str, bool); 4] = [
+        ("RunTask on a registered container instance", Launch::RunTask, "EC2", false),
+        ("StartTask on a registered container instance", Launch::StartTask, "EC2", false),
+        ("a service's own scheduler", Launch::CreateService, "EC2", false),
+        (
+            "RunTask on the infrastructure Amazon Web Services manages",
+            Launch::RunTask,
+            "FARGATE",
+            true,
+        ),
     ];
 
-    for (index, (case, path)) in rows.into_iter().enumerate() {
+    for (index, (case, path, launch_type, fargate)) in rows.into_iter().enumerate() {
         // A cluster of its own per row, so one row's task cannot take the capacity another's
         // needs and no row's clock is another's.
         let router = service();
         let cluster = format!("agentattach{index}");
         cluster_with_capacity(&router, &cluster, case).await;
         let family = format!("agentattachfam{index}");
+        register_definition(&router, &family, fargate, case).await;
+        let task_arn = launch(&router, path, &cluster, &family, launch_type, case).await;
+
+        let running = running_on_its_interface(&router, &cluster, &task_arn, case).await;
+        assert_eq!(
+            (
+                only_attachment(&running, case)["type"].as_str(),
+                running["connectivity"].as_str(),
+            ),
+            (Some(ELASTIC_NETWORK_INTERFACE), Some("CONNECTED")),
+            "case {case:?}: expected a running task on an attached interface, got {running}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_agents_acknowledgement_applies_to_the_attachment_it_names() {
+    // The other half of the rule: the report the agent on the host sends is taken, applies to
+    // the attachment it named, and the task it belongs to runs on that interface. The rows span
+    // the launch paths whose task is placed on a container instance of this account, which is
+    // what runs such an agent.
+    let rows: [(&str, Launch); 2] = [("RunTask", Launch::RunTask), ("StartTask", Launch::StartTask)];
+
+    for (index, (case, path)) in rows.into_iter().enumerate() {
+        let router = service();
+        let cluster = format!("agentreport{index}");
+        cluster_with_capacity(&router, &cluster, case).await;
+        let family = format!("agentreportfam{index}");
         register_definition(&router, &family, false, case).await;
         let task_arn = launch(&router, path, &cluster, &family, "EC2", case).await;
 
-        // Amazon ECS creates the interface and takes it as far as ATTACHING, where a client
-        // reading the task at the cadence AWS tells it to really finds it.
-        let attaching = attaching_at_the_read_cadence(&router, &cluster, &task_arn, case).await;
-        let attachment_id = string(&attaching, "id", case);
-        assert_eq!(
-            attaching["type"].as_str(),
-            Some(ELASTIC_NETWORK_INTERFACE),
-            "case {case:?}: expected the interface the network mode allocates, got {attaching}"
+        // The attachment the agent reports on is the one the placement allocated, read off the
+        // task rather than off the answer of the call that placed it.
+        let attachment_id = string(
+            &only_attachment(&describe_task(&router, &cluster, &task_arn, case).await, case),
+            "id",
+            case,
         );
-
-        // The agent reports the attach it completed, and that report is what the record then
-        // holds — read back off the task, not off the answer of the call that made it.
         let acknowledged = ok(
             &router,
             "SubmitAttachmentStateChanges",
@@ -298,90 +304,15 @@ async fn amazon_ecs_leaves_an_interface_attaching_for_the_agent_that_completes_t
         );
 
         // And the task, whose launch was waiting for that networking, comes up on it.
-        let running = poll_until(
-            case,
-            "the task whose interface the agent attached to run and be CONNECTED",
-            || describe_task(&router, &cluster, &task_arn, case),
-            |task| {
-                task["lastStatus"] == json!("RUNNING") && task["connectivity"] == json!("CONNECTED")
-            },
-        )
-        .await;
+        let running = running_on_its_interface(&router, &cluster, &task_arn, case).await;
         assert_eq!(
-            only_attachment(&running, case)["status"].as_str(),
-            Some(ATTACHED),
+            (
+                only_attachment(&running, case)["status"].as_str(),
+                running["connectivity"].as_str(),
+            ),
+            (Some(ATTACHED), Some("CONNECTED")),
             "case {case:?}: a running task's interface stays the one the agent attached, got \
              {running}"
         );
     }
-}
-
-#[tokio::test]
-async fn an_interface_no_agent_reports_is_attached_by_amazon_ecs_itself() {
-    // The rows span WHOSE agent would complete the attach: the agent of a container instance
-    // registered to the cluster, which this launch never has report, and the infrastructure
-    // Amazon Web Services manages, which runs no agent of this account at all. Neither task
-    // is left provisioning: Amazon ECS stands in for the report that never comes.
-    let rows: [(&str, &str, bool); 2] = [
-        ("a task on a registered container instance", "EC2", false),
-        (
-            "a task on the infrastructure Amazon Web Services manages",
-            "FARGATE",
-            true,
-        ),
-    ];
-
-    for (index, (case, launch_type, fargate)) in rows.into_iter().enumerate() {
-        let router = service();
-        let cluster = format!("unreportedattach{index}");
-        cluster_with_capacity(&router, &cluster, case).await;
-        let family = format!("unreportedfam{index}");
-        register_definition(&router, &family, fargate, case).await;
-        let task_arn = launch(
-            &router,
-            Launch::RunTask,
-            &cluster,
-            &family,
-            launch_type,
-            case,
-        )
-        .await;
-
-        let running = poll_until(
-            case,
-            "the task to run with its interface attached",
-            || describe_task(&router, &cluster, &task_arn, case),
-            |task| {
-                task["lastStatus"] == json!("RUNNING")
-                    && task["attachments"][0]["status"] == json!(ATTACHED)
-            },
-        )
-        .await;
-        assert_eq!(
-            (
-                only_attachment(&running, case)["type"].as_str(),
-                running["connectivity"].as_str(),
-            ),
-            (Some(ELASTIC_NETWORK_INTERFACE), Some("CONNECTED")),
-            "case {case:?}: expected a running task on an attached interface, got {running}"
-        );
-    }
-}
-
-#[test]
-fn the_window_left_for_the_agent_outlasts_the_cadence_a_client_reads_a_task_at() {
-    // The floor the window has to clear, pinned without a wall clock: a status that does not
-    // outlast the interval a client re-reads the task at is one that client can step over
-    // without ever seeing it, and the agent plane is reached through this one. The cadence is
-    // the `tasks-running` waiter's, 6 seconds.
-    assert_eq!(
-        TASK_READ_INTERVAL,
-        Duration::from_secs(6),
-        "the cadence AWS's own task waiters read DescribeTasks at, got {TASK_READ_INTERVAL:?}"
-    );
-    assert!(
-        AGENT_ATTACH_WINDOW > TASK_READ_INTERVAL,
-        "expected the window left for the agent to outlast the {TASK_READ_INTERVAL:?} cadence \
-         a client reads a task at, got {AGENT_ATTACH_WINDOW:?}"
-    );
 }

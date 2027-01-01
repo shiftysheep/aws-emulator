@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateMetricAttribution
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateMetricAttribution`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: applies the changes the request carries to the metric attribution it names —
+//! the metrics it removes, the metrics it adds and a replacement output configuration — and
+//! persists them, which `DescribeMetricAttribution` and `ListMetricAttributionMetrics` read
+//! back.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateMetricAttribution::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The update is refused before anything is persisted when a change cannot be applied: an ARN
+//! this service holds no attribution for resolves to nothing, an attribution whose own create is
+//! not finished is still in use by it, an added metric's expression has to name one of the two
+//! available functions over a column a report can sum, the metrics removed have to be ones the
+//! attribution reports on and the ones added have to leave a set an attribution can hold
+//! ([`crate::state::metric_attribution::metric_change_refusal`] states that rule), and a
+//! replacement configuration has to be one the reports can be written through — judged exactly
+//! as `CreateMetricAttribution` judges the configuration it is created with
+//! ([`crate::state::metric_attribution::withheld_output_access`]).
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +153,166 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateMetricAttribution` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateMetricAttributionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateMetricAttribution"))
+        use crate::state::metric_attribution::{
+            metric_expression_refusal, metrics_after_change, withheld_output_access,
+        };
+        use std::time::SystemTime;
+
+        // See `create_schema.rs`: this operation models no server-side error, so a
+        // stateless mount is reported through the scaffold channel.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "UpdateMetricAttribution",
+            ));
+        };
+        let now = SystemTime::now();
+
+        // The attribution this update addresses. The member is not `@required`
+        // (`smithy_query(query="operation", operation="UpdateMetricAttribution")`), so a request
+        // naming none addresses no attribution and is answered by the same lookup as one naming
+        // an ARN this service holds nothing under.
+        let arn = input.metric_attribution_arn.clone().unwrap_or_default();
+        let add_metrics = input.add_metrics.clone().unwrap_or_default();
+        let remove_metrics = input.remove_metrics.clone().unwrap_or_default();
+
+        // 1. What the REQUEST alone settles: every metric this update would add has to name one
+        //    of the two available functions over a column a report can sum
+        //    (`MetricAttribute$expression`'s own documentation), the rule the create of a metric
+        //    is judged against. The whole list is judged before the attribution is resolved, so
+        //    an update carrying an expression nothing could report on is refused without
+        //    resolving what it names.
+        for metric in &add_metrics {
+            if let Some(reason) = metric_expression_refusal(&metric.expression) {
+                return Err(invalid_input(reason));
+            }
+        }
+
+        // 2. What the STORE settles, read under ONE lock: the attribution itself and the metric
+        //    set these changes would leave it reporting on.
+        {
+            let store = state.lock();
+            let Some(record) = store.metric_attributions.get(&arn) else {
+                return Err(not_found(&arn));
+            };
+            if let Some(refusal) = unapplicable(record, &arn, &add_metrics, &remove_metrics) {
+                return Err(refusal);
+            }
+        }
+
+        // 3. What the services that OWN a replacement output configuration settle, awaited with
+        //    NO store lock held — the same three questions the create resolves, so an update
+        //    cannot store a configuration a create would have been refused for.
+        let region = crate::state::request_region(ctx.parts());
+        if let Some(output) = input.metrics_output_config.as_ref() {
+            if let Some(reason) = withheld_output_access(ctx, &region, output).await {
+                return Err(invalid_input(reason));
+            }
+            // The write that establishes the destination can be stored into, made for the reason
+            // `CreateMetricAttribution` makes it: Amazon Personalize does not take the request's
+            // word for a destination it will have to store reports in. What it established is
+            // reported and acted on nowhere, for the reason
+            // [`crate::state::metric_attribution::store_output_access_check`] gives.
+            let _checked =
+                crate::state::metric_attribution::store_output_access_check(ctx, &region, output)
+                    .await;
+        }
+
+        // Everything the update was judged against is re-checked under the lock that WRITES: the
+        // questions above were awaited without the lock, so the attribution may have been
+        // deleted and its metrics may have changed in between. An update therefore never applies
+        // changes to a set other than the one they were judged against.
+        let mut store = state.lock();
+        let Some(record) = store.metric_attributions.get_mut(&arn) else {
+            return Err(not_found(&arn));
+        };
+        if let Some(refusal) = unapplicable(record, &arn, &add_metrics, &remove_metrics) {
+            return Err(refusal);
+        }
+        record.metrics = metrics_after_change(record, &add_metrics, &remove_metrics);
+        // "An output config for the metric attribution": a configuration the request carries
+        // REPLACES the one the attribution was created with, and a request carrying none leaves
+        // it exactly as it stands — no member asks for one to be removed.
+        if let Some(output) = input.metrics_output_config.clone() {
+            record.metrics_output_config = output;
+        }
+        // The change is applied by this call and nothing about it is left for a later instant to
+        // settle, so the attribution keeps the terminal status it already reached and the
+        // instant it was last changed is this one — which every read of it reports.
+        record.last_updated_date_time = now;
+
+        Ok(UpdateMetricAttributionOutput {
+            // "The Amazon Resource Name (ARN) for the metric attribution that you updated": the
+            // attribution this call named.
+            metric_attribution_arn: Some(arn),
+        })
     }
+}
+
+/// The refusal for an attribution that cannot take this update, or `None` when it can.
+///
+/// An attribution whose own create has not finished is in use BY that create — its metrics and
+/// its output configuration are what that create is still resolving — so a change cannot be
+/// applied on top of it; that is judged first, since it is a question about the attribution
+/// rather than about the changes. Then come the changes themselves, in the order the update
+/// applies them ([`crate::state::metric_attribution::metric_change_refusal`]).
+fn unapplicable(
+    record: &crate::state::metric_attribution::MetricAttributionRecord,
+    arn: &str,
+    add_metrics: &[MetricAttribute],
+    remove_metrics: &[String],
+) -> Option<UpdateMetricAttributionError> {
+    use crate::state::metric_attribution::{metric_change_refusal, MetricChangeRefusal};
+
+    let status = crate::state::terminal_status(record.active_at, record.failure_reason.as_deref());
+    if status != crate::state::STATUS_ACTIVE {
+        return Some(
+            UpdateMetricAttributionErrorModeled::ResourceInUseException(ResourceInUseException {
+                // Worded by the sentence the whole service words the not-yet-active class with
+                // ([`crate::state::pipeline::not_active_yet_message`]).
+                message: Some(crate::state::pipeline::not_active_yet_message(
+                    "Metric attribution",
+                    arn,
+                    status,
+                )),
+            })
+            .into(),
+        );
+    }
+    match metric_change_refusal(record, add_metrics, remove_metrics)? {
+        // A name the attribution would then report on twice is a metric that already exists —
+        // the one thing an update of this service can collide with, since it mints no resource
+        // of its own.
+        already_held @ MetricChangeRefusal::AlreadyHeld(_) => Some(
+            UpdateMetricAttributionErrorModeled::ResourceAlreadyExistsException(
+                ResourceAlreadyExistsException {
+                    message: Some(already_held.message()),
+                },
+            )
+            .into(),
+        ),
+        // A metric the attribution does not report on, and a set larger than one holds, are both
+        // values the request's own members got wrong.
+        refusal => Some(invalid_input(refusal.message())),
+    }
+}
+
+/// This operation's modelled `InvalidInputException`, carrying `message`.
+fn invalid_input(message: impl Into<String>) -> UpdateMetricAttributionError {
+    UpdateMetricAttributionErrorModeled::InvalidInputException(InvalidInputException {
+        message: Some(message.into()),
+    })
+    .into()
+}
+
+/// This operation's modelled `ResourceNotFoundException` for a `metricAttributionArn` this
+/// service holds no metric attribution for, worded the way every lookup of a metric attribution
+/// words the class ([`crate::state::resource_not_found_message`]).
+fn not_found(arn: &str) -> UpdateMetricAttributionError {
+    UpdateMetricAttributionErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::resource_not_found_message(
+            crate::state::MissingResource::MetricAttribution,
+            arn,
+        )),
+    })
+    .into()
 }

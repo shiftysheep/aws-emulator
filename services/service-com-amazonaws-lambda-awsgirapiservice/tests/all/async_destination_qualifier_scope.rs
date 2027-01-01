@@ -300,23 +300,43 @@ fn make_active(engine: &Arc<engine::InMemoryEngine>) {
     }
 }
 
-/// `PublishVersion` on `function` with the description `description`, answering the version it
-/// published.
+/// `PublishVersion` on `function`, answering the version it published, after describing the
+/// function as `description`.
 ///
-/// Each call states its own description, because "Lambda doesn't publish a version if the
-/// function's configuration and code haven't changed since the last version": a second publish
-/// of an unchanged function answers the version already held.
+/// The description goes on the FUNCTION, because "Lambda doesn't publish a version if the
+/// function's configuration and code haven't changed since the last version" and what that
+/// rule compares is the function's own code and configuration: a description the publish
+/// request states overrides only the description of a version the call publishes, so it cannot
+/// make an unchanged function publishable.
 async fn published_version(
     router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
     case: &str,
     function: &str,
     description: &str,
 ) -> String {
+    crate::function_lifecycle::make_update_due(engine);
+    let described = lambda(
+        router,
+        "PUT",
+        &format!("{FUNCTIONS_URI}/{function}/configuration"),
+        &json!({ "Description": description }),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        described.status,
+        200,
+        "case {case:?}: UpdateFunctionConfiguration answered {} {}",
+        described.status,
+        described.text()
+    );
+    crate::function_lifecycle::make_update_due(engine);
     let answer = lambda(
         router,
         "POST",
         &format!("{FUNCTIONS_URI}/{function}/versions"),
-        &json!({ "Description": description }),
+        &Value::Null,
         &[],
     )
     .await;
@@ -816,8 +836,14 @@ async fn a_record_reaches_only_the_addressed_qualifiers_own_destination() {
             arns.push((qualifier, arn));
         }
         given_function(&router, &engine, case, row.function, None).await;
-        let published =
-            published_version(&router, case, row.function, "the version an alias points at").await;
+        let published = published_version(
+            &router,
+            &engine,
+            case,
+            row.function,
+            "the version an alias points at",
+        )
+        .await;
         assert_eq!(
             published, FIRST_VERSION,
             "case {case:?}: expected the first publish to mint version {FIRST_VERSION}, got \
@@ -1179,8 +1205,10 @@ async fn an_alias_record_reports_the_version_the_alias_points_at() {
     let first_case = "while the alias points at the first version";
     let (record_url, record_arn) = given_queue(&router, first_case, "repoint-records").await;
     given_function(&router, &engine, first_case, function, None).await;
-    let first = published_version(&router, first_case, function, "the first version").await;
-    let second = published_version(&router, first_case, function, "the second version").await;
+    let first =
+        published_version(&router, &engine, first_case, function, "the first version").await;
+    let second =
+        published_version(&router, &engine, first_case, function, "the second version").await;
     assert_eq!(
         (first.as_str(), second.as_str()),
         (FIRST_VERSION, SECOND_VERSION),

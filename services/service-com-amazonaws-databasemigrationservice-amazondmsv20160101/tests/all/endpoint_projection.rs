@@ -204,6 +204,9 @@ fn cases() -> Vec<Case> {
                 "DatabaseName": "ORCL",
                 "Username": "dms",
                 "AuthenticationMethod": "password",
+                // The archived log destinations an endpoint reads its redo from are a LIST,
+                // so an endpoint reading from none reports the empty one.
+                "ExtraArchivedLogDestIds": [],
             }),
         },
         Case {

@@ -3921,6 +3921,17 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
             req.headers()
                 .get(crate::state::stated_referer::REFERER_HEADER),
         );
+        // And HOW it presented its credential, read once here for the same reason: a bucket
+        // policy may restrict the authentication method a request used
+        // ([`crate::state::request_auth_type`]), and the decision that policy is taken by is
+        // reached from a store that never sees the request. A BROWSER FORM carries its
+        // credential in the form rather than in the head of the request, which is what
+        // [`Self::addresses_bucket_post`] tells from every other presentation.
+        crate::state::request_auth_type::remember(crate::state::request_auth_type::of_request(
+            req.headers().get(http::header::AUTHORIZATION.as_str()),
+            wire::request_query(req.uri()),
+            self.addresses_bucket_post(req),
+        ));
         // And WHICH SURFACE it reached, read once here for the same reason: the framework
         // decides whether to authenticate this request before any handler runs, and the seam
         // that states how an operation is authenticated is handed no request to read it from.

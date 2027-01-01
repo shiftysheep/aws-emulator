@@ -155,10 +155,21 @@ pub(in crate::state) struct Started {
 /// for anything, and the group is left exactly as it is.
 ///
 /// Refused whatever the change touches: it is the policy governing THIS update.
+///
+/// It governs an update a CLIENT asked for, and nothing else: a deployment PUTTING a
+/// configuration BACK ([`crate::state::provisioning::StackProvenance::putting_back`]) is
+/// CloudFormation's own revert of an operation that already failed, so the policy declared
+/// alongside the configuration being restored is not a verdict on it. A revert refused by it
+/// could never be carried out at all — the stack would be left needing
+/// `ContinueUpdateRollback` for a configuration it was in before anybody asked for anything —
+/// so a refused update rolls back to the configuration it started from either way.
 pub(in crate::state) fn refused_policy(
     stack: &crate::state::provisioning::StackProvenance,
     resource: &StoredResource,
 ) -> Option<String> {
+    if stack.putting_back {
+        return None;
+    }
     declared_policy(stack, resource)?.refused.clone()
 }
 

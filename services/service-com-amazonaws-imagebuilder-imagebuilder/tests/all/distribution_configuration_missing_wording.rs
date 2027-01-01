@@ -185,9 +185,8 @@ async fn create_distribution(router: &MultiServiceRouter, region: &str, name: &s
 }
 
 /// Every lookup of the distribution configuration `arn`, as (operation, method, uri, body,
-/// the sentence a configuration it cannot resolve is reported in) — the family's own read
-/// quotes that ARN alone, and every route that resolves one for something else names the kind
-/// its ARN
+/// the sentence a configuration it cannot resolve is reported in) — every route that resolves
+/// one, its own read included, names the kind its ARN
 /// identifies.
 fn distribution_lookups(
     region: &str,
@@ -201,7 +200,7 @@ fn distribution_lookups(
             "GET",
             format!("/GetDistributionConfiguration?distributionConfigurationArn={arn}"),
             None,
-            arn_sentence(arn),
+            kind.clone(),
         ),
         (
             "DeleteDistributionConfiguration".to_string(),

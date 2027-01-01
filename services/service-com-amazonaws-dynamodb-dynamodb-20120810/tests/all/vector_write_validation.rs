@@ -11,7 +11,9 @@
 //!    of numbers with dimensions matching the index configuration, the values must fit in
 //!    32-bit IEEE-754 floating point format, and the search-schema attributes must carry
 //!    the types the table declares for them. The refused write lands NOTHING, and the rule
-//!    holds on every operation that stores an item, not only `PutItem`;
+//!    holds on every operation that stores an item, not only `PutItem` — each answering it
+//!    in its own class, a transaction cancelling the action that broke it
+//!    (`tests/all/vector_index_refusal_voices.rs` pins which surface answers how);
 //! 2. an item that carries none of the index's attributes is not in the index and is
 //!    written as it is, so the constraints above bound what the index holds rather than
 //!    what the table holds;
@@ -268,18 +270,22 @@ async fn every_write_operation_is_held_to_the_same_vector_constraints() {
     write_table(&router, table).await;
 
     // Rows differ along the OPERATION the write arrives on — the item writes and the two
-    // batched ones — each asked to store a vector one component short.
+    // batched ones — each asked to store a vector one component short, beside the error
+    // class that operation refuses it with: a transaction CANCELS for an action its table's
+    // schema does not admit, and the item APIs refuse the request.
     let bad = vector_of(DIMENSIONS - 1);
     let item = |key: &str| json!({"pk": {"S": key}, "emb": bad.clone()});
-    let cases: [(&str, &str, Value); 4] = [
+    let cases: [(&str, &str, &str, Value); 4] = [
         (
             "PutItem",
             "put",
+            "ValidationException",
             json!({"TableName": table, "Item": item("put")}),
         ),
         (
             "UpdateItem",
             "updated",
+            "ValidationException",
             json!({
                 "TableName": table,
                 "Key": {"pk": {"S": "updated"}},
@@ -290,23 +296,25 @@ async fn every_write_operation_is_held_to_the_same_vector_constraints() {
         (
             "BatchWriteItem",
             "batched",
+            "ValidationException",
             json!({"RequestItems": {table: [{"PutRequest": {"Item": item("batched")}}]}}),
         ),
         (
             "TransactWriteItems",
             "transacted",
+            "TransactionCanceledException",
             json!({
                 "TransactItems": [{"Put": {"TableName": table, "Item": item("transacted")}}],
             }),
         ),
     ];
 
-    for (operation, key, request) in cases {
+    for (operation, key, expected, request) in cases {
         let (status, body) = call(&router, operation, request).await;
         assert_eq!(
             (status, error_code(&body).as_str()),
-            (400, "ValidationException"),
-            "case {operation:?}: expected a 400 ValidationException, got {status} with {body}"
+            (400, expected),
+            "case {operation:?}: expected a 400 {expected}, got {status} with {body}"
         );
         assert!(
             item_absent(&router, table, key).await,
@@ -446,10 +454,11 @@ async fn more_than_one_vector_index_action_in_one_call_is_refused() {
         );
     }
 
-    // The create's own caller-chosen list is bounded too: a search schema longer than a
-    // vector index may carry is refused before anything walks or stores it, with the same
-    // sentence `CreateTable` states for an index declared with the table.
-    let elements: Vec<Value> = (0..=service_com_amazonaws_dynamodb_dynamodb_20120810::state::MAX_VECTOR_SEARCH_SCHEMA_ELEMENTS)
+    // The create's own caller-chosen list is bounded too: a search schema declaring more
+    // inline filters than a vector index may carry is refused before anything walks or
+    // stores it, with the same sentence `CreateTable` states for an index declared with the
+    // table.
+    let elements: Vec<Value> = (0..=service_com_amazonaws_dynamodb_dynamodb_20120810::state::MAX_VECTOR_SEARCH_SCHEMA_INLINE_FILTERS)
         .map(|index| json!({"AttributeName": format!("a{index}"),
                             "SearchSchemaElementType": "INLINE_FILTER"}))
         .collect();
@@ -467,14 +476,15 @@ async fn more_than_one_vector_index_action_in_one_call_is_refused() {
             400,
             "ValidationException".to_string(),
             format!(
-                "Invalid SearchSchema for index idx-wide: a vector index's search schema may \
-                 carry at most {} elements, got {}",
-                service_com_amazonaws_dynamodb_dynamodb_20120810::state::MAX_VECTOR_SEARCH_SCHEMA_ELEMENTS,
-                elements.len()
+                "One or more parameter values were invalid: Value '{}' at 'SearchSchema' failed \
+                 to satisfy constraint: Member must have INLINE_FILTER count less than or equal \
+                 to {}",
+                elements.len(),
+                service_com_amazonaws_dynamodb_dynamodb_20120810::state::MAX_VECTOR_SEARCH_SCHEMA_INLINE_FILTERS,
             )
         ),
-        "case \"a search schema one element past the bound\": expected the per-index element \
-         bound, got {status} with {body}"
+        "case \"a search schema one element past the bound\": expected the per-index \
+         inline-filter bound, got {status} with {body}"
     );
 }
 

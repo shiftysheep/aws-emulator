@@ -229,13 +229,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: run.status.clone(),
             r#type: run.run_type.clone(),
             data_source_configuration_snapshot: run.configuration_snapshot.clone(),
-            // What the run IMPORTED, read off the run itself; how its lineage import went,
-            // and how it went wrong: nothing in this emulator imports lineage for a run and
-            // no run of one fails (`crate::state::data_source_runs`), so neither of those
-            // two is reported.
+            // What the run IMPORTED, read off the run itself, and how it went wrong: the
+            // error the system holding the source answered with, for a run that could not
+            // read its source (`crate::state::data_source_imports`). `lineageSummary`
+            // reports the lineage an import posted, and nothing in this emulator imports
+            // lineage for a run, so there is none to report.
             run_statistics_for_assets: run.run_statistics_for_assets(),
             lineage_summary: None,
-            error_message: None,
+            error_message: run.error_message.clone(),
             created_at: run.created_at(),
             updated_at: run.updated_at(),
             started_at: run.started_at(),

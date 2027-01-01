@@ -28,7 +28,13 @@
 //!   so it is judged on the record the merge would leave — a request that
 //!   carries only the visibility is refused just the same when the mode already
 //!   stored is the discount-adjusted one, because the pair it would leave is
-//!   the pair the rule forbids.
+//!   the pair the rule forbids. The visibility is one setting of the whole
+//!   organization while the mode is stored per account, so the mode half of the
+//!   pair is the mode of ANY account of the organization
+//!   (`crate::state::...::accounts_under_discount_adjusted_mode`), not of the
+//!   calling account alone. The refusal names the member of the request the
+//!   rule stops, so a request carrying neither of the two members — which can
+//!   move neither half of the pair — is never refused on this ground.
 //!
 //! Everything else the model declares is the caller's to set, so a request
 //! whose values are inside their modelled enums and that satisfies both rules
@@ -207,13 +213,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(discount_visibility_is_the_management_accounts());
             }
 
-            // The discount rule is a property of the STATE, so it is judged on
-            // the pair this request would LEAVE, not on the members it happens
-            // to carry: each half is the value the request sets where it sets
-            // one, and the value already in effect where it does not. A request
-            // that leaves the discount-adjusted mode without visible discounts
-            // is refused whichever of the two members it carries, so the pair
-            // the handler refuses in one request cannot be reached in two.
+            // The discount rule is a property of the organization's STATE, so
+            // it is judged on the pair this request would LEAVE, not on the
+            // members it happens to carry: each half is the value the request
+            // sets where it sets one, and the value already in effect where it
+            // does not. The visibility half is ONE setting of the whole
+            // organization, while the mode is stored per account, so the mode
+            // half is the mode of ANY account of the organization — the
+            // caller's as this request would leave it, and every other
+            // account's as it stands
+            // (`crate::state::...::accounts_under_discount_adjusted_mode`).
+            // Judging it on the caller's record alone would let the owner of
+            // the organization-wide preference withdraw the discounts out from
+            // under another account's stored discount-adjusted mode.
             let discounts_visible = match input.member_account_discount_visibility.as_deref() {
                 Some(requested) => requested == crate::state::DISCOUNT_VISIBILITY_ALL,
                 None => store.member_account_discounts_visible(),
@@ -228,25 +240,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         crate::state::DEFAULT_SAVINGS_ESTIMATION_MODE.to_string()
                     }),
             };
-            if resulting_mode == crate::state::AFTER_DISCOUNTS && !discounts_visible {
-                // Attribute the refusal to the member of THIS request that the
-                // rule stops: the mode where the request asks for it, and the
+            if !discounts_visible {
+                // The refusal names the member of THIS request the rule stops:
+                // the mode where the request is the one asking for it, and the
                 // visibility where the request is the one hiding the discounts
-                // the stored mode is net of.
-                return Err(if input.savings_estimation_mode.is_some() {
-                    after_discounts_needs_visible_discounts(
+                // a mode in effect is net of. A request that carries neither
+                // member moves neither half of the pair, so there is nothing of
+                // it for the rule to stop and it is not refused on this ground.
+                if input.savings_estimation_mode.is_some()
+                    && resulting_mode == crate::state::AFTER_DISCOUNTS
+                {
+                    return Err(after_discounts_needs_visible_discounts(
                         SAVINGS_ESTIMATION_MODE_MEMBER,
                         "the mode reports figures net of the organization's discounts, which \
                          are not visible to member accounts",
-                    )
-                } else {
-                    after_discounts_needs_visible_discounts(
+                    ));
+                }
+                // Hiding the discounts strands any account left under the
+                // discount-adjusted mode: the caller as this request would
+                // leave it, or any other account of the organization.
+                if input.member_account_discount_visibility.is_some()
+                    && (resulting_mode == crate::state::AFTER_DISCOUNTS
+                        || store
+                            .accounts_under_discount_adjusted_mode()
+                            .into_iter()
+                            .any(|other| other != account_id))
+                {
+                    return Err(after_discounts_needs_visible_discounts(
                         DISCOUNT_VISIBILITY_MEMBER,
                         "hiding the organization's discounts would leave the savings \
                          estimation mode in effect reporting figures net of discounts the \
                          member accounts are no longer shown",
-                    )
-                });
+                    ));
+                }
             }
 
             let preferences = store.preferences.entry(account_id.clone()).or_default();

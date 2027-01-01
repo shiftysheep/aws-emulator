@@ -738,7 +738,32 @@ fn run(
             }
         }
     };
-    finished(outcome, &collected, elapsed, model)
+    finished(restated(outcome, &source, environment), &collected, elapsed, model)
+}
+
+/// What `outcome` is reported as under the stored runtime's own WORDING: a failure the EARLIER
+/// runtime names an identifier in is restated the way that runtime names one
+/// ([`super::function_language::restated_reference_error`]), and everything else stands as the
+/// engine reported it.
+///
+/// The two runtimes are two engines on AWS, and the account each gives of the same raise is its
+/// own; the engine embedded here is the later one's language, so the earlier runtime's wording
+/// is the thing this service has to state for it.
+fn restated(
+    outcome: FunctionOutcome,
+    source: &str,
+    environment: &FunctionEnvironment,
+) -> FunctionOutcome {
+    if environment.later_runtime {
+        return outcome;
+    }
+    match outcome {
+        FunctionOutcome::Failed(message) => FunctionOutcome::Failed(
+            super::function_language::restated_reference_error(source, &message)
+                .unwrap_or(message),
+        ),
+        held => held,
+    }
 }
 
 /// The whole run: `outcome`, plus the lines it wrote, the time it spent, the sentence a

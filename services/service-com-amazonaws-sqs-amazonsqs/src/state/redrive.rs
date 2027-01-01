@@ -115,7 +115,8 @@ pub(super) fn dead_letter_target_namespace_reason(
 /// text of the refusal a caller has to fix the request from, or `None` when it can.
 ///
 /// A dead-letter configuration is judged when it is WRITTEN, against what the attribute's
-/// own documentation says such a document carries: both documented members, a
+/// own documentation says such a document carries: the two members it defines and no others
+/// ([`REDRIVE_POLICY_MEMBERS`]), a
 /// `maxReceiveCount` inside the range that member publishes, and a `deadLetterTargetArn`
 /// naming a queue of the same account and region. A policy breaking any of them configures
 /// no redrive any delivery could ever make, so it is refused rather than stored — otherwise
@@ -142,6 +143,19 @@ pub fn redrive_policy_refusal(region: &str, policy: &str) -> Option<String> {
     let parsed = parsed_redrive_policy(policy)?;
     let refused =
         |reason: &str| Some(invalid_parameter_message(policy, REDRIVE_POLICY, reason));
+    // The attribute's own documentation defines the document MEMBER BY MEMBER, so those two
+    // members are the whole of it: a document carrying any other member asks for a
+    // dead-letter setting this attribute does not have, and the refusal lists the members it
+    // does — the only thing the caller can repair the document against. Judged before the
+    // members themselves, because a document the attribute cannot carry at all is not a
+    // configuration whose members could be judged.
+    if parsed.as_object().is_some_and(|members| {
+        members
+            .keys()
+            .any(|member| !REDRIVE_POLICY_MEMBERS.contains(&member.as_str()))
+    }) {
+        return refused(&unsupported_redrive_members_reason());
+    }
     // Both members the attribute documents are mandatory: a policy missing the target names
     // nowhere to move a message to, and one missing the count bounds no delivery, so neither
     // configures dead-lettering at all.
@@ -171,6 +185,32 @@ pub fn redrive_policy_refusal(region: &str, policy: &str) -> Option<String> {
 /// the caller has to add.
 pub(super) fn missing_redrive_member_reason(member: &str) -> String {
     format!("Redrive policy does not contain mandatory attribute: {member}.")
+}
+
+/// The members a `RedrivePolicy` document carries, in the order the attribute's own
+/// documentation lists them: `maxReceiveCount` ("the number of times a message is delivered
+/// to the source queue before being moved to the dead-letter queue") and
+/// `deadLetterTargetArn` ("the Amazon Resource Name (ARN) of the dead-letter queue to which
+/// Amazon SQS moves messages after the value of maxReceiveCount is exceeded").
+///
+/// The attribute defines its document member by member, so this is the whole of it: a
+/// document carrying anything else is refused ([`unsupported_redrive_members_reason`]).
+pub(super) const REDRIVE_POLICY_MEMBERS: [&str; 2] =
+    [MAX_RECEIVE_COUNT_MEMBER, DEAD_LETTER_TARGET_ARN_MEMBER];
+
+/// The reason a refusal gives for a `RedrivePolicy` carrying a member the attribute does not
+/// have, as Amazon SQS words it: the members such a document DOES support, listed in the
+/// order the attribute's documentation gives them.
+///
+/// The document names a dead-letter setting the attribute has none of — a misspelled
+/// `maxReceiveCount` being the ordinary case — so the refusal states the set the caller has
+/// to write the document from, which is the only repair available: nothing about the member
+/// it carried would tell a caller what to put there instead.
+pub(super) fn unsupported_redrive_members_reason() -> String {
+    format!(
+        "Only following attributes are supported: [{}].",
+        REDRIVE_POLICY_MEMBERS.join(", ")
+    )
 }
 
 /// The reason a refusal gives for a `maxReceiveCount` outside the range that member

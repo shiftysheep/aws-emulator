@@ -203,7 +203,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 || {
                     ListMemoryExtractionJobsErrorModeled::ValidationException(
                         ValidationException {
-                            message: crate::state::EVENT_PAGE_TOKEN_MESSAGE.to_string(),
+                            message: crate::state::EXTRACTION_JOB_PAGE_TOKEN_MESSAGE.to_string(),
                             reason: "CannotParse".to_string(),
                             field_list: None,
                         },

@@ -7,17 +7,14 @@
 //! `ReaderEndpoint`, each `NodeGroupMember$ReadEndpoint`, the `CacheNode$Endpoint` of each member
 //! cluster and the group's `ConfigurationEndpoint` — is a pair a connection to that cache's engine
 //! is ACCEPTED at, dialled exactly as it was handed over (`Endpoint`, "represents the information
-//! required for client programs to connect to a cache node"). This emulator serves a cache on a
-//! socket the core opened for it, and the core owns the bind interface and the port
-//! (`vendor/server/src/listeners.rs` takes neither an address nor a port), so what every endpoint
-//! carries is the pair THAT SOCKET answers at: the host the core bound and the port it assigned,
-//! which `Endpoint$Port` reports as "the port number that the cache engine is listening on". The
-//! `Port` the create configured stays on the record — it is the figure the security-group rules
-//! guarding the cache are read against — and is NOT published, because no socket of this process is
-//! bound on a port a request named and an endpoint that carried one would be a pair a client
-//! dialling exactly what it was told is refused at. A group's members are several nodes over
-//! several sockets, so what tells its endpoints apart is that pair, one per socket, and the pair a
-//! client dials is served that node's own engine out of that group's own keyspace.
+//! required for client programs to connect to a cache node"). Its PORT is the port the group's
+//! members accept connections on (`CreateReplicationGroup$Port`), which every endpoint of the group
+//! carries alike — the `Port` the create configured, or the engine's own default where it named
+//! none — and that is also the figure the security-group rules guarding the cache are read against.
+//! Since the port is the group's and not a socket's, what tells its endpoints apart is the ADDRESS:
+//! a group's members are several nodes over several sockets, so each of them is published at an
+//! address of its own, and the pair a client dials is served that node's own engine out of that
+//! group's own keyspace.
 //!
 //! The rows span what the rule generalises over: whether the create NAMED a `Port` and whether that
 //! port is the engine's own default or one of the client's choosing, which ENGINE the group runs
@@ -27,14 +24,13 @@
 //! recorded case — a replication group created with `Port=6379`, read back through
 //! `DescribeReplicationGroups` and `DescribeCacheClusters` — is one row of it.
 //!
-//! The second test is the other half of the rule: the pair a group publishes is the pair the RUN
-//! serving it answers at — two boots of the emulator, each binding its own sockets, each publish a
-//! pair THEIR OWN sockets answer at, so a client of either boot reaches the group at what that boot
-//! handed it.
+//! The second test is the other half of the rule: the pair a group publishes is reached on the RUN
+//! that published it — two boots of the emulator, each binding its own sockets, each publish a pair
+//! of their own, so a client of either boot reaches the group at what that boot handed it.
 //!
 //! A CACHE CLUSTER is the sibling rule ([`crate::published_cache_endpoint_is_a_pair_a_client_dials`]):
-//! it is served at ONE socket serving its one node, so that socket's pair is what its node and its
-//! configuration endpoint both publish.
+//! it is served at ONE socket serving its one node, which its node and its configuration endpoint
+//! are both published behind.
 //!
 //! Every session here is opened at the EXACT pair the control plane published, through the register
 //! of the planes this emulator serves ([`crate::cache_data_plane::open_in_vpc`], which asserts that
@@ -177,8 +173,8 @@ fn members_of(reply: &Reply) -> Vec<String> {
         .collect()
 }
 
-/// Assert every `Port` the read `reply` reports anywhere is a port the socket serving the endpoint
-/// that carries it answers on, and that the read reported any at all.
+/// Assert every `Port` the read `reply` reports anywhere is the port the group's members accept
+/// connections on, and that the read reported any at all.
 ///
 /// `where_from` names the read, so a failure says WHICH projection published the wrong port.
 fn assert_every_port_is_a_served_one(row: &Row, where_from: &str, reply: &Reply) {
@@ -190,10 +186,11 @@ fn assert_every_port_is_a_served_one(row: &Row, where_from: &str, reply: &Reply)
         reply.body
     );
     for port in &ports {
-        assert!(
-            port.parse::<u16>().is_ok_and(|port| port > 0),
-            "case {:?} ({where_from}): every endpoint must carry the port the socket serving it \
-             answers on, got {ports:?}",
+        assert_eq!(
+            port.parse::<i32>().ok(),
+            Some(engine_port(row)),
+            "case {:?} ({where_from}): every endpoint must carry the port the group's members \
+             accept connections on, got {ports:?}",
             row.case
         );
     }
@@ -271,8 +268,8 @@ async fn every_published_group_endpoint_is_the_pair_the_socket_serving_it_answer
     let mut endpoints: BTreeMap<String, String> = BTreeMap::new();
     for row in ROWS {
         let described = available_group(&emulator, row, &security_group).await;
-        // Every endpoint of the read carries the pair the socket serving it answers at — its
-        // shard endpoints and its members' read endpoints included.
+        // Every endpoint of the read carries the port the group's members accept connections on —
+        // its shard endpoints and its members' read endpoints included.
         assert_every_port_is_a_served_one(row, "the group's own read", &described);
         let members = members_of(&described);
         assert_eq!(
@@ -371,12 +368,11 @@ const ACROSS_BOOTS: &Row = &Row {
     nodes: 2,
 };
 
-/// RULE, the other half: the pair a group publishes is the pair the sockets of the RUN serving it
-/// answer at. Two boots of the emulator each open their own listeners, on ports the core assigns per
-/// boot — the difference between one run and the next for a client that captured a group's endpoint
-/// once — and each boot publishes a pair ITS OWN sockets answer at, which is what each dial below
-/// pins: a pair the other boot published, or one a request named, is answered by nothing on this
-/// one.
+/// RULE, the other half: the pair a group publishes is reached on the RUN that published it. Two
+/// boots of the emulator each open their own listeners, on ports the core assigns per boot, and each
+/// boot publishes a pair of its own — carrying the port the group was configured on, which does not
+/// move between runs — that ITS sockets answer behind: a pair the other boot published is answered
+/// by nothing on this one.
 #[tokio::test]
 async fn every_boot_publishes_a_group_endpoint_its_own_sockets_answer_at() {
     // Each boot builds its own engine, so each binds its own sockets.

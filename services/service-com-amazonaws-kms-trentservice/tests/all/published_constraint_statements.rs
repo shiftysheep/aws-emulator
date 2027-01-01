@@ -298,12 +298,12 @@ async fn a_bound_and_an_expression_are_stated_in_the_members_own_order() {
             ],
         ),
         (
-            "an empty new store name: the floor, then the published class",
+            "an empty new store name: the published class, then the floor",
             "UpdateCustomKeyStore",
             json!({"CustomKeyStoreId": STORE_ID, "NewCustomKeyStoreName": ""}),
             vec![
-                length_clause("", "newCustomKeyStoreName", "length greater than or equal to 1"),
                 pattern_clause("", "newCustomKeyStoreName", "[ -~]+"),
+                length_clause("", "newCustomKeyStoreName", "length greater than or equal to 1"),
             ],
         ),
         (

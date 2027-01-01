@@ -449,11 +449,19 @@ async fn a_service_role_policy_cannot_bound_an_ordinary_role() {
 async fn bounding_a_service_linked_role_is_refused() {
     let router = router();
 
-    // Rows spanning the service the role is linked to.
+    // Rows spanning the service the role is linked to: two- and three-label principals, a
+    // role named for a feature of a service, and one carrying the resource type it scales
+    // (source: `state::PUBLISHED_SERVICE_LINKED_ROLE_NAMES`, the catalog
+    // `tests/all/service_provisioned_roles.rs` pins against the services' own user guides).
+    // Each role is PROVISIONED by its service first: until it is, the account holds no role
+    // under the published name at all.
     let principals = [
         "ecs.amazonaws.com",
         "elasticbeanstalk.amazonaws.com",
         "autoscaling.amazonaws.com",
+        "backup.amazonaws.com",
+        "reports.backup.amazonaws.com",
+        "ecs.application-autoscaling.amazonaws.com",
     ];
     for principal in principals {
         let (status, created) = call(
@@ -484,45 +492,6 @@ async fn bounding_a_service_linked_role_is_refused() {
             reported_boundary(&router, &role_name).await,
             None,
             "case {principal:?}: a refused put must persist nothing"
-        );
-    }
-}
-
-/// RULE: the same refusal holds for a role name AWS PUBLISHES for a service even
-/// before this account creates it — `GetRole` already reports that role as the one
-/// the service keeps provisioned, and it is service-linked, so the put is refused
-/// with 400 `UnmodifiableEntity` rather than with "no such entity".
-#[tokio::test]
-async fn bounding_a_role_a_service_keeps_provisioned_is_refused() {
-    let router = router();
-
-    // Rows: published names spanning a service's own role, a role named for a
-    // feature of a service, and one carrying the resource type it scales. Source:
-    // `state::PUBLISHED_SERVICE_LINKED_ROLE_NAMES`, the catalog
-    // `tests/all/service_provisioned_roles.rs` pins against the services' own user
-    // guides.
-    let published = [
-        "AWSServiceRoleForBackup",
-        "AWSServiceRoleForBackupReports",
-        "AWSServiceRoleForApplicationAutoScaling_ECSService",
-    ];
-    for role_name in published {
-        let (status, body) = put_boundary(&router, role_name, AWS_MANAGED_POLICIES[0]).await;
-        assert_eq!(
-            status, 400,
-            "case {role_name:?}: expected 400, got {status}: {body}"
-        );
-        assert_eq!(
-            error_code(&body),
-            "UnmodifiableEntity",
-            "case {role_name:?}: expected UnmodifiableEntity, got {:?}",
-            error_code(&body)
-        );
-
-        assert_eq!(
-            reported_boundary(&router, role_name).await,
-            None,
-            "case {role_name:?}: a refused put must persist nothing"
         );
     }
 }

@@ -270,7 +270,7 @@ async fn every_refusal_carries_its_text_and_names_its_request() {
             body: Some(configure_logs_request("never-created", 10)),
             status: NOT_FOUND_STATUS,
             code: NOT_FOUND_CODE,
-            // The playback-configuration sentence carries the name the request
+            // The log write's own miss sentence carries the name the request
             // addressed.
             message: Some("PlaybackConfiguration never-created not found".to_string()),
             message_member: SYNTHETIC_ERROR_MESSAGE_MEMBER,
@@ -298,13 +298,15 @@ async fn every_refusal_carries_its_text_and_names_its_request() {
         Row {
             case: "an operation this emulator has not implemented",
             method: "GET",
-            uri: "/channels".to_string(),
+            uri: "/channel/never-created/policy".to_string(),
             body: None,
             status: NOT_IMPLEMENTED_STATUS,
             code: NOT_IMPLEMENTED_CODE,
             // This row is the scaffold's own envelope, reached through whichever
-            // operation is still a stub; implementing `ListChannels` means
-            // pointing it at another one rather than dropping it.
+            // operation is still a stub; implementing `GetChannelPolicy` means
+            // pointing it at another one rather than dropping it. A stub answers
+            // 501 whether or not the resource it addresses exists, which is what
+            // tells "nobody has written it yet" apart from every refusal below.
             message: None,
             message_member: SYNTHETIC_ERROR_MESSAGE_MEMBER,
         },
@@ -536,7 +538,7 @@ async fn the_member_a_refusal_states_its_text_in_is_the_one_its_error_shape_decl
         Row {
             case: "an operation this emulator has not implemented",
             method: "GET",
-            uri: "/channels".to_string(),
+            uri: "/channel/never-created/policy".to_string(),
             body: None,
             status: NOT_IMPLEMENTED_STATUS,
             code: NOT_IMPLEMENTED_CODE,

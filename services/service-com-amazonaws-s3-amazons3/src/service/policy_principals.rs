@@ -108,10 +108,10 @@ fn unresolvable<Eng: Send + Sync + 'static>(engine: &Eng, principal: &str) -> bo
 /// refusal in, which is the order the module docs state.
 ///
 /// A ROLE is resolved through IAM's own reading of which roles the account has
-/// (`holds_role_arn`): the records it created AND the record the owning service keeps
-/// provisioned under a published service-linked role name — the same role IAM's role report
-/// answers. A grant to such a role is a grant to an identity that exists, so refusing it
-/// would refuse the documents AWS's own services publish for their report and log delivery.
+/// (`holds_role_arn`): the record IAM holds for that role, whoever created it — the account,
+/// AWS with the account, or the service whose service-linked role it is — which is the same
+/// role IAM's role report answers. A grant to a role IAM holds is a grant to an identity that
+/// exists; a grant to one it does not is refused, exactly as for any other absent identity.
 fn unresolvable_iam_identity<Eng: Send + Sync + 'static>(engine: &Eng, principal: &str) -> bool {
     let names_a_group = ::service_common::iam_role::group_name(principal).is_some();
     let names_a_user = ::service_common::iam_role::user_name(principal).is_some();

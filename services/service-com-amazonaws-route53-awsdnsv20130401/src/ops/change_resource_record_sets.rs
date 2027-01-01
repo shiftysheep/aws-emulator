@@ -108,6 +108,7 @@ use super::types::*;
 
 use crate::state::geo_location::{self, Location};
 use crate::state::request_authorization;
+use crate::state::routing_locations;
 use crate::state::vpc_association_authority::caller_arn;
 use crate::state::zone_tree::{RECORD_TYPE_NS, RECORD_TYPE_SOA};
 use crate::state::{
@@ -121,6 +122,7 @@ use crate::state::{
     record_set_protection, reported_target_dns_name, zone_record_set_limit_message, DnsNameKey,
     RecordKey, MAX_CHANGES_PER_BATCH, MAX_RECORD_SETS_PER_ZONE, MAX_REPORTED_CHANGE_PROBLEMS,
 };
+use crate::state::alias_target_zones::alias_target_zone_id_problem;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -693,9 +695,58 @@ fn routing_policy_problem(action: &str, record: &ResourceRecordSet) -> Option<St
     ))
 }
 
-/// Where a geoproximity record set's resource is: the ONE place its location
-/// names.
+/// One member an AZ-affinity location is stated with: the member's name, and how a location
+/// says it states that member.
+type AzAffinityMember = (&'static str, fn(&AZAffinity) -> bool);
+
+/// The two members an AZ-affinity location is stated with, as `AZAffinity`
+/// declares them: the level of the location and the id of the location at that
+/// level.
+const AZ_AFFINITY_MEMBERS: &[AzAffinityMember] = &[
+    ("LocationType", |affinity| {
+        affinity
+            .location_type
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+    }),
+    ("LocationId", |affinity| {
+        affinity
+            .location_id
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+    }),
+];
+
+/// Why an AZ-affinity location is not a whole location, if it is not: the member
+/// it is missing.
 ///
+/// "You must specify both `LocationType` and `LocationId`" (`AZAffinity`'s own
+/// documentation), and each is unreadable without the other — the level fixes
+/// the format the id is written in, and the id says which location at that
+/// level — so a location stating one of them states no location at all. A fault
+/// in the REQUEST, reported in the frame this handler states a missing member of
+/// a change in ([`routing_policy_problem`], the `SetIdentifier` a routing group's
+/// member is missing), with the member named.
+fn az_affinity_pair_problem(action: &str, record: &ResourceRecordSet) -> Option<String> {
+    let affinity = record.az_affinity.as_ref()?;
+    let stated = AZ_AFFINITY_MEMBERS
+        .iter()
+        .filter(|(_, is_stated)| is_stated(affinity))
+        .count();
+    if stated == AZ_AFFINITY_MEMBERS.len() {
+        return None;
+    }
+    let (missing, _) = AZ_AFFINITY_MEMBERS
+        .iter()
+        .find(|(_, is_stated)| !is_stated(affinity))?;
+    Some(format!(
+        "Invalid request: Missing field '{missing}' in Change with {}",
+        change_descriptor(action, record)
+    ))
+}
+
+/// Where a geoproximity record set's resource is: the ONE place its location
+/// names.///
 /// "Only one of `LocalZoneGroup`, `Coordinates`, or `Amazon Web
 /// ServicesRegion` is allowed per request at a time"
 /// (`GeoProximityLocation`'s own documentation), so exactly one of those three
@@ -1272,6 +1323,31 @@ fn unknown_region(record: &ResourceRecordSet) -> Option<(RegionMember, &str)> {
     .find(|(_, region)| !RESOURCE_RECORD_SET_REGION_VALUES.contains(region))
 }
 
+/// Why a record set routes from a LOCATION this service does not have, if it
+/// does not.
+///
+/// A record set's routing policy names the place it answers from by the
+/// IDENTIFIER of a location Amazon Web Services publishes — a Region, an
+/// Availability Zone or Zone Group, a partition, a Local Zone group — rather
+/// than by free text, so each such member is resolved against the locations
+/// this service has ([`unknown_region`], `crate::state::routing_locations`) and
+/// one that names none is a location the service looks up and does not find.
+/// One rule over every member that names a location, so a policy is not held to
+/// it here and left free there.
+///
+/// The members are read in the order `ResourceRecordSet` declares them, so a
+/// record set naming two locations the service does not have is told about the
+/// first.
+fn unknown_location_problem(record: &ResourceRecordSet) -> Option<String> {
+    if let Some((member, region)) = unknown_region(record) {
+        return Some(unknown_region_message(member, region));
+    }
+    record
+        .geo_proximity_location
+        .as_ref()
+        .and_then(routing_locations::local_zone_group_problem)
+}
+
 /// Why one latency record set may not stand beside its siblings, if it may not.
 ///
 /// A latency group answers from ONE record set per Region: "You can only create
@@ -1427,7 +1503,7 @@ fn failover_pair_problem(record: &ResourceRecordSet) -> Option<String> {
 /// A fault in the REQUEST's shape, not in what the batch would do to a zone: it
 /// is decided from the change alone, without reading the zone, so it is raised
 /// as `InvalidInput` on the first change that carries one rather than collected
-/// per change. Three rules, all read off the model:
+/// per change. Four rules, all read off the model:
 ///
 /// * a record set is answered by EXACTLY ONE routing policy, and `SetIdentifier`
 ///   is what tells one member of that policy's group from its siblings, so the
@@ -1435,6 +1511,12 @@ fn failover_pair_problem(record: &ResourceRecordSet) -> Option<String> {
 ///   ([`routing_policy_problem`]);
 /// * a geoproximity location names EXACTLY ONE place
 ///   ([`geo_proximity_problem`]);
+/// * an AZ-affinity location states BOTH the level of the location and the id of
+///   the location at that level ([`az_affinity_pair_problem`]), and its
+///   `LocationId` is read in the format its own `LocationType` fixes, so an id
+///   that is no location of that kind states a location type and an id that do
+///   not go together
+///   (`crate::state::routing_locations::az_affinity_location_problem`);
 /// * a record set answers a query from EXACTLY ONE source of record data — its
 ///   own `ResourceRecords` with the `TTL` they are cached for, the `AliasTarget`
 ///   it routes to ("If you're creating an alias resource record set, omit
@@ -1447,6 +1529,16 @@ fn shape_problem(action: &str, record: &ResourceRecordSet) -> Option<String> {
         return Some(problem);
     }
     if let Some(problem) = geo_proximity_problem(action, record) {
+        return Some(problem);
+    }
+    if let Some(problem) = az_affinity_pair_problem(action, record) {
+        return Some(problem);
+    }
+    if let Some(problem) = record
+        .az_affinity
+        .as_ref()
+        .and_then(routing_locations::az_affinity_location_problem)
+    {
         return Some(problem);
     }
     let has_records = record.resource_records.iter().flatten().next().is_some();
@@ -2346,6 +2438,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
 
+            // WHETHER AN ALIAS TARGET'S HOSTED ZONE IS NAMED BY AN IDENTIFIER AT
+            // ALL, before which zone it names is asked: a hosted zone id is an
+            // encoded identifier rather than free text, so a value outside that
+            // form names no zone of any kind and the target routes nowhere
+            // ([`alias_target_zone_id_problem`]). Asked of every change carrying
+            // an alias, whatever its action: no action can make such a value
+            // name a zone.
+            if let Some(problem) = record
+                .alias_target
+                .as_ref()
+                .and_then(|alias| alias_target_zone_id_problem(&alias.hosted_zone_id))
+            {
+                problems.push(problem);
+                continue;
+            }
+
             // WHERE AN ALIAS ROUTES TO: the target names a resource by the
             // hosted zone it lives in and its name inside that zone, so a change
             // that WRITES an alias whose target lies outside the zone it names
@@ -2398,11 +2506,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             }
 
-            // THE REGION A RECORD SET DIRECTS TRAFFIC TO has to be a Region this
-            // service has, whichever member names it ([`unknown_region`]), and
-            // one it does not have is looked up and not found.
-            if let Some((member, region)) = unknown_region(&record) {
-                problems.push(unknown_region_message(member, region));
+            // THE LOCATION A RECORD SET ROUTES FROM has to be a location this
+            // service has, whichever member names it
+            // ([`unknown_location_problem`]), and one it does not have is looked
+            // up and not found.
+            if let Some(problem) = unknown_location_problem(&record) {
+                problems.push(problem);
                 continue;
             }
 

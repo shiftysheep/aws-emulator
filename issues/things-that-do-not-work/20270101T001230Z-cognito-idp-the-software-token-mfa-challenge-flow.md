@@ -1,0 +1,45 @@
+Issue-Severity: MEDIUM
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: cognito-idp.software-token-mfa-session-answered-through-a-sibling-app-client-rejected
+Issue-Shape-Id: com.amazonaws.cognitoidentityprovider#AWSCognitoIdentityProviderService
+Issue-Key: cognito-idp.software-token-mfa-session-answered-through-a-sibling-app-client-rejected|_unused_code#36|Timeout|time.sleep(1)
+Issue-Finder-Service: com.amazonaws.cognitoidentityprovider#AWSCognitoIdentityProviderService
+Issue-Trace-Services: com.amazonaws.cognitoidentityprovider#AWSCognitoIdentityProviderService
+Issue-Commit: 6f40aeb020e4bc0349a47c645bb977321c795531
+
+# cognito-idp: the SOFTWARE_TOKEN_MFA challenge flow across sibling app clients never completes — RespondToAuthChallenge does not answer inside the replay budget
+
+> _Note: this issue was identified against the code base at commit `6f40aeb020e4bc0349a47c645bb977321c795531`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+RespondToAuthChallenge
+
+## Description
+Cause 1 of 1: a SOFTWARE_TOKEN_MFA challenge opened by one app client of a user pool cannot be exercised across the pool's other app clients — the sequence InitiateAuth(USER_PASSWORD_AUTH) -> SOFTWARE_TOKEN_MFA challenge -> RespondToAuthChallenge through a sibling client -> RespondToAuthChallenge through the issuing client never reaches a response; the replay is cut off at the harness budget (60.0s) with no verdict on any of those calls. Failing check id: cognito-idp.software-token-mfa-session-answered-through-a-sibling-app-client-rejected.
+
+AWS: Smithy (com.amazonaws.cognitoidentityprovider#AWSCognitoIdentityProviderService): RespondToAuthChallenge input ClientId (required, ClientIdType, @length 1..128, pattern ^[\w+]+$, sensitive), ChallengeName (required, ChallengeNameType enum — value SOFTWARE_TOKEN_MFA), Session (SessionType, @length 20..4096, sensitive), ChallengeResponses (map, sensitive); output ChallengeName / Session / ChallengeParameters / AuthenticationResult; modeled errors include CodeMismatchException (client, httpError 400), NotAuthorizedException (client, 403), InvalidParameterException (client, 400) and SoftwareTokenMFANotFoundException (client, 400). VerifySoftwareToken input UserCode (required, @length 6..6, pattern ^[0-9]+$) and output Status (VerifySoftwareTokenResponseType, value SUCCESS). A challenge Session is bound to the app client that issued it: recorded behavior shows that answering a SOFTWARE_TOKEN_MFA session through ANY other app client of the same pool — whether that sibling permits the auth flow that opened the session (ALLOW_USER_PASSWORD_AUTH) or not (SRP-only) — is refused with HTTP 400, error code CodeMismatchException and message 'Invalid code or auth state for the user.' (that whole sentence is the error class's fixed text; it carries no values from the request or state), while the SAME session answered through the issuing client with a code from the verified authenticator secret returns 200 with an AuthenticationResult whose AccessToken resolves via GetUser to the signed-in Username. Recorded behavior also shows InitiateAuth(USER_PASSWORD_AUTH) on an app client whose ExplicitAuthFlows omit ALLOW_USER_PASSWORD_AUTH is refused with HTTP 400, error code InvalidParameterException and message 'USER_PASSWORD_AUTH flow not enabled for this client' — fixed text naming the flow requested by the call.
+
+Emulator: none of those responses are produced. The check's only waits are pure clock waits on 30-second TOTP step boundaries (it never polls the emulator for a condition), so the whole flow — CreateUserPool, SetUserPoolMfaConfig, three CreateUserPoolClient calls, AdminCreateUser/AdminSetUserPassword, the first sign-in, AssociateSoftwareToken/VerifySoftwareToken/SetUserMFAPreference, the challenge-opening sign-in and the three RespondToAuthChallenge answers — is terminated at the 60.0s budget, i.e. the emulator never carried the flow to the point where a sibling client's answer is refused and the issuing client's answer is accepted. Hypothesis: one call on the software-token challenge path (the InitiateAuth that must return ChallengeName SOFTWARE_TOKEN_MFA with a Session for an MFA-preferring user, or a RespondToAuthChallenge that must resolve that Session against the issuing app client) stalls or spins instead of answering promptly; neither the model nor the recording states this, so it is labelled a hypothesis.
+
+Why: a client that enrolls a TOTP authenticator and then signs in hangs instead of being served. It never learns that a challenge session is client-scoped (no CodeMismatchException for a cross-client answer, which is exactly the check that stops a session issued for one app client being redeemed by another), and it cannot complete MFA sign-in at all against the emulator, so a TOTP sign-in path that works against AWS is unusable.
+
+Fix: the InitiateAuth and RespondToAuthChallenge handlers and the challenge-session state they read and mutate — a SOFTWARE_TOKEN_MFA session must record the app client that issued it, an answer presented under a different ClientId of the same pool must be refused as CodeMismatchException without consuming the session, and the issuing client's answer must complete the challenge and issue tokens, all without blocking.
+
+Traces: behavioral check cognito-idp.software-token-mfa-session-answered-through-a-sibling-app-client-rejected (verdict mismatch, 'Check timed out after 60.0s'). Related but NOT covering: open issue 20261229T215628Z-cognito-idp-re-enrolling-a-totp-authenticator-never.md concerns the AssociateSoftwareToken/VerifySoftwareToken re-enrollment (secret replacement) flow, not the cross-app-client scoping of a challenge session; open issue 20261231T201130Z-cognito-idp-a-challenge-session-is-accepted-through.md carries other challenge-session checks but not this replay key.
+
+## Evidence
+Expected (AWS, per recording + Smithy): (1) InitiateAuth(ClientId=<SRP-only client>, AuthFlow='USER_PASSWORD_AUTH') -> HTTP 400 InvalidParameterException, message 'USER_PASSWORD_AUTH flow not enabled for this client'. (2) InitiateAuth(ClientId=<issuing client>, USER_PASSWORD_AUTH) for the enrolled user -> 200 with ChallengeName='SOFTWARE_TOKEN_MFA', a Session string of at least 20 characters, and NO AuthenticationResult. (3) RespondToAuthChallenge(ClientId=<SRP-only client>, ChallengeName='SOFTWARE_TOKEN_MFA', Session=<that session>, SOFTWARE_TOKEN_MFA_CODE=<valid current code>) -> HTTP 400 CodeMismatchException, message 'Invalid code or auth state for the user.'. (4) the same call with ClientId=<sibling client that DOES allow the password flow> -> the identical 400 CodeMismatchException 'Invalid code or auth state for the user.'. (5) RespondToAuthChallenge(ClientId=<issuing client>, same Session, a fresh valid code) -> 200 with AuthenticationResult.AccessToken, and GetUser(AccessToken).Username equal to the signed-in user.
+Actual (emulator): no verdict is reached on any of those calls — the replay is terminated with 'Check timed out after 60.0s'. The check performs no emulator polling loops (its only sleeps advance to the next 30-second TOTP step), so the budget was consumed by the Cognito calls of the enrollment/challenge flow rather than by harness waiting on a condition.
+
+## Steps to Reproduce
+1. CreateUserPool; SetUserPoolMfaConfig(MfaConfiguration='OPTIONAL', SoftwareTokenMfaConfiguration={Enabled:true}).
+2. CreateUserPoolClient A (ExplicitAuthFlows=['ALLOW_REFRESH_TOKEN_AUTH','ALLOW_USER_PASSWORD_AUTH'], GenerateSecret=false) = issuing client; CreateUserPoolClient B (ExplicitAuthFlows=['ALLOW_REFRESH_TOKEN_AUTH','ALLOW_USER_SRP_AUTH']) = SRP-only sibling; CreateUserPoolClient C with the same flows as A = password-allowing sibling.
+3. AdminCreateUser(MessageAction='SUPPRESS') + AdminSetUserPassword(Permanent=true).
+4. InitiateAuth(ClientId=A, AuthFlow='USER_PASSWORD_AUTH') -> AccessToken; AssociateSoftwareToken(AccessToken) -> SecretCode; VerifySoftwareToken(AccessToken, UserCode=TOTP(secret)) -> Status 'SUCCESS'; SetUserMFAPreference(AccessToken, SoftwareTokenMfaSettings={Enabled:true,PreferredMfa:true}).
+5. InitiateAuth(ClientId=B, USER_PASSWORD_AUTH) -> expect 400 InvalidParameterException 'USER_PASSWORD_AUTH flow not enabled for this client'.
+6. InitiateAuth(ClientId=A, USER_PASSWORD_AUTH) -> expect ChallengeName 'SOFTWARE_TOKEN_MFA' + Session, no AuthenticationResult.
+7. RespondToAuthChallenge(ClientId=B, ChallengeName='SOFTWARE_TOKEN_MFA', Session=<step 6>, ChallengeResponses={USERNAME, SOFTWARE_TOKEN_MFA_CODE=<fresh valid code>}) -> expect 400 CodeMismatchException 'Invalid code or auth state for the user.'.
+8. Same call with ClientId=C -> expect the same 400 CodeMismatchException.
+9. RespondToAuthChallenge(ClientId=A, same Session, a fresh valid code) -> expect 200 with AuthenticationResult.AccessToken; GetUser(AccessToken).Username equals the user.
+Observed: the flow does not complete; the replay is cut off at 60.0s with no response for these calls.

@@ -13,7 +13,8 @@
 //!   moves nothing reports none;
 //! * an activity is non-terminal when it starts and `Successful` once the clock reaches
 //!   its fulfilment instant, without anything having to tick;
-//! * the log reads newest first and pages at `MaxResults` with an opaque `NextToken`;
+//! * the log reads newest first, a `MaxResults` below the service's own page size cuts it
+//!   without a `NextToken`, and a log past that page size is walked with one;
 //! * `ResourceId` / `ScalableDimension` filter it, and a request outside the operation's
 //!   documented contract is refused with the modelled error.
 
@@ -591,13 +592,18 @@ async fn a_registration_that_moves_no_capacity_reports_no_activity() {
 /// The floors a run of registrations raises the capacity to, one movement each.
 const RAISED_FLOORS: &[i64] = &[2, 3, 4, 5, 6];
 
-/// Every page size the paging case walks the log at: below, at and above the number of
+/// Every page size the truncation case reads the log at: below, at and above the number of
 /// activities, plus the documented bounds of `MaxResults` (1 and 50, "this value can be
 /// between 1 and 50").
 const PAGE_SIZES: &[i64] = &[1, 2, 3, 5, 6, 50];
 
+/// The most activities ONE page of this listing carries, whatever page size the caller asks
+/// for: the service's own page size, which is also the page a request naming no `MaxResults`
+/// gets — the only cut that hands out a `NextToken`.
+const PAGE_CAP: usize = 50;
+
 #[tokio::test]
-async fn the_log_reads_newest_first_and_pages_at_max_results() {
+async fn the_log_reads_newest_first_and_a_page_the_caller_cut_ends_the_listing() {
     let emulator = Emulator::empty();
     let target = json!({
         "ServiceNamespace": "dynamodb",
@@ -642,53 +648,134 @@ async fn the_log_reads_newest_first_and_pages_at_max_results() {
         "case \"newest first\": expected no NextToken when every activity fits, got {token:?}"
     );
 
+    // A `MaxResults` below the service's own page size CUTS the log rather than paging it:
+    // the call answers at most that many activities, newest first, and nothing resumes it.
     for page_size in PAGE_SIZES {
         let case = format!("MaxResults {page_size}");
-        let mut walked: Vec<Value> = Vec::new();
-        let mut next: Option<String> = None;
-        let mut pages = 0;
-        loop {
-            let mut request = json!({"ServiceNamespace": "dynamodb", "MaxResults": page_size});
-            if let Some(token) = &next {
-                request["NextToken"] = json!(token);
-            }
-            let (page, token) = activities(&emulator, request, &case).await;
-            assert!(
-                page.len() as i64 <= *page_size,
-                "case {case:?}: expected at most {page_size} activities in a page, got {page:?}"
-            );
-            assert!(
-                !page.is_empty(),
-                "case {case:?}: expected a non-empty page while a NextToken was offered"
-            );
-            walked.extend(page);
-            pages += 1;
-            assert!(
-                pages <= RAISED_FLOORS.len() + 1,
-                "case {case:?}: expected the walk to terminate, it took {pages} pages"
-            );
-            match token {
-                None => break,
-                Some(token) => next = Some(token),
-            }
-        }
+        let request = json!({"ServiceNamespace": "dynamodb", "MaxResults": page_size});
+        let (page, token) = activities(&emulator, request, &case).await;
+        let served = (*page_size as usize).min(expected.len());
         assert_eq!(
-            descriptions(&walked),
-            expected,
-            "case {case:?}: expected the walk to visit the whole log newest first, got {:?}",
-            descriptions(&walked)
+            descriptions(&page),
+            expected[..served].to_vec(),
+            "case {case:?}: expected the newest {served} activities, got {:?}",
+            descriptions(&page)
         );
-        let ids: BTreeSet<&str> = walked
-            .iter()
-            .filter_map(|activity| activity["ActivityId"].as_str())
-            .collect();
         assert_eq!(
-            ids.len(),
-            RAISED_FLOORS.len(),
-            "case {case:?}: expected {} distinct ActivityIds, got {ids:?}",
-            RAISED_FLOORS.len()
+            token, None,
+            "case {case:?}: expected no NextToken on a page the caller's own page size cut, \
+             got {token:?}"
         );
     }
+
+    let ids: BTreeSet<&str> = all
+        .iter()
+        .filter_map(|activity| activity["ActivityId"].as_str())
+        .collect();
+    assert_eq!(
+        ids.len(),
+        RAISED_FLOORS.len(),
+        "case \"the whole log\": expected {} distinct ActivityIds, got {ids:?}",
+        RAISED_FLOORS.len()
+    );
+}
+
+#[tokio::test]
+async fn a_log_past_the_services_own_page_size_is_walked_with_a_token() {
+    let emulator = Emulator::empty();
+    let target = json!({
+        "ServiceNamespace": "dynamodb",
+        "ResourceId": "table/filled-table",
+        "ScalableDimension": "dynamodb:table:ReadCapacityUnits",
+    });
+    let recorded = PAGE_CAP + 1;
+    register(
+        &emulator,
+        merged(
+            target.clone(),
+            json!({"MinCapacity": 1, "MaxCapacity": recorded + 1}),
+        ),
+        "setup",
+    )
+    .await;
+    for floor in 2..=(recorded + 1) {
+        register(
+            &emulator,
+            merged(target.clone(), json!({"MinCapacity": floor})),
+            "setup",
+        )
+        .await;
+    }
+
+    // The page the SERVICE's own size filled carries the token that resumes after its last
+    // activity, and the walk reaches every activity exactly once and terminates.
+    let listing = json!({"ServiceNamespace": "dynamodb"});
+    let mut walked: Vec<String> = Vec::new();
+    let mut next: Option<String> = None;
+    let mut pages = 0;
+    loop {
+        let mut request = listing.clone();
+        if let Some(token) = &next {
+            request["NextToken"] = json!(token);
+        }
+        let (page, token) = activities(&emulator, request, "the walk").await;
+        assert!(
+            page.len() <= PAGE_CAP && !page.is_empty(),
+            "case \"the walk\": expected a non-empty page of at most {PAGE_CAP} activities, got \
+             {} of them",
+            page.len()
+        );
+        assert_eq!(
+            token.is_some(),
+            page.len() == PAGE_CAP && walked.len() + page.len() < recorded,
+            "case \"the walk\": expected a NextToken only where the service's own page filled \
+             with activities behind it, got {token:?} on a page of {}",
+            page.len()
+        );
+        walked.extend(
+            page.iter()
+                .filter_map(|activity| activity["ActivityId"].as_str())
+                .map(ToString::to_string),
+        );
+        pages += 1;
+        assert!(
+            pages <= recorded,
+            "case \"the walk\": expected the walk to terminate, it took {pages} pages"
+        );
+        match token {
+            None => break,
+            Some(token) => next = Some(token),
+        }
+    }
+    let distinct: BTreeSet<&str> = walked.iter().map(String::as_str).collect();
+    assert_eq!(
+        (walked.len(), distinct.len()),
+        (recorded, recorded),
+        "case \"the walk\": expected every one of the {recorded} activities exactly once, got \
+         {} with {} distinct",
+        walked.len(),
+        distinct.len()
+    );
+
+    // A token this service DID issue, replayed against a filter whose log does not hold the
+    // activity it names, is just as invalid as a forged one.
+    let (_, token) = activities(&emulator, listing, "a token from another filter").await;
+    let token = token.expect("a log past the service's own page size offers a NextToken");
+    let (status, body) = emulator
+        .call(
+            "DescribeScalingActivities",
+            json!({"ServiceNamespace": "ecs", "NextToken": token}),
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "case \"a token from another filter\": expected 400, got {status} {body:?}"
+    );
+    assert!(
+        error_code(&body).ends_with("InvalidNextTokenException"),
+        "case \"a token from another filter\": expected InvalidNextTokenException, got {:?}",
+        error_code(&body)
+    );
 }
 
 /// A filter, and the (resource id, dimension) pairs whose activities it must select.
@@ -898,10 +985,10 @@ async fn a_request_outside_the_contract_is_refused_with_the_modelled_error() {
 
     // Each documented bound of `MaxResults` is accepted, and so is a page size outside the
     // range the documentation describes: the member carries no modelled constraint, so the
-    // listing is served at the cap instead of being refused.
+    // listing is served at the page size asked for instead of being refused.
     for page_size in [0, 1, 50, 51] {
         let case = format!("MaxResults {page_size}");
-        let (listed, _) = activities(
+        let (listed, token) = activities(
             &emulator,
             json!({"ServiceNamespace": "dynamodb", "MaxResults": page_size}),
             &case,
@@ -912,33 +999,9 @@ async fn a_request_outside_the_contract_is_refused_with_the_modelled_error() {
             page_size == 0,
             "case {case:?}: expected the page size to be served, got {listed:?}"
         );
+        assert!(
+            token.is_none(),
+            "case {case:?}: expected no NextToken over a log inside one page, got {token:?}"
+        );
     }
-
-    // A token this service DID issue, replayed against a filter whose log does not hold
-    // the activity it names, is just as invalid as a forged one.
-    let (_, token) = activities(
-        &emulator,
-        json!({"ServiceNamespace": "dynamodb", "MaxResults": 1}),
-        "a token from another filter",
-    )
-    .await;
-    let token = token.expect("a two-activity log paged at 1 offers a NextToken");
-    let (status, body) = emulator
-        .call(
-            "DescribeScalingActivities",
-            json!({
-                "ServiceNamespace": "ecs",
-                "NextToken": token,
-            }),
-        )
-        .await;
-    assert_eq!(
-        status, 400,
-        "case \"a token from another filter\": expected 400, got {status} {body:?}"
-    );
-    assert!(
-        error_code(&body).ends_with("InvalidNextTokenException"),
-        "case \"a token from another filter\": expected InvalidNextTokenException, got {:?}",
-        error_code(&body)
-    );
 }

@@ -147,8 +147,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // AWS takes the authorization decision at the IAM layer, ahead of the service
+        // reading anything ([`crate::service::authorization`]).
+        crate::service::authorization::authorize(&*self.engine, ctx, Self::NAME)
+            .map_err(GetPriceListFileUrlErrorModeled::AccessDeniedException)?;
+
         let state_handle = match crate::state::service_state(&*self.engine) {
             Some(state) => state,
             None => {
@@ -162,8 +167,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The (ARN, FileFormat) pair is the identity of a price-list FILE — the ARN
-        // ListPriceLists reported, published in one of the formats it listed. The lock
-        // is scoped to this read: opening the file listener below awaits.
+        // ListPriceLists reported, published in one of the formats it listed.
         let resolved = {
             let state = state_handle.lock();
             state.price_lists.get(&input.price_list_arn).map(|record| {
@@ -203,21 +207,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The file is served by the emulator itself, on its own loopback listener, from
-        // this same catalog — so the URL is fetchable and never names a host outside the
-        // emulator. The listener is opened once and kept, so the URL for an
-        // (ARN, format) is the same on every call.
-        let Some(base_url) = crate::state::ensure_file_base_url(&*self.engine, &state_handle).await
-        else {
-            return Err(GetPriceListFileUrlErrorModeled::InternalErrorException(
-                InternalErrorException {
-                    message: Some(
-                        "the price-list file listener could not be opened".to_string(),
-                    ),
-                },
-            )
-            .into());
-        };
+        // The file is served by the emulator itself, from this same catalog, at the
+        // endpoint the Price List API is reached on — so the URL is rooted at the endpoint
+        // THIS call arrived at (`crate::service::price_list_file` answers it there) rather
+        // than at an address private to the serving process. The caller that asked for the
+        // URL is the caller that fetches it, and the only address it resolves is the one it
+        // is already talking to.
+        let base_url = crate::state::announced_file_base_url(ctx.parts(), ctx.endpoint().as_str());
 
         Ok(GetPriceListFileUrlOutput {
             url: Some(format!("{base_url}{file_path}")),

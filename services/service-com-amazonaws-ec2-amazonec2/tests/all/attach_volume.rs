@@ -53,7 +53,8 @@ type Params = Vec<(String, String)>;
 /// before this suite attaches anything.
 const AMI: &str = "ami-0123456789abcdef0";
 
-/// A well-formed volume id the account holds no volume for.
+/// A volume id of the printed form the account holds no volume for: inside the form EC2 issues
+/// volume ids in, so the attach LOOKS IT UP and reports the volume as absent.
 const UNKNOWN_VOLUME: &str = "vol-0fedcba987654321f";
 
 /// A well-formed instance id the account holds no instance for.
@@ -447,7 +448,7 @@ async fn an_attach_is_refused_unless_the_request_and_the_state_behind_it_admit_i
             "a volume id that is not one",
             attach_params("vol-nothexdigits", &instance_id, "/dev/sdf"),
             400,
-            "InvalidVolumeID.Malformed",
+            "InvalidParameterValue",
         ),
         (
             "an instance id that is not one",
@@ -458,8 +459,7 @@ async fn an_attach_is_refused_unless_the_request_and_the_state_behind_it_admit_i
         (
             // Every value INSIDE the printed id form is READ, so a long-form id the account
             // holds no volume for names a volume that is MISSING — the id kind's own
-            // not-found code — where a value outside that form is the kind's
-            // `InvalidVolumeID.Malformed` above.
+            // not-found code — where a value outside that form is refused for the VALUE above.
             "a well-formed volume id the account holds no volume for",
             attach_params(UNKNOWN_VOLUME, &instance_id, "/dev/sdf"),
             400,

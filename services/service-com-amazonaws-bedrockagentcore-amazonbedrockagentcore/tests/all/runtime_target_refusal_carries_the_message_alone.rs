@@ -274,7 +274,7 @@ struct MemberAtFault {
     /// The route and query the request is sent to.
     path: &'static str,
     /// The headers it carries beside the ones every case sends.
-    headers: &'static [(&'static str, &'static str)],
+    headers: Vec<(&'static str, String)>,
     /// Its body.
     body: Value,
 }
@@ -287,24 +287,28 @@ async fn a_refusal_a_member_is_at_fault_for_still_classifies_it() {
     let router = emulator();
 
     // Rows differ along the class of the member-level failure: an absent `@required` member,
-    // a value outside a `@pattern`, and a value under a `@length` minimum.
+    // a value past a `@length` maximum, and a value under a `@length` minimum. A value outside
+    // the one `@pattern` this input declares is not among them: that member is the `accountId`,
+    // and every value outside its pattern names an account other than this one — a
+    // cross-account call, which the access decision refuses ahead of the walk
+    // (`tests/all/access_precedes_member_constraints.rs` holds that rule).
     let rows: Vec<MemberAtFault> = vec![
         MemberAtFault {
             case: "a-required-member-the-request-did-not-carry",
             path: "/runtimes/agentRuntimeProbe/commands?accountId=000000000000",
-            headers: &[],
+            headers: Vec::new(),
             body: json!({}),
         },
         MemberAtFault {
-            case: "a-value-outside-its-pattern",
-            path: "/runtimes/agentRuntimeProbe/commands?accountId=not-an-account",
-            headers: &[],
+            case: "a-value-past-its-length-maximum",
+            path: "/runtimes/agentRuntimeProbe/commands?accountId=000000000000",
+            headers: vec![(SESSION_HEADER, "s".repeat(257))],
             body: json!({"command": "echo hello"}),
         },
         MemberAtFault {
             case: "a-value-under-its-length-minimum",
             path: "/runtimes/agentRuntimeProbe/commands?accountId=000000000000",
-            headers: &[(SESSION_HEADER, "too-short-for-a-session")],
+            headers: vec![(SESSION_HEADER, "too-short-for-a-session".to_string())],
             body: json!({"command": "echo hello"}),
         },
     ];
@@ -316,7 +320,11 @@ async fn a_refusal_a_member_is_at_fault_for_still_classifies_it() {
         body,
     } in rows
     {
-        let refused = send(&router, path, headers, body).await;
+        let carried: Vec<(&str, &str)> = headers
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        let refused = send(&router, path, &carried, body).await;
         let answered = refused.json();
 
         assert_eq!(

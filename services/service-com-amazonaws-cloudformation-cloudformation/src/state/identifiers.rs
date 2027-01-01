@@ -71,6 +71,33 @@ pub fn stable_identifier_digits(value: &str, digits: usize) -> String {
     digest[..digits.min(digest.len())].to_string()
 }
 
+/// The `@idempotencyToken` the CREATE of one resource of a stack carries, as `digits`
+/// characters: a [`stable_identifier_digits`] of what that create ASKS FOR — the identifier the
+/// record is known by TOGETHER WITH the properties the declaration states — rather than of the
+/// identifier alone.
+///
+/// Such a token names ONE REQUEST: an owning service "ignores the request" when the token
+/// matches a previous one, and refuses it as a conflict when the same token arrives with other
+/// parameters. Both answers are wrong for the create a REPLACEMENT makes: that create asks for a
+/// NEW physical resource, because the declaration restated a property the resource that exists
+/// cannot take — and the record it is built from still carries the identifier CloudFormation
+/// derived for the logical resource, which is the one the create it supersedes already used. The
+/// declaration is what tells the two creates apart, so it is part of the token.
+///
+/// A RETRY of the same create is still one request: the same record asks for the same resource,
+/// so the token stands still and the owning service answers what it answered before rather than
+/// creating a second resource — which is what deriving the token rather than drawing one fresh
+/// is for.
+pub fn create_idempotency_token(resource: &StoredResource, digits: usize) -> String {
+    stable_identifier_digits(
+        &format!(
+            "{}|{}",
+            resource.physical_resource_id, resource.properties
+        ),
+        digits,
+    )
+}
+
 /// Mint a stack id: `arn:aws:cloudformation:<region>:<account>:stack/<name>/<uuid>`,
 /// the form CloudFormation gives a stack. The account segment comes from the
 /// emulator-wide [`::emulator_server::emulator_arn`] helper.

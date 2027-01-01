@@ -63,6 +63,10 @@ pub mod identity_authorization;
 /// of this service does.
 pub mod member_bounds;
 
+/// The rules a driver work-rest schedule's own durations are held to: the bounds of each
+/// phase, and the comparison between the short cycle and the long one it repeats inside.
+pub mod rest_cycles;
+
 use std::collections::HashMap;
 
 use std::sync::OnceLock;
@@ -2487,6 +2491,18 @@ pub fn check_range(member: &str, bounds: (f64, f64), value: f64) -> Result<(), S
 /// modelled-bound sentences above carry none.
 pub fn must_be_less_than_or_equal_to(member: &str, maximum: impl std::fmt::Display) -> String {
     member_rule(member, &format!("must be less than or equal to {maximum}."))
+}
+
+/// A value below a minimum the SERVICE documents for a member whose modelled range reaches
+/// lower, the counterpart of [`must_be_less_than_or_equal_to`] and worded the same way.
+pub fn must_be_greater_than_or_equal_to(member: &str, minimum: impl std::fmt::Display) -> String {
+    member_rule(member, &format!("must be greater than or equal to {minimum}."))
+}
+
+/// A value a rule compares against ANOTHER member of the same request rather than against a
+/// constant: the member at fault, then the member it has to stay below.
+pub fn must_be_less_than_member(member: &str, other: &str) -> String {
+    member_rule(member, &format!("must be less than '{other}'."))
 }
 
 /// A value shorter than the length its member allows. Worded as a LENGTH rather than in

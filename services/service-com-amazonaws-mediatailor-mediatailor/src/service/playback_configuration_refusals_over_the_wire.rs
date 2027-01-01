@@ -185,7 +185,7 @@ async fn an_enum_member_is_refused_by_name_with_its_accepted_values() {
                 "BeaconingConfiguration": { "ClientSide": { "ReportingMode": "ENABLED" } },
             }),
             "ReportingMode",
-            "'DISABLED', 'INSIGHTS'",
+            "'DISABLED', 'INSIGHTS', 'PROXY'",
         ),
         (
             "Mode, one structure down",

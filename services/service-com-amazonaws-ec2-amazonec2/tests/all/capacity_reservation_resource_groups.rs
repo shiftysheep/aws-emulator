@@ -41,7 +41,12 @@ const CAPACITY_RESERVATION_POOL: &str = "AWS::EC2::CapacityReservationPool";
 /// EC2 and Resource Groups over ONE shared engine, exactly as the assembled router mounts
 /// them: the group a reservation is added to is that service's resource, created through its
 /// own API, and EC2 reads the membership back from it over the emulator's in-process callback.
-fn emulator() -> MultiServiceRouter {
+///
+/// `pub(crate)` because the other suite about this pair of services — the launch that TARGETS a
+/// reservation pool ([`super::capacity_reservation_group_target_resolves_in_resource_groups`]) —
+/// needs exactly this mounting, so both reach it through ONE assembly rather than each writing
+/// its own.
+pub(crate) fn ec2_and_resource_groups_emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // Signature verification is the emulator's own concern and is exercised elsewhere; these
@@ -87,7 +92,11 @@ async fn reservation(router: &MultiServiceRouter, case: &str, instance_type: &st
 
 /// One restJson1 call to Resource Groups, as that service's own wire: `POST <path>` with a JSON
 /// body, signed (in scope only) for [`REGION`].
-async fn resource_groups_call(
+///
+/// `pub(crate)` for the reason [`ec2_and_resource_groups_emulator`] is: the suite about a
+/// group-targeted launch drives the same service over the same wire, so this crate holds ONE
+/// reading of that envelope rather than one per suite.
+pub(crate) async fn resource_groups_call(
     router: &MultiServiceRouter,
     case: &str,
     path: &str,
@@ -217,7 +226,7 @@ fn owner() -> String {
 /// reported for this one.
 #[tokio::test]
 async fn the_report_is_the_resource_group_membership_of_the_reservation() {
-    let router = emulator();
+    let router = ec2_and_resource_groups_emulator();
 
     // (case, how many groups hold the reservation): the rows differ in the count the rule
     // generalises over, from the reservation no group holds to one several groups hold.
@@ -272,7 +281,7 @@ async fn the_report_is_the_resource_group_membership_of_the_reservation() {
 /// the next read, and an ungrouping takes it away again.
 #[tokio::test]
 async fn the_report_follows_the_membership_as_it_changes() {
-    let router = emulator();
+    let router = ec2_and_resource_groups_emulator();
     let case = "grouped, then grouped again, then ungrouped";
     let (id, arn) = reservation(&router, case, "r5.large").await;
 
@@ -321,7 +330,7 @@ async fn the_report_follows_the_membership_as_it_changes() {
 /// reports every group once in group-ARN order, and the last page carries no token.
 #[tokio::test]
 async fn max_results_pages_the_report_and_the_token_resumes_it() {
-    let router = emulator();
+    let router = ec2_and_resource_groups_emulator();
 
     // (case, page size): the rows differ in the page size the rule generalises over — one at a
     // time, two at a time, and a page wider than the membership — against the same four groups.
@@ -386,7 +395,7 @@ type RefusalRow = (&'static str, String, Vec<(String, String)>, u16, &'static st
 /// report, and `DryRun` reports nothing at all.
 #[tokio::test]
 async fn refusals_of_a_report_that_cannot_be_served() {
-    let router = emulator();
+    let router = ec2_and_resource_groups_emulator();
     let (first_id, first_arn) = reservation(&router, "tokens", "c6i.large").await;
     let (second_id, _) = reservation(&router, "tokens", "c6i.xlarge").await;
     for index in 0..2 {

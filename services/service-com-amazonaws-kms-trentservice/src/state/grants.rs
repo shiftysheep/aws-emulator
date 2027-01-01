@@ -115,7 +115,12 @@ impl Grant {
     /// grant created for a service reports that service principal there — and under
     /// `GranteeServicePrincipal` as well, which is what says the grantee IS a service. A
     /// client reading who holds a key's grants therefore reads one member for all of them
-    /// ([`Self::grantee_identity`]).
+    /// ([`Self::grantee_identity`]). `RetiringPrincipal` is read the same way: it is "the
+    /// principal that can retire the grant"
+    /// (`smithy_query(query="doc",shape="GrantListEntry",member="RetiringPrincipal")`), which
+    /// for a grant whose retirement was nominated to a service is that service principal
+    /// ([`Self::retiring_identity`]) — reported under `RetiringServicePrincipal` as well, which
+    /// is what says the nominee IS a service.
     ///
     /// The permitted operations are reported in the order the `GrantOperation` enum
     /// declares its values ([`GRANT_OPERATION_ORDER`]) rather than in the order the
@@ -132,7 +137,7 @@ impl Grant {
             name: Some(self.name.clone().unwrap_or_default()),
             creation_date: Some(date_time(self.creation_date)),
             grantee_principal: self.grantee_identity().map(str::to_string),
-            retiring_principal: self.retiring_principal.clone(),
+            retiring_principal: self.retiring_identity().map(str::to_string),
             issuing_account: Some(self.issuing_account.clone()),
             operations: Some(operations),
             constraints: self.constraints.clone(),

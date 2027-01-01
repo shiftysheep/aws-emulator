@@ -9,7 +9,9 @@
 //! those three declared members (`identifier`, `dependsOn`, `ignoreFailure`) beside the
 //! summary of the build that ran for it, so this module turns the declaration into the
 //! groups and nothing else: the builds themselves are minted by the handler, from the
-//! project, the way a single build is.
+//! project, the way a single build is — with what the entry declares for ITS build (the
+//! `buildspec` it runs and the `env/variables` its environment carries) written over the
+//! configuration the batch resolved ([`super::batch_group_build`]).
 //!
 //! The buildspec is YAML, parsed with `yaml-rust2` — the pure-Rust YAML 1.2
 //! implementation the other services in this workspace read caller-supplied YAML with —
@@ -22,9 +24,9 @@
 pub struct BatchBuildDeclaration {
     /// The group's `identifier`, which is what the declaration is keyed by.
     pub identifier: String,
-    /// The identifiers this group's build waits for — `depends-on` in the batchspec,
-    /// `BuildGroup$dependsOn` on the wire. Empty when it waits for nothing, which is
-    /// what a `build-list` entry declares.
+    /// The identifiers this group's build waits for — `depend-on` in the batchspec, as the
+    /// buildspec reference writes that member, and `BuildGroup$dependsOn` on the wire. Empty
+    /// when it waits for nothing, which is what a `build-list` entry declares.
     pub depends_on: Vec<String>,
     /// Whether a failure of this group is ignored — `ignore-failure` in the batchspec,
     /// `BuildGroup$ignoreFailure` on the wire, whose modelled default is `false`.
@@ -33,7 +35,23 @@ pub struct BatchBuildDeclaration {
     /// names one (`buildspec` in the batchspec, which `StartBuild`'s
     /// `buildspecOverride` is the per-build equivalent of).
     pub buildspec: Option<String>,
+    /// The variables the entry's own `env/variables` block declares, in declaration order:
+    /// the environment THIS group's build runs with, which is the project's with these
+    /// written over it ([`super::batch_group_build`]).
+    pub variables: Vec<(String, String)>,
 }
+
+/// The batchspec member a build-graph entry names the groups it waits for under.
+///
+/// The buildspec reference writes it `depend-on`, which is the spelling a batchspec declares
+/// a dependency with; `BuildGroup$dependsOn` is how the API reports the same member.
+const DEPEND_ON_KEY: &str = "depend-on";
+
+/// The batchspec member an entry declares the environment of ITS group under, and the
+/// variables block of it — `env/variables`, as the buildspec reference writes them.
+const ENV_KEY: &str = "env";
+/// See [`ENV_KEY`].
+const VARIABLES_KEY: &str = "variables";
 
 /// How many build groups one batch build may fan out into here.
 ///
@@ -251,7 +269,7 @@ fn structure_within_bounds(buildspec: &str) -> Result<(), UnreadableBuildspec> {
 /// here:
 ///
 /// * `build-list` — a list of entries, each with its own `identifier`, run in parallel;
-/// * `build-graph` — the same entries plus `depends-on`, which orders them.
+/// * `build-graph` — the same entries plus `depend-on`, which orders them.
 ///
 /// The third, `build-matrix`, declares no identifier of its own (CodeBuild derives one
 /// per combination of the matrix's values), so it declares no build group this reading
@@ -291,17 +309,35 @@ fn declaration_of(entry: &::yaml_rust2::Yaml) -> Option<BatchBuildDeclaration> {
     }
     Some(BatchBuildDeclaration {
         identifier,
-        depends_on: mapping_get(entry, "depends-on")
-            .and_then(::yaml_rust2::Yaml::as_vec)
-            .map(|listed| listed.iter().filter_map(scalar_string).collect())
-            .unwrap_or_default(),
+        depends_on: declared_strings(mapping_get(entry, DEPEND_ON_KEY)),
         // `BuildGroup$ignoreFailure` carries the modelled default `false`, so an entry
         // that declares nothing declares a failure that is not ignored.
         ignore_failure: mapping_get(entry, "ignore-failure")
             .and_then(::yaml_rust2::Yaml::as_bool)
             .unwrap_or(false),
         buildspec: mapping_get(entry, "buildspec").and_then(scalar_string),
+        variables: declared_variables(entry),
     })
+}
+
+/// The variables one batchspec entry's `env/variables` block declares, in declaration order
+/// — empty for an entry that declares no environment of its own.
+///
+/// A value written unquoted, as a number or as a boolean is the value that variable is worth,
+/// the way every other batchspec scalar is read ([`scalar_string`]).
+fn declared_variables(entry: &::yaml_rust2::yaml::Hash) -> Vec<(String, String)> {
+    let Some(declared) = mapping_get(entry, ENV_KEY)
+        .and_then(::yaml_rust2::Yaml::as_hash)
+        .and_then(|env| mapping_get(env, VARIABLES_KEY))
+        .and_then(::yaml_rust2::Yaml::as_hash)
+    else {
+        return Vec::new();
+    };
+    declared
+        .iter()
+        .filter_map(|(name, value)| Some((scalar_string(name)?, scalar_string(value)?)))
+        .filter(|(name, _)| !name.is_empty())
+        .collect()
 }
 
 /// The identifier of the build group a batch build runs its SOURCE DOWNLOAD in.
@@ -332,11 +368,14 @@ pub fn source_download_declaration() -> BatchBuildDeclaration {
         depends_on: Vec::new(),
         ignore_failure: false,
         buildspec: Some(SOURCE_DOWNLOAD_BUILDSPEC.to_string()),
+        // The batch's own group declares no environment of its own: it runs the one the
+        // batch resolved.
+        variables: Vec::new(),
     }
 }
 
 /// How many declared builds each of `declarations` waits behind — its LEVEL in the
-/// dependency graph the batchspec's `depends-on` members describe, aligned with
+/// dependency graph the batchspec's `depend-on` members describe, aligned with
 /// `declarations`.
 ///
 /// A build group "depends on" the groups it names, so a group naming none is at level 0
@@ -344,7 +383,7 @@ pub fn source_download_declaration() -> BatchBuildDeclaration {
 /// what paces an emulated batch: the groups of one level are started together, and the
 /// batch itself finishes after its deepest level has.
 ///
-/// Computed by relaxation rather than by walking the graph, so a `depends-on` that names
+/// Computed by relaxation rather than by walking the graph, so a `depend-on` that names
 /// an identifier nothing declares (which constrains nothing) or forms a cycle (which no
 /// real batch can run) still terminates: one pass per declaration is enough to settle
 /// every level of an acyclic graph, and a cyclic one simply stops there.
@@ -388,6 +427,24 @@ pub(super) fn buildspec_document(
         return Err(UnreadableBuildspec::NotRead);
     }
     Ok(documents.remove(0))
+}
+
+/// A buildspec member that takes a LIST OF STRINGS, as the strings it names in declaration
+/// order: the sequence it declares, or the single scalar that names a one-entry list — a
+/// member written as one scalar names the same one entry the one-entry sequence does — and
+/// nothing at all for a member the document does not declare.
+///
+/// The one reading of such a member, shared by the batchspec's `depend-on` and by the
+/// buildspec's path lists ([`super::buildspec`]).
+pub(super) fn declared_strings(declared: Option<&::yaml_rust2::Yaml>) -> Vec<String> {
+    let Some(declared) = declared else {
+        return Vec::new();
+    };
+    declared
+        .as_vec()
+        .map(|listed| listed.iter().filter_map(scalar_string).collect())
+        .or_else(|| scalar_string(declared).map(|only| vec![only]))
+        .unwrap_or_default()
 }
 
 /// Look `key` up in a YAML mapping.

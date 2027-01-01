@@ -40,7 +40,7 @@
 //! `CREATE_COMPLETE`.
 //!
 //! What a bucket's own `GetBucketLocation` reports per Region is pinned by
-//! `cloudformation_bucket_stack_deploys_in_every_region`, so it is not read a second time here;
+//! `cloudformation_bucket_beside_another_services_types`, so it is not read a second time here;
 //! what is new here is the Clean Rooms ML estate standing on a stack-declared bucket. Four crates
 //! have to agree for the rule to hold (CloudFormation submits the template and makes the calls,
 //! Amazon S3 holds the bucket, AWS Glue the catalog and table, and Clean Rooms ML serves the

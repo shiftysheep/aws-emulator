@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetTaskTemplate
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetTaskTemplate`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Reads ONE task template of an instance, as the create stored it.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetTaskTemplate::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The rule, as the model states it: the read answers with the template its two path labels
+//! address — the instance and the template inside it — reporting the members the stored record
+//! carries, and refuses with the modelled `ResourceNotFoundException` (HTTP 404) where this
+//! account holds no such instance or the instance holds no such template.
+//!
+//! `SnapshotVersion` names "the system generated version of a task template that is associated
+//! with a task, when the task is created"
+//! (`smithy_query(query="doc",shape="GetTaskTemplateRequest",member="SnapshotVersion")`). The
+//! store keeps the template itself and no earlier snapshot of it, and no operation of this
+//! service mints a snapshot version, so a read naming one addresses a snapshot nothing holds and
+//! is refused as the missing resource it is rather than answered with the current template.
 //!
 //! ## Shape of an operation
 //!
@@ -177,18 +181,71 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetTaskTemplate` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetTaskTemplateErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetTaskTemplate"))
+        let _ = ctx;
+        // Both labels are checked BEFORE any state is resolved: a label the service could never
+        // have minted names no resource that could exist, whatever the store holds, so it is
+        // answered as the client-input fault it is.
+        if !crate::state::is_resource_id(&input.instance_id) {
+            return Err(invalid_parameter("InstanceId"));
+        }
+        if !crate::state::is_resource_id(&input.task_template_id) {
+            return Err(invalid_parameter("TaskTemplateId"));
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetTaskTemplateErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some("the Amazon Connect store is unavailable".to_string()),
+            })
+        })?;
+        let store = state.lock();
+        let instance = store
+            .instances
+            .get(&input.instance_id)
+            .ok_or_else(resource_not_found)?;
+        let template = instance
+            .task_templates
+            .get(&input.task_template_id)
+            .ok_or_else(resource_not_found)?;
+        // A snapshot of the template at an earlier version is not something this store holds
+        // (see this file's header), so a read naming one resolves to nothing.
+        if input
+            .snapshot_version
+            .as_deref()
+            .is_some_and(|version| !version.is_empty())
+        {
+            return Err(resource_not_found());
+        }
+
+        Ok(GetTaskTemplateOutput {
+            instance_id: Some(instance.id.clone()),
+            id: template.id.clone(),
+            arn: template.arn.clone(),
+            name: template.name.clone(),
+            description: template.description.clone(),
+            contact_flow_id: template.contact_flow_id.clone(),
+            self_assign_flow_id: template.self_assign_flow_id.clone(),
+            contact_hooks: template.contact_hooks.clone(),
+            constraints: template.constraints.clone(),
+            defaults: template.defaults.clone(),
+            fields: Some(template.fields.clone()),
+            status: Some(template.status.clone()),
+            last_modified_time: Some(crate::state::to_date_time(template.last_modified_time)),
+            created_time: Some(crate::state::to_date_time(template.created_time)),
+            tags: crate::state::tags_out(&template.tags),
+        })
     }
+}
+
+/// The modelled `InvalidParameterException` (HTTP 400) a label this operation cannot accept is
+/// refused with, naming the member ([`crate::state::invalid_parameter`]).
+fn invalid_parameter(member: &str) -> GetTaskTemplateError {
+    GetTaskTemplateErrorModeled::InvalidParameterException(crate::state::invalid_parameter(member))
+        .into()
+}
+
+/// The modelled `ResourceNotFoundException` (HTTP 404) in the sentence this service states for a
+/// resource of an instance it does not hold ([`crate::state::resource_not_found`]).
+fn resource_not_found() -> GetTaskTemplateError {
+    GetTaskTemplateErrorModeled::ResourceNotFoundException(crate::state::resource_not_found())
+        .into()
 }

@@ -165,6 +165,58 @@ pub fn agent_runtime_target_refusal(
         .then_some(AGENT_ID_WITHOUT_ACCOUNT)
 }
 
+/// The agent runtime a runtime-plane call ADDRESSES, as the ARN an IAM statement names it by.
+///
+/// The `agentRuntimeArn` label takes either the runtime's ARN or its `agentRuntimeId`, and the
+/// `accountId` query states which account the runtime belongs to — it is documented as "the
+/// account the runtime belongs to", and a request that states it addresses THAT account's
+/// runtime, whether the label spells an id or an ARN of some other account. So the resource
+/// such a call addresses is composed rather than quoted back: the runtime's own id, under the
+/// account the request named, in the Region and partition the label's ARN states (an id states
+/// neither, so the endpoint's own are used).
+///
+/// A call that states no `accountId` addresses a runtime of the account whose endpoint it
+/// reached, so the label's own ARN is already that resource and is answered unchanged.
+///
+/// The value is taken AS THE REQUEST CARRIED IT, and is deliberately not held to the
+/// `@pattern` its member declares first: RECORDED, a command whose `accountId` is outside
+/// `^[0-9]{12}$` is answered the access refusal naming the ARN composed from that very value —
+/// the account a request NAMES is what decides whose runtime it addressed, and an account this
+/// endpoint does not serve is refused whether or not its spelling is one AWS could ever have
+/// issued. The payments plane's addressing member is recorded the other way round (a
+/// `paymentManagerArn` outside its own pattern is that surface's 400 before anything is
+/// resolved, `crate::service::addressed_payment_manager`), so each member follows its own
+/// recording rather than one rule imposed on both.
+///
+/// Composed from the REQUEST alone, which is what lets the access decision be taken before
+/// anything the request named is resolved ([`super::authorize_addressed_account`]).
+#[must_use]
+pub fn addressed_runtime_arn(
+    agent_runtime_arn: &str,
+    account_id: Option<&str>,
+    endpoint_region: &str,
+) -> String {
+    let labelled = ::service_common::arn::parse(agent_runtime_arn);
+    let Some(account) = account_id.filter(|account| !account.is_empty()) else {
+        return agent_runtime_arn.to_string();
+    };
+    // The runtime's own id: the resource field of an ARN-spelled label, and the label itself
+    // when it spells the id directly.
+    let agent_runtime_id = labelled.map_or(agent_runtime_arn, |parsed| {
+        ::service_common::arn::resource_id_of_type(agent_runtime_arn, RUNTIME_ARN_RESOURCE)
+            .unwrap_or(parsed.resource)
+    });
+    let region = labelled.map_or(endpoint_region, |parsed| parsed.region);
+    let partition = labelled.map_or_else(
+        || super::partition_of_region(region),
+        |parsed| parsed.partition,
+    );
+    format!(
+        "arn:{partition}:{}:{region}:{account}:{RUNTIME_ARN_RESOURCE}/{agent_runtime_id}",
+        super::ARN_SERVICE
+    )
+}
+
 /// The sentence a call is refused with when the component that owns agent runtimes cannot
 /// be reached, which is this emulator's fault and not the request's.
 pub const RUNTIME_STORE_UNAVAILABLE: &str =
@@ -264,10 +316,24 @@ pub fn resolve_runtime_endpoint<Eng: Send + Sync + 'static>(
         }
         return Err(missing());
     };
-    // A runtime whose ARN names another account's runtime is not this account's, however
-    // well-formed the value is: the stored runtime's own ARN is the one that addresses it. A
-    // request that named the runtime by ID addressed it by that id alone, so there is no
-    // second spelling to agree with.
+    // WHOSE runtime the store holds under that id, which is decided for EVERY request and not
+    // only for one spelling of the label: the stored runtime's own ARN names the account that
+    // holds it, and a request that addressed another account's runtime addressed nothing this
+    // endpoint serves — the id spelling carries no account of its own, so the account the
+    // REQUEST addressed is the one its ARN named, else the account this endpoint answers as.
+    // Answered with the same sentence as an absent runtime, so a caller is told neither which
+    // of the two was missing nor whose the runtime is.
+    let addressed_account = match ::service_common::arn::parse(agent_runtime_arn) {
+        Some(parsed) => parsed.account,
+        None => ::engine::emulator_account_id(),
+    };
+    if ::service_common::arn::parse(&runtime.agent_runtime_arn)
+        .is_some_and(|held| held.account != addressed_account)
+    {
+        return Err(missing());
+    }
+    // And the whole ARN agrees with the stored one for a request that named the runtime by
+    // ARN: every field of it addresses the runtime, not the account alone.
     if addressed_by_arn && runtime.agent_runtime_arn != agent_runtime_arn {
         return Err(missing());
     }

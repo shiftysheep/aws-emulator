@@ -27,7 +27,7 @@ use service_com_amazonaws_lambdaweb_lambdaweb::ops::types::{
 };
 use service_com_amazonaws_lambdaweb_lambdaweb::state::endpoint_plane::serve_request;
 use service_com_amazonaws_lambdaweb_lambdaweb::state::{
-    is_a_published_endpoint_domain, service_state, FunctionKey, MAX_ENDPOINTS_PER_FUNCTION,
+    is_a_served_endpoint_address, service_state, FunctionKey, MAX_ENDPOINTS_PER_FUNCTION,
     MAX_MAX_RESULTS, PROVISIONING_DELAY,
 };
 
@@ -57,17 +57,17 @@ fn endpoint_settle_delay() -> Duration {
     PROVISIONING_DELAY + PROVISIONING_DELAY + Duration::from_millis(250)
 }
 
-/// Whether `value` is a `domainName` this emulator PUBLISHES the endpoint under — "the domain
+/// Whether `value` is a `domainName` this emulator PUBLISHES the endpoint at — "the domain
 /// name assigned to the endpoint" (source: `smithy_query(query="shape", shape="DomainName")`),
-/// a value of that shape's own form (`@length(4..256)`, `@pattern ^([a-z0-9-]+\.)+[a-z]+$`)
-/// which this emulator answers the endpoint under.
+/// which is the whole data plane of the endpoint: a client reads it and sends its HTTP request
+/// there, so what it carries is an address this emulator answers that endpoint at.
 ///
 /// Read through the service's own predicate for that member
-/// ([`is_a_published_endpoint_domain`]): the name it gives the endpoint in a zone of this
-/// emulator's own (`src/state/endpoint_domain.rs`), with the listener's `host:port` kept
-/// beside it.
+/// ([`is_a_served_endpoint_address`]): the `host:port` of the listener the core opened for the
+/// endpoint (`src/state/endpoint_domain.rs`), with the name this service gives the endpoint in
+/// a zone of this emulator's own kept beside it.
 fn is_a_published_domain_name(value: &str) -> bool {
-    is_a_published_endpoint_domain(value)
+    is_a_served_endpoint_address(value)
 }
 
 /// A `revisionConfig` good enough to create the initial revision an endpoint
@@ -326,7 +326,7 @@ async fn an_initial_endpoint_is_created_with_the_function_and_read_back() {
             .to_string();
         assert!(
             is_a_published_domain_name(&domain_name),
-            "case {case:?}: expected a domainName this emulator publishes the endpoint under, got \
+            "case {case:?}: expected a domainName this emulator publishes the endpoint at, got \
              {domain_name:?}"
         );
 
@@ -1080,7 +1080,7 @@ async fn an_endpoint_created_on_a_stored_function_is_persisted_and_read_back() {
         let domain_name = created.string("domainName").unwrap_or_default();
         assert!(
             is_a_published_domain_name(&domain_name),
-            "case {case:?}: expected a domainName this emulator publishes the endpoint under, got {domain_name:?}"
+            "case {case:?}: expected a domainName this emulator publishes the endpoint at, got {domain_name:?}"
         );
 
         // The read-back: the endpoint readers of this service report the record the
@@ -1854,7 +1854,7 @@ async fn one_refusal_sequence_decides_a_create_on_both_of_its_guards() {
     let domain_name = admitted.string("domainName").unwrap_or_default();
     assert!(
         is_a_published_domain_name(&domain_name),
-        "case admitted: expected a domainName this emulator publishes the endpoint under, got {domain_name:?}"
+        "case admitted: expected a domainName this emulator publishes the endpoint at, got {domain_name:?}"
     );
     let fetched = get_endpoint(&emulator, below_quota, "admitted").await;
     assert_eq!(
@@ -1921,7 +1921,7 @@ async fn an_endpoint_created_on_a_stored_function_serves_its_own_address() {
         let domain_name = created.string("domainName").unwrap_or_default();
         assert!(
             is_a_published_domain_name(&domain_name),
-            "case {case:?}: expected a domainName this emulator publishes the endpoint under, got {domain_name:?}"
+            "case {case:?}: expected a domainName this emulator publishes the endpoint at, got {domain_name:?}"
         );
 
         // Nothing is published at the address until the endpoint is serving traffic.

@@ -128,7 +128,9 @@ async fn a_map_state_that_iterated_nothing_records_no_failure_of_its_iterations(
             declared: json!({ "ItemsPath": "$.batch.items" }),
             input: json!({ "batch": 7 }),
             error: CONFLICT,
-            cause: r#"Unable to apply step "items" to input 7"#,
+            // The document the cause names is the one the path was APPLIED to, whole, and
+            // not the value its failing step reached.
+            cause: r#"Unable to apply step "items" to input {"batch":7}"#,
             names_its_state: false,
             iteration_failed: false,
         },

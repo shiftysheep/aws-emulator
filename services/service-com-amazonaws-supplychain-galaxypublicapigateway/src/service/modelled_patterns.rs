@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The constraints of this model the framework's boundary DECLARES and cannot APPLY, applied
-//! before any handler of this service runs: the `@pattern`s no boundary walk can evaluate, and
-//! the name labels this service deliberately keeps off that walk.
+//! before any handler of this service runs: the `@pattern`s no boundary walk can evaluate, the
+//! value sets this service publishes WIDER than its model declares, and the name labels this
+//! service deliberately keeps off that walk.
 //!
 //! # The rule
 //!
@@ -42,6 +43,15 @@
 //! operation, restores that clause into the same envelope, counted and ordered with the walk's
 //! own. A request whose only invalid values are those labels is handed on untouched, which is
 //! what keeps the authorization ahead of them.
+//!
+//! # The value set a walk reads off the model
+//!
+//! A member whose PUBLISHED value set is wider than the modelled one is kept off that walk for
+//! the opposite reason: the set that walk would apply is the model's, which refuses a value the
+//! service accepts and advertises ([`super::validation::published_value_sets`]). That is a
+//! constraint of the REQUEST like any other — nothing about it belongs after an address
+//! resolves — so it is judged here, before any handler, and stated in the same envelope as the
+//! walk's own clauses.
 //!
 //! # Why a wrapper
 //!
@@ -151,27 +161,44 @@ impl ApplyingEveryModelledPattern {
             .override_protocol()
             .unwrap_or_else(|| svc.definition().wire_protocol(req).protocol());
         // Read first, and for most requests the whole of this layer's work: an operation
-        // whose input declares no such expression and holds no label back, and a request
-        // whose values satisfy the ones it does, is handed straight on.
+        // whose input declares no such expression, holds no label back and holds no member to
+        // a published value set, and a request whose values satisfy the ones it does, is handed
+        // straight on.
         let unapplied = (self.unapplied)(protocol, req);
         let held_back = super::instance_authorization::name_labels_kept_off_the_walk(self.name);
-        if unapplied.is_empty() && held_back.is_empty() {
+        let published =
+            super::validation::published_value_sets::members_held_to_a_published_set(self.name);
+        if unapplied.is_empty() && held_back.is_empty() && published.is_empty() {
             return None;
+        }
+        // The request's own values, read once for both classes judged outside the walk.
+        let leaves = if held_back.is_empty() && published.is_empty() {
+            Vec::new()
+        } else {
+            (self.leaves)(protocol, req)
+        };
+        let mut outside_the_walk = unapplied;
+        // A member held to a PUBLISHED value set is a constraint of the REQUEST like any
+        // other, so it is judged here whether or not anything else refuses the request: it was
+        // taken off the walk because the set that walk reads is the model's, not because the
+        // judgement belongs after the address resolves.
+        if !published.is_empty() {
+            outside_the_walk.extend(super::validation::published_value_sets::violations(
+                published, &leaves,
+            ));
         }
         // The constraints the boundary DOES apply, from the same shared collecting walk the
         // framework's own refusal travels through, so a request breaking both classes is one
         // counted refusal stating a clause for each.
         let walked = (self.walked)(protocol, req);
-        if walked.is_empty() && unapplied.is_empty() {
+        if walked.is_empty() && outside_the_walk.is_empty() {
             // Nothing refuses this request before a handler: whatever its held-back labels
             // hold is the handler's to judge, after the instance is authorized.
             return None;
         }
-        let mut outside_the_walk = unapplied;
         if !held_back.is_empty() {
             outside_the_walk.extend(super::instance_authorization::name_label_violations(
-                held_back,
-                &(self.leaves)(protocol, req),
+                held_back, &leaves,
             ));
         }
         if outside_the_walk.is_empty() {

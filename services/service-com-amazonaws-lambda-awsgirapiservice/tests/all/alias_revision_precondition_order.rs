@@ -6,12 +6,13 @@
 //! alias if the revision ID matches the ID that's specified. Use this option to avoid
 //! modifying an alias that has changed since you last read it"
 //! (`smithy_query(query="operation", operation="UpdateAlias")`) — so it is decided once that
-//! alias AND the versions the request NAMES have been resolved. A version the function never
-//! published is a permanent fault of the request that no reread of the alias could correct,
-//! so it is answered `ResourceNotFoundException` (HTTP 404) whatever revision the caller
-//! holds — identically with a stale revision, with the held one and with none. Every OTHER
-//! value the request states is judged after the precondition, so a caller holding a revision
-//! the alias has already moved past is answered the modelled
+//! alias AND the version the request states FOR it have been resolved. A version the function
+//! never published is a permanent fault of the request that no reread of the alias could
+//! correct, so `FunctionVersion` naming one is answered `ResourceNotFoundException` (HTTP 404)
+//! whatever revision the caller holds — identically with a stale revision, with the held one
+//! and with none. Every OTHER value the request states is judged after the precondition — the
+//! whole routing configuration included, the second versions it names among them — so a caller
+//! holding a revision the alias has already moved past is answered the modelled
 //! `PreconditionFailedException` (HTTP 412) about its stale view rather than about a value it
 //! computed from that view.
 //!
@@ -34,7 +35,8 @@
 //! `Function not found: ` followed by the function's own ARN qualified by exactly the version
 //! the request asked for — whether the request carries no revision, the revision the alias has
 //! genuinely moved past, or the revision it currently holds, and the alias is left on the
-//! version and the revision it already had.
+//! version and the revision it already had. A version named by the ROUTING CONFIGURATION earns
+//! that same answer once the precondition is satisfied, and the 412 before it.
 //!
 //! The harness is the one [`crate::alias_update`] owns, driven as an SDK drives it (real
 //! HTTP through the router).
@@ -64,6 +66,11 @@ const STALE_REVISION: &str = "11111111-2222-4333-8444-555555555555";
 /// — "The resource specified in the request does not exist."
 const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 
+/// The error code the model declares at HTTP 412 for a `RevisionId` that is not the one the
+/// alias holds: `smithy_query(query="operation", operation="UpdateAlias")` lists
+/// `PreconditionFailedException`.
+const PRECONDITION_FAILED: &str = "PreconditionFailedException";
+
 /// How many versions the function of the second test publishes, so a row can reach just past
 /// the newest published one.
 const PUBLISHED_VERSIONS: usize = 2;
@@ -79,8 +86,9 @@ struct Row {
     status: u16,
     /// The error code it earns once its revision matches.
     code: &'static str,
-    /// Whether the fault is a version the function never published, which is resolved AHEAD
-    /// of the precondition and so answers a stale revision too.
+    /// Whether the fault is the version the request states FOR THE ALIAS and the function
+    /// never published, which is resolved AHEAD of the precondition and so answers a stale
+    /// revision too.
     names_an_unpublished_version: bool,
 }
 
@@ -100,7 +108,9 @@ fn rows() -> Vec<Row> {
             body: json!({ "RoutingConfig": { "AdditionalVersionWeights": { "9": 0.5 } } }),
             status: 404,
             code: "ResourceNotFoundException",
-            names_an_unpublished_version: true,
+            // A SECOND version belongs to the routing configuration, which is judged after
+            // the precondition like every other value the request states about it.
+            names_an_unpublished_version: false,
         },
         Row {
             case: "more second versions than an alias may hold",
@@ -156,7 +166,7 @@ async fn a_stale_revision_is_refused_before_the_requests_own_values_are_judged()
     let function = "ar-precondition-order";
     // Three published versions, so a row can name a second version the function HAS and
     // another it has not.
-    create_function(&router, function, 3).await;
+    create_function(&router, &engine, function, 3).await;
     let created = create_alias(
         &router,
         function,
@@ -321,17 +331,25 @@ fn unpublished_versions() -> Vec<(String, String)> {
 }
 
 /// The members of one `UpdateAlias` request that REFERENCE a version of the function, each
-/// stating `version` and each named by its member path: "The function version that the alias
-/// invokes", and the keys of `RoutingConfig.AdditionalVersionWeights` (the second version
-/// traffic is split to). The routing key is stated only for a version inside the map key's own
-/// shape (`AdditionalVersionWeights$key`, pattern `^[0-9]+$`), which the published-latest
-/// qualifier is outside of.
-fn version_members(version: &str) -> Vec<(&'static str, Value)> {
-    let mut members = vec![("FunctionVersion", json!({ "FunctionVersion": version }))];
+/// stating `version`, named by its member path and paired with whether it is resolved AHEAD of
+/// the `RevisionId` precondition: "The function version that the alias invokes", which is the
+/// version the request states for the alias itself, and the keys of
+/// `RoutingConfig.AdditionalVersionWeights` (the second version traffic is split to), which
+/// belong to the routing configuration and are therefore resolved after it. The routing key is
+/// stated only for a version inside the map key's own shape
+/// (`AdditionalVersionWeights$key`, pattern `^[0-9]+$`), which the published-latest qualifier
+/// is outside of.
+fn version_members(version: &str) -> Vec<(&'static str, Value, bool)> {
+    let mut members = vec![(
+        "FunctionVersion",
+        json!({ "FunctionVersion": version }),
+        true,
+    )];
     if version.bytes().all(|byte| byte.is_ascii_digit()) {
         members.push((
             "RoutingConfig.AdditionalVersionWeights key",
             json!({ "RoutingConfig": { "AdditionalVersionWeights": { version: 0.5 } } }),
+            false,
         ));
     }
     members
@@ -346,7 +364,7 @@ async fn a_version_the_function_never_published_earns_one_answer_at_every_revisi
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     let function = "ar-version-before-precondition";
-    create_function(&router, function, PUBLISHED_VERSIONS).await;
+    create_function(&router, &engine, function, PUBLISHED_VERSIONS).await;
     let created = create_alias(
         &router,
         function,
@@ -388,32 +406,43 @@ async fn a_version_the_function_never_published_earns_one_answer_at_every_revisi
     let settled = (Some("2".to_string()), Some(held.clone()));
 
     for (label, version) in unpublished_versions() {
-        for (member, body) in version_members(&version) {
+        for (member, body, ahead_of_the_precondition) in version_members(&version) {
             // The ARN in the sentence is the function's own, qualified by exactly the version
             // the request asked for — values from the request and from this account and
             // Region, after the fixed prefix.
             let expected = format!(
                 "Function not found: arn:aws:lambda:{REGION}:{ACCOUNT}:function:{function}:{version}"
             );
-            for (pass, revision) in [
-                ("no revision at all", None),
-                ("the revision the alias moved past", Some(read_at.as_str())),
-                ("the revision the alias holds", Some(held.as_str())),
+            for (pass, revision, stale) in [
+                ("no revision at all", None, false),
+                (
+                    "the revision the alias moved past",
+                    Some(read_at.as_str()),
+                    true,
+                ),
+                ("the revision the alias holds", Some(held.as_str()), false),
             ] {
                 let case = format!("{label} ({version}) as {member}, with {pass}");
+                // A value of the ROUTING CONFIGURATION is judged after the precondition, so a
+                // caller whose view of the alias is stale is told that first.
+                let (status, code, sentence) = if stale && !ahead_of_the_precondition {
+                    (412, PRECONDITION_FAILED, PRECONDITION_MESSAGE.to_string())
+                } else {
+                    (404, RESOURCE_NOT_FOUND, expected.clone())
+                };
                 let answer =
                     update_alias(&router, function, "live", &with_revision(&body, revision)).await;
                 assert_eq!(
                     (answer.status, answer.error_code().as_str()),
-                    (404, RESOURCE_NOT_FOUND),
-                    "case {case:?}: expected 404 {RESOURCE_NOT_FOUND}, got {} {}",
+                    (status, code),
+                    "case {case:?}: expected {status} {code}, got {} {}",
                     answer.status,
                     answer.text()
                 );
                 assert_eq!(
                     answer.message(),
-                    expected,
-                    "case {case:?}: expected {expected:?}, got {:?}",
+                    sentence,
+                    "case {case:?}: expected {sentence:?}, got {:?}",
                     answer.message()
                 );
 

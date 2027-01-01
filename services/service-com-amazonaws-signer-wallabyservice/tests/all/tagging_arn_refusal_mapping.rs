@@ -21,9 +21,10 @@
 //!
 //! The rows span what the rule generalises over: which part of the label makes it
 //! unresolvable (no ARN at all, another service's ARN, a Signer ARN naming another
-//! resource kind, the version ARN of a profile that does exist, an ARN with an empty
-//! region field) and which part makes a well-formed profile ARN name nothing (an
-//! unknown name, another region, another account). A control row drives the same
+//! resource kind, the version ARN of a profile that does exist) and which part makes a
+//! well-formed profile ARN name nothing (an
+//! unknown name, another region, an empty region field, another account). A control row
+//! drives the same
 //! three operations with a resolvable ARN, so a handler refusing everything fails
 //! this suite instead of passing it.
 
@@ -277,12 +278,17 @@ async fn every_tagging_operation_answers_one_unresolvable_arn_identically() {
             message: BAD_SYNTAX.to_string(),
         },
         Unresolvable {
+            // The ARN format leaves the REGION field omissible, so this one parses —
+            // and names a signing profile of no region, which this endpoint holds
+            // none of.
             case: "an ARN whose region field is empty",
             resource_arn: format!("arn:aws:signer::{ACCOUNT_ID}:/signing-profiles/{profile}"),
-            status: 400,
-            shape: "BadRequestException",
-            code: "BadRequestException",
-            message: BAD_SYNTAX.to_string(),
+            status: 404,
+            shape: "NotFoundException",
+            code: "ProfileNotFound",
+            message: no_such_profile(&format!(
+                "arn:aws:signer::{ACCOUNT_ID}:/signing-profiles/{profile}"
+            )),
         },
         Unresolvable {
             case: "a well-formed ARN naming a profile that was never created",

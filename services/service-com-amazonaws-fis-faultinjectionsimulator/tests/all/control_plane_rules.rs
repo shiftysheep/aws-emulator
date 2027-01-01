@@ -70,7 +70,7 @@ const ACCOUNT_ID: &str = "000000000000";
 /// A role ARN the emulator's IAM store holds no role for, which is the case every row here
 /// runs under: with no trust policy to read, `StartExperiment` has no evidence the role
 /// withholds the grant and the experiment starts. The trust rule itself is asserted
-/// against the real IAM service in `core/router/tests/all/fis_execution_role_trust.rs`.
+/// against the real IAM service in this crate's own `tests/all/execution_role_trust.rs`.
 const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/fis-rules";
 
 /// A `clientToken` for `case`: `ClientToken` is modelled `^[\S]+$`, so the spaces a case

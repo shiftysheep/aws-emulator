@@ -13,7 +13,9 @@
 //! request carries the member as a HINT, which is why a declared rate is kept as the
 //! start reported it and the determination fills the member in only where the request
 //! left it blank, exactly as the format of the same file is determined
-//! ([`determined_media_format`]).
+//! ([`determined_media_format`]) — and a declared rate the file's own header contradicts
+//! ends the job `FAILED` rather than being reported as the rate of audio it does not
+//! describe ([`media_failure_reason`]).
 //!
 //! WHERE the figure comes from: the stored object itself. A job's audio is an object in
 //! this emulator's own Amazon S3, uploaded before the job was started, and every
@@ -47,10 +49,25 @@ pub const MEDIA_HEADER_BYTES: u64 = 1024 * 1024;
 /// The sample rate the audio in `bytes` declares for itself, or `None` for media that
 /// declares none this member can carry (see this module's header).
 ///
+/// What the member REPORTS: [`audio_sample_rate_of`] narrowed to the figures the member
+/// models, because one outside that range is not a value of it.
+pub fn media_sample_rate_of(bytes: &[u8]) -> Option<i32> {
+    audio_sample_rate_of(bytes).filter(|rate| modelled_media_sample_rate(*rate))
+}
+
+/// The sample rate the audio in `bytes` declares in its own container header, whatever
+/// that figure is — `None` for media that declares none at all (see this module's
+/// header).
+///
+/// What the file SAYS, rather than what the member can carry: a rate outside the range
+/// the member models is still the rate of that audio, so a declaration contradicting it
+/// contradicts it ([`media_failure_reason`]) even though no member reports it
+/// ([`media_sample_rate_of`]).
+///
 /// `bytes` is the leading [`MEDIA_HEADER_BYTES`] of the stored object, so the parse runs
 /// in the relaxed mode that reads what a truncated stream does carry instead of refusing
 /// the stream for the part that was not read.
-pub fn media_sample_rate_of(bytes: &[u8]) -> Option<i32> {
+pub fn audio_sample_rate_of(bytes: &[u8]) -> Option<i32> {
     use ::lofty::config::{ParseOptions, ParsingMode};
     use ::lofty::file::AudioFile;
     use ::lofty::probe::Probe;
@@ -65,12 +82,13 @@ pub fn media_sample_rate_of(bytes: &[u8]) -> Option<i32> {
         .ok()?
         .read()
         .ok()?;
-    let rate = i32::try_from(probed.properties().sample_rate()?).ok()?;
-    // A figure outside the range the member models is not a value of it, so the member
-    // stays absent rather than carrying one the shape forbids.
-    (MIN_MEDIA_SAMPLE_RATE_HERTZ..=MAX_MEDIA_SAMPLE_RATE_HERTZ)
-        .contains(&rate)
-        .then_some(rate)
+    i32::try_from(probed.properties().sample_rate()?).ok()
+}
+
+/// Whether `rate` is a figure `MediaSampleRateHertz` models at all
+/// (`@range(min: 8000, max: 48000)`, [`MIN_MEDIA_SAMPLE_RATE_HERTZ`]).
+pub fn modelled_media_sample_rate(rate: i32) -> bool {
+    (MIN_MEDIA_SAMPLE_RATE_HERTZ..=MAX_MEDIA_SAMPLE_RATE_HERTZ).contains(&rate)
 }
 
 /// The lowest sample rate `MediaSampleRateHertz` models (`@range(min: 8000, max: 48000)`,
@@ -83,14 +101,20 @@ pub const MAX_MEDIA_SAMPLE_RATE_HERTZ: i32 = 48_000;
 
 /// The `MediaSampleRateHertz` a job that has just FINISHED reports for the media it
 /// processed: the rate the request declared, or — where it declared none — the one the
-/// service read out of the stored media ([`media_sample_rate_of`]).
+/// service read out of the stored media ([`audio_sample_rate_of`]), narrowed to the
+/// figures the member models, because one outside that range is not a value of it and the
+/// member stays absent rather than carrying a figure the shape forbids.
+///
+/// The two can never disagree on a job that FINISHED: a declared rate the stored audio's
+/// own header contradicts ends the job `FAILED` instead ([`media_failure_reason`]), so a
+/// declared rate is kept as the start reported it.
 ///
 /// One determination for every family that reports the member, so the transcription, the
 /// medical transcription and the Call Analytics job cannot disagree about what the rate
 /// of one stored file is; the Call Analytics family's start carries no member to declare
 /// one at all, so it reaches this with nothing declared.
 pub fn determined_media_sample_rate(declared: Option<i32>, evidence: Option<i32>) -> Option<i32> {
-    declared.or(evidence)
+    declared.or_else(|| evidence.filter(|rate| modelled_media_sample_rate(*rate)))
 }
 
 /// The EFFECTIVE `Settings` a finished transcription job ran with.

@@ -879,6 +879,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             server_side_encryption: input.server_side_encryption.as_deref(),
             kms_key_id: input.ssekms_key_id.as_deref(),
             sse_customer_algorithm: input.sse_customer_algorithm.as_deref(),
+            // The TAG SET this initiation asks the object to carry, which a policy fencing
+            // tagged writes off is decided by: the keys and values THIS request states.
+            tagging: input.tagging.as_deref(),
             ..crate::service::authorization::ObjectWriteContext::default()
         };
         // The bucket's own policy, copied out under a guard taken and released here: the

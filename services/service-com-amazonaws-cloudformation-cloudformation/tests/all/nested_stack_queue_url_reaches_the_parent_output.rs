@@ -57,6 +57,12 @@ use crate::template_by_reference::{create_staging_bucket, stage};
 /// produce, so the two surfaces would agree by accident.
 const SERVED_AT: &str = "https://127.0.0.1:9297";
 
+/// The endpoint root Amazon SQS reports a queue url at for an emulator served at
+/// [`SERVED_AT`]: that service's host for the queue's own region, written in the zone the
+/// served address resolves in and carrying its port — so the url names the service and the
+/// region and still leads back to this process.
+const REPORTED_ROOT: &str = "https://sqs.us-east-1.localhost:9297/";
+
 /// The type a queue is declared as, and the type a nesting level is declared as (the latter
 /// shared with the nested-stack suites of this target).
 const QUEUE_TYPE: &str = "AWS::SQS::Queue";
@@ -350,9 +356,8 @@ async fn a_nested_stacks_queue_url_reaches_the_parent_output_unchanged() {
              reports for {name:?} ({reported:?}), got {url:?}"
         );
         assert!(
-            url.starts_with(&format!("{SERVED_AT}/")),
-            "case {case:?}: expected the published url to name the served endpoint \
-             {SERVED_AT}, got {url:?}"
+            url.starts_with(REPORTED_ROOT),
+            "case {case:?}: expected the published url to name {REPORTED_ROOT}, got {url:?}"
         );
 
         // ...and the handle put to work, which is what a client reading the output does with it.

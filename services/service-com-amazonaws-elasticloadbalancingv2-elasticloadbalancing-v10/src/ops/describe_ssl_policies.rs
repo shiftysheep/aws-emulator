@@ -352,11 +352,16 @@ const TLS13_FROM_1_2: &[&str] = &["TLSv1.2", "TLSv1.3"];
 const TLS13_ONLY: &[&str] = &["TLSv1.3"];
 
 /// A policy that can be set both on an HTTPS listener of an Application Load Balancer and
-/// on a TLS listener of a Network Load Balancer — which is what every predefined policy of
-/// the published catalogue is set on. No policy names `gateway`: a Gateway Load Balancer has
-/// no TLS listener to set one on, which is why `LoadBalancerType=gateway` reports an empty
-/// catalogue.
+/// on a TLS listener of a Network Load Balancer. No policy names `gateway`: a Gateway Load
+/// Balancer has no TLS listener to set one on, which is why `LoadBalancerType=gateway`
+/// reports an empty catalogue.
 const APPLICATION_AND_NETWORK: &[&str] = &["application", "network"];
+
+/// A policy published for an HTTPS listener of an Application Load Balancer ONLY, which a
+/// generation Elastic Load Balancing publishes for that listener type alone carries — so
+/// `LoadBalancerType=network` reports it and the Network Load Balancers Guide publishes it
+/// for no TLS listener.
+const APPLICATION_ONLY: &[&str] = &["application"];
 
 /// The 18 ciphers of the default predefined policy, in priority order.
 const DEFAULT_CIPHERS: &[&str] = &[
@@ -706,6 +711,23 @@ const RFC9151_EXT0_CIPHERS: &[&str] = &[
 /// The TLS 1.3 suite of an RFC 9151 policy that negotiates TLS 1.3 only.
 const RFC9151_TLS13_CIPHERS: &[&str] = &["TLS_AES_256_GCM_SHA384"];
 
+// ---------------------------------------------------------------------------
+// The CNSA 2.0 cipher lists
+//
+// A CNSA 2.0 policy offers only the AES-256-GCM-SHA384 suites that suite admits, so its
+// lists are the ones the RFC 9151 profile admits as well and are NAMED here rather than
+// written out a second time: one list per shape, so a shape whose published suites later
+// differ is changed where it is published.
+// ---------------------------------------------------------------------------
+
+/// The TLS 1.2 and TLS 1.3 suites of the CNSA 2.0 interoperability policy that negotiates
+/// TLS 1.2 as well: the AEAD AES-256 suite of each protocol version, ephemeral-ECDH for
+/// TLS 1.2.
+const CNSA2_INTEROP_CIPHERS: &[&str] = RFC9151_CIPHERS;
+
+/// The TLS 1.3 suite of a CNSA 2.0 policy that negotiates TLS 1.3 only.
+const CNSA2_TLS13_CIPHERS: &[&str] = RFC9151_TLS13_CIPHERS;
+
 /// The first interoperability step away from [`RFC9151_CIPHERS`]: the AEAD suites of
 /// both key sizes, so a client that offers only AES-128 GCM still negotiates.
 const RFC9151_INTEROP1_CIPHERS: &[&str] = &[
@@ -801,8 +823,8 @@ const RFC9151_INTEROP4_CIPHERS: &[&str] = &[
 /// excludes; only the key agreement is invisible here, because the reported shape carries
 /// no member for it. The listener types a policy may be set on are the entry's own, which
 /// is what `SupportedLoadBalancerTypes` reports and what the `LoadBalancerType` filter
-/// selects on, and every entry of the published catalogue is set on both TLS listener
-/// types.
+/// selects on: most entries are published for both TLS listener types, and a generation
+/// published for one of them alone carries that one.
 ///
 /// A policy belongs here only once Elastic Load Balancing PUBLISHES it. An entry for a
 /// policy it does not publish would be reported by this read and accepted by the listener
@@ -1092,5 +1114,19 @@ const POLICY_CATALOGUE: &[PolicyEntry] = &[
         ssl_protocols: TLS13_ONLY,
         ciphers: TLS13_FIPS_SUITES,
         load_balancer_types: APPLICATION_AND_NETWORK,
+    },
+    // The CNSA 2.0 family: FIPS-validated AES-256 suites under a post-quantum hybrid key
+    // agreement, published for an Application Load Balancer's HTTPS listener only.
+    PolicyEntry {
+        name: "ELBSecurityPolicy-TLS13-1-2-CNSA2-INTEROP2-FIPS-PQ-2026-07",
+        ssl_protocols: TLS13_FROM_1_2,
+        ciphers: CNSA2_INTEROP_CIPHERS,
+        load_balancer_types: APPLICATION_ONLY,
+    },
+    PolicyEntry {
+        name: "ELBSecurityPolicy-TLS13-1-3-CNSA2-INTEROP1-FIPS-PQ-2026-07",
+        ssl_protocols: TLS13_ONLY,
+        ciphers: CNSA2_TLS13_CIPHERS,
+        load_balancer_types: APPLICATION_ONLY,
     },
 ];

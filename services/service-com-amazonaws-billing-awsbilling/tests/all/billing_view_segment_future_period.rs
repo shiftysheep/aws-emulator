@@ -8,12 +8,16 @@
 //!
 //! A request whose `timeRange` opens after the service's clock asks about
 //! instants no billing data can have been recorded over, so it is refused with
-//! the operation's modelled `ValidationException` (400) naming the member that
-//! failed, instead of being answered with the view's stored timeline clipped to
-//! future bounds. The rows below differ along everything the rule generalises
-//! over: how far past the clock the bound lies (a minute to decades, and a
-//! fixed calendar instant), whether the request carries the sibling bound at
-//! all, and whether it names the view by ARN or is answered for the caller's
+//! the operation's modelled `ValidationException` (400), instead of being
+//! answered with the view's stored timeline clipped to future bounds. The
+//! refusal states the one sentence this service words for that class, classifies
+//! it as the `other` `ValidationExceptionReason` — the instant the request
+//! carries satisfies every constraint the model puts on it, and what makes the
+//! request unanswerable is the period it asks about relative to the clock — and
+//! carries no `fieldList`. The rows below differ along everything the rule
+//! generalises over: how far past the clock the bound lies (a minute to decades,
+//! and a fixed calendar instant), whether the request carries the sibling bound
+//! at all, and whether it names the view by ARN or is answered for the caller's
 //! own PRIMARY view.
 //!
 //! The rule is about ONE member, so the neighbours it does not reach are
@@ -113,6 +117,15 @@ fn reported(body: &Value) -> Vec<(Option<String>, Option<f64>, Option<f64>)> {
         .collect()
 }
 
+/// The whole sentence this read refuses a period that opens after the clock
+/// with — written out here, independently of the service code that builds it.
+const FUTURE_START_MESSAGE: &str = "Start timestamp cannot be in the future";
+
+/// The `ValidationExceptionReason` that refusal carries: the request is not a
+/// field whose value failed a constraint (one of the modelled
+/// `unknownOperation | cannotParse | fieldValidationFailed | other`).
+const REASON_OTHER: &str = "other";
+
 /// A row of the refusal table: what it is called, the request it sends, and
 /// whether the refusal must be the one the not-in-the-future rule words (the
 /// rows that also break another rule are only asserted to be refused as the
@@ -182,21 +195,28 @@ async fn a_future_begin_date_inclusive_is_refused() {
             (400, "ValidationException"),
             "case {case:?}: expected 400 ValidationException, got {status} {got:?}"
         );
-        let named = named_fields(&got);
-        assert!(
-            named.iter().any(|name| name == "timeRange"),
-            "case {case:?}: expected fieldList to name timeRange, got {named:?}"
-        );
         let message = got["message"].as_str().unwrap_or_default().to_string();
         assert!(
             !message.is_empty(),
             "case {case:?}: the refusal carries a message, got {got:?}"
         );
         if future_wording {
-            assert!(
-                message.contains("beginDateInclusive") && message.contains("future"),
-                "case {case:?}: expected the refusal to say beginDateInclusive can't be \
-                 in the future, got {message:?}"
+            assert_eq!(
+                message, FUTURE_START_MESSAGE,
+                "case {case:?}: expected {FUTURE_START_MESSAGE:?}, got {message:?}"
+            );
+            // The refusal is about the period rather than about a member's
+            // value, so it names no field and is classified as the reason that
+            // says so.
+            assert_eq!(
+                got["reason"].as_str(),
+                Some(REASON_OTHER),
+                "case {case:?}: expected reason {REASON_OTHER:?}, got {got:?}"
+            );
+            assert_eq!(
+                named_fields(&got),
+                Vec::<String>::new(),
+                "case {case:?}: expected no fieldList at all, got {got:?}"
             );
         }
         assert!(

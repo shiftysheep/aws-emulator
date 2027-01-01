@@ -661,15 +661,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // "The run cannot include any parameters that are not defined in the
                 // parameter template": the template is the workflow's declared input
                 // surface, so a run of the batch naming anything outside it is refused
-                // rather than planned.
+                // rather than planned — in the sentence this service words that class in,
+                // the same one a single run is refused with.
                 if let Some(undefined) =
                     crate::state::undefined_parameters(&parameter_template, parameters.as_ref())
                 {
-                    return Err(refuse_validation(format!(
-                        "run setting {} names parameters [{undefined}], which the workflow's \
-                         parameterTemplate does not define",
-                        setting.run_setting_id
-                    )));
+                    return Err(refuse_validation(
+                        crate::state::unexpected_parameters_message(&undefined),
+                    ));
+                }
+                // The other half of that rule: a template entry the workflow did not declare
+                // optional is a value the run cannot be carried out without, so a run of the
+                // batch that leaves one out is refused rather than planned. A run whose
+                // parameters are in a FILE carries no document to check.
+                if parameters_uri.is_none() {
+                    if let Some(missing) =
+                        crate::state::missing_parameters(&parameter_template, parameters.as_ref())
+                    {
+                        return Err(refuse_validation(
+                            crate::state::missing_parameters_message(&missing),
+                        ));
+                    }
                 }
                 let (_, run_id) = store.next_run_id();
                 let run_arn = crate::state::run_arn(&region, &run_id);

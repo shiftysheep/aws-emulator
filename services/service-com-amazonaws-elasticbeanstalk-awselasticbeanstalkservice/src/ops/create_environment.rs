@@ -292,6 +292,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(CreateEnvironmentError::access_denied(message));
         }
+        self.create_the_environment(&input, &region, ctx).await
+    }
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment<Eng> {
+    /// LAUNCH the environment `input` describes, from the resolution of what it
+    /// names through to the application started on the instances it provisions —
+    /// everything `CreateEnvironment` does once IAM has let the caller make the
+    /// call at all.
+    ///
+    /// Split out of [`smithy_server_runtime::Operation::handle`] so the one
+    /// launch path has ONE implementation: `ComposeEnvironments` — "create or
+    /// update a group of environments that each run a separate component of a
+    /// single application" — launches an environment per environment manifest it
+    /// was handed, and launches it HERE, with the request it builds from that
+    /// manifest. The two operations resolve WHAT to launch from different places
+    /// and each takes its own authorization decision, but a launched environment
+    /// is the same resource either way: the same status it starts in, the same
+    /// addresses it publishes, the same resources provisioned for it, the same
+    /// deployment started on them and the same move to `Ready` the clock owes it.
+    pub(crate) async fn create_the_environment(
+        &self,
+        input: &CreateEnvironmentInput,
+        region: &str,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+    ) -> Result<CreateEnvironmentOutput, CreateEnvironmentError> {
+        let region = region.to_string();
         // A parameter this request needs but did not supply is answered BEFORE any
         // other member's value is read or resolved: a request that says nothing
         // about WHAT to launch identifies no launch at all, so the values it
@@ -357,7 +384,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // awaits anything again: what the launch owes CloudWatch Logs is delivered
         // afterwards, and that delivery calls another service and RUNS the
         // deployed application, so the guard cannot be held across it.
-        let launched = self.launch(&input, &region, ctx)?;
+        let launched = self.launch(input, &region, ctx)?;
         // "Launches an environment … using the specified configuration": the
         // environment's own Amazon Web Services resources are created where they
         // live — the Amazon EC2 launch template its instances come up from and

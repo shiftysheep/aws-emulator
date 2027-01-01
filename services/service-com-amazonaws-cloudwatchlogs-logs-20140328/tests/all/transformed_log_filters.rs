@@ -379,16 +379,18 @@ async fn an_expanding_substitution_chain_is_bounded_by_what_an_event_may_hold() 
     )
     .await;
 
-    // (case, pattern, the values the filter must publish)
+    // (case, pattern, the values the filter must publish). The first two rows select on the
+    // substituted text with a `%…%` expression, which is what reads a run of characters
+    // INSIDE one word of the event.
     let rows: [(&str, &str, &[f64]); 3] = [
         (
             "the stage that fits is applied",
-            "cccccccccc",
+            "%cccccccccc%",
             &[1.0],
         ),
         (
             "the stage that would not fit is abandoned",
-            "dddddddddd",
+            "%dddddddddd%",
             &[],
         ),
         (

@@ -16,8 +16,10 @@
 //! service's own `IllegalStateException` (HTTP 400) says, so both answer that shape. A
 //! `skip` of a step the clock has NOT reached is a different thing: there is nothing to
 //! take out of the way yet, so the caller asked for an action that is not valid for the
-//! step it named — a request-level refusal, answered with the shape this service models
-//! for an invalid argument, `IllegalArgumentException` (HTTP 400).
+//! step it named — a request-level refusal. This operation's model declares no error shape
+//! for one, so it is answered the way this service answers a request its validation will
+//! not act on: HTTP 400 under the error code `ValidationException`
+//! ([`crate::scaffolded::Scaffolded::validation`]).
 //! The whole transition lives in
 //! [`crate::state::ComAmazonawsArcregionswitchArcregionswitchState::apply_step_update`],
 //! so this handler and the clock's own progression cannot disagree about it.
@@ -82,18 +84,19 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-arcregionswitch-arcregi
 // here — hence the `UpdatePlanExecutionStepError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-// `IllegalStateException`, `IllegalArgumentException` and `InternalServerException` —
-// shapes the SERVICE models, which this operation does not list — are widened in through
-// `extra_errors`, so an execution or a step that has ENDED, a request carrying an invalid
-// argument, and an unreachable shared store, each have a modelled failure to answer with.
+// `IllegalStateException` and `InternalServerException` — shapes the SERVICE models, which
+// this operation does not list — are widened in through `extra_errors`, so an execution or
+// a step that has ENDED, and an unreachable shared store, each have a modelled failure to
+// answer with. A request this operation will not act on as written is NOT one of them: its
+// own model declares no shape for an invalid argument, so that refusal goes out under the
+// validation code — see the module docs above.
 #[smithy_macros::operation_error(
     "com.amazonaws.arcregionswitch#UpdatePlanExecutionStep",
-    extra_errors = ["IllegalArgumentException", "IllegalStateException", "InternalServerException"]
+    extra_errors = ["IllegalStateException", "InternalServerException"]
 )]
 #[derive(Debug)]
 pub enum UpdatePlanExecutionStepErrorModeled {
     AccessDeniedException(AccessDeniedException),
-    IllegalArgumentException(IllegalArgumentException),
     IllegalStateException(IllegalStateException),
     InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
@@ -169,17 +172,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // does not declare before this handler runs, so this is unreachable; it refuses
         // the request rather than answering 501, which would mean "not written yet".
         let Some(update) = crate::state::StepUpdate::of(&input.action_to_take) else {
-            return Err(
-                UpdatePlanExecutionStepErrorModeled::IllegalArgumentException(
-                    IllegalArgumentException {
-                        message: format!(
-                            "actionToTake: {} is not a plan execution step action",
-                            input.action_to_take
-                        ),
-                    },
-                )
-                .into(),
-            );
+            return Err(UpdatePlanExecutionStepError::validation(format!(
+                "actionToTake: {} is not a plan execution step action",
+                input.action_to_take
+            )));
         };
 
         let now = ::std::time::SystemTime::now();
@@ -236,17 +232,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // of at all: there is nothing to take out of the way until the execution
             // stands on it, so the caller named a step the request is not valid for. That
             // is a refusal of the REQUEST, not the addressed resource's lifecycle having
-            // moved past the update, so it carries the shape this service models for an
-            // invalid argument rather than the `IllegalStateException` the two ENDED cases
-            // beside it answer — a client keyed on the state shape would otherwise retry a
-            // call that can never succeed as written.
+            // moved past the update, so it carries the validation code rather than the
+            // `IllegalStateException` the two ENDED cases beside it answer — a client keyed
+            // on the state shape would otherwise retry a call that can never succeed as
+            // written.
             crate::state::StepUpdateOutcome::StepNotStarted => Err(
-                UpdatePlanExecutionStepErrorModeled::IllegalArgumentException(
-                    IllegalArgumentException {
-                        message: STEP_NOT_STARTED_REFUSAL.to_string(),
-                    },
-                )
-                .into(),
+                UpdatePlanExecutionStepError::validation(STEP_NOT_STARTED_REFUSAL),
             ),
             crate::state::StepUpdateOutcome::StepEnded { status } => Err(
                 UpdatePlanExecutionStepErrorModeled::IllegalStateException(IllegalStateException {

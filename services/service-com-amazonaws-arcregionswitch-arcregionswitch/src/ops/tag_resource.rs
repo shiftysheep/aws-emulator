@@ -60,20 +60,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-arcregionswitch-arcregi
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
 // here — hence the `TagResourceError` alias below.
-// `IllegalArgumentException` — "the request processing has an invalid argument" (HTTP
-// 400) — is a shape the SERVICE models that this operation does not list, widened in
-// through `extra_errors` so a request that would push the plan past the documented
-// maximum of `crate::state::MAX_TAGS_PER_PLAN` tags has a modelled client refusal to
-// answer with.
-#[smithy_macros::operation_error(
-    "com.amazonaws.arcregionswitch#TagResource",
-    extra_errors = ["IllegalArgumentException"]
-)]
+// This operation's model declares no shape for a request carrying an invalid argument, so
+// a tag key outside its modelled length, and a request that would push the plan past the
+// documented maximum of `crate::state::MAX_TAGS_PER_PLAN` tags, are refused the way this
+// service answers a request its validation will not act on: HTTP 400 under the error code
+// `ValidationException` (`crate::scaffolded::Scaffolded::validation`).
+#[smithy_macros::operation_error("com.amazonaws.arcregionswitch#TagResource")]
 #[derive(Debug)]
 pub enum TagResourceErrorModeled {
     InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
-    IllegalArgumentException(IllegalArgumentException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -154,10 +150,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(rejection) =
             crate::state::tag_keys_rejection("tags", input.tags.keys().map(String::as_str))
         {
-            return Err(TagResourceErrorModeled::IllegalArgumentException(
-                IllegalArgumentException { message: rejection },
-            )
-            .into());
+            return Err(TagResourceError::validation(rejection));
         }
 
         // What the plan would carry afterwards: a key it already has takes the new value
@@ -169,16 +162,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .count();
         let total = record.tags.len() + added;
         if total > crate::state::MAX_TAGS_PER_PLAN {
-            return Err(TagResourceErrorModeled::IllegalArgumentException(
-                IllegalArgumentException {
-                    message: format!(
-                        "tags: a Region switch resource carries a maximum of {} tags; \
-                         this request would leave {total} on {}",
-                        crate::state::MAX_TAGS_PER_PLAN, input.arn
-                    ),
-                },
-            )
-            .into());
+            return Err(TagResourceError::validation(format!(
+                "tags: a Region switch resource carries a maximum of {} tags; \
+                 this request would leave {total} on {}",
+                crate::state::MAX_TAGS_PER_PLAN,
+                input.arn
+            )));
         }
 
         // Merge, never replace: this operation "adds or updates tags", so a key the

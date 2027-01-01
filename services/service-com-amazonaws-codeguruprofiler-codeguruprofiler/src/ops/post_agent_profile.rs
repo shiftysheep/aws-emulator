@@ -6,6 +6,9 @@
 //! submitted document states it covers, which is the window the service collects the
 //! profile into — and records
 //! `profilingStatus.latestAgentProfileReportedAt`. Idempotent on `profileToken`.
+//! The caller is decided FIRST, against the resource-based policy of the group the request
+//! addresses (`crate::service::authorization`): a principal no document in force authorizes
+//! for that group is refused and the submission is read nowhere.
 //! The submitted data is PARSED first: data that is not a profile is refused with the
 //! operation's modelled `ValidationException` and stored nowhere.
 //!
@@ -316,12 +319,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             PostAgentProfileErrorModeled::InternalServerException(InternalServerException {
                 message: "the profiling-group store is unavailable".to_string(),
             })
         })?;
+
+        // WHO may post to this group is decided first, against the policy of the group the
+        // request addresses: an agent's authorization is the grant that group's own
+        // resource-based policy carries, so a principal no document in force authorizes for
+        // THIS group is refused here and nothing of the submission is read or stored. The
+        // decision, the stores it reads and its sentence live in one place
+        // (`crate::service::authorization`), so no handler words it.
+        if let Some(refused) =
+            crate::service::authorization::refused::<_, PostAgentProfileErrorModeled>(
+                &*self.engine,
+                ctx,
+                Self::NAME,
+                &input.profiling_group_name,
+            )
+        {
+            return Err(refused);
+        }
 
         // The group the request addresses is resolved first: the profile is submitted TO
         // a profiling group, so a name that names none is answered before the submitted

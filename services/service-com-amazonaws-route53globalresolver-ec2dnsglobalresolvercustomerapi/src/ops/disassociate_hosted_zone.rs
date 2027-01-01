@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisassociateHostedZone
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisassociateHostedZone`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisassociateHostedZone::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes the association of a Route 53 private hosted zone with one resource of this service
+//! from [`crate::state`] and answers with the record it removed. The call names the DNS View the
+//! association is held on ([`crate::state::disassociated_view`]) — an ARN addressing anything
+//! else is a resource reference this service cannot use
+//! ([`crate::state::unusable_resource_reference`]) — and addresses its association by the PAIR
+//! alone: that view and the zone. Every pair that addresses no association this store holds is
+//! the operation's own modelled 400 ([`crate::state::unable_to_disassociate`]). `@idempotent`:
+//! the record is gone after the first call, so a replay addresses no association and is refused
+//! with it too.
 //!
 //! ## Shape of an operation
 //!
@@ -177,18 +178,63 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisassociateHostedZone` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisassociateHostedZoneErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisassociateHostedZone"))
+        // Nothing about this disassociation is read from the request's metadata: the record it
+        // removes is resolved from the request's own two members.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DisassociateHostedZoneErrorModeled::InternalServerException(
+                crate::state::state_unavailable(),
+            )
+            .into());
+        };
+
+        // The resolution scope the zone's association is held on, read off the ARN the caller
+        // supplied through the one reading of such a value this service has. A value that
+        // addresses no DNS View names nothing this call can take an association off, which is a
+        // resource reference this service cannot use at all rather than a disassociation it
+        // cannot serve — so it is refused ahead of any question about which association the pair
+        // addressed, in the sentence this service states for such a value.
+        let Some(addressed) = crate::state::disassociated_view(&input.resource_arn) else {
+            return Err(DisassociateHostedZoneErrorModeled::ValidationException(
+                crate::state::unusable_resource_reference(&[
+                    crate::state::RESOURCE_ARN_MEMBER.to_string()
+                ]),
+            )
+            .into());
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut state = state.lock();
+        state.settle(now);
+
+        // The one write: the association the pair addresses leaves the store, so the next read of
+        // its id reports nothing and a replay of this call addresses no association. Every pair
+        // that addresses none — a zone the account holds none under, a DNS View this store does
+        // not hold, and a zone and a view that were never associated — is refused here, with the
+        // single sentence this service states for a disassociation it cannot serve.
+        let Some(mut removed) = state.take_hosted_zone_association(&input.hosted_zone_id, addressed)
+        else {
+            return Err(DisassociateHostedZoneErrorModeled::ValidationException(
+                crate::state::unable_to_disassociate(),
+            )
+            .into());
+        };
+
+        // "The final status of the disassociation" (`DisassociateHostedZoneOutput$status`): the
+        // association is being torn down. `updatedAt` keeps the instant the record carried, which
+        // is what that member reports — the time the association "was last updated before
+        // disassociation" — and `createdAt` the instant it was originally created.
+        removed.status = crate::state::HostedZoneAssociationStatus::Deleting;
+
+        Ok(DisassociateHostedZoneOutput {
+            id: removed.id,
+            resource_arn: removed.resource_arn,
+            hosted_zone_id: removed.hosted_zone_id,
+            hosted_zone_name: removed.hosted_zone_name,
+            name: removed.name,
+            created_at: ::aws_smithy_types::DateTime::from(removed.created_at),
+            updated_at: ::aws_smithy_types::DateTime::from(removed.updated_at),
+            status: removed.status.as_wire().to_string(),
+        })
     }
 }

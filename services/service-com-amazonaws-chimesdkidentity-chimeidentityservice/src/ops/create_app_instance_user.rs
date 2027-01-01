@@ -353,10 +353,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // would take the resource past the tag count the family's `TagList` bounds it by and
         // stores NONE of the pairs when it does. A user ARN is fully determined by the
         // request, so the directory can already hold tags for it — written through whichever
-        // member served an earlier tagging call — and the refused merge is reachable here. The
-        // refusal is the resource-limit error this operation models, and the user this create
-        // had just stored is taken back out, so a refused create leaves nothing behind: the id
-        // is free and no token was spent on it.
+        // member served an earlier tagging call — and the refused merge is reachable here. That
+        // refusal is a request this service's restrictions turn away, so it is the modelled
+        // `BadRequestException` the crate's one statement of that write carries
+        // ([`crate::state::TooManyTagsRefusal`]) and the sibling tagging route answers for the
+        // identical write — not the `ResourceLimitExceededException` this operation also
+        // declares, which is how a resource COUNT ceiling is refused (above). The user this
+        // create had just stored is taken back out, so a refused create leaves nothing behind:
+        // the id is free and no token was spent on it.
         //
         // The PUBLICATION is what makes a user ARN this service never minted earn this
         // service's own refusal from whichever family member serves a tagging call naming it:

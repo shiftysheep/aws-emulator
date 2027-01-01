@@ -141,17 +141,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries request metadata only, and nothing an association reports is a fact
-        // of the Region (`IamInstanceProfileAssociation` carries no Region member), so this
-        // operation reads none of it. The store is reached through the engine held on
-        // `self`.
-        let _ = ctx;
+        // The Region this request was signed for, which is the Region the in-process ask about
+        // the instance profile is addressed in; nothing an association REPORTS is a fact of it
+        // (`IamInstanceProfileAssociation` carries no Region member). The store is reached
+        // through the engine held on `self`.
+        let region = crate::state::request_region(ctx.parts());
 
         // "The IAM instance profile"
         // (`ReplaceIamInstanceProfileAssociationRequest$IamInstanceProfile`) is read BEFORE
         // the store is touched, through the ONE reading of that member this crate has, so a
         // request naming a profile this service cannot act on is refused without the store
         // being locked and without the association it named being disturbed.
+        //
+        // A profile named BY NAME that this account's IAM records hold none of names no
+        // profile an instance could ever run as, so the request is refused for that member —
+        // the one reading of that refusal this crate has
+        // ([`crate::state::unheld_iam_instance_profile`], which a launch answers from too) —
+        // and the instance KEEPS the association it already holds.
+        if let Some(refusal) = crate::state::unheld_iam_instance_profile(
+            ctx,
+            &region,
+            &input.iam_instance_profile,
+        )
+        .await
+        {
+            return Err(refusal);
+        }
         let iam_instance_profile =
             crate::state::resolve_iam_instance_profile(&*self.engine, &input.iam_instance_profile)?;
 

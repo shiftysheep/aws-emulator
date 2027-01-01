@@ -7,9 +7,12 @@
 //! for are "the DEFAULT, CUSTOM, and INACTIVE index categories" — the fields CloudWatch Logs
 //! "indexes by default", the fields "you added manually to the field index policy", and the
 //! fields it "indexed before but does not index now", which is what a field dropped from the
-//! field index policy in effect becomes. An index in no policy carries no
-//! `logGroupIdentifier`, because that member is where "if this field index appears in an index
-//! policy that applies only to a single log group, the ARN of that log group is displayed".
+//! field index policy in effect becomes. The fields indexed BY DEFAULT are generated fields of
+//! every log event rather than indexes of a log group, and RECORDED: the answer carries no
+//! entry for one, so that category reports nothing however a request asks for it. An index in
+//! no policy carries no `logGroupIdentifier`, because that member is where "if this field index
+//! appears in an index policy that applies only to a single log group, the ARN of that log
+//! group is displayed".
 //!
 //! Every case drives the service the way a client does — `POST /` with
 //! `X-Amz-Target: Logs_20140328.<Operation>` through the router that mounts it — so a
@@ -48,7 +51,7 @@ const CUSTOM: &str = "CUSTOM";
 const AUTO: &str = "AUTO";
 const INACTIVE: &str = "INACTIVE";
 
-/// Two of the fields CloudWatch Logs indexes by default, which a `DEFAULT` entry reports.
+/// Two of the fields CloudWatch Logs indexes by default, which no entry reports.
 /// Source: `FieldIndex$indexCategory` — "DEFAULT: Fields that CloudWatch Logs indexes by
 /// default. Examples include `@logStream` and `@data_format`"
 /// (`smithy_query(query="shape", shape="FieldIndex")`).
@@ -141,8 +144,9 @@ type DropRow = (
 );
 
 /// A request naming no `indexCategories` reports the union of the three default categories,
-/// and a request naming categories reports exactly those — including the `AUTO` category this
-/// store observes no index in.
+/// and a request naming categories reports exactly those — while the `AUTO` category this store
+/// observes no index in and the `DEFAULT` one, whose fields are generated rather than indexed
+/// for a group, carry no entry at all.
 #[tokio::test]
 async fn the_categories_reported_are_the_ones_the_request_asks_for() {
     const GROUP: &str = "/aws/field-index-categories/asked";
@@ -154,25 +158,25 @@ async fn the_categories_reported_are_the_ones_the_request_asks_for() {
     put_group_policy(&logs, GROUP, &["keptField"]).await;
 
     // Each row: the case, the `indexCategories` the request names, and the categories its
-    // answer may carry. The default — "By default, the response includes the DEFAULT, CUSTOM,
-    // and INACTIVE index categories" — is the three, and so is an empty list, which narrows to
-    // nothing.
+    // answer carries an entry in. The default — "By default, the response includes the DEFAULT,
+    // CUSTOM, and INACTIVE index categories" — is the three, and so is an empty list, which
+    // narrows to nothing; of those three only two ever carry an entry.
     let rows: Vec<CategoryRow> = vec![
-        ("no-categories", None, vec![DEFAULT, CUSTOM, INACTIVE]),
-        ("empty-list", Some(vec![]), vec![DEFAULT, CUSTOM, INACTIVE]),
+        ("no-categories", None, vec![CUSTOM, INACTIVE]),
+        ("empty-list", Some(vec![]), vec![CUSTOM, INACTIVE]),
         ("custom-alone", Some(vec![CUSTOM]), vec![CUSTOM]),
-        ("default-alone", Some(vec![DEFAULT]), vec![DEFAULT]),
+        ("default-alone", Some(vec![DEFAULT]), vec![]),
         ("inactive-alone", Some(vec![INACTIVE]), vec![INACTIVE]),
         ("auto-alone", Some(vec![AUTO]), vec![]),
         (
             "default-and-inactive",
             Some(vec![DEFAULT, INACTIVE]),
-            vec![DEFAULT, INACTIVE],
+            vec![INACTIVE],
         ),
         (
             "every-category",
             Some(vec![DEFAULT, CUSTOM, AUTO, INACTIVE]),
-            vec![DEFAULT, CUSTOM, INACTIVE],
+            vec![CUSTOM, INACTIVE],
         ),
     ];
 
@@ -205,14 +209,14 @@ async fn the_categories_reported_are_the_ones_the_request_asks_for() {
                 "case {case}: a field the policy dropped is an {INACTIVE} index, got {reported:?}"
             );
         }
-        if admitted.contains(&DEFAULT) {
-            for name in DEFAULT_EXAMPLES {
-                assert_eq!(
-                    reported.get(name).map(String::as_str),
-                    Some(DEFAULT),
-                    "case {case}: {name} is indexed by default, got {reported:?}"
-                );
-            }
+        // A field indexed by default is reported by no entry, whichever categories are asked
+        // for — it is a generated field of every log event and not an index of this group.
+        for name in DEFAULT_EXAMPLES {
+            assert!(
+                !reported.contains_key(name),
+                "case {case}: {name} is indexed by default and is reported by no entry, \
+                 got {reported:?}"
+            );
         }
     }
 }
@@ -360,9 +364,9 @@ async fn a_field_an_account_level_policy_stops_naming_is_reported_inactive() {
     );
 }
 
-/// An index in no index policy — a `DEFAULT` field, and one a policy stopped naming — carries
-/// no `logGroupIdentifier`, and the `DEFAULT` fields are reported for a Standard-class group
-/// whether or not it holds a policy at all.
+/// An index in no index policy — a field a policy stopped naming — carries no
+/// `logGroupIdentifier`, while a field indexed BY DEFAULT is reported by no entry at all,
+/// whether or not the group holds a policy.
 #[tokio::test]
 async fn an_index_in_no_policy_names_no_log_group() {
     const PLAIN: &str = "/aws/field-index-categories/plain";
@@ -378,9 +382,6 @@ async fn an_index_in_no_policy_names_no_log_group() {
     // Each row: the group read, the field, the category it is in, and the identifier its entry
     // carries.
     let rows: Vec<(&str, &str, &str, Option<String>)> = vec![
-        (PLAIN, DEFAULT_EXAMPLES[0], DEFAULT, None),
-        (PLAIN, DEFAULT_EXAMPLES[1], DEFAULT, None),
-        (WITH_POLICY, DEFAULT_EXAMPLES[0], DEFAULT, None),
         (WITH_POLICY, "onlyField", INACTIVE, None),
         (
             WITH_POLICY,
@@ -412,6 +413,24 @@ async fn an_index_in_no_policy_names_no_log_group() {
             "case {group}/{field}: expected the identifier {identifier:?}, got {entry}"
         );
     }
+
+    // And the fields indexed by default are reported by no entry, for a group with a policy
+    // and for one without: a group that holds no policy at all reports nothing.
+    for group in [PLAIN, WITH_POLICY] {
+        let reported = categories(&logs, group, None).await;
+        for field in DEFAULT_EXAMPLES {
+            assert!(
+                !reported.contains_key(field),
+                "case {group}/{field}: a field indexed by default is reported by no entry, \
+                 got {reported:?}"
+            );
+        }
+    }
+    let plain = categories(&logs, PLAIN, None).await;
+    assert!(
+        plain.is_empty(),
+        "case {PLAIN}: a group with no index policy reports no field index, got {plain:?}"
+    );
 }
 
 /// What ONE log group keeps a record of no longer indexing is bounded: a run of puts that

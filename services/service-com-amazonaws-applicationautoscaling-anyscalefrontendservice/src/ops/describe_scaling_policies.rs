@@ -187,7 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
             check_dimension_namespace, check_enum, decode_next_token, encode_next_token, page_size,
-            scaling_policy_of, take_page, PolicyKey, TargetKey, SCALING_POLICY_PAGE_CAP,
+            scaling_policy_of, take_capped_page, PolicyKey, TargetKey, SCALING_POLICY_PAGE_CAP,
         };
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
@@ -224,7 +224,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(validation)?;
         // A scaling-policy page is capped at ten whatever page size the request asks for
         // ([`crate::state::SCALING_POLICY_PAGE_CAP`]), so eleven policies of one target are
-        // served as ten plus the `NextToken` that resumes after the tenth.
+        // served as ten plus the `NextToken` that resumes after the tenth — and a page the
+        // caller's own smaller `MaxResults` cut ENDS the listing instead
+        // ([`crate::state::take_capped_page`]).
         let page_size = page_size(input.max_results, SCALING_POLICY_PAGE_CAP);
 
         // Only the policies of THIS Region's scalable targets: the service is regional, so
@@ -287,7 +289,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map(|(key, record)| scaling_policy_of(key, record))
                 .collect();
 
-            take_page(matching, page_size, |policy| {
+            take_capped_page(matching, page_size, SCALING_POLICY_PAGE_CAP, |policy| {
                 encode_next_token(
                     &region,
                     &[

@@ -15,9 +15,9 @@
 //!    the one that token accepted is answered with the workflow it already started.
 //! 2. **A policy already holding as many build workflows as it may is refused the next
 //!    start.** The start past the per-policy cap is refused with the modelled
-//!    `ServiceQuotaExceededException` (400), whose sentence names the policy the request
-//!    addressed and the maximum it holds and nothing of the workflows holding it — so neither
-//!    a workflow's id nor its status word appears in it.
+//!    `ServiceQuotaExceededException` (400), whose sentence states the maximum the policy may
+//!    hold and nothing else — neither the policy the request addressed nor a workflow's id or
+//!    status word appears in it.
 //! 3. **A policy builds ONE workflow at a time.** While a build of the policy is still
 //!    working — whatever status of its progression it holds, and including one whose
 //!    cancellation has been asked for but has not wound down — a further start on that
@@ -33,7 +33,7 @@
 //! the build would start from. Each row runs the same three calls (the start, the identical
 //! replay, the divergent replay) against its own policy, so the refusal is about the token's
 //! binding rather than about one payload. Rule 2 is asserted over policies whose ARNs differ
-//! (the variable part of the sentence) and over several workflow types, with the control that
+//! and over several workflow types, with the control that
 //! deleting one of the policy's workflows admits the next start. Rule 3 is asserted over the
 //! STATUS the running build holds — every processing status of the progression and the
 //! winding-down of a cancel — and over the workflow type and source content the second start
@@ -55,11 +55,11 @@ const TOKEN_CONFLICT: &str =
 
 /// The sentence Amazon Bedrock refuses a start past the per-policy cap with, written out here
 /// rather than read off the crate so this suite pins what a client reads: the fixed text around
-/// the `policyArn` the request carried and the maximum the policy holds.
-fn quota_refusal(policy_arn: &str) -> String {
+/// the maximum the policy holds, and nothing of the policy itself.
+fn quota_refusal() -> String {
     format!(
-        "automated reasoning policy {policy_arn} already holds the maximum of 2 build \
-         workflows; delete one or request a quota increase"
+        "Exceeded maximum number of build workflows allowed: {}",
+        bedrock::state::MAX_BUILD_WORKFLOWS_PER_POLICY
     )
 }
 
@@ -460,15 +460,14 @@ async fn the_same_content_is_accepted_under_another_token() {
     }
 }
 
-/// RULE 2: the refusal of the start past the per-policy cap names the policy the request
-/// addressed and the maximum it holds, and carries nothing of the workflows holding it.
+/// RULE 2: the refusal of the start past the per-policy cap names the maximum the policy
+/// holds, and carries nothing of the policy or of the workflows holding it.
 #[tokio::test]
 async fn the_full_policy_refusal_names_the_policy_and_nothing_else() {
     let emu = emulator();
 
-    // Rows differ in the pair of workflow types asked for and in the policy (so the ARN the
-    // sentence carries differs row by row), which is what shows the variable part comes from
-    // the request.
+    // Rows differ in the pair of workflow types asked for and in the policy, which is what
+    // shows the sentence is the same wherever the cap is reached.
     let rows: &[(&str, &str, &str)] = &[
         ("the same type twice", INGEST_CONTENT, INGEST_CONTENT),
         (
@@ -521,14 +520,16 @@ async fn the_full_policy_refusal_names_the_policy_and_nothing_else() {
             refused.body
         );
         let answered = message(&refused);
-        let expected = quota_refusal(&policy_arn);
+        let expected = quota_refusal();
         assert_eq!(
             answered, expected,
             "case {case:?}: expected {expected:?}, got {answered:?}"
         );
-        // Nothing of the workflows holding the policy appears in it: not an id, and no status
-        // word of the progression a build passes through.
+        // Nothing of the policy or of the workflows holding it appears in it: not the ARN the
+        // request carried, not a workflow's id, and no status word of the progression a build
+        // passes through.
         for forbidden in [
+            policy_arn.as_str(),
             first_id.as_str(),
             bedrock::state::BUILD_WORKFLOW_STATUS_SCHEDULED,
             bedrock::state::BUILD_WORKFLOW_STATUS_PREPROCESSING,

@@ -149,8 +149,8 @@ fn configuration(reply: &Reply, case: &str) -> Option<(String, String, String, S
 /// The node endpoint a single-node cluster publishes, which is what the client reads for the
 /// data-plane arm of the flow.
 ///
-/// That it is an endpoint of this emulator's OWN — a host it answers on and a port the core
-/// assigned — is the harness's one reading of that question
+/// That it is an endpoint of this emulator's OWN — a host it answers on and the port the cache's
+/// engine accepts connections on — is the harness's one reading of that question
 /// ([`crate::harness::assert_own_endpoint`]), so this suite adds only the projection the arms
 /// compare across one another.
 fn node_endpoint(reply: &Reply, case: &str) -> (String, String) {

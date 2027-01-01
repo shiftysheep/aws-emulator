@@ -141,8 +141,11 @@ emulator-core-build-support = { workspace = true }
 # Declares tests/all/main.rs's suite modules, one per tests/all/<name>.rs.
 automod = { workspace = true }
 # The settle test has to let real time pass; the timer is enabled for the test
-# targets only, so the production dependency does not carry it.
-tokio = { workspace = true, features = ["time"] }
+# targets only, so the production dependency does not carry it. `test-util` is what lets a
+# test drive tokio's clock itself (`start_paused`), so the rows that pin what a step of a
+# build's run that does not ANSWER comes to spend no wall clock at all
+# (`state::build_run`'s own tests).
+tokio = { workspace = true, features = ["time", "test-util"] }
 # The suite that drives a build's own ECR login and image push end to end mounts the service
 # that owns what the build's commands reach: Amazon ECR holds the registry the push uploads
 # to. Test-only: the service code reaches ECR through the AWS SDK over the in-process

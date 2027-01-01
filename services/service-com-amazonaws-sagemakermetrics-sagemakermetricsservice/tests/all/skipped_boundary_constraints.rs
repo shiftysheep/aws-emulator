@@ -8,10 +8,11 @@
 //! boundary refuses a CALL of this service at ANY layer — a batch is served and every point
 //! of it ingested under the name exactly as sent, whatever `ExperimentEntityName`'s
 //! `@length 1..120` / `@pattern ^[a-z0-9](-*[a-z0-9]){0,119}$` says about the name and
-//! however many points `RawMetricDataList`'s `@length 1..10` admits. The ONE fault about
-//! either member this service refuses a call for is the member STATING NO VALUE: a name of
-//! no value is HTTP 400 `ValidationException` with `Invalid resource.`, and a batch with no
-//! data point at all is HTTP 500 `InternalFailure` with `Unhandled internal failure`.
+//! however many points `RawMetricDataList`'s `@length 1..10` admits above that maximum. What
+//! IS refused is a name STATING NO VALUE — HTTP 400 `ValidationException` with
+//! `Invalid resource.` — and a batch the request states carrying fewer points than that
+//! list's modelled MINIMUM, which is HTTP 400 `ValidationException` with the constraint
+//! sentence naming the member and the minimum.
 //!
 //! Both bounds a row is built from are the model's own, as
 //! `smithy_query(query="shape",shape="ExperimentEntityName,RawMetricDataList")` reports
@@ -188,16 +189,17 @@ enum Fate {
 }
 
 /// RULE: a modelled constraint of either member `BatchPutMetricsRequest` takes off the
-/// request boundary refuses no call of this service — a batch whose `TrialComponentName`
-/// lies outside `ExperimentEntityName`'s grammar, or which carries more points than
-/// `RawMetricDataList`'s `@length 1..10` admits, is served and every point is ingested under
-/// that name exactly as sent — and the only fault about either member a call IS refused for
-/// is the member stating no value at all.
+/// request boundary refuses no call of this service for the value it ADMITS LESS OF — a batch
+/// whose `TrialComponentName` lies outside `ExperimentEntityName`'s grammar, or which carries
+/// more points than `RawMetricDataList`'s `@length 1..10` admits, is served and every point is
+/// ingested under that name exactly as sent — while a name stating no value at all, and a
+/// batch stated below that list's modelled minimum, each refuse the whole call.
 ///
 /// The rows differ along both members at once: the case of a letter, the characters a name
 /// is made of, where a hyphen sits and the name's length (at the modelled maximum of 120
 /// characters and past it), crossed with the batch's size (at the modelled maximum of 10
-/// points and past it), plus the one row per member that states no value.
+/// points, past it, and below the modelled minimum of 1), plus the row whose name states no
+/// value.
 #[tokio::test]
 async fn no_modelled_constraint_taken_off_the_boundary_refuses_a_call() {
     let (router, engine) = emulator_with_engine();
@@ -248,9 +250,10 @@ async fn no_modelled_constraint_taken_off_the_boundary_refuses_a_call() {
             11,
             Fate::Served,
         ),
-        // The one fault about either member this service refuses a call for: the member
-        // states no value, so the request named no trial component to associate its metrics
-        // with, or carried no point to ingest.
+        // The faults about either member this service refuses a call for: a name that states
+        // no value at all, so the request named no trial component to associate its metrics
+        // with, and a batch the request STATES carrying fewer points than its member's
+        // modelled minimum.
         (
             "a name of blanks",
             "   ",
@@ -258,10 +261,14 @@ async fn no_modelled_constraint_taken_off_the_boundary_refuses_a_call() {
             Fate::Refused(400, "ValidationException", "Invalid resource."),
         ),
         (
-            "no data point at all",
+            "a batch stating no data point at all",
             "tc-6",
             0,
-            Fate::Refused(500, "InternalFailure", "Unhandled internal failure"),
+            Fate::Refused(
+                400,
+                "ValidationException",
+                "MetricData must contain at least 1 item.",
+            ),
         ),
     ];
 

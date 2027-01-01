@@ -6,9 +6,12 @@
 //! ARN-keyed tag directory, which stores a merge of what the resource already carries and
 //! what the request sends and refuses the write OUTRIGHT — storing none of the pairs — when
 //! that merge would take the resource past the tag count the family's `TagList` is bounded
-//! by. The create reports created only when the pairs were stored: a refused write is the
-//! `ResourceLimitExceededException` (HTTP 400) each of these creates declares, carrying the
-//! count the merge would have reached, and the refused create leaves nothing behind — no
+//! by. The create reports created only when the pairs were stored: a refused write is a
+//! request the service's restrictions turn away, so it is the modelled `BadRequestException`
+//! (HTTP 400) every route of this service that writes tags answers it with, carrying the
+//! family's one sentence for a resultant tag set over the ceiling — the
+//! `ResourceLimitExceededException` these creates also declare is how a resource COUNT
+//! ceiling is refused instead — and the refused create leaves nothing behind — no
 //! resource, no spent `ClientRequestToken`, and the tags the resource already carried exactly
 //! as they were.
 //!
@@ -464,8 +467,8 @@ async fn a_create_stores_its_tags_or_is_refused_with_none_of_them_stored() {
         assert_eq!(
             created.refusal(),
             expected_refusal,
-            "case {case:?}: expected the create to answer the modelled resource-limit \
-             refusal, got {} {:?} {:?}",
+            "case {case:?}: expected the create to answer the modelled bad-request \
+             refusal of an over-ceiling tag write, got {} {:?} {:?}",
             created.status,
             created.error_type,
             created.body
@@ -476,7 +479,7 @@ async fn a_create_stores_its_tags_or_is_refused_with_none_of_them_stored() {
         // states the kinds it mints in the shared directory as it is mounted, so the sibling
         // — which cannot read the owner's store — answers the owner's class, `Code` and
         // sentence rather than taking the ARN at its word. One ARN, one verdict, whichever
-        // member serves the call; the resource-limit refusal is what the write earns once the
+        // member serves the call; the over-ceiling refusal is what the write earns once the
         // resource exists (below).
         let tagged = tag_resource(&router, MESSAGING_HOST, &arn, &sent).await;
         assert_eq!(

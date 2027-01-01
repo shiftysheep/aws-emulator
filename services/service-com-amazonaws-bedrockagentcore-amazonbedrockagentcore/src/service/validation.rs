@@ -83,6 +83,11 @@ use smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
 /// IdempotentParameterMismatchException | EventInOtherSession | ResourceConflict).
 pub(crate) const FIELD_VALIDATION_FAILED: &str = "FieldValidationFailed";
 
+/// `ValidationExceptionReason`'s value for a request whose `Branch$rootEventId` names an
+/// event of another session than the one the event is being created in — the reason that
+/// surface's own refusal carries (same source as [`FIELD_VALIDATION_FAILED`]).
+pub(crate) const EVENT_IN_OTHER_SESSION: &str = "EventInOtherSession";
+
 /// The modelled error this service answers an input-constraint refusal with on its
 /// `restJson1` envelope — `ValidationException` (HTTP 400), which every operation of the
 /// payments surface declares (source: `smithy_query(query="operation",

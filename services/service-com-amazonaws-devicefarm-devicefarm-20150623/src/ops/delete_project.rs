@@ -157,6 +157,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         }
+        // "When a resource is deleted, the tags associated with that resource are also
+        // deleted" (`TagResource`'s own documentation), so the released project's tag set
+        // leaves the store with its record.
+        store.release_tags(&input.arn);
 
         Ok(DeleteProjectOutput {})
     }

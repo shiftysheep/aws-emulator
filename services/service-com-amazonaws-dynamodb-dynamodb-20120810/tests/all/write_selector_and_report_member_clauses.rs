@@ -93,7 +93,7 @@ fn capacity_clause(value: &str) -> String {
 /// The clause the returned-values member earns from the check the SERVICE makes of it: the
 /// requirement alone, over the set that check states.
 const RETURN_VALUES_CLAUSE: &str = "Failed to satisfy constraint: Member must satisfy enum value \
-                                    set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]";
+                                    set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]";
 
 /// A `PutItem` request for `name`, carrying whatever extra members a row states.
 fn put(name: &str, extra: &Value) -> Value {

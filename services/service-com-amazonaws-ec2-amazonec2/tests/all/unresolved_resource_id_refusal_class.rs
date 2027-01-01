@@ -11,11 +11,12 @@
 //! before EXISTENCE, so a client that branches on the not-found code to create what it is
 //! missing is never told instead that its id generation is broken.
 //!
-//! WHAT the service can read is a fact of each id KIND, recorded with it: an EBS volume id and
-//! a VPC endpoint id are both read by their printed form alone, so every value inside that form
-//! — a long-form id this store's own mint has not reached included — is looked up and reported
-//! absent, and only a value outside it is reported as one the service cannot resolve to an
-//! identifier.
+//! WHAT the service can read is a fact of each id KIND and of the operation reading it, recorded
+//! with them: a VPC endpoint id is read by its printed form alone, so every value inside that
+//! form is looked up and reported absent, while the snapshot of an EBS VOLUME DECODES a
+//! long-form id — EC2 hands that form out as an obfuscated identifier — so a value whose
+//! identifier no mint of this service could have allotted is reported as one it cannot resolve
+//! at all, and an identifier inside the run it allots from is looked up and reported absent.
 //!
 //! It is asserted here over two operations, because within one kind the rule is one rule and
 //! not either operation's own — and over both shapes the answer takes: `CreateSnapshot`, which
@@ -25,8 +26,9 @@
 //!
 //! Each table row is a distinct input along what the rule generalises over: which id form the
 //! value takes (both digit counts EC2 has issued, the all-zero placeholder, a long form whose
-//! leading digit no issued id carries, a value that is not hexadecimal, the id of another kind
-//! of resource), and whether the account ever held the resource the id names.
+//! leading digit no issued id carries, an identifier inside the mint's run and one far above it,
+//! a value that is not hexadecimal, the id of another kind of resource), and whether the account
+//! ever held the resource the id names.
 
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -119,15 +121,15 @@ async fn create_snapshot_reports_an_issued_volume_id_absent_and_only_other_value
     // Rows: what the request names, whether the value is one this service can READ, and so the
     // answer the rule gives it — an id it can read is reported absent, a value it cannot read
     // is unreadable.
-    let rows: [(&str, Named, bool); 9] = [
+    let rows: [(&str, Named, bool); 11] = [
         (
-            "a long-form id of the printed form the mint has not reached",
-            Named::Literal("vol-0123456789abcdef0"),
+            "a long-form id inside the run the mint allots from",
+            Named::Literal("vol-0000002cf1a700000"),
             true,
         ),
         (
-            "another long-form id of the printed form the mint has not reached",
-            Named::Literal("vol-0f0e0d0c0b0a09080"),
+            "another long-form id inside that run",
+            Named::Literal("vol-0000002cf1a700001"),
             true,
         ),
         (
@@ -148,6 +150,16 @@ async fn create_snapshot_reports_an_issued_volume_id_absent_and_only_other_value
         (
             "a long form whose leading digit no issued id carries",
             Named::Literal("vol-fedcba98765432100"),
+            false,
+        ),
+        (
+            "a long-form identifier astronomically above the mint's own run",
+            Named::Literal("vol-0123456789abcdef0"),
+            false,
+        ),
+        (
+            "another long-form identifier above that run",
+            Named::Literal("vol-0f0e0d0c0b0a09080"),
             false,
         ),
         (

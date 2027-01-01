@@ -251,14 +251,14 @@ async fn a_reply_is_decided_as_the_execution_roles_use_of_the_data_key() {
         (
             "a failure reported while the key denies the role the decrypt",
             denying_policy(&role_arn, &["kms:Decrypt"]),
-            "with an explicit deny in a resource-based policy.",
+            "with an explicit deny in a resource-based policy",
             "SendTaskFailure",
             |token| json!({ "taskToken": token, "error": REPORTED_ERROR, "cause": REPORTED_CAUSE }),
         ),
         (
             "an output reported while the key denies the role the decrypt",
             denying_policy(&role_arn, &["kms:Decrypt"]),
-            "with an explicit deny in a resource-based policy.",
+            "with an explicit deny in a resource-based policy",
             "SendTaskSuccess",
             |token| json!({ "taskToken": token, "output": r#"{"done":true}"# }),
         ),

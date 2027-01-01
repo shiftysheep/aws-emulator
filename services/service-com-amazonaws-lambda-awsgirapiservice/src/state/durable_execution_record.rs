@@ -310,6 +310,11 @@ impl DurableExecutionRecord {
         if !self.is_live() {
             return self.ended.unwrap_or(now);
         }
+        // "Any in-progress operations are terminated": the operations the run had open when the
+        // stop reached it are closed here, while the execution is still running and its history
+        // still takes events — a run blocked on work outside itself can close nothing once the
+        // execution has ended (`durable_steps::terminate_open_operations`).
+        durable_steps::terminate_open_operations(self, error.as_ref(), now);
         self.status = EXECUTION_STATUS_STOPPED.to_string();
         self.ended = Some(now);
         self.timeout_due = None;
@@ -378,4 +383,64 @@ impl DurableExecutionRecord {
     pub fn started_before(&self, at: ::aws_smithy_types::DateTime) -> bool {
         ::aws_smithy_types::DateTime::from(self.started).as_secs_f64() < at.as_secs_f64()
     }
+}
+
+/// Stop the execution `name` of the function held under `function`, and every durable execution
+/// the chained invocations it was waiting on had started, for the reason `error` gives and at
+/// the instant `now`; report the instant the execution itself stopped.
+///
+/// "Stops a running durable execution. […] Any in-progress operations are terminated": a chained
+/// invocation of a durable function IS an execution of that function, so the in-progress
+/// operation being terminated is that CHILD execution — work nothing of the stopped parent can
+/// close any more, because a run whose execution has ended records nothing
+/// (`durable_steps::append_checkpoint`). A child left running would wait for ever for something
+/// the parent can no longer take: it is stopped with the same reason, at the same instant, and a
+/// child of that child the same way, so the whole chain the stop cut off reaches a terminal,
+/// readable status.
+///
+/// A child already in a terminal status is not moved ([`DurableExecutionRecord::stop`] answers
+/// the instant it really ended), and each execution is visited once, so a chain that names an
+/// execution twice is still walked once.
+pub fn stop_durable_execution_chain(
+    store: &mut ComAmazonawsLambdaAwsgirapiserviceState,
+    function: &str,
+    name: &str,
+    error: Option<ErrorObject>,
+    region: &str,
+    now: SystemTime,
+) -> SystemTime {
+    let mut pending = vec![(function.to_string(), name.to_string())];
+    let mut visited: ::std::collections::BTreeSet<(String, String)> =
+        ::std::collections::BTreeSet::new();
+    let mut stopped_at = None;
+    while let Some((function, name)) = pending.pop() {
+        if !visited.insert((function.clone(), name.clone())) {
+            continue;
+        }
+        // The children the chained invocations this stop cut off had started, each addressed by
+        // the handle its own start event recorded.
+        let handles = {
+            let Some(execution) = store
+                .functions
+                .get_mut(&function)
+                .and_then(|record| record.durable_executions.get_mut(&name))
+            else {
+                continue;
+            };
+            let stopped = execution.stop(error.clone(), now);
+            if stopped_at.is_none() {
+                stopped_at = Some(stopped);
+            }
+            durable_steps::chained_children_cut_off(execution)
+        };
+        // …resolved the way every operation of this surface resolves one, which also tells
+        // which function record holds it.
+        for handle in handles {
+            if let Ok((record, child)) = resolve_durable_execution(store, &handle, region, now) {
+                let held = record.config.name.clone();
+                pending.push((held, child));
+            }
+        }
+    }
+    stopped_at.unwrap_or_else(|| execution_instant(now))
 }

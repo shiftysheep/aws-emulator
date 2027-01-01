@@ -164,11 +164,17 @@ pub const MAX_INSTANCES: usize = 100;
 
 /// The number of `clientToken` entries the idempotency table holds.
 ///
-/// Each token names the one instance it created and `DeleteInstance` drops the tokens
-/// naming a record it removes, so the table never holds more entries than there are live
-/// instances — but the keys are caller-supplied strings, so the bound is enforced at the
-/// one growth site rather than left to that invariant. Same cap, same refusal as
-/// [`MAX_INSTANCES`].
+/// Each token names the one instance its `CreateInstance` minted, and the entry leaves the
+/// table WITH that record rather than with the call that asked for its deletion: the tokens
+/// naming an instance are dropped by
+/// [`ComAmazonawsSupplychainGalaxypublicapigatewayState::remove_instance`], the one place a
+/// record is taken out of the store, which the clock owes [`INSTANCE_DELETION_DELAY`] after
+/// `DeleteInstance` accepted the deletion ([`InstanceRecord::begin_deletion`]). So a token
+/// keeps naming its instance for the whole `Deleting` window — a replay in that window is
+/// answered with the record being deleted, exactly as a read of it is — and the table never
+/// holds more entries than there are stored instances. The keys are caller-supplied strings,
+/// though, so the bound is enforced at the one growth site rather than left to that
+/// invariant. Same cap, same refusal as [`MAX_INSTANCES`].
 pub const MAX_IDEMPOTENCY_TOKENS: usize = MAX_INSTANCES;
 
 /// How many v4 UUIDs [`ComAmazonawsSupplychainGalaxypublicapigatewayState::fresh_instance_id`]

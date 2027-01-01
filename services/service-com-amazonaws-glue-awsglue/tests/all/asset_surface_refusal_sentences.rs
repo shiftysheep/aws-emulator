@@ -8,9 +8,9 @@
 //!
 //! RULE: the assets, asset types, metadata form types, glossaries and glossary terms of this
 //! API are served by ONE catalog behind the API's front end, so every refusal of that catalog
-//! is carried out the one way: the modelled `Message` holds the SENTENCE that refusal states,
-//! with nothing wrapping it, and the lowercase `message` the front end adds beside it holds
-//! that same sentence. That lowercase member is the one an
+//! is carried out the one way: the modelled `Message` reports the DOCUMENT that catalog
+//! answered in, `{"Message":"<sentence>"}`, and the lowercase `message` the front end adds
+//! beside it holds the SENTENCE that document states. That lowercase member is the one an
 //! SDK reports as the error's message (botocore fills `Error.Message` from
 //! `body.get("message", body.get("Message", ""))`), so what a client is told is the refusal's
 //! own sentence and not a document re-encoding it.
@@ -26,12 +26,15 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, constraint_message, emulator, error_code, error_message, ok};
+use crate::wire::{
+    call, carried_catalog_document, constraint_message, emulator, error_code, ok,
+    stated_message,
+};
 
 /// The member the front end carries the text the catalog stated in.
 const CARRIED_DETAIL_MEMBER: &str = "message";
 
-/// The modelled member the catalog's own answer is carried out in.
+/// The modelled member the catalog's own refusal document is reported in.
 const MODELLED_DETAIL_MEMBER: &str = "Message";
 
 /// The asset type every asset below is stored under: a definition of the catalog's own, which
@@ -66,7 +69,7 @@ async fn put_asset(router: &MultiServiceRouter, identifier: &str) {
 
 /// RULE: every refusal of the catalog's asset surface is carried out as the SENTENCE that
 /// catalog stated, in the lowercase `message` the front end adds, while the modelled `Message`
-/// keeps that same sentence.
+/// reports the catalog's own document stating that sentence.
 #[tokio::test]
 async fn every_asset_surface_refusal_is_carried_out_as_its_sentence() {
     let router = emulator();
@@ -149,14 +152,14 @@ async fn every_asset_surface_refusal_is_carried_out_as_its_sentence() {
             row.error,
             error_code(&body)
         );
-        // The catalog's own answer, kept exactly as it wrote it.
+        // The catalog's own answer, reported exactly as that catalog wrote it.
+        let stated = carried_catalog_document(Some(&row.sentence));
         assert_eq!(
-            error_message(&body),
-            row.sentence,
-            "case {}: expected the modelled {MODELLED_DETAIL_MEMBER} to carry the sentence \
-             {:?}, got {body}",
-            row.case,
-            row.sentence
+            stated_message(&body),
+            stated,
+            "case {}: expected the modelled {MODELLED_DETAIL_MEMBER} to report the document \
+             {stated:?}, got {body}",
+            row.case
         );
         // What every client is told: that same sentence.
         assert_eq!(

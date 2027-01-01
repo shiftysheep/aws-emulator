@@ -88,6 +88,15 @@ const CATALOG_SIGNING_NAME: &str = "glue";
 const CATALOG_CREATE_TABLE_TARGET: &str = "AWSGlue.CreateTable";
 const CATALOG_UPDATE_TABLE_TARGET: &str = "AWSGlue.UpdateTable";
 
+/// How long ONE call to the catalog is given to answer.
+///
+/// CHOSEN, not documented, and generous: the call is made in this process, so what it stands
+/// for is a catalog that does not answer at all rather than one that is slow. A registration
+/// this elapses on is reported AS a registration the catalog did not make
+/// ([`CATALOG_REFUSED_REGISTRATION`]), which is what keeps a run whose catalog cannot be
+/// reached from standing in a non-terminal status: the run is still the transfer it performed.
+const CATALOG_CALL_BUDGET: ::std::time::Duration = ::std::time::Duration::from_secs(10);
+
 /// The `TableType` the catalog records for a table whose data stands in an object store rather
 /// than in a store the catalog manages ("Glue will create tables with the `EXTERNAL_TABLE`
 /// type", `smithy_query(query="shape", shape="TableInput")`, member `TableType`).
@@ -115,9 +124,17 @@ const DESTINATION_TYPE_PROPERTIES: [&str; 2] = ["DESTINATION_DATA_TYPE", "DATA_T
 const APPFLOW_TABLE_SEGMENT: &str = "appflow";
 
 /// How a registration names the table of ONE schema version, and the table that always stands
-/// for the newest one.
+/// for the newest one — the latter after the instant the flow was created, so that one table
+/// keeps its name as the versions advance.
 const SCHEMA_VERSION_TABLE_SEGMENT: &str = "sv";
 const LATEST_TABLE_SEGMENT: &str = "latest";
+
+/// The table properties a registration records beside the format of the data
+/// ([`CLASSIFICATION_PROPERTY`]): the flow whose run registered the table, and what created it —
+/// so a reader of the database can tell which of its tables Amazon AppFlow owns and which flow
+/// each one belongs to (AWS AppFlow user guide, "Amazon AppFlow and the AWS Glue Data Catalog").
+const FLOW_NAME_PROPERTY: &str = "appflowName";
+const CREATED_BY_PROPERTY: &str = "createdBy";
 
 /// The longest value the catalog names a table by (`NameString`, length 1..255:
 /// `smithy_query(query="shape", shape="TableInput")`), so a name past it names no table there and
@@ -275,25 +292,28 @@ impl CatalogRegistration<'_> {
     /// schema version it ran under, the table that stands for the newest version, and — for a
     /// destination whose path separates the runs — the table of this run.
     fn tables(&self, output: &CatalogedOutput) -> Vec<(String, String)> {
+        let schema_version = format!("{SCHEMA_VERSION_TABLE_SEGMENT}{}", self.schema_version);
         let mut tables = vec![
             (
-                self.table_name(&format!(
-                    "{SCHEMA_VERSION_TABLE_SEGMENT}{}",
-                    self.schema_version
-                )),
+                self.table_name(&schema_version),
                 output.schema_version_prefix.clone(),
             ),
             (
                 self.table_name(&format!(
-                    "{LATEST_TABLE_SEGMENT}_{}",
+                    "{}_{LATEST_TABLE_SEGMENT}",
                     created_epoch(self.created_at)
                 )),
                 output.schema_version_prefix.clone(),
             ),
         ];
         if output.separates_runs {
+            // The table of ONE run stands BELOW that run's schema version, as its location does:
+            // the version the run transferred under, then the run itself.
             tables.push((
-                self.table_name(&hive_identifier(self.execution_id)),
+                self.table_name(&format!(
+                    "{schema_version}_{}",
+                    run_identifier(self.execution_id)
+                )),
                 output.execution_prefix.clone(),
             ));
         }
@@ -305,15 +325,14 @@ impl CatalogRegistration<'_> {
     /// (`smithy_query(query="doc", shape="GlueDataCatalogConfig", member="tablePrefix")`) — then
     /// this service, then the flow, then what the table stands for.
     ///
-    /// The flow's name is normalised to what a Hive-compatible table name carries, since that is
-    /// what the catalog holds a table under: the characters outside it are dropped rather than
-    /// replaced, so a flow named with hyphens and one named without them do not collide on some
-    /// third spelling.
+    /// The flow's name is NORMALISED to what a Hive-compatible table name carries, since that is
+    /// what the catalog holds a table under and what a reader of the table queries it by
+    /// ([`catalog_identifier`]).
     fn table_name(&self, stands_for: &str) -> String {
         [
             self.catalog.table_prefix.as_str(),
             APPFLOW_TABLE_SEGMENT,
-            &hive_identifier(self.flow_name),
+            &catalog_identifier(self.flow_name),
             stands_for,
         ]
         .into_iter()
@@ -323,14 +342,32 @@ impl CatalogRegistration<'_> {
     }
 }
 
-/// `value` as a Hive-compatible identifier carries it: the letters, digits and underscores of it,
-/// in order, with everything else — the hyphens a flow name and a run identifier may carry —
-/// dropped.
-fn hive_identifier(value: &str) -> String {
+/// `value` as a table name carries it: every character a Hive-compatible identifier cannot hold —
+/// the hyphens, dots, and the `!@#` a `FlowName` may carry
+/// (`smithy_query(query="shape", shape="FlowName")`: `^[a-zA-Z0-9][\w!@#.-]+$`) — REPLACED by the
+/// underscore such a name stands for, one for one.
+///
+/// Replaced rather than dropped: the name is normalised, so each segment of the caller's own name
+/// stays a segment of the table's, which is how a reader finds the table of the flow it knows.
+fn catalog_identifier(value: &str) -> String {
     value
         .chars()
-        .filter(|character| character.is_ascii_alphanumeric() || *character == '_')
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '_' {
+                character
+            } else {
+                '_'
+            }
+        })
         .collect()
+}
+
+/// The run `execution_id` as the table of that one run is named after it: the identifier with its
+/// HYPHENS removed, which is how AppFlow carries a run's `ExecutionId`
+/// (`smithy_query(query="shape", shape="ExecutionId")`, an identifier whose hyphens group it) into
+/// one table name.
+fn run_identifier(execution_id: &str) -> String {
+    execution_id.chars().filter(|one| *one != '-').collect()
 }
 
 /// When the flow was created, in whole seconds since the epoch — what the table standing for its
@@ -410,7 +447,14 @@ async fn register_table(
     let table_input = ::serde_json::json!({
         "Name": table,
         "TableType": EXTERNAL_TABLE,
-        "Parameters": { CLASSIFICATION_PROPERTY: output.file_type.to_lowercase() },
+        "Parameters": {
+            CLASSIFICATION_PROPERTY: output.file_type.to_lowercase(),
+            // The flow whose run registered this table, under the name its own caller gave it
+            // rather than the normalised one the table is named by, and the principal that
+            // registered it.
+            FLOW_NAME_PROPERTY: registration.flow_name,
+            CREATED_BY_PROPERTY: super::APPFLOW_SERVICE_PRINCIPAL,
+        },
         "StorageDescriptor": {
             "Columns": registration
                 .columns
@@ -477,7 +521,16 @@ async fn catalog_call(
     ))
     .map_err(|_| ())?;
     let connector = callback.http_connector();
-    let answered = HttpConnector::call(&connector, request).await.map_err(|_| ())?;
+    // The catalog is another service of this process, so a call that does not answer inside its
+    // allowance is one nothing is going to answer: the registration is reported as refused
+    // rather than awaited for ever.
+    let answered = ::tokio::time::timeout(
+        CATALOG_CALL_BUDGET,
+        HttpConnector::call(&connector, request),
+    )
+    .await
+    .map_err(|_| ())?
+    .map_err(|_| ())?;
     if (200..300).contains(&answered.status().as_u16()) {
         return Ok(());
     }
@@ -602,9 +655,10 @@ mod tests {
     }
 
     /// RULE: every table of a cataloging run is named for the caller's prefix, this service, the
-    /// flow (as a Hive-compatible identifier) and what the table stands for — the schema version
-    /// the run transferred under, the flow's creation instant for the newest-version table, and
-    /// the run itself where the path separates the runs.
+    /// flow (normalised to a Hive-compatible identifier) and what the table stands for — the
+    /// schema version the run transferred under, the flow's creation instant followed by
+    /// `latest` for the newest-version table, and the version followed by the run's own
+    /// identifier, hyphens removed, where the path separates the runs.
     ///
     /// The rows differ along the flow name's own spelling and along whether the path separates
     /// the runs, which is what decides how many tables a run registers at all.
@@ -616,15 +670,15 @@ mod tests {
             table_prefix: "pfx".to_string(),
         };
         let created_at = SystemTime::UNIX_EPOCH + ::std::time::Duration::from_secs(1_700_000_000);
-        let rows: [(&str, &str, bool, Vec<String>); 4] = [
+        let rows: [(&str, &str, bool, Vec<String>); 5] = [
             (
                 "a flow named with hyphens, path separating the runs",
                 "orders-eu-1",
                 true,
                 vec![
-                    "pfx_appflow_orderseu1_sv3".to_string(),
-                    "pfx_appflow_orderseu1_latest_1700000000".to_string(),
-                    "pfx_appflow_orderseu1_7f3a9c".to_string(),
+                    "pfx_appflow_orders_eu_1_sv3".to_string(),
+                    "pfx_appflow_orders_eu_1_1700000000_latest".to_string(),
+                    "pfx_appflow_orders_eu_1_sv3_7f3a9c".to_string(),
                 ],
             ),
             (
@@ -632,8 +686,8 @@ mod tests {
                 "orders-eu-1",
                 false,
                 vec![
-                    "pfx_appflow_orderseu1_sv3".to_string(),
-                    "pfx_appflow_orderseu1_latest_1700000000".to_string(),
+                    "pfx_appflow_orders_eu_1_sv3".to_string(),
+                    "pfx_appflow_orders_eu_1_1700000000_latest".to_string(),
                 ],
             ),
             (
@@ -642,7 +696,7 @@ mod tests {
                 false,
                 vec![
                     "pfx_appflow_orders_eu_1_sv3".to_string(),
-                    "pfx_appflow_orders_eu_1_latest_1700000000".to_string(),
+                    "pfx_appflow_orders_eu_1_1700000000_latest".to_string(),
                 ],
             ),
             (
@@ -650,8 +704,21 @@ mod tests {
                 "orders.v2",
                 false,
                 vec![
-                    "pfx_appflow_ordersv2_sv3".to_string(),
-                    "pfx_appflow_ordersv2_latest_1700000000".to_string(),
+                    "pfx_appflow_orders_v2_sv3".to_string(),
+                    "pfx_appflow_orders_v2_1700000000_latest".to_string(),
+                ],
+            ),
+            (
+                // `FlowName` admits `!@#` beside the hyphen and the dot
+                // (`smithy_query(query="shape", shape="FlowName")`), and each of them is a
+                // character a table name carries as the underscore it stands for.
+                "a flow named with every character the name pattern admits",
+                "orders!a@b#c.d-e_f",
+                true,
+                vec![
+                    "pfx_appflow_orders_a_b_c_d_e_f_sv3".to_string(),
+                    "pfx_appflow_orders_a_b_c_d_e_f_1700000000_latest".to_string(),
+                    "pfx_appflow_orders_a_b_c_d_e_f_sv3_7f3a9c".to_string(),
                 ],
             ),
         ];

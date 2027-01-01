@@ -117,10 +117,19 @@ pub enum ChallengeSessionRefusal {
     /// This service never issued the presented value, so it resolves no
     /// challenge at all.
     NeverIssued,
-    /// It was issued for another app client — of this pool or of another — or
-    /// for another user than the response names, so the session is bound to a
-    /// sign-in this request is not part of.
+    /// It was issued for another user than the response names, so the session is
+    /// bound to a sign-in this request is not part of.
     BoundElsewhere,
+    /// It was issued in ANOTHER pool, so the user it names is no user of the pool
+    /// the app client this response was made through belongs to
+    /// ([`super::USER_NOT_FOUND_MESSAGE`]).
+    UserOfAnotherPool,
+    /// It was issued for another app client of the SAME pool, and the challenge it
+    /// is waiting on is answered against the authentication state of the sign-in
+    /// that app client started — a one-time code this service checks
+    /// ([`super::mfa_code_response_key`]) — which this response is not part of
+    /// ([`super::INVALID_CHALLENGE_STATE_MESSAGE`]).
+    AnotherClientsAuthState,
     /// It was issued for a user that may no longer sign in with it: one the pool
     /// has DEACTIVATED, and one it no longer holds whose challenge is answered by
     /// WRITING that user's own state ([`answered_by_writing_the_user`]), which
@@ -134,8 +143,12 @@ pub enum ChallengeSessionRefusal {
     /// nor the answer to it has anything left behind it.
     AuthStateUnresolvable,
     /// The sign-in the session maintained the state of is already over: it was
-    /// completed on this session, or continued on a session of its own.
+    /// completed on this session.
     AlreadyAnswered,
+    /// The sign-in the session maintained the state of CONTINUED on a session of
+    /// its own, so this value is a stale leg of a chain that has moved on
+    /// ([`super::SESSION_SUPERSEDED_MESSAGE`]).
+    Superseded,
     /// The session's validity window has closed.
     Expired,
 }
@@ -169,7 +182,12 @@ impl super::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderservice
         named_username: Option<&str>,
         now: SystemTime,
     ) -> Result<AuthSession, ChallengeSessionRefusal> {
-        let session = resolve_challenge_session(self.session(token, now), user_pool_id, client_id)?;
+        let session = resolve_challenge_session(
+            self.session(token, now),
+            user_pool_id,
+            client_id,
+            self.superseded_sessions.contains(token),
+        )?;
         // A response names the user it answers for, and it answers only the
         // challenge of the user ITS OWN session was started for: a session this
         // pool issued for another user maintains the state of a sign-in this
@@ -342,17 +360,22 @@ pub fn answered_by_writing_the_user(challenge_name: &str) -> bool {
 /// Resolve the `Session` a challenge response for the app client `client_id` of
 /// the pool `user_pool_id` presents, as `lookup` found it.
 ///
-/// A challenge session is issued FOR one app client of one pool and one user, so
-/// resolving it has two steps that owe different refusals. A value this service
-/// never issued resolves no challenge at all
-/// ([`ChallengeSessionRefusal::NeverIssued`]); a session it DID issue that
-/// belongs to another app client — of this pool or of another one — is bound to
-/// a sign-in this request is not part of, whatever state that session is in
-/// ([`ChallengeSessionRefusal::BoundElsewhere`]) — the refusal a response naming
-/// another user than the session was started for earns too, and the one every
-/// operation of the software-token flow gives a session another exchange handed
-/// out. Only once the session is this request's do its own states decide: one an
-/// earlier response answered, and one past its validity window.
+/// A challenge session identifies the USER and the POOL its sign-in was started
+/// for — it "maintains the state of authentication requests and challenge
+/// responses" (this service's model) for that sign-in — rather than one app
+/// client, so resolving it has steps that owe different refusals. A value this
+/// service never issued resolves no challenge at all
+/// ([`ChallengeSessionRefusal::NeverIssued`]); one issued in ANOTHER pool names a
+/// user the pool behind this app client does not hold
+/// ([`ChallengeSessionRefusal::UserOfAnotherPool`]); one issued for another app
+/// client of the SAME pool resolves, except for the challenges answered against
+/// the starting sign-in's own authentication state
+/// ([`ChallengeSessionRefusal::AnotherClientsAuthState`]); and a response naming
+/// another user than the session was started for is bound elsewhere
+/// ([`ChallengeSessionRefusal::BoundElsewhere`]), the refusal every operation of
+/// the software-token flow gives a session another exchange handed out. Only once
+/// the session is this request's do its own states decide: one an earlier response
+/// answered, one its chain has moved past, and one past its validity window.
 ///
 /// A PURE classification: it moves nothing, so no refusal spends the session it
 /// resolved.
@@ -360,19 +383,38 @@ pub fn resolve_challenge_session(
     lookup: SessionLookup,
     user_pool_id: &str,
     client_id: &str,
+    superseded: bool,
 ) -> Result<AuthSession, ChallengeSessionRefusal> {
+    let spent_as = if superseded {
+        ChallengeSessionRefusal::Superseded
+    } else {
+        ChallengeSessionRefusal::AlreadyAnswered
+    };
     let (session, state) = match lookup {
         SessionLookup::Found(session) => (session, None),
         SessionLookup::Expired(session) => (session, Some(ChallengeSessionRefusal::Expired)),
-        SessionLookup::Spent(session) => (session, Some(ChallengeSessionRefusal::AlreadyAnswered)),
+        SessionLookup::Spent(session) => (session, Some(spent_as)),
         SessionLookup::Unknown => return Err(ChallengeSessionRefusal::NeverIssued),
     };
-    // The session was issued for ONE app client of ONE pool: presented under
-    // any other it maintains the state of a sign-in this request is not part
-    // of, whether that app client belongs to the pool the request names or to
-    // another one.
-    if session.user_pool_id != user_pool_id || session.client_id != client_id {
-        return Err(ChallengeSessionRefusal::BoundElsewhere);
+    // The session was issued in ONE pool, for ONE user of it. Presented through an
+    // app client of ANOTHER pool it names a user that pool does not hold, which is
+    // the user that cannot be found rather than anything about the session; an app
+    // client of the SAME pool resolves it, because the session "maintains the state
+    // of authentication requests and challenge responses" for a USER of a pool
+    // rather than for one app client.
+    if session.user_pool_id != user_pool_id {
+        return Err(ChallengeSessionRefusal::UserOfAnotherPool);
+    }
+    // A sibling app client of the pool answers the challenges whose state the POOL
+    // holds — a device exchange, a password the response sets — but not the ones
+    // answered against the authentication state of the sign-in that started them:
+    // the one-time code of an MFA challenge is checked against THAT sign-in's own
+    // state ([`super::mfa_code_response_key`] names those challenges), which this
+    // response is not part of.
+    if session.client_id != client_id
+        && super::mfa_code_response_key(&session.challenge_name).is_some()
+    {
+        return Err(ChallengeSessionRefusal::AnotherClientsAuthState);
     }
     match state {
         Some(refusal) => Err(refusal),

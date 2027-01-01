@@ -214,8 +214,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refused outside its modelled catalog by the boundary validator before this
         // handler runs, so reaching here means each one carries a value its enum declares
         // and the only values left to resolve are the ones the service itself decides —
-        // the three members the model documents a default for, and the domain's resolved
-        // default user settings (`crate::state::resolved_default_user_settings`).
+        // the two members whose value decides what the create provisions, and the domain's
+        // resolved default user settings (`crate::state::resolved_default_user_settings`).
 
         // The FORM of the network identifiers is settled before anything else: a value no
         // EC2 identifier could be is a bad request, so the call is refused and no domain is
@@ -364,10 +364,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     home_efs_file_system_id: None,
                     // Nothing holds a home directory in a volume that was just created.
                     home_efs_uids_allocated: 0,
-                    // "Defaults to DISABLED."
-                    tag_propagation: input
-                        .tag_propagation
-                        .unwrap_or_else(|| crate::state::DEFAULT_TAG_PROPAGATION.to_string()),
+                    // Stored exactly as the request sent it: the setting is the caller's and
+                    // nothing this create provisions depends on it, so a request that named
+                    // none leaves the domain holding none (`crate::state::Domain`).
+                    tag_propagation: input.tag_propagation,
                     // A domain is STORED `Pending` and owes the clock either `InService` or,
                     // for a placement the account's network does not admit, `Failed` with the
                     // reason resolved above. WHICH of the two it will be is already resolved;

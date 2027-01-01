@@ -26,9 +26,10 @@
 //!    regional endpoint can only create a bucket in its own Region, so a create whose location
 //!    constraint names another one is a request that endpoint cannot serve whatever name it
 //!    carries.
-//! 4. **A DELETE naming an id no bucket configuration may be identified by is refused against
+//! 4. **A DELETE naming no ONE id a bucket configuration may be identified by is refused against
 //!    the ID**, before the configuration is looked up: no put could have recorded one under it.
-//!    WHICH half of the published id rule a family judges that way is that family's own.
+//!    One reading for every family — a value the request DOES name is looked up, however it is
+//!    spelled.
 //! 5. **A replication rule names the key a replica is sealed under and the objects that key
 //!    seals together**: a destination carrying an `EncryptionConfiguration` while the rule
 //!    selects none of the KMS-encrypted objects is refused `InvalidRequest`, and a bucket
@@ -479,9 +480,9 @@ async fn a_creates_location_is_judged_before_its_name() {
     );
 }
 
-/// RULE 4: a delete naming an id no bucket configuration may be identified by is refused against
-/// the ID, before the configuration is looked up — and WHICH half of the published id rule a
-/// family judges that way is that family's own.
+/// RULE 4: a delete that names no ONE id a bucket configuration may be identified by is refused
+/// against the ID, before the configuration is looked up — and a value it DOES name is looked up
+/// however it is spelled.
 ///
 /// The rows span the published id rule — a value stated at all, and its character class — over
 /// every family whose delete is addressed by an id, and keep an id the rule ADMITS answering as
@@ -492,22 +493,17 @@ async fn a_delete_naming_no_configuration_id_is_refused_against_the_id() {
     let bucket = "configuration-id-verdicts";
     given_a_bucket(&router, "the id rows", bucket).await;
 
-    // The S3 Inventory and S3 Intelligent-Tiering deletes judge the WHOLE id rule before the
-    // lookup; the analytics and metrics deletes look up every spelling inside the published
-    // bound and answer the configuration as the one that is not there (recorded behaviour, and
-    // the split `crate::service::configuration_id` holds).
-    for (family, refuses_a_spelled_id) in [
-        ("inventory", true),
-        ("intelligent-tiering", true),
-        ("metrics", false),
-        ("analytics", false),
-    ] {
-        for (case, id, outside_the_class) in [
-            ("a space", "an%20id", true),
-            ("a slash", "reports/daily", true),
-            ("a colon", "arn%3Areports", true),
-            ("no id at all", "", false),
-            ("an id the rule admits", "the.configuration_id-1", false),
+    // One reading for all four families: a call that states no id at all is refused against the
+    // id, and every value it does state is looked up and answered as the configuration that is
+    // not there — a spelling outside the published character class included (recorded
+    // behaviour, and the reading `crate::service::configuration_id` holds).
+    for family in ["inventory", "intelligent-tiering", "metrics", "analytics"] {
+        for (case, id) in [
+            ("a space", "an%20id"),
+            ("a slash", "reports/daily"),
+            ("a colon", "arn%3Areports"),
+            ("no id at all", ""),
+            ("an id the rule admits", "the.configuration_id-1"),
         ] {
             let answer = send(
                 &router,
@@ -517,12 +513,9 @@ async fn a_delete_naming_no_configuration_id_is_refused_against_the_id() {
                 "",
             )
             .await;
-            // A call that states NO id is refused against the id by every family; a spelled one
-            // by the families that judge the whole rule, and looked up by the others.
-            let refused = match outside_the_class {
-                true => refuses_a_spelled_id,
-                false => id.is_empty(),
-            };
+            // A call that states NO id is refused against the id by every family; every value
+            // one does state is looked up.
+            let refused = id.is_empty();
             let expected = match refused {
                 true => (400, "InvalidConfigurationId".to_string()),
                 false => (404, "NoSuchConfiguration".to_string()),

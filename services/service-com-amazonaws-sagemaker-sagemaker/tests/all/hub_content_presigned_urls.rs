@@ -96,6 +96,9 @@ fn seed(emulator: &Emulator, hub: &str, contents: &[(&str, String)]) {
             display_name: None,
             search_keywords: None,
             s3_storage_config: None,
+            // A seeded hub names no customer managed key, which is what a hub created
+            // without a `SecurityConfig` records.
+            security_config: None,
             status: "InService".to_string(),
             failure_reason: None,
             tags: Vec::new(),

@@ -40,7 +40,7 @@
 
 use std::time::Duration;
 
-use super::{Terminology, FORMAT_CSV, FORMAT_TMX, FORMAT_TSV};
+use super::{customer_key, Terminology, FORMAT_CSV, FORMAT_TMX, FORMAT_TSV};
 use crate::ops::types::TerminologyDataLocation;
 
 /// The repository a terminology's files live in, as `RepositoryType` names it
@@ -247,6 +247,10 @@ pub async fn store_terminology_files(
     // The files need a bucket to live in, and this one is the service's own
     // rather than anything a caller created, so the write stands it up first.
     ensure_bucket(&client, &bucket, region).await;
+    // Every file written for this resource is sealed under the key the import
+    // named for it, which is what `EncryptionKey` asks for
+    // (`crate::state::customer_key`).
+    let sealing_key = customer_key::named_key(record.encryption_key.as_ref());
 
     let announced = announced_formats(record);
     for format in [FORMAT_CSV, FORMAT_TSV, FORMAT_TMX] {
@@ -263,7 +267,15 @@ pub async fn store_terminology_files(
         } else {
             rendered_file(record, format)
         };
-        store_object(&client, &bucket, &key, body, content_type(format)).await;
+        store_object(
+            &client,
+            &bucket,
+            &key,
+            body,
+            content_type(format),
+            sealing_key,
+        )
+        .await;
     }
 
     let auxiliary = auxiliary_object_key(&record.name);
@@ -276,6 +288,7 @@ pub async fn store_terminology_files(
             &auxiliary,
             auxiliary_report(warnings),
             CONTENT_TYPE_CSV,
+            sealing_key,
         )
         .await;
     }
@@ -312,26 +325,27 @@ fn content_type(format: &str) -> &'static str {
     }
 }
 
-/// Write one file of this store.
+/// Write one file of this store, sealed under the customer managed key
+/// `sealing_key` names where the resource named one.
 ///
 /// Shared by every resource of this service whose reported locations name an
-/// object here, so one writer puts them all there.
+/// object here, so one writer puts them all there — and seals them all alike
+/// ([`customer_key::sealed_under`]).
 pub(crate) async fn store_object(
     client: &::aws_sdk_s3::Client,
     bucket: &str,
     key: &str,
     body: Vec<u8>,
     content_type: &str,
+    sealing_key: Option<&str>,
 ) {
-    match client
+    let request = client
         .put_object()
         .bucket(bucket)
         .key(key)
         .body(::aws_sdk_s3::primitives::ByteStream::from(body))
-        .content_type(content_type)
-        .send()
-        .await
-    {
+        .content_type(content_type);
+    match customer_key::sealed_under(request, sealing_key).send().await {
         Ok(_) => ::tracing::info!(
             bucket = %bucket,
             key = %key,

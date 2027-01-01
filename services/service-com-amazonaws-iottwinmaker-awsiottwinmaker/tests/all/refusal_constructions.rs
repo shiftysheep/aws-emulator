@@ -16,6 +16,16 @@
 //!   cannot recognise as a token is refused 400 `ValidationException` naming the
 //!   position of that token as a 1-BASED line and column and quoting the text
 //!   the lexer consumed for it.
+//!
+//! Beside them, the classes of CONSTRAINT refusal: a value outside a constraint
+//! the model declares for a member, a KEY outside the set its map's key shape
+//! declares — the one constraint class no walk ahead of a handler reports, so a
+//! request carrying such a key would otherwise be served and the resource created
+//! under a name the real service refuses — and two about how a constraint clause
+//! QUOTES the value it is about: the value the request carried, whole and with
+//! none of the framework's own renderings in it, and a COLLECTION quoted element
+//! by element with every structure element printed over the members its shape
+//! declares.
 
 use serde_json::{json, Value};
 
@@ -289,6 +299,236 @@ async fn a_conflicting_create_leaves_the_stored_resource_alone() {
     );
 }
 
+/// The workspace the map-key cases work in, so they share nothing with the
+/// conflict rows above.
+const KEY_WORKSPACE: &str = "mapKeyWs";
+
+/// RULE: a key outside the set its map's KEY SHAPE declares is refused 400
+/// `ValidationException`, in one clause stated at the map's own member path that
+/// quotes the whole map the request carried and lists that shape's complete
+/// declared set inside `Map keys must satisfy constraint: [ … ]` — and nothing is
+/// written, so the id the refused request named is still free.
+///
+/// The rows differ along what the rule generalises over: WHICH operation carries
+/// the map, which member it is, how deeply the map is nested (a top-level member,
+/// one reached through two maps and a structure), which constraint the key broke
+/// (the `@pattern`, the `@length` maximum) and which key shape states the set
+/// (`Name`, `ComponentPath`). The bounds and patterns are the modelled ones
+/// (`smithy_query(query="shape", shape="Name,ComponentPath")`).
+#[tokio::test]
+async fn a_map_key_outside_its_declared_set_is_refused_in_the_published_clause() {
+    let emulator = Emulator::new();
+    assert_eq!(
+        emulator.create_workspace(KEY_WORKSPACE).await.status,
+        200,
+        "the workspace the map-key cases work in must exist"
+    );
+    assert_eq!(
+        emulator
+            .create_component_type(
+                KEY_WORKSPACE,
+                "com.example.valve",
+                json!({"propertyDefinitions": {"Pressure": {"dataType": {"type": "DOUBLE"}}}}),
+            )
+            .await
+            .status,
+        200,
+        "the component type the entity rows instantiate must exist"
+    );
+
+    // One key a character past `Name`'s maximum of 256.
+    let over_long = "v".repeat(257);
+    // The set every `Name`-keyed map states, as this endpoint publishes it.
+    let name_keys = "Map keys must satisfy constraint: [Member must have length less than or \
+                     equal to 256, Member must have length greater than or equal to 1, Member \
+                     must satisfy regular expression pattern: [a-zA-Z_\\-0-9]+]";
+
+    let rows = vec![
+        Clause {
+            case: "a propertyGroups key carrying a separator Name refuses",
+            refused: emulator
+                .create_component_type(
+                    KEY_WORKSPACE,
+                    "com.example.motor",
+                    json!({
+                        "propertyGroups": {"motor.readings": {
+                            "groupType": "TABULAR",
+                            "propertyNames": ["Temp", "Speed"],
+                        }},
+                    }),
+                )
+                .await,
+            stated: format!(
+                "1 validation error detected: Value '{{motor.readings=PropertyGroupRequest(\
+                 groupType=TABULAR, propertyNames=[Temp, Speed])}}' at 'propertyGroups' failed \
+                 to satisfy constraint: {name_keys}"
+            ),
+        },
+        Clause {
+            case: "a components key one character past Name's maximum",
+            refused: emulator
+                .create_entity(
+                    KEY_WORKSPACE,
+                    json!({
+                        "entityId": "overLongComponent",
+                        "entityName": "overLongComponent",
+                        "components": {over_long.clone(): {"componentTypeId": "com.example.valve"}},
+                    }),
+                )
+                .await,
+            stated: format!(
+                "1 validation error detected: Value '{{{over_long}=ComponentRequest(\
+                 description=null, componentTypeId=com.example.valve, properties=null, \
+                 propertyGroups=null)}}' at 'components' failed to satisfy constraint: \
+                 {name_keys}"
+            ),
+        },
+        Clause {
+            case: "a compositeComponents key carrying a character ComponentPath refuses",
+            refused: emulator
+                .create_entity(
+                    KEY_WORKSPACE,
+                    json!({
+                        "entityId": "offPathComposite",
+                        "entityName": "offPathComposite",
+                        "compositeComponents": {"valve#1/inner": {"description": "the inner one"}},
+                    }),
+                )
+                .await,
+            stated: "1 validation error detected: Value '{valve#1/inner=\
+                     CompositeComponentRequest(description=the inner one, properties=null, \
+                     propertyGroups=null)}' at 'compositeComponents' failed to satisfy \
+                     constraint: Map keys must satisfy constraint: [Member must have length \
+                     less than or equal to 2048, Member must have length greater than or equal \
+                     to 1, Member must satisfy regular expression pattern: [a-zA-Z_\\-0-9/]+]"
+                .to_string(),
+        },
+        Clause {
+            case: "a property definition's configuration key, two maps and a structure down",
+            refused: emulator
+                .update_entity(
+                    KEY_WORKSPACE,
+                    "patched",
+                    json!({
+                        "componentUpdates": {"tag": {"propertyUpdates": {"serial": {
+                            "definition": {"configuration": {"source.key": "plant-7"}},
+                        }}}},
+                    }),
+                )
+                .await,
+            stated: format!(
+                "1 validation error detected: Value '{{source.key=plant-7}}' at \
+                 'componentUpdates.tag.member.propertyUpdates.serial.member.definition.\
+                 configuration' failed to satisfy constraint: {name_keys}"
+            ),
+        },
+        Clause {
+            case: "a sceneMetadata key carrying a separator Name refuses",
+            refused: emulator
+                .create_scene(
+                    KEY_WORKSPACE,
+                    json!({
+                        "sceneId": "offKeyScene",
+                        "contentLocation": "s3://bucket/scene.json",
+                        "sceneMetadata": {"floor.3": "north"},
+                    }),
+                )
+                .await,
+            stated: format!(
+                "1 validation error detected: Value '{{floor.3=north}}' at 'sceneMetadata' \
+                 failed to satisfy constraint: {name_keys}"
+            ),
+        },
+    ];
+
+    for row in &rows {
+        let case = row.case;
+        assert_eq!(
+            (row.refused.status, row.refused.error_type.as_deref()),
+            (400, Some("ValidationException")),
+            "case {case:?}: expected a 400 ValidationException, got {:?}",
+            row.refused
+        );
+        assert_eq!(
+            message(&row.refused),
+            row.stated,
+            "case {case:?}: expected {:?}, got {:?}",
+            row.stated,
+            row.refused
+        );
+    }
+
+    // The refusal is what keeps the namespace the real service's: the ids the
+    // refused requests named are still free, so a probe finds nothing there and
+    // the legitimate create of the SAME id is served rather than conflicting.
+    let probed = emulator
+        .get_component_type(KEY_WORKSPACE, "com.example.motor")
+        .await;
+    assert_eq!(
+        (probed.status, probed.error_type.as_deref()),
+        (404, Some("ResourceNotFoundException")),
+        "the refused create must have stored nothing, got {probed:?}"
+    );
+    assert_eq!(
+        message(&probed),
+        format!("Cannot find component type com.example.motor in workspace {KEY_WORKSPACE}."),
+        "the probe must answer this service's not-found construction, got {probed:?}"
+    );
+    let probed_entity = emulator
+        .get_entity(KEY_WORKSPACE, "overLongComponent")
+        .await;
+    assert_eq!(
+        (probed_entity.status, probed_entity.error_type.as_deref()),
+        (404, Some("ResourceNotFoundException")),
+        "the refused entity create must have stored nothing, got {probed_entity:?}"
+    );
+    assert_eq!(
+        message(&probed_entity),
+        format!("Entity overLongComponent in workspace {KEY_WORKSPACE} not found."),
+        "the probe must answer this service's not-found construction, got {probed_entity:?}"
+    );
+
+    let created = emulator
+        .create_component_type(
+            KEY_WORKSPACE,
+            "com.example.motor",
+            json!({
+                "propertyDefinitions": {"Temp": {"dataType": {"type": "DOUBLE"}}},
+                "propertyGroups": {"motor_readings-1": {
+                    "groupType": "TABULAR",
+                    "propertyNames": ["Temp"],
+                }},
+            }),
+        )
+        .await;
+    assert_eq!(
+        created.status, 200,
+        "the legitimate create of the same id must be served, got {created:?}"
+    );
+    let created_entity = emulator
+        .create_entity(
+            KEY_WORKSPACE,
+            json!({
+                "entityId": "overLongComponent",
+                "entityName": "overLongComponent",
+                "components": {"v".repeat(256): {"componentTypeId": "com.example.valve"}},
+            }),
+        )
+        .await;
+    assert_eq!(
+        created_entity.status, 200,
+        "a component named at the maximum exactly must be served, got {created_entity:?}"
+    );
+    let read = emulator
+        .get_entity(KEY_WORKSPACE, "overLongComponent")
+        .await;
+    assert_eq!(
+        read.member("components")["v".repeat(256)]["componentTypeId"].as_str(),
+        Some("com.example.valve"),
+        "the created component must be read back under its own name, got {read:?}"
+    );
+}
+
 /// One boundary case: the request that breaks a constraint the model declares,
 /// and the whole `ValidationException` message the refusal must state.
 struct Clause {
@@ -427,5 +667,301 @@ async fn a_value_outside_a_modelled_constraint_is_refused_in_the_published_claus
             row.refused
         );
     }
+}
+
+/// Every member `DataValue` declares, in the order the model declares them
+/// (`smithy_query(query="shape", shape="DataValue")`) — the member set a clause
+/// prints one over, whichever of them the request happened to set.
+const DATA_VALUE_MEMBERS: [&str; 9] = [
+    "booleanValue",
+    "doubleValue",
+    "integerValue",
+    "longValue",
+    "stringValue",
+    "listValue",
+    "mapValue",
+    "relationshipValue",
+    "expression",
+];
+
+/// One `DataValue` as a clause prints it: the shape's name over EVERY member it
+/// declares, in declaration order, the members `set` names carrying their own
+/// rendering and every other one `null`.
+fn printed_data_value(set: &[(&str, &str)]) -> String {
+    let members: Vec<String> = DATA_VALUE_MEMBERS
+        .iter()
+        .map(|member| {
+            let rendering = set
+                .iter()
+                .find(|(named, _)| named == member)
+                .map_or("null", |(_, value)| *value);
+            format!("{member}={rendering}")
+        })
+        .collect();
+    format!("DataValue({})", members.join(", "))
+}
+
+/// The `@length` maximum `DataValueList` and `DataValueMap` both declare
+/// (`smithy_query(query="shape", shape="DataValueList,DataValueMap")`), so a
+/// collection of one more element than this is the smallest one that breaks it.
+const DATA_VALUE_COLLECTION_MAX: usize = 50;
+
+/// RULE: a clause quoting a COLLECTION quotes it element by element — a list in
+/// brackets, a map as its entries in key order — and prints a STRUCTURE element
+/// over every member its own shape declares, in declaration order, with a member
+/// the request left unset printed as `null`; never a count of the elements and
+/// never only the members one element happened to set.
+///
+/// The rows differ along what the rule generalises over: WHICH operation and
+/// member path carries the collection, the KIND of collection (a `listValue`
+/// list and a `mapValue` map), WHICH member each element sets (one member for
+/// every row, and a row whose elements cycle through the scalar members), and
+/// whether an element's own member is itself a STRUCTURE — a `relationshipValue`
+/// with one of its two declared members unset, which is where the `null` the
+/// form states shows up inside a nested shape.
+#[tokio::test]
+async fn a_clause_quoting_a_collection_prints_each_structure_over_its_declared_members() {
+    let emulator = Emulator::new();
+
+    let over_bound = DATA_VALUE_COLLECTION_MAX + 1;
+
+    // One element per scalar member of `DataValue`, cycled over the collection,
+    // so the same row covers every rendering a leaf of that shape has.
+    let scalars: [(&str, Value, &str); 5] = [
+        ("booleanValue", json!(true), "true"),
+        ("doubleValue", json!(1.5), "1.5"),
+        ("integerValue", json!(7), "7"),
+        ("longValue", json!(42), "42"),
+        ("stringValue", json!("north"), "north"),
+    ];
+
+    // Row 1: one list whose every element sets the same string member.
+    let same_member: Vec<Value> = (0..over_bound)
+        .map(|_| json!({"stringValue": "north"}))
+        .collect();
+    let same_member_printed = printed_collection(
+        &(0..over_bound)
+            .map(|_| printed_data_value(&[("stringValue", "north")]))
+            .collect::<Vec<String>>(),
+    );
+
+    // Row 2: one list whose elements cycle through every scalar member.
+    let cycled: Vec<Value> = (0..over_bound)
+        .map(|index| {
+            let (member, value, _) = &scalars[index % scalars.len()];
+            json!({ *member: value.clone() })
+        })
+        .collect();
+    let cycled_printed = printed_collection(
+        &(0..over_bound)
+            .map(|index| {
+                let (member, _, rendering) = &scalars[index % scalars.len()];
+                printed_data_value(&[(member, rendering)])
+            })
+            .collect::<Vec<String>>(),
+    );
+
+    // Row 3: one MAP, whose values each carry a nested structure with one of its
+    // own two declared members unset.
+    let nested: serde_json::Map<String, Value> = (0..over_bound)
+        .map(|index| {
+            (
+                format!("k{index:02}"),
+                json!({"relationshipValue": {"targetEntityId": "inlet"}}),
+            )
+        })
+        .collect();
+    let nested_printed = {
+        let mut keys: Vec<String> = nested.keys().cloned().collect();
+        keys.sort_unstable();
+        let entries: Vec<String> = keys
+            .iter()
+            .map(|key| {
+                format!(
+                    "{key}={}",
+                    printed_data_value(&[(
+                        "relationshipValue",
+                        "RelationshipValue(targetEntityId=inlet, targetComponentName=null)",
+                    )])
+                )
+            })
+            .collect();
+        format!("{{{}}}", entries.join(", "))
+    };
+
+    // Row 4: one list whose elements each set the `expression` member, reached
+    // through two maps on a create rather than through a read's filters.
+    let expressions: Vec<Value> = (0..over_bound)
+        .map(|_| json!({"expression": "${Parameters.limit}"}))
+        .collect();
+    let expressions_printed = printed_collection(
+        &(0..over_bound)
+            .map(|_| printed_data_value(&[("expression", "${Parameters.limit}")]))
+            .collect::<Vec<String>>(),
+    );
+
+    let rows = vec![
+        Clause {
+            case: "a tabular filter's listValue, every element on one member",
+            refused: emulator
+                .get_property_value(
+                    WORKSPACE,
+                    json!({
+                        "componentTypeId": "com.example.flow",
+                        "selectedProperties": ["Reading"],
+                        "tabularConditions": {"propertyFilters": [{
+                            "propertyName": "zone",
+                            "operator": "=",
+                            "value": {"listValue": same_member},
+                        }]},
+                    }),
+                )
+                .await,
+            stated: length_clause(
+                &same_member_printed,
+                "tabularConditions.propertyFilters.1.member.value.listValue",
+            ),
+        },
+        Clause {
+            case: "a history filter's listValue, elements cycling the scalar members",
+            refused: emulator
+                .get_property_value_history(
+                    WORKSPACE,
+                    json!({
+                        "entityId": "unit-1",
+                        "componentName": "gauge",
+                        "selectedProperties": ["Reading"],
+                        "propertyFilters": [{
+                            "propertyName": "zone",
+                            "operator": "=",
+                            "value": {"listValue": cycled},
+                        }],
+                    }),
+                )
+                .await,
+            stated: length_clause(
+                &cycled_printed,
+                "propertyFilters.1.member.value.listValue",
+            ),
+        },
+        Clause {
+            case: "a written value's mapValue, each entry a nested structure",
+            refused: emulator
+                .batch_put_property_values(
+                    WORKSPACE,
+                    json!([{
+                        "entityPropertyReference": {
+                            "entityId": "unit-1",
+                            "componentName": "gauge",
+                            "propertyName": "Feeds",
+                        },
+                        "propertyValues": [{
+                            "time": "2026-03-01T07:00:00Z",
+                            "value": {"mapValue": Value::Object(nested)},
+                        }],
+                    }]),
+                )
+                .await,
+            stated: length_clause(
+                &nested_printed,
+                "entries.1.member.propertyValues.1.member.value.mapValue",
+            ),
+        },
+        Clause {
+            case: "a created component property's listValue of expressions",
+            refused: emulator
+                .create_entity(
+                    WORKSPACE,
+                    json!({
+                        "entityId": "outletEntity",
+                        "entityName": "outletEntity",
+                        "components": {"outlet": {
+                            "componentTypeId": "com.example.flow",
+                            "properties": {"feeds": {"value": {"listValue": expressions}}},
+                        }},
+                    }),
+                )
+                .await,
+            stated: length_clause(
+                &expressions_printed,
+                "components.outlet.member.properties.feeds.member.value.listValue",
+            ),
+        },
+    ];
+
+    for row in &rows {
+        let case = row.case;
+        assert_eq!(
+            (row.refused.status, row.refused.error_type.as_deref()),
+            (400, Some("ValidationException")),
+            "case {case:?}: expected a 400 ValidationException, got {:?}",
+            row.refused
+        );
+        let reported = message(&row.refused);
+        assert!(
+            reported == row.stated,
+            "case {case:?}: differs at {:?}",
+            first_difference(&row.stated, &reported)
+        );
+        // The two renderings the framework's own walk leaves behind, and which no
+        // AWS clause carries: a count of the collection's elements, and the
+        // marker a value cut short at an echo ceiling ends in.
+        for invented in [
+            &format!("{over_bound} items"),
+            &format!("{over_bound} entries"),
+            &" bytes]".to_string(),
+        ] {
+            assert!(
+                !reported.contains(invented.as_str()),
+                "case {case:?}: the clause must not carry {invented:?}, got {reported:?}"
+            );
+        }
+    }
+}
+
+/// `elements` as a clause quotes a LIST of them: comma-separated, in brackets.
+fn printed_collection(elements: &[String]) -> String {
+    format!("[{}]", elements.join(", "))
+}
+
+/// A window around the first byte `expected` and `actual` disagree at, so a case
+/// over a quoted collection names where it diverged instead of printing two
+/// multi-kilobyte strings in full.
+fn first_difference(expected: &str, actual: &str) -> String {
+    let at = expected
+        .bytes()
+        .zip(actual.bytes())
+        .position(|(left, right)| left != right)
+        .unwrap_or_else(|| expected.len().min(actual.len()));
+    let from = at.saturating_sub(60);
+    format!(
+        "byte {at} of {}/{}: expected {:?}, got {:?}",
+        expected.len(),
+        actual.len(),
+        slice_from(expected, from),
+        slice_from(actual, from)
+    )
+}
+
+/// At most 180 bytes of `text` from `from`, cut on character boundaries.
+fn slice_from(text: &str, from: usize) -> &str {
+    let start = (from..=text.len())
+        .find(|at| text.is_char_boundary(*at))
+        .unwrap_or(text.len());
+    let end = (start..=(start + 180).min(text.len()))
+        .rev()
+        .find(|at| text.is_char_boundary(*at))
+        .unwrap_or(start);
+    &text[start..end]
+}
+
+/// The whole message a `@length` ceiling broken at `member` is refused with:
+/// the framework's envelope over a clause quoting `value` and naming the
+/// modelled maximum.
+fn length_clause(value: &str, member: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{value}' at '{member}' failed to satisfy constraint: \
+         Member must have length less than or equal to {DATA_VALUE_COLLECTION_MAX}"
+    )
 }
 

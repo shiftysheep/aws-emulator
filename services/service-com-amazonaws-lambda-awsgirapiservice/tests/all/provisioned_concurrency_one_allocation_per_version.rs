@@ -84,11 +84,31 @@ async fn create_function_with_versions(
     );
     make_activation_due(engine);
     for ordinal in 1..=versions {
+        // "Lambda doesn't publish a version if the function's configuration and code haven't
+        // changed since the last version", and what the rule compares is the FUNCTION's own
+        // code and configuration — a description the publish request states is not a change to
+        // it — so each version comes from a change followed by a publish.
+        crate::function_lifecycle::make_update_due(engine);
+        let described = json_call(
+            router,
+            "PUT",
+            &format!("{FUNCTIONS_URI}/{name}/configuration"),
+            &json!({ "Description": format!("snapshot {ordinal}") }),
+        )
+        .await;
+        assert_eq!(
+            described.status,
+            200,
+            "describing {name:?} for version {ordinal} must answer 200, got {} {}",
+            described.status,
+            String::from_utf8_lossy(&described.body)
+        );
+        crate::function_lifecycle::make_update_due(engine);
         let published = json_call(
             router,
             "POST",
             &format!("{FUNCTIONS_URI}/{name}/versions"),
-            &json!({ "Description": format!("snapshot {ordinal}") }),
+            &Value::Null,
         )
         .await;
         assert_eq!(

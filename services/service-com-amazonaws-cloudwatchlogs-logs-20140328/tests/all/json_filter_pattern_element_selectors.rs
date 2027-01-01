@@ -6,9 +6,10 @@
 //! RULE: a `$.path` selector of a JSON filter pattern may index into an array member — a
 //! decimal index names the element at that position and `[*]` names every element of the
 //! array, so a condition on the latter holds for an event when ONE of the selected elements
-//! satisfies it — and every operation that runs a filter pattern reads the selector the same
-//! way. A pattern the service cannot read is refused 400 `InvalidParameterException` with
-//! the fixed text for that class, with nothing of the pattern appended to it.
+//! satisfies it, and ONE path carries at most one such wildcard — and every operation that
+//! runs a filter pattern reads the selector the same way. A pattern the service cannot read
+//! is refused 400 `InvalidParameterException` with the fixed text for that class, with
+//! nothing of the pattern appended to it.
 //!
 //! The rows below differ along what the rule generalises over: which element selector the
 //! path carries (a position, every element, several applied in a row), where in the path it
@@ -82,7 +83,7 @@ struct Row {
 }
 
 /// The selection table.
-const ROWS: [Row; 13] = [
+const ROWS: [Row; 12] = [
     Row {
         case: "the first element of an array, by position",
         pattern: r#"{$.arr[0] = "red"}"#,
@@ -121,11 +122,6 @@ const ROWS: [Row; 13] = [
     Row {
         case: "two positions applied in a row, into a nested array",
         pattern: r#"{$.matrix[1][0] = "c"}"#,
-        selects: &["matrix"],
-    },
-    Row {
-        case: "every element of every element, into a nested array",
-        pattern: r#"{$.matrix[*][*] = "b"}"#,
         selects: &["matrix"],
     },
     Row {
@@ -238,7 +234,9 @@ const UNREADABLE_PATTERN: [(&str, &str); 3] = [
 /// Patterns the syntax does not describe, each a different defect: a bare existence
 /// selector, a bracket group that is neither a position nor `[*]`, a bracket group that is
 /// never closed, an element selector applied to no member, a condition that relates two
-/// literals, and a condition the reader cannot get through.
+/// literals, and a condition the reader cannot get through. A path carrying a SECOND `[*]` is
+/// refused by a sentence of its own, so it belongs to
+/// [`crate::filter_pattern_term_and_regex_limits`] rather than here.
 const UNREADABLE: [&str; 6] = [
     "{$.flag EXISTS}",
     "{$.arr[x] = 1}",

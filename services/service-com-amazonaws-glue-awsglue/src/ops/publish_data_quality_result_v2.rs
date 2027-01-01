@@ -25,6 +25,13 @@
 //! different records" — decided by the digest of everything the request carries apart from the
 //! token ([`crate::state::published_data_quality_result_fingerprint`]).
 //!
+//! A publish is AUTHORIZED before anything is recorded: the principal that signed it holds the
+//! data quality runtime configuration action ([`RUNTIME_CONFIGURATION_ACTION`]) on this
+//! account's Data Catalog, and one that does not is refused with this service's
+//! `AccessDeniedException` and has nothing registered for it — so no read of this service
+//! (`GetDataQualityResultV2`, `ListDataQualityResultsV2`) resolves or lists a result for a
+//! workload whose role was scoped down without it.
+//!
 //! The publish validates its own input before anything is recorded, each refusal the
 //! operation's modelled `InvalidInputException`: a request carrying no `ClientToken`
 //! ([`crate::state::messages::invalid_request_member_required`]), one whose execution window
@@ -120,6 +127,9 @@
 //! * `OperationTimeoutException` (HTTP 400) — The operation timed out.
 //! * `ResourceNumberLimitExceededException` (HTTP 400) — A resource numerical limit was
 //!   exceeded.
+//! * `AccessDeniedException` (HTTP 400) — widened in through `extra_errors` (see below):
+//!   "access to a resource was denied", the shape this SERVICE models for exactly that, which
+//!   this operation's own `errors` list omits.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -135,9 +145,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 // here — hence the `PublishDataQualityResultV2Error` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.glue#PublishDataQualityResultV2")]
+// `AccessDeniedException` is widened in through `extra_errors`: a publish is authorized
+// before anything is recorded ([`crate::state::identity_authorization`]), and the refusal of
+// an unauthorized caller is this SERVICE's own access-denied shape rather than some other
+// status. The model's own `errors` list for this operation omits it.
+#[smithy_macros::operation_error(
+    "com.amazonaws.glue#PublishDataQualityResultV2",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum PublishDataQualityResultV2ErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     IdempotentParameterMismatchException(IdempotentParameterMismatchException),
     InternalServiceException(InternalServiceException),
     InvalidInputException(InvalidInputException),
@@ -171,6 +189,18 @@ fn invalid_input(message: String) -> PublishDataQualityResultV2Error {
     })
     .into()
 }
+
+/// The Glue action a principal has to hold to reach the data quality RUNTIME CONFIGURATION,
+/// which is what a workload publishing a result of its own evaluation does.
+///
+/// RECORDED behaviour: a compute that evaluates a ruleset in its own runtime (an Amazon EMR
+/// or EMR Serverless Spark job, a Glue Spark job) publishes its result into Glue Data Quality
+/// only while the role it runs as holds this action; one scoped down without it evaluates its
+/// rules all the same and publishes nothing. The action is not an operation of this service's
+/// model, which is why it is spelled here rather than taken from an operation name — the
+/// namespace is still this service's ([`crate::state::IAM_ACTION_PREFIX`], put on by the
+/// gate).
+const RUNTIME_CONFIGURATION_ACTION: &str = "AccessDataQualityRuntimeConfiguration";
 
 /// Whether the window `input` publishes runs BACKWARDS: the instant the run completed sits
 /// before the instant it started.
@@ -222,8 +252,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // A published result lives in one per-account namespace — `GetDataQualityResultV2`
-        // addresses one by `ResultId` alone — so nothing here depends on the request's Region.
-        let _ = ctx;
+        // addresses one by `ResultId` alone — so nothing RECORDED here depends on the
+        // request's Region; the authorization decision below is taken on the Data Catalog of
+        // the Region the request was made in, which is the resource this service publishes its
+        // data quality actions on.
+        let region = crate::state::request_region(ctx.parts());
+        let catalog_id = crate::state::resolve_catalog_id(None);
+        // Whether the caller may publish AT ALL is decided before anything is read or
+        // recorded: a result is registered only for a principal that holds the data quality
+        // runtime configuration action, so a workload whose role was scoped down without it
+        // publishes nothing and no read of this service lists a result for it
+        // (`crate::state::identity_authorization`).
+        if let Some(message) = crate::state::identity_refusal_for_action(
+            &*self.engine,
+            ctx,
+            RUNTIME_CONFIGURATION_ACTION,
+            &crate::state::catalog_arn(&region, &catalog_id),
+        ) {
+            return Err(PublishDataQualityResultV2ErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // This operation models a server fault, so an unreachable store is reported as
             // that rather than as a client error the caller could act on.

@@ -173,8 +173,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Both labels are this service's own to judge: see `GetProfile` for why the refusal
         // is the modelled `ValidationException` and not the centralized walk's.
         if let Some(refusal) = crate::state::field_refusal(vec![
-            crate::state::PROFILE_IDENTIFIER.violation(&input.profile_identifier),
-            crate::state::IDENTIFIER.violation(&input.identifier),
+            crate::state::PROFILE_IDENTIFIER.violations(&input.profile_identifier),
+            crate::state::IDENTIFIER.violations(&input.identifier),
         ]) {
             return Err(DeleteProfileEntryErrorModeled::ValidationException(refusal).into());
         }

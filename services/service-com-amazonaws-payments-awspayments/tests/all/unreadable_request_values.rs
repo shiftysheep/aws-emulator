@@ -14,11 +14,13 @@
 //!
 //! The rows span every operation of this service, every member kind its inputs declare (an
 //! integer, a string, a list, a timestamp, a structure-valued element) and the JSON classes
-//! that can be bound to each.
+//! that can be bound to each — at the body's own top level and NESTED inside a collection or a
+//! union, since the rule is about a value and the member it is bound to rather than about where
+//! in the body that member is declared.
 
 use serde_json::{json, Value};
 
-use crate::payments_harness::{text, Emulator};
+use crate::payments_harness::{error_code, text, Emulator};
 
 /// The error code the front end's own deserialization failure carries, fully qualified.
 const SERIALIZATION_EXCEPTION: &str = "com.amazon.coral.service#SerializationException";
@@ -136,6 +138,50 @@ fn unreadable_cases() -> Vec<Unreadable> {
             message: "OBJECT_VALUE can not be converted to a List",
         },
         Unreadable {
+            case: "a key's identifier sent as a number, inside the list",
+            operation: "BatchGetFinancialRecord",
+            body: json!({ "keys": [{ "identifier": 17 }] }),
+            message: "NUMBER_VALUE can not be converted to a String",
+        },
+        Unreadable {
+            case: "a key's invoice identifier sent as a flag",
+            operation: "BatchGetFinancialRecord",
+            body: json!({ "keys": [{ "invoiceIdentifier": true }] }),
+            message: "BOOLEAN_VALUE can not be converted to a String",
+        },
+        Unreadable {
+            case: "a key sent as a bare string where the element is the union",
+            operation: "BatchGetFinancialRecord",
+            body: json!({ "keys": ["US-2026-1234-5678"] }),
+            message: "STRING_VALUE can not be converted to a Structure",
+        },
+        Unreadable {
+            case: "an unreadable key behind a readable one",
+            operation: "BatchGetFinancialRecord",
+            body: json!({
+                "keys": [{ "identifier": "US-2026-1234-5678" }, { "identifier": ["IN-0000-0000-0000"] }]
+            }),
+            message: "ARRAY_VALUE can not be converted to a String",
+        },
+        Unreadable {
+            case: "a record type filter whose element is a number",
+            operation: "ListFinancialRecords",
+            body: json!({ "types": [17] }),
+            message: "NUMBER_VALUE can not be converted to a String",
+        },
+        Unreadable {
+            case: "a settlement status filter whose element is an object",
+            operation: "ListFinancialRecords",
+            body: json!({ "types": ["INVOICE"], "settlementStatuses": [{ "status": "UNSETTLED" }] }),
+            message: "OBJECT_VALUE can not be converted to a String",
+        },
+        Unreadable {
+            case: "a body that is no JSON object, so the input shape itself cannot be read",
+            operation: "ListPaymentInstruments",
+            body: json!([{ "maxResults": 25 }]),
+            message: "ARRAY_VALUE can not be converted to a Structure",
+        },
+        Unreadable {
             case: "an instrument identifier sent as a list",
             operation: "GetPaymentInstrument",
             body: json!({ "identifier": ["pi-0a1b2c3d4e5f"] }),
@@ -247,6 +293,77 @@ async fn a_readable_value_that_breaks_a_rule_stays_the_modelled_refusal() {
             "case {case:?}: a member that failed validation carries the modelled reason, got \
              {payload}"
         );
+    }
+}
+
+/// RULE's envelope side: `ValidationException$reason` is `@required`
+/// (`smithy_query(query="shape",shape="ValidationException")`), so no refusal this service
+/// answers may carry that code without it. A value the modelled member it is bound to cannot be
+/// read from is refused in the protocol's own envelope instead, and every other refused body
+/// carries the modelled reason.
+///
+/// The rows span the ways one body can be malformed at a NESTED position — a value of the wrong
+/// class, a union set twice or not at all, a value outside a declared bound, a collection
+/// outside its declared length — which are the refusals that reach a caller through these two
+/// envelopes.
+#[tokio::test]
+async fn no_refusal_states_the_modelled_validation_code_without_its_reason() {
+    let emulator = Emulator::new();
+    // (case, operation, a body that is refused)
+    let cases: Vec<(&str, &str, Value)> = vec![
+        (
+            "a wrong-typed value inside a key",
+            "BatchGetFinancialRecord",
+            json!({ "keys": [{ "identifier": 17 }] }),
+        ),
+        (
+            "a key that sets both arms of the union",
+            "BatchGetFinancialRecord",
+            json!({ "keys": [{
+                "identifier": "US-2026-1234-5678",
+                "invoiceIdentifier": "INV-2026-1234"
+            }] }),
+        ),
+        (
+            "a key that sets neither arm",
+            "BatchGetFinancialRecord",
+            json!({ "keys": [{}] }),
+        ),
+        (
+            "a batch of no keys",
+            "BatchGetFinancialRecord",
+            json!({ "keys": [] }),
+        ),
+        (
+            "a wrong-typed element of a filter",
+            "ListFinancialRecords",
+            json!({ "types": [17] }),
+        ),
+        (
+            "an element outside the declared value set",
+            "ListFinancialRecords",
+            json!({ "types": ["RECEIPT"] }),
+        ),
+    ];
+    for (case, operation, body) in cases {
+        let (status, payload) = emulator.call(operation, &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected {operation} to refuse this body, got {status} with {payload}"
+        );
+        if error_code(&payload) == "ValidationException" {
+            assert!(
+                !text(&payload, "reason").is_empty(),
+                "case {case:?}: the modelled refusal declares its reason required, got {payload}"
+            );
+        } else {
+            assert_eq!(
+                text(&payload, "__type"),
+                SERIALIZATION_EXCEPTION,
+                "case {case:?}: a refusal is either the modelled one or the protocol's own, got \
+                 {payload}"
+            );
+        }
     }
 }
 

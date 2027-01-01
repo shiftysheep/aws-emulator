@@ -291,11 +291,17 @@ fn member_refusal(violations: &[Violation]) -> Option<Refused> {
 /// framework's own rendering this restates).
 ///
 /// Read BEFORE every wording the service states itself, because the layer that answers it is
-/// the one in front of them. `None` when no violation is an absent required member.
-fn absent_member_refusal(violations: &[Violation]) -> Option<Refused> {
+/// the one in front of them — except for a member whose own refusal AppSync WORDS ITSELF
+/// ([`enum_refusals::words`]): a value that member does not admit is stated in the service's
+/// voice whether the request carried the wrong one or none at all, so such a member is left to
+/// that sentence rather than stated here.
+///
+/// `None` when no violation is an absent required member this layer answers for.
+fn absent_member_refusal(operation: Option<&str>, violations: &[Violation]) -> Option<Refused> {
     let clauses: Vec<String> = violations
         .iter()
         .filter(|violation| matches!(violation.kind, ViolationKind::MissingRequiredMember))
+        .filter(|violation| !enum_refusals::words(operation, violation))
         .filter_map(::service_common::validation_message::valueless_clause)
         .collect();
     Some(Refused {
@@ -324,7 +330,9 @@ const AUTHORIZER_RESULT_TTL_MEMBER: &str = "authorizerResultTtlInSeconds";
 /// from the violation, so the bound stated is always the bound the model declares.
 ///
 /// `None` when no violation is that member's range, which leaves every other member to the
-/// sentence the rest of this file states for it.
+/// sentence the rest of this file states for it — the Event API's own configuration
+/// included, which states the validating layer's report instead
+/// ([`event_api_config_refusal`]) and is asked ahead of this.
 fn authorizer_ttl_refusal(violations: &[Violation]) -> Option<Refused> {
     violations.iter().find_map(|violation| {
         if violated_member(&violation.path) != AUTHORIZER_RESULT_TTL_MEMBER {
@@ -339,6 +347,80 @@ fn authorizer_ttl_refusal(violations: &[Violation]) -> Option<Refused> {
             code: BAD_REQUEST_CODE.to_string(),
             message: format!("Authorizer result TTL cannot be {crossed}"),
         })
+    })
+}
+
+/// The operations that carry an Event API's own CONFIGURATION to the request boundary: the
+/// two writes of an `Api` (`smithy_query(query="operation", operation="CreateApi,
+/// UpdateApi")`, each taking `eventConfig` -> `EventConfig` @required and validating the
+/// same shape).
+const EVENT_API_WRITES: &[&str] = &["CreateApi", "UpdateApi"];
+
+/// The member those two writes carry that configuration on, and the first segment of every
+/// path a violation inside it is reported at
+/// (`eventConfig.logConfig.logLevel`,
+/// `eventConfig.authProviders.1.member.lambdaAuthorizerConfig.authorizerResultTtlInSeconds`).
+const EVENT_CONFIG_MEMBER: &str = "eventConfig";
+
+/// Whether `violation` is a value the model rules out INSIDE an Event API's configuration,
+/// stated in the validating layer's voice: a value present in the request that is outside an
+/// enumerated type's value set or outside its member's declared `@range`.
+///
+/// An ABSENT required member of that configuration is NOT one of them: a request omitting a
+/// member of the input SHAPE is refused by the layer in front of this one, which states its
+/// own report over every absent member at once ([`absent_member_refusal`], read ahead of
+/// this), so this report never states a clause for that class.
+fn stated_config_violation(violation: &Violation) -> bool {
+    violation.path.split('.').next() == Some(EVENT_CONFIG_MEMBER)
+        && matches!(
+            violation.kind,
+            ViolationKind::EnumValue(_) | ViolationKind::MinValue(_) | ViolationKind::MaxValue(_)
+        )
+}
+
+/// The validating layer's own constraint REPORT for a value an Event API's CONFIGURATION
+/// carries that the model rules out, under that layer's code — the voice the `/v2/apis…`
+/// surface states a broken input constraint in.
+///
+/// That surface does not word these refusals itself: a value outside an enumerated type's
+/// value set anywhere in an `EventConfig` is already answered with the report
+/// ([`without_rejected_enum_values`]), and a value outside a member's declared `@range`
+/// inside it is answered the same way — naming the member PATH the walk reports, with the
+/// list index and the collection step that path carries for an element of a list of
+/// structures, and the bound the value crossed, with nothing of the submitted value. So a
+/// cached-result lifetime outside its window on THIS surface is the report rather than the
+/// sentence the v1 GraphQL writes state that limit in ([`authorizer_ttl_refusal`]), and the
+/// member the report names is the one provider of the list that carried it rather than the
+/// member name alone.
+///
+/// The clauses are recited in the order this service recites them, and each enumerated
+/// clause's permitted set in the order it recites that enum's values ([`recited`]); the
+/// clauses themselves, the envelope and the member paths are the framework's.
+///
+/// `None` for every other operation — the member is reached by no other — and for a
+/// refusal carrying no violation of a class this surface states the report for
+/// ([`stated_config_violation`]).
+fn event_api_config_refusal(operation: Option<&str>, violations: &[Violation]) -> Option<Refused> {
+    if !operation.is_some_and(|named| EVENT_API_WRITES.contains(&named)) {
+        return None;
+    }
+    let stated: Vec<Violation> = recited(violations)
+        .into_iter()
+        .filter(stated_config_violation)
+        .collect();
+    if stated.is_empty() {
+        return None;
+    }
+    // The value half is dropped from every clause through the tree's one statement of that
+    // rendering, rather than by spelling a clause here.
+    let report =
+        ::service_common::validation_message::aws_validation_refusal_withholding_violations(
+            &Refusal::Invalid(stated),
+            |_| true,
+        )?;
+    Some(Refused {
+        code: FRAMEWORK_REFUSAL_CODE.to_string(),
+        message: report.message,
     })
 }
 
@@ -420,14 +502,31 @@ const RECITED_AUTHENTICATION_TYPES: &[&str] = &[
 /// from here rather than from the declaration order.
 const RECITED_HANDLER_BEHAVIORS: &[&str] = &["DIRECT", "CODE"];
 
+/// The order this service recites the LEVELS an API's logging configuration captures at:
+/// the values of `EventLogLevel` (an Event API's `eventConfig.logConfig.logLevel`) and of
+/// `FieldLogLevel` (a GraphQL API's `logConfig.fieldLogLevel`), two enumerated types
+/// declaring the same five levels.
+///
+/// The SERVICE's order once more: both types declare `NONE`, `ERROR`, `ALL`, `INFO`,
+/// `DEBUG` (`smithy_query(query="shape", shape="EventLogLevel,FieldLogLevel")`), and a
+/// recorded refusal of a log level outside the set recites them in the order below — so the
+/// set a clause states is rendered from here and nothing of the declaration order reaches
+/// the wire. The two types are recited alike because a clause's set is matched by the
+/// VALUES it holds ([`recited_value_set`]): the service recites one set of levels one way,
+/// whichever member carried it.
+const RECITED_LOG_LEVELS: &[&str] = &["ALL", "ERROR", "INFO", "DEBUG", "NONE"];
+
 /// Every enumerated type whose permitted set this service recites in an order of its own,
 /// each as the WHOLE set in that order.
 ///
 /// A clause's set is matched to an entry by the values it holds rather than by the member
 /// it is stated at, because the violation carries the value set and not the shape that
 /// declared it; an enum absent from here keeps the order the model declares.
-const RECITED_VALUE_SETS: &[&[&str]] =
-    &[RECITED_AUTHENTICATION_TYPES, RECITED_HANDLER_BEHAVIORS];
+const RECITED_VALUE_SETS: &[&[&str]] = &[
+    RECITED_AUTHENTICATION_TYPES,
+    RECITED_HANDLER_BEHAVIORS,
+    RECITED_LOG_LEVELS,
+];
 
 /// The order this service traverses a structure's members in when it recites ONE clause
 /// per offending member.
@@ -983,11 +1082,17 @@ fn declared_form_refusal(violations: &[Violation]) -> Option<Refused> {
 ///   layer's own `ValidationException` with the constraint sentence naming that member
 ///   ([`absent_member_refusal`]), because a request omitting a member of the input SHAPE
 ///   never reaches the operation at all — which is why it is read ahead of every wording
-///   below;
+///   below; a member whose own refusal AppSync words itself ([`enum_refusals`]) is the one
+///   exception, because no value that member admits arrived either way;
 /// * a TAGGING `resourceArn` whose value cannot be a resource ARN at all is its
 ///   own `BadRequestException` with the service's sentence for a malformed ARN —
 ///   naming the vendor it expected when the value is an ARN of another one
 ///   ([`resource_arn_refusal`]) — the only client error its operations model;
+/// * a value the model rules out inside an Event API's own CONFIGURATION — outside an
+///   enumerated type's value set, or outside a member's declared `@range` — is the
+///   validating layer's own constraint report under that layer's code
+///   ([`event_api_config_refusal`]), which is the voice the `/v2/apis…` surface states a
+///   broken input constraint in;
 /// * a Lambda authorizer's cached-result lifetime outside its modelled window is
 ///   its own `BadRequestException` naming the lifetime and the bound the value
 ///   crossed ([`authorizer_ttl_refusal`]), which is the sentence the service states
@@ -996,8 +1101,9 @@ fn declared_form_refusal(violations: &[Violation]) -> Option<Refused> {
 ///   `BadRequestException` naming that member, and its range when it has one
 ///   ([`member_refusal`]); the framework's `ValidationException` is a shape no operation of
 ///   this service models;
-/// * a value outside an enumerated type's value set at a member whose refusal AppSync
-///   WORDS ITSELF is its own `BadRequestException` carrying that sentence
+/// * a value a member whose refusal AppSync WORDS ITSELF does not admit — outside an
+///   enumerated type's value set, or no value at all where the shape requires one — is its own
+///   `BadRequestException` carrying that sentence
 ///   ([`enum_refusals`]), which for a few members is the operation's own; the v1
 ///   data-plane operations that EVALUATE a definition or a template recite the value set
 ///   instead, under their own modelled client error ([`reported_enum_refusal`]); a
@@ -1045,8 +1151,9 @@ pub(crate) fn stated_refusal(
     maps: &HashMap<String, String>,
     grouped_map_values: &dyn Fn(&str) -> Option<String>,
 ) -> Option<Refused> {
-    absent_member_refusal(violations)
+    absent_member_refusal(operation, violations)
         .or_else(|| resource_arn_refusal(violations))
+        .or_else(|| event_api_config_refusal(operation, violations))
         .or_else(|| authorizer_ttl_refusal(violations))
         .or_else(|| member_refusal(violations))
         .or_else(|| format_refusal(operation, violations))
@@ -1480,6 +1587,68 @@ mod tests {
                     message: expected.to_string(),
                 }),
                 "case {case:?}: got {refused:?}"
+            );
+        }
+    }
+
+    /// RULE's edge: the layer's report states an Event API configuration's broken value set
+    /// and broken range on the two writes that carry that configuration — and nothing else:
+    /// an ABSENT required member of it keeps the sentence this service words itself, and a
+    /// refusal reaching the seam with no operation in hand keeps the wording the rest of
+    /// this file states.
+    #[test]
+    fn only_the_event_api_writes_state_a_configuration_value_in_the_layers_voice() {
+        let outside_the_range = vec![Violation {
+            path: "eventConfig.authProviders.1.member.lambdaAuthorizerConfig.\
+                   authorizerResultTtlInSeconds"
+                .to_string(),
+            kind: ViolationKind::MinValue("0".to_string()),
+            value: Some("-1".to_string()),
+            sensitive: false,
+        }];
+        for operation in EVENT_API_WRITES {
+            let refused = event_api_config_refusal(Some(operation), &outside_the_range);
+            assert_eq!(
+                refused,
+                Some(Refused {
+                    code: FRAMEWORK_REFUSAL_CODE.to_string(),
+                    message: "1 validation error detected: Value at \
+                              'eventConfig.authProviders.1.member.lambdaAuthorizerConfig.\
+                              authorizerResultTtlInSeconds' failed to satisfy constraint: \
+                              Member must have value greater than or equal to 0"
+                        .to_string(),
+                }),
+                "case {operation:?} with a lifetime below its window: got {refused:?}"
+            );
+        }
+
+        for (case, operation, violations) in [
+            (
+                "an absent required member of the configuration",
+                Some("CreateApi"),
+                vec![Violation {
+                    path: "eventConfig.authProviders".to_string(),
+                    kind: ViolationKind::MissingRequiredMember,
+                    value: None,
+                    sensitive: false,
+                }],
+            ),
+            (
+                "the same lifetime with no operation in hand",
+                None,
+                outside_the_range.clone(),
+            ),
+            (
+                "the same lifetime on a v1 GraphQL write",
+                Some("CreateGraphqlApi"),
+                outside_the_range.clone(),
+            ),
+        ] {
+            let refused = event_api_config_refusal(operation, &violations);
+            assert!(
+                refused.is_none(),
+                "case {case:?}: expected the wording the rest of this service states, got \
+                 {refused:?}"
             );
         }
     }

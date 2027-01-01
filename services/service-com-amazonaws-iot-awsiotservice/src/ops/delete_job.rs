@@ -265,6 +265,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         pending.remove_job_executions(&input.job_id);
         registry.remove(&input.job_id);
+        // A job whose rollout had not begun carries a parked rollout
+        // (`crate::state::job_scheduling`), and a rollout is owed only while the job it
+        // belongs to exists: the delete releases it with the job, so nothing is left behind
+        // for a window that will never open. The shared stores are released first, so the
+        // documented lock order is not crossed.
+        drop(pending);
+        drop(registry);
+        if let Some(state) = crate::state::service_state(&*self.engine) {
+            state.lock().release_job_rollout(&input.job_id);
+        }
         Ok(DeleteJobOutput {})
     }
 }

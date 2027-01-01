@@ -2,7 +2,11 @@
 
 //! @op CreateDocumentClassifier
 //!
-//! IMPLEMENTED. Mints the classifier's ARN, persists the whole submitted record in
+//! IMPLEMENTED. Decides whether IAM lets the caller hand Comprehend the
+//! `DataAccessRoleArn` it names ([`crate::service::pass_role`]), reads the training
+//! data the submitted `InputDataConfig` is required to name for its own data format
+//! and document type, then mints the classifier's ARN, persists the whole submitted
+//! record in
 //! [`crate::state`] as `SUBMITTED`, FITS the model on the labelled documents the
 //! training data holds, and lets the clock walk the classifier on from there
 //! ([`crate::state::DocumentClassifier::settle`]). A repeated `ClientRequestToken`
@@ -154,9 +158,9 @@ use std::time::{Duration, SystemTime};
 use crate::state::{
     document_classifier_arn, input_objects_within_bounds, parse_s3_uri, read_input_object,
     s3_client, ClassifierTrainingOutcome, DocumentClassifier, TrainedClassifier, TrainingBudget,
-    DEFAULT_CLASSIFIER_DATA_FORMAT, MAX_CLASSIFIER_FIT_OPERATIONS, MAX_CLASSIFIER_LABELS,
-    MAX_TEST_DOCUMENTS, MAX_TOTAL_INPUT_BYTES, MAX_TRAINING_DOCUMENTS, MULTI_LABEL_MODE,
-    TRAINING_TEST_SPLIT,
+    DEFAULT_CLASSIFIER_DATA_FORMAT, INVALID_INPUT_DATA_CONFIG, MAX_CLASSIFIER_FIT_OPERATIONS,
+    MAX_CLASSIFIER_LABELS, MAX_TEST_DOCUMENTS, MAX_TOTAL_INPUT_BYTES, MAX_TRAINING_DOCUMENTS,
+    MULTI_LABEL_MODE, TRAINING_TEST_SPLIT,
 };
 
 /// How long a creation waits for its training to fit and measure a model.
@@ -190,6 +194,12 @@ static TRAINING_PERMITS: ::tokio::sync::Semaphore =
 /// `DocumentClassifierInputDataConfig$LabelDelimiter`: "If you do not specify a
 /// delimiter, the default delimiter is the pipe character."
 const DEFAULT_LABEL_DELIMITER: &str = "|";
+
+/// The `DocumentType` value that asks for a NATIVE DOCUMENT model, from the enum the
+/// member targets (`DocumentClassifierDocumentTypeFormat`: `PLAIN_TEXT_DOCUMENT` |
+/// `SEMI_STRUCTURED_DOCUMENT`): "provide plain-text documents to create a plain-text
+/// model, and provide semi-structured documents to create a native document model".
+const NATIVE_DOCUMENT_TYPE: &str = "SEMI_STRUCTURED_DOCUMENT";
 
 /// One labelled training row: the labels it carries, and the document text.
 type LabelledDocument = (Vec<String>, String);
@@ -734,6 +744,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // Handing Comprehend the role `DataAccessRoleArn` names asks it to ACT AS that
+        // role while it reads the training documents, which is the IAM action
+        // `iam:PassRole` performed on the ROLE rather than any action this service
+        // publishes: a caller that may create a classifier but holds no such grant is
+        // refused with the AWS-common `AccessDeniedException` and NO classifier is created
+        // (`crate::service::pass_role`). Taken before anything is resolved or written, so
+        // a refused creation leaves the name free.
+        if let Some(refusal) = crate::service::pass_role::data_access_role_denial(
+            &*self.engine,
+            ctx,
+            &input.data_access_role_arn,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(refusal));
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateDocumentClassifierErrorModeled::InternalServerException(
                 InternalServerException {
@@ -791,38 +816,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // The training data the model documents as required for the data format the
-        // request asks for: `DataFormat` defaults to `COMPREHEND_CSV`, which "requires
-        // the S3Uri parameter in your request", while `AUGMENTED_MANIFEST` "requires
-        // the AugmentedManifests parameter in your request". A request naming neither
-        // points the training at nothing, which is the invalid request this operation
-        // models.
+        // The training data the model documents as required for the data format AND the
+        // document type the request asks for. `DataFormat` defaults to `COMPREHEND_CSV`,
+        // whose labelled documents are the two-column CSV at `S3Uri` ("this parameter is
+        // required if you set DataFormat to COMPREHEND_CSV"), while `AUGMENTED_MANIFEST`
+        // "requires the AugmentedManifests parameter in your request". A NATIVE DOCUMENT
+        // model — one whose `DocumentType` asks for semi-structured documents — is trained
+        // on the documents that CSV names as well, which `Documents` locates ("the S3 URI
+        // location of the training documents specified in the S3Uri CSV file"): the member
+        // "is required in a request to create a native document model". A request leaving
+        // out the member its own configuration requires points the training at nothing,
+        // which is the invalid request this operation models, so nothing is created.
         let data_format = input
             .input_data_config
             .data_format
             .clone()
             .unwrap_or_else(|| DEFAULT_CLASSIFIER_DATA_FORMAT.to_string());
-        let missing_member = match data_format.as_str() {
+        // Each arm answers the sentence the model states the requirement in, under the
+        // reason code Comprehend words an invalid input data configuration with, so the
+        // caller reads WHICH of its own choices asks for the member it left out.
+        let document_type = input.input_data_config.document_type.as_deref();
+        let missing_member: Option<String> = match data_format.as_str() {
             "AUGMENTED_MANIFEST" => input
                 .input_data_config
                 .augmented_manifests
                 .as_ref()
                 .is_none_or(|manifests| manifests.is_empty())
-                .then_some("AugmentedManifests"),
-            // `COMPREHEND_CSV`, and anything the enum gains later, is satisfied by an
-            // S3 location — either `S3Uri` or the native-document `Documents` block.
-            _ => (input.input_data_config.s3_uri.is_none()
-                && input.input_data_config.documents.is_none())
-            .then_some("S3Uri"),
+                .then(|| format!("AugmentedManifests is required when DataFormat is {data_format}")),
+            // `COMPREHEND_CSV`, and anything the enum gains later, is the labelled CSV at
+            // `S3Uri`, plus the documents it names for a native document model.
+            _ => input
+                .input_data_config
+                .s3_uri
+                .is_none()
+                .then(|| format!("S3Uri is required when DataFormat is {data_format}"))
+                .or_else(|| {
+                    (document_type == Some(NATIVE_DOCUMENT_TYPE)
+                        && input.input_data_config.documents.is_none())
+                    .then(|| {
+                        "Documents is required in a request to create a native document model"
+                            .to_string()
+                    })
+                }),
         };
-        if let Some(member) = missing_member {
+        if let Some(requirement) = missing_member {
             return Err(
                 CreateDocumentClassifierErrorModeled::InvalidRequestException(
                     InvalidRequestException {
-                        message: Some(format!(
-                            "InputDataConfig.{member} is required when DataFormat is \
-                             {data_format}."
-                        )),
+                        message: Some(format!("{INVALID_INPUT_DATA_CONFIG}: {requirement}")),
                         reason: None,
                         detail: None,
                     },

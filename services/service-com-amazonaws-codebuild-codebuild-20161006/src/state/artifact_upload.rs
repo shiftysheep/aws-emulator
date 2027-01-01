@@ -108,7 +108,10 @@ pub const NO_ARTIFACT_FILES_MESSAGE: &str = "No artifact files specified";
 
 /// What CodeBuild states when the artifact paths a buildspec names match nothing to
 /// upload at the build's destination.
-pub const NO_MATCHING_ARTIFACT_PATHS_MESSAGE: &str = "No matching artifact paths found";
+///
+/// Recorded behaviour, worded as the build's own agent writes it — a lower-case sentence,
+/// and fixed text: the patterns the caller declared are not quoted back.
+pub const NO_MATCHING_ARTIFACT_PATHS_MESSAGE: &str = "no matching artifact paths found";
 
 /// What is stated when the object store did not take an artifact object: the store's own
 /// answer, around the key it was asked to put.
@@ -339,7 +342,8 @@ pub(super) fn joined(parts: &[&str]) -> String {
 /// the directory itself is not part of the artifact, so the stored path is relative to it —
 /// and `discard-paths` stores every matched file at the root of the artifact under its own
 /// file name instead. A pattern that names a DIRECTORY of the tree takes every file under
-/// it, which is what `**/*` does for the whole tree.
+/// it, which is what `**/*` does for the whole tree. A file one of the declaration's
+/// `exclude-paths` patterns matches is left out of the artifact, whatever `files` named.
 #[must_use]
 pub fn declared_files(
     declaration: &ArtifactDeclaration,
@@ -371,28 +375,19 @@ pub fn declared_files_at_source(
 
 /// The files `declaration` names out of `produced`, each as the path it was produced at, the
 /// path it is stored under at the destination and its contents.
+///
+/// A file is named by the declaration when one of its `files` patterns matches it and NONE of
+/// its `exclude-paths` patterns does: the two members are matched against the same path — the
+/// one relative to the `base-directory`, resolved before anything is flattened — so an
+/// excluded file is no part of the artifact however `discard-paths` would have stored it.
 fn selection<'a>(
     declaration: &ArtifactDeclaration,
     produced: &'a [(String, String)],
 ) -> Vec<(&'a str, &'a str, &'a str)> {
-    let mut matchers = ::globset::GlobSetBuilder::new();
-    let mut directories: Vec<String> = Vec::new();
-    for pattern in &declaration.files {
-        let pattern = pattern.trim().trim_start_matches("./");
-        if pattern.is_empty() {
-            continue;
-        }
-        if let Ok(glob) = ::globset::GlobBuilder::new(pattern)
-            // `*` is one path segment's worth and `**` crosses segments, which is what
-            // makes `**/*` the whole tree and `dist/*` one directory of it.
-            .literal_separator(true)
-            .build()
-        {
-            matchers.add(glob);
-        }
-        directories.push(pattern.trim_end_matches('/').to_string());
-    }
-    let Ok(matchers) = matchers.build() else {
+    let Some(named) = PathPatterns::of(&declaration.files) else {
+        return Vec::new();
+    };
+    let Some(excluded) = PathPatterns::of(&declaration.exclude_paths) else {
         return Vec::new();
     };
     let base = declaration.base_directory.as_deref().unwrap_or_default();
@@ -408,11 +403,7 @@ fn selection<'a>(
                 None => continue,
             }
         };
-        let named = matchers.is_match(relative)
-            || directories
-                .iter()
-                .any(|directory| relative.starts_with(&format!("{directory}/")));
-        if !named {
+        if !named.matches(relative) || excluded.matches(relative) {
             continue;
         }
         let stored = if declaration.discard_paths {
@@ -423,6 +414,53 @@ fn selection<'a>(
         selected.push((path.as_str(), stored, contents.as_str()));
     }
     selected
+}
+
+/// One list of a buildspec's artifact PATH PATTERNS, as the question "does this path match
+/// any of them" — the reading both `files` and `exclude-paths` are matched by.
+struct PathPatterns {
+    /// The patterns as globs.
+    globs: ::globset::GlobSet,
+    /// The same patterns as the DIRECTORIES they may name: a pattern that names a directory
+    /// of the tree covers every file under it, which is what `**/*` does for the whole tree.
+    directories: Vec<String>,
+}
+
+impl PathPatterns {
+    /// Read `patterns`, or `None` where the set could not be built at all — a pattern this
+    /// matcher could not compile is left out of it, exactly as it was before.
+    fn of(patterns: &[String]) -> Option<Self> {
+        let mut matchers = ::globset::GlobSetBuilder::new();
+        let mut directories: Vec<String> = Vec::new();
+        for pattern in patterns {
+            let pattern = pattern.trim().trim_start_matches("./");
+            if pattern.is_empty() {
+                continue;
+            }
+            if let Ok(glob) = ::globset::GlobBuilder::new(pattern)
+                // `*` is one path segment's worth and `**` crosses segments, which is what
+                // makes `**/*` the whole tree and `dist/*` one directory of it.
+                .literal_separator(true)
+                .build()
+            {
+                matchers.add(glob);
+            }
+            directories.push(pattern.trim_end_matches('/').to_string());
+        }
+        Some(Self {
+            globs: matchers.build().ok()?,
+            directories,
+        })
+    }
+
+    /// Whether `relative` is one of the paths these patterns name.
+    fn matches(&self, relative: &str) -> bool {
+        self.globs.is_match(relative)
+            || self
+                .directories
+                .iter()
+                .any(|directory| relative.starts_with(&format!("{directory}/")))
+    }
 }
 
 /// What putting a build's output at its destination answered.

@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListMetricAttributionMetrics
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListMetricAttributionMetrics`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: reports the metrics the metric attribution the request names reports on, in
+//! the order the attribution holds them, one page of at most `maxResults` at a time.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListMetricAttributionMetrics::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A read: it reports what `CreateMetricAttribution` and `UpdateMetricAttribution` persisted and
+//! writes nothing. An ARN this service holds no attribution for resolves to nothing, which this
+//! operation answers with the one refusal class its model declares for a member it cannot use
+//! (`InvalidInputException`), and a `nextToken` this operation did not issue — or one naming a
+//! metric the attribution no longer reports on — is refused rather than read as "from the
+//! start".
 //!
 //! ## Shape of an operation
 //!
@@ -145,18 +145,89 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListMetricAttributionMetrics` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListMetricAttributionMetricsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListMetricAttributionMetrics"))
+        use crate::state::{decode_next_token, encode_next_token, page_size, take_page};
+
+        // `ctx` carries request metadata only: a listing reads what this store holds.
+        let _ = ctx;
+
+        // See `create_schema.rs`: this operation models no server-side error, so a
+        // stateless mount is reported through the scaffold channel.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "ListMetricAttributionMetrics",
+            ));
+        };
+        let page_size = page_size(input.max_results);
+        let arn = input.metric_attribution_arn.clone().unwrap_or_default();
+
+        // A `nextToken` carries the NAME of the last metric the previous page emitted, so this
+        // page resumes at the next one the attribution holds. A token this operation did not
+        // issue is refused rather than silently read as "from the start".
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => match decode_next_token(TOKEN_KIND, token) {
+                Some(name) => Some(name),
+                None => return Err(invalid_next_token()),
+            },
+        };
+
+        let store = state.lock();
+        let Some(record) = store.metric_attributions.get(&arn) else {
+            // The model declares no `ResourceNotFoundException` for this operation
+            // (`smithy_query(query="operation", operation="ListMetricAttributionMetrics")`), so
+            // an ARN addressing no attribution of this account is refused as the value it is —
+            // in the sentence every lookup of a metric attribution words the class with
+            // ([`crate::state::resource_not_found_message`]), so one ARN reads the same
+            // whichever operation looked it up.
+            return Err(
+                ListMetricAttributionMetricsErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(crate::state::resource_not_found_message(
+                            crate::state::MissingResource::MetricAttribution,
+                            &arn,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // Where this page starts: after the metric the cursor names. A cursor naming a metric
+        // the attribution no longer reports on — one a later update removed — resumes from
+        // nowhere, so it is refused as the stale token it is rather than answered with a page
+        // taken from the wrong place.
+        let start = match resume_after.as_deref() {
+            None => 0,
+            Some(name) => match record
+                .metrics
+                .iter()
+                .position(|metric| metric.metric_name == name)
+            {
+                Some(position) => position + 1,
+                None => return Err(invalid_next_token()),
+            },
+        };
+        let remaining: Vec<MetricAttribute> = record.metrics.iter().skip(start).cloned().collect();
+        let (metrics, next_token) = take_page(remaining, page_size, |metric| {
+            encode_next_token(TOKEN_KIND, &metric.metric_name)
+        });
+
+        Ok(ListMetricAttributionMetricsOutput {
+            metrics: Some(metrics),
+            next_token,
+        })
     }
+}
+
+/// The kind tag this operation's `nextToken` carries, so a token issued by another paginated
+/// operation is refused rather than resumed against the wrong collection.
+const TOKEN_KIND: &str = "metric-attribution-metrics";
+
+/// This operation's modelled `InvalidNextTokenException`, worded the way every paginated
+/// operation of this service words the class ([`crate::state::INVALID_NEXT_TOKEN_MESSAGE`]).
+fn invalid_next_token() -> ListMetricAttributionMetricsError {
+    ListMetricAttributionMetricsErrorModeled::InvalidNextTokenException(InvalidNextTokenException {
+        message: Some(crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string()),
+    })
+    .into()
 }

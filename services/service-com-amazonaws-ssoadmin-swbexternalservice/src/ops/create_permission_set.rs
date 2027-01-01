@@ -9,6 +9,12 @@
 //! `PermissionSetArn` and `CreatedDate` are server-generated here; everything else is
 //! the caller's input, persisted so `DescribePermissionSet` reads back the same values.
 //!
+//! `SessionDuration` is judged twice, both times on the REQUEST alone and before anything is
+//! resolved or stored: first its FORM, the ISO-8601 duration expression its member declares
+//! and the framework's validating walk cannot apply
+//! (`crate::service::declared_patterns`), and then the WINDOW the span it names has to fall
+//! in (`crate::state::session_duration_refusal`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -183,6 +189,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolves and the `CreatedDate` it stores are the same moment, so the new record
         // cannot be dated after the state it was created against.
         let now = ::std::time::SystemTime::now();
+        // The FORM of `SessionDuration`, held to the expression its member declares and the
+        // framework's validating walk cannot apply
+        // (`crate::service::declared_patterns::session_duration_form_refusal`). A value
+        // outside that expression is a REQUEST-validation refusal, so it is stated ahead of
+        // every rule this operation's own semantics state — the window the span falls in
+        // below, and the account-instance restriction the surface resolution asks.
+        if let Some(message) = crate::service::declared_patterns::session_duration_form_refusal(
+            input.session_duration.as_deref(),
+        ) {
+            return Err(CreatePermissionSetErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                    reason: None,
+                },
+            )
+            .into());
+        }
         // The caller-supplied `Tags` this create would attach, judged by the ONE validation
         // every write of this service that takes tags shares
         // (`crate::state::tag_list_refusal`, which states both questions it asks and where
@@ -237,6 +260,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         message: Some(message),
                         reason: None,
                     })
+                }
+                crate::state::PermissionSetSurfaceRefusal::Unauthorized(instance_arn) => {
+                    CreatePermissionSetErrorModeled::AccessDeniedException(
+                        AccessDeniedException {
+                            message: Some(crate::state::instance_access_denied_message(
+                                Self::NAME,
+                                &instance_arn,
+                            )),
+                            reason: None,
+                        },
+                    )
                 }
                 crate::state::PermissionSetSurfaceRefusal::NotFound(message) => {
                     CreatePermissionSetErrorModeled::ResourceNotFoundException(

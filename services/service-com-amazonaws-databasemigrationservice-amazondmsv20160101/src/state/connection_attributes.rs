@@ -18,10 +18,16 @@
 //! ([`super::endpoint_setting_catalog::endpoint_settings_schema`]) rather than written out a
 //! second time here.
 //!
-//! One setting has two spellings: the model and the settings report name it with a leading
-//! capital (`MySQLSettings$EventsPollInterval`), while the member's own doc writes it as the
-//! connection attribute a caller sends ("Example: `eventsPollInterval=5;`"). They are the
-//! same setting, so a name is matched against the published set WITHOUT regard to case.
+//! One setting has more than one spelling: the model and the settings report name it with a
+//! leading capital (`MySQLSettings$EventsPollInterval`), while the member's own doc writes it as
+//! the connection attribute a caller sends ("Example: `eventsPollInterval=5;`"). They are the
+//! same setting, so a name is matched against the published set by its LETTERS AND DIGITS alone.
+//!
+//! What an attribute is GIVEN is held to the same reading as the value of the same setting
+//! carried in the engine's settings structure ([`super::endpoint_setting_values`]): an
+//! attribute that names an enumerated setting carries one of the values that setting
+//! publishes, in any spelling of it, and a value none of them names is one the service will not
+//! accept.
 
 use super::endpoint_setting_catalog::endpoint_settings_schema;
 
@@ -51,15 +57,20 @@ pub fn endpoint_setting_names(engine_name: &str) -> Option<Vec<&'static str>> {
 /// leaves an empty entry, which names no attribute at all and carries nothing to refuse
 /// ("Example: `eventsPollInterval=5;`" writes one).
 pub fn connection_attribute_names(attributes: &str) -> impl Iterator<Item = &str> {
+    connection_attributes(attributes).map(|(name, _value)| name)
+}
+
+/// Each attribute an `ExtraConnectionAttributes` string carries as `(name, value)`, in the
+/// order the caller wrote them, where an entry carrying no equal sign names an attribute and
+/// gives it nothing.
+pub fn connection_attributes(attributes: &str) -> impl Iterator<Item = (&str, Option<&str>)> {
     attributes
         .split(';')
         .map(str::trim)
         .filter(|entry| !entry.is_empty())
-        .map(|entry| {
-            entry
-                .split_once('=')
-                .map_or(entry, |(name, _value)| name)
-                .trim()
+        .map(|entry| match entry.split_once('=') {
+            Some((name, value)) => (name.trim(), Some(value.trim())),
+            None => (entry, None),
         })
 }
 
@@ -73,14 +84,16 @@ pub fn unsupported_connection_attribute_message(name: &str) -> String {
     format!("Unsupported value '{name}' for extra connection attributes")
 }
 
-/// Refuse the first attribute of `attributes` whose name is not a setting `engine_name`
-/// publishes, in the order the caller wrote them, so the refusal names the first
-/// unsupported attribute the request carried.
+/// Refuse the first attribute of `attributes` the endpoint's engine will not take, in the
+/// order the caller wrote them: one whose NAME is not a setting `engine_name` publishes, or
+/// one GIVEN a value the setting it names does not admit
+/// ([`super::endpoint_setting_values::check_setting_value`]).
 ///
-/// The refusal is a parameter-value fault — HTTP 400 with the error code
+/// A refused name is a parameter-value fault — HTTP 400 with the error code
 /// `InvalidParameterValueException`, which this service's model declares for no operation —
 /// so it travels the handler's non-modelled refusal path
-/// ([`crate::scaffolded::Scaffolded::invalid_parameter_value`]).
+/// ([`crate::scaffolded::Scaffolded::invalid_parameter_value`]); a refused VALUE travels the
+/// same path under whichever code its class of setting is refused with.
 ///
 /// Generic over the operation's modelled error enum, so every operation that accepts an
 /// attribute bag calls it with its own error channel: the guard, and the wording, are
@@ -95,16 +108,20 @@ pub fn check_connection_attributes<E>(
     let Some(published) = endpoint_setting_names(engine_name) else {
         return Ok(());
     };
-    match connection_attribute_names(attributes).find(|name| {
-        !published
+    for (name, value) in connection_attributes(attributes) {
+        if !published
             .iter()
-            .any(|setting| setting.eq_ignore_ascii_case(name))
-    }) {
-        Some(name) => Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
-            unsupported_connection_attribute_message(name),
-        )),
-        None => Ok(()),
+            .any(|setting| super::names_one_thing(setting, name))
+        {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                unsupported_connection_attribute_message(name),
+            ));
+        }
+        if let Some(value) = value {
+            super::endpoint_setting_values::check_setting_value(engine_name, name, value)?;
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -211,6 +228,57 @@ mod tests {
                 Some(unsupported_connection_attribute_message(offending).as_str()),
                 "case {engine_name:?}/{attributes:?}: expected the unsupported-value sentence \
                  naming {offending:?}, got {refused:?}"
+            );
+        }
+    }
+
+    /// One row of the table below: an engine, an attribute bag, and the setting the refusal
+    /// names as `(structure, field)` — or `None` where the bag is accepted.
+    type ValueCase = (&'static str, &'static str, Option<(&'static str, &'static str)>);
+
+    #[test]
+    fn an_attribute_given_a_value_its_setting_does_not_admit_is_refused() {
+        // Each row gives an attribute that NAMES a setting its engine publishes a value set
+        // for, so only the value decides: one the set carries in some spelling is accepted,
+        // and one no member of the set names is refused in the endpoint-settings sentence.
+        let cases: &[ValueCase] = &[
+            (
+                "sqlserver",
+                "tlogAccessMode=PreferTlogBackup",
+                Some(("MicrosoftSQLServerSettings", "tlogAccessMode")),
+            ),
+            (
+                "kinesis",
+                "messageFormat=avro",
+                Some(("KinesisSettings", "messageFormat")),
+            ),
+            (
+                "postgres",
+                "pluginName=wal2json",
+                Some(("PostgreSQLSettings", "pluginName")),
+            ),
+            (
+                // The name as the MODEL spells it names the same setting, so the same value
+                // is refused under either spelling of the name.
+                "s3",
+                "EncodingType=plain-text",
+                Some(("S3Settings", "encodingType")),
+            ),
+            // A value the set carries, in each spelling DMS writes it in.
+            ("kinesis", "messageFormat=JSON_UNFORMATTED", None),
+            ("sqlserver", "tlogAccessMode=BackupOnly", None),
+            ("mongodb", "nestingLevel=ONE", None),
+            // A setting the model constrains to no set takes any value at all.
+            ("s3", "bucketName=whatever-the-caller-wrote", None),
+        ];
+        for (engine_name, attributes, offending) in cases {
+            let refused = refusal(engine_name, attributes);
+            let expected = offending.map(|(settings, field)| {
+                crate::state::endpoint_setting_value_message(settings, field)
+            });
+            assert_eq!(
+                refused, expected,
+                "case {engine_name:?}/{attributes:?}: expected {expected:?}, got {refused:?}"
             );
         }
     }

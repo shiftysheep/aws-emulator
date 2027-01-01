@@ -149,8 +149,8 @@ pub struct GetLogRecord<Eng> {
 }
 
 /// The refusal CloudWatch Logs answers a `logRecordPointer` it cannot READ — a pointer a
-/// client built itself, or one of this service's other opaque tokens: the service reports
-/// that it could not deserialize the token it was handed.
+/// client built itself, one cut short, or one of this service's other opaque tokens: the
+/// service reports that it could not deserialize the token it was handed.
 ///
 /// Fixed text for the class: it states the parameter fault and what about the value failed,
 /// and carries nothing of the value itself, so a pointer a client may have logged is not

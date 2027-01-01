@@ -60,16 +60,32 @@ const SUCCEEDED: &str = "SUCCEEDED";
 /// The terminal status a run the key stopped answering for reaches.
 const FAILED: &str = "FAILED";
 
-/// How long the definition below waits before it finishes, and a span past both that
-/// wait and the delay an outcome settles after: the window in which an execution is
-/// RUNNING with its outcome owed to the clock, which is when the key under it is moved.
-const WAIT_SECONDS: u64 = 1;
-const PAST_THE_WAIT: Duration =
-    PAST_THE_EXECUTION_DELAY.saturating_add(Duration::from_secs(WAIT_SECONDS));
+/// A span past the delay an execution's outcome settles after, for the one test below that
+/// reads a parent execution's own outcome rather than waiting for a condition to appear: its
+/// definition carries no `Wait` state at all ([`nested_start_definition`]), so what this bounds
+/// is the settle, with a second on top of it.
+const PAST_THE_WAIT: Duration = PAST_THE_EXECUTION_DELAY.saturating_add(Duration::from_secs(1));
 
-/// A definition that waits and then succeeds, so an execution of it is owed its outcome
-/// for long enough to move the key under it.
-const WAITING_DEFINITION: &str = r#"{"StartAt":"Pause","States":{"Pause":{"Type":"Wait","Seconds":1,"Next":"Done"},"Done":{"Type":"Pass","Result":{"msg":"hi"},"End":true}}}"#;
+/// How long an execution of [`waiting_definition`] is HELD before it finishes: the window in
+/// which such an execution is RUNNING with its outcome owed to the clock, which is when the key
+/// under it is moved.
+///
+/// GENEROUS next to the one call a row makes inside that window — a key disable, or a key policy
+/// put. What such a row is about is WHICH outcome the clock then makes due, never how fast the
+/// host serves that one call, so a machine busy enough to spend a second in it must still find
+/// the execution RUNNING when the call returns; a window as short as that call reads the outcome
+/// of a key that never stopped answering. Nothing sleeps for this span: the rows wait for the
+/// execution to LEAVE `RUNNING` ([`left_running`]).
+const WAIT_SECONDS: u64 = 5;
+
+/// A definition that waits [`WAIT_SECONDS`] and then succeeds, so an execution of it is owed its
+/// outcome for long enough to move the key under it. The span is that constant's, interpolated,
+/// so the two cannot drift apart.
+fn waiting_definition() -> String {
+    format!(
+        r#"{{"StartAt":"Pause","States":{{"Pause":{{"Type":"Wait","Seconds":{WAIT_SECONDS},"Next":"Done"}},"Done":{{"Type":"Pass","Result":{{"msg":"hi"}},"End":true}}}}}}"#
+    )
+}
 
 /// A definition whose one `Task` state starts an execution of `child_arn` — the nested
 /// workflow the fire-and-forget integration begins and does not wait for.
@@ -1049,7 +1065,7 @@ async fn an_execution_whose_key_stops_answering_when_its_outcome_is_due_fails() 
                     "CreateStateMachine",
                     &json!({
                         "name": format!("due-outcome-{index}"),
-                        "definition": WAITING_DEFINITION,
+                        "definition": waiting_definition(),
                         "roleArn": role_arn,
                         "encryptionConfiguration": customer_managed(&key),
                     }),

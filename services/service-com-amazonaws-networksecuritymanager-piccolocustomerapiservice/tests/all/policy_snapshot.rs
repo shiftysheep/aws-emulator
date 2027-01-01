@@ -791,10 +791,10 @@ async fn an_unknown_identifier_is_refused_and_snapshots_go_with_their_policy() {
     }
 }
 
-/// RULE: `clientToken` is `@idempotencyToken` — a retry with the same token answers with
-/// the first call's snapshot and freezes nothing a second time, while a request with no
-/// token, or with another token, is answered from the stored snapshot of that published
-/// version all the same.
+/// RULE: `clientToken` is `@idempotencyToken` — a retry with the same token AND the same
+/// parameters answers with the first call's snapshot and freezes nothing a second time,
+/// while a request with no token, or with another token, is answered from the stored
+/// snapshot of that published version all the same.
 #[tokio::test]
 async fn a_retried_client_token_answers_with_the_first_snapshot() {
     let emulator = Emulator::new();
@@ -829,12 +829,13 @@ async fn a_retried_client_token_answers_with_the_first_snapshot() {
         first.status, first.json
     );
 
-    // The rows differ along what the retry carries: the same token, no token at all, and a
-    // different token. Each answers with the one stored copy of version 1.
+    // The rows differ along what the retry carries: the same token with the same
+    // parameters, no token at all, and a different token. Each answers with the one stored
+    // copy of version 1.
     let rows: Vec<(&str, serde_json::Value)> = vec![
         (
             "the same clientToken",
-            serde_json::json!({ "clientToken": "token-one" }),
+            serde_json::json!({ "clientToken": "token-one", "tags": { "take": "first" } }),
         ),
         ("no clientToken", serde_json::json!({})),
         (
@@ -857,4 +858,18 @@ async fn a_retried_client_token_answers_with_the_first_snapshot() {
             );
         }
     }
+
+    // The same token carrying OTHER parameters is a different request, which the token
+    // cannot answer for (the comparison has its own suite in `client_token_reuse`).
+    let refused = emulator
+        .create_snapshot(
+            &policy_arn,
+            serde_json::json!({ "clientToken": "token-one", "tags": { "take": "second" } }),
+        )
+        .await;
+    assert_eq!(
+        refused.status, 400,
+        "case the same clientToken with other parameters: expected 400, got {} {:?}",
+        refused.status, refused.json
+    );
 }

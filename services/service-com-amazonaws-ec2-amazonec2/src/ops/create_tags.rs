@@ -12,6 +12,11 @@
 //! An id naming no resource this account holds is refused rather than silently accepted,
 //! and every id in the request is resolved BEFORE any tag is written.
 //!
+//! A tag whose `Value` member the request did not send at all is refused: the empty string is
+//! what "specify the parameter with no value" asks for, so a request that sends no parameter
+//! asked for nothing. And a key an instance that publishes its tags in its METADATA could not
+//! publish is refused for that instance ([`crate::state::instance_publishes_tags_in_metadata`]).
+//!
 //! AWS's reserved `aws:` tag namespace is refused to a CALLER and accepted from another
 //! emulated AWS service tagging what it provisioned on a caller's behalf
 //! ([`crate::state::is_cross_service_request`]), which is who sets those tags in AWS.
@@ -167,9 +172,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            deduplicate_ids, is_cross_service_request,
+            deduplicate_ids, instance_publishes_tags_in_metadata, is_cross_service_request,
             require_service_state, reserved_tag_prefix_message, stored_bytes_exhausted_message,
-            tag_bytes, tag_limit_exceeded_message, untaggable_resource_id, validate_tag_size,
+            tag_bytes, tag_key_is_publishable_in_instance_metadata,
+            tag_key_not_publishable_in_instance_metadata, tag_limit_exceeded_message,
+            untaggable_resource_id, validate_tag_size,
             MAX_RESOURCE_IDS,
             MAX_TAGS_PER_RESOURCE, RESERVED_TAG_PREFIX,
         };
@@ -224,6 +231,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     "Tag key '{key}' is given more than once; tag keys must be unique"
                 )));
             }
+            // "The value parameter is required, but if you don't want the tag to have a value,
+            // SPECIFY THE PARAMETER WITH NO VALUE, and we set the value to an empty string"
+            // (`$Tags`): the empty string is what a request ASKS FOR by sending the parameter
+            // without text, so a request that does not send the parameter at all has left out
+            // a member this operation requires — which is not the same request, and is refused
+            // rather than read as the empty value it never asked for. An ec2Query pair list
+            // carries a parameter whether or not it holds text, so the two are told apart by
+            // whether the member is there at all.
+            if tag.value.is_none() {
+                return Err(Scaffolded::invalid_parameter_value(
+                    "Tag value cannot be null. Use empty string instead.",
+                ));
+            }
             // A count cap is not a byte cap: without these a request could store
             // caller-chosen megabytes on each of the resources it names.
             validate_tag_size(&key, tag.value.as_deref().unwrap_or_default())?;
@@ -255,6 +275,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // whatever kind of resource each names.
         let mut added_bytes: usize = 0;
         for resource_id in &resource_ids {
+            // "Set to `enabled` to allow access to instance tags from the instance metadata"
+            // (`InstanceMetadataOptionsRequest$InstanceMetadataTags`): such an instance
+            // publishes each of its tag KEYS as a metadata path, so a key that service could
+            // not publish is a tag the instance cannot carry — asked through the one place
+            // this crate answers that question
+            // ([`tag_key_is_publishable_in_instance_metadata`]), of the instance's own stored
+            // option, and BEFORE any tag is written, so a request naming such a key leaves
+            // every resource it named untagged. A resource that is not an instance, and an
+            // instance with the option off, carries the same key as before.
+            if instance_publishes_tags_in_metadata(&store, resource_id) {
+                for (key, _) in &updates {
+                    if !tag_key_is_publishable_in_instance_metadata(key) {
+                        return Err(tag_key_not_publishable_in_instance_metadata(key));
+                    }
+                }
+            }
             let Some(tags) = store.resource_tags_mut(resource_id) else {
                 // The id names no resource this account holds: the refusal is the one the
                 // KIND the id names answers for a resource that does not exist.

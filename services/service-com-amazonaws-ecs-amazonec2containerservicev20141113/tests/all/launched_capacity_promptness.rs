@@ -6,11 +6,11 @@
 //!
 //! # The rule under test
 //!
-//! > The registration is the AGENT's, and the agent runs ON the machine: it registers the
-//! > instance once that machine is up. So the capacity is due no later than the instance's own
-//! > `pending` -> `running` move — a client that has seen Amazon EC2 report the instance
-//! > `running` already sees the cluster report it, `ACTIVE` and agent-connected, with no
-//! > further wait.
+//! > The registration is the AGENT's, and the agent runs ON the machine: it comes up with that
+//! > machine, so the capacity is owed by the LAUNCH that created it and never by a step of
+//! > Amazon ECS's own after it. A client that reads the cluster straight after `RunInstances`
+//! > answers already finds the host, and a client that has seen Amazon EC2 report the instance
+//! > `running` sees the cluster report it, `ACTIVE` and agent-connected, with no further wait.
 //!
 //! `RegisterContainerInstance` is "only used by the Amazon ECS agent", which "registers an EC2
 //! instance into the specified cluster", and "the EC2 launch type runs your tasks on Amazon
@@ -244,5 +244,43 @@ async fn a_launched_machine_is_the_cluster_s_capacity_as_soon_as_it_is_up() {
                 "case {case:?}: expected a container instance of {CLUSTER}, got {arn}"
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn a_launched_machine_is_the_cluster_s_capacity_from_the_launch_that_created_it() {
+    // The other end of the same rule: the registration is owed from the LAUNCH. The agent comes
+    // up WITH the machine it runs on, and Amazon ECS adds no step of its own after Amazon EC2's
+    // bring-up, so a client that reads the cluster straight after `RunInstances` answers —
+    // before Amazon EC2 has reported the machine `running` — already finds the host rather than
+    // polling for a registration Amazon ECS has nothing left to do for.
+    //
+    // The rows are this suite's own ([`ROWS`]): how many machines one launch brings up and which
+    // instance type they are. Nothing here waits at all — the read follows the launch with no
+    // poll between them — so what it proves is that the capacity is owed by the launch itself.
+    let router = emulator_with_ec2();
+    create_cluster(&router, CLUSTER, "setup").await;
+
+    let mut joined: BTreeSet<String> = BTreeSet::new();
+    for row in ROWS {
+        let case = row.case;
+        let subnet = network(&router, row).await;
+        let launched = launch(&router, row, &subnet).await;
+        joined.extend(launched.iter().cloned());
+
+        let reported = capacity(&router, case).await;
+        let registered: BTreeSet<String> = reported
+            .iter()
+            .filter(|instance| {
+                instance["status"].as_str() == Some(ACTIVE)
+                    && instance["agentConnected"].as_bool() == Some(true)
+            })
+            .filter_map(|instance| instance["ec2InstanceId"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(
+            registered, joined,
+            "case {case:?}: expected the cluster to report every machine the launch created as \
+             ACTIVE, agent-connected capacity on the first read after it, got {reported:?}"
+        );
     }
 }

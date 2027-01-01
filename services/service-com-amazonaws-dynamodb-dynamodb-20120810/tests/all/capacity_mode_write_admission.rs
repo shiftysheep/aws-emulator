@@ -36,7 +36,9 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use crate::emulator::{call, describe_when_active, error_code, message, ok, REGION};
+use crate::emulator::{
+    call, describe_when_active, error_code, message, ok, throttling_reasons, REGION,
+};
 
 /// One item's primary key, as the assertions compare keys.
 type Key = (String, String);
@@ -51,13 +53,11 @@ const MAX_BATCH_REQUESTS: usize = 25;
 /// Guide, "Read/write capacity mode").
 const BULK_PAYLOAD_BYTES: usize = 51_200;
 
-/// The sentence DynamoDB states where nothing was provisioned away and the service is
-/// scaling to meet the offered rate — what an on-demand table past the maximum in force
-/// for it answers.
-const CURRENT_CAPACITY_EXCEEDED: &str =
-    "Throughput exceeds the current capacity of your table or index. DynamoDB is \
-     automatically scaling your table or index so please try again shortly. If exceptions \
-     persist, check if you have a hot key.";
+/// The sentence a request past the maximum an on-demand resource CONFIGURES earns, carried by
+/// the modelled `ThrottlingException` — a maximum the caller set does not clear on a retry,
+/// which is what tells it apart from the scaling sentence a ceiling nobody configured earns.
+const ON_DEMAND_MAXIMUM_EXCEEDED: &str =
+    "Throughput exceeds the maximum OnDemandThroughput configured on table or index";
 
 /// How long a drain loop waits between attempts at a residue, and how many attempts it
 /// makes — the documented retry ("you can provide this value directly to a subsequent
@@ -394,14 +394,14 @@ async fn a_configured_on_demand_maximum_bounds_the_load_and_its_residue_drains()
         (status, error_code(&refused), message(&refused)),
         (
             400,
-            "ProvisionedThroughputExceededException".to_string(),
-            CURRENT_CAPACITY_EXCEEDED.to_string()
+            "ThrottlingException".to_string(),
+            ON_DEMAND_MAXIMUM_EXCEEDED.to_string()
         ),
-        "case {case:?}: a write past the maximum in force is refused with the scaling \
-         sentence, got {status} with {refused}"
+        "case {case:?}: a write past the maximum in force is refused with the sentence for a \
+         configured maximum, got {status} with {refused}"
     );
     assert_eq!(
-        refused["ThrottlingReasons"],
+        throttling_reasons("ThrottlingException", &refused),
         json!([{"reason": "TableWriteMaxOnDemandThroughputExceeded",
                 "resource": arn_of("OnDemandMaximum")}]),
         "case {case:?}: the refusal names the configured on-demand maximum and the table it \
@@ -560,11 +560,11 @@ async fn a_configured_on_demand_read_maximum_bounds_every_reader_while_no_maximu
                 (
                     error_code(body),
                     message(body),
-                    body["ThrottlingReasons"].clone()
+                    throttling_reasons("ThrottlingException", body)
                 ),
                 (
-                    "ProvisionedThroughputExceededException".to_string(),
-                    CURRENT_CAPACITY_EXCEEDED.to_string(),
+                    "ThrottlingException".to_string(),
+                    ON_DEMAND_MAXIMUM_EXCEEDED.to_string(),
                     json!([{"reason": "TableReadMaxOnDemandThroughputExceeded",
                             "resource": arn_of(name)}])
                 ),

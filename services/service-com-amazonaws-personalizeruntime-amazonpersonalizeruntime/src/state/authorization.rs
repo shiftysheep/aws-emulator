@@ -32,6 +32,13 @@
 //!    `Deny` wins, otherwise an `Allow` about the request grants it, and with neither the
 //!    request falls to IAM's default deny.
 //!
+//! WHICH resource that decision is taken against is a fact about the ACTION rather than about
+//! the request: an action published WITHOUT resource-level permissions addresses no resource
+//! of the service at all, so every request for it is judged on the action alone — against
+//! [`ANY_RESOURCE`], which a statement scoped to a specific ARN does not cover — and its
+//! refusal closes after the action instead of naming one
+//! ([`WITHOUT_RESOURCE_LEVEL_PERMISSIONS`]).
+//!
 //! WHO the caller is comes from the same source `sts:GetCallerIdentity` answers from — the
 //! STS session the request's access key id names, else the IAM user that owns the long-term
 //! key, else the account's own published credential — so the principal a refusal blames is
@@ -84,13 +91,36 @@ pub const ANY_RESOURCE: &str = "*";
 /// expired: that credential speaks for nobody, and the key it presented is not quoted back.
 const EXPIRED_CREDENTIAL_PRINCIPAL: &str = "an expired session credential";
 
+/// The operations of this service whose IAM action is published WITHOUT resource-level
+/// permissions, so a grant of one cannot be scoped to a resource.
+///
+/// An action a service publishes without them is performed on no resource of that service as
+/// far as IAM is concerned: the only resource element that covers such a request is the
+/// all-resources wildcard, so a statement scoped to a campaign or a recommender ARN states
+/// nothing about it and withholds it, and the refusal has no resource to name. That is
+/// exactly how AWS answers this action — the refusal it words for it closes after the action,
+/// where the refusals of the two sibling operations name the resource the request addressed —
+/// so which actions belong here is read off the action table the service publishes rather
+/// than guessed from the request's members, and an action absent from this list takes the
+/// resource the request names ([`action_resource`]).
+const WITHOUT_RESOURCE_LEVEL_PERMISSIONS: &[&str] = &["GetActionRecommendations"];
+
+/// Whether a grant of the action `operation` names may be scoped to a resource of this
+/// service — the fact that decides both which resource the request is judged against and
+/// whether its refusal names one. See [`WITHOUT_RESOURCE_LEVEL_PERMISSIONS`].
+fn has_resource_level_permissions(operation: &str) -> bool {
+    !WITHOUT_RESOURCE_LEVEL_PERMISSIONS.contains(&operation)
+}
+
 /// Whether the caller of this request may perform `operation` on the resources it names,
 /// and the sentence that says why not when it may not.
 ///
 /// `operation` is the operation's own name (`Self::NAME` in a handler), which names the IAM
 /// action `<signing name>:<operation>`. `resources` is every resource ARN the REQUEST names,
 /// in any order: all of them have to belong to the caller's account, and the one the ACTION
-/// is performed on is read out of them by resource type ([`action_resource`]). `None` when
+/// is performed on is read out of them by resource type ([`action_resource`]) when the action
+/// is one a grant can be scoped to a resource of at all
+/// ([`WITHOUT_RESOURCE_LEVEL_PERMISSIONS`]). `None` when
 /// the caller may make the call; otherwise the refusal's message, which the handler answers
 /// in HTTP 403 `AccessDeniedException`.
 ///
@@ -119,20 +149,21 @@ pub fn authorization_refusal<Eng: Send + Sync + 'static>(
         return Some(iam::not_authorized_to_access_resource(&caller.arn));
     }
     // The action this request asks for, under the namespace it was signed in, on the
-    // resource it is performed on.
+    // resource it is performed on — which an action published without resource-level
+    // permissions has none of, so such a request is judged on the action alone.
     let action = format!("{}:{operation}", ctx.identity().signing_name());
-    let resource = action_resource(resources);
+    let resource = has_resource_level_permissions(operation).then(|| action_resource(resources));
     // The principal spellings travel with the request because that is what a statement's
     // `Principal` element would be matched against; an identity-based document states no
     // such element, and this service publishes no resource-based policy, so the decision
     // below rests on the action and the resource.
-    let request = iam::Request::new(&action, resource, &caller.principals);
+    let request = iam::Request::new(&action, resource.unwrap_or(ANY_RESOURCE), &caller.principals);
     let identity_said = iam::identity_decision(&caller.documents, &request);
     // Taken FIRST, so an explicit `Deny` in a document that CAN be read refuses the request
     // whatever else the principal carries — including a grant this emulator cannot read,
     // which only lifts the DEFAULT deny of a request no readable statement allows.
     if identity_said == Decision::Denied {
-        return Some(iam::not_authorized_by_identity_policy(
+        return Some(identity_refusal(
             &caller.arn,
             &action,
             resource,
@@ -140,7 +171,7 @@ pub fn authorization_refusal<Eng: Send + Sync + 'static>(
         ));
     }
     if !(iam::is_allowed(identity_said, Decision::NotStated) || caller.identity_is_unbounded()) {
-        return Some(iam::not_authorized_by_identity_policy(
+        return Some(identity_refusal(
             &caller.arn,
             &action,
             resource,
@@ -159,25 +190,51 @@ pub fn authorization_refusal<Eng: Send + Sync + 'static>(
             Decision::Denied => iam::PERMISSIONS_BOUNDARY_EXPLICIT_DENY.to_string(),
             Decision::NotStated => iam::no_permissions_boundary_allows(&action),
         };
-        return Some(iam::not_authorized_by_identity_policy(
-            &caller.arn,
-            &action,
-            resource,
-            &reason,
-        ));
+        return Some(identity_refusal(&caller.arn, &action, resource, &reason));
     }
     None
+}
+
+/// The sentence a refusal of the identity-based decision states, worded for what the action
+/// is published with: the principal, the action, `reason` — which of IAM's rules withheld the
+/// grant — and, for an action a grant can be scoped to a resource of, the resource the
+/// request addressed.
+///
+/// `resource` is `None` for an action published without resource-level permissions
+/// ([`WITHOUT_RESOURCE_LEVEL_PERMISSIONS`]), where the request addresses no resource of this
+/// service and the sentence therefore closes after the action. Both wordings come from the
+/// one shared statement of this refusal's family
+/// ([`::service_common::iam_authorization::not_authorized_by_identity_policy`] and
+/// [`::service_common::iam_authorization::not_authorized_to_perform_action`]), so neither is
+/// spelled here.
+fn identity_refusal(
+    principal: &str,
+    action: &str,
+    resource: Option<&str>,
+    reason: &str,
+) -> String {
+    match resource {
+        Some(resource) => {
+            iam::not_authorized_by_identity_policy(principal, action, resource, reason)
+        }
+        None => format!(
+            "{} {reason}",
+            iam::not_authorized_to_perform_action(principal, action)
+        ),
+    }
 }
 
 /// The resource the ACTION is performed on, among the ARNs a request names: the campaign or
 /// recommender it recommends from.
 ///
-/// Every action of this service is published for those two resource types alone — a filter
-/// is a value the action READS, not a resource the action is performed on — so which ARN the
-/// decision is taken against is read out of the resource type each value claims
-/// ([`crate::state::ResourceKind`], the one place this crate spells those types). A request
-/// that names neither is judged against [`ANY_RESOURCE`], as IAM writes a request that
-/// addresses no resource of the service.
+/// An action of this service that supports resource-level permissions is published for those
+/// two resource types alone — a filter is a value the action READS, not a resource the action
+/// is performed on — so which ARN the decision is taken against is read out of the resource
+/// type each value claims ([`crate::state::ResourceKind`], the one place this crate spells
+/// those types). A request that names neither is judged against [`ANY_RESOURCE`], as IAM
+/// writes a request that addresses no resource of the service. An action published WITHOUT
+/// resource-level permissions is judged against no resource at all, so it is not asked here
+/// ([`WITHOUT_RESOURCE_LEVEL_PERMISSIONS`]).
 fn action_resource<'a>(resources: &'a [&'a str]) -> &'a str {
     let performed_on = [
         crate::state::ResourceKind::Campaign.as_str(),
@@ -462,6 +519,119 @@ mod tests {
         ];
         for (case, resources, expected) in rows {
             let actual = action_resource(&resources);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: whether a grant of an action can be scoped to a resource is a fact about the
+    /// ACTION, so an action published without resource-level permissions is judged against no
+    /// resource whatever ARNs the request names, and every other action against the campaign
+    /// or recommender it addresses.
+    ///
+    /// The rows span every operation this service binds
+    /// (`smithy_query(query="list_operations")`), each with a request that names a campaign,
+    /// one that names a recommender and one that names nothing, so the answer is shown to
+    /// depend on the action rather than on the request.
+    #[test]
+    fn the_resource_a_decision_is_taken_against_is_a_fact_about_the_action() {
+        let own = own_account();
+        let campaign = format!("arn:aws:personalize:us-east-1:{own}:campaign/c");
+        let recommender = format!("arn:aws:personalize:us-east-1:{own}:recommender/r");
+        // (the operation, whether a grant of its action can be scoped to a resource)
+        let rows: Vec<(&str, bool)> = vec![
+            ("GetRecommendations", true),
+            ("GetPersonalizedRanking", true),
+            ("GetActionRecommendations", false),
+        ];
+        for (operation, scoped) in rows {
+            let actual = has_resource_level_permissions(operation);
+            assert_eq!(
+                actual, scoped,
+                "case {operation:?}: expected resource-level permissions={scoped}, got {actual}"
+            );
+            for named in [vec![campaign.as_str()], vec![recommender.as_str()], vec![]] {
+                let judged_against = actual.then(|| action_resource(&named));
+                let expected = scoped.then(|| action_resource(&named));
+                assert_eq!(
+                    judged_against, expected,
+                    "case {operation:?} naming {named:?}: expected to be judged against \
+                     {expected:?}, got {judged_against:?}"
+                );
+                assert!(
+                    scoped || judged_against.is_none(),
+                    "case {operation:?} naming {named:?}: an action published without \
+                     resource-level permissions is judged against no resource, got \
+                     {judged_against:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: the refusal names the resource the request addressed only for an action a grant
+    /// can be scoped to a resource of; for one published without resource-level permissions
+    /// it closes after the action, and in both cases it ends with the rule that withheld the
+    /// grant.
+    #[test]
+    fn a_refusal_names_a_resource_only_where_a_grant_could_be_scoped_to_one() {
+        let principal = format!(
+            "arn:aws:sts::{}:assumed-role/inference-caller/session-1",
+            own_account()
+        );
+        let campaign = format!("arn:aws:personalize:us-east-1:{}:campaign/c", own_account());
+        let scoped_action = "personalize:GetRecommendations";
+        let unscoped_action = "personalize:GetActionRecommendations";
+        let scoped_default_deny = iam::no_identity_policy_allows(scoped_action);
+        let default_deny = iam::no_identity_policy_allows(unscoped_action);
+        // (case, the action, the resource the decision was taken against, the reason, the
+        // whole sentence)
+        let rows: Vec<(&str, &str, Option<&str>, &str, String)> = vec![
+            (
+                "an action with resource-level permissions, IAM's default deny",
+                scoped_action,
+                Some(campaign.as_str()),
+                &scoped_default_deny,
+                format!(
+                    "User: {principal} is not authorized to perform: {scoped_action} on \
+                     resource: {campaign} because no identity-based policy allows the \
+                     {scoped_action} action"
+                ),
+            ),
+            (
+                "an action with resource-level permissions addressing no resource",
+                scoped_action,
+                Some(ANY_RESOURCE),
+                iam::IDENTITY_POLICY_EXPLICIT_DENY,
+                format!(
+                    "User: {principal} is not authorized to perform: {scoped_action} on \
+                     resource: {ANY_RESOURCE} with an explicit deny in an identity-based policy"
+                ),
+            ),
+            (
+                "an action published without resource-level permissions",
+                unscoped_action,
+                None,
+                &default_deny,
+                format!(
+                    "User: {principal} is not authorized to perform: {unscoped_action} because \
+                     no identity-based policy allows the {unscoped_action} action"
+                ),
+            ),
+            (
+                "an action published without resource-level permissions, explicitly denied",
+                unscoped_action,
+                None,
+                iam::IDENTITY_POLICY_EXPLICIT_DENY,
+                format!(
+                    "User: {principal} is not authorized to perform: {unscoped_action} with an \
+                     explicit deny in an identity-based policy"
+                ),
+            ),
+        ];
+        for (case, action, resource, reason, expected) in rows {
+            let actual = identity_refusal(&principal, action, resource, reason);
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"

@@ -456,32 +456,52 @@ impl Observed {
 /// How an `unhealthy` verdict is REPORTED, given what its last failing check found and which
 /// FAMILY of load balancer makes the checks of the group the registration belongs to.
 ///
-/// What the target itself answered is the same finding whoever checked it (`TargetHealth$Reason`):
+/// A check that came back with an error or with an answer that is no response is the same finding
+/// whoever checked it — "the load balancer received an error while establishing a connection to
+/// the target or the target response was malformed" ([`UNHEALTHY_FAILED_CHECKS`],
+/// `TargetHealth$Reason`).
 ///
-/// * a check the target ANSWERED with a status its group's criterion rejects is the mismatch —
-///   "the health checks did not return an expected HTTP code" — described by the status that
-///   answer carried;
-/// * a check that came back with an error or with an answer that is no response is "the load
-///   balancer received an error while establishing a connection to the target or the target
-///   response was malformed" ([`UNHEALTHY_FAILED_CHECKS`]).
-///
-/// A check NOTHING answered is reported under the reason the family performing it publishes for
-/// such a check ([`unanswered_report`]), and so is a verdict whose failures are no longer known.
+/// The other two findings are worded as the family performing the checks publishes them: a check
+/// the target ANSWERED with a status its group's criterion rejects ([`mismatch_report`]), and a
+/// check NOTHING answered ([`unanswered_report`]) — which is also how a verdict whose failures are
+/// no longer known is reported.
 fn unhealthy_report(
     failure: Option<CheckFailure>,
     family: LoadBalancerFamily,
     http_check: bool,
 ) -> TargetHealth {
     match failure {
-        Some(CheckFailure::ResponseCode(status)) => TargetHealth {
-            state: Some(UNHEALTHY_STATE.to_string()),
-            reason: Some(RESPONSE_CODE_MISMATCH_REASON.to_string()),
-            description: Some(response_code_mismatch_description(status)),
-        },
+        Some(CheckFailure::ResponseCode(status)) => mismatch_report(family, status),
         Some(CheckFailure::Malformed) | Some(CheckFailure::Refused) => {
             reported(UNHEALTHY_FAILED_CHECKS)
         }
         Some(CheckFailure::Unanswered) | None => unanswered_report(family, http_check),
+    }
+}
+
+/// How a verdict reached by checks the target ANSWERED outside its group's success criterion is
+/// worded, which — like the verdict beside it ([`unanswered_report`]) — is the wording the family
+/// of load balancer performing those checks publishes for such a check.
+///
+/// An Application and a Gateway Load Balancer publish the answer itself: "`Target.Response
+/// CodeMismatch` - The health checks did not return an expected HTTP code"
+/// (`TargetHealth$Reason`), described by the status the target really returned
+/// ([`response_code_mismatch_description`]) — those families check over HTTP semantics, so the
+/// code an answer carried is a finding they report.
+///
+/// A NETWORK Load Balancer publishes neither that reason nor the timeout beside it: its own
+/// target-health reference carries one wording for every check that did not succeed —
+/// "`Target.FailedHealthChecks` - The load balancer received an error while establishing a
+/// connection to the target or the target response was malformed" ([`UNHEALTHY_FAILED_CHECKS`]) —
+/// which is the same reading [`unanswered_report`] makes of an unanswered check of such a group.
+fn mismatch_report(family: LoadBalancerFamily, status: u16) -> TargetHealth {
+    match family {
+        LoadBalancerFamily::Network => reported(UNHEALTHY_FAILED_CHECKS),
+        LoadBalancerFamily::Application | LoadBalancerFamily::Gateway => TargetHealth {
+            state: Some(UNHEALTHY_STATE.to_string()),
+            reason: Some(RESPONSE_CODE_MISMATCH_REASON.to_string()),
+            description: Some(response_code_mismatch_description(status)),
+        },
     }
 }
 
@@ -1251,6 +1271,39 @@ impl TargetGroupRecord {
             .retain(|_, target| target.draining_until.is_none());
     }
 
+    /// Whether anything routes to the Availability Zone this registration sits in: one the
+    /// load balancers forwarding to this group have ENABLED.
+    ///
+    /// `TargetHealth$Reason` words a registration nothing routes to as "`Target.NotInUse` - The
+    /// target group is not used by any load balancer or the target is in an Availability Zone
+    /// that is not enabled for its load balancer", and
+    /// `TargetDescription$AvailabilityZone` says what the member decides: "an Availability Zone
+    /// or `all`. This determines whether the target receives traffic from the load balancer
+    /// nodes in the specified Availability Zone or from all enabled Availability Zones for the
+    /// load balancer". A zone no load balancer of this group is attached to therefore has no
+    /// node to reach the target from, so the target is not health-checked at all and the read
+    /// reports the WIRING rather than a health ([`Self::health_of`]).
+    ///
+    /// `true` wherever the question is not decided, because a registration is not reported out
+    /// of use against something this store could not read:
+    ///
+    /// * a registration carrying NO zone — a target type whose targets are placed by their own
+    ///   resource, which names none of its own
+    ///   ([`TARGET_TYPES_PLACED_BY_THEIR_RESOURCE`]);
+    /// * one in every enabled zone at once ([`ALL_AVAILABILITY_ZONES`], the only value a
+    ///   `lambda` group's registration carries), which is what that value means;
+    /// * a group whose load balancers are attached to no zone this store holds
+    ///   ([`TargetGroupRecord::serving_zones`] empty), which names no zone to compare against.
+    pub fn serves_the_zone_of(&self, target: &RegisteredTarget) -> bool {
+        let Some(zone) = target.availability_zone.as_deref() else {
+            return true;
+        };
+        if zone == ALL_AVAILABILITY_ZONES || self.serving_zones.is_empty() {
+            return true;
+        }
+        self.serving_zones.iter().any(|enabled| enabled == zone)
+    }
+
     /// The health of one registered target, derived from what is stored plus the clock:
     /// a deregistering target is draining, a target group no load balancer forwards to
     /// has nothing checking its targets, a group whose health checks are off reports them
@@ -1264,6 +1317,14 @@ impl TargetGroupRecord {
             return reported(if now < due { DRAINING } else { UNUSED_NOT_REGISTERED });
         }
         if self.load_balancer_arns.is_empty() {
+            return reported(UNUSED_NOT_IN_USE);
+        }
+        if !self.serves_the_zone_of(target) {
+            // Nothing routes to the zone this registration sits in, so no load balancer node
+            // reaches it and none health-checks it: the same `unused` the reason above words,
+            // which the model gives both readings of ("the target group is not used by any
+            // load balancer OR the target is in an Availability Zone that is not enabled for
+            // its load balancer").
             return reported(UNUSED_NOT_IN_USE);
         }
         if !self.health_check.enabled {
@@ -1861,14 +1922,14 @@ mod tests {
         }
     }
 
-    /// RULE: an `unhealthy` verdict is WORDED by the condition its last failing check found —
-    /// an answer the group's criterion rejects as the model's response-code mismatch, described
-    /// by the status that answer carried, and an error or an answer that is no response as the
-    /// model's failed checks, whoever performed the check; while a check NOTHING answered is
-    /// worded as the FAMILY of load balancer performing it words such a check: the model's own
-    /// timeout for an Application and a Gateway Load Balancer — described by what that check IS,
-    /// a request for a path or a connection — and its failed checks for a Network Load Balancer,
-    /// whose own reference carries no timeout.
+    /// RULE: an `unhealthy` verdict is WORDED by the condition its last failing check found and by
+    /// the FAMILY of load balancer performing it — an error or an answer that is no response as the
+    /// model's failed checks, whoever performed the check; a check NOTHING answered and one the
+    /// target ANSWERED outside its group's criterion as that family words them: the model's own
+    /// timeout and response-code mismatch for an Application and a Gateway Load Balancer — the
+    /// timeout described by what that check IS, a request for a path or a connection, and the
+    /// mismatch by the status the answer carried — and its failed checks for a Network Load
+    /// Balancer, whose own reference carries neither of the two.
     ///
     /// The rows span every condition a check can fail on, each against every family that can be
     /// checking the group and each kind of probe it can be making, and the answered ones several
@@ -1888,8 +1949,8 @@ mod tests {
         // And each kind of probe it can be making: a request for a path, or a connection.
         for (probe, http_check) in [("an HTTP probe", true), ("a connection probe", false)] {
             for (checked_by, family) in families {
-                // A check the target ANSWERED: one reason, and a description naming that
-                // answer's own status, whichever family asked.
+                // A check the target ANSWERED: the reason the family publishes for it, described
+                // by that answer's own status wherever the family publishes the mismatch at all.
                 for status in [500_u16, 503, 404, 301] {
                     let report = unhealthy_report(
                         Some(CheckFailure::ResponseCode(status)),
@@ -1897,8 +1958,14 @@ mod tests {
                         http_check,
                     );
                     let described = response_code_mismatch_description(status);
-                    let expected =
-                        (UNHEALTHY_STATE, RESPONSE_CODE_MISMATCH_REASON, described.as_str());
+                    let expected = match family {
+                        LoadBalancerFamily::Network => (
+                            UNHEALTHY_FAILED_CHECKS.0,
+                            UNHEALTHY_FAILED_CHECKS.1,
+                            UNHEALTHY_FAILED_CHECKS.2,
+                        ),
+                        _ => (UNHEALTHY_STATE, RESPONSE_CODE_MISMATCH_REASON, described.as_str()),
+                    };
                     assert_eq!(
                         members(&report),
                         expected,

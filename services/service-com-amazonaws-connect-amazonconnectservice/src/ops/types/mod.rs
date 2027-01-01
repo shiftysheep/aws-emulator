@@ -210,9 +210,6 @@ pub mod get_prompt_file_types;
 pub mod get_task_template_types;
 pub mod get_test_case_execution_summary_types;
 pub mod get_traffic_distribution_types;
-// The granular access control of a security profile: hand-written because the WIRE carries a
-// sub-structure the on-disk model does not declare — see that module's own note.
-pub mod granular_access_control_wire;
 pub mod import_phone_number_types;
 pub mod import_workspace_media_types;
 pub mod list_agent_statuses_types;
@@ -322,6 +319,7 @@ pub mod search_resource_tags_types;
 pub mod search_routing_profiles_types;
 pub mod search_rules_types;
 pub mod search_security_profiles_types;
+pub mod search_task_templates_types;
 pub mod search_test_cases_types;
 pub mod search_user_hierarchy_groups_types;
 pub mod search_users_types;
@@ -831,8 +829,6 @@ pub use get_test_case_execution_summary_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_traffic_distribution_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
-pub use granular_access_control_wire::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use import_phone_number_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use import_workspace_media_types::*;
@@ -1050,6 +1046,8 @@ pub use search_routing_profiles_types::*;
 pub use search_rules_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use search_security_profiles_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use search_task_templates_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use search_test_cases_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

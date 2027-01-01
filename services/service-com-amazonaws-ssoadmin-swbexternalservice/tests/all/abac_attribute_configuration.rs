@@ -222,6 +222,21 @@ fn assert_not_found(label: &str, status: u16, body: &Value) {
     );
 }
 
+/// Assert `operation` answered `AccessDeniedException`, at the HTTP 400 this awsJson1_1
+/// service answers every refusal of a request with
+/// (`crate::scaffolded::modeled_error_status`).
+fn assert_access_denied(label: &str, status: u16, body: &Value) {
+    assert_eq!(
+        status, 400,
+        "case {label:?}: expected HTTP 400, got {status} {body}"
+    );
+    assert_eq!(
+        error_code(body),
+        "AccessDeniedException",
+        "case {label:?}: expected AccessDeniedException, got {body}"
+    );
+}
+
 /// RULE 2 and RULE 3, over the whole table: the lifecycle round-trips on an organization
 /// instance, and the configuration exists only between the create and the delete.
 #[tokio::test]
@@ -419,11 +434,12 @@ async fn the_surface_is_refused_on_an_account_instance() {
     );
 }
 
-/// RULE 3: an `InstanceArn` the account holds no instance under is a missing resource on
-/// every operation of the surface — the account-instance refusal belongs to a RESOLVED
-/// instance, so it is not the answer here.
+/// RULE 3: an `InstanceArn` the account holds no instance under is refused as an
+/// AUTHORIZATION outcome on every operation of the surface — the call is authorized against
+/// the instance before anything is looked up, and the account-instance refusal belongs to a
+/// RESOLVED instance, so neither of the others is the answer here.
 #[tokio::test]
-async fn an_unknown_instance_is_a_missing_resource() {
+async fn an_unknown_instance_is_an_authorization_refusal() {
     let (router, _instance_arn, _engine) = organization_router_with_engine();
     let case = &cases()[0];
     let requests: Vec<(&str, Value)> = vec![
@@ -440,7 +456,7 @@ async fn an_unknown_instance_is_a_missing_resource() {
     ];
     for (operation, body) in requests {
         let (status, body) = call(&router, operation, &body).await;
-        assert_not_found(&format!("unknown instance: {operation}"), status, &body);
+        assert_access_denied(&format!("unknown instance: {operation}"), status, &body);
     }
 }
 

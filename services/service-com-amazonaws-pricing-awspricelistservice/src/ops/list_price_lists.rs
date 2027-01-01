@@ -172,8 +172,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // AWS takes the authorization decision at the IAM layer, ahead of the service
+        // reading anything ([`crate::service::authorization`]).
+        crate::service::authorization::authorize(&*self.engine, ctx, Self::NAME)
+            .map_err(ListPriceListsErrorModeled::AccessDeniedException)?;
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListPriceListsErrorModeled::InternalErrorException(
                 InternalErrorException {

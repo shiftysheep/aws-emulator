@@ -692,17 +692,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map_err(lift)?
                 .write_admits(draw, now)
             {
-                return Err(
-                    TransactWriteItemsErrorModeled::ProvisionedThroughputExceededException(
-                        crate::state::throughput_exceeded(
-                            &crate::state::write_throttled_resource(
-                                &region, table_name, &throttle,
-                            ),
-                            &throttle,
-                        ),
-                    )
-                    .into(),
-                );
+                return Err(crate::state::throughput_exceeded(
+                    &crate::state::write_throttled_resource(&region, table_name, &throttle),
+                    &throttle,
+                )
+                .into_error(
+                    TransactWriteItemsErrorModeled::ProvisionedThroughputExceededException,
+                    TransactWriteItemsErrorModeled::ThrottlingException,
+                )
+                .into());
             }
         }
         // And beneath each table's own ceiling, the partition behind each partition key
@@ -726,19 +724,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map_err(lift)?
                 .key_write_admits(&partition, draw, now)
             {
-                return Err(
-                    TransactWriteItemsErrorModeled::ProvisionedThroughputExceededException(
-                        crate::state::throughput_exceeded(
-                            &crate::state::write_throttled_resource(
-                                &region,
-                                &table_name,
-                                &throttle,
-                            ),
-                            &throttle,
-                        ),
-                    )
-                    .into(),
-                );
+                return Err(crate::state::throughput_exceeded(
+                    &crate::state::write_throttled_resource(&region, &table_name, &throttle),
+                    &throttle,
+                )
+                .into_error(
+                    TransactWriteItemsErrorModeled::ProvisionedThroughputExceededException,
+                    TransactWriteItemsErrorModeled::ThrottlingException,
+                )
+                .into());
             }
         }
 
@@ -1809,9 +1803,17 @@ fn bind_element<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             table
                 .check_index_key_values_classified(&item, crate::state::IndexKeyWrite::Item)
                 .map_err(refused_key)?;
-            table
-                .check_vector_attributes(&item)
-                .map_err(refused_call)?;
+            // A vector the index over it cannot hold is a failure the action is found to
+            // have against the TABLE's own schema, so the transaction is cancelled with this
+            // action named in the reason list, carrying the sentence a cancellation reason
+            // states that refusal with
+            // ([`crate::state::VectorRefusalVoice::StatementParameter`]) — a `Put` carries
+            // the whole item, so the value refused is one the action supplied.
+            if let Some(refusal) = table.vector_write_refusal(&item) {
+                return Err(refused_element(
+                    refusal.stated(crate::state::VectorRefusalVoice::StatementParameter),
+                ));
+            }
             Prepared {
                 key: table.key_of_transact_item(&item).map_err(refused_key)?,
                 addressed: item.clone(),
@@ -2038,9 +2040,17 @@ fn resolve_element(
             table
                 .check_index_key_values_classified(&item, crate::state::IndexKeyWrite::Update)
                 .map_err(refused_key)?;
-            table
-                .check_vector_attributes(&item)
-                .map_err(refused_call)?;
+            // The same cancellation for the vector rule, in the voice the value it refused
+            // came in: a vector this action SPELLED is refused as the parameter it was sent
+            // as, and one the update computed from what the item held breaks the index's
+            // schema ([`crate::state::VectorWriteRefusal::voice_of_update`]).
+            if let Some(refusal) = table.vector_write_refusal(&item) {
+                let voice = refusal.voice_of_update(
+                    &applied,
+                    crate::state::VectorRefusalVoice::StatementParameter,
+                );
+                return Err(refused_element(refusal.stated(voice)));
+            }
             // An update that wrote nothing into a key that holds no item adds no
             // item, exactly as the single-item `UpdateItem` of the same
             // expression does: what the key holds afterwards is what one of the

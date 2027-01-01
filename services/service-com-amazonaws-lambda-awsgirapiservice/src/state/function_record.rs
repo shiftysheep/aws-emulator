@@ -51,9 +51,10 @@ use super::{
     S3_OBJECT_STORAGE_MODE_REFERENCE, SNAP_START_APPLY_ON_NONE,
     SNAP_START_APPLY_ON_PUBLISHED_VERSIONS, SNAP_START_OPTIMIZATION_STATUS_OFF,
     SNAP_START_OPTIMIZATION_STATUS_ON, STATE_ACTIVE, STATE_ACTIVE_NON_INVOCABLE, STATE_DELETING,
-    STATE_PENDING, STATE_REASON_CODE_CREATING,
+    STATE_PENDING, STATE_REASON_CODE_CREATING, STATE_REASON_CODE_RESTORING,
     STATE_REASON_CODE_DRAINING_DURABLE_EXECUTIONS, STATE_REASON_CREATING,
     STATE_REASON_DRAINING_DURABLE_EXECUTIONS, STATE_REASON_RELEASING_MANAGED_INSTANCES,
+    STATE_REASON_RESTORING,
     FUNCTION_TEARDOWN_DELAY, UPDATE_DELAY,
     VERSION_LATEST, VERSION_LATEST_PUBLISHED,
 };
@@ -605,11 +606,20 @@ impl FunctionRecord {
         // and the version reports that creation until the clock makes it due
         // ([`FunctionVersionRecord::creating_due`]). A version of a function Lambda places on
         // its own fleet has nothing to be taken on by: it froze a configuration of compute
-        // Lambda already provisioned, so it is created with no such span at all.
-        let creating_due = crate::state::runs_on_managed_instances(
+        // Lambda already provisioned, so it is created with no such span at all — unless the
+        // PACKAGE it froze is one the function has only just been given and is still being
+        // brought up ([`Self::code_deployment_in_flight`]): such a version is created out of a
+        // deployment that is not in place yet, so its own creation finishes when that
+        // deployment does and it reports its creation until then.
+        let creating_due = if crate::state::runs_on_managed_instances(
             config.capacity_provider_config.as_ref(),
-        )
-        .then(|| now + crate::state::ACTIVATION_DELAY);
+        ) {
+            Some(now + crate::state::ACTIVATION_DELAY)
+        } else if self.code_deployment_in_flight() {
+            self.last_update_due
+        } else {
+            None
+        };
         self.versions.insert(
             version,
             FunctionVersionRecord {
@@ -641,6 +651,24 @@ impl FunctionRecord {
     #[must_use]
     pub fn update_in_progress(&self) -> bool {
         self.last_update_due.is_some()
+    }
+
+    /// Whether a DEPLOYMENT PACKAGE this function has been given is still being put in place —
+    /// the half of that same window a code update opens, as against a configuration change.
+    ///
+    /// Replacing a package leaves the deployment it replaced serving until the clock makes the
+    /// change due ([`Self::serving_code`]), so holding that deployment IS the statement that a
+    /// new package is still being brought up. It is what the function REPORTS for the window
+    /// ([`Self::reported_state`]); it refuses nothing, because "During this time, you can't
+    /// modify the function, but you can still invoke it" — the modification is refused by the
+    /// update window above, and an invocation inside the window is served
+    /// ([`Self::serving_code_of`]).
+    ///
+    /// Read it only after [`Self::materialize`], so a package the clock has already brought up
+    /// is not reported as still arriving.
+    #[must_use]
+    pub fn code_deployment_in_flight(&self) -> bool {
+        self.serving_code.is_some()
     }
 
     /// Queue one asynchronous invocation of `version` carrying `payload`, accepted at
@@ -746,6 +774,15 @@ impl FunctionRecord {
     /// not settled yet: a function still being provisioned is [`STATE_PENDING`] whatever
     /// it will be invocable as.
     ///
+    /// A configuration whose DEPLOYMENT PACKAGE is still being put in place has not settled
+    /// either: the function has been given a package it is not yet running, so it reports
+    /// [`STATE_PENDING`] with [`STATE_REASON_RESTORING`] for the window the change opened
+    /// ([`Self::code_deployment_in_flight`]) and settles back when the clock makes the change
+    /// due. It is the UNPUBLISHED configuration that is being replaced, so that is the
+    /// configuration reporting it, beside a version whose own creation the same window still
+    /// owes ([`Self::version_being_created`]) — a version published before it froze its own
+    /// package and reports the state of that one.
+    ///
     /// `version` is read through [`Self::resolved_version`], so an alias reports the state
     /// of the version it invokes.
     ///
@@ -760,13 +797,34 @@ impl FunctionRecord {
         if let Some(lifecycle) = self.version_lifecycle(version) {
             return lifecycle.state().to_string();
         }
+        let addresses_latest = self.resolved_version(version).as_deref() == Some(VERSION_LATEST);
+        if self.code_deployment_in_flight()
+            && (addresses_latest || self.version_being_created(version))
+        {
+            return STATE_PENDING.to_string();
+        }
         if self.state == STATE_ACTIVE
-            && self.resolved_version(version).as_deref() == Some(VERSION_LATEST)
+            && addresses_latest
             && configured_capacity_provider(&self.config).is_some()
         {
             return STATE_ACTIVE_NON_INVOCABLE.to_string();
         }
         self.state.clone()
+    }
+
+    /// The `(StateReason, StateReasonCode)` the qualifier `version` reports while a DEPLOYMENT
+    /// PACKAGE it has been given is still being put in place, and `None` for every qualifier
+    /// that is not in that window.
+    ///
+    /// It is the pair the model's `StateReasonCode` declares for that phase
+    /// ([`STATE_REASON_CODE_RESTORING`]), reported for exactly the configuration
+    /// [`Self::reported_state`] reports [`STATE_PENDING`] for on the same ground, so the state
+    /// and the reason beside it always name one phase.
+    #[must_use]
+    pub fn restoring_reason(&self, version: &str) -> Option<(&'static str, &'static str)> {
+        (self.code_deployment_in_flight()
+            && self.resolved_version(version).as_deref() == Some(VERSION_LATEST))
+        .then_some((STATE_REASON_RESTORING, STATE_REASON_CODE_RESTORING))
     }
 
     /// The lifecycle the qualifier `version` names carries of its OWN, and `None` for one whose
@@ -785,7 +843,7 @@ impl FunctionRecord {
     }
 
     /// Whether the qualifier `version` names a published version whose own CREATION is still
-    /// what it reports — the span the publish that minted a MANAGED INSTANCES version opened
+    /// what it reports — the span the publish that minted it opened
     /// ([`FunctionVersionRecord::creating_due`]).
     ///
     /// `version` is read through [`Self::resolved_version`], so an alias answers for the
@@ -1304,6 +1362,13 @@ impl FunctionRecord {
         // and reports the settled status rather than the in-flight one.
         let last_update_status = if version == VERSION_LATEST {
             self.last_update_status.clone()
+        } else if self.version_being_created(version) {
+            // A version whose own creation has not finished has had no update performed on it
+            // at all — it is not yet the thing an update could have been applied to — so it
+            // reports no status rather than one of a function-level update it was not part of.
+            // This is the same reading creation itself gets ("This is first set to Successful
+            // after function creation completes").
+            None
         } else {
             self.last_update_status.as_ref().map(|status| {
                 if status == LAST_UPDATE_STATUS_IN_PROGRESS {
@@ -1397,9 +1462,10 @@ impl FunctionRecord {
             // And the reason beside it: the version's own where its lifecycle states one — a
             // SnapStart version whose snapshot failed reports the failure of the function's
             // initialization ([`crate::state::VersionLifecycle::state_reason`]) — then the
-            // CREATION of a version a publish has just minted on a capacity provider's
-            // managed instances, for the span the clock owes it
-            // ([`FunctionVersionRecord::creating_due`]), and the function's otherwise.
+            // CREATION of a version a publish has just minted, for the span the clock owes it
+            // ([`FunctionVersionRecord::creating_due`]), then the DEPLOYMENT PACKAGE the
+            // unpublished configuration is still being given
+            // ([`FunctionRecord::code_deployment_in_flight`]), and the function's otherwise.
             state_reason: self
                 .version_lifecycle(version)
                 .and_then(crate::state::VersionLifecycle::state_reason)
@@ -1408,6 +1474,7 @@ impl FunctionRecord {
                     self.version_being_created(version)
                         .then(|| STATE_REASON_CREATING.to_string())
                 })
+                .or_else(|| self.restoring_reason(version).map(|(reason, _)| reason.to_string()))
                 .or_else(|| self.state_reason.clone()),
             state_reason_code: self
                 .version_lifecycle(version)
@@ -1417,6 +1484,7 @@ impl FunctionRecord {
                     self.version_being_created(version)
                         .then(|| STATE_REASON_CODE_CREATING.to_string())
                 })
+                .or_else(|| self.restoring_reason(version).map(|(_, code)| code.to_string()))
                 .or_else(|| self.state_reason_code.clone()),
             last_update_status,
             last_update_status_reason: update_in_flight

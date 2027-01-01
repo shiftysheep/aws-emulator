@@ -30,8 +30,10 @@
 //! same for every environment of one emulator, because one web server address is one
 //! emulator endpoint — so the environment a command runs against is the one that MINTED the
 //! presented token ([`crate::state::ComAmazonawsMwaaAmazonmwaaState::environment_for_cli_token`]).
-//! A request presenting no bearer credential is answered `401` with the challenge, and one
-//! presenting a token no stored environment minted `403`: neither reaches a command.
+//! A request presenting no bearer credential is answered `401` with the challenge
+//! ([`unauthenticated`], which is also why the operation is resolved only for a request that
+//! PRESENTS one — [`claims_credentialed_request`]), and one presenting a token no stored
+//! environment minted `403`: neither reaches a command.
 //!
 //! The command itself is read and answered by [`crate::state::airflow_cli`], against that
 //! environment's own stored Apache Airflow metadata.
@@ -86,6 +88,35 @@ pub fn claims_parts(parts: &::http::request::Parts) -> bool {
 pub fn claims_request(req: &RtRequest) -> bool {
     serves_path(&request_path(req.uri()))
 }
+
+/// Whether this request PRESENTS a bearer credential beside addressing this endpoint — the
+/// condition the one operation serving it is RESOLVED under, so nothing of this endpoint is
+/// reached by an anonymous caller.
+///
+/// The credential is the whole of what identifies the environment here, so a request carrying
+/// none has nothing to serve: it is answered `401` with the challenge
+/// ([`unauthenticated`], from the seam the service reaches for a request it named no operation
+/// for) rather than served. Presenting one is NOT sufficient: the token is then resolved
+/// against the tokens the environments of this emulator minted, and anything else is answered
+/// `403` ([`serve`]).
+pub fn claims_credentialed_request(req: &RtRequest) -> bool {
+    claims_request(req) && presented_token(req.headers().get("authorization")).is_some()
+}
+
+/// The answer a request to this endpoint presenting NO credential earns: this endpoint's own
+/// `401` and its challenge, rendered the way every other answer of it is.
+///
+/// Served from the seam the framework reaches for a request this service claimed and named no
+/// operation for, which is where a credential-less request to this path lands
+/// ([`claims_credentialed_request`]).
+pub fn unauthenticated() -> RtResponse {
+    rendered(Answer::unauthenticated(UNAUTHENTICATED_MESSAGE))
+}
+
+/// Why such a request is refused: the credential this endpoint authenticates with and how it
+/// is presented.
+const UNAUTHENTICATED_MESSAGE: &str = "an Apache Airflow CLI command is authenticated by the \
+     token CreateCliToken mints, presented as a bearer credential";
 
 /// Whether `path` addresses this endpoint: [`CLI_PATH`], with or without a trailing `/`.
 fn serves_path(path: &str) -> bool {
@@ -200,10 +231,7 @@ fn serve<Eng: Send + Sync + 'static>(engine: &Eng, req: &RtRequest) -> Answer {
         );
     }
     let Some(presented) = presented_token(req.headers().get("authorization")) else {
-        return Answer::unauthenticated(
-            "an Apache Airflow CLI command is authenticated by the token CreateCliToken \
-             mints, presented as a bearer credential",
-        );
+        return Answer::unauthenticated(UNAUTHENTICATED_MESSAGE);
     };
     let Some(state) = crate::state::service_state(engine) else {
         return Answer::refused(503, "the Amazon MWAA environment store is unavailable");

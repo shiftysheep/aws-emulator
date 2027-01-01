@@ -27,6 +27,7 @@
 //! table that broke.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use smithy_server_runtime::{
     EmbeddedEmulator, MultiServiceRouter, Operation, OperationContext, OperationError, Service,
@@ -37,21 +38,24 @@ use service_com_amazonaws_cloudwatchomni_cloudwatchomnifrontend as omni;
 use omni::ops::create_lookup::{CreateLookup, CreateLookupError};
 use omni::ops::get_lookup::{GetLookup, GetLookupError};
 use omni::ops::get_lookup_data::{GetLookupData, GetLookupDataError};
+use omni::ops::get_telemetry_query_results::GetTelemetryQueryResults;
 use omni::ops::start_telemetry_query::{StartTelemetryQuery, StartTelemetryQueryError};
 use omni::ops::start_telemetry_query_session::{
     StartTelemetryQuerySession, StartTelemetryQuerySessionError,
 };
 use omni::ops::types::{
     CreateLookupInput, CreateLookupOutput, GetLookupDataInput, GetLookupDataOutput, GetLookupInput,
-    GetLookupOutput, StartTelemetryQueryInput, StartTelemetryQuerySessionInput, UpdateLookupInput,
-    UpdateLookupOutput,
+    GetLookupOutput, GetTelemetryQueryResultsInput, StartTelemetryQueryInput,
+    StartTelemetryQuerySessionInput, UpdateLookupInput, UpdateLookupOutput,
 };
 use omni::ops::update_lookup::{UpdateLookup, UpdateLookupError, UpdateLookupErrorModeled};
 use omni::scaffolded::Scaffolded;
 use omni::state::{
     lookup_not_found_message, read_lookup_body, LOOKUP_IDENTIFIER_LENGTH,
-    LOOKUP_SOURCE_AT_MOST_ONE,
+    LOOKUP_SOURCE_AT_MOST_ONE, QUERY_STATUS_RUNNING,
 };
+
+use super::telemetry_query_execution::{SETTLE_DEADLINE, SETTLE_POLL_INTERVAL};
 
 /// The region the suite signs for.
 const REGION: &str = "us-west-2";
@@ -172,12 +176,18 @@ impl Omni {
             .map(|output| output.session_id)
     }
 
+    /// Submit `query_string` and wait until its run is no longer in flight, so the `queryId` it
+    /// answers names a query whose RESULTS a table's content can be replaced from.
+    ///
+    /// A query runs out of band of the submission that accepted it, so what this waits on is the
+    /// CONDITION — the record reporting a terminal status — polled until it holds or the
+    /// generous deadline below passes.
     async fn start_query(
         &self,
         session_id: &str,
         query_string: &str,
     ) -> Result<String, StartTelemetryQueryError> {
-        StartTelemetryQuery::new(Arc::clone(&self.engine))
+        let query_id = StartTelemetryQuery::new(Arc::clone(&self.engine))
             .handle(
                 StartTelemetryQueryInput {
                     query_string: query_string.to_string(),
@@ -186,7 +196,29 @@ impl Omni {
                 &self.ctx(),
             )
             .await
-            .map(|output| output.query_id)
+            .map(|output| output.query_id)?;
+        let deadline = Instant::now() + SETTLE_DEADLINE;
+        loop {
+            let read = GetTelemetryQueryResults::new(Arc::clone(&self.engine))
+                .handle(
+                    GetTelemetryQueryResultsInput {
+                        query_id: query_id.clone(),
+                        next_token: None,
+                        max_results: None,
+                    },
+                    &self.ctx(),
+                )
+                .await
+                .expect("the query the caller submitted is the caller's to read");
+            if read.status != QUERY_STATUS_RUNNING {
+                return Ok(query_id);
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the run of {query_id:?} never left {QUERY_STATUS_RUNNING:?}, got {read:?}"
+            );
+            ::tokio::time::sleep(SETTLE_POLL_INTERVAL).await;
+        }
     }
 
     /// Create a table under `name` from [`CREATED_FROM`] and hand back the id the backend

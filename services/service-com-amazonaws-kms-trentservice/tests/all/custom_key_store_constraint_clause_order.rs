@@ -98,32 +98,33 @@ async fn the_two_clauses_of_one_member_are_stated_in_that_members_order() {
     // (case, the operation, the request, the clauses in the order the refusal states them)
     let rows: Vec<(&str, &str, Value, Vec<String>)> = vec![
         (
-            "an empty new name: its floor, then the class",
+            "an empty new name: the class, then its floor",
             "UpdateCustomKeyStore",
             json!({"CustomKeyStoreId": STORE_ID, "NewCustomKeyStoreName": ""}),
             vec![
-                length_clause("", "newCustomKeyStoreName", "length greater than or equal to 1"),
                 pattern_clause("", "newCustomKeyStoreName", NAME_CLASS),
+                length_clause("", "newCustomKeyStoreName", "length greater than or equal to 1"),
             ],
         ),
         (
-            // The CEILING of the same member leads the class as well, so the order is
+            // The CEILING of the same member follows the class as well, so the order is
             // the member's and not the bound's.
-            "a new name past its ceiling: its ceiling, then the class",
+            "a new name past its ceiling: the class, then its ceiling",
             "UpdateCustomKeyStore",
             json!({"CustomKeyStoreId": STORE_ID, "NewCustomKeyStoreName": &long_name}),
             vec![
+                pattern_clause(&long_name, "newCustomKeyStoreName", NAME_CLASS),
                 length_clause(
                     &long_name,
                     "newCustomKeyStoreName",
                     "length less than or equal to 256",
                 ),
-                pattern_clause(&long_name, "newCustomKeyStoreName", NAME_CLASS),
             ],
         ),
         (
             // The SAME shape at the OTHER operation and under the member name a create
-            // spells it: the order belongs to the member, not to one operation.
+            // spells it: the order belongs to the member, and both members of this shape
+            // state the class first.
             "an empty name a store is created under: the class, then its floor",
             "CreateCustomKeyStore",
             json!({"CustomKeyStoreName": ""}),
@@ -140,17 +141,17 @@ async fn the_two_clauses_of_one_member_are_stated_in_that_members_order() {
         ),
         (
             // A MODELLED expression rather than a published class, broken together with the
-            // member's floor.
-            "a cluster id under its floor: its floor, then the modelled expression",
+            // member's floor — which this member states BEHIND that expression.
+            "a cluster id under its floor: the modelled expression, then its floor",
             "UpdateCustomKeyStore",
             json!({"CustomKeyStoreId": STORE_ID, "CloudHsmClusterId": short_cluster}),
             vec![
+                pattern_clause(short_cluster, "cloudHsmClusterId", CLUSTER_EXPRESSION),
                 length_clause(
                     short_cluster,
                     "cloudHsmClusterId",
                     "length greater than or equal to 19",
                 ),
-                pattern_clause(short_cluster, "cloudHsmClusterId", CLUSTER_EXPRESSION),
             ],
         ),
         (
@@ -158,16 +159,17 @@ async fn the_two_clauses_of_one_member_are_stated_in_that_members_order() {
             "CreateCustomKeyStore",
             json!({"CustomKeyStoreName": "a key store", "CloudHsmClusterId": short_cluster}),
             vec![
+                pattern_clause(short_cluster, "cloudHsmClusterId", CLUSTER_EXPRESSION),
                 length_clause(
                     short_cluster,
                     "cloudHsmClusterId",
                     "length greater than or equal to 19",
                 ),
-                pattern_clause(short_cluster, "cloudHsmClusterId", CLUSTER_EXPRESSION),
             ],
         ),
         (
-            // The CEILING of the same member leads the expression as well.
+            // The CEILING of the same member, which it states AHEAD of that expression — the
+            // other side of this member's own order.
             "a cluster id past its ceiling: its ceiling, then the modelled expression",
             "UpdateCustomKeyStore",
             json!({"CustomKeyStoreId": STORE_ID, "CloudHsmClusterId": LONG_CLUSTER_ID}),
@@ -281,7 +283,7 @@ async fn each_members_clauses_keep_that_members_order() {
             "newCustomKeyStoreName",
             pattern_clause("", "newCustomKeyStoreName", NAME_CLASS),
             length_clause("", "newCustomKeyStoreName", "length greater than or equal to 1"),
-            true,
+            false,
         ),
         (
             "cloudHsmClusterId",
@@ -291,7 +293,7 @@ async fn each_members_clauses_keep_that_members_order() {
                 "cloudHsmClusterId",
                 "length greater than or equal to 19",
             ),
-            true,
+            false,
         ),
     ];
 

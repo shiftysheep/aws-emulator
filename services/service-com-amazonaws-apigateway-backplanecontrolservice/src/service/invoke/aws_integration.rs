@@ -153,7 +153,7 @@ use crate::ops::put_integration_response::is_static_mapping_value;
 use crate::ops::types::{GetIntegrationOutput, GetIntegrationResponseOutput};
 use crate::state::MethodEntry;
 
-use super::super::mapping_template::TemplateInputs;
+use super::super::mapping_template::{Overrides, StatedOverrides, TemplateInputs};
 use super::{
     default_integration_response, request_mapping, rendered_mapping_template, AnswerMapping,
     IntegrationAnswer, MethodRequest, RequestMapping, UnservedIntegration,
@@ -403,13 +403,14 @@ struct ObjectCall {
     key: String,
     action: ObjectAction,
     /// The body the integration request carries to the service, for the one object action
-    /// that writes one ([`integration_request_body`]): the bytes as they are SENT, so what
+    /// that writes one ([`integration_request`]): the bytes as they are SENT, so what
     /// the object is stored with and what a data trace reports are one value rather than two
     /// renderings of it. Empty for every action that addresses its object in the request
     /// line and carries no body.
     payload: Vec<u8>,
     /// The HEADERS the integration request carries, which are the ones this integration's
-    /// `requestParameters` map onto it ([`mapped_request_headers`]), resolved against this
+    /// `requestParameters` map onto it and its request template states onto it
+    /// ([`mapped_request_headers`]), resolved against this
     /// call. They travel to the service as they are: what each of them does to the call is
     /// whatever Amazon S3's own API binds to that header.
     headers: Vec<(String, String)>,
@@ -650,28 +651,39 @@ fn addressed_call(
 }
 
 /// `object` with the INTEGRATION REQUEST it carries to the service on it: the headers this
-/// integration maps onto that request, and the body it carries for the one object action
+/// integration states onto that request, and the body it carries for the one object action
 /// that WRITES one.
 ///
 /// The headers are every `integration.request.header.{name}` entry of the integration's own
-/// `requestParameters`, resolved against this call ([`mapped_request_headers`]) — they are
-/// headers of the integration REQUEST, so they travel whichever action it addresses, and what
-/// each of them does to the call is Amazon S3's own to decide.
+/// `requestParameters`, resolved against this call, with every header the request template
+/// stated applied over them ([`mapped_request_headers`]) — they are headers of the integration
+/// REQUEST, so they travel whichever action it addresses, and what each of them does to the
+/// call is Amazon S3's own to decide.
 ///
 /// A write sends what the integration request carries — the request template this call
 /// selects rendered, or the method request's own payload where no template maps it, in the
-/// form the integration's `contentHandling` names for it ([`integration_request_body`]) — so
+/// form the integration's `contentHandling` names for it ([`integration_request`]) — so
 /// the bytes the object is stored with are the bytes the integration request carried. Every
 /// other object action addresses its object in the request line and carries no body, so
-/// nothing is rendered for one.
+/// nothing is rendered for one, and a request nothing rendered states nothing of its own.
 fn carrying_integration_request(
     mut object: ObjectCall,
     integration: &GetIntegrationOutput,
     call: &MethodRequest,
 ) -> Result<ObjectCall, UnservedIntegration> {
-    object.headers = mapped_request_headers(integration, &call.inputs);
-    if object.action == ObjectAction::Put {
-        object.payload = integration_request_body(integration, call)?;
+    // Rendered FIRST where there is a body to render: what the template states about the
+    // headers of this very request is part of the rendering, so the headers are read after it.
+    let rendered = match object.action {
+        ObjectAction::Put => Some(integration_request(integration, call)?),
+        ObjectAction::Get | ObjectAction::Head | ObjectAction::Delete => None,
+    };
+    let stated = rendered
+        .as_ref()
+        .map(|rendered| rendered.stated.request.clone())
+        .unwrap_or_default();
+    object.headers = mapped_request_headers(integration, &call.inputs, &stated);
+    if let Some(rendered) = rendered {
+        object.payload = rendered.body;
     }
     Ok(object)
 }
@@ -1410,10 +1422,13 @@ pub(super) fn unassumable_role(reason: &str) -> UnservedIntegration {
     }
 }
 
-/// The body the integration request carries: the request template this call selects RENDERED,
-/// which is the text API Gateway sends the backend, or the method request's own payload where
-/// no template maps it and the `passthroughBehavior` lets it through — in the FORM the
-/// integration's `contentHandling` names for it.
+/// The INTEGRATION REQUEST this call carries: the body, and what the template that rendered it
+/// STATED about the request itself ([`RenderedRequest`]).
+///
+/// The body is the request template this call selects RENDERED, which is the text API Gateway
+/// sends the backend, or the method request's own payload where no template maps it and the
+/// `passthroughBehavior` lets it through — in the FORM the integration's `contentHandling`
+/// names for it.
 ///
 /// One reading for every service this module calls, because it is the one rule
 /// `Integration$requestTemplates`, `Integration$passthroughBehavior` and
@@ -1423,16 +1438,16 @@ pub(super) fn unassumable_role(reason: &str) -> UnservedIntegration {
 /// declares the request's media type binary renders that payload's base64 text — which is what
 /// carries a binary upload into the document an action's input is
 /// ([`super::content_handling::request_template_inputs`]).
-fn integration_request_body(
+fn integration_request(
     integration: &GetIntegrationOutput,
     call: &MethodRequest,
-) -> Result<Vec<u8>, UnservedIntegration> {
+) -> Result<RenderedRequest, UnservedIntegration> {
     let stated = integration.content_handling.as_deref();
-    // The body, and the conversion that body is still to be carried in: a request template
-    // reads and renders TEXT, so a stated conversion INTO the text form is performed over the
-    // payload the template READS and is not applied again to its rendering
-    // ([`super::content_handling`]).
-    let (body, carried_in) = match request_mapping(integration, call) {
+    // The body, the conversion that body is still to be carried in, and what the template
+    // STATED about the call: a request template reads and renders TEXT, so a stated conversion
+    // INTO the text form is performed over the payload the template READS and is not applied
+    // again to its rendering ([`super::content_handling`]).
+    let (body, carried_in, overridden) = match request_mapping(integration, call) {
         RequestMapping::Mapped(template) => {
             let inputs = super::content_handling::request_template_inputs(stated, call);
             let rendered = rendered_mapping_template(template, &inputs).map_err(|reason| {
@@ -1452,9 +1467,19 @@ fn integration_request_body(
             (
                 rendered.text.into_bytes(),
                 super::content_handling::after_a_request_template(stated),
+                StatedOverrides {
+                    request: rendered.request,
+                    response: rendered.response,
+                },
             )
         }
-        RequestMapping::PassedThrough => (call.inputs.payload.clone().unwrap_or_default(), stated),
+        // A call no template maps states nothing: an override is a statement a TEMPLATE makes,
+        // so a passed-through body carries none.
+        RequestMapping::PassedThrough => (
+            call.inputs.payload.clone().unwrap_or_default(),
+            stated,
+            StatedOverrides::default(),
+        ),
         RequestMapping::Unsupported => {
             return Err(UnservedIntegration {
                 refusal: UNSUPPORTED_MEDIA_TYPE,
@@ -1482,7 +1507,25 @@ fn integration_request_body(
         super::content_handling::THE_INTEGRATION_REQUEST,
     )?;
     bounded(body.len())?;
-    Ok(body)
+    Ok(RenderedRequest {
+        body,
+        stated: overridden,
+    })
+}
+
+/// The INTEGRATION REQUEST an `AWS` integration's own records produce for one call: the body it
+/// carries and what the request template that rendered it STATED about the call
+/// ([`StatedOverrides`]).
+///
+/// The two travel together because a template states both at once: the text it renders IS the
+/// body, and `$context.requestOverride.…` written in that same template states the parameters
+/// of the very request that body belongs to, so a reader of one is handed the other rather than
+/// rendering the template a second time to see it.
+pub(super) struct RenderedRequest {
+    /// The body the integration request carries to the service.
+    pub(super) body: Vec<u8>,
+    /// What the request template stated about this call, both sides of it.
+    pub(super) stated: StatedOverrides,
 }
 
 /// `Ok` while `bytes` is within what one integration answer may carry
@@ -2003,24 +2046,30 @@ fn named_header(headers: &BTreeMap<String, String>, name: &str) -> Option<String
         .map(|(_, value)| value.clone())
 }
 
-/// Every HEADER `integration`'s `requestParameters` map onto the INTEGRATION REQUEST,
-/// resolved against this call, by the name the mapping spells and in the order the mappings
-/// are keyed.
+/// Every HEADER the INTEGRATION REQUEST of this call carries, by the name it is stated under
+/// and in the order the mappings are keyed.
 ///
-/// `Integration$requestParameters`' key is "an integration request parameter name", and the
-/// `integration.request.header.{name}` form of it names a header the integration request
-/// CARRIES: every one of them travels to the backend, which is what makes the backend apply
-/// whatever its own API binds to that header. The value goes through [`mapped_value`], so a
-/// static value in single quotes and a method request parameter are resolved here exactly as
-/// they are for every other parameter of an integration request — and a mapping that resolves
-/// to nothing, or to the empty value, maps nothing, which is what an absent method request
-/// parameter means for every mapping of this data plane.
+/// Two records state one: `Integration$requestParameters`' key is "an integration request
+/// parameter name", and the `integration.request.header.{name}` form of it names a header the
+/// integration request CARRIES; and the REQUEST TEMPLATE that rendered this request's body may
+/// state one of its own (`$context.requestOverride.header.<name>`), which is final — it
+/// replaces what the mapping put under that name and carries a name nothing mapped on its own
+/// ([`Overrides::apply_to_headers`], the tree's one application of an override). Every one of
+/// them travels to the backend, which is what makes the backend apply whatever its own API
+/// binds to that header.
 ///
-/// Read in KEY order, so one stored configuration carries the same headers in the same order
-/// on every call it serves.
+/// A mapped value goes through [`mapped_value`], so a static value in single quotes and a
+/// method request parameter are resolved here exactly as they are for every other parameter of
+/// an integration request — and a mapping that resolves to nothing, or to the empty value, maps
+/// nothing, which is what an absent method request parameter means for every mapping of this
+/// data plane.
+///
+/// The mappings are read in KEY order, so one stored configuration carries the same headers in
+/// the same order on every call it serves.
 pub(super) fn mapped_request_headers(
     integration: &GetIntegrationOutput,
     inputs: &TemplateInputs,
+    overridden: &Overrides,
 ) -> Vec<(String, String)> {
     let mut mapped: Vec<(&String, &String)> = integration
         .request_parameters
@@ -2029,32 +2078,35 @@ pub(super) fn mapped_request_headers(
         .filter(|(key, _)| key.starts_with(INTEGRATION_REQUEST_HEADER_PREFIX))
         .collect();
     mapped.sort_unstable_by_key(|(key, _)| *key);
-    mapped
+    let mut carried: Vec<(String, String)> = mapped
         .into_iter()
         .filter_map(|(key, source)| {
             let name = key.strip_prefix(INTEGRATION_REQUEST_HEADER_PREFIX)?;
             let value = mapped_value(source, inputs).filter(|value| !value.is_empty())?;
             Some((name.to_string(), value))
         })
-        .collect()
+        .collect();
+    overridden.apply_to_headers(&mut carried);
+    carried
 }
 
-/// The value `integration`'s `requestParameters` map onto the header `name` of the
-/// INTEGRATION request, resolved against this call, or `None` where they map none for it.
+/// The value the INTEGRATION REQUEST of this call carries under the header `name`, or `None`
+/// where it carries none.
 ///
 /// The plane's ONE reading of that question for a module that asks it of ONE header of its
 /// own — the invocation type a Lambda call is made under
 /// ([`super::lambda_proxy::invocation_type`]), the serialization a query api is asked to
 /// answer in ([`query_form::asked_serialization`]) — read off the headers the integration
 /// request carries ([`mapped_request_headers`]), so a header a module reads and one that
-/// travels to a backend are the same value. A header name is compared without regard to case,
-/// as HTTP compares one.
+/// travels to a backend are the same value, whether the records MAPPED it or the request
+/// template STATED it. A header name is compared without regard to case, as HTTP compares one.
 pub(super) fn mapped_header(
     integration: &GetIntegrationOutput,
     inputs: &TemplateInputs,
+    overridden: &Overrides,
     name: &str,
 ) -> Option<String> {
-    mapped_request_headers(integration, inputs)
+    mapped_request_headers(integration, inputs, overridden)
         .into_iter()
         .find(|(carried, _)| carried.eq_ignore_ascii_case(name))
         .map(|(_, value)| value)

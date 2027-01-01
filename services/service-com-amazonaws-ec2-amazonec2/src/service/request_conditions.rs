@@ -17,6 +17,16 @@
 //! credential or the endpoint is not a property of the parameter list and is not read from
 //! it.
 //!
+//! The TAGS a request asks to attach are properties of the parameter list too, and they
+//! answer IAM's own global keys rather than this service's: `aws:RequestTag/<key>` holds "the
+//! tag key-value pair that was passed in the request" and the multi-valued `aws:TagKeys`
+//! every tag key the request names (AWS General Reference, *Global condition context keys*).
+//! They are read from the tag parameters of whatever member carried them
+//! ([`request_tag_conditions`]) — a launch's `TagSpecification`, a tagging call's `Tag` — so
+//! a grant written over the tags a request may attach is decided for every operation that
+//! attaches any, and a request naming a tag KEY without a value answers `aws:TagKeys` for it
+//! and no `aws:RequestTag/<key>`, there being no value to compare.
+//!
 //! Some of those keys are typed ARN rather than string ("Condition keys for Amazon EC2"
 //! gives `ec2:Subnet` and `ec2:Vpc` the type ARN), and an EC2 request names such a resource
 //! by ID: their value is therefore the ARN of the resource the id names
@@ -36,9 +46,27 @@
 use std::collections::BTreeSet;
 
 use ::aws_smithy_runtime_api::http::Request as RtRequest;
+use ::service_common::attached_session_tags::{
+    REQUEST_TAG_CONDITION_KEY_FAMILY, TAG_KEYS_CONDITION_KEY,
+};
 
 use super::addressed_resources::resource_type_of;
-use super::request_parameters::{request_parameters, MAX_PARAMETERS_READ};
+use super::request_parameters::{path_spelling_member, request_parameters, MAX_PARAMETERS_READ};
+
+/// The member one tag's KEY is carried under, as an ec2Query request spells the `Key` member of
+/// a `Tag` (`smithy_query(query="shape",shape="Tag")`) wherever the shape holding it sits:
+/// `Tag.1.Key` on a tagging call, `TagSpecification.1.Tag.1.Key` on a create that tags what it
+/// makes.
+const TAG_KEY_SUFFIX: &str = ".Key";
+
+/// The member that tag's VALUE is carried under (`Tag$Value`), under the same path as its key.
+const TAG_VALUE_SUFFIX: &str = ".Value";
+
+/// The members a tag is spelled under, whichever shape of the request holds it: the tag list a
+/// tagging call names on itself (`Tags`, whose ec2Query key is `Tag`) and the tag list a create
+/// carries per resource type (`TagSpecifications`, whose key is `TagSpecification`). A path
+/// naming none of them carries no tag.
+const TAG_MEMBERS: &[&str] = &["Tag", "Tags", "TagSpecification", "TagSpecifications"];
 
 /// The EC2 condition key each request parameter answers, as the IAM Service Authorization
 /// Reference names it ("Condition keys for Amazon EC2") beside the parameter an ec2Query
@@ -136,17 +164,80 @@ pub fn request_conditions(
         };
         let pair = (
             (*key).to_string(),
-            ::engine::emulator_arn(
-                super::authorization::ACTION_PREFIX,
-                region,
-                &format!("{resource_type}/{value}"),
-            ),
+            super::addressed_resources::resource_arn(region, resource_type, &value),
         );
         if answered.insert(pair.clone()) {
             context.push(pair);
         }
     }
+    // The tags the request asks to attach, which answer IAM's own global keys rather than any
+    // of this service's (see the module docs): read in one walk of their own, after the keys
+    // above, so a tag's key and its value are read as the one pair they are.
+    context.extend(request_tag_conditions(request));
     context
+}
+
+/// The condition keys the TAGS `request` names answer: one `aws:RequestTag/<key>` per tag it
+/// states a value for, and one [`TAG_KEYS_CONDITION_KEY`] value per tag key it names at all —
+/// a multi-valued key travelling as one pair per value, the way the shared evaluator reads one.
+///
+/// A tag is any `<path>.Key` parameter whose path names a tag member ([`TAG_MEMBERS`]), beside
+/// the `<path>.Value` under the same path: which member of which shape carried it differs per
+/// operation — a create tags what it makes through `TagSpecification`, a tagging call names its
+/// tags on itself — while the pair a tag IS does not, so the reading is keyed on the parameter
+/// path rather than on an operation's member names. The pairs travel in the order of those
+/// paths.
+#[must_use]
+pub fn request_tag_conditions(request: &RtRequest) -> Vec<(String, String)> {
+    // The key and the value of each tag, by the parameter path the request spells that tag
+    // under, so the two parameters of one tag are read as one tag however far apart the list
+    // carries them.
+    let mut tags: ::std::collections::BTreeMap<String, (Option<String>, Option<String>)> =
+        ::std::collections::BTreeMap::new();
+    for (name, value) in request_parameters(request, MAX_PARAMETERS_READ) {
+        let Some((path, is_key)) = tag_member(&name) else {
+            continue;
+        };
+        let entry = tags.entry(path).or_default();
+        match is_key {
+            true => entry.0 = Some(value.into_owned()),
+            false => entry.1 = Some(value.into_owned()),
+        }
+    }
+    let mut context: Vec<(String, String)> = Vec::new();
+    for (key, value) in tags.into_values() {
+        let Some(key) = key.filter(|key| !key.is_empty()) else {
+            continue;
+        };
+        // A request that names a tag KEY and no value for it — an untagging call — names the
+        // key and compares no value, so only the key family answers for it.
+        if let Some(value) = value {
+            context.push((format!("{REQUEST_TAG_CONDITION_KEY_FAMILY}{key}"), value));
+        }
+        context.push((TAG_KEYS_CONDITION_KEY.to_string(), key));
+    }
+    context
+}
+
+/// The parameter path `name` spells one tag's key or value under, and WHICH of the two it is —
+/// `None` for a parameter that names no tag.
+fn tag_member(name: &str) -> Option<(String, bool)> {
+    for (member, is_key) in [(TAG_KEY_SUFFIX, true), (TAG_VALUE_SUFFIX, false)] {
+        let Some(path) = path_spelling_member(name, member) else {
+            continue;
+        };
+        // The path has to name a TAG: a member spelled `<something>.Key` that is no tag at all
+        // carries no tag key, and a request's own values decide nothing about one.
+        if !path.split('.').any(|segment| {
+            TAG_MEMBERS
+                .iter()
+                .any(|named| segment.eq_ignore_ascii_case(named))
+        }) {
+            return None;
+        }
+        return Some((path.to_string(), is_key));
+    }
+    None
 }
 
 #[cfg(test)]

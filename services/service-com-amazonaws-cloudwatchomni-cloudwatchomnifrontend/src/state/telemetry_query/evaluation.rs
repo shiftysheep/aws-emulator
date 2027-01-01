@@ -162,13 +162,14 @@ const RETAINED_ENTRY_OVERHEAD: usize = 64;
 /// that has not finished inside this is abandoned and reported as the failure it is.
 const RUN_DEADLINE: Duration = Duration::from_secs(5);
 
-/// How long a REQUEST waits for a run to come back: the run's own deadline, and a margin for
-/// the engine to be handed the statement and to answer after it stops.
+/// How long the task that runs a statement waits for the engine to come back: the run's own
+/// deadline, and a margin for the engine to be handed the statement and to answer after it
+/// stops.
 ///
 /// The two bounds are not the same thing. [`RUN_DEADLINE`] is what the engine holds ITSELF to,
-/// and this is what the request holds the WAIT to — so a run that somehow outlives its
-/// deadline costs the caller an answer rather than an unbounded wait, and the run is told to
-/// stop ([`RunCancellation`]).
+/// and this is what the run's task holds the WAIT to — so a run that somehow outlives its
+/// deadline costs the query its result rather than leaving the task waiting for ever, and the
+/// run is told to stop ([`RunCancellation`]).
 pub const MAX_RUN_WAIT: Duration = RUN_DEADLINE.saturating_add(Duration::from_secs(5));
 
 /// How often the engine asks whether the run in flight may continue, in engine instructions.

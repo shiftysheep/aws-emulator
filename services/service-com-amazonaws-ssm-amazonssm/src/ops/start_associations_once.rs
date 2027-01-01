@@ -185,18 +185,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The nodes each association is dispatched to are resolved against the node store
         // before any run is written, so one association's run cannot change which nodes the
-        // next one reaches.
-        let dispatched: Vec<(String, Vec<String>)> = input
+        // next one reaches. The Change Calendar gate is read at the same instant, for the same
+        // reason: "an OPEN calendar indicates that actions are allowed to proceed"
+        // (`GetCalendarStateResponse$State`), so a run asked for inside a change freeze is
+        // recorded as the execution State Manager did not perform
+        // ([`crate::state::change_calendar`]).
+        let dispatched: Vec<(String, Vec<String>, Vec<String>)> = input
             .association_ids
             .iter()
             .filter_map(|association_id| {
                 let held = store.association(&region, association_id)?;
-                Some((association_id.clone(), store.association_run_nodes(held)))
+                let calendars = held
+                    .latest()
+                    .map(|version| version.calendar_names.clone())
+                    .unwrap_or_default();
+                Some((
+                    association_id.clone(),
+                    store.association_run_nodes(held),
+                    calendars,
+                ))
             })
             .collect();
-        for (association_id, nodes) in dispatched {
+        for (association_id, nodes, calendars) in dispatched {
+            let gated = store.calendars_closed_at(&calendars, &region, now, now);
             if let Some(held) = store.association_mut(&region, &association_id) {
-                held.start_run(nodes, now);
+                held.start_run_gated(nodes, now, gated);
             }
         }
 

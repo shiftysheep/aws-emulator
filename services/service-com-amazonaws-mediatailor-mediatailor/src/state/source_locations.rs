@@ -31,17 +31,18 @@ pub const MAX_SOURCE_LOCATIONS: usize = 500;
 /// any real source location's set.
 pub const MAX_SEGMENT_DELIVERY_CONFIGURATIONS: usize = 20;
 
-/// How this service states that `name` addresses no source location this account
-/// holds.
+/// How this service states that the source location a request addresses does not
+/// exist.
 ///
-/// Worded the way this service words a miss of a resource addressed by its own
-/// identifier — fixed text around the identifier the caller sent, as
-/// [`playback_configuration_not_found_message`] and
-/// [`function_not_found_message`] word it — and returned through
-/// [`crate::scaffolded::Scaffolded::not_found`], the service's HTTP 404.
-pub fn source_location_not_found_message(name: &str) -> String {
-    format!("SourceLocation {name} not found")
-}
+/// Like the channel sentence ([`CHANNEL_NOT_FOUND_MESSAGE`]) and unlike the
+/// playback-configuration one, this sentence has NO variable part: it states
+/// that the source location the request named does not exist, and the caller
+/// already knows which name it sent. Every source-location route that addresses
+/// a stored source location by name answers a miss with it — the read, the
+/// update, and the create of a source in a container that is not there — and it
+/// is returned through [`crate::scaffolded::Scaffolded::not_found`], the
+/// service's HTTP 404.
+pub const SOURCE_LOCATION_NOT_FOUND_MESSAGE: &str = "The specified source-location doesn't exist.";
 
 /// One persisted source location: the members the request carried, plus the
 /// fields the service derives when it mints it (its ARN and its two instants).

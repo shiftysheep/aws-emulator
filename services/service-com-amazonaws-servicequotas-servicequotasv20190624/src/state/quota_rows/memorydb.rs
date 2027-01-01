@@ -31,20 +31,29 @@ fn per_region_plane(code: &str, counted: &str, named: &str, limit: f64) -> Quota
 /// adjustable and the sentence published under each code.
 ///
 /// Every row is published under the `L-` code AWS mints for it, in the order the recorded
-/// listing publishes them. This service's catalog runs past these rows, and the rest of it
+/// listing publishes them. The recorded listing also states the USER plane of the Region
+/// (`L-95D39780`, 2000 and raisable) and the sentences published under `L-7BC2A09E` (which
+/// states how the Region's node limit is partitioned between reserved and non-reserved nodes)
+/// and under `L-A1C3C09E` (which words its plane as the nodes of an INDIVIDUAL cluster). This
+/// service's catalog runs past these rows, and the rest of it
 /// names no code this catalog can cite for the quota it names — the code is the only thing
 /// that says which plane a row is for — so those rows are left to the default-quota-set gap
 /// rather than published under a code guessed at here.
 pub(in crate::state) fn memorydb_quotas() -> Vec<QuotaRow> {
     vec![
-        // The node plane of the Region, the largest of this service's published counts. Its
-        // sentence is worded on the CLUSTERS the nodes are spread over rather than on the
-        // Region's own creation plane, and the source available here states only the opening
-        // of it, so the row publishes the sentence as far as it is stated and is replaced the
-        // moment the rest of it can be sourced.
+        // The node plane of the Region, the largest of this service's published counts, with
+        // the sentence the recorded listing states under its code: it words the plane on the
+        // CLUSTERS the nodes are spread over and then states how the Region's limit is
+        // PARTITIONED between reserved and non-reserved nodes, which is the operative part of
+        // the rule.
         quota("Nodes per Region (MemoryDB)", 300.0)
             .code("L-7BC2A09E")
-            .describe("The maximum number of nodes across all MemoryDB clusters in a Region."),
+            .describe(
+                "The maximum number of nodes across all MemoryDB clusters in a Region. This \
+                 quota applies to both your reserved and non-reserved nodes within the given \
+                 Region. You can have up to 300 reserved nodes and 300 non-reserved nodes in \
+                 the same Region.",
+            ),
         // The user plane of ONE user group, counted per group rather than per Region, so its
         // sentence names the group it is DEFINED for rather than the Region.
         quota("Users per User Group (MemoryDB)", 100.0)
@@ -66,12 +75,13 @@ pub(in crate::state) fn memorydb_quotas() -> Vec<QuotaRow> {
             "User Groups per Region (MemoryDB)",
             200.0,
         ),
-        // The two per-CLUSTER and per-subnet-group planes. The sentence published under the
-        // subnet-group code is worded as this service words a plane counted on a parent
-        // resource, with what the row counts and that parent in it; the sentence published
-        // under the per-cluster code is neither stated here nor yielded by that class wording,
-        // so that row publishes none rather than a sentence worded in this file.
-        quota("Nodes per cluster (Cluster mode enabled) (MemoryDB)", 90.0).code("L-A1C3C09E"),
+        // The two per-CLUSTER and per-subnet-group planes, each with the sentence the recorded
+        // listing states under its code: the per-cluster one words the plane as the nodes of an
+        // INDIVIDUAL cluster, and the subnet-group one is worded as this service words a plane
+        // counted on a parent resource, with what the row counts and that parent in it.
+        quota("Nodes per cluster (Cluster mode enabled) (MemoryDB)", 90.0)
+            .code("L-A1C3C09E")
+            .describe("The maximum number of nodes in an individual MemoryDB cluster."),
         quota("Subnets per subnet group (MemoryDB)", 20.0)
             .code("L-63EE95F8")
             .describe(
@@ -87,6 +97,16 @@ pub(in crate::state) fn memorydb_quotas() -> Vec<QuotaRow> {
             "parameter groups",
             "Parameter groups per Region (MemoryDB)",
             300.0,
+        ),
+        // The USER plane of the Region, which the recorded listing publishes under this code at
+        // 2000 as a RAISABLE quota — the per-Region sibling of the per-user-group plane above.
+        // Its own sentence is not among the data available here, so the row carries this
+        // service's per-Region class wording with what it counts in it ([`per_region_plane`]).
+        per_region_plane(
+            "L-95D39780",
+            "users",
+            "Users per Region (MemoryDB)",
+            2000.0,
         ),
     ]
 }

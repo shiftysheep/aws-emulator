@@ -645,25 +645,25 @@ async fn unknown_plan_and_unissued_token_are_refused() {
             "a nextToken that is not a position",
             json!({"arn": arn, "nextToken": "not-a-position"}),
             400,
-            "IllegalArgumentException",
+            "ValidationException",
         ),
         (
             "a nextToken that is a negative position",
             json!({"arn": arn, "nextToken": "-1"}),
             400,
-            "IllegalArgumentException",
+            "ValidationException",
         ),
         (
             "a nextToken at the end of the one-check list",
             json!({"arn": arn, "nextToken": "1"}),
             400,
-            "IllegalArgumentException",
+            "ValidationException",
         ),
         (
             "a nextToken past the end of the one-check list",
             json!({"arn": arn, "nextToken": "99"}),
             400,
-            "IllegalArgumentException",
+            "ValidationException",
         ),
     ];
 

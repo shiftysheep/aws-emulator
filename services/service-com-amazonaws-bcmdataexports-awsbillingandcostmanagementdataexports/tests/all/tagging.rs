@@ -21,7 +21,9 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
-use service_com_amazonaws_bcmdataexports_awsbillingandcostmanagementdataexports::state::MAX_RESOURCE_TAGS;
+use service_com_amazonaws_bcmdataexports_awsbillingandcostmanagementdataexports::state::{
+    MAX_RESOURCE_TAGS, MAX_TAGS_PER_RESOURCE,
+};
 
 use crate::export_lifecycle::{cases, error_code, Client};
 
@@ -384,10 +386,10 @@ async fn a_tag_request_outside_the_rules_is_refused() {
         "a refused TagResource must not have stored anything"
     );
 
-    // The set is bounded by what `ListTagsForResource` can report (`ResourceTags`,
-    // `@length 0..200`): the request that would exceed it is refused, and the one that
-    // fills it exactly is not.
-    let full: Vec<Value> = (0..MAX_RESOURCE_TAGS)
+    // The set is bounded by the per-resource ceiling Data Exports publishes
+    // (`MAX_TAGS_PER_RESOURCE`, smaller than the modelled per-request list length): the
+    // request that would exceed it is refused, and the one that fills it exactly is not.
+    let full: Vec<Value> = (0..MAX_TAGS_PER_RESOURCE)
         .map(|index| json!({ "Key": format!("key-{index:04}"), "Value": index.to_string() }))
         .collect();
     client
@@ -398,7 +400,7 @@ async fn a_tag_request_outside_the_rules_is_refused() {
         .await;
     assert_eq!(
         listed_tags(&client, "at the bound", &arn).await.len(),
-        MAX_RESOURCE_TAGS,
+        MAX_TAGS_PER_RESOURCE,
         "a request filling the tag set exactly must be accepted"
     );
 
@@ -419,7 +421,7 @@ async fn a_tag_request_outside_the_rules_is_refused() {
     let listed = listed_tags(&client, "past the bound", &arn).await;
     assert_eq!(
         listed.len(),
-        MAX_RESOURCE_TAGS,
+        MAX_TAGS_PER_RESOURCE,
         "the refused TagResource must not have changed the set"
     );
     assert!(

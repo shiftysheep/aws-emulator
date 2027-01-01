@@ -150,6 +150,25 @@
 //! words its requirement — stays the framework's, so a constraint class added there
 //! cannot arrive with a sentence of this service's own.
 //!
+//! # What a MAP member's clause says
+//!
+//! A clause about a map is stated at the MAP MEMBER, never at one of its entries, and it
+//! carries the WHOLE constraint set of the shape whose value broke one of them:
+//!
+//! * a constraint one of the map's VALUES broke is stated `Value at '<map member>' failed to
+//!   satisfy constraint: Map value must satisfy constraint: [ … ]`, over the value shape's
+//!   declared set ([`stated_clauses`]). The framework's walk reports such a violation at
+//!   `<map member>.<key>` with the one clause that failed, because it reads a key as a path
+//!   segment — but the key a caller chose is not part of a member path, and a client that
+//!   lifts the member out of the message would read one.
+//! * the constraints the map's KEY SHAPE declares are applied here too and stated the same
+//!   way, introduced by `Map keys must satisfy constraint:` ([`map_key_constraints`]): the
+//!   validating walk reports nothing at all about a key, so without this layer a key outside
+//!   its shape's bounds would reach a handler and be written to the store.
+//!
+//! Both are counted in the one envelope with every clause the walk reported
+//! ([`stated_with`]), because AWS counts all the violations of one request together.
+//!
 //! Two costs of serving the operations this way are deliberate. The wrapper reads the
 //! request a second time (`deserialize_input` + `constraints::validate`, which the
 //! generated `run` then repeats), so a request that the model accepts is parsed and
@@ -174,6 +193,11 @@ use std::sync::Arc;
 /// sixth seam, `override_protocol`, which this service takes for the one thing the generic
 /// renderer cannot express.
 pub mod wire;
+
+/// What the KEYS of this model's map members have to satisfy — the one modelled constraint
+/// class the validating walk reports nothing about, so [`InModelledEnvelope`] applies it
+/// beside the violations that walk did report.
+mod map_key_constraints;
 
 /// The wire error code for a request this service refuses as invalid: the shape
 /// `com.amazonaws.iotmanagedintegrations#ValidationException`, which every operation of
@@ -361,7 +385,10 @@ where
             // not `Sync`, and this future is. The protocol itself is.
             let protocol: &dyn ServerHttpProtocol = svc.definition().protocol();
             let violations = refused_by::<O>(protocol, req);
-            if let Some(refusal) = validation_exception(protocol, &violations) {
+            // The constraints a map's KEY SHAPE declares, which that walk reports nothing
+            // about, applied over the same request and counted in the same envelope.
+            let keys = map_key_constraints::refused_keys(O::INPUT_SCHEMA, req, published_pattern);
+            if let Some(refusal) = validation_exception(protocol, &violations, &keys) {
                 return refusal;
             }
             self.operation.run(svc, req, ctx).await
@@ -403,9 +430,10 @@ fn refused_by<O: Operation>(protocol: &dyn ServerHttpProtocol, req: &RtRequest) 
     }
 }
 
-/// This service's answer to `violations`: HTTP 400 `ValidationException` with the prose
-/// in the `Message` member the model declares, serialized through that shape's own
-/// schema.
+/// This service's answer to `violations` and to the clauses a layer in front of the handler
+/// worded itself (`added`, the map-key clauses of [`map_key_constraints`]): HTTP 400
+/// `ValidationException` with the prose in the `Message` member the model declares,
+/// serialized through that shape's own schema.
 ///
 /// `None` when there is nothing to refuse — and also when the modelled error cannot be
 /// serialized, which leaves the request to the framework's walk rather than answering a
@@ -413,11 +441,12 @@ fn refused_by<O: Operation>(protocol: &dyn ServerHttpProtocol, req: &RtRequest) 
 fn validation_exception(
     protocol: &dyn ServerHttpProtocol,
     violations: &[Violation],
+    added: &[String],
 ) -> Option<RtResponse> {
     let refused = crate::ops::types::ValidationException {
         // One wording for both refusal paths, so one violation cannot be stated two
         // ways: `stated` is what `override_refusal` hands the framework as well.
-        message: Some(stated(violations)?),
+        message: Some(stated_with(violations, added)?),
     };
     protocol
         .serialize_error(
@@ -617,14 +646,16 @@ fn orders_the_same_set(one: &[&str], other: &[&str]) -> bool {
 
 /// `violations` as this service states them, or `None` when there is nothing to state.
 ///
-/// The envelope is the one the framework writes (`aws_smithy_schema_server::envelope`):
-/// the violation count, then the clauses joined by `"; "`. It is rebuilt here rather
-/// than post-processed because the CLAUSES are this service's ([`clause`]), and because
-/// rewriting the whole rendered envelope once per violation would cost the product of
-/// the two — both of which a request controls through the number of members it puts
-/// outside their constraints. Each clause is now touched exactly once, so the wording is
-/// linear in what the walk collected (which the framework also caps, at 100 violations
-/// and 256 echoed characters each) on a path every operation reaches before its handler.
+/// The envelope is the one the framework writes (`aws_smithy_schema_server::envelope`,
+/// reached through `service_common::validation_message::envelope_over`, which reads the
+/// count word and the separator back out of it): the violation count, then the clauses
+/// joined by `"; "`. It is put around clauses rather than around violations because the
+/// CLAUSES are this service's ([`stated_clauses`]), and because rewriting the whole
+/// rendered envelope once per violation would cost the product of the two — both of which a
+/// request controls through the number of members it puts outside their constraints. Each
+/// clause is touched exactly once, so the wording is linear in what the walk collected
+/// (which the framework also caps, at 100 violations and 256 echoed characters each) on a
+/// path every operation reaches before its handler.
 ///
 /// The ORDER is this service's too: a member whose value broke BOTH the expression it had
 /// to match and a bound on that value is stated with the EXPRESSION first — the expression
@@ -634,22 +665,84 @@ fn orders_the_same_set(one: &[&str], other: &[&str]) -> bool {
 /// that order). Recorded on this service for a `CreateManagedThing` whose
 /// `CapabilityReport`'s `version` was outside both its `@pattern` and its `@length` floor:
 /// the pattern clause is stated before the floor clause. Only the order is decided here;
-/// each clause stays the one [`clause`] renders.
+/// each clause stays the one [`stated_clauses`] renders.
 fn stated(violations: &[Violation]) -> Option<String> {
-    let listed = ::service_common::validation_message::in_pattern_first_order(violations);
-    match listed.as_slice() {
-        [] => None,
-        [only] => Some(format!("1 validation error detected: {}", clause(only))),
-        many => {
-            let clauses: Vec<String> = many.iter().map(|violation| clause(violation)).collect();
-            Some(format!(
-                "{} validation errors detected: {}",
-                many.len(),
-                clauses.join("; ")
-            ))
-        }
-    }
+    stated_with(violations, &[])
 }
+
+/// [`stated`] over the walk's `violations` TOGETHER with the clauses a layer in front of the
+/// handler worded itself — the map-KEY clauses of [`map_key_constraints`], the one modelled
+/// constraint class that walk reports nothing about.
+///
+/// ONE envelope over both, because AWS counts all the violations of one request together: a
+/// request whose map carries both an inadmissible key and a value outside its own constraints
+/// is `2 validation errors detected`, not two refusals and not one that forgets the other.
+/// The walk's clauses are stated first, in the order [`stated_clauses`] puts them, and the
+/// added ones follow in the order [`map_key_constraints::MAP_KEYS`] states the members, so
+/// one request is worded one way whatever order the maps were written in.
+fn stated_with(violations: &[Violation], added: &[String]) -> Option<String> {
+    ::service_common::validation_message::envelope_over(&stated_clauses(violations, added))
+}
+
+/// The clauses [`stated_with`] envelopes: one per violation the walk reported, plus `added`,
+/// with every clause stated once.
+///
+/// A constraint broken by one of a MAP's VALUES is stated at the MAP MEMBER carrying the
+/// value shape's WHOLE declared constraint set
+/// (`service_common::validation_message::map_value_set_clause`, the tree's one reading of that
+/// clause) rather than at the entry the walk reports it at: the walk names a map's offending
+/// entry `<member>.<key>` because it reads a key as a path segment, and that is a path AWS
+/// never states — the key a caller chose is not part of the member path, and the requirement
+/// stated there is the value shape's set rather than the single clause that happened to fail.
+/// The set is read off the shapes this model declares its map members on
+/// ([`MAP_MEMBER_SHAPES`]) and its `@pattern` rendered the one way this service renders one
+/// ([`published_pattern`]), so a grouped clause and a clause about a scalar member quote one
+/// expression identically.
+///
+/// Every ENTRY of one offending map earns the SAME clause — it names the member and the whole
+/// set — so the clauses are stated once each: a map with three values outside their shape's
+/// bounds is one validation error, which is what a clause naming no key can say. That also
+/// bounds the work: one clause is built per distinct text, and recognising a repeat costs one
+/// set lookup rather than a scan over the clauses already collected.
+fn stated_clauses(violations: &[Violation], added: &[String]) -> Vec<String> {
+    let listed = ::service_common::validation_message::in_pattern_first_order(violations);
+    let mut seen: ::std::collections::HashSet<String> = ::std::collections::HashSet::new();
+    listed
+        .into_iter()
+        .map(|violation| {
+            ::service_common::validation_message::map_value_set_clause(
+                &violation.path,
+                MAP_MEMBER_SHAPES,
+                published_pattern,
+            )
+            .unwrap_or_else(|| clause(violation))
+        })
+        .chain(added.iter().cloned())
+        .filter(|stated| seen.insert(stated.clone()))
+        .collect()
+}
+
+/// The input shapes this model declares a MAP member on, which a grouped clause reads the
+/// member's key and value constraint sets off ([`stated_clauses`],
+/// [`map_key_constraints::refused_keys`]).
+///
+/// A member schema carries its own target shape's type and constraints and not the members of
+/// the shape it targets, so a clause stated at a member path is answered by the SHAPES that
+/// declare that member — the operation inputs below. Each name a violation path can carry
+/// (`tags`, `metaData`, `customProtocolDetail`) is declared by these shapes as a map of the
+/// same map shape, so the set read off them is the same whichever operation was called.
+const MAP_MEMBER_SHAPES: &[&::aws_smithy_schema::Schema] = &[
+    crate::ops::types::CREATE_ACCOUNT_ASSOCIATION_INPUT_SCHEMA,
+    crate::ops::types::CREATE_CREDENTIAL_LOCKER_INPUT_SCHEMA,
+    crate::ops::types::CREATE_DESTINATION_INPUT_SCHEMA,
+    crate::ops::types::CREATE_MANAGED_THING_INPUT_SCHEMA,
+    crate::ops::types::CREATE_NOTIFICATION_CONFIGURATION_INPUT_SCHEMA,
+    crate::ops::types::CREATE_OTA_TASK_INPUT_SCHEMA,
+    crate::ops::types::CREATE_PROVISIONING_PROFILE_INPUT_SCHEMA,
+    crate::ops::types::START_DEVICE_DISCOVERY_INPUT_SCHEMA,
+    crate::ops::types::TAG_RESOURCE_INPUT_SCHEMA,
+    crate::ops::types::UPDATE_MANAGED_THING_INPUT_SCHEMA,
+];
 
 /// The refusal a HANDLER owes for a value outside an enum's value set, worded through the
 /// one path every refusal of this service is worded through ([`clause`], [`stated`]).

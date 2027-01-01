@@ -172,16 +172,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.instance_arn,
             &input.permission_set_arn,
         );
-        let after = crate::state::cursor_after(&scope, input.next_token.as_deref()).map_err(
-            |message| {
-                ListCustomerManagedPolicyReferencesInPermissionSetErrorModeled::ValidationException(
-                    ValidationException {
-                        message: Some(message.to_string()),
-                        reason: None,
-                    },
-                )
-            },
-        )?;
 
         let ordered: Vec<(String, CustomerManagedPolicyReference)> = {
             let mut store = state.lock();
@@ -209,6 +199,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             },
                         )
                     }
+                    crate::state::PermissionSetSurfaceRefusal::Unauthorized(instance_arn) => {
+                        ListCustomerManagedPolicyReferencesInPermissionSetErrorModeled::AccessDeniedException(
+                            AccessDeniedException {
+                                message: Some(crate::state::instance_access_denied_message(
+                                    Self::NAME,
+                                    &instance_arn,
+                                )),
+                                reason: None,
+                            },
+                        )
+                    }
                     crate::state::PermissionSetSurfaceRefusal::NotFound(message) => {
                         ListCustomerManagedPolicyReferencesInPermissionSetErrorModeled::ResourceNotFoundException(
                             ResourceNotFoundException {
@@ -226,6 +227,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map(|(identity, reference)| (identity.clone(), reference.to_shape()))
                 .collect()
         };
+
+        // The cursor is read only once the enumeration it belongs to is known to be SERVED:
+        // a `NextToken` is a position WITHIN this enumeration, so the resolution above is
+        // what answers a request whose instance or permission set is absent, whatever the
+        // token says, and a caller that re-mints its cursor still learns why it was refused.
+        let after = crate::state::cursor_after(&scope, input.next_token.as_deref()).map_err(
+            |message| {
+                ListCustomerManagedPolicyReferencesInPermissionSetErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(message.to_string()),
+                        reason: None,
+                    },
+                )
+            },
+        )?;
 
         let (customer_managed_policy_references, next_token) =
             crate::state::page(&scope, ordered, after.as_deref(), input.max_results);

@@ -62,7 +62,10 @@ fn document(request: &str, inner: &str) -> String {
 /// The position is read off the document itself — the column the value ends at is the
 /// `<` of the element's end tag — so a row states the rule rather than a hand-counted
 /// number.
-fn parse_failure(body: &str, element: &str, violation: &str) -> String {
+///
+/// `pub(crate)` so a sibling suite asserting a schema violation states it in the SAME frame
+/// rather than growing a second copy of it.
+pub(crate) fn parse_failure(body: &str, element: &str, violation: &str) -> String {
     let ends_at = body
         .find(&format!("</{element}>"))
         .unwrap_or_else(|| panic!("the body must carry the element {element:?}"));
@@ -74,7 +77,9 @@ fn parse_failure(body: &str, element: &str, violation: &str) -> String {
 }
 
 /// The clause a length facet states.
-fn length_facet(facet: &str, value: &str, bound: usize, schema_type: &str) -> String {
+///
+/// `pub(crate)` for the same reason [`parse_failure`] is.
+pub(crate) fn length_facet(facet: &str, value: &str, bound: usize, schema_type: &str) -> String {
     format!(
         "cvc-{facet}-valid: Value '{value}' with length = '{}' is not facet-valid with \
          respect to {facet} '{bound}' for type '{schema_type}'.",

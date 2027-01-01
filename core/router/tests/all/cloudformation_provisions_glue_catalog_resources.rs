@@ -603,12 +603,14 @@ async fn a_stack_creates_the_glue_entities_it_declares() {
         Some("com.example.Redact"),
         "case {case:?}: expected the declared class name, got {read}"
     );
-    // The same function is in the catalog's own LISTING of them.
+    // The same function is in the catalog's own LISTING of them. The listing's `Pattern` is a
+    // regular expression, so the expression matching any run of characters selects every
+    // function the database holds.
     let (status, listed) = glue(
         &router,
         region,
         "GetUserDefinedFunctions",
-        &json!({ "CatalogId": ACCOUNT, "DatabaseName": database, "Pattern": "*" }),
+        &json!({ "CatalogId": ACCOUNT, "DatabaseName": database, "Pattern": ".*" }),
     )
     .await;
     assert_eq!(

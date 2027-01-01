@@ -109,17 +109,13 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-arcregionswitch-arcregi
 // here — hence the `ListServiceQuotaWarningsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-// `IllegalArgumentException` — a shape the SERVICE models, which this operation does not
-// list — is widened in through `extra_errors`, so a `nextToken` this service never issued
-// is refused with the shape it models for an invalid argument.
-#[smithy_macros::operation_error(
-    "com.amazonaws.arcregionswitch#ListServiceQuotaWarnings",
-    extra_errors = ["IllegalArgumentException"]
-)]
+// A `nextToken` this service never issued is refused through the shared page-marker
+// refusal, which is not one of this operation's modelled shapes, so nothing is widened in
+// here.
+#[smithy_macros::operation_error("com.amazonaws.arcregionswitch#ListServiceQuotaWarnings")]
 #[derive(Debug)]
 pub enum ListServiceQuotaWarningsErrorModeled {
     AccessDeniedException(AccessDeniedException),
-    IllegalArgumentException(IllegalArgumentException),
     InternalServerException(InternalServerException),
 }
 
@@ -201,15 +197,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The token names the warning the walk last served — the plan and the Region one
         // is about; a value this service did not serialise carries no such warning, so it
-        // is an invalid argument, refused with the shape this service models for one, in
-        // this service's one wording for that.
-        let resume_after = crate::state::next_token_key(input.next_token.as_deref()).map_err(
-            |message| {
-                ListServiceQuotaWarningsErrorModeled::IllegalArgumentException(
-                    IllegalArgumentException { message },
-                )
-            },
-        )?;
+        // is refused as every paginated operation of this service refuses an unusable page
+        // marker.
+        let resume_after = crate::state::resume_after(input.next_token.as_deref())?;
 
         // The plans the request names, `None` when it names none and so narrows nothing.
         // An ARN naming no accessible plan simply selects nothing, which is how Region

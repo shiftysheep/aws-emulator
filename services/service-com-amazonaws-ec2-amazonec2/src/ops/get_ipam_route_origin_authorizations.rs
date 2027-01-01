@@ -1,15 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetIpamRouteOriginAuthorizations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetIpamRouteOriginAuthorizations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: reports the Route Origin Authorizations one IPAM internet registry association
+//! currently has in the RPKI — one entry per (prefix, ASN) pair of every routing policy
+//! registration whose publication has settled and whose withdrawal has not, derived from the
+//! registrations the store holds. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetIpamRouteOriginAuthorizations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A registration authorizes a SET of ASNs for one prefix (`IpamRoutingPolicyRegistration$Asns`)
+//! while "contains information about a Route Origin Authorization (ROA) currently published in
+//! the RPKI" (`IpamRouteOriginAuthorizationInfo`) carries ONE ASN, so one registration is
+//! reported as one authorization per ASN it authorizes, each carrying the registration's own
+//! maximum length. Which registrations count is
+//! [`crate::state::ipam_routing_policy_registration_is_published`], the one reading of "is this
+//! authorization in the RPKI right now".
+//!
+//! The refusals, in the order the service answers them: a `DryRun` request a caller holds the
+//! permissions for is `DryRunOperation`, answered before any parameter is resolved — the recorded
+//! behaviour of this operation, which answers it even for a request whose association id is
+//! malformed: the flag asks whether the CALLER holds the permissions, which nothing else in the
+//! request bears on. Then something that is not an `IpamInternetRegistryAssociationId` at all is
+//! `InvalidIpamInternetRegistryAssociationId.Malformed` and a `Cidr` that is not an address
+//! prefix is `InvalidParameterValue`, both before anything is resolved; a `NextToken` that is
+//! not a position in THIS association's walk is refused rather than resumed; and a well-formed
+//! association id this account holds no association for is
+//! `InvalidIpamInternetRegistryAssociationId.NotFound`.
 //!
 //! ## Shape of an operation
 //!
@@ -75,6 +89,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -143,18 +158,124 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetIpamRouteOriginAuthorizations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetIpamRouteOriginAuthorizationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetIpamRouteOriginAuthorizations"))
+        // `ctx` carries request metadata only; this operation reads none of it — the association
+        // is named in the request and an authorization carries no Region member of its own. The
+        // store is reached through the engine held on `self`.
+        let _ = ctx;
+
+        // "Checks whether you have the required permissions for the operation, without actually
+        // making the request" (`DryRun`): a question about the CALLER, which nothing else in the
+        // request bears on, so it is answered FIRST — the recorded behaviour of this operation,
+        // which answers `DryRunOperation` even for a request whose association id is malformed.
+        // Every caller of this emulator is permitted, and nothing is read.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        // The request's own FORM first, before anything is resolved and before the DryRun arm
+        // below: "not an id of this kind at all" is a malformed request rather than an
+        // association that does not exist.
+        let association_id = input.ipam_internet_registry_association_id.as_str();
+        if !state::ipam_internet_registry_association_id_is_well_formed(association_id) {
+            return Err(state::invalid_ipam_internet_registry_association_id_malformed(
+                association_id,
+            ));
+        }
+
+        // "Filter results to a specific CIDR prefix" (`Cidr`): canonicalised by the one reader of
+        // a publicly routable prefix of either family, which is the form the registrations are
+        // keyed by, so a caller that names one prefix two ways reaches the one registration.
+        let wanted_cidr = match input.cidr.as_deref() {
+            None => None,
+            Some(cidr) => Some(state::canonical_byoip_cidr(cidr).map_err(|_| {
+                state::invalid_parameter_value(format!(
+                    "Invalid value '{cidr}' for Cidr. It must be an address range in CIDR \
+                     notation"
+                ))
+            })?),
+        };
+
+        // "The token for the next page of results" (`NextToken`), SCOPED to the association it
+        // was minted for: these are the authorizations of ONE association, so a token from
+        // another's walk is refused rather than resumed inside this one.
+        let cursor = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(
+                state::decode_scoped_page_token(token, association_id)
+                    .ok_or_else(|| state::invalid_pagination_token_for(token))?,
+            ),
+        };
+
+        // The token, the prefix and the permission question have all been answered above.
+        let handle = state::require_service_state(&*self.engine)?;
+        let mut store = handle.lock();
+        // The clock first: a registration whose publication or withdrawal has fallen due is
+        // already in that state, so which authorizations the RPKI holds is asked of the state the
+        // store is ACTUALLY in.
+        store.materialize_due_transitions();
+
+        let association = store
+            .ipam_internet_registry_association(association_id)
+            .ok_or_else(|| {
+                state::invalid_ipam_internet_registry_association_id_not_found(association_id)
+            })?;
+
+        // One authorization per (prefix, ASN) pair of every registration the RPKI currently
+        // publishes. "The maximum prefix length that the ASN is authorized to announce"
+        // (`IpamRouteOriginAuthorizationInfo$MaxLength`) is the registration's own, which its
+        // create defaulted to the prefix's length when the request named none.
+        let mut selected: Vec<(String, IpamRouteOriginAuthorizationInfo)> = Vec::new();
+        for (cidr, registration) in &association.registrations {
+            if wanted_cidr
+                .as_deref()
+                .is_some_and(|wanted| wanted != cidr.as_str())
+            {
+                continue;
+            }
+            if !state::ipam_routing_policy_registration_is_published(registration.state()) {
+                continue;
+            }
+            for asn in registration.view.asns.iter().flatten() {
+                selected.push((
+                    // The paging position of one authorization: the pair that names it, since
+                    // neither half alone is unique in this report.
+                    format!("{cidr} {asn}"),
+                    IpamRouteOriginAuthorizationInfo {
+                        cidr: Some(cidr.clone()),
+                        asn: Some(asn.clone()),
+                        max_length: registration.view.max_length,
+                    },
+                ));
+            }
+        }
+
+        // Page in that pair order, which the cursor names a position in.
+        selected.sort_by(|left, right| left.0.cmp(&right.0));
+
+        // "The maximum number of results to return in a single call. If not specified, all
+        // available results are returned" (`MaxResults`): a request naming no page size is not
+        // paged at all and its answer carries no token.
+        let limit = input
+            .max_results
+            .and_then(|max_results| usize::try_from(max_results).ok())
+            .map(|max_results| max_results.min(state::MAX_PAGE_SIZE));
+
+        let (page, next_token) = state::scoped_page_from_cursor(
+            association_id,
+            &selected,
+            cursor.as_deref(),
+            limit,
+            state::PageTokenRule::WhenAnotherItemFollows,
+            |(position, _)| position.as_str(),
+        );
+
+        Ok(GetIpamRouteOriginAuthorizationsOutput {
+            ipam_route_origin_authorizations: Some(
+                page.iter()
+                    .map(|(_, authorization)| authorization.clone())
+                    .collect(),
+            ),
+            next_token,
+        })
     }
 }

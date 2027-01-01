@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetSchemaVersion
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetSchemaVersion`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetSchemaVersion::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -89,6 +80,17 @@
 //! * `ThrottlingException` (HTTP 429) — The rate exceeds the limit.
 //! * `ValidationException` (HTTP 400) — A validation error occurred when performing the API
 //!   request.
+//!
+//! ## What this operation reports
+//!
+//! The one published schema version ([`crate::state::schema_versions`]) the request's
+//! `SchemaVersionedId` names inside the collection its `Type` label names, reported with the
+//! version it actually resolved to — `$latest` resolves to the highest version that schema id
+//! is published at. A versioned id the catalog publishes no row for is the modelled 404
+//! ([`crate::state::SCHEMA_VERSION_NOT_AVAILABLE_MESSAGE`]), which is also what a `Format`
+//! naming a format the row is not published in answers.
+//!
+//! Reporting only: nothing here writes, so a later caller sees exactly what this one saw.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -165,20 +167,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetSchemaVersion` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetSchemaVersionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetSchemaVersion"))
+        // The schema-version catalog is the SERVICE's own published data — no operation of
+        // this surface creates, updates or deletes one — so this handler needs no store:
+        // the engine is bound here only to keep the constructor seam honest.
+        let _ = &self.engine;
+
+        // The versioned id resolves inside the collection the `Type` label names, so a row
+        // published only under the other type is as absent as one that was never published.
+        // `$latest` resolves to the highest version the id is published at.
+        let row = crate::state::resolve_versioned_id(&input.r#type, &input.schema_versioned_id)
+            // `Format` names which FORM of the schema is wanted, so a format no row of this
+            // id is published in resolves nothing either.
+            .filter(|row| {
+                input
+                    .format
+                    .as_deref()
+                    .is_none_or(|format| format == row.format())
+            })
+            .ok_or_else(|| {
+                GetSchemaVersionErrorModeled::ResourceNotFoundException(
+                    crate::state::schema_version_not_found(),
+                )
+            })?;
+
+        Ok(GetSchemaVersionOutput {
+            schema_id: Some(row.schema_id.to_string()),
+            r#type: Some(row.schema_type.to_string()),
+            description: Some(row.description.to_string()),
+            namespace: Some(row.namespace.to_string()),
+            // The version the id RESOLVED to, which is what `$latest` stands for: a caller
+            // that asked for the latest is told which version that is.
+            semantic_version: Some(row.semantic_version.to_string()),
+            visibility: Some(row.visibility().to_string()),
+            schema: Some(crate::state::schema_document(row)),
+        })
     }
 }

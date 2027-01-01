@@ -286,13 +286,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let id = store.allocate_connection_group_id();
-        // The address a tenant's own DNS record is pointed at and its viewers then reach the
-        // group at, which is what this member publishes
+        // The DNS NAME assigned to the group, which is what this member publishes
         // ([`crate::state::ComAmazonawsCloudfrontCloudfront20200531State::published_routing_endpoint`]):
-        // the authority of the listener opened above, where this group's viewers are served —
-        // and the name CloudFront's own zone would assign only where this emulator opened no
-        // listener to give it an address at all.
-        let routing_endpoint = store.published_routing_endpoint(endpoint.as_ref());
+        // the name a tenant's own DNS record is pointed at, in the zone this service assigns
+        // its own resources names in. The listener opened above is WHERE this emulator answers
+        // the group's tenants, which is the data plane's own addressing and no part of this
+        // member.
+        let routing_endpoint = store.published_routing_endpoint();
         let etag = store.next_etag();
         let stored = crate::state::StoredConnectionGroup {
             arn: crate::state::connection_group_arn(&id),

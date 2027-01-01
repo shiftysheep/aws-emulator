@@ -26,7 +26,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
     seed_launch_path, call, constraint_parameters, create_constraint,
-    create_portfolio, create_product_with_info, create_template_bucket, emulator_with_template_services,
+    create_portfolio, create_product_with_info, create_product_with_unvalidated_info,
+    create_template_bucket, emulator_with_template_services,
     error_code, message, stage_template, DEFAULT_REGION, TEMPLATE_BUCKET,
 };
 
@@ -439,14 +440,31 @@ async fn the_parameters_reported_are_the_ones_the_versions_template_declares() {
             // Never staged: the URL is well formed and the object is not there.
             None => Style::PathStyle.url(row.key),
         };
-        let product = create_product_with_info(
-            &router,
-            row.product,
-            CFN_PRODUCT,
-            &json!({"LoadTemplateFromURL": url}),
-            &token(row.product),
-        )
-        .await;
+        let product = match row.style {
+            Some(_) => {
+                create_product_with_info(
+                    &router,
+                    row.product,
+                    CFN_PRODUCT,
+                    &json!({"LoadTemplateFromURL": url}),
+                    &token(row.product),
+                )
+                .await
+            }
+            // A create whose version names an object the store does not hold is refused for
+            // that template, so the version that names one is stored by the request that
+            // switches template validation off.
+            None => {
+                create_product_with_unvalidated_info(
+                    &router,
+                    row.product,
+                    CFN_PRODUCT,
+                    &json!({"LoadTemplateFromURL": url}),
+                    &token(row.product),
+                )
+                .await
+            }
+        };
         seed_launch_path(&router, &product, &portfolio).await;
         let version = only_version(&router, &product).await;
 

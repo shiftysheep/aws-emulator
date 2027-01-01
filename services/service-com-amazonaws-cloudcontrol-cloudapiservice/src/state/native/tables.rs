@@ -375,6 +375,9 @@ impl NativeResourceProvider for TableProvider {
             stream: None,
             encryption: None,
             on_demand_throughput: ddb::OnDemandCeilings::default(),
+            // ...and no settings-replication mode either: that mode belongs to a replication
+            // group, which this path establishes none of.
+            settings_replication_mode: None,
         });
         store.insert_table(table);
         let created = store

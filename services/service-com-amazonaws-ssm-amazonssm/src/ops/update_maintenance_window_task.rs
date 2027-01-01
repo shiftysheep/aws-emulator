@@ -534,7 +534,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             cutoff_behavior: record.cutoff_behavior.clone(),
             alarm_configuration: record.alarm_configuration.clone(),
         };
+        let runs_as_the_service_linked_role =
+            record.service_role_arn == tasks::service_linked_role_arn();
         store.insert_maintenance_window_task(record);
+        // The guard is released first: the service-linked role a task runs as is an IAM
+        // resource, and Systems Manager "uses a service-linked role in your account" for a task
+        // that names none, so it is established where IAM holds the account's roles
+        // (`crate::state::maintenance_window_tasks::ensure_service_linked_role`) and the ARN
+        // this task reports is a role IAM answers a read of.
+        drop(store);
+        if runs_as_the_service_linked_role {
+            tasks::ensure_service_linked_role(&*self.engine);
+        }
         Ok(output)
     }
 }

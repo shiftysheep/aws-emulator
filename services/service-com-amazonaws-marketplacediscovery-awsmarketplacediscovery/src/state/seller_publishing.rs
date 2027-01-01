@@ -264,6 +264,48 @@ const SUPPORT_CHANNELS_ONLY: &[ResourceSeed] = &[
     },
 ];
 
+/// A seller that walks a buyer through the setup itself: the mailbox it answers and the line it
+/// staffs are where it takes ONBOARDING questions, so both are usage instructions rather than
+/// support information, and what it publishes as support is the text stating where a ticket is
+/// raised once the product is running.
+///
+/// `resourceType` and `contentType` are independent members of a `Resource`
+/// (`smithy_query(query="shape",shape="Resource")`), and nothing in either domain pairs a
+/// classification with a format: `MANUFACTURER_INSTRUCTIONS` is "Usage instructions from the
+/// seller" whatever format those instructions reach a buyer in, and `EMAIL`/`PHONE_NUMBER` are
+/// formats a value is written in whatever the resource is for. A seller whose instruction
+/// channels are a mailbox and a line is therefore an ordinary record of this catalog, and the
+/// one that keeps the two members independently readable: without it every contact-format
+/// resource in the catalog would be support information and every page or text one usage
+/// instructions, so a `resourceType` DERIVED from `contentType` would be indistinguishable on
+/// the wire from the one the stored resource holds.
+const INSTRUCTIONS_AT_A_CONTACT: &[ResourceSeed] = &[
+    ResourceSeed {
+        resource_type: "MANUFACTURER_INSTRUCTIONS",
+        content: ResourceContent::Mailbox,
+        display_name: Some("Onboarding email"),
+    },
+    ResourceSeed {
+        resource_type: "MANUFACTURER_INSTRUCTIONS",
+        content: ResourceContent::TelephoneLine,
+        display_name: Some("Installation line"),
+    },
+    ResourceSeed {
+        resource_type: "MANUFACTURER_INSTRUCTIONS",
+        content: ResourceContent::Page(CatalogPageKind::Documentation),
+        display_name: Some("Documentation"),
+    },
+    ResourceSeed {
+        resource_type: "MANUFACTURER_SUPPORT",
+        content: ResourceContent::Text(
+            "Support requests are raised on the ticket queue the documentation names, and \
+             answered in the order they arrive.",
+        ),
+        // Published under no label: the sentence is the support information itself.
+        display_name: None,
+    },
+];
+
 /// A seller that publishes its documentation and no support contact at all: the record then
 /// carries one resource, and a client branching on a support contact finds none to render.
 const DOCUMENTATION_ONLY: &[ResourceSeed] = &[ResourceSeed {
@@ -401,7 +443,9 @@ const SELLER_PUBLISHING: &[SellerPublishing] = &[
     },
     SellerPublishing {
         seller_profile_id: "sp-aurora",
-        resources: MAILBOX_AND_LINE,
+        // Its instruction channels are a mailbox and a line, so this seller's records are the
+        // ones that report usage instructions in a contact format.
+        resources: INSTRUCTIONS_AT_A_CONTACT,
         engagements: &["REQUEST_FOR_PRIVATE_OFFER", "REQUEST_FOR_DEMO"],
         promotional_media: true,
         compliance_documents: &[],
@@ -637,6 +681,8 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
+    use crate::ops::types::{RESOURCE_CONTENT_TYPE_VALUES, RESOURCE_TYPE_VALUES};
+
     /// The contacts of one record, as the seeder holds them.
     fn contacts() -> SellerContacts<'static> {
         SellerContacts {
@@ -675,19 +721,23 @@ mod tests {
                 ));
             }
         }
-        for pair in [
-            ("MANUFACTURER_SUPPORT", "EMAIL"),
-            ("MANUFACTURER_SUPPORT", "PHONE_NUMBER"),
-            ("MANUFACTURER_SUPPORT", "LINK"),
-            ("MANUFACTURER_SUPPORT", "OTHER"),
-            ("MANUFACTURER_INSTRUCTIONS", "LINK"),
-            ("MANUFACTURER_INSTRUCTIONS", "OTHER"),
-        ] {
-            assert!(
-                pairs.contains(&(pair.0.to_string(), pair.1.to_string())),
-                "case {pair:?}: the catalog's sellers must publish a resource of that kind in \
-                 that format, got {pairs:?}"
-            );
+        // Every pairing of the two independent enum domains is one a seller may publish, so
+        // each has to be reachable from some record of the catalog — otherwise a
+        // `resourceType` derived from `contentType` would read the same on the wire as the
+        // stored one.
+        //
+        // Source: the `ResourceType` and `ResourceContentType` enums
+        // (`smithy_query(query="shape",shape="ResourceType,ResourceContentType")`, generated
+        // as `RESOURCE_TYPE_VALUES` and `RESOURCE_CONTENT_TYPE_VALUES`).
+        for resource_type in RESOURCE_TYPE_VALUES {
+            for content_type in RESOURCE_CONTENT_TYPE_VALUES {
+                let pair = ((*resource_type).to_string(), (*content_type).to_string());
+                assert!(
+                    pairs.contains(&pair),
+                    "case {pair:?}: the catalog's sellers must publish a resource of that kind \
+                     in that format, got {pairs:?}"
+                );
+            }
         }
         assert!(
             sizes.len() > 1,

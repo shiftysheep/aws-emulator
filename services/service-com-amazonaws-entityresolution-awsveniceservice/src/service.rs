@@ -28,7 +28,9 @@
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. Edited here: an enumerated type's value set is stated
 //!   in the order THIS service states it in, which is not the order the set reaches
-//!   the seam in; every other refusal keeps the framework's own wording.
+//!   the seam in, and a `@pattern` requirement quotes the expression this service
+//!   PUBLISHES rather than the anchored text the model wraps it in; every other
+//!   refusal keeps the framework's own wording.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -43,9 +45,18 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+/// Every modelled operation, served so that a constraint clause quotes the value the
+/// request carried — which the wording seam below cannot restore, because by the time it
+/// is asked the request is out of reach.
+mod quoted_values;
+
+/// Where this service states a constraint one ELEMENT of a collection broke, and what that
+/// clause says.
+mod element_constraint_clauses;
+
 use smithy_server_runtime::{
-    http, ErasedOperation, ErasedServiceDefinition, Operation, Refusal, Refused, Service,
-    Violation, ViolationKind,
+    http, ErasedOperation, ErasedServiceDefinition, Operation, OperationRoutingTable, Refusal,
+    Refused, Service, Violation, ViolationKind,
 };
 use std::sync::Arc;
 
@@ -58,27 +69,41 @@ fn modeled_operation<'d>(
     definition.routing_table().get(key)
 }
 
-/// The same violation with its enum value set in the order this service STATES that
-/// enum's values in.
+/// The same violation with the two halves of a clause this service states DIFFERENTLY
+/// from the way they reach this seam restated: an enumerated type's value set, and the
+/// expression a `@pattern` requirement quotes. Every other violation, and every other
+/// part of these two, is returned unchanged.
 ///
-/// A refusal of a value outside an enumerated type names the values that type admits,
-/// and the order it names them in is the SERVICE's: the order a value set reaches this
-/// seam in is the order the model happens to declare that enum's members in, while the
-/// service has its own published order for the sets it publishes one for
-/// ([`crate::state::published_enum_value_set`]). The enum is recognised by its value
-/// SET, so one enum is stated the same way for every member targeting it, in any
-/// operation and at any depth; a set this service publishes no order for, and every
-/// other violation kind, is returned unchanged.
-fn in_stated_enum_order(violation: &Violation) -> Violation {
-    let ViolationKind::EnumValue(values) = &violation.kind else {
-        return violation.clone();
-    };
-    let Some(stated) = crate::state::published_enum_value_set(values) else {
-        return violation.clone();
-    };
-    Violation {
-        kind: ViolationKind::EnumValue(stated.iter().map(|value| (*value).to_string()).collect()),
-        ..violation.clone()
+/// Both rules are properties of the TYPE the member targets rather than of the member,
+/// the operation or the depth it was carried at, so one enumerated type and one
+/// expression are stated alike wherever this service refuses a value against them, and a
+/// type or a pattern the model gains needs nothing added here.
+fn as_this_service_states_it(violation: &Violation) -> Violation {
+    match &violation.kind {
+        // A refusal of a value outside an enumerated type names the values that type
+        // admits, and the order it names them in is not the order the set reaches this
+        // seam in (the order the MODEL declares that type's members in): this service's
+        // front door holds the admissible values in a hash table keyed on each value's
+        // own text and enumerates the TABLE, so the set is listed in ascending bucket
+        // index. Two recorded refusals of this service show that walk: `IdNamespaceType`,
+        // declared `SOURCE, TARGET`
+        // (`smithy_query(query="shape",shape="IdNamespaceType")`), is stated `TARGET,
+        // SOURCE`, and `AttributeMatchingModel`, declared `ONE_TO_ONE, MANY_TO_MANY`, is
+        // stated `MANY_TO_MANY, ONE_TO_ONE`. The derivation is the shared one, so this
+        // service cannot list one hash-walked set differently from the next service.
+        ViolationKind::EnumValue(_) => {
+            ::service_common::validation_message::in_hashed_enum_order(violation)
+        }
+        // A `@pattern` requirement quotes the expression the SERVICE publishes, which is
+        // the model's text without the `^`…`$` pair the model wrote around it: the model
+        // states a member's expression as a whole-value match, and the service states the
+        // expression itself. The strip is the shared, pair-positional one; the CHECK that
+        // refused the value always ran the model's pattern as written.
+        ViolationKind::Pattern(pattern) => Violation {
+            kind: ViolationKind::Pattern(::service_common::validation::unanchored(pattern)),
+            ..violation.clone()
+        },
+        _ => violation.clone(),
     }
 }
 
@@ -96,6 +121,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// router keys on a `@required` `@httpHeader` member (see
     /// [`EmulatedService::header_keyed_operation`]).
     batch_delete_unique_id: crate::ops::batch_delete_unique_id::BatchDeleteUniqueId<Eng>,
+    /// The same operations the generated entry serves, each served behind the wrapper
+    /// that restores the value a constraint clause QUOTES ([`quoted_values`]), keyed by
+    /// the routing key the generated table is keyed by — so a request reaches the
+    /// operation that table would have served it.
+    quoted_values: OperationRoutingTable,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -105,6 +135,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            quoted_values: quoted_values::operations(&engine),
             batch_delete_unique_id:
                 crate::ops::batch_delete_unique_id::BatchDeleteUniqueId::new(engine),
         }
@@ -171,8 +202,13 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // The model's own routing table is asked FIRST and is left to resolve every
-        // request it can name. What it cannot name is a request that binds no value for
+        // Every request the model's own routing table can name is served behind the
+        // wrapper that restores the value a constraint clause QUOTES ([`quoted_values`]),
+        // keyed by the same routing key that table is keyed by, so the operation reached
+        // is the one the table would have served and a request breaking no modelled
+        // constraint is handed straight to it.
+        //
+        // What the routing table cannot name is a request that binds no value for
         // a `@required` `@httpHeader` member of the operation the model binds to its
         // method and path: the REST router reads such a member as a route discriminator
         // and matches no route at all, so the request would be answered "unknown
@@ -183,6 +219,15 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         // answers it from the request's OWN values — refusing the absent member as an
         // absent `@required` member of the same operation bound to the path or the body
         // already is.
+        if let Some(quoted) = self
+            .entry
+            .protocol()
+            .routing_key(req)
+            .ok()
+            .and_then(|key| self.quoted_values.get(key))
+        {
+            return Some(quoted);
+        }
         if modeled_operation(self.definition(), req).is_some() {
             return None;
         }
@@ -190,20 +235,26 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
-        // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording.
+        // The FALLBACK path. A refusal of a request that named a modelled operation is
+        // worded by the wrapper that holds the request ([`quoted_values`], through
+        // [`element_constraint_clauses`]), which states these same two halves; what still
+        // reaches this seam is a refusal of a request no routing key named — the one
+        // matched against its own `@http` binding
+        // ([`EmulatedService::header_keyed_operation`]) among them — and the framework's
+        // centralized walk words it from here.
         //
-        // ONE thing this service states differently: an enumerated type's value
-        // set is listed in the order the service publishes for that enum
-        // ([`in_stated_enum_order`]) rather than the order the set reaches this
-        // seam in. The code, the envelope, the member paths, the echoed value and
-        // every other requirement stay the framework's, so nothing else can drift.
+        // TWO halves of a clause this service states differently
+        // ([`as_this_service_states_it`]): an enumerated type's value set is listed in
+        // the order this service's front door walks that type's values in rather than the
+        // order the set reaches this seam in, and a `@pattern` requirement quotes the
+        // expression this service publishes rather than the model's anchored wrapping of
+        // it. The code, the envelope, the member paths, the echoed value and every other
+        // requirement stay the framework's, so nothing else can drift, and the two paths
+        // reach for the same renderings so they cannot word one clause two ways.
         let Refusal::Invalid(violations) = refusal else {
             return None;
         };
-        let restated: Vec<Violation> = violations.iter().map(in_stated_enum_order).collect();
+        let restated: Vec<Violation> = violations.iter().map(as_this_service_states_it).collect();
         // A refusal this service states exactly as the framework already does keeps
         // the framework's own rendering rather than being re-rendered here, so the
         // blast radius stays on the rule above.

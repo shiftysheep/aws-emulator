@@ -568,3 +568,246 @@ fn each_budget_status_earns_the_severity_and_wording_of_its_verdict() {
         );
     }
 }
+
+/// An instant the dynamic instrumentation operations state is stated at the WHOLE SECOND it
+/// falls in, whatever sub-second part the reading it came from carried.
+///
+/// The rows span the sub-second part the clock can hand over: none at all, a single
+/// nanosecond, the millisecond and microsecond this service's other resource is stated at,
+/// half a second, and the last nanosecond of a second — the far side of the boundary, which
+/// stays inside its own second rather than being carried into the next.
+#[test]
+fn an_instrumentation_instant_is_stated_at_the_second_it_falls_in() {
+    let cases: [(&str, u32); 7] = [
+        ("no sub-second part at all", 0),
+        ("a single nanosecond", 1),
+        ("a microsecond", 1_000),
+        ("a millisecond", NANOS_PER_MILLISECOND),
+        ("half a second", 500_000_000),
+        ("the last microsecond of the second", 999_999_000),
+        ("the last nanosecond of the second", NANOS_PER_SECOND - 1),
+    ];
+
+    for (label, subsec_nanos) in cases {
+        for second in [0i64, JAN_01_2020, JAN_01_2030] {
+            let stated = instrumentation_instant(DateTime::from_secs_and_nanos(
+                second,
+                subsec_nanos,
+            ));
+            assert_eq!(
+                (stated.secs(), stated.subsec_nanos()),
+                (second, 0),
+                "case {label:?} at {second}: expected the whole second it falls in, got \
+                 {stated:?}"
+            );
+        }
+    }
+}
+
+/// A window bound is stated in the coarsest unit that states it EXACTLY, which is the unit the
+/// rule publishing it is written in ("must be between 5 min and 24 hours").
+///
+/// The rows span the units reachable: each published bound, a single hour and a single minute
+/// (the singular, which takes no plural), a bound no whole minute fills, and a single second —
+/// so a bound that stops dividing into a coarser unit is stated in the finer one rather than
+/// rounded into a unit it does not fill.
+#[test]
+fn a_published_bound_is_stated_in_the_coarsest_unit_that_states_it_exactly() {
+    let cases: [(&str, Duration, &str); 7] = [
+        ("the published floor", BREAKPOINT_MIN_EXPIRY, "5 minutes"),
+        ("the published ceiling", BREAKPOINT_MAX_EXPIRY, "24 hours"),
+        (
+            "the documented default, which is the ceiling",
+            BREAKPOINT_DEFAULT_EXPIRY,
+            "24 hours",
+        ),
+        ("a single hour", Duration::from_secs(60 * 60), "1 hour"),
+        ("a single minute", Duration::from_secs(60), "1 minute"),
+        (
+            "a bound no whole minute fills",
+            Duration::from_secs(90),
+            "90 seconds",
+        ),
+        ("a single second", Duration::from_secs(1), "1 second"),
+    ];
+
+    for (label, bound, stated) in cases {
+        let rendered = super::instrumentation::published_duration(bound);
+        assert_eq!(
+            rendered, stated,
+            "case {label:?}: expected the bound stated as {stated:?}, got {rendered:?}"
+        );
+    }
+}
+
+/// The `InstrumentationType` whose configurations never expire, the one the expiry rule
+/// excludes (`smithy_query(query="shape",shape="InstrumentationType")` -> `["BREAKPOINT",
+/// "PROBE"]`).
+const PROBE_TYPE: &str = "PROBE";
+
+/// The floor sentence, built from the published bound in the unit `ExpiresAt`'s own doc states
+/// the window in ("must be between 5 min and 24 hours").
+fn floor_sentence() -> String {
+    format!(
+        "expiresAt must be at least {} minutes in the future for \
+         {INSTRUMENTATION_TYPE_BREAKPOINT} type.",
+        BREAKPOINT_MIN_EXPIRY.as_secs() / 60
+    )
+}
+
+/// The ceiling sentence, from the same doc sentence's other bound.
+fn ceiling_sentence() -> String {
+    format!(
+        "expiresAt must be at most {} hours in the future for {INSTRUMENTATION_TYPE_BREAKPOINT} \
+         type.",
+        BREAKPOINT_MAX_EXPIRY.as_secs() / 3_600
+    )
+}
+
+/// The sentence a type that supports no expiry at all refuses one with.
+fn unsupported_sentence(instrumentation_type: &str) -> String {
+    format!("expiresAt is not supported for {instrumentation_type} instrumentation type.")
+}
+
+/// One row of the expiry table: its label, the `InstrumentationType` the request names, the
+/// `ExpiresAt` it asks for as seconds after the request, and the outcome — the whole epoch
+/// second the create stores, or the sentence it is refused with.
+type ExpiryRow = (
+    &'static str,
+    &'static str,
+    Option<i64>,
+    Result<Option<i64>, String>,
+);
+
+/// An `ExpiresAt` the create cannot serve is refused with the RULE as its own sentence — the
+/// wire member, the side of the window the request fell outside, the bound in the unit the rule
+/// publishes it in and the type the rule is keyed to — and never with the aggregated
+/// constraint-violation envelope, which reports a violation of a constraint the MODEL states.
+///
+/// The rows span what the rule generalises over: which bound is violated (the floor, the
+/// ceiling), by how far (one second, an hour, a year, an instant already past), the
+/// instrumentation type the request names, and the admitted side of each rule — the bounds
+/// themselves, an expiry inside the window, and the member omitted, which takes the documented
+/// default.
+#[test]
+fn an_unservable_expiry_is_refused_with_the_rule_rather_than_a_constraint_clause() {
+    let now = DateTime::from_secs(JAN_01_2020);
+    let floor = BREAKPOINT_MIN_EXPIRY.as_secs() as i64;
+    let ceiling = BREAKPOINT_MAX_EXPIRY.as_secs() as i64;
+    let cases: [ExpiryRow; 12] = [
+        (
+            "breakpoint, an hour behind the request",
+            INSTRUMENTATION_TYPE_BREAKPOINT,
+            Some(-3_600),
+            Err(floor_sentence()),
+        ),
+        (
+            "breakpoint, the instant of the request itself",
+            INSTRUMENTATION_TYPE_BREAKPOINT,
+            Some(0),
+            Err(floor_sentence()),
+        ),
+        (
+            "breakpoint, one second under the floor",
+            INSTRUMENTATION_TYPE_BREAKPOINT,
+            Some(floor - 1),
+            Err(floor_sentence()),
+        ),
+        (
+            "breakpoint, the floor itself",
+            INSTRUMENTATION_TYPE_BREAKPOINT,
+            Some(floor),
+            Ok(Some(JAN_01_2020 + floor)),
+        ),
+        (
+            "breakpoint, the middle of the window",
+            INSTRUMENTATION_TYPE_BREAKPOINT,
+            Some(ceiling / 2),
+            Ok(Some(JAN_01_2020 + ceiling / 2)),
+        ),
+        (
+            "breakpoint, the ceiling itself",
+            INSTRUMENTATION_TYPE_BREAKPOINT,
+            Some(ceiling),
+            Ok(Some(JAN_01_2020 + ceiling)),
+        ),
+        (
+            "breakpoint, one second over the ceiling",
+            INSTRUMENTATION_TYPE_BREAKPOINT,
+            Some(ceiling + 1),
+            Err(ceiling_sentence()),
+        ),
+        (
+            "breakpoint, an hour over the ceiling",
+            INSTRUMENTATION_TYPE_BREAKPOINT,
+            Some(ceiling + 3_600),
+            Err(ceiling_sentence()),
+        ),
+        (
+            "breakpoint, a year over the ceiling",
+            INSTRUMENTATION_TYPE_BREAKPOINT,
+            Some(365 * 24 * 3_600),
+            Err(ceiling_sentence()),
+        ),
+        (
+            "breakpoint, no expiry at all, which takes the documented default",
+            INSTRUMENTATION_TYPE_BREAKPOINT,
+            None,
+            Ok(Some(JAN_01_2020 + BREAKPOINT_DEFAULT_EXPIRY.as_secs() as i64)),
+        ),
+        (
+            "probe, an expiry inside the breakpoint window",
+            PROBE_TYPE,
+            Some(ceiling / 2),
+            Err(unsupported_sentence(PROBE_TYPE)),
+        ),
+        ("probe, no expiry at all", PROBE_TYPE, None, Ok(None)),
+    ];
+
+    for (label, instrumentation_type, expires_in, expected) in cases {
+        let requested = expires_in.map(|offset| DateTime::from_secs(JAN_01_2020 + offset));
+        let settled = requested_expiry(instrumentation_type, requested.as_ref(), &now);
+        match (&expected, &settled) {
+            (Ok(expected_secs), Ok(stored)) => assert_eq!(
+                stored.map(|instant| instant.secs()),
+                *expected_secs,
+                "case {label:?}: expected the expiry {expected_secs:?} to be stored, got {:?}",
+                stored.map(|instant| instant.secs())
+            ),
+            (Err(sentence), Err(message)) => {
+                assert_eq!(
+                    message, sentence,
+                    "case {label:?}: expected the sentence the rule publishes, got {message:?}"
+                );
+                // Nothing of the request, and none of the envelope a modelled constraint's
+                // violation is reported in.
+                for fragment in [
+                    "validation error",
+                    "Value at '",
+                    "failed to satisfy constraint",
+                ] {
+                    assert!(
+                        !message.contains(fragment),
+                        "case {label:?}: expected a plain sentence, but it carries \
+                         {fragment:?}: {message:?}"
+                    );
+                }
+                for value in [
+                    requested.map(|instant| instant.secs()),
+                    expires_in,
+                    Some(JAN_01_2020),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    assert!(
+                        !message.contains(&value.to_string()),
+                        "case {label:?}: the sentence must carry no value of the request, but it \
+                         carries {value}: {message:?}"
+                    );
+                }
+            }
+            _ => panic!("case {label:?}: expected {expected:?}, got {settled:?}"),
+        }
+    }
+}

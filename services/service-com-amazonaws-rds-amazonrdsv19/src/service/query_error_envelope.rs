@@ -204,6 +204,18 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestIdEnvelopeOperation<
             ) {
                 return with_request_id(resp);
             }
+            // The identifier a request OFFERS for a global database, held to the rule the API
+            // publishes for one before the model's own wider constraints are read
+            // ([`crate::service::offered_global_cluster_identifiers`]). Decided here for the
+            // same reason as the pass below: the validator in front of the operation finds such
+            // a value while READING the request, so the handler never runs, and the seam that
+            // words a refusal raised there is handed the violations alone — never the value the
+            // caller sent.
+            if let Some(resp) =
+                crate::service::offered_global_cluster_identifiers::refusal(svc, req)
+            {
+                return with_request_id(resp);
+            }
             // The absent parameters this front door's own request validator reports, which
             // it states as the constraint the request broke rather than by naming the
             // parameter ([`crate::service::validator_enforced_members`]). Decided here

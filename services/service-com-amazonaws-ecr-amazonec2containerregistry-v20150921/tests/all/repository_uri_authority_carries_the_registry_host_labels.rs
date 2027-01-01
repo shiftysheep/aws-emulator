@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The REGISTRY HOST LABELS the authority of a published `Repository$repositoryUri` carries, for
+//! The HOST the authority of a published `Repository$repositoryUri` carries, for
 //! every repository of this registry — the one a client created and the one minted under a pull
 //! through cache rule's prefix alike.
 //!
-//! The rule under test: **the authority a repository is published at carries the registry host
-//! layout AWS publishes for the registry HOLDING it — the owning account's registry id, the fixed
-//! labels `dkr` and `ecr`, then that registry's Region — over a zone this emulator answers that
-//! registry at and that registry's own serving port, with no scheme, no path and nothing between
-//! that authority and the repository's own name.**
+//! The rule under test: **the authority a repository is published at is an ADDRESS this emulator
+//! answers the registry HOLDING it at — the serving host with nothing prefixed to it and that
+//! registry's own serving port — with no scheme, no path and nothing between that authority and
+//! the repository's own name; the registry host layout AWS publishes (the owning account's
+//! registry id, the fixed labels `dkr` and `ecr`, then that registry's Region) is SERVED beside
+//! that address.**
 //!
 //! ```text
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
@@ -17,19 +18,18 @@
 //! `Repository$repositoryUri` is "The URI for the repository. You can use this URI for container
 //! image `push` and `pull` operations", and the registry URL format the model writes down is
 //! `https://aws_account_id.dkr.ecr.region.amazonaws.com` (`AuthorizationData$proxyEndpoint`). A
-//! consumer splits the value on the first `/` and then does TWO things with the authority: it
-//! READS it — the labels ahead of the zone say which account's and which Region's registry holds
-//! the repository, which is what a client authenticating with an ECR authorization token, or
-//! naming the reference in a task definition another service has to resolve as ECR, depends on —
-//! and it DIALS it. So the labels are AWS's, and the zone and port under them are an address this
-//! emulator answers that registry's registry API at, never the zone AWS serves its own registries
-//! in (which resolves at genuine Amazon ECR, taking the next push out of the emulated environment
-//! with the credential its `docker login` was issued with).
+//! consumer splits the value on the first `/` and DIALS the authority: it resolves that host
+//! through its OWN resolver, which answers the names a zone reserves and not labels somebody
+//! prefixed to them, so the value published is the serving address itself — never the zone AWS
+//! serves its own registries in (which resolves at genuine Amazon ECR, taking the next push out of
+//! the emulated environment with the credential its `docker login` was issued with), and never a
+//! name composed under a zone only this process's own readers resolve. AWS's own layout is served
+//! beside it, which each row asserts too.
 //!
 //! What this suite adds to its siblings: `crate::repository_uri_registry_dns_labels` reads the
-//! labels off the operations that report a repository and
+//! host off the operations that report a repository and
 //! `crate::pull_through_cache_repository_uri` follows a reference composed PAST the name a client
-//! was handed. This one is the ORIGIN table — it asserts the same labels for a repository the
+//! was handed. This one is the ORIGIN table — it asserts the same authority for a repository the
 //! client named itself and for one whose own name is `<cachePrefix>/<upstream path>`, which is the
 //! case where the registry has to travel ahead of a multi-segment path, and it closes each row by
 //! opening a connection to the value and being served that registry's own version check.
@@ -46,7 +46,7 @@ use serde_json::json;
 
 use crate::wire::{
     at, dialled_repository_reference, emulator_with_engine, ok_in_region, registry_connect_and_get,
-    registry_region_served_at, REGISTRY_ID,
+    registry_region_served_at, registry_socket_name, REGISTRY_ID,
 };
 
 /// The two fixed labels the registry URL format writes between the account id and the Region,
@@ -122,8 +122,9 @@ const HELD: [Held; 6] = [
 ];
 
 /// RULE: every repository of this registry — created by the client or minted under a pull through
-/// cache rule's prefix — is published at the holding registry's own documented host over an
-/// address this emulator answers it at, followed by exactly the repository's own name.
+/// cache rule's prefix — is published at an address this emulator answers the holding registry at,
+/// followed by exactly the repository's own name, with the registry's own documented host layout
+/// served beside that address.
 #[tokio::test]
 async fn every_published_repository_uri_names_the_registry_holding_it_and_is_dialled_at_it() {
     for row in HELD {
@@ -166,32 +167,43 @@ async fn every_published_repository_uri_names_the_registry_holding_it_and_is_dia
              {path:?}"
         );
 
-        // The LABELS, composed here from the registry URL format rather than read through this
-        // service's own reader, so a value spelling them differently fails this row.
+        // The HOST: the serving address itself, with the registry's labels NOT prefixed to it —
+        // a label prepended to a zone is resolved inside this process alone. The labels are
+        // composed here from the registry URL format rather than read through this service's own
+        // reader, so a value spelling them differently fails this row.
         let host = ::service_common::data_plane_addressing::host_only(&authority).to_string();
         let labels = format!(
             "{REGISTRY_ID}.{}.{}.{}.",
             FIXED_LABELS[0], FIXED_LABELS[1], row.region
         );
         assert!(
-            host.starts_with(&labels),
+            !host.starts_with(&labels),
+            "case {case:?}: expected the address serving the registry holding {:?} rather than \
+             {labels:?} prefixed to a zone in {uri:?}, got {host:?}",
+            row.name
+        );
+        // That layout is SERVED beside the published address, for a client pointed at that
+        // spelling by hand.
+        let served_name = registry_socket_name(&engine, row.region);
+        assert!(
+            served_name.starts_with(&labels),
             "case {case:?}: expected the registry host layout {labels:?} of the registry holding \
-             {:?} ahead of the path in {uri:?}, got {host:?}",
+             {:?} to be served beside {authority:?}, got {served_name:?}",
             row.name
         );
         for suffix in AWS_ENDPOINT_DNS_SUFFIXES {
             assert!(
                 !host.ends_with(suffix),
-                "case {case:?}: expected those labels over a zone this emulator answers in rather \
-                 than one AWS serves, got {host:?}"
+                "case {case:?}: expected an address this emulator answers on rather than a host \
+                 AWS serves, got {host:?}"
             );
         }
 
-        // The ADDRESS: those labels stand over a zone that resolves to the interface this emulator
-        // binds its listeners on, and the authority carries the port serving that registry.
+        // The ADDRESS: the host is the interface this emulator binds its listeners on, and the
+        // authority carries the port serving that registry.
         assert!(
             ::service_common::data_plane_addressing::names_the_loopback_interface(&host),
-            "case {case:?}: expected a zone that resolves to the interface this emulator binds its \
+            "case {case:?}: expected an address of the interface this emulator binds its \
              listeners on in {uri:?}, got {host:?}"
         );
         let port = ::service_common::data_plane_addressing::addressed_port(Some(&authority));

@@ -387,29 +387,36 @@ async fn an_unknown_instance_or_permission_set_is_not_found() {
         "DeletePermissionSet expected 200, got {status} {body}"
     );
 
-    let rows: Vec<(&str, String, String)> = vec![
+    // Each row names its expected wire code: an unresolvable instance is the authorization
+    // decision, taken before the permission set is looked up at all; a permission set the
+    // instance does not hold is the not-found.
+    let rows: Vec<(&str, String, String, &str)> = vec![
         (
             "an InstanceArn no instance is held under",
             UNKNOWN_INSTANCE_ARN.to_string(),
             permission_set_arn.clone(),
+            "AccessDeniedException",
         ),
         (
             "a PermissionSetArn that was never minted",
             instance_arn.clone(),
             UNKNOWN_PERMISSION_SET_ARN.to_string(),
+            "ResourceNotFoundException",
         ),
         (
             "a permission set named under another instance",
             UNKNOWN_INSTANCE_ARN.to_string(),
             UNKNOWN_PERMISSION_SET_ARN.to_string(),
+            "AccessDeniedException",
         ),
         (
             "a permission set a delete has removed",
             instance_arn.clone(),
             deleted,
+            "ResourceNotFoundException",
         ),
     ];
-    for (case, instance, permission_set) in rows {
+    for (case, instance, permission_set, expected) in rows {
         let (status, body) = call(
             &router,
             "ListManagedPoliciesInPermissionSet",
@@ -422,8 +429,8 @@ async fn an_unknown_instance_or_permission_set_is_not_found() {
         );
         assert_eq!(
             error_code(&body),
-            "ResourceNotFoundException",
-            "case {case:?}: expected ResourceNotFoundException, got {body}"
+            expected,
+            "case {case:?}: expected {expected}, got {body}"
         );
     }
 }

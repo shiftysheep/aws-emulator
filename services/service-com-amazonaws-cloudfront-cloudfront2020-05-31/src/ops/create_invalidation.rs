@@ -270,12 +270,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .cloned();
         if let Some(existing) = repeated {
             if crate::state::same_batch(&existing.batch, &batch) {
+                // The invalidation this reference already names, reported and announced from
+                // the one record: the URI ends at the id this answer carries, so following it
+                // reads the batch the caller submitted the first time.
+                let reported = existing.to_invalidation();
                 return Ok(CreateInvalidationOutput {
-                    location: Some(crate::state::location_uri(
+                    location: Some(crate::state::announced_invalidation_uri(
                         ctx,
-                        &crate::state::invalidation_path(&input.distribution_id, &existing.id),
+                        &input.distribution_id,
+                        &reported,
                     )),
-                    invalidation: Some(existing.to_invalidation()),
+                    invalidation: Some(reported),
                 });
             }
             // The same reference naming a DIFFERENT set of paths is not the same
@@ -322,7 +327,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        owner.invalidations.insert(id.clone(), invalidation);
+        // The record is keyed by the id it carries, so the one value identifies this
+        // invalidation in the store, in the answer and in the URI the answer announces.
+        owner.invalidations.insert(id, invalidation);
         // "You can invalidate files ... to remove them from CloudFront edge caches" — which
         // this batch has not done yet: the objects it names leave the edge cache when the
         // clock FINISHES it ([`crate::state::StoredDistribution::settle`]), so a viewer
@@ -331,10 +338,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(CreateInvalidationOutput {
             // "The fully qualified URI of the distribution and invalidation batch
-            // request, including the Invalidation ID."
-            location: Some(crate::state::location_uri(
+            // request, including the Invalidation ID" — read from the invalidation this
+            // answer reports, so the id the URI ends at is the id the body publishes.
+            location: Some(crate::state::announced_invalidation_uri(
                 ctx,
-                &crate::state::invalidation_path(&input.distribution_id, &id),
+                &input.distribution_id,
+                &reported,
             )),
             invalidation: Some(reported),
         })

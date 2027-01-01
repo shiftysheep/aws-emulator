@@ -185,8 +185,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             launch_template_limit_exceeded, launch_template_version_payload_bytes,
             require_service_state, resolve_launch_template_id,
             source_launch_template_version_not_found, specified_launch_template_data,
-            LaunchTemplateVersionSpec, MAX_CLIENT_TOKEN_CHARS, MAX_LAUNCH_TEMPLATE_VERSIONS,
-            MAX_STORED_BYTES, MAX_USER_DATA_BYTES,
+            LaunchTemplateVersionSpec, MAX_LAUNCH_TEMPLATE_CLIENT_TOKEN_CHARS,
+            MAX_LAUNCH_TEMPLATE_VERSIONS, MAX_STORED_BYTES,
         };
 
         // Nothing about the launch parameters depends on the Region: a launch template carries
@@ -197,27 +197,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Documented on `ClientToken`: "Constraint: Maximum 128 ASCII characters." The model
         // declares no `@length`, and the token is retained as a key of the idempotency map,
-        // so the handler is the only place the bound can exist.
+        // so the handler is the only place the bound can exist — and this member publishes a
+        // longer one than the rest of this API's tokens carry
+        // ([`crate::state::MAX_CLIENT_TOKEN_CHARS`]).
         if let Some(token) = input.client_token.as_deref() {
-            if token.chars().count() > MAX_CLIENT_TOKEN_CHARS || !token.is_ascii() {
+            if token.chars().count() > MAX_LAUNCH_TEMPLATE_CLIENT_TOKEN_CHARS || !token.is_ascii() {
                 return Err(Scaffolded::invalid_parameter_value(format!(
-                    "ClientToken accepts at most {MAX_CLIENT_TOKEN_CHARS} ASCII characters"
+                    "ClientToken accepts at most {MAX_LAUNCH_TEMPLATE_CLIENT_TOKEN_CHARS} ASCII \
+                     characters"
                 )));
             }
         }
-        // AWS documents a 16 KB limit on instance user data, and this is the user data every
-        // instance launched from this version will get. The model declares no `@length` on
-        // it, and the version retains it, so it is bounded here.
-        if input
-            .launch_template_data
-            .user_data
-            .as_ref()
-            .is_some_and(|user_data| user_data.len() > MAX_USER_DATA_BYTES)
-        {
-            return Err(Scaffolded::invalid_parameter_value(format!(
-                "User data accepts at most {MAX_USER_DATA_BYTES} bytes"
-            )));
-        }
+        // The user data this version carries, held to the one screen every member that carries
+        // a launch's user data is read through ([`crate::state::refuse_unusable_user_data`]):
+        // the documented 16 KB ceiling, and the base64 form "you must provide base64-encoded
+        // text" (`RequestLaunchTemplateData$UserData`) states — so a version cannot store text
+        // a launch from it could never decode.
+        crate::state::refuse_unusable_user_data(
+            input.launch_template_data.user_data.as_deref(),
+        )?;
 
         // The launch parameters a `SourceVersion` is OVERWRITTEN with, read through the one
         // reading of them this store makes ([`specified_launch_template_data`]): "if you

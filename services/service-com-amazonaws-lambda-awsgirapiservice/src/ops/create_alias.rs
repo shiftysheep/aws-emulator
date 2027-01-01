@@ -324,20 +324,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .collect()
             })
             .unwrap_or_default();
-        if additional_version_weights.len() > crate::state::MAX_ALIAS_ADDITIONAL_VERSIONS {
-            return Err(invalid_parameter(
-                crate::state::TOO_MANY_ADDITIONAL_VERSIONS_MESSAGE.to_string(),
-            ));
+
+        // Two of those criteria are about the routing configuration ALONE — the version the
+        // alias invokes, and how many second versions the weights name — so neither needs a
+        // SECOND version resolved against the function to be decided, and both are therefore
+        // decided AHEAD of every criterion that does: a request breaking one of them is told
+        // which rule it broke rather than told that a second version it named cannot be found.
+        // The order the two are read in is the one
+        // `crate::state::routing_configuration_refusal` states.
+        if let Some(message) = crate::state::routing_configuration_refusal(
+            &input.function_version,
+            additional_version_weights.len(),
+        ) {
+            return Err(invalid_parameter(message));
         }
+
+        // The criteria the versions the configuration NAMES are read against, which is why
+        // they are applied here rather than with the two above: each one is about a version's
+        // stored configuration.
         for additional in additional_version_weights.keys() {
-            // Traffic is shifted between two SNAPSHOTS of the function, and the
-            // unpublished version is not one: its code and configuration keep changing
-            // under the weights.
-            if input.function_version == crate::state::VERSION_LATEST {
-                return Err(invalid_parameter(
-                    crate::state::WEIGHTED_ALIAS_ON_UNPUBLISHED_MESSAGE.to_string(),
-                ));
-            }
             if *additional == input.function_version {
                 return Err(invalid_parameter(
                     crate::state::routing_includes_invoked_version_message(additional),

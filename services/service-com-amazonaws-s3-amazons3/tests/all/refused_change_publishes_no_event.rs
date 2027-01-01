@@ -41,8 +41,8 @@
 use service_com_amazonaws_s3_amazons3::ops::types::OBJECT_OWNERSHIP_VALUES;
 use service_com_amazonaws_s3_amazons3::state::{
     canonical_user_id, ACL_NOT_SUPPORTED_CODE, ACL_NOT_SUPPORTED_MESSAGE, ACL_REFUSAL_STATUS,
-    NO_SUCH_KEY_CODE, NO_SUCH_KEY_MESSAGE, NO_SUCH_KEY_STATUS, PERMISSION_FULL_CONTROL,
-    PERMISSION_READ_ACP,
+    CANONICAL_USER_ID_DIGITS, NO_SUCH_KEY_CODE, NO_SUCH_KEY_MESSAGE, NO_SUCH_KEY_STATUS,
+    PERMISSION_FULL_CONTROL, PERMISSION_READ_ACP,
 };
 
 use super::object_event_notifications::{queue_arn, Answer, Destination, Emulator, XMLNS};
@@ -73,7 +73,7 @@ const ACCEPTED_REMOVAL_STATUS: u16 = 204;
 /// Which call a row makes, which also says what refuses its first attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Attempt {
-    /// `PutObject` naming an ACL beyond the owner's own `FULL_CONTROL`, on a bucket whose
+    /// `PutObject` naming an ACL that reaches past the bucket owner, on a bucket whose
     /// Object Ownership setting disables ACLs.
     WriteNamingAnAcl,
     /// `PutObjectAcl` on a bucket whose Object Ownership setting disables ACLs.
@@ -157,6 +157,11 @@ impl Attempt {
         // "you specify each grantee as a type=value pair, where the type is … id – if the
         // value specified is the canonical user ID" (`PutObjectAcl`'s own documentation).
         let grant = format!("id={}", canonical_user_id());
+        // The grantee a WRITE's ACL names: ANOTHER account, written the way a canonical user id
+        // is ("a 64-digit hexadecimal encoded, 256-bit value", AWS General Reference, *AWS
+        // account identifiers*). A bucket whose Object Ownership setting disables ACLs refuses an
+        // ACL that reaches past its own owner, which is what this grantee makes this one.
+        let other_account = format!("id={}", "a".repeat(CANONICAL_USER_ID_DIGITS));
         match self {
             Self::WriteNamingAnAcl => {
                 emulator
@@ -166,7 +171,7 @@ impl Attempt {
                         &format!("/{bucket}/{key}"),
                         &[
                             ("content-type", "text/plain"),
-                            ("x-amz-grant-read-acp", grant.as_str()),
+                            ("x-amz-grant-read-acp", other_account.as_str()),
                         ],
                         BODY.to_vec(),
                     )
@@ -231,7 +236,8 @@ struct Row {
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            case: "a write naming an ACL the bucket's Object Ownership setting disables",
+            case: "a write naming an ACL that reaches past the bucket owner, on a bucket whose \
+                   Object Ownership setting disables ACLs",
             attempt: Attempt::WriteNamingAnAcl,
             status: ACL_REFUSAL_STATUS,
             code: ACL_NOT_SUPPORTED_CODE,

@@ -183,13 +183,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // This operation addresses an existing monitor by name (`PATCH
         // /monitors/{monitorName}`) and mints nothing: every ARN it REPORTS was
-        // minted by the create. The request's Region is still needed for the one
-        // ARN no record holds — the one in the refusal for a monitor that is not
-        // there (`state::monitor_not_found`).
+        // minted by the create, and the sentence it refuses an absent monitor with
+        // names no ARN at all (`state::updated_monitor_not_found`), so nothing here
+        // reads the request's Region.
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(UpdateMonitorErrorModeled::InternalServerException(
                 crate::state::state_unavailable(),
@@ -224,13 +224,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state.settle(now);
 
         // "The request specifies a resource that doesn't exist": an update never
-        // creates a monitor, so a name the store does not hold is the modelled 404.
+        // creates a monitor, so a name the store does not hold is the modelled 404,
+        // in the fixed sentence the update plane words that absence with
+        // (`state::updated_monitor_not_found`).
         let Some(monitor) = state.monitors.get_mut(&input.monitor_name) else {
             return Err(UpdateMonitorErrorModeled::ResourceNotFoundException(
-                crate::state::monitor_not_found(
-                    &crate::state::request_region(ctx.parts()),
-                    &input.monitor_name,
-                ),
+                crate::state::updated_monitor_not_found(),
             )
             .into());
         };

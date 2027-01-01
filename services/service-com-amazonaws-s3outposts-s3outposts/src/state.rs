@@ -1182,17 +1182,29 @@ pub struct ListPage<Item> {
     pub next_token: Option<String>,
 }
 
+/// The one sentence every listing of this service refuses a pagination token it
+/// never issued with.
+///
+/// FIXED text with no variable part at all: the token is this service's own
+/// opaque cursor rather than a value the caller authored, so the refusal states
+/// what a paginating client has to act on — the cursor cannot be read, start the
+/// listing again — and quotes neither the token nor the listing that was asked
+/// to resume from it. Recorded behaviour: the model constrains `NextToken`'s
+/// length and charset and says nothing about a token the service did not mint.
+pub const INVALID_NEXT_TOKEN_MESSAGE: &str =
+    "Invalid NextToken. Please make sure that the token is correct.";
+
 /// The key a listing resumes its walk at for `next_token`, as `decode` reads one
 /// out of a cursor: `None` for a request that carries no cursor, and the refusal
 /// for a token this service never issued — which is answered rather than served
 /// as an arbitrary page.
 ///
-/// `operation` is the listing's own name and `decode` its cursor's own form;
-/// those are all that differ between the listings, so the refusal itself lives
-/// here. The caller lifts the payload into its own error enum.
+/// `decode` is the listing's cursor FORM, which is all that differs between the
+/// listings: the refusal they share is [`INVALID_NEXT_TOKEN_MESSAGE`], stated
+/// here so no listing can word it its own way. The caller lifts the payload into
+/// its own error enum.
 pub fn list_cursor<Key>(
     next_token: Option<&str>,
-    operation: &str,
     decode: impl FnOnce(&str) -> Option<Key>,
 ) -> Result<Option<Key>, ValidationException> {
     match next_token {
@@ -1200,9 +1212,7 @@ pub fn list_cursor<Key>(
         Some(token) => match decode(token) {
             Some(key) => Ok(Some(key)),
             None => Err(ValidationException {
-                message: Some(format!(
-                    "NextToken {token:?} is not a token returned by {operation}"
-                )),
+                message: Some(INVALID_NEXT_TOKEN_MESSAGE.to_string()),
             }),
         },
     }
@@ -1289,11 +1299,10 @@ pub fn decode_outpost_cursor(token: &str) -> Option<String> {
 /// cursor names.
 pub fn outpost_cursor(
     next_token: Option<&str>,
-    operation: &str,
     inventory: &OutpostInventory,
     region: &str,
 ) -> Result<Option<String>, ValidationException> {
-    list_cursor(next_token, operation, |token| {
+    list_cursor(next_token, |token| {
         decode_outpost_cursor(token).filter(|outpost_id| {
             outpost_region(inventory, outpost_id).is_none_or(|home| home == region)
         })
@@ -1382,12 +1391,11 @@ pub fn decode_endpoint_cursor(token: &str) -> Option<(String, String)> {
 /// runs in, which an Outpost the inventory holds nothing of is no part of.
 pub fn endpoint_cursor(
     next_token: Option<&str>,
-    operation: &str,
     inventory: &OutpostInventory,
     region: &str,
     outpost_scope: Option<&str>,
 ) -> Result<Option<(String, String)>, ValidationException> {
-    list_cursor(next_token, operation, |token| {
+    list_cursor(next_token, |token| {
         decode_endpoint_cursor(token).filter(|(outpost_id, _)| {
             outpost_region(inventory, outpost_id) == Some(region)
                 && outpost_scope.is_none_or(|scoped| outpost_id == scoped)

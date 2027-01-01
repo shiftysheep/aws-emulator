@@ -225,24 +225,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // caller creates in its own project is its own, so the requested type is
             // classified rather than echoed.
             r#type: crate::state::NETWORK_PROFILE_TYPE_PRIVATE.to_string(),
-            uplink_bandwidth_bits: input
-                .uplink_bandwidth_bits
-                .unwrap_or(crate::state::DEFAULT_NETWORK_PROFILE_BANDWIDTH_BITS),
-            downlink_bandwidth_bits: input
-                .downlink_bandwidth_bits
-                .unwrap_or(crate::state::DEFAULT_NETWORK_PROFILE_BANDWIDTH_BITS),
-            uplink_delay_ms: input
-                .uplink_delay_ms
-                .unwrap_or(crate::state::DEFAULT_NETWORK_PROFILE_DELAY_MS),
-            downlink_delay_ms: input
-                .downlink_delay_ms
-                .unwrap_or(crate::state::DEFAULT_NETWORK_PROFILE_DELAY_MS),
-            uplink_jitter_ms: input
-                .uplink_jitter_ms
-                .unwrap_or(crate::state::DEFAULT_NETWORK_PROFILE_DELAY_MS),
-            downlink_jitter_ms: input
-                .downlink_jitter_ms
-                .unwrap_or(crate::state::DEFAULT_NETWORK_PROFILE_DELAY_MS),
+            // A shaping member whose value falls outside the range that member documents is
+            // IGNORED, exactly as it is on an update: it does not take, so the direction
+            // falls back to the default for an unshaped link, while every other member of
+            // the same request still applies.
+            uplink_bandwidth_bits: crate::state::shaped_within_range(
+                input.uplink_bandwidth_bits,
+                &crate::state::NETWORK_PROFILE_BANDWIDTH_BITS_RANGE,
+            )
+            .unwrap_or(crate::state::DEFAULT_NETWORK_PROFILE_BANDWIDTH_BITS),
+            downlink_bandwidth_bits: crate::state::shaped_within_range(
+                input.downlink_bandwidth_bits,
+                &crate::state::NETWORK_PROFILE_BANDWIDTH_BITS_RANGE,
+            )
+            .unwrap_or(crate::state::DEFAULT_NETWORK_PROFILE_BANDWIDTH_BITS),
+            uplink_delay_ms: crate::state::shaped_within_range(
+                input.uplink_delay_ms,
+                &crate::state::NETWORK_PROFILE_DELAY_MS_RANGE,
+            )
+            .unwrap_or(crate::state::DEFAULT_NETWORK_PROFILE_DELAY_MS),
+            downlink_delay_ms: crate::state::shaped_within_range(
+                input.downlink_delay_ms,
+                &crate::state::NETWORK_PROFILE_DELAY_MS_RANGE,
+            )
+            .unwrap_or(crate::state::DEFAULT_NETWORK_PROFILE_DELAY_MS),
+            uplink_jitter_ms: crate::state::shaped_within_range(
+                input.uplink_jitter_ms,
+                &crate::state::NETWORK_PROFILE_DELAY_MS_RANGE,
+            )
+            .unwrap_or(crate::state::DEFAULT_NETWORK_PROFILE_DELAY_MS),
+            downlink_jitter_ms: crate::state::shaped_within_range(
+                input.downlink_jitter_ms,
+                &crate::state::NETWORK_PROFILE_DELAY_MS_RANGE,
+            )
+            .unwrap_or(crate::state::DEFAULT_NETWORK_PROFILE_DELAY_MS),
             // Both loss members carry the model's own default of 0, so the deserializer
             // has already resolved an omitted one.
             uplink_loss_percent: input.uplink_loss_percent,

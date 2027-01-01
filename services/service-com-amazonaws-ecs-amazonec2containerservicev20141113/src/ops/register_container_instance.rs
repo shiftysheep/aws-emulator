@@ -498,6 +498,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // And the connection it holds is good again, so nothing of it is timing out
             // ([`crate::state::AGENT_CONNECTION_TIMEOUT`]).
             instance.agent_connection_lost_due_at = None;
+            // A machine that is reporting in again owes a stop of its own when it next goes
+            // ([`crate::state::ContainerInstanceRecord::host_departure_applied`]).
+            instance.host_departure_applied = false;
             instance.registered_resources = registered_resources;
             instance.attributes = attributes;
             instance.platform_devices = platform_devices;
@@ -582,6 +585,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The agent that registered is the caller, so its connection is timing out
             // nowhere.
             agent_connection_lost_due_at: None,
+            // A machine that has just registered has gone nowhere yet.
+            host_departure_applied: false,
             registered_resources,
             attributes,
             platform_devices,

@@ -6,13 +6,14 @@
 //!
 //! # The rules under test
 //!
-//! 1. **A `computeResources` member the model documents as not applicable to Fargate is refused
-//!    on a Fargate compute environment, naming that member.** Every member of the EC2-only set
+//! 1. **A `computeResources` member of the set a create is held to on Fargate capacity is
+//!    refused on a Fargate compute environment, naming that member.** Every member of that set
 //!    carries the note "this parameter isn't applicable to jobs that are running on Fargate
 //!    resources. Don't specify it." (`smithy_query(query="shape", shape="ComputeResource")`),
 //!    and the refusal is the modelled `ClientException` (HTTP 400) stating
 //!    `<member> is not applicable for Fargate.` inside Batch's frontend envelope. The same
-//!    request with the member removed is accepted.
+//!    request with the member removed is accepted, and so is the AMI selection
+//!    (`ec2Configuration`), which the note alone does not make a constraint.
 //! 2. **An `ec2Configuration` entry's `imageIdOverride` is bounded at the maximum the model
 //!    declares.** `ImageIdOverride` is `@length(min: 1, max: 256)`
 //!    (`smithy_query(query="shape", shape="Ec2Configuration")`), so one character past it is
@@ -182,12 +183,14 @@ async fn a_member_amazon_ec2_capacity_owns_is_refused_on_fargate() {
             value: || json!("ami-0123456789abcdef0"),
             named: Some("imageId"),
         },
+        // The AMI selection is accepted on Fargate capacity too: it is no member of the set a
+        // create is held to (`crate::compute_environment_ami_selection`).
         MemberRow {
             case: "an ec2Configuration on FARGATE_SPOT",
             compute_type: "FARGATE_SPOT",
             member: "ec2Configuration",
             value: || json!([{"imageType": "ECS_AL2023"}]),
-            named: Some("ec2Configuration"),
+            named: None,
         },
         MemberRow {
             case: "a launchTemplate on FARGATE",

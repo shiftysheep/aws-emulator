@@ -339,15 +339,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.created_domain_user_profiles(&id, &acting_identity, now);
         let mut domain = Domain {
             arn: ::engine::emulator_arn("datazone", &region, &format!("domain/{id}")),
-            // The data portal this emulator stands up for the domain is published at a host
-            // naming the domain: its own id, this service's label and the Region, over the
-            // zone and port this emulator was reached at — the layout a data portal is
-            // addressed under, on an address that leads back here, which `crate::service`
-            // serves from this stored record.
+            // The data portal this emulator stands up for the domain is published at the
+            // address it ANSWERS that portal on: the endpoint this emulator is served at, with
+            // the portal's own plane path naming the domain behind it. A client opens what it
+            // was handed, and no resolver on the machine this emulator runs on answers for the
+            // host a portal is KNOWN by (`crate::state::data_portal_host`, which this service
+            // answers for host-style all the same), so the address is what the member carries.
+            // Settled HERE, once, and stored, so every later read of the domain reports it.
             portal_url: Some(crate::state::data_portal_url(
                 &crate::state::announced_portal_base(ctx),
                 &id,
-                &region,
             )),
             root_domain_unit_id: store.mint_id(now),
             managed_account_id: ::engine::emulator_account_id().to_string(),

@@ -624,22 +624,21 @@ async fn list_instances_pages_at_every_page_size_and_honours_its_filters() {
         );
     }
 
-    // `maxResults` is modelled `@range(0..20)`, but the service's published minimum page
-    // size is ONE: a listing asking for zero is refused rather than answered with an empty
-    // page, with the service's own constraint wording.
+    // `maxResults` is modelled `@range(0..20)`, and zero is inside it: a listing asking for
+    // the smallest page the member admits is SERVED that page — empty, and carrying the token
+    // that resumes it, so a paging client is never told the account holds no instance.
     let (status, body) = emulator.send("GET", "/api/instance?maxResults=0", None).await;
     assert_eq!(
-        status, 400,
-        "case maxResults=0: a page size below the published minimum must be refused, got \
-         {status} with {body}"
+        status, 200,
+        "case maxResults=0: the modelled minimum page size is served, got {status} with {body}"
     );
-    assert_eq!(
-        body.get("message").and_then(Value::as_str),
-        Some(
-            "1 validation error detected: Value at 'maxResults' failed to satisfy constraint: \
-             Member must have value greater than or equal to 1"
-        ),
-        "case maxResults=0: expected the published-minimum wording, got {body}"
+    assert!(
+        instances_of("maxResults=0", &body).is_empty(),
+        "case maxResults=0: expected a page holding nothing, got {body}"
+    );
+    assert!(
+        body.get("nextToken").and_then(Value::as_str).is_some(),
+        "case maxResults=0: expected the token that resumes the page, got {body}"
     );
     // ...and it consumed nothing: the next list still reports every instance.
     let (status, body) = emulator.send("GET", "/api/instance?maxResults=20", None).await;
@@ -664,6 +663,25 @@ async fn list_instances_pages_at_every_page_size_and_honours_its_filters() {
     assert_eq!(
         status, 400,
         "case maxResults=21: a value past the modelled range is refused, got {status} with {body}"
+    );
+
+    // ...and so is one below its modelled minimum, which the clause quotes as the model
+    // declares it.
+    let (status, body) = emulator
+        .send("GET", "/api/instance?maxResults=-1", None)
+        .await;
+    assert_eq!(
+        status, 400,
+        "case maxResults=-1: a value below the modelled range is refused, got {status} with \
+         {body}"
+    );
+    assert_eq!(
+        body.get("message").and_then(Value::as_str),
+        Some(
+            "1 validation error detected: Value at 'maxResults' failed to satisfy constraint: \
+             Member must have value greater than or equal to 0"
+        ),
+        "case maxResults=-1: expected the modelled minimum in the clause, got {body}"
     );
 
     let name_rows: Vec<(&str, Vec<&str>, Vec<&str>)> = vec![

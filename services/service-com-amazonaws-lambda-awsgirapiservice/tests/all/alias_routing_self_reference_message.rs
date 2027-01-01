@@ -102,7 +102,7 @@ struct CreateCase {
 async fn create_alias_refuses_routing_to_the_version_the_alias_invokes() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
-    create_function(&router, "ca-self-routing", PUBLISHED_VERSIONS).await;
+    create_function(&router, &engine, "ca-self-routing", PUBLISHED_VERSIONS).await;
 
     let rows = [
         CreateCase {
@@ -189,7 +189,7 @@ struct UpdateCase {
 async fn update_alias_refuses_routing_to_the_version_the_alias_will_invoke() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
-    create_function(&router, "ua-self-routing", PUBLISHED_VERSIONS).await;
+    create_function(&router, &engine, "ua-self-routing", PUBLISHED_VERSIONS).await;
 
     let rows = [
         UpdateCase {

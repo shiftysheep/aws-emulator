@@ -401,6 +401,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Pass one resolves and validates the whole request without writing anything,
         // so a batch refused for any reason leaves the store exactly as it was.
         let mut pending: Vec<(String, PendingWrite, WriteRequest)> = Vec::new();
+        // The requests of the batch that are handed BACK rather than applied: each in the
+        // form it was sent, beside the refusal resending it on its own would earn.
+        let mut diverted: Vec<(String, WriteRequest, crate::state::RequestError)> = Vec::new();
         let mut keyed: std::collections::BTreeSet<(String, crate::state::ItemKey)> =
             std::collections::BTreeSet::new();
         // `RequestItems` is keyed by TABLE, and the key accepts a table's name or its ARN —
@@ -409,14 +412,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolved first, in the order the tables were walked in, so which refusal a key that
         // names no table earns does not depend on the request map's iteration order.
         //
-        // The clause a refused key earns quotes the map that key sat in, as the JSON the
-        // request carried it: a map KEY is a JSON property name, so the refusal that holds one
-        // to the form a table name takes quotes the member as it was sent
-        // ([`crate::state::rendered_batch_write_request_items_json`]).
+        // The clause a refused key earns quotes the map that key sat in, in the rendering
+        // this operation's own refusals of that member carry: the DESERIALIZED REQUEST MODEL
+        // of the map, whichever of the member's constraints was broken
+        // ([`crate::state::rendered_batch_write_request_items`]).
         let mut resolved: Vec<(String, &str, &Vec<WriteRequest>)> = Vec::new();
         for (table_key, requests) in addressed {
             let name = crate::state::batch_table_key(table_key, &region, || {
-                Some(crate::state::rendered_batch_write_request_items_json(
+                Some(crate::state::rendered_batch_write_request_items(
                     &input.request_items,
                 ))
             })
@@ -479,7 +482,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(crate::scaffolded::Scaffolded::access_denied(denial));
             }
             for request in requests {
-                let write = match (&request.put_request, &request.delete_request) {
+                // The write this request states, beside the refusal that DIVERTS it into
+                // `UnprocessedItems` instead of applying it.
+                let (write, diversion) = match (&request.put_request, &request.delete_request) {
                     (Some(put), None) => {
                         // The item's own values and its size were settled with the rest
                         // of the request above; canonicalizing is idempotent, so what is
@@ -498,11 +503,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 crate::state::ITEM_SIZE_EXCEEDED_MESSAGE,
                             ));
                         }
-                        table.check_index_keys(&item).map_err(lift)?;
-                        PendingWrite::Put {
-                            key: table.key_of_multi_item(&item).map_err(lift)?,
-                            item,
-                        }
+                        table.check_index_key_types(&item).map_err(lift)?;
+                        table.check_index_key_values(&item).map_err(lift)?;
+                        // A `Put` whose item carries a vector no index over that attribute
+                        // can hold is one request of the batch that cannot be applied, not a
+                        // defect of the call: "the individual PutItem and DeleteItem
+                        // operations specified in BatchWriteItem are atomic; however
+                        // BatchWriteItem as a whole is not", so it is handed back in
+                        // `UnprocessedItems` in the form it was sent — exactly as a write the
+                        // throughput component does not admit is — and every other request of
+                        // the batch still lands. Resent on its own it is the only request
+                        // there is, so the batch gets nothing done and the refusal becomes
+                        // the call's answer (below).
+                        let diversion = table.vector_write_refusal(&item).map(|refusal| {
+                            refusal.stated(crate::state::VectorRefusalVoice::ItemParameter)
+                        });
+                        (
+                            PendingWrite::Put {
+                                key: table.key_of_multi_item(&item).map_err(lift)?,
+                                item,
+                            },
+                            diversion,
+                        )
                     }
                     (None, Some(delete)) => {
                         for (attribute, value) in &delete.key {
@@ -510,10 +532,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 .map_err(lift)?;
                         }
                         let table = store.active_table(&region, &name, now).map_err(lift)?;
-                        PendingWrite::Delete {
-                            key: table.key_of_key_map(&delete.key).map_err(lift)?,
-                            addressed: delete.key.clone(),
-                        }
+                        (
+                            PendingWrite::Delete {
+                                key: table.key_of_key_map(&delete.key).map_err(lift)?,
+                                addressed: delete.key.clone(),
+                            },
+                            None,
+                        )
                     }
                     _ => {
                         // The choice the element breaks is the one the walk over the body ahead
@@ -528,14 +553,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                 };
                 // "You cannot put and delete the same item in the same BatchWriteItem
-                // request": one key is addressed by at most one operation.
+                // request": one key is addressed by at most one operation — asked of a
+                // diverted request too, because what the request ASKED FOR is what the rule
+                // is about.
                 if !keyed.insert((name.clone(), write.key().clone())) {
                     return Err(crate::scaffolded::Scaffolded::validation(
                         crate::state::DUPLICATE_BATCH_KEYS_MESSAGE,
                     ));
                 }
-                pending.push((name.clone(), write, request.clone()));
+                match diversion {
+                    Some(refusal) => diverted.push((name.clone(), request.clone(), refusal)),
+                    None => pending.push((name.clone(), write, request.clone())),
+                }
             }
+        }
+
+        // A batch that can apply NOTHING is refused whole, with the refusal of the write it
+        // could not apply: the retry list a 200 would carry is the whole request back, which
+        // tells a caller resending it nothing it has not already been told, so the request
+        // that got nothing done is answered by what was wrong with it. That is what a batch
+        // holding one such request alone earns, and it is the same rule the throughput
+        // component's own refusal follows ("if none of the items can be processed ... then
+        // BatchWriteItem returns a ProvisionedThroughputExceededException", below).
+        if pending.is_empty() && !diverted.is_empty() {
+            let (_, _, refusal) = diverted.swap_remove(0);
+            return Err(lift(refusal));
         }
 
         // Pass two applies them. Both figures are read back from the table each write
@@ -549,6 +591,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // sent in, and nothing of it is stored.
         let mut unprocessed: std::collections::HashMap<String, Vec<WriteRequest>> =
             std::collections::HashMap::new();
+        // The requests the index could not hold are handed back in the same member, keyed
+        // by the table they were addressed to, in request order.
+        for (name, request, _) in diverted {
+            unprocessed.entry(name).or_default().push(request);
+        }
         let mut throttled: Option<(String, crate::state::WriteThrottle)> = None;
         let mut processed = 0usize;
         // Written as a closure's result rather than with `?`, so the changes the batch
@@ -644,15 +691,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // answers 200 and hands the rest back for the caller's retry loop to drain.
         if processed == 0 {
             if let Some((name, throttle)) = throttled {
-                return Err(
-                    BatchWriteItemErrorModeled::ProvisionedThroughputExceededException(
-                        crate::state::throughput_exceeded(
-                            &crate::state::write_throttled_resource(&region, &name, &throttle),
-                            &throttle,
-                        ),
-                    )
-                    .into(),
-                );
+                return Err(crate::state::throughput_exceeded(
+                    &crate::state::write_throttled_resource(&region, &name, &throttle),
+                    &throttle,
+                )
+                .into_error(
+                    BatchWriteItemErrorModeled::ProvisionedThroughputExceededException,
+                    BatchWriteItemErrorModeled::ThrottlingException,
+                )
+                .into());
             }
         }
 

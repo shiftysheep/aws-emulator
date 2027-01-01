@@ -219,7 +219,7 @@ fn assert_resolved_refusal(case: &str, resolved: &str, answer: &Answer) {
 async fn an_invocation_of_a_deleted_function_names_the_version_it_resolved() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
-    create_function(&router, FUNCTION, PUBLISHED_VERSIONS).await;
+    create_function(&router, &engine, FUNCTION, PUBLISHED_VERSIONS).await;
     let aliased = create_alias(
         &router,
         FUNCTION,
@@ -272,7 +272,7 @@ async fn an_invocation_of_a_deleted_function_names_the_version_it_resolved() {
 
     // The CONTROL taken AFTER it: the same name created again resolves once more, and still
     // holds no alias — so the sentence tracks what resolves now, not what the name once was.
-    create_function(&router, FUNCTION, 1).await;
+    create_function(&router, &engine, FUNCTION, 1).await;
     let present = invoke(&router, FUNCTION, None).await;
     assert_ne!(
         present.error_code(),

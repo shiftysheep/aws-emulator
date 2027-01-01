@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisassociateIpamByoasn
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisassociateIpamByoasn`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: removes the association between one of the account's ASNs and one of its BYOIP
+//! address ranges, by moving that association into the transient `pending-disassociation` state
+//! with the clock owing it `disassociated` — the other end of `AssociateIpamByoasn`, answered
+//! from and written to the same store. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisassociateIpamByoasn::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The refusals, in the order the service answers them — the SAME order `AssociateIpamByoasn`
+//! asks them in, so one pair is refused the same way whichever direction the caller is going:
+//! a value that is no ASN or no address range at all is `MissingParameter` or
+//! `InvalidParameterValue`, before anything is resolved; a `DryRun` request a caller holds the
+//! permissions for is `DryRunOperation` and writes nothing; an address range IPAM does not
+//! manage — one the account never brought, or one it brought but never moved to IPAM — is
+//! `InvalidCidr.NotFound`; an ASN the account has not brought to IPAM is `InvalidAsn.NotFound`;
+//! and a range-and-ASN pair the account holds no association between is
+//! `InvalidAsn.NotAssociated`, which is also what a pair whose disassociation has already
+//! finished earns, since neither holds an association to remove.
 //!
 //! ## Shape of an operation
 //!
@@ -137,18 +143,110 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisassociateIpamByoasn` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisassociateIpamByoasnErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisassociateIpamByoasn"))
+        // `ctx` carries request metadata only; this operation reads none of it — the ASN and the
+        // range are each named in the request, and both are the account's rather than a
+        // Region's. The store is reached through the engine held on `self`.
+        let _ = ctx;
+        use crate::state;
+
+        // The request's own form first, in the order the operation's members name the two
+        // resources, so a value that is not an ASN or not an address range is never reported as
+        // a resource that does not exist. Both members are modelled `@required` and
+        // `clientOptional`, so each reaches the handler as an empty string when the request
+        // carried it empty, which is a missing parameter rather than an unknown resource.
+        state::require_well_formed_byoasn("Asn", &input.asn)?;
+        let requested_cidr = input.cidr.as_str();
+        if requested_cidr.is_empty() {
+            return Err(state::missing_parameter(
+                "The request must contain the parameter Cidr",
+            ));
+        }
+        // "A BYOIP CIDR" (`Cidr`): a value that is not an address range names no range, so there
+        // is nothing to look up. The range is canonicalised so one range cannot be named two
+        // ways.
+        let Ok(cidr) = state::canonical_byoip_cidr(requested_cidr) else {
+            return Err(state::invalid_byoip_cidr(requested_cidr));
+        };
+        let asn = input.asn.as_str();
+
+        // "Checks whether you have the required permissions for the action, WITHOUT ACTUALLY
+        // MAKING THE REQUEST" (`DryRun`): the flag asks about PERMISSION, not about the named
+        // resources, so it is answered once the request's own form has been checked and before
+        // anything is resolved — the order `AssociateIpamByoasn` answers it in. Every caller of
+        // this emulator is permitted.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        let state_handle = state::require_service_state(&*self.engine)?;
+        let mut store = state_handle.lock();
+        // Moves owed earlier fell due whether or not anybody called, so whether this request is
+        // admissible is asked of the states things are ACTUALLY in: an association made a moment
+        // ago is in force and can be removed, and one whose removal has already finished holds
+        // nothing.
+        store.materialize_due_transitions();
+
+        // The range is resolved FIRST, and only as a range IPAM manages: this is the IPAM BYOASN
+        // path ("Tutorial: Bring your ASN to IPAM"), so a range that is not in IPAM is nothing
+        // this operation can act on, whatever the ASN turns out to be — the reading, and the
+        // refusal, `AssociateIpamByoasn` makes of the same member.
+        if store.byoip_cidr_in_ipam(&cidr).is_none() {
+            // AWS's sentence for this refusal class names no range, so the value the caller sent
+            // is not repeated back to it.
+            return Err(state::cidr_not_found_in_ipam());
+        }
+
+        // "Provisions your Autonomous System Number (ASN) for use in your Amazon Web Services
+        // account" (`ProvisionIpamByoasn`) is what brings an ASN to IPAM, and only an ASN the
+        // account has brought is its own to disassociate.
+        if !store.byoasns.contains_key(asn) {
+            return Err(state::byoasn_not_found());
+        }
+
+        // What there is to remove: an association the pair still HOLDS
+        // ([`crate::state::asn_association_is_held`]). A pair whose association is not there —
+        // one whose disassociation has finished, and one that never took — holds none, so there
+        // is nothing for this call to end.
+        if !store
+            .asn_association(&cidr, asn)
+            .and_then(|association| association.state.as_deref())
+            .is_some_and(state::asn_association_is_held)
+        {
+            return Err(asn_not_associated(asn, &cidr));
+        }
+
+        // The removal itself: the call STARTS it rather than completing it, so the association
+        // is answered in the non-terminal `pending-disassociation` state with `disassociated`
+        // owed to the clock, and a caller reading the range straight after still sees the
+        // transient state. The write asks the SAME question the refusal above asked and under
+        // the same hold of the store, so its `None` arm is unreachable: it is kept because the
+        // refusal cannot move down here — `DryRun` has to be answered before anything is written.
+        let association = store.begin_asn_disassociation(&cidr, asn).ok_or_else(|| {
+            state::internal_error(format!(
+                "the association of the ASN '{asn}' with the address range '{cidr}' resolved a \
+                 moment ago is not in the store any more"
+            ))
+        })?;
+
+        Ok(DisassociateIpamByoasnOutput {
+            asn_association: Some(association),
+        })
     }
+}
+
+/// `InvalidAsn.NotAssociated` (HTTP 400): the request paired an ASN with an address range the
+/// account holds no association between.
+///
+/// The `Invalid<Resource>.<Problem>` convention EC2 names its refusals with — the same pairing
+/// refusal `DisassociateRouteServer` answers with `InvalidRouteServerId.NotAssociated` — over the
+/// resource whose whole name is the ASN itself (`Byoasn$Asn`, which is why there is no id form
+/// to refuse separately, as [`crate::state::INVALID_BYOASN_NOT_FOUND`] records). The message
+/// names both ends, from the REQUEST, so a caller clearing several pairs in one loop can tell
+/// which one refused.
+fn asn_not_associated(asn: &str, cidr: &str) -> DisassociateIpamByoasnError {
+    crate::scaffolded::Scaffolded::service_error(
+        "InvalidAsn.NotAssociated",
+        400,
+        format!("The ASN {asn} is not associated with the address range {cidr}."),
+    )
 }

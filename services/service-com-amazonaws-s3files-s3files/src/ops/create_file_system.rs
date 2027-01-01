@@ -249,7 +249,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => token,
             None => store.mint_client_token(),
         };
-        if let Some(owner) = store.creation_token_owner(Self::NAME, &client_token) {
+        if let Some(owner) = store.consumed_client_token_owner(Self::NAME, &client_token) {
             return Err(CreateFileSystemErrorModeled::ConflictException(
                 crate::state::creation_token_in_use(&owner),
             )

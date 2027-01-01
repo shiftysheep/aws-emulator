@@ -4131,12 +4131,16 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
     ///
     /// A writer of the campaign whose own model declares NO
     /// `InvalidCampaignStateException` is not one of those operations and does not come
-    /// through here: `UpdateCampaignName`, `UpdateCampaignChannelSubtypeConfig` and
-    /// `DeleteCampaignChannelSubtypeConfig` each declare only `ConflictException` and
-    /// `ResourceNotFoundException` beside the service-common errors, so each resolves its
-    /// campaign with [`Self::campaign_mut`] and writes in every state the store holds one
-    /// in. The model is what decides the membership of this list, not whether an
-    /// operation's name reads like a configuration change.
+    /// through here: `UpdateCampaignName`, `UpdateCampaignChannelSubtypeConfig`,
+    /// `DeleteCampaignChannelSubtypeConfig`, `TagResource` and `UntagResource` each write
+    /// a part of the campaign a reader projects — its name, its channel blocks or its tag
+    /// map — without that error anywhere among the ones they declare, so each resolves
+    /// its campaign outside this gate and writes in every state the store holds one in:
+    /// by id through [`Self::campaign_mut`], or through [`Self::rename_campaign`], which
+    /// is built on it, and by the ARN the tagging plane addresses the resource with
+    /// through [`Self::tagged_campaign_mut`]. The model is what decides the membership of
+    /// this list, not whether an operation's name reads like a configuration change, and
+    /// not which of this store's resolvers an operation reaches its campaign through.
     ///
     /// The lookup, the check and the write happen under the one lock the caller holds,
     /// so a concurrent delete of the campaign cannot leave a configuration change on a

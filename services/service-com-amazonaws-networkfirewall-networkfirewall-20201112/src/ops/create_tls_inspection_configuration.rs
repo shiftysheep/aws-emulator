@@ -1,16 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateTLSInspectionConfiguration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateTLSInspectionConfiguration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateTLSInspectionConfiguration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
-//!
+//! Creates a TLS inspection configuration and persists it, so every later read of
+//! it answers from this service's own store.
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -201,18 +193,151 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateTLSInspectionConfiguration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateTLSInspectionConfigurationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // The checks that read only the SUBMITTED DOCUMENT run first, before the
+        // store is reached at all, so no caller-driven walk of the document
+        // happens while this service's state guard is held, and a refused request
+        // consumes neither the name nor any other state.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateTLSInspectionConfiguration"))
+        // A TLS inspection configuration carries exactly one server certificate
+        // configuration: that one entry holds the certificates for inbound
+        // inspection, for outbound inspection, or for both, so a document
+        // carrying none configures no inspection at all and one carrying several
+        // says the same thing more than once (see
+        // [`crate::state::tls_inspection_configurations::SERVER_CERTIFICATE_CONFIGURATIONS`]).
+        if let Some(breach) =
+            crate::state::tls_inspection_configurations::server_certificate_configurations_breach(
+                &input.tls_inspection_configuration,
+            )
+        {
+            return Err(
+                CreateTLSInspectionConfigurationErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(breach),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Bound what one caller can make this emulator retain: the model puts no
+        // length constraint on the certificate, scope, address, port and protocol
+        // lists the document carries, so this is what caps every one of them.
+        if let Some(breach) = crate::state::tls_inspection_configurations::document_breach(
+            &input.tls_inspection_configuration,
+        ) {
+            return Err(
+                CreateTLSInspectionConfigurationErrorModeled::LimitExceededException(
+                    LimitExceededException {
+                        message: Some(breach),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let region = crate::state::request_region(ctx);
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                CreateTLSInspectionConfigurationErrorModeled::InternalServerError(
+                    InternalServerError {
+                        message: Some(
+                            "the TLS inspection configuration store is unavailable".to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+        let mut state = state.lock();
+
+        // A name that is already taken is a defect of the REQUEST, not a state
+        // conflict on the stored resource — the same classification every other
+        // create in this service gives it. "You can't change the name of a TLS
+        // inspection configuration after you create it", so the name is the
+        // resource's identity and its own name space.
+        if state
+            .tls_inspection_configurations
+            .contains_key(&input.tls_inspection_configuration_name)
+        {
+            return Err(
+                CreateTLSInspectionConfigurationErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(crate::state::RESOURCE_ALREADY_EXISTS_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Nothing else caps the number of stored configurations, so a request
+        // past the ceiling is refused with the modelled `LimitExceededException`
+        // before the record is built or inserted.
+        if state.tls_inspection_configurations.len()
+            >= crate::state::tls_inspection_configurations::MAX_STORED_TLS_INSPECTION_CONFIGURATIONS
+        {
+            return Err(
+                CreateTLSInspectionConfigurationErrorModeled::LimitExceededException(
+                    LimitExceededException {
+                        message: Some(format!(
+                            "This emulator holds the maximum of {} TLS inspection \
+                             configurations; delete one before creating another.",
+                            crate::state::tls_inspection_configurations::MAX_STORED_TLS_INSPECTION_CONFIGURATIONS
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let record = crate::state::tls_inspection_configurations::TLSInspectionConfigurationRecord {
+            configuration_arn:
+                crate::state::tls_inspection_configurations::tls_inspection_configuration_arn(
+                    &region,
+                    &input.tls_inspection_configuration_name,
+                ),
+            configuration_name: input.tls_inspection_configuration_name,
+            configuration_id: crate::state::new_uuid(),
+            configuration: input.tls_inspection_configuration,
+            description: input.description,
+            tags: input.tags,
+            encryption_configuration: Some(crate::state::effective_encryption_configuration(
+                input.encryption_configuration,
+            )),
+            status: crate::state::RESOURCE_ACTIVE.to_string(),
+            update_token: crate::state::new_uuid(),
+            last_modified_time: now,
+        };
+
+        let configuration_arn = record.configuration_arn.clone();
+        // How many policies use it is read from the policy stores rather than
+        // assumed: a policy naming this configuration's ARN can already be stored,
+        // since a policy references a configuration by ARN alone.
+        let associations = state.tls_inspection_configuration_associations(&configuration_arn);
+        let output = CreateTLSInspectionConfigurationOutput {
+            update_token: record.update_token.clone(),
+            tls_inspection_configuration_response: record.to_response(associations),
+        };
+
+        state
+            .tls_inspection_configuration_arn_index
+            .insert(configuration_arn.clone(), record.configuration_name.clone());
+        state
+            .tls_inspection_configurations
+            .insert(record.configuration_name.clone(), record);
+
+        // The certificates this configuration decrypts with are Certificate
+        // Manager's resources, so the reference is recorded where the service
+        // holding them reads it: that service protects a certificate while any
+        // resource still uses it, and it cannot see this store.
+        crate::state::certificate_consumers::record_certificate_consumers(
+            &*self.engine,
+            &state,
+            &configuration_arn,
+            now,
+        );
+
+        Ok(output)
     }
 }

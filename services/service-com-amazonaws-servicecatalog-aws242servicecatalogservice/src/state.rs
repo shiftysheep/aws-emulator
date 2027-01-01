@@ -72,6 +72,12 @@ mod artifact_template;
 
 pub use artifact_template::*;
 
+/// RESOLVING the template a request NAMES before the version it describes is stored: its own
+/// concern, in its own file, shared by every operation that takes a template source.
+mod staged_template;
+
+pub use staged_template::*;
+
 /// What a constraint's `Parameters` document has to SAY for this service to act on it: its own
 /// concern, in its own file, shared by the create and the update that both take one.
 mod constraint_parameters;
@@ -110,7 +116,7 @@ mod idempotency;
 
 pub use idempotency::{
     rendered_list, rendered_map, rendered_pairs, request_fingerprint, TokenedCreate,
-    TokenedRequest, TOKEN_PARAMETER_MISMATCH,
+    TokenedRequest, PROPERTIES_TOKEN_ALREADY_SPENT, TOKEN_PARAMETER_MISMATCH,
 };
 
 use crate::ops::types::{
@@ -1612,6 +1618,20 @@ pub const RECORD_TYPE_TERMINATE_PROVISIONED_PRODUCT: &str = "TERMINATE_PROVISION
 /// ([`RECORD_TYPE_PROVISION_PRODUCT`] names the three values the member documents).
 pub const RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT: &str = "UPDATE_PROVISIONED_PRODUCT";
 
+/// The `RecordType` of a record `UpdateProvisionedProductProperties` creates.
+///
+/// The member's own documentation lists three values and this is not one of them — exactly
+/// as it does not list the execution of a self-service action
+/// ([`RECORD_TYPE_EXECUTE_PROVISIONED_PRODUCT_ACTION`]) — because a property update is an
+/// operation of its own: it deploys NOTHING, it changes what Service Catalog itself holds
+/// about the provisioned product (who owns it, which role its launches assume), so the record
+/// of it is not the record of a change to the stack. RECORDED BEHAVIOUR (corpus
+/// `simparity-behavioral-aws-v1`, check
+/// `servicecatalog.update-provisioned-product-properties-reused-token-rejected`), and it is
+/// named after the operation it is the record of, as every other type is.
+pub const RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT_PROPERTIES: &str =
+    "UPDATE_PROVISIONED_PRODUCT_PROPERTIES";
+
 /// The `RecordType` of a record `ImportAsProvisionedProduct` creates.
 ///
 /// The member's own documentation lists three values and this is not one of them — exactly
@@ -2231,11 +2251,16 @@ pub struct ComAmazonawsServicecatalogAws242servicecatalogserviceState {
     /// ([`Self::remember_service_action_execution_token`]).
     service_action_execution_idempotency: HashMap<String, TokenedRequest>,
     /// `UpdateProvisionedProductProperties` idempotency: `IdempotencyToken` -> the record of
-    /// the property update the request opened, with that request's fingerprint, so a repeat
-    /// replays that record instead of setting the properties a second time. Private and
-    /// pruned on every write, exactly as the maps above, so it holds at most one entry per
-    /// stored record ([`Self::remember_provisioned_product_properties_token`]).
-    provisioned_product_properties_idempotency: HashMap<String, TokenedRequest>,
+    /// the property update the request opened.
+    ///
+    /// No fingerprint beside it, unlike every map above: this operation's token is a
+    /// UNIQUENESS requirement per provisioned product rather than a replay key — a token
+    /// already spent on a property update of the same provisioned product is REFUSED, whatever
+    /// parameters the repeat carries ([`Self::provisioned_product_properties_token_spent`]) —
+    /// so there is no request to recognise a repeat of. Private and pruned on every write,
+    /// exactly as the maps above, so it holds at most one entry per stored record
+    /// ([`Self::remember_provisioned_product_properties_token`]).
+    provisioned_product_properties_idempotency: HashMap<String, String>,
     /// Counter behind every `next_*_id`. Deterministic, so a fresh
     /// emulator mints the same id sequence every run.
     pub next_id_seed: u64,
@@ -2584,52 +2609,49 @@ impl ComAmazonawsServicecatalogAws242servicecatalogserviceState {
         })
     }
 
-    /// What an `UpdateProvisionedProductProperties` request carrying `token` and the
-    /// parameters `fingerprint` renders is, decided exactly as
-    /// [`Self::replayed_provision_record`] decides it: the record of the property update that
-    /// token already opened, the mismatch, or a fresh request.
-    pub fn replayed_provisioned_product_properties(
+    /// Whether `token` has already been spent on a property update of the provisioned product
+    /// `provisioned_product_id` that still resolves at `now`.
+    ///
+    /// The question `UpdateProvisionedProductProperties` asks of a token instead of what the
+    /// creates ask ([`Self::replayed_provision_record`]): the token is unique PER PROVISIONED
+    /// PRODUCT, so a token spent on another provisioned product — or one whose record's
+    /// provisioned product has since been terminated, which ends the window it was spent in,
+    /// exactly as a create token whose resource was deleted ends its own — is not spent for
+    /// this request.
+    pub fn provisioned_product_properties_token_spent(
         &self,
         token: &str,
-        fingerprint: &str,
+        provisioned_product_id: &str,
         now: SystemTime,
-    ) -> TokenedCreate<&Record> {
-        idempotency::tokened_create(
-            &self.provisioned_product_properties_idempotency,
-            token,
-            fingerprint,
-            |id| {
-                let record = self.records.get(id)?;
-                self.provisioned_product(&record.provisioned_product_id, now)
-                    .map(|_| record)
-            },
-        )
+    ) -> bool {
+        self.provisioned_product_properties_idempotency
+            .get(token)
+            .and_then(|record_id| self.records.get(record_id))
+            .is_some_and(|record| {
+                record.provisioned_product_id == provisioned_product_id
+                    && self
+                        .provisioned_product(&record.provisioned_product_id, now)
+                        .is_some()
+            })
     }
 
-    /// Remember an `UpdateProvisionedProductProperties` idempotency token and the parameters
-    /// it was spent on so a repeat replays `record_id`, bounded exactly as
-    /// [`Self::remember_provision_token`] is.
+    /// Remember an `UpdateProvisionedProductProperties` idempotency token as spent on
+    /// `record_id`, bounded exactly as [`Self::remember_provision_token`] is.
     pub fn remember_provisioned_product_properties_token(
         &mut self,
         token: String,
         record_id: String,
-        fingerprint: String,
     ) {
         let records = &self.records;
         let provisioned = &self.provisioned_products;
         self.provisioned_product_properties_idempotency
             .retain(|_, spent| {
                 records
-                    .get(&spent.id)
+                    .get(spent)
                     .is_some_and(|record| provisioned.contains_key(&record.provisioned_product_id))
             });
-        self.provisioned_product_properties_idempotency.insert(
-            token,
-            TokenedRequest {
-                id: record_id,
-                fingerprint,
-            },
-        );
+        self.provisioned_product_properties_idempotency
+            .insert(token, record_id);
     }
 
     /// Remember a `ProvisionToken` and the parameters it was spent on so a repeat replays
@@ -3787,6 +3809,7 @@ mod tests {
         for record_type in [
             RECORD_TYPE_PROVISION_PRODUCT,
             RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT,
+            RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT_PROPERTIES,
             RECORD_TYPE_TERMINATE_PROVISIONED_PRODUCT,
             RECORD_TYPE_EXECUTE_PROVISIONED_PRODUCT_ACTION,
         ] {

@@ -195,3 +195,44 @@ pub fn capability_resource_arn(
         ),
     )
 }
+
+/// The `CapabilityStatus` members a capability whose software is RUNNING in its
+/// cluster reports.
+///
+/// The two it settles in with its software running — `ACTIVE`, "the capability is
+/// running and available", and `DEGRADED`, which is running with something wrong —
+/// plus the span a change to a running capability takes: "when you update a
+/// capability, Amazon EKS applies the changes and may restart capability components
+/// as needed" (`UpdateCapability`), so what the capability already put in the cluster
+/// is reconciled rather than withdrawn while that change runs.
+///
+/// The ones it does NOT carry are the ones in which nothing of the capability is
+/// running: the span the provisioning runs in, the state a provisioning that never
+/// came up is terminal in, and a capability on its way off the cluster.
+pub const CAPABILITY_STATUSES_WITH_RUNNING_SOFTWARE: &[&str] = &[
+    CAPABILITY_STATUS_ACTIVE,
+    // The remaining settled status of the modelled value set, beside `ACTIVE`
+    // ([`CAPABILITY_STATUSES_AN_UPDATE_STARTS_FROM`]).
+    "DEGRADED",
+    CAPABILITY_STATUS_UPDATING,
+];
+
+impl CapabilityRecord {
+    /// Whether the software this capability runs is on its cluster at `now` — the
+    /// question every projection of a capability INTO its cluster asks.
+    ///
+    /// The status the capability reports at that instant decides it
+    /// ([`CAPABILITY_STATUSES_WITH_RUNNING_SOFTWARE`]), read the way every other owed
+    /// move of this store is read: once the instant the clock owes this capability its
+    /// `ACTIVE` has passed it reports that status whether or not a read has
+    /// materialised it ([`CapabilityRecord::materialize_due_transitions`]), and until
+    /// then it reports what the call that accepted it left behind.
+    #[must_use]
+    pub fn software_applied_at(&self, now: SystemTime) -> bool {
+        let reported = match self.active_at {
+            Some(due) if now >= due => CAPABILITY_STATUS_ACTIVE,
+            _ => self.status.as_str(),
+        };
+        CAPABILITY_STATUSES_WITH_RUNNING_SOFTWARE.contains(&reported)
+    }
+}

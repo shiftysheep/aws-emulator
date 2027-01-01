@@ -602,7 +602,7 @@ async fn a_refused_entry_leaves_the_members_the_batch_admitted_readable() {
 /// other writer of the membership set asks — a `MemberArns` entry that names no app instance
 /// identity fails the create with the modelled 403 and the fixed sentence, and mints no
 /// channel at all, while a create whose entries all name registered identities is served and
-/// its roster holds exactly those members beside the creator.
+/// its roster holds exactly those members.
 ///
 /// The rows span both identity kinds, an identity whose registration was deleted, the number
 /// of seeded members, WHERE in `MemberArns` the refused entry sits (first, middle, last), a
@@ -777,11 +777,10 @@ async fn a_create_refuses_the_members_it_seeds_that_no_identity_was_registered_f
                 reply.status, reply.body
             );
 
-            // The roster every later read of the channel pages holds exactly the seeded
-            // members beside the creator — the create's seeding is a SET, so a member named
-            // twice is one member.
+            // The roster every later read of the channel pages holds exactly the members the
+            // create NAMED — the create's seeding is a SET, so a member named twice is one
+            // member, and a create that names its members mints the roster it names.
             let mut expected_roster = members.clone();
-            expected_roster.push(CREATOR.to_string());
             expected_roster.sort();
             expected_roster.dedup();
             let listed = listed_members(&emulator, &channel_arn, "DEFAULT", case).await;

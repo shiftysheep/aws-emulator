@@ -8,8 +8,10 @@
 //!
 //! `AddressNamesMode` picks the names a result's `Address` carries for its address
 //! components ([`crate::state::AddressNaming`]): the normalized names the catalog
-//! holds by default, under `Administrative` the official administrative name of a
-//! US county, its division word included, and under `Matched` the caller's own
+//! holds by default, under `Administrative` the official administrative name of
+//! each component — which for every component this catalog holds is that same
+//! name, a county's own name without the division word a display title writes
+//! beside it — and under `Matched` the caller's own
 //! word for every component THIS request named — the span of the query, or the
 //! `QueryComponents` member, that was recognized as that component, which is the
 //! same per-component text `ParsedQuery` reports.
@@ -349,16 +351,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A structured query names address LEVELS, so a query made ONLY of
         // components resolves at the granularity of the finest one it supplies:
         // "country, region, locality" asks for that locality, not for the streets
-        // and businesses inside it. Free-form text names a place rather than a
-        // level, so a query that carries QueryText is not restricted this way.
+        // and businesses inside it — and where the place data holds no place at
+        // that level, at the finest coarser level the query named that it does
+        // hold. Free-form text names a place rather than a level, so a query that
+        // carries QueryText is not restricted this way.
         if query_text.is_none() {
-            if let Some(place_types) = crate::state::granularity_place_types(&components) {
-                candidates.retain(|candidate| {
-                    place_types
-                        .iter()
-                        .any(|place_type| *place_type == state.places[candidate.index].place_type)
-                });
-            }
+            state.retain_query_granularity(&mut candidates, &components);
         }
 
         // `Distance` is the distance from the position the caller biased towards; with

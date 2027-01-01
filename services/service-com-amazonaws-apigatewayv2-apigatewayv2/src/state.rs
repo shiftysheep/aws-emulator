@@ -25,6 +25,9 @@
 //! [`acm_certificate_issuance`].
 
 pub mod acm_certificate_issuance;
+// WHERE an api may select the api key a metered call presents from — one catalog for both
+// writers of an api, and for the data plane that reads a stored expression back.
+pub mod api_key_selection_expression;
 pub mod authorizer_cache;
 // Which `AuthorizerPayloadFormatVersion` an authorizer may carry, and the sentence each refusal
 // of that member carries — one rule for every writer of an authorizer.
@@ -3274,6 +3277,9 @@ mod stage_variables;
 /// [`quick_create_integration`], the one place both writers of that integration read its
 /// shape from.
 mod quick_create_integration;
+/// What the quick-create `CredentialsArn` of an api may name — see
+/// [`quick_create_credentials`], the one reading of that form for every writer of it.
+mod quick_create_credentials;
 /// What a route that names REQUEST MODELS has to carry beside them — see
 /// [`route_request_models`], one rule for both writers of a route.
 pub mod route_request_models;
@@ -3287,6 +3293,7 @@ mod portal_default_domain;
 pub use authorizer_config::*;
 pub use portal_default_domain::{portal_default_domain_name, PORTAL_DEFAULT_DOMAIN_ZONE};
 pub use quick_create_integration::*;
+pub use quick_create_credentials::*;
 pub use route_request_models::{
     validate_route_request_models, MODEL_SELECTION_EXPRESSION_REQUIRED_FOR_REQUEST_MODELS,
 };

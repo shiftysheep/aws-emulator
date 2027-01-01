@@ -253,6 +253,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The PLATFORM the host runs: the operation's own documentation bounds it to one, and a
+        // host of another has no update path at all — the agent on it is updated by updating its
+        // package, or by replacing the host ([`crate::state::agent_update_platform_refusal`]). It
+        // is answered before the release the host runs is weighed, because it is not a question
+        // about that release.
+        if let Some(message) = crate::state::agent_update_platform_refusal(instance) {
+            return Err(UpdateContainerAgentErrorModeled::ClientException(
+                ClientException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
         // "If the container agent becomes disconnected while it's in a transitional
         // stage, such as PENDING or STAGING, the update process can get stuck in that
         // state": an update that has not finished is not restarted by a second call.

@@ -176,6 +176,10 @@ pub mod cidr_prefix;
 /// and the default member a query no location covers falls to.
 pub mod cidr_routing;
 
+/// Which LOCATION an AZ-affinity or geoproximity location identifier names, and the sentence
+/// a change naming a location this service does not have is refused with.
+pub mod routing_locations;
+
 /// The FORM of a Route 53 name server's host name: which names claim that namespace, and
 /// which of them Route 53 publishes.
 pub mod name_server_form;
@@ -1355,14 +1359,15 @@ impl StoredZone {
     /// established ON it:
     ///
     /// * a PUBLIC zone has the features the container is about, so every public zone reports
-    ///   the status each of them is in on it, off until something turns it on: accelerated
-    ///   recovery lets a caller "update DNS records in your public hosted zone even when the
-    ///   us-east-1 region is unavailable" (`UpdateHostedZoneFeatures`, which refuses to
-    ///   configure it on a private zone at all)
-    ///   ([`StoredZone::accelerated_recovery_setting_status`]), Change History records the
+    ///   the status each of them is in on it: Change History records the
     ///   changes made to the zone and is on while its tier includes it
     ///   ([`change_history::feature`]), and a change guardrail checks what a change does to
-    ///   the delegation the zone publishes ([`StoredZone::to_change_guardrails`]);
+    ///   the delegation the zone publishes ([`StoredZone::to_change_guardrails`]) — beside
+    ///   accelerated recovery, which lets a caller "update DNS records in your public hosted
+    ///   zone even when the us-east-1 region is unavailable" (`UpdateHostedZoneFeatures`,
+    ///   which refuses to configure it on a private zone at all) and which a zone carries a
+    ///   status of only once a request has configured it
+    ///   ([`StoredZone::accelerated_recovery_setting_status`]);
     /// * a PRIVATE zone is "visible only in the VPCs that you specify"
     ///   (`HostedZoneConfig$PrivateZone`), and the feature documented FOR such a zone is
     ///   public DNS fallback, "supported only for private hosted zones"
@@ -1398,25 +1403,28 @@ impl StoredZone {
         }
     }
 
-    /// The `AcceleratedRecoveryStatus` EVERY projection of this zone reports: the status the
-    /// accelerated-recovery feature is IN on this zone, which for a zone that holds no setting
-    /// of it is the off status — the feature exists on every zone that can carry it, so every
-    /// such zone reports where it stands.
+    /// The `AcceleratedRecoveryStatus` a projection of this zone reports, and `None` for a
+    /// zone that has no status of the feature to report.
     ///
     /// `HostedZoneFeatures$AcceleratedRecoveryStatus` is "the current status of accelerated
-    /// recovery for the hosted zone", and a zone nobody has asked to enable it on is a zone
-    /// whose accelerated recovery is off: the status is reported from the zone's first moment,
-    /// `DISABLED` until an `UpdateHostedZoneFeatures` asks for a setting, then moving while the
-    /// zone moves to it (`ENABLING`/`DISABLING`) and holding it afterwards
-    /// (`ENABLED`/`DISABLED`). That is the same reading the WRITE path takes of a zone holding
-    /// no setting ([`StoredZone::accelerated_recovery_enabled`]), so a disable asked for on
-    /// such a zone changes nothing and is refused
+    /// recovery for the hosted zone", and every value the member can carry names a state a
+    /// REQUEST for the feature put the zone in — moving to a setting (`ENABLING`/`DISABLING`),
+    /// holding the one it was asked for (`ENABLED`/`DISABLED`), or failing to reach it. A zone
+    /// no `UpdateHostedZoneFeatures` has configured the feature on is in none of them: it
+    /// carries no accelerated-recovery status at all, which is how a caller tells a zone the
+    /// feature was never configured on from one it was turned off for, and it earns a status
+    /// the moment an update asks for a setting.
+    ///
+    /// Being configured OFF and never having been configured are the same thing to the WRITE
+    /// path, which asks only whether the feature is ON
+    /// ([`StoredZone::accelerated_recovery_enabled`]): a disable asked for on a zone holding no
+    /// setting still changes nothing and is still refused
     /// (`crate::ops::update_hosted_zone_features`).
     ///
-    /// A PRIVATE zone carries no status at all, because the feature does not exist on such a
+    /// A PRIVATE zone carries no status either, because the feature does not exist on such a
     /// zone: it lets a caller "update DNS records in your public hosted zone even when the
     /// us-east-1 region is unavailable" (`UpdateHostedZoneFeatures`), so the update refuses to
-    /// configure it on a private zone and that zone has no status of it to report.
+    /// configure it on a private zone and that zone never comes to hold a setting of it.
     ///
     /// Derived from the setting the last accepted update left and the clock (see
     /// [`AcceleratedRecovery::status`]), so a zone still moving to its setting reports the
@@ -1429,11 +1437,9 @@ impl StoredZone {
         if self.private_zone {
             return None;
         }
-        Some(
-            self.accelerated_recovery
-                .as_ref()
-                .map_or(ACCELERATED_RECOVERY_DISABLED, AcceleratedRecovery::status),
-        )
+        self.accelerated_recovery
+            .as_ref()
+            .map(AcceleratedRecovery::status)
     }
 
     /// The change-guardrail statuses a projection reports for this zone: one entry per
@@ -4301,11 +4307,21 @@ pub fn decodes_as_a_hosted_zone_id(id: &str) -> bool {
 /// service reports it.
 pub fn invalid_hosted_zone_id(requested_id: &str) -> InvalidArgument {
     InvalidArgument {
-        message: Some(format!(
-            "\"{}\" is not a valid hosted zone id. is not a valid encrypted identifier",
-            normalize_zone_id(requested_id)
-        )),
+        message: Some(invalid_hosted_zone_id_message(requested_id)),
     }
+}
+
+/// The one sentence this service reports a value that is no hosted zone identifier at all
+/// with, wherever such a value reaches it: the `HostedZoneId` an operation is addressed by,
+/// and the `AliasTarget$HostedZoneId` a change batch names the zone of an alias target by
+/// (`crate::state::alias_target_zones::alias_target_zone_id_problem`, which carries this
+/// sentence as one problem of the refused batch). REQUEST-DERIVED: it quotes the id that
+/// could not be decoded, bare, as every other zone refusal of this service reports it.
+pub fn invalid_hosted_zone_id_message(requested_id: &str) -> String {
+    format!(
+        "\"{}\" is not a valid hosted zone id. is not a valid encrypted identifier",
+        normalize_zone_id(requested_id)
+    )
 }
 
 /// The one sentence this service reports a zone id that names no zone with,

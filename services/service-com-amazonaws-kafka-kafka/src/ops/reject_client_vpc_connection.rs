@@ -25,15 +25,20 @@
 //!
 //! The CLUSTER-scoped authorization decision is taken on the `ClusterArn` as
 //! submitted, before anything the request names is resolved and before the rest
-//! of the request is read ([`crate::state::authorization`]). Managing the client
-//! VPC connections made to a cluster is a call on that cluster's MULTI-VPC private
-//! connectivity — the surface its own resource-based policy is attached for — so a
-//! Region that holds no cluster under the submitted ARN holds no document for the
-//! decision to rest on either: the call reaches no grant and is refused as
-//! unauthorized ([`crate::state::authorization::no_resource_policy_for_cluster`]),
-//! which discloses nothing about what this registry holds. A reference this call
-//! cannot resolve for any other reason earns its own fixed parameter refusal, this
-//! operation modelling no `NotFoundException`.
+//! of the request is read ([`crate::state::authorization`]): what the caller's own
+//! identity documents say, and whether the target belongs to an account this
+//! endpoint could hold a policy over at all. A `ClusterArn` of the caller's OWN
+//! account that this endpoint's Region resolves no cluster under names no cluster
+//! whose connections could be managed, and absence is not a policy decision, so it
+//! is reported as the absence it is: `NotFoundException` (HTTP 404) with this
+//! service's one absence sentence ([`crate::state::resource_not_found`]). A
+//! CONNECTION reference this call cannot resolve earns its own fixed parameter
+//! refusal.
+//!
+//! `NotFoundException` is not in this operation's own modelled error list, so it is
+//! widened in through `extra_errors` below: the SERVICE models the shape, and the
+//! behavioural corpus records this call answering that code for a cluster reference
+//! it resolves nothing for.
 //!
 //! ## Shape of an operation
 //!
@@ -85,6 +90,8 @@
 //! * `BadRequestException` (HTTP 400) — Returns information about an error.
 //! * `ForbiddenException` (HTTP 403) — Returns information about an error.
 //! * `InternalServerErrorException` (HTTP 500) — Returns information about an error.
+//! * `NotFoundException` (HTTP 404) — widened in through `extra_errors` (see below):
+//!   the service's answer for a cluster reference this endpoint resolves nothing for.
 //! * `ServiceUnavailableException` (HTTP 503) — Returns information about an error.
 //! * `UnauthorizedException` (HTTP 401) — Returns information about an error.
 
@@ -102,12 +109,23 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-kafka-kafka.json");
 // here — hence the `RejectClientVpcConnectionError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.kafka#RejectClientVpcConnection")]
+//
+// `NotFoundException` is widened in through `extra_errors`, exactly as
+// `UpdateMonitoring` and `CreateVpcConnection` widen it: the SERVICE models the
+// shape (HTTP 404) and answers it for a cluster reference it resolves nothing for,
+// so this operation reports an absent target with the error the service really
+// uses for one rather than squeezing it into `BadRequestException` because this
+// one operation's published error list omits it.
+#[smithy_macros::operation_error(
+    "com.amazonaws.kafka#RejectClientVpcConnection",
+    extra_errors = ["NotFoundException"]
+)]
 #[derive(Debug)]
 pub enum RejectClientVpcConnectionErrorModeled {
     BadRequestException(BadRequestException),
     ForbiddenException(ForbiddenException),
     InternalServerErrorException(InternalServerErrorException),
+    NotFoundException(NotFoundException),
     ServiceUnavailableException(ServiceUnavailableException),
     UnauthorizedException(UnauthorizedException),
 }
@@ -215,16 +233,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // same instant whether or not anybody called.
         let Some(cluster) = state.settled_cluster_in(&region, &input.cluster_arn, now) else {
             // An ARN this endpoint's Region holds no cluster for — absent, or
-            // belonging to another Region — carries no resource-based policy, and
-            // that document is what can grant a call on a cluster's multi-VPC
-            // private connectivity: the call reaches no grant, so it is refused as
-            // unauthorized rather than told whether the cluster is there.
-            return Err(crate::state::authorization::no_resource_policy_for_cluster(
-                &*self.engine,
-                ctx,
-                Self::NAME,
-                &input.cluster_arn,
-            ));
+            // belonging to another Region — names no cluster whose client
+            // connections could be managed, which is the absence it is: reported in
+            // the service's one sentence for one, naming the member that carried the
+            // reference.
+            return Err(RejectClientVpcConnectionErrorModeled::NotFoundException(
+                crate::state::resource_not_found(crate::state::CLUSTER_ARN_MEMBER),
+            )
+            .into());
         };
         // The cluster's OWN ARN, as the registry stores it on every connection
         // that targets it, so the connection below is matched against the
@@ -281,15 +297,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The modelled 400 for a request member this operation cannot act on, naming
 /// the member at fault by its wire name.
 ///
-/// This operation models no `NotFoundException`, so a CONNECTION reference it
-/// cannot resolve is a bad PARAMETER here, in the service's one fixed sentence for
-/// one, exactly as `ListClientVpcConnections` and `CreateVpcConnection` refuse an
-/// unusable reference. The CLUSTER target is a different question, decided before
-/// any of this: a cluster this endpoint holds no record of carries no document that
-/// could grant the call, so it is refused as unauthorized
-/// ([`crate::state::authorization::no_resource_policy_for_cluster`]) rather than
-/// reported as an unusable parameter. What the resolved cluster's STATE refuses is
-/// this envelope again, in that condition's own sentence.
+/// A CONNECTION reference this operation cannot resolve is a bad PARAMETER here, in
+/// the service's one fixed sentence for one, exactly as `ListClientVpcConnections`
+/// and `CreateVpcConnection` refuse an unusable reference. The CLUSTER target is a
+/// different question, decided before any of this: a cluster this endpoint holds no
+/// record of is reported as the absence it is
+/// ([`crate::state::resource_not_found`]). What the resolved cluster's STATE refuses
+/// is this envelope again, in that condition's own sentence.
 fn bad_request(parameter: &str, message: String) -> RejectClientVpcConnectionError {
     RejectClientVpcConnectionErrorModeled::BadRequestException(BadRequestException {
         invalid_parameter: Some(parameter.to_string()),

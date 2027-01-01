@@ -879,7 +879,18 @@ fn insert_item(
                 crate::state::ITEM_SIZE_EXCEEDED_MESSAGE,
             ));
         }
-        table.check_index_keys(&item)?;
+        table.check_index_key_types(&item)?;
+        table.check_index_key_values(&item)?;
+        // The vector every index over an attribute of this item was built for, refused in
+        // the sentence a STATEMENT states that refusal with — reported against the table
+        // this statement reached, while every other statement of the batch still applies
+        // ([`crate::state::VectorRefusalVoice::StatementParameter`]).
+        if let Some(refusal) = table.vector_write_refusal(&item) {
+            return Err(SlotFailure::from(
+                refusal.stated(crate::state::VectorRefusalVoice::StatementParameter),
+            )
+            .at(name));
+        }
         // The key values the statement SPELLED, held to the same rule every surface that
         // runs a statement holds them to
         // ([`crate::state::check_statement_item_key_values`]).
@@ -1004,8 +1015,22 @@ fn update_item(
             .at(name));
         }
         table
-            .check_index_keys_of_update(&item)
+            .check_index_key_types(&item)
             .map_err(at_table(name))?;
+        table
+            .check_index_key_values_of_update(&item)
+            .map_err(at_table(name))?;
+        // And the vector rule, in this surface's voice where the statement SPELLED the value
+        // it refused and in the schema-violation form where the statement's clauses computed
+        // it from what the item held
+        // ([`crate::state::VectorWriteRefusal::voice_of_update`]).
+        if let Some(refusal) = table.vector_write_refusal(&item) {
+            let voice = refusal.voice_of_update(
+                &clauses,
+                crate::state::VectorRefusalVoice::StatementParameter,
+            );
+            return Err(SlotFailure::from(refusal.stated(voice)).at(name));
+        }
     }
     let capacity = store
         .active_table(region, name, now)?

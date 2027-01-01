@@ -266,6 +266,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.apply_due_transitions(now);
 
         let backup = store.backup(&region, &input.backup_arn).map_err(lift)?;
+        // The target name must be free, and WHICH refusal a taken one earns is the TARGET
+        // table's state rather than the backup's: a table a restore is still creating is a
+        // target name that restore has taken ("a target table with the specified name is
+        // either being created or deleted" — `TableInUseException`), and the refusal names
+        // the backup it is being restored from, so a caller waits for that restore or picks
+        // another name. A table still being created by something other than a restore, or
+        // already being deleted, is the same error with that state's own sentence; a settled
+        // table under that name simply "already exists"
+        // (`TableAlreadyExistsException`).
+        //
+        // Taken BEFORE the backup's own conflicts, because a restore in flight puts both the
+        // target name and the backup in use, and the one the caller has to act on is the
+        // name it asked for.
+        if let Ok(existing) = store.table(&region, &target) {
+            let restoring_from = existing
+                .restore
+                .as_ref()
+                .filter(|_| existing.status(now) == crate::state::TableStatus::Creating)
+                .and_then(|restore| restore.source_backup_arn.clone());
+            return Err(match (restoring_from, existing.status(now)) {
+                (Some(source_backup_arn), _) => {
+                    RestoreTableFromBackupErrorModeled::TableInUseException(TableInUseException {
+                        message: Some(crate::state::table_being_restored_message(
+                            &target,
+                            &source_backup_arn,
+                        )),
+                    })
+                    .into()
+                }
+                (
+                    None,
+                    crate::state::TableStatus::Creating | crate::state::TableStatus::Deleting,
+                ) => RestoreTableFromBackupErrorModeled::TableInUseException(TableInUseException {
+                    message: Some(crate::state::table_being_created_or_deleted_message(
+                        &target,
+                    )),
+                })
+                .into(),
+                (None, _) => RestoreTableFromBackupErrorModeled::TableAlreadyExistsException(
+                    TableAlreadyExistsException {
+                        message: Some(format!("Table already exists: {target}")),
+                    },
+                )
+                .into(),
+            });
+        }
         // "There is another ongoing conflicting backup control plane operation on the
         // table. The backup is either being created, deleted or restored to a table"
         // (`BackupInUseException`): a backup another control-plane call still has — one
@@ -278,30 +324,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
-        }
-        // The target name must be free. A table that is still being created, or already
-        // being deleted, is "a target table with the specified name [that] is either
-        // being created or deleted" (`TableInUseException`); a settled table under that
-        // name simply "already exists" (`TableAlreadyExistsException`).
-        if let Ok(existing) = store.table(&region, &target) {
-            return Err(if matches!(
-                existing.status(now),
-                crate::state::TableStatus::Creating | crate::state::TableStatus::Deleting
-            ) {
-                RestoreTableFromBackupErrorModeled::TableInUseException(TableInUseException {
-                    message: Some(crate::state::table_being_created_or_deleted_message(
-                        &target,
-                    )),
-                })
-                .into()
-            } else {
-                RestoreTableFromBackupErrorModeled::TableAlreadyExistsException(
-                    TableAlreadyExistsException {
-                        message: Some(format!("Table already exists: {target}")),
-                    },
-                )
-                .into()
-            });
         }
 
         let source = &backup.source;
@@ -501,6 +523,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // ...and no multi-Region consistency configuration either, which is a
             // configuration of the group it is not yet part of.
             multi_region_consistency: None,
+            // ...nor a settings-replication mode, which is a mode of that group.
+            settings_replication_mode: None,
             witnesses: Vec::new(),
             // "The new server-side encryption settings for the restored table"
             // (`$SSESpecificationOverride`): the restored table is encrypted with the key

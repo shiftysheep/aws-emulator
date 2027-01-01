@@ -107,12 +107,23 @@ impl Api {
                      LaunchTemplateSpecification.LaunchTemplateId",
                     template_id,
                 ),
+                // "You must specify a value, otherwise the request fails"
+                // (`FleetLaunchTemplateSpecification$Version`).
+                p(
+                    "SpotFleetRequestConfig.LaunchTemplateConfigs.1.\
+                     LaunchTemplateSpecification.Version",
+                    "$Default",
+                ),
             ],
             Api::Fleet => vec![
                 p("TargetCapacitySpecification.TotalTargetCapacity", "1"),
                 p(
                     "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId",
                     template_id,
+                ),
+                p(
+                    "LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version",
+                    "$Default",
                 ),
             ],
         }

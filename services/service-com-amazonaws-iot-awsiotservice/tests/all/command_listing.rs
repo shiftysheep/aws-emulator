@@ -225,6 +225,18 @@ impl Emulator {
     }
 }
 
+/// The smallest `CreateCommandRequest` body the base namespace admits: a command of that
+/// namespace carries the bytes its devices run, so a create states a payload and nothing
+/// else. A blob is base64 on the wire: this is `{"cmd":"reboot"}`.
+fn minimal_create_body() -> Value {
+    json!({
+        "payload": {
+            "content": "eyJjbWQiOiJyZWJvb3QifQ==",
+            "contentType": "application/json",
+        },
+    })
+}
+
 /// The ARN a command created in [`REGION`] must carry.
 fn expected_arn(command_id: &str) -> String {
     format!("arn:aws:iot:{REGION}:{ACCOUNT_ID}:command/{command_id}")
@@ -264,9 +276,17 @@ fn longest_command_id() -> String {
 fn seeds() -> Vec<Seed> {
     vec![
         Seed {
-            label: "only the required command id",
+            label: "only the required command id and the payload its namespace requires",
             command_id: "a".to_string(),
-            body: json!({}),
+            // A command of the base namespace carries the bytes its devices run, so the
+            // smallest create of one is the id and a payload. A blob is base64 on the wire:
+            // this is `{"cmd":"reboot"}`.
+            body: json!({
+                "payload": {
+                    "content": "eyJjbWQiOiJyZWJvb3QifQ==",
+                    "contentType": "application/json",
+                },
+            }),
         },
         Seed {
             label: "a static AWS-IoT command with a display name",
@@ -629,7 +649,9 @@ async fn pagination_walks_the_listing_exactly_once() {
     let mut created = Vec::new();
     for ordinal in 0..total {
         let command_id = format!("page-command-{ordinal:02}");
-        let reply = emulator.create_command(&command_id, &json!({})).await;
+        let reply = emulator
+            .create_command(&command_id, &minimal_create_body())
+            .await;
         assert_eq!(
             reply.status, 200,
             "seeding {command_id}: expected 200, got {} with {:?}",
@@ -722,7 +744,10 @@ async fn a_request_the_operation_does_not_admit_is_refused() {
     let emulator = Emulator::new();
     for ordinal in 0..4 {
         let reply = emulator
-            .create_command(&format!("refusal-command-{ordinal}"), &json!({}))
+            .create_command(
+                &format!("refusal-command-{ordinal}"),
+                &minimal_create_body(),
+            )
             .await;
         assert_eq!(reply.status, 200, "seeding: got {reply:?}");
     }

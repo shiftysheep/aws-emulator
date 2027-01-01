@@ -638,6 +638,9 @@ fn a_discovered_endpoint_accepts_an_mqtt_connection_the_connection_apis_report()
                 );
                 device.wait_for_close().await;
 
+                // The record of the connection the SERVICE closed, which it reports whatever
+                // session kind that connection asked for: the client is reported
+                // disconnected, and the reason names the service.
                 let (status, rendered, parsed) = call(
                     &router,
                     "GET",
@@ -662,22 +665,58 @@ fn a_discovered_endpoint_accepts_an_mqtt_connection_the_connection_apis_report()
                 assert_eq!(
                     parsed.get("disconnectReason").and_then(Value::as_str),
                     Some(SERVER_INITIATED_DISCONNECT),
-                    "case {case:?}: expected the service's own disconnect reason, got {rendered}"
+                    "case {case:?}: expected the service's own disconnect reason, got \
+                     {rendered}"
                 );
+
+                // What it holds a SESSION for afterwards: a persistent session is still one,
+                // and a clean session went with the connection — so its client id has no
+                // session to list, which is this family's not-found condition.
+                let (status, rendered, parsed) = call(
+                    &router,
+                    "GET",
+                    &format!(
+                        "https://{address}/connections/{}/subscriptions",
+                        row.client_id
+                    ),
+                    "iotdata",
+                    "",
+                )
+                .await;
+                if row.clean_session {
+                    assert_eq!(
+                        status, 404,
+                        "case {case:?}: expected the clean session's client id to hold no \
+                         session, got {status} with {rendered}"
+                    );
+                    assert_eq!(
+                        error_code(&parsed),
+                        "ResourceNotFoundException",
+                        "case {case:?}: expected ResourceNotFoundException, got {rendered}"
+                    );
+                } else {
+                    assert_eq!(
+                        status, 200,
+                        "case {case:?}: the offline persistent session must still be listable, \
+                         got {status} with {rendered}"
+                    );
+                }
             }
         });
     });
 }
 
 /// A client's OWN disconnect is recorded as its own, and what it leaves behind is what the
-/// session kind says: a persistent session keeps its subscriptions for the client's return
-/// and resumes them, a clean one keeps none.
+/// session kind says: a persistent session outlives the connection — its subscriptions are
+/// still listed, for the client's return — while a CLEAN session ends with it, so the client
+/// id holds no session to list and the listing answers its not-found condition. The record of
+/// the connection itself is reported either way.
 #[test]
 fn a_clients_own_disconnect_leaves_the_session_its_kind_prescribes() {
     on_the_emulator("iot-mqtt-broker-disconnect", |router, runtime| {
         crate::sized_thread::driving(&runtime, async {
             // The rows span the two session kinds: the filter a persistent session resumes,
-            // and the clean session that keeps nothing.
+            // and the clean session that keeps nothing — not even its client id.
             let rows: &[(&'static str, bool, &'static str)] = &[
                 (
                     "a persistent session",
@@ -700,12 +739,12 @@ fn a_clients_own_disconnect_leaves_the_session_its_kind_prescribes() {
                     .write(|buffer| v4::Disconnect.write(buffer))
                     .await;
 
-                // The record is reported for as long as a disconnected client's
-                // information is, and says the CLIENT hung up. It is polled rather than
-                // assumed: the broker writes the record when the connection's own task
-                // reaches the end of the socket.
+                // The record is reported for as long as a disconnected client's information
+                // is, and says the CLIENT hung up — whatever session kind that connection
+                // asked for. It is polled rather than assumed: the broker writes the record
+                // when the connection's own task reaches the end of the socket.
                 let deadline = tokio::time::Instant::now() + EXCHANGE_DEADLINE;
-                let reported = loop {
+                loop {
                     let (status, rendered, parsed) = call(
                         &router,
                         "GET",
@@ -716,28 +755,30 @@ fn a_clients_own_disconnect_leaves_the_session_its_kind_prescribes() {
                     .await;
                     assert_eq!(
                         status, 200,
-                        "case {case:?}: the session must still be reported, got {status} with \
-                         {rendered}"
+                        "case {case:?}: the connection must still be reported, got {status} \
+                         with {rendered}"
                     );
                     if parsed.get("connected").and_then(Value::as_bool) == Some(false) {
-                        break parsed;
+                        assert_eq!(
+                            parsed.get("disconnectReason").and_then(Value::as_str),
+                            Some(CLIENT_INITIATED_DISCONNECT),
+                            "case {case:?}: expected the client's own disconnect reason, got \
+                             {rendered}"
+                        );
+                        break;
                     }
                     assert!(
                         tokio::time::Instant::now() < deadline,
                         "case {case:?}: the client's own disconnect was never recorded"
                     );
                     tokio::task::yield_now().await;
-                };
-                assert_eq!(
-                    reported.get("disconnectReason").and_then(Value::as_str),
-                    Some(CLIENT_INITIATED_DISCONNECT),
-                    "case {case:?}: expected the client's own disconnect reason, got {reported}"
-                );
+                }
 
-                // What the session kept: a persistent session's filters are still listed
-                // and are resumed by the client's next connection; a clean session's are
-                // gone.
-                let (_status, rendered, parsed) = call(
+                // What the session kept: a persistent session's filters are still listed, and
+                // a clean session holds no session for its client id to list them under —
+                // which is how a caller tells "this device's session was cleaned up" from
+                // "this device is connected and subscribed to nothing".
+                let (status, rendered, parsed) = call(
                     &router,
                     "GET",
                     &format!("https://{address}/connections/{client_id}/subscriptions"),
@@ -745,20 +786,37 @@ fn a_clients_own_disconnect_leaves_the_session_its_kind_prescribes() {
                     "",
                 )
                 .await;
-                let listed = parsed
-                    .get("subscriptions")
-                    .and_then(Value::as_array)
-                    .map(Vec::len)
-                    .unwrap_or_else(|| panic!("case {case:?}: no subscriptions in {rendered}"));
-                let expected = usize::from(!*clean_session);
-                assert_eq!(
-                    listed, expected,
-                    "case {case:?}: expected {expected} kept subscription(s), got {listed} in \
-                     {rendered}"
-                );
+                if *clean_session {
+                    assert_eq!(
+                        status, 404,
+                        "case {case:?}: expected the cleaned-up session to hold nothing to \
+                         list, got {status} with {rendered}"
+                    );
+                    assert_eq!(
+                        error_code(&parsed),
+                        "ResourceNotFoundException",
+                        "case {case:?}: expected ResourceNotFoundException, got {rendered}"
+                    );
+                } else {
+                    assert_eq!(
+                        status, 200,
+                        "case {case:?}: the offline session must still be listable, got \
+                         {status} with {rendered}"
+                    );
+                    let listed = parsed
+                        .get("subscriptions")
+                        .and_then(Value::as_array)
+                        .map(Vec::len)
+                        .unwrap_or_else(|| panic!("case {case:?}: no subscriptions in {rendered}"));
+                    assert_eq!(
+                        listed, 1,
+                        "case {case:?}: expected the kept subscription, got {listed} in \
+                         {rendered}"
+                    );
+                }
 
                 // The client returns: a persistent session is resumed, which is what
-                // `sessionPresent` tells it.
+                // `sessionPresent` tells it, and a cleaned-up one has nothing to resume.
                 let (_again, connack) =
                     Device::connect(case, &address, client_id, false, 45).await;
                 assert_eq!(
@@ -771,6 +829,18 @@ fn a_clients_own_disconnect_leaves_the_session_its_kind_prescribes() {
             }
         });
     });
+}
+
+/// The modelled error class a refusal body names, as restJson1 carries it in `__type`.
+fn error_code(parsed: &Value) -> String {
+    parsed
+        .get("__type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .rsplit(['#', '/'])
+        .next()
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// The published address serves the IoT HTTPS data plane as well as MQTT — one address,

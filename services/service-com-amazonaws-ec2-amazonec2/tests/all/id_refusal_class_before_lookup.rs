@@ -12,11 +12,13 @@
 //! read, and which sentence each half carries, is a fact of that operation's validator read
 //! off its own recorded refusal — two different screens appear below:
 //!
-//! * the published-FORM screen (`AttachVolume`, `DescribeNetworkInterfaces`,
-//!   `DescribeTransitGateways`, the transit gateway attachment describes): the kind's prefix
-//!   and 8 or 17 lowercase hexadecimal digits, the long form led by `0` and never the
-//!   all-zero placeholder, so every value inside that form is looked up and the refusal is
-//!   the resource's;
+//! * the published-FORM screen (`AttachVolume`, `DescribeTransitGateways`, the transit gateway
+//!   attachment describes): the kind's prefix and 8 or 17 lowercase hexadecimal digits, the
+//!   long form led by `0` and never the all-zero placeholder, so every value inside that form
+//!   is looked up and the refusal is the resource's;
+//! * the ALPHABET screen (`DescribeNetworkInterfaces`): the kind's prefix and lowercase
+//!   hexadecimal digits at ANY width, so a clipped id carries no identifier to decode and is
+//!   looked up, while a value outside that alphabet is refused;
 //! * the ID-SPACE screen (`DescribeIpamPools`, `DescribeInstanceConnectEndpoints`,
 //!   `DescribeVpcEndpoints`): the kind's prefix and lowercase alphanumeric characters, which
 //!   is the character rule `DescribeVpcEndpoints`' own refusal states, so a value of that
@@ -80,12 +82,11 @@ fn network_interface_rows() -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     // Outside the published form: a dotted address behind the right prefix (the value a
     // client reaches for when it confuses an interface with the address on it), a
-    // non-hexadecimal suffix, a suffix of neither published length, an upper-case suffix, the
-    // prefix alone, and another resource family's id.
+    // non-hexadecimal suffix, an upper-case suffix, the prefix alone, and another resource
+    // family's id.
     for (case, value) in [
         ("an address behind the interface prefix", "eni-10.80.4.37"),
         ("a non-hexadecimal suffix", "eni-zzzzzzzz"),
-        ("a suffix of neither published length", "eni-0a1b2c3d4e"),
         ("an upper-case suffix", "eni-0A1B2C3D"),
         ("the prefix alone", "eni-"),
         ("a subnet id", "subnet-0a1b2c3d4e5f60718"),
@@ -98,11 +99,15 @@ fn network_interface_rows() -> Vec<Row> {
             message: parser_sentence(value),
         });
     }
-    // Inside it: both published lengths and the all-zero placeholder, each reported absent.
+    // Inside it: both published lengths, the all-zero placeholder, and a value in the id
+    // ALPHABET at a width EC2 never printed — which carries no obfuscated identifier to
+    // decode, so this describe looks it up — each reported absent.
     for (case, value) in [
         ("a long id naming no interface", "eni-0a1b2c3d4e5f60718"),
         ("a short id naming no interface", "eni-0a1b2c3d"),
         ("the all-zero placeholder", "eni-00000000000000000"),
+        ("a suffix of neither published length", "eni-0a1b2c3d4e"),
+        ("a clipped id, cut down from one EC2 printed", "eni-12345"),
     ] {
         rows.push(Row {
             case,
@@ -341,9 +346,10 @@ fn transit_gateway_attachment_rows() -> Vec<Row> {
     rows
 }
 
-/// `AttachVolume`: the ISSUED-id screen — a value outside the PRINTED id form carries the id
-/// kind's own `InvalidVolumeID.Malformed` with that kind's one sentence, while every value
-/// INSIDE that form is READ, so what refuses the request is the resource it then resolves.
+/// `AttachVolume`: the ISSUED-id screen — a value outside the PRINTED id form is refused in this
+/// operation's own class, `InvalidParameterValue` carrying the id kind's one malformed sentence,
+/// while every value INSIDE that form is READ, so what refuses the request is the resource it
+/// then resolves.
 ///
 /// Every row names an instance id no instance of the account has, so a row that is answered
 /// about the VOLUME proves the id's form was read before any resource was resolved, and a row
@@ -362,7 +368,7 @@ fn attach_volume_rows() -> Vec<Row> {
         message: format!("The volume ID '{value}' is malformed"),
     };
     let mut rows: Vec<Row> = Vec::new();
-    // Outside the printed form: the id kind's own malformed code.
+    // Outside the printed form: this operation's own class for a value it cannot read.
     for (case, value) in [
         ("a non-hexadecimal suffix", "vol-nothexdigits"),
         ("a suffix of neither published length", "vol-0a1b2c3d4e"),
@@ -371,7 +377,7 @@ fn attach_volume_rows() -> Vec<Row> {
         ("a snapshot id", "snap-0a1b2c3d4e5f60718"),
         ("a long form whose leading digit no issued id carries", "vol-1a1b2c3d4e5f60718"),
     ] {
-        rows.push(attach(value, "InvalidVolumeID.Malformed", case));
+        rows.push(attach(value, "InvalidParameterValue", case));
     }
     // The other side of the screen: every value INSIDE the printed form is READ — the
     // documentation-shaped long form, an identifier above this process's mint, and the retired

@@ -31,16 +31,89 @@ type WithheldOfferings = (&'static str, &'static [&'static str]);
 /// differ from one another too — a zone that never got one family and another that never got a
 /// different one. A whole-host size can be withheld where the virtualized sizes beside it are
 /// offered, which is why an entry may name one type rather than a family.
+///
+/// A family AWS installed in only one or two zones of the Region is therefore named by the row
+/// of EVERY zone that lacks it: the scarce accelerated, machine learning, Apple-hardware and
+/// High Memory families are offered in a strict subset of the Region's zone ids, and that
+/// subset is not the same from family to family — one reached the oldest zone alone, another
+/// the newest two, another two zones that are not neighbours. Nothing about a type's name
+/// yields which, so each is carried here rather than derived.
 static WITHHELD_ZONE_OFFERINGS: &[WithheldOfferings] = &[
-    ("usw2-az1", &["g7.metal"]),
-    ("usw2-az2", &["f2", "g7.metal", "h1"]),
-    ("usw2-az3", &["c5ad", "g7.metal"]),
+    ("usw2-az1", &["g7.metal", "mac-m4max", "p5en"]),
+    (
+        "usw2-az2",
+        &[
+            "f2",
+            "g7.metal",
+            "h1",
+            "mac-m4max",
+            "mac2-m1ultra",
+            "p3dn",
+            "trn1",
+            "u7in-32tb",
+            "vt1",
+        ],
+    ),
+    (
+        "usw2-az3",
+        &[
+            "c5ad", "g7.metal", "p6-b200", "p6-b300", "trn1", "vt1", "x8aedz",
+        ],
+    ),
     (
         "usw2-az4",
         &[
-            "c4", "c6in", "f2", "g4dn", "g5", "g5g", "g7.metal", "h1", "i9g", "i9ge", "im4gn",
-            "is4gen", "m4", "m5zn", "m8gb", "m8gn", "r4", "r6idn", "r6in", "r8gb", "r8gn", "t2",
-            "x1e", "x2iedn", "x2iezn", "z1d",
+            "c4",
+            "c6in",
+            "f2",
+            "g4dn",
+            "g5",
+            "g5g",
+            "g7.metal",
+            "h1",
+            "i9g",
+            "i9ge",
+            "im4gn",
+            "is4gen",
+            "m4",
+            "m5dn",
+            "m5n",
+            "m5zn",
+            "m8azn",
+            "m8gb",
+            "m8gn",
+            "mac2-m2",
+            "mac2-m2pro",
+            "p3dn",
+            "p4de",
+            "p6-b300",
+            "r4",
+            "r5b",
+            "r5d.metal",
+            "r5n",
+            "r6idn",
+            "r6in",
+            "r8gb",
+            "r8gn",
+            "t2",
+            "u-3tb1",
+            "u-6tb1",
+            "u7i-12tb",
+            "u7i-6tb",
+            "u7i-8tb",
+            "u7in-16tb",
+            "u7in-32tb",
+            "vt1",
+            "x1",
+            "x1e",
+            "x2idn",
+            "x2iedn",
+            "x2iezn",
+            "x8aedz",
+            "x8g",
+            "x9g",
+            "x9gd",
+            "z1d",
         ],
     ),
 ];

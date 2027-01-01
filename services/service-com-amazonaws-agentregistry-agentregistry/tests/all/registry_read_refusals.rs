@@ -270,6 +270,245 @@ async fn a_registry_that_exists_is_served_and_missing_records_are_reported_per_e
     }
 }
 
+/// The account every ARN this emulator publishes carries, read from the one place that
+/// states it rather than spelled here.
+fn emulator_account() -> &'static str {
+    ::engine::emulator_account_id()
+}
+
+/// A registry ARN with the four fields a case varies spelled as that case names them, in the
+/// layout `RegistryIdentifier`'s own `@pattern` admits
+/// ([`REGISTRY_IDENTIFIER_PATTERN`]).
+fn registry_arn_spelling(
+    partition: &str,
+    region: &str,
+    account: &str,
+    registry_id: &str,
+) -> String {
+    format!("arn:{partition}:agent-registry:{region}:{account}:registry/{registry_id}")
+}
+
+/// A record ARN: the ARN of the registry holding the record, then the record segment and the
+/// record's own id, as `RecordIdentifier`'s `@pattern` admits it
+/// ([`RECORD_IDENTIFIER_PATTERN`]).
+fn record_arn_under(registry_arn: &str, record_id: &str) -> String {
+    format!("{registry_arn}/record/{record_id}")
+}
+
+/// An account that is not the one this emulator publishes its resources under, spelled as
+/// `RegistryIdentifier`'s `@pattern` requires an account field to be (`[0-9]{12}`).
+const ANOTHER_ACCOUNT: &str = "999999999999";
+
+/// RULE: an identifier in ARN form names the ONE resource that ARN spells, so a requested
+/// `RecordIdentifier` belongs to the entry's registry only when the registry ARN it carries
+/// names that very registry — which it does only when its partition, service namespace and
+/// account are the ones every ARN this emulator publishes carries. A record ARN naming
+/// another partition's, another account's or another registry's record is a record this
+/// registry does not expose, so it is reported in `errors` with `RESOURCE_NOT_FOUND` like
+/// every other identifier that does not resolve, and never answered with this registry's
+/// record of the same id.
+///
+/// The Region is the registry's OWN property — read off the registry the owning plane holds,
+/// not off the identifier asking for it, and one endpoint serves every Region — so an ARN
+/// spelling another Region still names the registry it names.
+#[tokio::test]
+async fn a_requested_record_arn_resolves_only_under_the_registry_its_own_arn_names() {
+    let router = seeded_router();
+    let account = emulator_account();
+    // The ARNs the owning plane PUBLISHED for the two seeded registries, minted by its own
+    // builder, so no row spells this emulator's partition or account itself.
+    let published = owner::registry_arn(REGION, REGISTRY);
+    let other_registry = owner::registry_arn(REGION, BULK_REGISTRY);
+    // (case, the identifier the entry asks for, whether it resolves under REGISTRY). Each
+    // row varies ONE field of the registry the requested ARN names, against an entry that
+    // names REGISTRY itself; `BULK_REGISTRY` holds a record of this very id, so a row that
+    // does not resolve cannot be read as "no registry holds it".
+    let rows: [(&str, String, bool); 8] = [
+        (
+            "a bare record id",
+            WELL_FORMED_RECORD_ID.to_string(),
+            true,
+        ),
+        (
+            "the record's own published ARN",
+            record_arn_under(&published, WELL_FORMED_RECORD_ID),
+            true,
+        ),
+        (
+            "an ARN spelling another Region, which is the registry's own property",
+            record_arn_under(
+                &registry_arn_spelling("aws", "eu-west-1", account, REGISTRY),
+                WELL_FORMED_RECORD_ID,
+            ),
+            true,
+        ),
+        (
+            "an ARN in another partition",
+            record_arn_under(
+                &registry_arn_spelling("aws-us-gov", "us-gov-west-1", account, REGISTRY),
+                WELL_FORMED_RECORD_ID,
+            ),
+            false,
+        ),
+        (
+            "an ARN in another account",
+            record_arn_under(
+                &registry_arn_spelling("aws", REGION, ANOTHER_ACCOUNT, REGISTRY),
+                WELL_FORMED_RECORD_ID,
+            ),
+            false,
+        ),
+        (
+            "an ARN in another partition and another account",
+            record_arn_under(
+                &registry_arn_spelling("aws-us-gov", "us-gov-west-1", ANOTHER_ACCOUNT, REGISTRY),
+                WELL_FORMED_RECORD_ID,
+            ),
+            false,
+        ),
+        (
+            "an ARN naming another registry of this store, which holds that record",
+            record_arn_under(&other_registry, WELL_FORMED_RECORD_ID),
+            false,
+        ),
+        (
+            "the registry's own ARN with a record id it does not hold",
+            record_arn_under(&published, "zzz999999999"),
+            false,
+        ),
+    ];
+
+    for (case, requested, resolves) in rows {
+        let (status, response) = post(
+            &router,
+            "/discoverable-records-batch",
+            &json!({ "entries": [
+                { "registryId": REGISTRY, "recordIds": [requested.as_str()] },
+            ] }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected a partial-success 200, got {status}: {response}"
+        );
+        let returned = record_ids(case, &response);
+        let errors = response["errors"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: errors must be a list, got {response}"))
+            .clone();
+        if resolves {
+            assert_eq!(
+                returned,
+                vec![WELL_FORMED_RECORD_ID],
+                "case {case:?}: expected the record to be returned, got {response}"
+            );
+            assert!(
+                errors.is_empty(),
+                "case {case:?}: expected no per-record error, got {response}"
+            );
+            continue;
+        }
+        assert!(
+            returned.is_empty(),
+            "case {case:?}: expected no record at all, got {returned:?} in {response}"
+        );
+        let reported: Vec<(&str, &str, &str)> = errors
+            .iter()
+            .map(|error| {
+                (
+                    error["registryId"].as_str().unwrap_or_default(),
+                    error["recordId"].as_str().unwrap_or_default(),
+                    error["errorCode"].as_str().unwrap_or_default(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            reported,
+            vec![(REGISTRY, requested.as_str(), "RESOURCE_NOT_FOUND")],
+            "case {case:?}: expected the identifier reported as supplied with \
+             RESOURCE_NOT_FOUND, got {response}"
+        );
+    }
+}
+
+/// RULE: the same reading of a registry identifier decides WHICH registry a read is about,
+/// so an identifier naming a registry of another partition or another account names no
+/// registry of this store — whatever its id segment repeats — and every discovery read
+/// answers it the one refusal it answers for a registry it does not hold. An identifier of
+/// this emulator's own partition and account names the registry it spells, whichever Region
+/// it carries.
+#[tokio::test]
+async fn a_registry_identifier_naming_another_partition_or_account_names_no_registry_here() {
+    let router = seeded_router();
+    let account = emulator_account();
+    // Registry ids this store DOES hold, named by an ARN of somewhere else.
+    let elsewhere: [(&str, String); 4] = [
+        (
+            "another partition",
+            registry_arn_spelling("aws-us-gov", "us-gov-west-1", account, REGISTRY),
+        ),
+        (
+            "another account",
+            registry_arn_spelling("aws", REGION, ANOTHER_ACCOUNT, REGISTRY),
+        ),
+        (
+            "another partition and another account",
+            registry_arn_spelling("aws-cn", "cn-north-1", ANOTHER_ACCOUNT, REGISTRY),
+        ),
+        (
+            // A second registry of this store, so the refusal is not about one registry.
+            "another account, for another registry of this store",
+            registry_arn_spelling("aws", REGION, ANOTHER_ACCOUNT, BULK_REGISTRY),
+        ),
+    ];
+
+    for (form, identifier) in elsewhere {
+        for (operation, path, body) in reads_of(&identifier) {
+            let case = format!("{operation} with a registry ARN in {form}");
+            let (status, response) = post(&router, &path, &body).await;
+            assert_eq!(
+                status, 404,
+                "case {case:?}: expected 404, got {status}: {response}"
+            );
+            let code = error_code(&response);
+            assert!(
+                code.contains("ResourceNotFoundException"),
+                "case {case:?}: expected ResourceNotFoundException, got {code:?}: {response}"
+            );
+            let expected = format!("{NOT_FOUND_PREFIX}{identifier}");
+            let actual = stated(&response);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    // The contrast: an identifier of this emulator's own partition and account names the
+    // registry it spells, and is served by every read.
+    let here: [(&str, String); 3] = [
+        ("the registry's bare id", REGISTRY.to_string()),
+        (
+            "the registry's own published ARN",
+            owner::registry_arn(REGION, REGISTRY),
+        ),
+        (
+            "an ARN spelling a Region the registry was not created in",
+            registry_arn_spelling("aws", "eu-west-1", account, REGISTRY),
+        ),
+    ];
+    for (form, identifier) in here {
+        for (operation, path, body) in reads_of(&identifier) {
+            let case = format!("{operation} with {form}");
+            let (status, response) = post(&router, &path, &body).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: an existing registry must be served, got {status}: {response}"
+            );
+        }
+    }
+}
+
 /// A collection member outside its modelled `@length` names the member and the bound
 /// and quotes nothing: a list has no scalar rendering, so neither its element count nor
 /// its elements reach the sentence.

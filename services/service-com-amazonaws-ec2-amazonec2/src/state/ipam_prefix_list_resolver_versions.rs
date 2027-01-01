@@ -76,6 +76,11 @@ impl ComAmazonawsEc2Amazonec2State {
             .map_or(FIRST_IPAM_PREFIX_LIST_RESOLVER_VERSION, |last| last + 1);
         self.ipam_prefix_list_resolver_versions
             .insert(resolver_id.to_string(), version);
+        // What the resolver's rules select AT THIS INSTANT is what the version is: "each version
+        // is a snapshot of what CIDRs matched your rules at that moment in time"
+        // (`IpamPrefixListResolverVersion`), so the set is taken here rather than left for a
+        // later reader to recompute against a store that has moved on.
+        self.snapshot_ipam_prefix_list_resolver_version(resolver_id, version);
         if let Some(resolver) = self.ipam_prefix_list_resolvers.get_mut(resolver_id) {
             resolver.last_version_creation_status =
                 Some(IPAM_PREFIX_LIST_RESOLVER_VERSION_CREATION_SUCCESS.to_string());

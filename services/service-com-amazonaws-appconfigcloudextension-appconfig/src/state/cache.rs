@@ -154,15 +154,9 @@ impl CachedConfiguration {
         ::base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(leading)
     }
 
-    /// Whether this profile holds a FLAG DOCUMENT at all, which is what decides whether a
-    /// flag read of it can answer anything: a profile whose content is not a flag document
-    /// holds no flag under any key, however flag-shaped that content happens to be.
-    pub fn holds_flags(&self) -> bool {
-        matches!(&self.profile, CachedProfile::FeatureFlags(_))
-    }
-
     /// The flag `key` of this profile, or `None` when the profile configures no such
-    /// flag — which a freeform profile never does, since it configures no flags at all.
+    /// flag — which a freeform profile never does, since it configures no flags at all,
+    /// however flag-shaped the content it holds happens to be.
     pub fn flag(&self, key: &str) -> Option<&CachedFlag> {
         match &self.profile {
             CachedProfile::Freeform(_) => None,

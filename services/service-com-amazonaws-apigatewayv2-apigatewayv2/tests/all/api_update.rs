@@ -165,8 +165,14 @@ fn patch_rows() -> Vec<PatchRow> {
         },
         PatchRow {
             case: "the api key selection expression",
-            http: true,
-            patch: json!({ "apiKeySelectionExpression": "$request.querystring.apiKey" }),
+            // The member configures an api that SELECTS an api key, which an HTTP api does
+            // not do: such a patch is refused (`api_capability_protocol_refusals` holds that
+            // refusal), so the row that APPLIES the member patches a WebSocket api, with one
+            // of the two expressions such an api may select by.
+            http: false,
+            patch: json!({
+                "apiKeySelectionExpression": "$context.authorizer.usageIdentifierKey"
+            }),
         },
         PatchRow {
             case: "a structure member: a whole CORS configuration",

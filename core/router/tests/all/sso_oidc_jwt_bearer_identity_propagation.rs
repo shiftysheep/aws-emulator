@@ -33,10 +33,13 @@
 //! > case, which RFC 7523 §3.1 is the invalid grant of a JWT identifying no resource owner;
 //! > an assertion this exchange may not spend at all — not a token, from an issuer the
 //! > grant does not authorize, re-encoded, or already spent — is `InvalidGrantException`
-//! > naming the assertion, so the two outcomes are told apart by their class text; an
+//! > naming the assertion, so the two outcomes are told apart by their class text — as is
+//! > an assertion ALREADY REDEEMED, which names that condition instead; an
 //! > application that configures no JWT-bearer grant or no IAM authentication method is
 //! > `UnauthorizedClientException`; a `clientId` naming no application is
-//! > `InvalidClientException`.
+//! > `InvalidClientException`. An application carrying the refresh-token grant has a
+//! > `refreshToken` handed back beside the access token, redeemable for a renewed pair at
+//! > that same application and at no other.
 //!
 //! The rows span what that rule generalises over: which claim of the assertion names the
 //! identity (`email`, `sub`), which attribute of the stored user it is matched against
@@ -71,6 +74,11 @@ const IAM_TOKEN_PATH: &str = "/token?aws_iam=t";
 /// `GrantType` of the JWT-bearer grant (`CreateTokenWithIAMRequest$grantType`).
 const JWT_BEARER: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 
+/// `GrantType` of the refresh-token grant, the one an application is configured with to
+/// let an exchange at it hand back a refresh token (`PutApplicationGrant`'s
+/// `GrantType`/`Grant.RefreshToken`).
+const REFRESH_TOKEN_GRANT: &str = "refresh_token";
+
 /// The `TokenTypeURI` of an access token (`CreateTokenWithIAMRequest$requestedTokenType`).
 const ACCESS_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:access_token";
 
@@ -97,6 +105,8 @@ const IAM_METHOD: &str = "IAM";
 /// the class and not a second copy of its text
 /// (`service_com_amazonaws_ssooidc_awsssooidcservice::state`).
 const INVALID_ASSERTION: &str = ssooidc::state::DESCRIPTION_INVALID_ASSERTION;
+const REDEEMED_ASSERTION: &str = ssooidc::state::DESCRIPTION_REDEEMED_ASSERTION;
+const INVALID_REFRESH_TOKEN: &str = ssooidc::state::DESCRIPTION_INVALID_REFRESH_TOKEN;
 const UNRESOLVED_IDENTITY: &str = ssooidc::state::DESCRIPTION_UNRESOLVED_IDENTITY;
 const UNAUTHORIZED_CLIENT: &str = ssooidc::state::DESCRIPTION_UNAUTHORIZED_CLIENT;
 const INVALID_CLIENT: &str = ssooidc::state::DESCRIPTION_INVALID_CLIENT;
@@ -290,6 +300,30 @@ async fn exchange(router: &MultiServiceRouter, client_id: &str, assertion: &str)
             "clientId": client_id,
             "grantType": JWT_BEARER,
             "assertion": assertion,
+        })
+        .to_string()
+        .into_bytes(),
+    )
+    .await
+}
+
+/// One `CreateTokenWithIAM` call for the refresh-token grant: the renewal a refresh token
+/// an exchange handed back is spent at.
+async fn refresh(router: &MultiServiceRouter, client_id: &str, refresh_token: &str) -> Answer {
+    let authorization = credential_scope("sso-oauth");
+    dispatch(
+        router,
+        &format!("oidc.{REGION}.amazonaws.com"),
+        "POST",
+        IAM_TOKEN_PATH,
+        &[
+            ("content-type", "application/json"),
+            ("authorization", &authorization),
+        ],
+        json!({
+            "clientId": client_id,
+            "grantType": REFRESH_TOKEN_GRANT,
+            "refreshToken": refresh_token,
         })
         .to_string()
         .into_bytes(),
@@ -567,6 +601,21 @@ async fn application(
         .await;
     }
     application_arn
+}
+
+/// Configure the refresh-token grant on `application_arn`, the grant that entitles an
+/// exchange at it to a refresh token.
+async fn put_refresh_grant(router: &MultiServiceRouter, application_arn: &str) {
+    sso_admin(
+        router,
+        "PutApplicationGrant",
+        &json!({
+            "ApplicationArn": application_arn,
+            "GrantType": REFRESH_TOKEN_GRANT,
+            "Grant": {"RefreshToken": {}},
+        }),
+    )
+    .await;
 }
 
 /// Build the shared fixture on a router: the instance, its identity store and one pool
@@ -1180,6 +1229,244 @@ fn an_assertion_or_client_the_exchange_cannot_accept_is_refused_by_its_class() {
                 "case \"the same assertion presented twice\": expected the OAuth error \
                  invalid_grant, got {}",
                 replayed.summary()
+            );
+            // …and under the text of THAT condition: an assertion already redeemed is a
+            // different statement from one this exchange may not spend at all, so a client
+            // retrying after a timeout can tell "your first attempt already succeeded" from
+            // "your assertion is unusable".
+            assert_ne!(
+                REDEEMED_ASSERTION, INVALID_ASSERTION,
+                "case \"the two refusals of a presented assertion\": a redeemed assertion \
+                 and an unusable one must not answer the same text"
+            );
+            assert_eq!(
+                replayed.text("error_description"),
+                REDEEMED_ASSERTION,
+                "case \"the same assertion presented twice\": expected the fixed text of the \
+                 redeemed-assertion condition, got {}",
+                replayed.summary()
+            );
+        })
+    });
+}
+
+/// RULE: a refresh token is a grant of the APPLICATION it was issued to. An exchange at an
+/// application carrying the refresh-token grant hands one back beside the access token — an
+/// opaque, whitespace-free value of its own, never the access token — and spending it at
+/// that same application renews the pair for the same directory user, with the same
+/// lifetime and the same scope set; spending it at any other application is the one refusal
+/// every unspendable refresh token gets. An application carrying no such grant hands back
+/// no refresh token at all, so nothing of it can be spent anywhere.
+///
+/// The rows span what the rule generalises over: whether the application holds the grant,
+/// and, for one that does, where the token it handed back is presented — the issuing
+/// application, a sibling application configured exactly the same way, and (after a renewal)
+/// the token the renewal spent.
+#[test]
+fn a_refresh_grant_vends_a_refresh_token_bound_to_the_issuing_application() {
+    on_a_sized_thread("sso-oidc-jwt-bearer-refresh", |router| {
+        Box::pin(async move {
+            let fixture = fixture(&router, "refresh-pool", "refresh-probe").await;
+            let issuer_arn = trusted_token_issuer(
+                &router,
+                &fixture.instance_arn,
+                "tti-refresh",
+                &fixture.issuer,
+                "email",
+                "emails.value",
+            )
+            .await;
+
+            // Two applications configured identically — the JWT-bearer grant, an IAM actor
+            // and the refresh-token grant — and one configured without the refresh grant.
+            let holder = application(
+                &router,
+                &fixture.instance_arn,
+                "app-refresh-holder",
+                &issuer_arn,
+                None,
+                Configured::GrantAndActor,
+            )
+            .await;
+            put_refresh_grant(&router, &holder).await;
+            let sibling = application(
+                &router,
+                &fixture.instance_arn,
+                "app-refresh-sibling",
+                &issuer_arn,
+                None,
+                Configured::GrantAndActor,
+            )
+            .await;
+            put_refresh_grant(&router, &sibling).await;
+            let without_grant = application(
+                &router,
+                &fixture.instance_arn,
+                "app-no-refresh-grant",
+                &issuer_arn,
+                None,
+                Configured::GrantAndActor,
+            )
+            .await;
+
+            // The grant is read back through IAM Identity Center's own reader, so the
+            // fixture is the configuration that service reports and not an assumption.
+            let read_back = sso_admin(
+                &router,
+                "GetApplicationGrant",
+                &json!({"ApplicationArn": holder, "GrantType": REFRESH_TOKEN_GRANT}),
+            )
+            .await;
+            assert!(
+                read_back["Grant"].get("RefreshToken").is_some(),
+                "case \"the configured refresh grant\": GetApplicationGrant must report the \
+                 refresh-token grant, got {read_back}"
+            );
+
+            // One directory user every exchange below resolves to.
+            let email = "renewer@example.test";
+            let created = identity_store(
+                &router,
+                "CreateUser",
+                &user_carrying_the_email(&fixture.identity_store_id, email),
+            )
+            .await;
+            let user_id = as_str("CreateUser", &created, "UserId");
+
+            // An application without the refresh-token grant hands back no refresh token.
+            let assertion =
+                pool_user_id_token(&router, &fixture.pool_id, &fixture.app_client_id, "unentitled", email)
+                    .await;
+            let unentitled = exchange(&router, &without_grant, &assertion).await;
+            assert_eq!(
+                unentitled.status,
+                200,
+                "case \"an application without the refresh grant\": the exchange must be \
+                 served, got {}",
+                unentitled.summary()
+            );
+            assert_eq!(
+                unentitled.body.get("refreshToken").and_then(Value::as_str),
+                None,
+                "case \"an application without the refresh grant\": expected no refreshToken, \
+                 got {}",
+                unentitled.summary()
+            );
+
+            // An application WITH it hands one back beside the access token.
+            let assertion =
+                pool_user_id_token(&router, &fixture.pool_id, &fixture.app_client_id, "renewer", email)
+                    .await;
+            let issued = exchange(&router, &holder, &assertion).await;
+            assert_eq!(
+                issued.status,
+                200,
+                "case \"an application with the refresh grant\": the exchange must be served, \
+                 got {}",
+                issued.summary()
+            );
+            let refresh_token = issued.text("refreshToken");
+            assert!(
+                !refresh_token.is_empty()
+                    && !refresh_token.chars().any(char::is_whitespace),
+                "case \"an application with the refresh grant\": expected an opaque, \
+                 whitespace-free refreshToken, got {}",
+                issued.summary()
+            );
+            let access_token = issued.text("accessToken");
+            assert_ne!(
+                refresh_token, access_token,
+                "case \"an application with the refresh grant\": the refresh token must be a \
+                 value of its own, got {}",
+                issued.summary()
+            );
+
+            // A sibling application, configured exactly the same way, is no holder of this
+            // grant: the refusal is the one every unspendable refresh token gets.
+            let at_sibling = refresh(&router, &sibling, &refresh_token).await;
+            assert_eq!(
+                (
+                    at_sibling.status,
+                    at_sibling.text("error"),
+                    at_sibling.text("error_description"),
+                ),
+                (
+                    400,
+                    "invalid_grant".to_string(),
+                    INVALID_REFRESH_TOKEN.to_string(),
+                ),
+                "case \"the refresh token at a sibling application\": expected the \
+                 invalid-refresh-token refusal, got {}",
+                at_sibling.summary()
+            );
+
+            // At the issuing application it renews the pair: a new access token and a new
+            // identity token naming the same user, with the same lifetime and scopes.
+            let renewed = refresh(&router, &holder, &refresh_token).await;
+            assert_eq!(
+                renewed.status,
+                200,
+                "case \"the refresh token at its own application\": expected the renewal to \
+                 be served, got {}",
+                renewed.summary()
+            );
+            assert_ne!(
+                renewed.text("accessToken"),
+                access_token,
+                "case \"the refresh token at its own application\": expected a new access \
+                 token, got {}",
+                renewed.summary()
+            );
+            assert_eq!(
+                renewed.body["expiresIn"].as_i64(),
+                issued.body["expiresIn"].as_i64(),
+                "case \"the refresh token at its own application\": expected the same \
+                 lifetime, got {}",
+                renewed.summary()
+            );
+            assert_eq!(
+                renewed.body["scope"], issued.body["scope"],
+                "case \"the refresh token at its own application\": expected the same scope \
+                 set, got {}",
+                renewed.summary()
+            );
+            let claims = claims_of("the renewed identity token", &renewed.text("idToken"));
+            assert_eq!(
+                claim_at("the renewed identity token", &claims, "sub"),
+                user_id,
+                "case \"the refresh token at its own application\": the renewed identity \
+                 token must name the same directory user, got {claims}"
+            );
+            assert_eq!(
+                claim_at("the renewed identity token", &claims, "aws:application_arn"),
+                holder,
+                "case \"the refresh token at its own application\": the renewed identity \
+                 token must name the application that issued it, got {claims}"
+            );
+
+            // The renewal spent the token it was handed, and handed back one of its own.
+            let replayed = refresh(&router, &holder, &refresh_token).await;
+            assert_eq!(
+                (
+                    replayed.status,
+                    replayed.text("error"),
+                    replayed.text("error_description"),
+                ),
+                (
+                    400,
+                    "invalid_grant".to_string(),
+                    INVALID_REFRESH_TOKEN.to_string(),
+                ),
+                "case \"the spent refresh token presented again\": expected the \
+                 invalid-refresh-token refusal, got {}",
+                replayed.summary()
+            );
+            let rotated = renewed.text("refreshToken");
+            assert!(
+                !rotated.is_empty() && rotated != refresh_token,
+                "case \"the refresh token at its own application\": expected a rotated \
+                 refreshToken, got {}",
+                renewed.summary()
             );
         })
     });

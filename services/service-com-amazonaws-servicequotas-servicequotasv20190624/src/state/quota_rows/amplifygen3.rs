@@ -14,25 +14,6 @@ use super::*;
 /// reports for the code.
 const AMPLIFY_GEN3_USAGE_SERVICE: &str = "AmplifyGen3";
 
-/// The sentence AWS Amplify Gen3 words a published quota with, for a row whose OWN sentence
-/// no source available here states.
-///
-/// SOURCE for the class: the two sentences the recorded default-quota listing of this service
-/// code states — the timeout per hosting compute function invocation and the total source
-/// upload storage per account — which both word the quota as the maximum of what the row's own
-/// name names, counted on the plane that name ends with. So the class's wording is the row's
-/// published `QuotaName` with its `Max` opened out into `The maximum`, closed with a full stop.
-///
-/// Such a sentence is a choice of this catalog rather than a published fact (see the module
-/// header of [`super`]), so it is marked at every row that carries it and replaced the moment
-/// that row's own sentence can be sourced.
-fn class_sentence(quota_name: &str) -> String {
-    format!(
-        "The maximum{}.",
-        quota_name.strip_prefix("Max").unwrap_or(quota_name)
-    )
-}
-
 /// AWS Amplify Gen3's published default-quota catalog.
 ///
 /// SOURCE: the recorded default-quota listing of the `amplifygen3` service code, which
@@ -75,30 +56,38 @@ pub(in crate::state) fn amplifygen3_quotas() -> Vec<QuotaRow> {
             ))
             .describe("The maximum total storage, in GB, for source uploads per account."),
         // The build duration of ONE app build, which the recorded listing publishes as
-        // adjustable at the limit stated here.
-        // UNSOURCED MEMBER: that listing states this row's name, limit and adjustability but
-        // neither the unit it is measured in nor its sentence, so the row carries the
-        // countable class's unit and the sentence of its own class ([`class_sentence`]).
+        // adjustable at the limit stated here, with the sentence it states under this code:
+        // the sentence names the MINUTES the limit is counted in, which the quota's own name
+        // leaves out.
         quota("Max build duration per app build", 60.0)
             .code("L-7E47F9D1")
-            .describe(&class_sentence("Max build duration per app build")),
+            .describe("The maximum build duration in minutes per app build."),
         // The authorization requests ONE environment serves per second: a RATE, so it is
         // published over the one-second window its own name states, and one the recorded
-        // listing publishes as NOT adjustable.
-        // UNSOURCED MEMBER: the sentence of this row is stated by no source available here,
-        // so it carries the sentence of its own class.
+        // listing publishes as NOT adjustable, with the sentence that listing states under
+        // this code.
         quota("Max authorization requests per second per environment", 200.0)
             .code("L-5FEEFB67")
             .fixed()
             .period(1, "SECOND")
-            .describe(&class_sentence(
-                "Max authorization requests per second per environment",
-            )),
-        // The length an incremental-static-regeneration cache tag may reach.
-        // UNSOURCED MEMBER: the recorded listing states this row's name and limit but not its
-        // sentence, so it carries the sentence of its own class.
+            .describe("The maximum number of authorization requests per second per environment."),
+        // The length an incremental-static-regeneration cache tag may reach, which the
+        // recorded listing publishes as NOT adjustable — the tag length is a property of the
+        // cache key rather than a ceiling an account can have raised — with the sentence that
+        // listing states under this code: it names the CHARACTERS the length is counted in,
+        // which the quota's own name leaves out.
         quota("Max ISR cache tag length", 256.0)
             .code("L-96137B65")
-            .describe(&class_sentence("Max ISR cache tag length")),
+            .fixed()
+            .describe("The maximum length in characters of an ISR cache tag."),
+        // The request body ONE server-side-rendering invocation may carry: a MEASURED quota,
+        // in the megabytes the recorded listing states as its unit rather than a count, and
+        // one that listing publishes as NOT adjustable. Its sentence abbreviates that unit the
+        // way this service's storage row does.
+        quota("Max request size per SSR invocation", 6.0)
+            .code("L-3EB6D19F")
+            .unit("Megabytes")
+            .fixed()
+            .describe("The maximum request body size in MB per SSR invocation."),
     ]
 }

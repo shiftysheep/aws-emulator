@@ -5,7 +5,8 @@
 //! answer what is left.
 //!
 //! The rule under test: one call removes a SET of dynamic instrumentation configurations and
-//! reports each removal. The set is the one the modelled `BatchDeleteDeletionTarget` names —
+//! reports each removal, every entry carrying the ARN of the configuration it removed. The set
+//! is the one the modelled `BatchDeleteDeletionTarget` names —
 //! by SCOPE every configuration of a service, environment and instrumentation type, each
 //! reported by the signal type and location hash that identified it there; by ARN LIST the
 //! configurations of the named instrumentation type those ARNs resolve to, each reported by
@@ -386,32 +387,31 @@ fn never_created_arn() -> String {
     )
 }
 
-/// The `(SignalType, LocationHash)` pairs a `SuccessfulDeletions` list reports, and an
-/// assertion that each item is in the shape a scope deletion reports: both members present,
-/// and no `ResourceArn` (the ARN form's member).
-fn scope_deletions(case: &str, answer: &Value) -> BTreeSet<(String, String)> {
+/// The `(ResourceArn, SignalType, LocationHash)` triples a `SuccessfulDeletions` list reports,
+/// and an assertion that each item is in the shape a scope deletion reports: all three members
+/// present, since an entry states the ARN of the configuration it removed whichever selector
+/// chose it.
+fn scope_deletions(case: &str, answer: &Value) -> BTreeSet<(String, String, String)> {
     let items = answer["SuccessfulDeletions"]
         .as_array()
         .cloned()
         .unwrap_or_default();
-    let mut pairs = BTreeSet::new();
+    let mut reported = BTreeSet::new();
     for item in &items {
-        assert!(
-            item["ResourceArn"].is_null(),
-            "case {case:?}: expected a scope deletion to report no ResourceArn, got {item}"
-        );
+        let resource_arn = item["ResourceArn"].as_str().unwrap_or_default().to_string();
         let signal_type = item["SignalType"].as_str().unwrap_or_default().to_string();
         let location_hash = item["LocationHash"].as_str().unwrap_or_default().to_string();
         assert!(
-            !signal_type.is_empty() && !location_hash.is_empty(),
-            "case {case:?}: expected a scope deletion to report SignalType and LocationHash, got {item}"
+            !resource_arn.is_empty() && !signal_type.is_empty() && !location_hash.is_empty(),
+            "case {case:?}: expected a scope deletion to report ResourceArn, SignalType and \
+             LocationHash, got {item}"
         );
         assert!(
-            pairs.insert((signal_type, location_hash)),
+            reported.insert((resource_arn, signal_type, location_hash)),
             "case {case:?}: expected each deletion reported once, got {item} twice"
         );
     }
-    pairs
+    reported
 }
 
 /// The `ResourceArn`s a `SuccessfulDeletions` list reports, in the order it reports them, with
@@ -518,9 +518,15 @@ async fn a_scope_selection_deletes_exactly_that_scopes_configurations() {
             .partition(|record| record.definition.scope == scope);
         // Two rows deliberately select nothing: a scope nothing was ever created in, and one
         // an earlier row emptied.
-        let expected: BTreeSet<(String, String)> = selected
+        let expected: BTreeSet<(String, String, String)> = selected
             .iter()
-            .map(|record| (SNAPSHOT.to_string(), record.location_hash.clone()))
+            .map(|record| {
+                (
+                    record.arn.clone(),
+                    SNAPSHOT.to_string(),
+                    record.location_hash.clone(),
+                )
+            })
             .collect();
 
         let (status, answer) = batch_delete(&router, scope.deletion_target()).await;

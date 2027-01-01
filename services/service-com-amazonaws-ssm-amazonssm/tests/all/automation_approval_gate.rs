@@ -20,6 +20,8 @@
 //!    step execution for a step no caller has started, and is its caller's to END: the walk
 //!    running out of steps leaves it waiting.
 //! 5. A signal the execution's state does not admit names the execution it was refused for.
+//! 6. A gate requiring more approvals than it names approvers can never be answered, so the
+//!    walk fails the step rather than parking the execution at it for ever.
 //!
 //! An automation is `Pending` until the service picks it up, so every case moves the clock to
 //! that instant through the service's own state ([`pick_up`]) rather than sleeping for it:
@@ -726,6 +728,103 @@ async fn a_signal_the_state_does_not_admit_names_the_execution_it_refused() {
             message.contains(&id) && message.contains(signal_type),
             "case {case:?}: expected the refusal to name the execution and the signal type, \
              got {message:?}"
+        );
+    }
+}
+
+/// RULE 6: a gate that requires MORE approvals than it names approvers can never be answered
+/// — each principal answers once — so the walk FAILS the step the instant it reaches it and the
+/// execution ends `Failed`, instead of parking there for ever.
+///
+/// The rows differ along what the rule generalises over: how many approvers the gate names
+/// against how many approvals it requires (one short, two short, exactly met, under-required),
+/// and a gate that names NO approver, which withholds the answer from nobody and so is bounded
+/// by no count of named principals.
+#[tokio::test]
+async fn a_gate_requiring_more_approvals_than_it_has_approvers_fails_the_run() {
+    let caller = service_common::caller_principal::ambient_user_arn();
+    let other = "arn:aws:iam::000000000000:user/the-other-approver";
+
+    // (case, the gate's own inputs, the status the execution reaches, the counts its failure
+    // states — the approvals it requires and the approvers it names)
+    let rows: Vec<(&str, Value, &str, (usize, usize))> = vec![
+        (
+            "two approvals of one approver",
+            json!({"Approvers": [caller.clone()], "MinRequiredApprovals": 2}),
+            "Failed",
+            (2, 1),
+        ),
+        (
+            "three approvals of two approvers",
+            json!({"Approvers": [caller.clone(), other], "MinRequiredApprovals": 3}),
+            "Failed",
+            (3, 2),
+        ),
+        (
+            "the count stated as text rather than a number",
+            json!({"Approvers": [caller.clone()], "MinRequiredApprovals": "2"}),
+            "Failed",
+            (2, 1),
+        ),
+        (
+            "two approvals of two approvers",
+            json!({"Approvers": [caller.clone(), other], "MinRequiredApprovals": 2}),
+            "Waiting",
+            (0, 0),
+        ),
+        (
+            "one approval of two approvers",
+            json!({"Approvers": [caller.clone(), other], "MinRequiredApprovals": 1}),
+            "Waiting",
+            (0, 0),
+        ),
+        (
+            "a gate requiring two approvals and naming no approver",
+            json!({"MinRequiredApprovals": 2}),
+            "Waiting",
+            (0, 0),
+        ),
+    ];
+
+    for (ordinal, (case, gate_inputs, reaches, (requires, approvers))) in
+        rows.into_iter().enumerate()
+    {
+        let (router, engine) = service();
+        let name = format!("Approve-Count-{ordinal}");
+        runbook(&router, &name, &approving_runbook(gate_inputs)).await;
+        let id = started(&router, case, &json!({"DocumentName": name})).await;
+        pick_up(&engine);
+
+        let execution = read(&router, case, &id).await;
+        assert_eq!(
+            text(&execution, "AutomationExecutionStatus"),
+            reaches,
+            "case {case:?}: expected the execution to reach {reaches}, got {execution}"
+        );
+        if reaches != "Failed" {
+            continue;
+        }
+        // The failure is the GATE's: the step it stopped at is the approval step, and what it
+        // states is read off that step — its name and the two counts that cannot be reconciled
+        // — so a caller reads which gate it has to correct and by how much.
+        assert_eq!(
+            text(&step(&execution, GATE_STEP), "StepStatus"),
+            "Failed",
+            "case {case:?}: expected the approval step itself to have failed, got {execution}"
+        );
+        let stated = text(&execution, "FailureMessage");
+        assert!(
+            stated.contains(GATE_STEP)
+                && stated.contains(&requires.to_string())
+                && stated.contains(&approvers.to_string()),
+            "case {case:?}: expected the failure to name the gate step and the counts \
+             {requires}/{approvers}, got {stated:?}"
+        );
+        // And nothing beyond the gate ran: the step behind it is still pending.
+        assert_eq!(
+            text(&step(&execution, AFTER_STEP), "StepStatus"),
+            "Pending",
+            "case {case:?}: expected the step behind the gate not to have run, got {execution}"
         );
     }
 }

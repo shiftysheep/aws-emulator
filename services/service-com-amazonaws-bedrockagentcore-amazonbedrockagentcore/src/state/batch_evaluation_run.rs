@@ -540,17 +540,22 @@ const RESULT_RECORD_NAME: &str = "gen_ai.evaluation.result";
 /// per session where its output configuration says the results go, publish one datapoint per
 /// score where it says the metrics go, and record the sessions and the scores on the job itself.
 ///
-/// The START sets this going and does not wait for it — the response is 202 Accepted and the
-/// job's status is the clock's ([`super::BatchEvaluationRecord::status_as_of`]) — so this is a
-/// task of this process, reading and writing CloudWatch Logs over the in-process callback into
-/// this same emulator, inside one of the service's own run slots (`runs`). Holds NO state guard
-/// across an await: the store is locked to read what the job was started with and again to
+/// The START carries this out IN the call it was accepted by, before it answers 202 Accepted:
+/// the reads and writes go to CloudWatch Logs over the in-process callback into this same
+/// emulator, inside one of the service's own run slots (`runs`). Work left to a task this
+/// process may never get back to is work a client was told was accepted and that never happens,
+/// so the run is made where the request is served — the same place the sibling dataset
+/// generation reads the very same log groups ([`super::generation_results_of`]). Holds NO state
+/// guard across an await: the store is locked to read what the job was started with and again to
 /// record what the run came to.
 ///
+/// What the run does NOT decide is WHEN the job reports having done it: the job's status is the
+/// clock's ([`super::BatchEvaluationRecord::status_as_of`]), so a start is still answered with a
+/// `PENDING` job that reaches `IN_PROGRESS` and then its terminal status as the spans the clock
+/// owes pass.
+///
 /// The whole run is bounded by [`BATCH_EVALUATION_RUN_CEILING`] as well as by the ceilings on
-/// what it reads and writes, and the task carrying it is registered on the store
-/// ([`super::ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState::batch_evaluation_runs`]),
-/// so it can be stopped: a delete of the job aborts it.
+/// what it reads and writes.
 pub async fn run_batch_evaluation<Eng: Send + Sync + 'static>(
     engine: ::std::sync::Arc<Eng>,
     callback: ::smithy_server_runtime::EmbeddedEmulator,
@@ -593,13 +598,11 @@ pub async fn run_batch_evaluation<Eng: Send + Sync + 'static>(
     }
 }
 
-/// Reports the run of one batch evaluation job as OVER when it is dropped — and gives up the
-/// slot the task carrying it was registered in, so nothing is left holding a handle to a task
-/// that has finished.
+/// Reports the run of one batch evaluation job as OVER when it is dropped.
 ///
 /// A DROP is what makes the report, rather than a statement at the end of the run, because every
 /// way a run can end has to make it: the run got through its sessions, found none to get through,
-/// was given up at [`BATCH_EVALUATION_RUN_CEILING`], was aborted with its task, or a step of it
+/// was given up at [`BATCH_EVALUATION_RUN_CEILING`], or a step of it
 /// panicked. The job settles on that report beside the clock
 /// ([`super::BatchEvaluationRecord::finished_at`]), so a run that ended without making it would
 /// hold its job in `IN_PROGRESS` for as long as a run could still have been going.
@@ -614,9 +617,6 @@ impl Drop for RunOver {
         if let Some(held) = store.batch_evaluations.get_mut(&self.batch_evaluation_id) {
             held.record_run_finished(::std::time::SystemTime::now());
         }
-        store
-            .batch_evaluation_runs
-            .remove(&self.batch_evaluation_id);
     }
 }
 
@@ -774,49 +774,6 @@ async fn carry_out<Eng: Send + Sync + 'static>(
             &scores,
             ::std::time::SystemTime::now(),
         );
-    }
-}
-
-/// The bounds a run of this plane holds to; see this module's header.
-///
-/// Registering the task carrying a run on the store is what keeps it STOPPABLE: the slot is
-/// keyed by the job, a run that has finished gives it up ([`run_batch_evaluation`]), and a
-/// delete of the job aborts whatever is still in it ([`Self::stop_batch_evaluation_run`]).
-impl super::ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
-    /// Hold the task carrying the run of `batch_evaluation_id`, so that run can be stopped.
-    ///
-    /// Bounded by [`super::MAX_BATCH_EVALUATIONS`], the ceiling on the jobs themselves: a slot
-    /// whose task has finished is dropped first, and once the ceiling is reached the oldest
-    /// finished slot gives way, so a caller looping on the start cannot grow this map without
-    /// end.
-    pub fn register_batch_evaluation_run(
-        &mut self,
-        batch_evaluation_id: &str,
-        run: ::tokio::task::JoinHandle<()>,
-    ) {
-        self.batch_evaluation_runs
-            .retain(|_, held| !held.is_finished());
-        if self.batch_evaluation_runs.len() >= super::MAX_BATCH_EVALUATIONS {
-            // Every slot is a run still going; this one is the job that was just accepted, so
-            // it is carried out without a slot of its own rather than taking another's.
-            return;
-        }
-        if let Some(replaced) = self
-            .batch_evaluation_runs
-            .insert(batch_evaluation_id.to_string(), run)
-        {
-            // One job has one run: an earlier one under the same id has nothing left to write.
-            replaced.abort();
-        }
-    }
-
-    /// Stop the run of `batch_evaluation_id`, for a delete that removed the job it was
-    /// evaluating: there is nothing left for it to record, so it is aborted rather than left
-    /// reading log groups for a job no caller can read.
-    pub fn stop_batch_evaluation_run(&mut self, batch_evaluation_id: &str) {
-        if let Some(run) = self.batch_evaluation_runs.remove(batch_evaluation_id) {
-            run.abort();
-        }
     }
 }
 

@@ -645,19 +645,28 @@ fn value_quoting_shape(pattern: &str) -> bool {
 /// member fills the slot with the absence's serialization (rule 2a). An
 /// operation not listed here keeps the shape and binding rules below, which are the same
 /// metadata as far as a violation can name the shape it came from.
+///
+/// The three Automated Reasoning policy operations beside the read are recorded the same way:
+/// the listing's `nextToken` length bound and the update's and the delete's `policyArn`
+/// expression are each recorded stating the member's position alone, over a query parameter
+/// and a URI label the binding rule below would otherwise quote.
 const VALUE_FREE_OPERATIONS: &[&str] = &[
+    "CreateAdvancedPromptOptimizationJob",
     "CreateAutomatedReasoningPolicyVersion",
+    "DeleteAutomatedReasoningPolicy",
     "DeleteAutomatedReasoningPolicyTestCase",
     "DeletePromptRouter",
     "GetAutomatedReasoningPolicy",
     "GetPromptRouter",
     "ListAdvancedPromptOptimizationJobs",
+    "ListAutomatedReasoningPolicies",
     "ListAutomatedReasoningPolicyBuildWorkflows",
     "ListAutomatedReasoningPolicyTestCases",
     "ListModelInvocationJobs",
     "ListProvisionedModelThroughputs",
     "PutProjectDataRetentionStorage",
     "StartAutomatedReasoningPolicyBuildWorkflow",
+    "UpdateAutomatedReasoningPolicy",
 ];
 
 /// The OPERATIONS whose constraint refusals this service QUOTES the value of — the other
@@ -920,6 +929,17 @@ static DECLARED_RANGES: LazyLock<HashMap<String, Vec<NumericBounds>>> = LazyLock
     catalog
 });
 
+/// The member paths this service reads a submitted value OFF THE REQUEST LINE into that the
+/// model binds no member of, so rule 3 has no binding to read.
+///
+/// `guardrailId` is the one today: every guardrail operation reads the guardrail's own id out
+/// of the `guardrailIdentifier` its URI carries, and the refusal of an id past the bound
+/// `GuardrailId` declares names THAT member
+/// (`crate::state::GUARDRAIL_ID_MEMBER`). The value such a clause states came off the request
+/// LINE, which is what rule 3 quotes, so the member path is read here as the URI-bound member
+/// it was taken from.
+const URI_READ_MEMBERS: &[&str] = &[crate::state::GUARDRAIL_ID_MEMBER];
+
 /// The top-level members of this service's input shapes the model binds to the request URI,
 /// keyed by the member path the validation walk reports them under.
 ///
@@ -928,7 +948,8 @@ static DECLARED_RANGES: LazyLock<HashMap<String, Vec<NumericBounds>>> = LazyLock
 /// member NAME several operations declare is recorded only when every one of them binds it
 /// to the URI: `resourceArn` is a path label on the resource-policy operations and a body
 /// member on others, and a violation's path cannot tell those apart, so an ambiguous name
-/// is reported the way a body member is.
+/// is reported the way a body member is. Beside them, the member paths this service reads a
+/// value off the request line INTO ([`URI_READ_MEMBERS`]), which the model binds nothing at.
 static URI_BOUND_MEMBERS: LazyLock<HashSet<String>> = LazyLock::new(|| {
     let mut uri: HashSet<String> = HashSet::new();
     let mut read_elsewhere: HashSet<String> = HashSet::new();
@@ -949,8 +970,33 @@ static URI_BOUND_MEMBERS: LazyLock<HashSet<String>> = LazyLock::new(|| {
         }
     }
     uri.retain(|path| !read_elsewhere.contains(path));
+    uri.extend(URI_READ_MEMBERS.iter().map(|path| (*path).to_string()));
     uri
 });
+
+/// The envelope stating ONE clause this SERVICE words itself about a member it read a
+/// submitted value INTO: the member path the clause names, the value read there and the
+/// modelled requirement that value broke.
+///
+/// Worded by [`envelope`] — the ONE formatter every input-constraint refusal of this service
+/// goes through — so such a clause reads exactly as a clause the modelled walk produces: the
+/// same requirement wording, and the same decision about whether the subject quotes the value
+/// ([`quotes_the_value`]).
+pub(crate) fn read_member_envelope(
+    operation: Option<&str>,
+    member_path: &str,
+    value: &str,
+    kind: ViolationKind,
+) -> Option<String> {
+    let violations = [Violation {
+        path: member_path.to_string(),
+        kind,
+        value: Some(value.to_string()),
+        sensitive: false,
+    }];
+    let carried = HashMap::from([(member_path.to_string(), value.to_string())]);
+    envelope(&violations, &HashMap::new(), &carried, operation)
+}
 
 /// The requirement a violation states, or `None` for a class this module has no wording
 /// for.

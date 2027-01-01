@@ -21,7 +21,8 @@
 //!    member, quoting the whole list and listing every requirement the element shape
 //!    declares.
 //! 5. A collection outside its own `@length` is stated with the collection the request
-//!    carried, rendered element-wise.
+//!    carried, rendered element-wise — a collection of STRUCTURES as each element's shape
+//!    name over the members it holds.
 
 use serde_json::{json, Value};
 
@@ -450,6 +451,140 @@ async fn a_collection_outside_its_length_quotes_what_the_request_carried() {
         admitted.status, 404,
         "case \"50 tag keys\": the bound admits the list, so the call reaches the handler and \
          is answered for the file system it names, got {} / {:?}",
+        admitted.status, admitted.body
+    );
+}
+
+/// `PutSynchronizationConfigurationRequest$importDataRules` is `@length(min: 1, max: 10)` and
+/// `$expirationDataRules` `@length(min: 1, max: 1)` (`smithy_query(query="operation",
+/// operation="PutSynchronizationConfiguration")`).
+const MAX_IMPORT_RULES: usize = 10;
+const MAX_EXPIRATION_RULES: usize = 1;
+
+/// One `ImportDataRule` as the request carries it, and as a clause quoting the list renders
+/// it: the shape's name over the members it holds, in the order the shape declares them
+/// (`smithy_query(query="shape", shape="ImportDataRule")` — `prefix`, `trigger`,
+/// `sizeLessThan`, all `@required`).
+fn import_rule(prefix: &str, trigger: &str, size_less_than: i64) -> (Value, String) {
+    (
+        json!({ "prefix": prefix, "trigger": trigger, "sizeLessThan": size_less_than }),
+        format!("ImportDataRule(prefix={prefix}, trigger={trigger}, sizeLessThan={size_less_than})"),
+    )
+}
+
+/// [`import_rule`] for `ExpirationDataRule`, whose one declared member is
+/// `daysAfterLastAccess`.
+fn expiration_rule(days_after_last_access: i32) -> (Value, String) {
+    (
+        json!({ "daysAfterLastAccess": days_after_last_access }),
+        format!("ExpirationDataRule(daysAfterLastAccess={days_after_last_access})"),
+    )
+}
+
+/// Rule 5 where the collection's elements are STRUCTURES: the clause quotes the list
+/// element-wise all the same, each element rendered as its shape's name over its members —
+/// over a SET of list lengths past each bound, and on both of this operation's bounded list
+/// members.
+#[tokio::test]
+async fn a_collection_of_structures_outside_its_length_quotes_its_elements() {
+    let router = new_router();
+    let triggers: &[&str] = service_com_amazonaws_s3files_s3files::ops::types::IMPORT_TRIGGER_VALUES;
+
+    // The rows differ along the member that broke its bound, how far past it the list is, and
+    // the values the elements carry (the empty prefix the first import rule takes, deeper
+    // prefixes, both triggers, sizes spread across the range).
+    let mut rows: Vec<(String, usize, usize)> = Vec::new();
+    for over in [1usize, 2, 5] {
+        rows.push((
+            format!("importDataRules {over} past its maximum"),
+            MAX_IMPORT_RULES + over,
+            0,
+        ));
+    }
+    for over in [1usize, 3] {
+        rows.push((
+            format!("expirationDataRules {over} past its maximum"),
+            0,
+            MAX_EXPIRATION_RULES + over,
+        ));
+    }
+
+    for (case, import_count, expiration_count) in rows {
+        // The list that broke its bound, and a well-formed one for the other member, so each
+        // refusal is about exactly one member.
+        let imports: Vec<(Value, String)> = (0..import_count.max(1))
+            .map(|index| {
+                import_rule(
+                    // The first rule scopes the whole bucket: `prefix` is `^(|.*/)$`, so the
+                    // empty string is one of the values it admits.
+                    &if index == 0 {
+                        String::new()
+                    } else {
+                        format!("lane{index:02}/")
+                    },
+                    triggers[index % triggers.len()],
+                    (index as i64 + 1) * 8_192,
+                )
+            })
+            .collect();
+        let expirations: Vec<(Value, String)> = (0..expiration_count.max(1))
+            .map(|index| expiration_rule(index as i32 * 30 + 1))
+            .collect();
+
+        let answer = call(
+            &router,
+            "PUT",
+            &format!("/file-systems/{WELL_FORMED_FS}/synchronization-configuration"),
+            Some(json!({
+                "importDataRules": imports.iter().map(|(sent, _)| sent.clone()).collect::<Vec<_>>(),
+                "expirationDataRules": expirations
+                    .iter()
+                    .map(|(sent, _)| sent.clone())
+                    .collect::<Vec<_>>(),
+            })),
+        )
+        .await;
+        let message = assert_refused(&case, &answer);
+
+        let (member, limit, rendered) = if import_count > MAX_IMPORT_RULES {
+            ("importDataRules", MAX_IMPORT_RULES, &imports)
+        } else {
+            ("expirationDataRules", MAX_EXPIRATION_RULES, &expirations)
+        };
+        let elements: Vec<&str> = rendered
+            .iter()
+            .map(|(_, rendering)| rendering.as_str())
+            .collect();
+        let expected = format!(
+            "1 validation error detected: Value '[{}]' at '{member}' failed to satisfy \
+             constraint: Member must have length less than or equal to {limit}",
+            elements.join(", ")
+        );
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the rules the request carried, rendered element-wise, got \
+             {message:?}"
+        );
+    }
+
+    // The largest lists the bounds admit are served rather than refused: the refusals above
+    // are about the bounds and not about the members.
+    let admitted = call(
+        &router,
+        "PUT",
+        &format!("/file-systems/{WELL_FORMED_FS}/synchronization-configuration"),
+        Some(json!({
+            "importDataRules": (0..MAX_IMPORT_RULES)
+                .map(|index| import_rule(&format!("tier{index}/"), triggers[0], 1_024).0)
+                .collect::<Vec<_>>(),
+            "expirationDataRules": [expiration_rule(7).0],
+        })),
+    )
+    .await;
+    assert_eq!(
+        admitted.status, 404,
+        "case \"the maximum each list admits\": the bounds admit the lists, so the call reaches \
+         the handler and is answered for the file system it names, got {} / {:?}",
         admitted.status, admitted.body
     );
 }

@@ -213,6 +213,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 pool.id.clone(),
             )));
         }
+        // A Region holding a replica that has not been ACTIVATED serves no call about
+        // one of the pool's users, this listing of the user's own devices included:
+        // "the replica has been created, but is not accepting requests for end-users"
+        // (`UserPoolReplicaType.Status` in this service's model) until
+        // `UpdateUserPoolReplica` sets `ACTIVE`
+        // ([`crate::state::UserPool::region_withholds_user_requests`]).
+        if pool.region_withholds_user_requests(region.as_deref(), now) {
+            return Err(operation_not_enabled_in_region());
+        }
         // A pool that activated no device remembering has no device surface at
         // all: "when you provide a value for any property of
         // `DeviceConfiguration`, you activate the device remembering for the user
@@ -341,6 +350,18 @@ fn device_remembering_not_configured() -> ListDevicesError {
             message: Some(crate::state::DEVICE_REMEMBERING_NOT_CONFIGURED_MESSAGE.to_string()),
         },
     )
+    .into()
+}
+
+/// This operation's `OperationNotEnabledException` for a request addressed to a
+/// Region holding a replica of the pool that is not accepting requests for
+/// end-users yet. Its message is the fixed text of this error class
+/// ([`crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE`]): it interpolates
+/// neither the Region nor the pool.
+fn operation_not_enabled_in_region() -> ListDevicesError {
+    ListDevicesErrorModeled::OperationNotEnabledException(OperationNotEnabledException {
+        message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
+    })
     .into()
 }
 

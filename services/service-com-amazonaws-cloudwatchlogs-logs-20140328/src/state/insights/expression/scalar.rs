@@ -384,7 +384,7 @@ pub(super) fn call(
         // the bucket is the record's own value, which is the instant a `datefloor` of the same
         // period answers for that event.
         name if super::GROUPING_FUNCTIONS.contains(&name) => super::span_arguments(args)
-            .and_then(|(field, width)| super::span_bucket(record, &field, width))
+            .and_then(|(field, span)| super::span_bucket(record, &field, span))
             .map(format_timestamp)
             .filter(|rendered| !rendered.is_empty())
             .map_or(Value::Null, Value::Text),
@@ -618,28 +618,24 @@ enum Rounding {
 /// The instant `timestamp` stands at, truncated to the period `period` names, rendered the way
 /// every timestamp of a result is.
 ///
-/// A value that is no instant, and a period that is no span of time, truncate to nothing: there
-/// is no instant to answer, and a call carrying one of those computes nothing rather than an
-/// instant of this service's choosing.
+/// A value that is no instant, and text that is no period, truncate to nothing: there is no
+/// instant to answer, and a call carrying one of those computes nothing rather than an instant of
+/// this service's choosing. The period is read, and the bucket it puts the instant in found, the
+/// ONE way every bucketing of this service reads one ([`super::Period`]) — so a truncation and a
+/// `bin` grouping written with the same period cannot place an instant differently.
 fn truncated(timestamp: &Value, period: &Value, rounding: Rounding) -> Value {
     let Some(instant) = instant_of(timestamp) else {
         return Value::Null;
     };
-    // A period is a POSITIVE span of time: the multiple of it an instant falls in is read by
-    // dividing by it, so a span of none is no period to truncate to.
-    let Some(period) = super::duration_ms(&period.rendered()).filter(|period| *period > 0) else {
+    let Some(period) = super::period(&period.rendered()) else {
         return Value::Null;
     };
-    let Some(past) = instant.checked_rem_euclid(period) else {
-        return Value::Null;
-    };
-    let floor = instant.checked_sub(past);
     let at = match rounding {
-        Rounding::Down => floor,
+        Rounding::Down => period.floor(instant),
         // "Rounds up the value … to the given period and then truncates": the period is added
-        // and the sum truncated, so the answer is the multiple AFTER the instant — an instant
-        // standing on a multiple is answered with the next one rather than with itself.
-        Rounding::Up => floor.and_then(|floor| floor.checked_add(period)),
+        // and the sum truncated, so the answer is the bucket AFTER the instant — an instant
+        // standing on a bucket's start is answered with the next one rather than with itself.
+        Rounding::Up => period.next(instant),
     };
     at.map(format_timestamp)
         .filter(|rendered| !rendered.is_empty())

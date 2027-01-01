@@ -70,6 +70,32 @@ pub const FAILURE_REASON_PCA_INVALID_DURATION: &str = "PCA_INVALID_DURATION";
 /// The `FailureReason` of a request the CA could not answer at all.
 pub const FAILURE_REASON_PCA_REQUEST_FAILED: &str = "PCA_REQUEST_FAILED";
 
+/// Whether `certificate_authority_arn` addresses a private certificate authority at all.
+///
+/// "The Amazon Resource Name (ARN) of the private certificate authority (CA) that will be
+/// used to issue the certificate. … arn:aws:acm-pca:region:account:certificate-authority/\
+/// 12345678-1234-1234-1234-123456789012"
+/// (`RequestCertificateRequest$CertificateAuthorityArn` doc) — but the member's `@pattern`
+/// admits ANY text in the Region position, the empty text included, any run of digits as the
+/// account and any resource section at all, so a value can satisfy the modelled length and
+/// pattern constraints and still name no authority: no Region, no account, nothing of the
+/// `certificate-authority` type under it. That is a fault of the ARN itself rather than a
+/// lookup that found nothing, which is what `InvalidArnException` reports
+/// ([`invalid_arn_message`]).
+///
+/// The framing is read by the service that OWNS private certificate authorities
+/// ([`private_ca_store::parse_certificate_authority_arn`]), so this service keeps no second
+/// opinion on what one of that service's resource names looks like.
+///
+/// Whether the authority a well-formed ARN names EXISTS is a different question, and not one
+/// this answers: the `FailureReason` enum carries a member for an authority that was not
+/// found ([`FAILURE_REASON_PCA_RESOURCE_NOT_FOUND`]), so such a request is one ACM accepts
+/// and then reports the outcome of ([`PrivateCaOutcome::NoIssuance`]) rather than one it
+/// refuses.
+pub fn names_a_private_certificate_authority(certificate_authority_arn: &str) -> bool {
+    private_ca_store::parse_certificate_authority_arn(certificate_authority_arn).is_some()
+}
+
 /// What a private CA answered the issuance ACM asked it for.
 #[derive(Debug)]
 pub enum PrivateCaOutcome {

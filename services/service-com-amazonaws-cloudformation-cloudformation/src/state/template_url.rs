@@ -298,6 +298,32 @@ pub struct Object {
     pub version: Option<String>,
 }
 
+/// WHAT a refused read of a caller-addressed object established ABOUT THAT OBJECT, for a
+/// caller whose answer depends on which of the two it was.
+///
+/// A read Amazon S3 answered says something about the object — it is not there, or it will not
+/// be handed over — while a read NOTHING answered says nothing about it at all: the request
+/// was not served, so the object has been neither found nor found missing. Both carry the
+/// sentence the operation reports ([`refused_read_message`]), which does not depend on this
+/// distinction; what depends on it is a caller that refuses its own request for what the read
+/// established, which may only be done on an answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unreadable {
+    /// Amazon S3 answered the read and the object was not handed over.
+    Answered(String),
+    /// Nothing answered the read, so nothing was established about the object.
+    Unanswered(String),
+}
+
+impl Unreadable {
+    /// The sentence the operation reports for the refused read, whichever of the two it was.
+    pub fn into_message(self) -> String {
+        match self {
+            Self::Answered(message) | Self::Unanswered(message) => message,
+        }
+    }
+}
+
 /// The body the `TemplateURL` addresses, read from this emulator's Amazon S3.
 ///
 /// `Err(message)` is the `ValidationError` message the operation answers: the URL is the
@@ -359,7 +385,23 @@ pub async fn read<Eng: Send + Sync + 'static>(
     max_bytes: usize,
     too_long: &str,
 ) -> Result<String, String> {
-    read_as(
+    read_classified(engine, ctx, region, object, max_bytes, too_long)
+        .await
+        .map_err(Unreadable::into_message)
+}
+
+/// [`read`], saying WHETHER Amazon S3 answered the read it refused ([`Unreadable`]): the read
+/// for a caller that may refuse its own request only for what the object store established
+/// about the object.
+pub async fn read_classified<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    object: &Object,
+    max_bytes: usize,
+    too_long: &str,
+) -> Result<String, Unreadable> {
+    read_as_classified(
         engine,
         ctx,
         region,
@@ -382,11 +424,26 @@ pub async fn read_as<Eng: Send + Sync + 'static>(
     too_long: &str,
     refused: Refused,
 ) -> Result<String, String> {
+    read_as_classified(engine, ctx, region, object, max_bytes, too_long, refused)
+        .await
+        .map_err(Unreadable::into_message)
+}
+
+/// [`read_as`], saying WHETHER Amazon S3 answered the read it refused ([`Unreadable`]).
+async fn read_as_classified<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    object: &Object,
+    max_bytes: usize,
+    too_long: &str,
+    refused: Refused,
+) -> Result<String, Unreadable> {
     let body = read_bytes_as(engine, ctx, region, object, max_bytes, too_long, refused).await?;
     // What the reference addressed is TEXT; an object that is not valid UTF-8 carries none, so
     // it is not what this reference addressed. The object itself WAS handed over, so this
     // reports the read that could not be served rather than the object's absence.
-    String::from_utf8(body).map_err(|_| s3_error(UNIDENTIFIED_FAILURE))
+    String::from_utf8(body).map_err(|_| Unreadable::Answered(s3_error(UNIDENTIFIED_FAILURE)))
 }
 
 /// The BYTES of one Amazon S3 object, read the same way [`read`] reads its text, for a member
@@ -413,10 +470,11 @@ pub async fn read_bytes<Eng: Send + Sync + 'static>(
         Refused::AbsenceAsAbsence,
     )
     .await
+    .map_err(Unreadable::into_message)
 }
 
 /// [`read_bytes`], in the refusal wording the OPERATION that took the reference carries
-/// ([`Refused`]).
+/// ([`Refused`]), saying WHETHER Amazon S3 answered the read it refused ([`Unreadable`]).
 async fn read_bytes_as<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &smithy_server_runtime::OperationContext<'_>,
@@ -425,19 +483,19 @@ async fn read_bytes_as<Eng: Send + Sync + 'static>(
     max_bytes: usize,
     too_long: &str,
     refused: Refused,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, Unreadable> {
     use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
 
     // The object is read AS THE CALLER, so a principal whose own policies do not let it read
     // this object is answered the refusal that read would be ([`super::caller_object_access`]):
     // the read is not made at all, exactly as it is not made for text that addresses no object.
     if super::caller_object_access::read_is_unauthorized(engine, ctx, object) {
-        return Err(refused_read_message(
+        return Err(Unreadable::Answered(refused_read_message(
             object,
             refused,
             Some(ACCESS_DENIED_CODE),
             Some(ACCESS_DENIED_MESSAGE),
-        ));
+        )));
     }
     let read = super::provisioner::s3_client(ctx, region)
         .get_object()
@@ -450,14 +508,20 @@ async fn read_bytes_as<Eng: Send + Sync + 'static>(
             // The object the caller's own URL addressed was not handed over: which refusal
             // Amazon S3 gave, and which operation took the reference, are what decide how
             // CloudFormation words it ([`refused_read_message`]).
-            refused_read_message(object, refused, error.code(), error.message())
+            let sentence = refused_read_message(object, refused, error.code(), error.message());
+            // A refusal that identified NOTHING is one nothing on the other end placed, so it
+            // establishes nothing about the object either ([`Unreadable`]).
+            match error.code().is_some() || error.message().is_some() {
+                true => Unreadable::Answered(sentence),
+                false => Unreadable::Unanswered(sentence),
+            }
         })?;
     // The length the object REPORTS, before a single byte of it is held.
     if read
         .content_length()
         .is_some_and(|length| length > max_bytes as i64)
     {
-        return Err(too_long.to_string());
+        return Err(Unreadable::Answered(too_long.to_string()));
     }
     let body = read
         .body
@@ -465,10 +529,10 @@ async fn read_bytes_as<Eng: Send + Sync + 'static>(
         .await
         // The object WAS handed over and the body then stopped: nothing established that
         // it is absent, so the refusal is reported as the refusal it was.
-        .map_err(|_| s3_error(UNIDENTIFIED_FAILURE))?
+        .map_err(|_| Unreadable::Answered(s3_error(UNIDENTIFIED_FAILURE)))?
         .into_bytes();
     if body.len() > max_bytes {
-        return Err(too_long.to_string());
+        return Err(Unreadable::Answered(too_long.to_string()));
     }
     Ok(body.to_vec())
 }

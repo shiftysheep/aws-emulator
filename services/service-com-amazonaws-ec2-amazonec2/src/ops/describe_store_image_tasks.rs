@@ -160,9 +160,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::scaffolded::Scaffolded;
         use crate::state::{
             CompiledFilter, MAX_FILTER_MATCH_STEPS, MAX_FILTER_VALUE_BYTES, MAX_FILTER_VALUES,
-            MAX_FILTERS, MatchBudget, decode_page_token, encode_page_token,
-            image_id_is_well_formed, invalid_ami_id_malformed, invalid_pagination_token_for,
-            matches_every_filter, require_service_state,
+            MAX_FILTERS, MatchBudget, STORE_IMAGE_TASK_IMAGE_IDS_PARAMETER,
+            STORE_IMAGE_TASK_PAGE_SIZE_PARAMETER, decode_page_token, encode_page_token,
+            image_id_is_well_formed, invalid_ami_id_malformed,
+            invalid_parameter_combination_of, invalid_pagination_token_for, matches_every_filter,
+            require_service_state,
         };
 
         // `ctx` carries request metadata only; this operation reads none of it. The store
@@ -191,13 +193,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "You cannot specify this parameter and the `ImageIds` parameter in the same call"
-        // (`MaxResults`), refused through the one template this service words that pair with
-        // ([`crate::state::parameters_cannot_be_combined`]), which names the id SELECTION
-        // first and the page size second.
+        // (`MaxResults`), refused in the sentence THIS read words that pair with
+        // ([`crate::state::invalid_parameter_combination_of`]), which states what the caller is
+        // to do about it and names each parameter by the WIRE query name the request carried —
+        // the page size first and the id selection second.
         if input.max_results.is_some() && !requested_ids.is_empty() {
-            return Err(crate::state::parameters_cannot_be_combined(
-                "ImageIds",
-                "MaxResults",
+            return Err(invalid_parameter_combination_of(
+                STORE_IMAGE_TASK_PAGE_SIZE_PARAMETER,
+                STORE_IMAGE_TASK_IMAGE_IDS_PARAMETER,
             ));
         }
 

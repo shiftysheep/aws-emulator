@@ -256,10 +256,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            game_server_group_arn, repeated_instance_type, stored_instance_definitions,
-            AutoScalingGroupSpec, GameServerGroupRecord, DEFAULT_BALANCING_STRATEGY,
-            DEFAULT_GAME_SERVER_PROTECTION_POLICY, GAME_SERVER_GROUP_STATUS_NEW,
-            MAX_GAME_SERVER_GROUPS_PER_ACCOUNT, WORKFLOW_DELAY,
+            game_server_group_arn, repeated_instance_type, repeated_instance_type_message,
+            stored_instance_definitions, AutoScalingGroupSpec, GameServerGroupRecord,
+            DEFAULT_BALANCING_STRATEGY, DEFAULT_GAME_SERVER_PROTECTION_POLICY,
+            GAME_SERVER_GROUP_STATUS_NEW, MAX_GAME_SERVER_GROUPS_PER_ACCOUNT, WORKFLOW_DELAY,
         };
 
         let invalid = |message: String| -> Self::Error {
@@ -307,10 +307,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // modelled `InstanceDefinitions` length (2..20) is refused by the boundary walk, and
         // what makes two definitions two TYPES is checked here.
         if let Some(repeated) = repeated_instance_type(&input.instance_definitions) {
-            return Err(invalid(format!(
-                "InstanceDefinitions names the instance type {repeated} more than once; the \
-                 definitions must specify at least two different instance types."
-            )));
+            return Err(invalid(repeated_instance_type_message(repeated)));
         }
 
         // A resource's tags are a key-value MAP ("Tags are developer-defined key-value
@@ -389,13 +386,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 instance_definitions: instance_definitions.clone(),
                 balancing_strategy: balancing_strategy.clone(),
                 game_server_protection_policy: protection_policy,
+                // What the linked Auto Scaling group launches from, held so an update of the
+                // group's FleetIQ properties can restate its capacity mix over the same
+                // template ([`crate::state::update_auto_scaling_group_capacity_mix`]).
+                launch_template: launch_template.clone(),
                 // Added once the activation has created it (see this module's own docs).
                 auto_scaling_group_arn: None,
                 status: GAME_SERVER_GROUP_STATUS_NEW.to_string(),
                 status_reason: None,
                 // "A list of activities that are currently suspended for this game server
-                // group": a new group suspends none of them.
-                suspended_actions: Vec::new(),
+                // group": a new group has had none of them suspended or resumed, so it has no
+                // such list yet ([`crate::state::GameServerGroupRecord::suspended_actions`]).
+                suspended_actions: None,
                 min_size: input.min_size,
                 max_size: input.max_size,
                 tags,

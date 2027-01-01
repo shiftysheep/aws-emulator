@@ -8,17 +8,21 @@
 //! asserted is HTTP behaviour and not a direct call into a handler.
 //!
 //! RULE 1 — a refusal the CATALOG behind that front end answered reaches a client as the
-//! SENTENCE that catalog stated: the lowercase `message` the front end adds carries that
-//! sentence, and `{}` — the catalog's document stating nothing — for a refusal whose class is
-//! the whole statement and which states no
-//! sentence at all (the attachment delete that resolves to nothing)
-//! ([`crate::wire::carried_catalog_answer`] holds both forms). An SDK reads a JSON error's text
+//! SENTENCE that catalog stated, and reaches the WIRE as the catalog's own refusal DOCUMENT.
+//! The modelled `Message` reports that document — `{"Message":"<sentence>"}`, and `{}` for a
+//! refusal whose class is the whole statement and which states no sentence at all (the
+//! attachment delete that resolves to nothing) ([`crate::wire::carried_catalog_document`] holds
+//! both forms) — while the lowercase `message` the front end adds beside it carries the
+//! sentence itself ([`crate::wire::carried_catalog_answer`]). An SDK reads a JSON error's text
 //! out of the lowercase member first (botocore fills `Error.Message` from `body.get("message",
 //! body.get("Message", ""))`), so whatever that member holds is the message every client is
 //! told this refusal states — which is why it holds the sentence and not a document around it.
-//! The modelled `Message` beside it states that same sentence, whichever operation of the
-//! surface answered. A refusal the front end words ITSELF (a value outside a
-//! modelled bound) carries its sentence in the member that renderer wrote it in.
+//! The modelled `Message` beside it states that sentence inside the catalog's own one-member
+//! DOCUMENT, whichever operation of the surface answered, which is what
+//! [`crate::wire::error_message`] reads the sentence back out of; the wire form of both members
+//! is pinned by `crate::business_metadata_refusal_envelope`. A refusal the front end words
+//! ITSELF (a value outside a modelled bound) carries its sentence in the member that renderer
+//! wrote it in.
 //!
 //! RULE 2 — a value outside a member's modelled bound is the FRONT END's own refusal, and it
 //! answers one in the operation's own modelled `InvalidInputException` (HTTP 400) whose
@@ -38,8 +42,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    call, carried_catalog_answer, constraint_message, emulator,
-    error_code, error_message, ok,
+    call, carried_catalog_answer, constraint_message, emulator, error_code, error_message, ok,
 };
 
 /// The member the front end carries the sentence the catalog stated in.
@@ -75,7 +78,8 @@ struct RefusalRow {
 /// RULE 1: every refusal of this surface reaches a client as the SENTENCE the catalog
 /// behind the front end stated — carried in the lowercase `message` that front end adds,
 /// because that member is the one an SDK reports as the error's message — while the modelled
-/// `Message` states that same sentence.
+/// `Message` states that sentence inside the catalog's own document
+/// ([`crate::wire::error_message`] reads the sentence back out of it).
 ///
 /// The rows differ along the operation that states the refusal (reads, updates, creates and a
 /// delete), along the kind of entity it is about (a glossary, a glossary term, a
@@ -239,11 +243,11 @@ async fn every_business_metadata_refusal_is_carried_out_as_the_stated_sentence()
         let expected_answer = match &row.sentence {
             Some(sentence) => {
                 // Whichever class the refusal is — the catalog's own answer or the front end's
-                // own wording — the modelled member states the sentence itself.
+                // own wording — the sentence a client reads is the one the catalog stated.
                 assert_eq!(
                     error_message(&body),
                     *sentence,
-                    "case {}: expected the modelled Message to carry {sentence:?}, got {body}",
+                    "case {}: expected the refusal to state {sentence:?}, got {body}",
                     row.case
                 );
                 carried_catalog_answer(Some(sentence))

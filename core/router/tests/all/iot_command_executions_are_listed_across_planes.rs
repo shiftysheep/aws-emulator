@@ -291,7 +291,18 @@ fn a_started_command_execution_is_immediately_listed_by_the_control_plane() {
             // start's `commandArn` against the control plane's own record, and the
             // listing's `namespace` filter is a property of that record.
             for (command_id, body) in [
-                (REBOOT, json!({ "namespace": BASE_NAMESPACE })),
+                (
+                    REBOOT,
+                    json!({
+                        "namespace": BASE_NAMESPACE,
+                        // A command of that namespace carries the bytes its devices run; this
+                        // one is DYNAMIC — a payload template with the preprocessor that
+                        // renders it — because its executions carry per-execution
+                        // `parameters`, which a command with a static payload does not admit.
+                        "payloadTemplate": "{\"cmd\":\"${mode}\"}",
+                        "preprocessor": { "awsJsonSubstitution": { "outputFormat": "JSON" } },
+                    }),
+                ),
                 (
                     SIGNALS,
                     json!({
@@ -831,7 +842,12 @@ fn a_start_is_served_only_in_the_form_the_created_command_admits() {
                 ),
                 (
                     TEMPLATED_COMMAND,
-                    json!({ "payloadTemplate": "{\"mode\":\"${mode}\"}" }),
+                    json!({
+                        "payloadTemplate": "{\"mode\":\"${mode}\"}",
+                        // The two halves of ONE dynamic command: the template, and the
+                        // preprocessor that renders it into the bytes a device is handed.
+                        "preprocessor": { "awsJsonSubstitution": { "outputFormat": "JSON" } },
+                    }),
                 ),
             ] {
                 let (status, _, rendered, _) =

@@ -581,12 +581,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(crate::state::URI_NAMES_NO_OBJECT));
         }
         // What the clock owes this job instead of a transcript, judged once here from
-        // the media the request pointed at: a job the service found nothing wrong with
-        // completes (see [`crate::state::TranscriptionJobRecord::advance_clock`]).
+        // the media the request pointed at: a job whose declared `MediaFormat` or
+        // declared `MediaSampleRateHertz` the stored media contradicts ends FAILED, and a
+        // job the service found nothing wrong with completes (see
+        // [`crate::state::TranscriptionJobRecord::advance_clock`]). The rate judged
+        // against is the one the read above took out of the audio's own header, so the
+        // declaration is checked against the file rather than against itself.
         let failure_due = crate::state::media_failure_reason(
             media_resolution.verdict,
             input.media_format.as_deref(),
             &input.media,
+            input.media_sample_rate_hertz,
+            media_resolution.sample_rate,
         );
 
         // The clock is read HERE, after the cross-service read above and with nothing

@@ -878,6 +878,15 @@ fn evaluate_in(
             None,
         );
     }
+    // The runtime's own `JSON.parse`, which answers unreadable text rather than raising over
+    // it ([`JSON_PARSE_SOURCE`]). Installed before any of the caller's code is compiled, like
+    // the console beside it, so the code reads the runtime's parse and not the engine's.
+    if let Err(caught) = ctx.eval::<Value<'_>, _>(JSON_PARSE_SOURCE).catch(ctx) {
+        return (
+            Outcome::Stopped(format!("the sandbox JSON did not install: {caught}")),
+            None,
+        );
+    }
     // The runtime's own value-to-text conversion, which the code the read below hands every
     // interpolated value to calls ([`crate::state::INTERPOLATION_SOURCE`]). Installed before any
     // of the caller's code is compiled, like the console beside it.
@@ -2408,6 +2417,44 @@ const CONSOLE_SOURCE: &str = r#"
         debug: writer("INFO"),
         warn: writer("ERROR"),
         error: writer("ERROR"),
+    };
+})()
+"#;
+
+/// The `JSON.parse` of this runtime, installed by the HOST before any of the evaluated code is
+/// compiled and over the engine's own parse, which it holds at the moment it is installed.
+///
+/// What it changes is the ONE case the two differ on: text that is not a JSON document. The
+/// engine's own parse raises a `SyntaxError` for it, as the language specifies; this runtime
+/// answers the EMPTY STRING instead — a value the handler reads as what it is, `typeof`
+/// `"string"` and carrying nothing — so a resolver that parses a request argument without
+/// guarding the call resolves its field rather than failing it, which is what lets AppSync's
+/// documented JS subset forbid `try`/`catch` and still leave `JSON.parse` total.
+///
+/// Every text that IS a document parses exactly as the engine parses it, revivers included; the
+/// parse is made TWICE only for a call that supplied a reviver, so the ordinary call costs one
+/// parse and the whole of it is spent inside the engine's own budget ([`Bounds`]).
+pub const JSON_PARSE_SOURCE: &str = r#"
+(function () {
+    const parse = JSON.parse;
+    const unreadable = "";
+    JSON.parse = function (text, reviver) {
+        if (reviver === undefined) {
+            try {
+                return parse(text);
+            } catch (ignored) {
+                return unreadable;
+            }
+        }
+        // A reviver the caller supplied is applied by the engine's own parse, over text
+        // already known to read: whether the text frames a document is asked first, so the
+        // reviver's own raise stays the caller's and reaches it unchanged.
+        try {
+            parse(text);
+        } catch (ignored) {
+            return unreadable;
+        }
+        return parse(text, reviver);
     };
 })()
 "#;

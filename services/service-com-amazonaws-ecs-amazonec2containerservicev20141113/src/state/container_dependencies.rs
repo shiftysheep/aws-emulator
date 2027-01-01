@@ -24,8 +24,17 @@
 //! part of the task are stopped"), so nothing could start after it. Such a registration is
 //! refused rather than stored too.
 //!
-//! Both rules are about the container list as a WHOLE (the dependency names another container
-//! of the same revision) and neither is expressible in the model, so they are checked here,
+//! And the dependency itself is a REFERENCE resolved inside the registration —
+//! `ContainerDependency$containerName` is "the name of a container" and `dependsOn` holds "the
+//! dependencies defined for container startup and shutdown ... on other containers in a task
+//! definition" — so a dependency naming a container the registration does not declare names
+//! nothing at all: the waiting container would wait for a container no task of the revision ever
+//! runs. Amazon ECS refuses that registration naming what it could not resolve
+//! ([`unknown_dependency_container_message`]), as it does every other reference one container of
+//! a registration makes to another ([`super::container_references`]).
+//!
+//! All three rules are about the container list as a WHOLE (the dependency names another container
+//! of the same revision) and none is expressible in the model, so they are checked here,
 //! once, for every operation that registers container definitions
 //! ([`crate::ops::register_task_definition`] and
 //! [`crate::ops::register_daemon_task_definition`]) — which is why it reads a borrowed
@@ -105,6 +114,19 @@ pub const TERMINAL_DEPENDENCY_ON_ESSENTIAL_MESSAGE: &str =
     "A dependency container with SUCCESS or COMPLETE condition cannot be an essential \
      container";
 
+/// `ClientException$message` for a startup dependency naming a container the registration's own
+/// container definitions do not describe.
+///
+/// RECORDED behaviour of `RegisterTaskDefinition`: the sentence carries ONE value of the request —
+/// the container NAME the dependency could not be resolved to, quoted as the caller spelled it —
+/// and names neither the container that declared the dependency nor the condition it waited for;
+/// everything else is fixed text, with no trailing period, as the sibling sentences of this module
+/// carry none. The `+ ` ahead of the quoted name is part of that recorded text, so it is stated
+/// here as recorded rather than corrected.
+pub fn unknown_dependency_container_message(name: &str) -> String {
+    format!("Cannot depend on container + '{name}' because it does not exist")
+}
+
 /// The conditions that wait for the container they name to END, which an essential container
 /// never does while its task runs: `ContainerDependency$condition`'s `COMPLETE` and
 /// `SUCCESS`, each documented "This condition can't be set on an essential container".
@@ -123,10 +145,10 @@ const TERMINAL_CONTAINER_CONDITIONS: [&str; 2] =
 /// dependencies in the order it declares them, so the refusal a list earns never depends on
 /// anything but its values.
 ///
-/// A condition naming a container the list does NOT describe is left alone: the dependency
-/// names no container of this revision at all, which is a different condition from one whose
-/// container cannot meet it, and Amazon ECS states these sentences about a container of the
-/// list.
+/// A condition naming a container the list does NOT describe is refused first, and in its own
+/// sentence ([`unknown_dependency_container_message`]): there is no container of the revision to
+/// weigh the condition against at all, so the dependency is answered as the unresolved reference
+/// it is rather than as a condition its container cannot meet.
 pub fn container_dependency_violation(
     containers: &[ContainerStartupDependencies<'_>],
 ) -> Option<String> {
@@ -136,7 +158,9 @@ pub fn container_dependency_violation(
                 .iter()
                 .find(|candidate| candidate.name == dependency.container_name)
             else {
-                continue;
+                return Some(unknown_dependency_container_message(
+                    &dependency.container_name,
+                ));
             };
             if dependency.condition == CONTAINER_CONDITION_HEALTHY
                 && !named.declares_health_check
@@ -289,9 +313,50 @@ mod tests {
         );
     }
 
+    /// RULE: a dependency naming a container the registration does not declare resolves to
+    /// nothing, and is refused naming the name the request spelled — whatever condition it waited
+    /// for and whichever container of the list declared it.
+    #[test]
+    fn a_dependency_on_a_container_the_list_does_not_declare_is_refused() {
+        // (case, the name the dependency carries, the condition it waits for)
+        let rows: &[(&str, &str, &str)] = &[
+            ("a name no container of the list carries", "ghost", "START"),
+            (
+                "the same name under the probe condition",
+                "ghost",
+                CONTAINER_CONDITION_HEALTHY,
+            ),
+            (
+                "a name differing from a declared one only in case",
+                "Sidecar",
+                CONTAINER_CONDITION_COMPLETE,
+            ),
+            (
+                "a name carrying a quote",
+                "gho'st",
+                CONTAINER_CONDITION_SUCCESS,
+            ),
+            ("a name that spells nothing", "", "START"),
+        ];
+        for (case, name, condition) in rows {
+            let dependencies = [waits_for(name, condition)];
+            let mut app = plain("app");
+            app.depends_on = &dependencies;
+            // Probed and dispensable, so the other two rules of this module have nothing to
+            // say about the container the list DOES declare.
+            let mut sidecar = plain("sidecar");
+            sidecar.declares_health_check = true;
+            let answer = container_dependency_violation(&[sidecar, app]);
+            assert_eq!(
+                answer.as_deref(),
+                Some(unknown_dependency_container_message(name).as_str()),
+                "case {case:?}: expected the unresolved reference to be named, got {answer:?}"
+            );
+        }
+    }
+
     /// RULE: the dependency is resolved against the list the request carries, whatever order
-    /// the two containers come in, and a name the list does not describe is not this
-    /// condition.
+    /// the two containers come in.
     #[test]
     fn the_dependency_is_resolved_against_the_list() {
         let dependencies = [waits_for("sidecar", CONTAINER_CONDITION_HEALTHY)];
@@ -309,10 +374,11 @@ mod tests {
             );
         }
         let elsewhere = container_dependency_violation(&[app]);
-        assert!(
-            elsewhere.is_none(),
-            "case \"a container the list does not describe\": expected no refusal of this \
-             rule, got {elsewhere:?}"
+        assert_eq!(
+            elsewhere.as_deref(),
+            Some(unknown_dependency_container_message("sidecar").as_str()),
+            "case \"a container the list does not describe\": expected the unresolved \
+             reference to be named, got {elsewhere:?}"
         );
     }
 }

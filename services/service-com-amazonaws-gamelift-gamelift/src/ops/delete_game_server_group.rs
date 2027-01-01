@@ -200,9 +200,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or(DEFAULT_DELETE_OPTION)
             .to_string();
         // "A unique identifier for the game server group. Use either the name or ARN value":
-        // either form names the same group, and the identifier the CALLER supplied is what a
-        // refusal quotes back.
+        // either form names the same group. Which identifier a refusal reports depends on the
+        // refusal: the group's own ARN for the group this store does not hold
+        // ([`crate::state::game_server_group_not_found_message`]), and the identifier the CALLER
+        // supplied for the group it cannot delete
+        // ([`crate::state::game_server_group_not_deletable_message`]).
         let selector = input.game_server_group_name.clone();
+        // The Region the request was served in, which is the Region the group's own ARN names.
+        let region_of_request = crate::state::request_region(ctx);
 
         // What the delete has to act on BEYOND this service's own store: the Region both groups
         // live in, and the Auto Scaling group this one is linked to. Read while the guard is
@@ -227,7 +232,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             else {
                 return Err(DeleteGameServerGroupErrorModeled::NotFoundException(
                     NotFoundException {
-                        message: Some(game_server_group_not_found_message(&selector)),
+                        message: Some(game_server_group_not_found_message(
+                            &region_of_request,
+                            &selector,
+                        )),
                     },
                 )
                 .into());

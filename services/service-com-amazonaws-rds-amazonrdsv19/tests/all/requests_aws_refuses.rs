@@ -615,7 +615,10 @@ fn assert_refusal_follows_the_apply_type(
 
 /// A value `spec` admits, read from its own published record: the first of an enumeration,
 /// the low bound of a range, and any string for a parameter the engine bounds by nothing.
-fn admitted_value(spec: &ClusterParameterSpec) -> String {
+///
+/// `pub(crate)` so a sibling suite of this one test target sends a value the catalog admits the
+/// same way rather than growing a second copy of this reading.
+pub(crate) fn admitted_value(spec: &ClusterParameterSpec) -> String {
     if spec.allowed_values.is_empty() {
         return "a-value-no-published-domain-bounds".to_string();
     }

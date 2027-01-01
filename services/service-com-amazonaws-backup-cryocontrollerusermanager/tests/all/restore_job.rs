@@ -50,10 +50,7 @@ const RECOVERY_POINT_NOT_FOUND: &str = "Cannot find recovery point";
 /// account holds" — likewise fixed.
 const RESTORE_JOB_NOT_FOUND: &str = "Cannot find restore job";
 
-/// `RestoreJobStatus` a started job is reported in before the clock moves it.
-const PENDING: &str = "PENDING";
-
-/// `RestoreJobStatus` the clock moves a started job to.
+/// `RestoreJobStatus` the status a performed restore came to.
 const COMPLETED: &str = "COMPLETED";
 
 /// `RestoreJobStatus` a restore that created no resource ends in.
@@ -474,18 +471,20 @@ async fn a_restore_creates_the_table_in_the_service_that_owns_it() {
         );
         let job_id = string_at(&started, "RestoreJobId");
 
-        // Straight after the start the restore has not finished: the status is
-        // the non-terminal one AWS answers with.
+        // The restore is PERFORMED by the call that accepted it, so the read a client makes
+        // straight after the start already reports the status that work came to, with when it
+        // finished: there is nothing of the restore left outstanding for a later call to
+        // materialise (`crate::ops::start_restore_job`).
         let (status, read) = describe_restore(&router, &job_id).await;
         assert_eq!(status, 200, "case {case:?}: expected the read to answer 200");
         assert_eq!(
             string_at(&read, "Status"),
-            PENDING,
-            "case {case:?}: a restore that has not finished is reported pending, got {read:?}"
+            COMPLETED,
+            "case {case:?}: the restore the start performed is reported finished, got {read:?}"
         );
         assert!(
-            read.get("CompletionDate").is_none(),
-            "case {case:?}: a restore that has not ended reports no completion, got {read:?}"
+            read.get("CompletionDate").is_some(),
+            "case {case:?}: a restore that has ended reports when it did, got {read:?}"
         );
 
         // The job reaches its terminal status once the restore has created the

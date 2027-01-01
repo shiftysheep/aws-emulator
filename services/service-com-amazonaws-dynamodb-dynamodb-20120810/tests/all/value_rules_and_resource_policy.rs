@@ -482,19 +482,48 @@ struct PolicyCase {
     denied: bool,
 }
 
+/// Whether `statement` covers `dynamodb:GetResourcePolicy` for this caller, and so refuses the
+/// round-trip read of the document it attached once that document is in force.
+///
+/// Every row's statement is written over this table and over a principal spelling this caller,
+/// so what decides a POLICY-MANAGEMENT call is the action element: the actions an `Action` names,
+/// or the ones a `NotAction` leaves out. A resource-based policy decides the calls that manage it
+/// like any other call on the resource, which is what `ConfirmRemoveSelfResourceAccess` exists
+/// for.
+fn denies_the_policy_read(statement: &Value) -> bool {
+    if statement["Effect"] != json!("Deny") {
+        return false;
+    }
+    let covers = |element: &Value| match element {
+        Value::String(action) => covers_the_policy_read(action),
+        Value::Array(actions) => actions
+            .iter()
+            .filter_map(Value::as_str)
+            .any(covers_the_policy_read),
+        _ => false,
+    };
+    match statement.get("NotAction") {
+        // The complement: the statement is about every action BUT the ones it lists.
+        Some(not_action) => !covers(not_action),
+        None => covers(&statement["Action"]),
+    }
+}
+
+/// Whether one action string covers `dynamodb:GetResourcePolicy`.
+fn covers_the_policy_read(action: &str) -> bool {
+    matches!(action, "*" | "dynamodb:*" | "dynamodb:GetResourcePolicy")
+}
+
 #[tokio::test]
 async fn a_resource_policy_decides_whether_the_data_plane_serves_the_request() {
     let router = emulator();
-    create_active_table(&router, "Secrets", &[("pk", "HASH", "S")]).await;
     create_active_table(&router, "Other", &[("pk", "HASH", "S")]).await;
-    ok(
-        &router,
-        "PutItem",
-        json!({"TableName": "Secrets", "Item": {"pk": {"S": "secret"}, "v": {"S": "s1"}}}),
-    )
-    .await;
+    // The ARN the statements below are written over; each row attaches its document to a
+    // TABLE OF ITS OWN and the ARN is rewritten to that table's, because a document that
+    // denies the policy-management actions is one the service holds the caller to: the table
+    // it is attached to takes no further policy, so rows sharing a table would lock each other
+    // out.
     let arn = table_arn("Secrets");
-    let read = json!({"TableName": "Secrets", "Key": {"pk": {"S": "secret"}}});
 
     // One row per element a statement matches on, each differing from the denying
     // baseline in exactly one way.
@@ -659,14 +688,31 @@ async fn a_resource_policy_decides_whether_the_data_plane_serves_the_request() {
         },
     ];
 
-    for PolicyCase {
-        case,
-        statement,
-        denied,
-    } in cases
+    for (
+        row,
+        PolicyCase {
+            case,
+            statement,
+            denied,
+        },
+    ) in cases.into_iter().enumerate()
     {
-        let document =
-            json!({"Version": "2012-10-17", "Statement": [statement]}).to_string();
+        let table = format!("Secrets{row}");
+        create_active_table(&router, &table, &[("pk", "HASH", "S")]).await;
+        ok(
+            &router,
+            "PutItem",
+            json!({"TableName": table, "Item": {"pk": {"S": "secret"}, "v": {"S": "s1"}}}),
+        )
+        .await;
+        let row_arn = table_arn(&table);
+        let read = json!({"TableName": table, "Key": {"pk": {"S": "secret"}}});
+        // Whether this row's own document refuses the round-trip read below, decided from the
+        // statement ([`denies_the_policy_read`]) rather than from what the call answers.
+        let denies_the_read = denies_the_policy_read(&statement);
+        let document = json!({"Version": "2012-10-17", "Statement": [statement]})
+            .to_string()
+            .replace(&arn, &row_arn);
         let attached = ok(
             &router,
             "PutResourcePolicy",
@@ -675,7 +721,7 @@ async fn a_resource_policy_decides_whether_the_data_plane_serves_the_request() {
             // request confirms it; the rule under test here is what the data plane
             // does with the attached document, so every row confirms.
             json!({
-                "ResourceArn": arn,
+                "ResourceArn": row_arn,
                 "Policy": document,
                 "ConfirmRemoveSelfResourceAccess": true,
             }),
@@ -685,22 +731,40 @@ async fn a_resource_policy_decides_whether_the_data_plane_serves_the_request() {
         // application is due.
         wait_for_policy_application();
         // The document and its revision id round trip through the reader, which reports
-        // the revision in force: the one this attach has now applied.
-        let stored = ok(
+        // the revision in force: the one this attach has now applied — unless the document the
+        // row attached covers `dynamodb:GetResourcePolicy`, which the service then holds the
+        // caller to.
+        let (status, stored) = call(
             &router,
             "GetResourcePolicy",
-            json!({"ResourceArn": arn}),
+            &json!({"ResourceArn": row_arn}),
         )
         .await;
-        assert_eq!(
-            stored["Policy"],
-            json!(document),
-            "case {case}: GetResourcePolicy reports the document that was attached, got {stored}"
-        );
-        assert_eq!(
-            stored["RevisionId"], attached["RevisionId"],
-            "case {case}: the reader reports the revision id the writer returned, got {stored}"
-        );
+        if denies_the_read {
+            assert_eq!(
+                (status, error_code(&stored).as_str()),
+                (400, "AccessDeniedException"),
+                "case {case}: the document covers the policy read, so the caller is held to it, \
+                 got {status} {stored}"
+            );
+        } else {
+            assert_eq!(
+                status, 200,
+                "case {case}: the document covers no policy-management action, so the read is \
+                 served, got {status} {stored}"
+            );
+            assert_eq!(
+                stored["Policy"],
+                json!(document),
+                "case {case}: GetResourcePolicy reports the document that was attached, got \
+                 {stored}"
+            );
+            assert_eq!(
+                stored["RevisionId"], attached["RevisionId"],
+                "case {case}: the reader reports the revision id the writer returned, got \
+                 {stored}"
+            );
+        }
 
         let (status, body) = call(&router, "GetItem", &read).await;
         if denied {

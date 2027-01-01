@@ -13,11 +13,11 @@
 //!   targeted trace id, with nothing targeted one per context the reference inputs
 //!   address, and with neither one for the whole session — in the order the request
 //!   names them, each reporting the context it is about;
-//! * no result carries a rating: a rating is an evaluator's output and no judge model
-//!   runs in this emulator, so `value`, `label`, `explanation` and `tokenUsage` are
-//!   absent from every result and `errorCode` says which of the two reasons applies —
-//!   one submitted span records nothing of what happened inside it, so the session's span
-//!   data is incomplete, or it is complete and nothing judged it.
+//! * a result carries the RATING of the unit it is about where that unit's span data is
+//!   complete — a `label`, a `value` inside the scale and the `explanation` saying what was
+//!   measured, with no `errorCode` at all — and carries no rating where it is not, with
+//!   `errorCode` saying so: a submitted span of the unit records nothing of what happened
+//!   inside it, or the submitted spans carry nothing for the context at all.
 //!   `evaluate_span_log_events.rs` holds the rules that decide between the two.
 //!
 //! Every case drives real HTTP through the same `MultiServiceRouter` the emulator
@@ -56,9 +56,9 @@ const UNKNOWN_SPAN: &str = "ffffffffffffffff";
 /// context it is about.
 const LOG_EVENTS_MISSING: &str = "LogEventMissingException";
 
-/// The `errorCode` a result carries when the context's log events are there and nothing
-/// judged them.
-const NO_JUDGE_MODEL: &str = "NoJudgeModelAvailable";
+/// What a row below states for a unit whose span data is complete: it is RATED, so it carries
+/// no error code at all.
+const RATED: &str = "";
 
 /// What the fixture's second trace answered with, which is the session's last answer.
 const SESSION_ANSWER: &str = "Filing is due on April 15";
@@ -257,6 +257,30 @@ fn assert_unrated(case: &str, result: &Value) {
     }
 }
 
+/// Assert that one result carries the rating of a unit whose span data is complete: a label, a
+/// score inside the scale, the sentence saying what was measured, and no error of any kind.
+fn assert_scored(case: &str, result: &Value) {
+    for absent in ["errorCode", "errorMessage"] {
+        assert!(
+            member(result, absent).is_null(),
+            "case {case:?}: a rated result must carry no {absent}, got {result:?}"
+        );
+    }
+    assert!(
+        !text(result, "label").is_empty(),
+        "case {case:?}: expected the label the score falls under, got {result:?}"
+    );
+    assert!(
+        !text(result, "explanation").is_empty(),
+        "case {case:?}: expected the sentence saying what was measured, got {result:?}"
+    );
+    let value = member(result, "value").as_f64().unwrap_or(-1.0);
+    assert!(
+        (0.0..=1.0).contains(&value),
+        "case {case:?}: expected a score inside 0..=1, got {result:?}"
+    );
+}
+
 /// One row of [`each_addressed_unit_is_reported_once_in_the_order_it_was_named`]: what a
 /// failing assertion calls it, the `evaluationTarget` sent, the reference inputs sent,
 /// and the (trace id, span id) every answered result must report, in order.
@@ -268,8 +292,9 @@ type TargetRow = (
     Vec<ReportedContext>,
 );
 
-/// One row of [`each_result_is_unrated_and_says_why`]: the case name, the spans sent, the
-/// target sent, the reference inputs sent, and the `errorCode` the result must carry.
+/// One row of [`each_result_is_rated_or_says_why_it_is_not`]: the case name, the spans sent, the
+/// target sent, the reference inputs sent, and the `errorCode` the result must carry — [`RATED`]
+/// where the unit's span data is complete and the result carries a rating instead.
 type UnratedRow = (
     &'static str,
     Vec<Value>,
@@ -559,30 +584,30 @@ async fn each_addressed_unit_is_reported_once_in_the_order_it_was_named() {
                 EVALUATOR,
                 "case {case:?}: result {at} must report the evaluator the request named, got {result:?}"
             );
-            assert_unrated(case, result);
+            assert_scored(case, result);
         }
     }
 }
 
-/// No result carries a rating, and each one says which of the two reasons applies: one
-/// submitted span records nothing of what happened inside it, or they all do and no judge
-/// model ran over them.
+/// A unit whose span data is complete is RATED, and one whose span data is not carries no rating
+/// and says which of the two reasons applies: a submitted span of the unit records nothing of
+/// what happened inside it, or the submitted spans carry nothing for the context at all.
 #[tokio::test]
-async fn each_result_is_unrated_and_says_why() {
+async fn each_result_is_rated_or_says_why_it_is_not() {
     let (router, _engine) = emulator();
 
     // Rows differ along the level the unit sits at, how the context is addressed (a
     // target, a reference input, or nothing), what the spans record for it (a tool call,
     // an answer, both, or nothing), and how much ground truth the request supplies —
-    // including the fullest ground truth the model allows, which is still not a rating.
-    // The last element is the `errorCode` the result must carry.
+    // including the fullest ground truth the model allows. The last element is the
+    // `errorCode` the result must carry, or [`RATED`] where the unit is rated instead.
     let cases: Vec<UnratedRow> = vec![
         (
             "the-whole-session-with-no-ground-truth",
             fixture_spans(),
             None,
             vec![],
-            NO_JUDGE_MODEL,
+            RATED,
         ),
         (
             "the-whole-session-with-every-kind-of-ground-truth",
@@ -595,21 +620,21 @@ async fn each_result_is_unrated_and_says_why() {
                 &["April 15", "no fee applies"],
                 &["search", "lookup"],
             )],
-            NO_JUDGE_MODEL,
+            RATED,
         ),
         (
             "a-targeted-trace-that-answered",
             fixture_spans(),
             Some(json!({"traceIds": [TRACE_A]})),
             vec![reference(Some(TRACE_A), None, Some(TRACE_A_ANSWER), &[], &[])],
-            NO_JUDGE_MODEL,
+            RATED,
         ),
         (
             "a-targeted-span-that-called-a-tool",
             fixture_spans(),
             Some(json!({"spanIds": [SPAN_A1]})),
             vec![reference(Some(TRACE_A), Some(SPAN_A1), None, &[], &["search"])],
-            NO_JUDGE_MODEL,
+            RATED,
         ),
         (
             "a-targeted-span-no-submitted-span-carries",
@@ -676,6 +701,15 @@ async fn each_result_is_unrated_and_says_why() {
             "case {case:?}: expected one result, got {answered:?}"
         );
         let result = &answered_results[0];
+        if expected_code == RATED {
+            assert_scored(case, result);
+            assert!(
+                member(result, "ignoredReferenceInputFields").is_null(),
+                "case {case:?}: every field the request supplied was measured, so none is \
+                 singled out as ignored, got {result:?}"
+            );
+            continue;
+        }
         assert_unrated(case, result);
         assert_eq!(
             text(result, "errorCode"),

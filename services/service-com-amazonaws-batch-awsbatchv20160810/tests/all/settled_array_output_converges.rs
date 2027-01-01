@@ -258,7 +258,14 @@ async fn until_delivered(
 }
 
 /// Just the messages of a view, which is the shape a convergence gate compares.
-fn messages_of(view: &BTreeMap<String, Vec<(i64, String)>>) -> BTreeMap<String, Vec<String>> {
+///
+/// `pub(crate)` beside [`group_view`] and for the same reason:
+/// [`crate::array_output_is_whole_when_its_parent_settles`] compares the lines of the SAME view
+/// against the ones the children printed, and one definition of "the lines a view holds" is what
+/// keeps the two suites from drifting into two readings of it.
+pub(crate) fn messages_of(
+    view: &BTreeMap<String, Vec<(i64, String)>>,
+) -> BTreeMap<String, Vec<String>> {
     view.iter()
         .map(|(stream, events)| {
             (

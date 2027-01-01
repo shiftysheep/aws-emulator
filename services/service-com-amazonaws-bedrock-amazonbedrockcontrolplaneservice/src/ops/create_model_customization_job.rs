@@ -435,7 +435,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         &input.base_model_identifier,
                         crate::state::BASE_MODEL_RESOURCES,
                     );
-                    let message = Some(refusal.message(&input.base_model_identifier));
+                    let message =
+                        Some(refusal.message_on(Self::NAME, &input.base_model_identifier));
                     return Err(if refusal.missing_resource() {
                         CreateModelCustomizationJobErrorModeled::ResourceNotFoundException(
                             ResourceNotFoundException { message },

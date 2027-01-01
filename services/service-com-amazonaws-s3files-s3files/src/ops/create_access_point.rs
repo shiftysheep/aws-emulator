@@ -6,9 +6,11 @@
 //! [`crate::state`] and answers from the stored record, so what this returns is exactly
 //! what `GetAccessPoint` reads back.
 //!
-//! `clientToken` is an `@idempotencyToken`, scoped to the parent file system: a second
-//! call carrying the same token under the same parent returns the access point the
-//! first one created. A create that names NO token is refused for the token, before the
+//! `clientToken` is a single-use create guard, scoped to the parent file system: the token
+//! is consumed by the create that succeeds under it, so a later call carrying the same token
+//! under the same parent is refused with the modelled `ConflictException` naming the access
+//! point that holds it ([`crate::state::access_point_token_in_use`]) instead of minting a
+//! second one. A create that names NO token is refused for the token, before the
 //! file system it names is resolved ([`CLIENT_TOKEN_REQUIRED_MESSAGE`]). A new access point
 //! is reported `creating` and the clock owes it `available`
 //! ([`crate::state::PROVISIONING_SPAN`]).
@@ -218,6 +220,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .file_system_arn
             .clone();
 
+        // `clientToken` is consumed by the create that succeeds under it: a later create
+        // carrying the same token is a conflict with the access point that already holds
+        // it, not a replay of it and not a second create. The idempotency scope carries
+        // the parent, so one token cannot be shared across two file systems. The refusal
+        // names the owning access point — in `resourceId` and in the sentence — so a
+        // caller that lost the first response recovers the id it already provisioned.
+        let scope = format!("{}/{file_system_id}", Self::NAME);
+        if let Some(owner) = store.consumed_client_token_owner(&scope, &client_token) {
+            return Err(CreateAccessPointErrorModeled::ConflictException(
+                crate::state::access_point_token_in_use(&owner),
+            )
+            .into());
+        }
+
         // Caller-driven growth needs a ceiling, and this operation models the quota
         // error for refusing past one. See `state::MAX_ACCESS_POINTS_PER_FILE_SYSTEM`.
         if store.access_point_ids_of(&file_system_id).len()
@@ -232,43 +248,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The idempotency scope carries the parent, so one token cannot be shared
-        // across two file systems.
-        let scope = format!("{}/{file_system_id}", Self::NAME);
-        let replayed = store
-            .replayed_id(&scope, Some(client_token.as_str()))
-            .filter(|id| store.access_points.contains_key(id));
-
-        let access_point_id = match replayed {
-            Some(access_point_id) => access_point_id,
-            None => {
-                let access_point_id = store.mint_access_point_id();
-                let sequence = store.next_sequence();
-                let tags = input.tags.unwrap_or_default();
-                let record = crate::state::AccessPoint {
-                    access_point_arn: crate::state::access_point_arn(
-                        &file_system_arn,
-                        &access_point_id,
-                    ),
-                    access_point_id: access_point_id.clone(),
-                    file_system_id: file_system_id.clone(),
-                    client_token: client_token.clone(),
-                    owner_id: ::engine::emulator_account_id().to_string(),
-                    // A new access point is not usable yet: the clock owes it
-                    // `available`.
-                    status: crate::state::STATUS_CREATING.to_string(),
-                    available_due_at: now + crate::state::PROVISIONING_SPAN,
-                    posix_user: input.posix_user,
-                    root_directory: input.root_directory,
-                    name: crate::state::name_from_tags(&tags),
-                    tags,
-                    sequence,
-                };
-                store.access_points.insert(access_point_id.clone(), record);
-                store.remember_client_token(&scope, &client_token, &access_point_id);
-                access_point_id
-            }
+        let access_point_id = store.mint_access_point_id();
+        let sequence = store.next_sequence();
+        let tags = input.tags.unwrap_or_default();
+        let record = crate::state::AccessPoint {
+            access_point_arn: crate::state::access_point_arn(&file_system_arn, &access_point_id),
+            access_point_id: access_point_id.clone(),
+            file_system_id: file_system_id.clone(),
+            client_token: client_token.clone(),
+            owner_id: ::engine::emulator_account_id().to_string(),
+            // A new access point is not usable yet: the clock owes it `available`.
+            status: crate::state::STATUS_CREATING.to_string(),
+            available_due_at: now + crate::state::PROVISIONING_SPAN,
+            posix_user: input.posix_user,
+            root_directory: input.root_directory,
+            name: crate::state::name_from_tags(&tags),
+            tags,
+            sequence,
         };
+        store.access_points.insert(access_point_id.clone(), record);
+        // The token is now consumed: it names this access point until the access point is
+        // deleted, and every later create carrying it is refused above.
+        store.remember_client_token(&scope, &client_token, &access_point_id);
 
         // Answer from the stored record, so the response cannot drift from what a later
         // GetAccessPoint reads.

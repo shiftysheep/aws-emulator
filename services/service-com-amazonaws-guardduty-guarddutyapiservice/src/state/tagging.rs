@@ -394,17 +394,19 @@ macro_rules! tagged_resource_tags_of {
                 .$get(id)
                 .filter(|s| deleted.resolves(s.is_deleting()))
                 .map(|s| & $($mutability)? s.tags),
-            // An ENTITY SET a delete has taken away is held no more — its own read
-            // refuses the id — so neither half of the tagging surface resolves it:
-            // the id resolving at all is already the whole liveness check, exactly as
-            // for a filter and a publishing destination above.
+            // An ENTITY SET a delete has been accepted for is held no more, while its
+            // own read still REPORTS the deletion for the span the record is kept, so
+            // it resolves here under the same rule as the other two uploaded-list
+            // families: a report of its tags is consistent, a write to them is not.
             TaggedSubResource::TrustedEntitySet => detector
                 .trusted_entity_sets
                 .$get(id)
+                .filter(|s| deleted.resolves(s.is_deleting()))
                 .map(|s| & $($mutability)? s.tags),
             TaggedSubResource::ThreatEntitySet => detector
                 .threat_entity_sets
                 .$get(id)
+                .filter(|s| deleted.resolves(s.is_deleting()))
                 .map(|s| & $($mutability)? s.tags),
             TaggedSubResource::PublishingDestination => detector
                 .publishing_destinations

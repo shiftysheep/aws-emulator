@@ -25,10 +25,13 @@
 //! the same group.
 //!
 //! Nothing here waits on the clock: the forwarding is part of the ingestion, so a query that runs
-//! after `PutLogEvents` answered reads what that ingestion wrote.
+//! after `PutLogEvents` answered reads what that ingestion wrote. A submitted query does run out of
+//! band of its own submission, so the read of its results waits for the CONDITION the record
+//! reports — a status that is no longer `Running` — rather than for any span of time.
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::{
@@ -44,8 +47,8 @@ use omni::ops::types::{
     GetTelemetryQueryResultsInput, StartTelemetryQueryInput, StartTelemetryQuerySessionInput,
 };
 use omni::state::{
-    DEFAULT_DATASTORE, QUERY_STATUS_COMPLETE, TELEMETRY_INSTANT_FIELD, TELEMETRY_LOG_GROUP_FIELD,
-    TELEMETRY_LOG_STREAM_FIELD, TELEMETRY_MESSAGE_FIELD,
+    DEFAULT_DATASTORE, QUERY_STATUS_COMPLETE, QUERY_STATUS_RUNNING, TELEMETRY_INSTANT_FIELD,
+    TELEMETRY_LOG_GROUP_FIELD, TELEMETRY_LOG_STREAM_FIELD, TELEMETRY_MESSAGE_FIELD,
 };
 
 use crate::delivery_identity_authorization::form_encode;
@@ -234,7 +237,17 @@ impl Emulator {
     }
 
     /// The rows the telemetry query `query_string` answers, run in `session`.
+    ///
+    /// A submitted query runs out of band of the submission that accepted it, so the results are
+    /// read once the record reports a terminal status: that condition is polled until it holds, or
+    /// until the generous deadline below passes and the wait is reported as the failure it is.
     pub(crate) async fn rows_of(&self, case: &str, session: &str, query_string: &str) -> Vec<Row> {
+        /// How long this suite waits for a run to leave `Running`, far above the service's own
+        /// bound on one run, so no host can reach it by being loaded.
+        const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+        /// How often the condition is looked at again.
+        const SETTLE_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
         let submitted = StartTelemetryQuery::new(Arc::clone(&self.engine))
             .handle(
                 StartTelemetryQueryInput {
@@ -247,19 +260,30 @@ impl Emulator {
             .unwrap_or_else(|error| {
                 panic!("case {case:?}: {query_string} is admitted, got {error:?}")
             });
-        let read = GetTelemetryQueryResults::new(Arc::clone(&self.engine))
-            .handle(
-                GetTelemetryQueryResultsInput {
-                    query_id: submitted.query_id,
-                    next_token: None,
-                    max_results: None,
-                },
-                &self.ctx(),
-            )
-            .await
-            .unwrap_or_else(|error| {
-                panic!("case {case:?}: the results are readable, got {error:?}")
-            });
+        let deadline = Instant::now() + SETTLE_DEADLINE;
+        let read = loop {
+            let read = GetTelemetryQueryResults::new(Arc::clone(&self.engine))
+                .handle(
+                    GetTelemetryQueryResultsInput {
+                        query_id: submitted.query_id.clone(),
+                        next_token: None,
+                        max_results: None,
+                    },
+                    &self.ctx(),
+                )
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("case {case:?}: the results are readable, got {error:?}")
+                });
+            if read.status != QUERY_STATUS_RUNNING {
+                break read;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: the run never left {QUERY_STATUS_RUNNING:?}, got {read:?}"
+            );
+            ::tokio::time::sleep(SETTLE_POLL_INTERVAL).await;
+        };
         assert_eq!(
             read.status, QUERY_STATUS_COMPLETE,
             "case {case:?}: expected a completed run, got {:?}",

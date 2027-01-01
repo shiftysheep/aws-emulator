@@ -45,6 +45,7 @@ use crate::ecs_wire::{
     ACCOUNT, SIGNED_REGION,
 };
 use crate::express_gateway_services::infrastructure_role;
+use crate::gateway_connector_without_an_associated_gateway::no_gateway_refusal;
 
 /// The two `AccessType` values a gateway's ingress path carries, as `Gateway$accessType` reports
 /// one: the value is derived from the gateway's scheme, so an `internet-facing` gateway is
@@ -448,8 +449,7 @@ async fn a_route_exists_for_each_connector_and_association_and_for_nothing_else(
         (code.as_str(), message.as_str()),
         (
             "InvalidParameterException",
-            "Cannot use a gateway connector in a cluster with no active gateway association. \
-             Associate a gateway with the cluster first."
+            no_gateway_refusal(&env.idle_cluster).as_str()
         ),
         "case {row:?}: expected the create to refuse a connector with no ingress path, got {code} \
          with {message:?}"
@@ -472,8 +472,7 @@ async fn a_route_exists_for_each_connector_and_association_and_for_nothing_else(
         (code.as_str(), message.as_str()),
         (
             "InvalidParameterException",
-            "Cannot use a gateway connector in a cluster with no active gateway association. \
-             Associate a gateway with the cluster first."
+            no_gateway_refusal(&env.idle_cluster).as_str()
         ),
         "case {row:?}: expected the update to refuse a connector with no ingress path, got {code} \
          with {message:?}"

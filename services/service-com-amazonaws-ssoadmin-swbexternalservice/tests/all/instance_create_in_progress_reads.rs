@@ -14,7 +14,7 @@
 //! operation's own model declares. `instance_create_in_progress_writes.rs` pins the writes,
 //! which answer it on their modelled `ConflictException`; this suite pins the instance-
 //! scoped REPORTS, whose models declare no `ConflictException` and which therefore answer
-//! it on their modelled `AccessDeniedException` (HTTP 403) — the channel each of them
+//! it on their modelled `AccessDeniedException` — the channel each of them
 //! already answers an instance this account does not hold on.
 //!
 //! The table spans the class the rule generalises over rather than one operation: every
@@ -173,7 +173,7 @@ async fn describe(router: &MultiServiceRouter, case: &str, arn: &str) -> Value {
 }
 
 /// THE RULE: every instance-scoped report made while the instance's creation is in flight is
-/// refused 403 `AccessDeniedException` carrying the window's own message, and is answered on
+/// refused `AccessDeniedException` carrying the window's own message, and is answered on
 /// its own terms once the activation has fallen due.
 #[tokio::test]
 async fn an_instance_scoped_report_is_refused_while_the_instance_is_being_created() {
@@ -196,7 +196,7 @@ async fn an_instance_scoped_report_is_refused_while_the_instance_is_being_create
 
         let (status, refused) = call(&router, row.operation, &request).await;
         assert_eq!(
-            status, 403,
+            status, 400,
             "case {case:?}: {} must be refused while the creation is in flight, got \
              {status} {refused}",
             row.operation
@@ -269,7 +269,7 @@ async fn the_withheld_tag_report_is_the_one_the_create_stored() {
 
     let (status, refused) = call(&router, "ListTagsForResource", &request).await;
     assert_eq!(
-        status, 403,
+        status, 400,
         "case {case:?}: the report must be refused in the window, got {status} {refused}"
     );
 

@@ -3601,15 +3601,18 @@ pub fn acme_endpoint_id_from_arn(arn: &str) -> Option<&str> {
     acm_resource_id(arn, ACME_ENDPOINT_RESOURCE_TYPE)
 }
 
-/// The `InvalidArnException` message for an ARN that is not an ACM certificate ARN,
-/// built from the ARN the request asked for.
+/// The `InvalidArnException` message for an ARN that addresses no resource of the kind the
+/// member it arrived in names one of — an ACM certificate ARN that is not one
+/// ([`certificate_id_from_arn`]), or a private certificate authority ARN that addresses no
+/// authority ([`names_a_private_certificate_authority`]) — built from the ARN the request
+/// asked for.
 ///
 /// `InvalidArnException` carries one modelled member (`message: String`) and the model
 /// documents no text for it, so the sentence comes from ACM's recorded behaviour: the
-/// requested ARN followed by `is not a valid ARN`. Rendered here so every
-/// certificate-lookup path reports the same sentence.
-pub fn invalid_arn_message(certificate_arn: &str) -> String {
-    format!("{certificate_arn} is not a valid ARN")
+/// requested ARN followed by `is not a valid ARN`. Rendered here so every path that refuses
+/// an ARN reports the same sentence.
+pub fn invalid_arn_message(arn: &str) -> String {
+    format!("{arn} is not a valid ARN")
 }
 
 /// The `ResourceInUseException` message for a call that would take a certificate away
@@ -3792,7 +3795,7 @@ pub fn certificate_not_yet_issued_message(certificate_arn: &str) -> String {
 }
 
 /// The refusal sentence for a pagination token the service did not issue, as the
-/// certificate-scoped reads of this service word it.
+/// per-certificate domain-validation read of this service words it.
 ///
 /// A `NextToken` is opaque and belongs to the page that issued it, so a token this
 /// service cannot read as one of its own names no position to resume from. The
@@ -3802,7 +3805,10 @@ pub fn certificate_not_yet_issued_message(certificate_arn: &str) -> String {
 /// paginated read that answers this class reports the same sentence.
 ///
 /// The ACME reads answer the SAME class in the pagination framework's own words instead
-/// ([`pagination_token_message`]), which is what they are recorded doing.
+/// ([`pagination_token_message`]), and the organization-scoped INVENTORY reads — whose
+/// continuation token is a plain `String` member rather than this service's `NextToken`
+/// shape — report the offending input member by its path
+/// ([`malformed_continuation_token_message`]).
 pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid next token.";
 
 /// The fixed text the SEARCH and listing reads of this service refuse a pagination token

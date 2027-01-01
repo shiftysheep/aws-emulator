@@ -490,8 +490,8 @@ async fn regions_of_an_instance_this_account_does_not_hold_are_refused() {
     )
     .await;
     assert_eq!(
-        status, 403,
-        "case {case:?}: expected HTTP 403, got {status} {body}"
+        status, 400,
+        "case {case:?}: expected HTTP 400, got {status} {body}"
     );
     assert_eq!(
         error_code(&body),

@@ -22,7 +22,7 @@
 //!    stored issuer exactly once in that same order, no page carries more than the page
 //!    size asked for, and the last page carries no `NextToken`;
 //! 5. an `InstanceArn` this account holds no instance for is refused
-//!    `AccessDeniedException` (403) — the not-found channel this operation's model
+//!    `AccessDeniedException` — the not-found channel this operation's model
 //!    declares, the one `CreateTrustedTokenIssuer` answers an unheld `InstanceArn` on —
 //!    never an empty list and never the scaffold's HTTP 501;
 //! 6. the `NextToken` is this service's own cursor: one it did not issue for THIS
@@ -536,8 +536,8 @@ async fn the_list_tracks_the_store_and_its_own_instance() {
     hold_deletion(&doomed_engine, SystemTime::now() - Duration::from_secs(60));
     let (status, body) = list_page(&doomed_router, &doomed_instance, None, None).await;
     assert_eq!(
-        status, 403,
-        "case \"after the deletion fell due\": the list must be refused 403, got {status} {body}"
+        status, 400,
+        "case \"after the deletion fell due\": the list must be refused 400, got {status} {body}"
     );
     assert_eq!(
         error_code(&body),
@@ -625,8 +625,8 @@ async fn an_instance_arn_this_account_holds_no_instance_for_is_refused() {
     for (case, unheld) in cases {
         let (status, body) = list_page(&router, &unheld, None, None).await;
         assert_eq!(
-            status, 403,
-            "case {case:?}: an unheld InstanceArn must be refused 403, got {status} {body}"
+            status, 400,
+            "case {case:?}: an unheld InstanceArn must be refused 400, got {status} {body}"
         );
         assert_eq!(
             error_code(&body),

@@ -69,6 +69,29 @@ const CONTENT_TYPE: &str = "text/plain";
 /// shape=JobStatus`).
 const TRANSIENT_STATUSES: &[&str] = &["SUBMITTED", "IN_PROGRESS", "STOP_REQUESTED"];
 
+/// The `X-Amz-Target` prefix AWS KMS routes on (its service shape is
+/// `TrentService`).
+const KMS_TARGET_PREFIX: &str = "TrentService";
+
+/// The header a read of an object reports its server-side encryption in
+/// (`HeadObjectOutput$ServerSideEncryption`, bound as `@httpHeader
+/// "x-amz-server-side-encryption"`).
+const SSE_HEADER: &str = "x-amz-server-side-encryption";
+
+/// The header a read reports the KMS key an SSE-KMS object is sealed under in
+/// (`HeadObjectOutput$SSEKMSKeyId`).
+const SSE_KEY_HEADER: &str = "x-amz-server-side-encryption-aws-kms-key-id";
+
+/// Server-side encryption with KMS keys, as `ServerSideEncryption` names it
+/// (`smithy_query(query="shape",shape="ServerSideEncryption",
+/// model_path="services/service-com-amazonaws-s3-amazons3/smithy-model/com-amazonaws-s3-amazons3.json")`).
+const SSE_KMS: &str = "aws:kms";
+
+/// Server-side encryption with Amazon S3 managed keys, the other value of that
+/// same enum — what an object the store sealed with its own default encryption
+/// reports.
+const SSE_S3: &str = "AES256";
+
 /// How long a case waits for a job to reach a terminal status before calling it
 /// stuck. Far above the emulator's own phase span, so a slow machine does not
 /// fail the suite.
@@ -99,6 +122,11 @@ impl Harness {
             ),
         );
         router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+            Arc::clone(&engine),
+        ));
+        // AWS KMS, where the customer managed key a job's output location may
+        // name lives: the job's writes are sealed under a key of THIS account.
+        router.register_service(service_com_amazonaws_kms_trentservice::EmulatedService::new(
             Arc::clone(&engine),
         ));
         Self { router }
@@ -171,6 +199,58 @@ impl Harness {
     async fn download(&self, key: &str) -> Option<String> {
         let (status, body) = self.s3("GET", &format!("/{BUCKET}/{key}"), &[]).await;
         (status == 200).then(|| String::from_utf8_lossy(&body).to_string())
+    }
+
+    /// What `HeadObject` reports about one object's server-side encryption: the
+    /// status, the algorithm header and the KMS key header.
+    async fn head_encryption(&self, key: &str) -> (u16, Option<String>, Option<String>) {
+        let request = http::Request::builder()
+            .method("HEAD")
+            .uri(format!("https://s3.{REGION}.amazonaws.com/{BUCKET}/{key}"))
+            .header("host", format!("s3.{REGION}.amazonaws.com"))
+            .header("authorization", authorization("s3"))
+            .body(Bytes::new())
+            .expect("a well-formed request");
+        let response = self.router.dispatch(request).await;
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(ToString::to_string)
+        };
+        (
+            response.status().as_u16(),
+            header(SSE_HEADER),
+            header(SSE_KEY_HEADER),
+        )
+    }
+
+    /// One AWS KMS call that must succeed (`TrentService.<Operation>` on
+    /// `POST /`).
+    async fn kms_ok(&self, operation: &str, body: &Value, case: &str) -> Value {
+        let payload = Bytes::from(serde_json::to_vec(body).expect("the request body serializes"));
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("authorization", authorization("kms"))
+            .header("host", format!("kms.{REGION}.amazonaws.com"))
+            .header("content-type", "application/x-amz-json-1.1")
+            .header("x-amz-target", format!("{KMS_TARGET_PREFIX}.{operation}"))
+            .body(payload)
+            .expect("a well-formed request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let parsed: Value = if response.body().is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(response.body()).unwrap_or(Value::Null)
+        };
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected kms:{operation} to answer 200, got {status} {parsed}"
+        );
+        parsed
     }
 
     /// `DescribeTextTranslationJob`'s properties for `job_id`.
@@ -1481,5 +1561,183 @@ async fn submitted_jobs_are_listed_filtered_and_paged() {
             "InvalidRequestException",
             "case {case:?}: got {parsed}"
         );
+    }
+}
+
+/// How one row of [`OUTPUT_KEY_CASES`] spells the key its submission names —
+/// every form `EncryptionKeyID`'s pattern admits
+/// (`smithy_query(query="shape",shape="EncryptionKey")`).
+#[derive(Clone, Copy)]
+enum KeySpelling {
+    /// The key's own ARN, as `kms:CreateKey` reported it.
+    Arn,
+    /// The bare key id, which names the same key.
+    KeyId,
+    /// An alias of the key, the third form the member admits.
+    Alias,
+}
+
+/// One row of the output-encryption table.
+struct OutputKeyCase {
+    name: &'static str,
+    /// How the submission names the key, or `None` for a job whose output
+    /// location names none.
+    spelling: Option<KeySpelling>,
+    documents: &'static [(&'static str, &'static str)],
+    targets: &'static [&'static str],
+}
+
+/// The rows: whether the job's output location names a customer managed key,
+/// WHICH of the forms the member admits names it, and how many objects the job
+/// writes — the rule holds for every object, so a row writing four of them is
+/// among them.
+const OUTPUT_KEY_CASES: &[OutputKeyCase] = &[
+    OutputKeyCase {
+        name: "no encryption key, so the store's own default encryption",
+        spelling: None,
+        documents: &[("plain.txt", "hello world")],
+        targets: &["fr"],
+    },
+    OutputKeyCase {
+        name: "the key named by its ARN",
+        spelling: Some(KeySpelling::Arn),
+        documents: &[("sealed.txt", "hello world")],
+        targets: &["fr"],
+    },
+    OutputKeyCase {
+        name: "the key named by its key id, four objects written",
+        spelling: Some(KeySpelling::KeyId),
+        documents: &[("first.txt", "hello world"), ("second.txt", "good morning")],
+        targets: &["fr", "de"],
+    },
+    OutputKeyCase {
+        name: "the key named by an alias",
+        spelling: Some(KeySpelling::Alias),
+        documents: &[("aliased.txt", "hello world")],
+        targets: &["es", "it"],
+    },
+];
+
+/// The alias the aliased row names its key by.
+const OUTPUT_KEY_ALIAS: &str = "alias/translate-batch-output";
+
+/// RULE: every object a batch translation job writes is sealed with server-side
+/// encryption under the customer managed key its `OutputDataConfig` names —
+/// whichever form of key identifier named it — and an output location naming no
+/// key is written with the store's own default encryption.
+///
+/// The rows differ along what the rule generalises over: whether a key is named
+/// at all, the FORM the identifier takes, and how many objects the job writes.
+#[tokio::test]
+async fn batch_output_objects_are_sealed_under_the_jobs_customer_key() {
+    let harness = Harness::new();
+    harness.create_bucket().await;
+
+    // One customer managed key of this account, which the rows name three ways.
+    let created = harness.kms_ok("CreateKey", &json!({}), "key fixture").await;
+    let key_arn = created["KeyMetadata"]["Arn"]
+        .as_str()
+        .expect("kms:CreateKey reports the key's ARN")
+        .to_string();
+    let key_id = created["KeyMetadata"]["KeyId"]
+        .as_str()
+        .expect("kms:CreateKey reports the key's id")
+        .to_string();
+    harness
+        .kms_ok(
+            "CreateAlias",
+            &json!({"AliasName": OUTPUT_KEY_ALIAS, "TargetKeyId": key_id}),
+            "key alias fixture",
+        )
+        .await;
+
+    for (index, case) in OUTPUT_KEY_CASES.iter().enumerate() {
+        let name = case.name;
+        let folder = format!("key-case-{index}/input/");
+        let output_prefix = format!("key-case-{index}/output");
+        for (file, text) in case.documents {
+            harness
+                .upload(&format!("{folder}{file}"), text.as_bytes())
+                .await;
+        }
+
+        let encryption_key = case.spelling.map(|spelling| {
+            let id = match spelling {
+                KeySpelling::Arn => key_arn.clone(),
+                KeySpelling::KeyId => key_id.clone(),
+                KeySpelling::Alias => OUTPUT_KEY_ALIAS.to_string(),
+            };
+            json!({"Type": "KMS", "Id": id})
+        });
+        let mut output_data_config = json!({"S3Uri": format!("s3://{BUCKET}/{output_prefix}")});
+        if let Some(key) = encryption_key.clone() {
+            output_data_config["EncryptionKey"] = key;
+        }
+        let submitted = harness
+            .call_ok(
+                "StartTextTranslationJob",
+                &json!({
+                    "JobName": format!("sealed-{index}"),
+                    "ClientToken": format!("token-key-case-{index}"),
+                    "DataAccessRoleArn": ROLE_ARN,
+                    "SourceLanguageCode": "en",
+                    "TargetLanguageCodes": case.targets,
+                    "InputDataConfig": {
+                        "S3Uri": format!("s3://{BUCKET}/{folder}"),
+                        "ContentType": CONTENT_TYPE,
+                    },
+                    "OutputDataConfig": output_data_config,
+                }),
+                name,
+            )
+            .await;
+        let job_id = submitted["JobId"].as_str().unwrap_or_default().to_string();
+
+        let properties = harness.await_terminal(&job_id, name).await;
+        assert_eq!(
+            properties["JobStatus"].as_str().unwrap_or_default(),
+            "COMPLETED",
+            "case {name:?}: expected the job to end COMPLETED, got {properties}"
+        );
+        // The job reports the key it was given back from its stored record.
+        assert_eq!(
+            properties.pointer("/OutputDataConfig/EncryptionKey").cloned(),
+            encryption_key,
+            "case {name:?}: expected the submitted encryption key to be reported, got \
+             {properties}"
+        );
+
+        // EVERY object the job wrote, one per (document, target language) pair.
+        let expected_key = case.spelling.map(|_| key_arn.clone());
+        let expected_algorithm = if case.spelling.is_some() {
+            SSE_KMS
+        } else {
+            SSE_S3
+        };
+        for (file, _) in case.documents {
+            for target in case.targets {
+                let key = format!("{output_prefix}/{ACCOUNT}-TranslateText-{job_id}/{target}.{file}");
+                assert!(
+                    harness.download(&key).await.is_some(),
+                    "case {name:?}: expected the job to have written {key}"
+                );
+                let (status, algorithm, sealed_with) = harness.head_encryption(&key).await;
+                assert_eq!(
+                    status, 200,
+                    "case {name:?}: expected HeadObject {key} to answer 200, got {status}"
+                );
+                assert_eq!(
+                    algorithm.as_deref(),
+                    Some(expected_algorithm),
+                    "case {name:?}: expected {key} to report {expected_algorithm:?}, got \
+                     {algorithm:?}"
+                );
+                assert_eq!(
+                    sealed_with, expected_key,
+                    "case {name:?}: expected {key} to be sealed under {expected_key:?}, got \
+                     {sealed_with:?}"
+                );
+            }
+        }
     }
 }

@@ -16,8 +16,10 @@
 //!   separately and LLO reference system fields (in the format `@ptr.$[path.to.field]`) are
 //!   added" (`GetLogObject`): a record past that ceiling is neither refused nor stored whole —
 //!   the fields that take it past keep what fits, closed by the marker saying they were cut,
-//!   each excess portion becomes one large log object, and the reference field named for that
-//!   field's path carries the `logObjectPointer` `GetLogObject` streams the object back under.
+//!   each of those fields becomes one large log object holding the WHOLE field, and the
+//!   reference field named for that field's path carries the `logObjectPointer`
+//!   `GetLogObject` streams the object back under, to a read that asks for the unmasked
+//!   fields.
 //!
 //! The credential table spans what the rule generalises over: which credential is presented
 //! (a signature, an API key, another scheme, none at all) against what the destination states
@@ -204,18 +206,20 @@ async fn the_otlp_endpoint_takes_either_credential_an_aws_endpoint_takes() {
     }
 }
 
-/// One row of the split table: the case, the record's body, its attributes, and the paths of
-/// the fields that must have moved into a large log object.
+/// One row of the split table: the case, the record's body, its attributes, and the MEMBERS
+/// that reach each field that must have moved into a large log object (a list per field,
+/// because an attribute's own key may carry dots).
 type SplitRow = (
     &'static str,
     String,
     Vec<(&'static str, String)>,
-    Vec<&'static str>,
+    Vec<Vec<&'static str>>,
 );
 
 /// RULE: a record whose fields take it past the largest log event is stored with those fields
-/// truncated and one reference field each, whose pointer `GetLogObject` resolves to the excess
-/// portion — so the kept part and the object are together the field the client logged.
+/// truncated and one reference field each, whose pointer `GetLogObject` resolves to the WHOLE
+/// field — so the stored event carries the leading part of what the client logged and the
+/// object carries all of it.
 #[tokio::test]
 async fn a_record_past_the_largest_log_event_is_split_into_large_log_objects() {
     let aws = Emulator::new();
@@ -238,19 +242,27 @@ async fn a_record_past_the_largest_log_event_is_split_into_large_log_objects() {
             "an oversized body",
             wide.clone(),
             vec![("probe", small.clone())],
-            vec!["body"],
+            vec![vec!["body"]],
         ),
         (
             "an oversized attribute",
             small.clone(),
             vec![("payload", wide.clone())],
-            vec!["attributes.payload"],
+            vec![vec!["attributes", "payload"]],
         ),
         (
             "an oversized body beside an oversized attribute",
             wide.clone(),
             vec![("payload", wide.clone())],
-            vec!["attributes.payload", "body"],
+            vec![vec!["attributes", "payload"], vec!["body"]],
+        ),
+        // An attribute's key carries dots of its own, which is how instrumentation names one:
+        // the record holds ONE member called `http.request.body`.
+        (
+            "an oversized attribute whose key carries dots",
+            small.clone(),
+            vec![("http.request.body", wide.clone())],
+            vec![vec!["attributes", "http.request.body"]],
         ),
     ];
 
@@ -304,47 +316,54 @@ async fn a_record_past_the_largest_log_event_is_split_into_large_log_objects() {
         );
 
         for path in moved {
-            let logged = match *path {
-                "body" => body.clone(),
-                other => attributes
+            let logged = match path.as_slice() {
+                ["body"] => body.clone(),
+                ["attributes", key] => attributes
                     .iter()
-                    .find(|(key, _)| other == format!("attributes.{key}"))
+                    .find(|(held, _)| held == key)
                     .map(|(_, value)| value.clone())
-                    .unwrap_or_else(|| panic!("case {case:?}: {other} is a field of the record")),
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: {path:?} is a field of the record")
+                    }),
+                other => panic!("case {case:?}: {other:?} is a field of the record"),
             };
             let kept = field_at(case, &event, path);
             assert!(
                 kept.ends_with(TRUNCATION_MARK),
-                "case {case:?}: the field at {path} says it was cut, got {:?}",
+                "case {case:?}: the field at {path:?} says it was cut, got {:?}",
                 &kept[kept.len().saturating_sub(32)..]
             );
             let pointer = event
                 .get(reference_field(path))
                 .and_then(Value::as_str)
-                .unwrap_or_else(|| panic!("case {case:?}: {path} carries a pointer, got {event}"));
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: {path:?} carries a pointer, got {event}")
+                });
             let object = fetched_object(&aws, case, pointer).await;
-            let whole = format!(
-                "{}{object}",
-                kept.strip_suffix(TRUNCATION_MARK).unwrap_or_default()
-            );
             assert_eq!(
-                whole, logged,
-                "case {case:?}: the kept part of {path} and the object it points at are the \
-                 field the client logged, got {} bytes against {}",
-                whole.len(),
+                object, logged,
+                "case {case:?}: the object the pointer at {path:?} addresses is the field the \
+                 client logged, got {} bytes against {}",
+                object.len(),
                 logged.len()
+            );
+            let leading = kept.strip_suffix(TRUNCATION_MARK).unwrap_or_default();
+            assert!(
+                !leading.is_empty() && logged.starts_with(leading),
+                "case {case:?}: the stored event keeps the leading part of {path:?}, got {:?}",
+                &leading[..leading.len().min(32)]
             );
         }
 
         // A field that fits is stored whole, and the record keeps every other member.
         if moved.is_empty() {
             assert_eq!(
-                field_at(case, &event, "body"),
+                field_at(case, &event, &["body"]),
                 *body,
                 "case {case:?}: a body inside the ceiling is stored whole"
             );
             assert_eq!(
-                field_at(case, &event, "attributes.probe"),
+                field_at(case, &event, &["attributes", "probe"]),
                 small,
                 "case {case:?}: an attribute inside the ceiling is stored whole"
             );
@@ -352,30 +371,37 @@ async fn a_record_past_the_largest_log_event_is_split_into_large_log_objects() {
     }
 }
 
-/// The reference field that stands for the field at `path`, as `GetLogObject` publishes the
-/// format: `@ptr.` and that field's own selector, each segment of the path in brackets. Stated
-/// here independently of the crate under test.
-fn reference_field(path: &str) -> String {
+/// The reference field that stands for the field reached by `path`, as `GetLogObject` publishes
+/// the format: `@ptr.` and that field's own selector, each MEMBER of the path in brackets.
+/// Stated here independently of the crate under test.
+fn reference_field(path: &[&str]) -> String {
     let selected: String = path
-        .split('.')
-        .map(|segment| format!("['{segment}']"))
+        .iter()
+        .map(|member| format!("['{member}']"))
         .collect();
     format!("@ptr.${selected}")
 }
 
-/// The value the stored record holds at `path`: its `body`, or one of its attributes.
-fn field_at(case: &str, event: &Value, path: &str) -> String {
-    let held = match path.split_once('.') {
-        Some(("attributes", key)) => event.get("attributes").and_then(|map| map.get(key)),
-        _ => event.get(path),
-    };
-    held.and_then(Value::as_str)
-        .unwrap_or_else(|| panic!("case {case:?}: the record holds text at {path}, got {event}"))
+/// The value the stored record holds at `path`: each member names a member of the object the one
+/// before it reached.
+fn field_at(case: &str, event: &Value, path: &[&str]) -> String {
+    let mut held = event;
+    for member in path {
+        held = held
+            .get(member)
+            .unwrap_or_else(|| panic!("case {case:?}: the record holds {path:?}, got {event}"));
+    }
+    held.as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: the record holds text at {path:?}, got {event}"))
         .to_string()
 }
 
 /// The bytes `GetLogObject` streams back for `pointer`, read off the event stream the way an
-/// SDK's decoder reads one: the `data` of every `fields` event, in order.
+/// SDK's decoder reads one: the `data` of every `fields` event, in order, each closed by the
+/// line terminator the stream frames a field with — which this reading takes off, so what it
+/// answers is the field itself.
+///
+/// The read asks for the UNMASKED fields, which is what an object is served to.
 async fn fetched_object(aws: &Emulator, case: &str, pointer: &str) -> String {
     let request = http::Request::builder()
         .method("POST")
@@ -384,7 +410,7 @@ async fn fetched_object(aws: &Emulator, case: &str, pointer: &str) -> String {
         .header("x-amz-target", "Logs_20140328.GetLogObject")
         .header("authorization", sigv4_credential())
         .body(bytes::Bytes::from(
-            json!({"logObjectPointer": pointer}).to_string(),
+            json!({"logObjectPointer": pointer, "unmask": true}).to_string(),
         ))
         .expect("a well-formed GetLogObject request");
     let (status, payload) = aws.answered(request).await;
@@ -394,7 +420,7 @@ async fn fetched_object(aws: &Emulator, case: &str, pointer: &str) -> String {
         "case {case:?}: a pointer the ingestion minted resolves, got {status} with {:?}",
         String::from_utf8_lossy(&payload)
     );
-    decode_frames(case, &payload)
+    let streamed: String = decode_frames(case, &payload)
         .iter()
         .filter(|frame| frame.event_type == "fields")
         .map(|frame| {
@@ -412,5 +438,11 @@ async fn fetched_object(aws: &Emulator, case: &str, pointer: &str) -> String {
             String::from_utf8(bytes)
                 .unwrap_or_else(|error| panic!("case {case:?}: the object is text: {error}"))
         })
-        .collect()
+        .collect();
+    assert!(
+        streamed.ends_with('\n'),
+        "case {case:?}: the stream closes a field with a line terminator, got {:?}",
+        &streamed[streamed.len().saturating_sub(16)..]
+    );
+    streamed.trim_end_matches('\n').to_string()
 }

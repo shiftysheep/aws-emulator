@@ -498,7 +498,9 @@ async fn the_subject_mode_decides_which_identity_a_vended_token_speaks_for() {
     // A mode outside the published set is refused at the boundary, with the constraint clause
     // AWS words for an enum member — the model declares the set
     // (`smithy_query(query="operation",operation="GetWebIdentityToken")` reports
-    // `SubjectMode` as `webIdentityTokenSubjectModeType`), so no handler decides it.
+    // `SubjectMode` as `webIdentityTokenSubjectModeType`), so no handler decides it, and the
+    // set is listed in the order this service states it (`crate::service`'s own value-set
+    // order), which is not the model's declaration order.
     let (status, body) = request_token(&router, &federated_key, Some("Origin")).await;
     assert_eq!(
         (status, element(&body, "Code").as_deref()),
@@ -508,7 +510,7 @@ async fn the_subject_mode_decides_which_identity_a_vended_token_speaks_for() {
     assert_eq!(
         member("a mode outside the set", &body, "Message"),
         "1 validation error detected: Value 'Origin' at 'subjectMode' failed to satisfy \
-         constraint: Member must satisfy enum value set: [AWSIdentity, OriginIdentity]",
+         constraint: Member must satisfy enum value set: [OriginIdentity, AWSIdentity]",
         "case 'a mode outside the set': expected the constraint clause, got {body}"
     );
 

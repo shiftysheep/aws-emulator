@@ -844,6 +844,104 @@ async fn a_repeated_item_identifier_is_refused() {
     assert_every_identifier_is_accounted_for("distinct identifiers", &body, &distinct);
 }
 
+/// An `AssetIdentifier` supplied EMPTY names no asset at all, so the request is unservable and
+/// is answered as that member's own requirement — stated in this surface's own words, in the
+/// lowerCamel spelling the API names the parameter in — before anything the request addresses is
+/// resolved, rather than as an asset this catalog holds nothing under. An identifier that
+/// carries characters is RESOLVED and not constraint-checked, however far outside the member's
+/// published grammar it falls, so the two outcomes stay apart.
+///
+/// The rows differ along what else the request names: which iterable form (a supported one, a
+/// second supported one, one the catalog does not support), and the item identifiers (one,
+/// several, and a list naming one twice — a request shape this surface refuses in its own right,
+/// so the row also pins which refusal comes first).
+#[tokio::test]
+async fn an_empty_asset_identifier_states_the_members_requirement() {
+    let router = emulator();
+
+    // The sentence this API states a parameter's requirement with, over the wire member name the
+    // request publishes the asset under (`smithy_query operation=BatchGetIterableForms`).
+    const ASSET_IDENTIFIER_REQUIRED: &str = "assetIdentifier is required";
+
+    // (case, the iterable form the read names, the item identifiers it lists)
+    let rows: Vec<(&str, &str, Vec<String>)> = vec![
+        (
+            "a supported form and one item",
+            FORM_NAME,
+            vec!["order_id".to_string()],
+        ),
+        (
+            "another supported form and several items",
+            SUPPORTED_FORM_NAMES[2],
+            vec![
+                "order_id".to_string(),
+                "amount".to_string(),
+                "placed_on".to_string(),
+            ],
+        ),
+        (
+            "a form this catalog does not support",
+            "Lineitems",
+            vec!["order_id".to_string()],
+        ),
+        (
+            "a list naming one item twice",
+            FORM_NAME,
+            vec!["order_id".to_string(), "order_id".to_string()],
+        ),
+    ];
+
+    for (case, form, identifiers) in &rows {
+        let (status, body) = batch_get(&router, "", form, identifiers).await;
+        assert_eq!(
+            status, 400,
+            "case {case}: an empty identifier must be refused, got {status} with {body}"
+        );
+        assert!(
+            error_code(&body).contains("InvalidInputException"),
+            "case {case}: expected InvalidInputException, got {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            ASSET_IDENTIFIER_REQUIRED,
+            "case {case}: expected the member's own requirement, got {body}"
+        );
+    }
+
+    // The controls: an identifier that carries characters is resolved against asset state and
+    // answered as this surface's own miss — whatever its shape, including one off the member's
+    // published pattern and one past its published maximum.
+    let past_the_bound = "a".repeat(1088);
+    // (case, the identifier)
+    let resolved: Vec<(&str, &str)> = vec![
+        ("an identifier of one character", "a"),
+        ("an identifier off the published pattern", "batch #draft!"),
+        ("an identifier past the published maximum", &past_the_bound),
+    ];
+    for (case, identifier) in &resolved {
+        let (status, body) = batch_get(
+            &router,
+            identifier,
+            FORM_NAME,
+            &["order_id".to_string()],
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case}: an unheld asset must be refused, got {status} with {body}"
+        );
+        assert!(
+            error_code(&body).contains("EntityNotFoundException"),
+            "case {case}: an identifier that names something must be resolved, got {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            format!("Asset not found: {identifier}"),
+            "case {case}: expected this surface's own miss wording, got {body}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The read changes nothing
 // ---------------------------------------------------------------------------

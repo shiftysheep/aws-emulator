@@ -424,6 +424,15 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     // own full display name, `AWS` prefix and all, which is the dimension value the recorded
     // default-quota listing of `payment-cryptography` carries on its combined data-plane rate.
     ("payment-cryptography", "AWS Payment Cryptography"),
+    // AWS Parallel Computing Service publishes the cluster count of an account under the
+    // service's short product abbreviation rather than under the longer name its inventory entry
+    // registers, which is the dimension value the recorded default-quota listing of `pcs` carries
+    // on its metered cluster plane.
+    ("pcs", "PCS"),
+    // Amazon Polly publishes the call counts of its synthesis tasks under the product name alone,
+    // without the `Amazon` prefix the inventory registers, which is the dimension value the
+    // recorded default-quota listing of `polly` carries on its standard task rate.
+    ("polly", "Polly"),
     ("rds", "RDS"),
     // The RDS Data API's own call counts are published under the API's own display name
     // rather than under the service's, which is the dimension value the recorded

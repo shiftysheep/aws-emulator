@@ -395,3 +395,26 @@ pub fn mint_policy_arn(region: &str) -> String {
         &format!("{POLICY_RESOURCE}/{}", super::mint_uuid(region)),
     )
 }
+
+/// Mint the ARN of an IMPORTED policy:
+/// `arn:aws:resiliencehub:<region>:<account>:policy/<name>:<id>`.
+///
+/// An imported policy is created under the name of the policy it was imported FROM, and its
+/// ARN names it: the resource segment is the named-resource identifier this service hands a
+/// resource created under a name ([`super::mint_named_resource_id`]) — the caller's name, a
+/// `:`, and a freshly minted short id — so the source name a client reads back out of the ARN,
+/// or matches an ARN-shaped resource pattern against, is the name the import carried over.
+///
+/// A policy created through `CreatePolicy` carries no name in its ARN at all (its resource
+/// segment is `policy/<uuid>`, see [`mint_policy_arn`]), so the two paths mint the two forms
+/// this service hands out rather than one of them being the other's.
+pub fn mint_imported_policy_arn(region: &str, name: &str) -> String {
+    ::engine::emulator_arn(
+        ARN_SERVICE_NAMESPACE,
+        region,
+        &format!(
+            "{POLICY_RESOURCE}/{}",
+            super::mint_named_resource_id(name, region)
+        ),
+    )
+}

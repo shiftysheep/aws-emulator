@@ -389,12 +389,22 @@ async fn a_refresh_replaces_the_groups_instances(index: usize, row: &Row) {
         row.case
     );
 
-    // The group holds its capacity again, and every instance the refresh replaced
-    // is gone: the ids are the ids of the instances it launched.
+    // The group holds its capacity again. WHICH instances those are is what the refresh's
+    // strategy decides: a `Rolling` refresh replaced every member it set out to, so the ids
+    // are the ids of the instances it launched, while a `ReplaceRootVolume` refresh replaced
+    // the members' root volumes and kept the members themselves — the instance goes on
+    // running, under the id it already had.
     let after = placed_instances(&router, &name, capacity, row.case).await;
     let kept = after.iter().filter(|id| before.contains(id)).count();
-    let expected_kept = usize::try_from(row.capacity - row.expected_to_update)
-        .expect("the instances the refresh skipped are a count");
+    let expected_kept = if autoscaling::state::refresh_strategy::replaces_root_volumes(
+        row.strategy
+            .unwrap_or(autoscaling::state::DEFAULT_REFRESH_STRATEGY),
+    ) {
+        capacity
+    } else {
+        usize::try_from(row.capacity - row.expected_to_update)
+            .expect("the instances the refresh skipped are a count")
+    };
     assert_eq!(
         kept, expected_kept,
         "case {:?}: expected {expected_kept} of the instances {before:?} to be kept, \

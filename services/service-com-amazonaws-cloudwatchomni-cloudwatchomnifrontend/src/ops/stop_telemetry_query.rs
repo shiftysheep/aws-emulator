@@ -2,12 +2,14 @@
 
 //! @op StopTelemetryQuery
 //!
-//! Ends the run of the query the request addresses. A run of this store finished when the
-//! query was submitted, so a stop finds nothing in flight: the record keeps the status and
-//! the results that run produced, because stopping a query that is over changes nothing
-//! about what it produced, which is why its results stay readable afterwards.
+//! Ends the run of the query the request addresses, which has to be one the caller submitted.
+//! A run still in flight is told to stop and its record reaches the terminal status of a query
+//! its caller ended, holding no result set at all; a query whose run is already over keeps the
+//! status and the results that run produced, because stopping a query that is over changes
+//! nothing about what it produced, which is why its results stay readable afterwards.
 //! `@idempotent`, so a stop repeated on a query the caller submitted answers the same
-//! success and leaves the record exactly as the first one did.
+//! success and leaves the record exactly as the first one left it. What each of those is and
+//! why is stated once, beside the store, in `crate::state`'s telemetry query module.
 //!
 //! ## Shape of an operation
 //!
@@ -150,11 +152,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Which queries this `queryId` can name: the ones the calling principal submitted.
         let owner = crate::state::caller_principal(ctx);
-        let store = state.lock();
-        let found = store.telemetry_query(&owner, &input.query_id).is_some();
+        let mut store = state.lock();
+        let stopped = store.cancel_telemetry_query(&owner, &input.query_id);
         drop(store);
 
-        if !found {
+        let Some(cancelled_a_run_in_flight) = stopped else {
             audit(ctx, &input.query_id, "refused_unknown_query");
             return Err(
                 StopTelemetryQueryErrorModeled::ResourceNotFoundException(
@@ -169,9 +171,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into(),
             );
-        }
+        };
 
-        audit(ctx, &input.query_id, "stopped");
+        audit(
+            ctx,
+            &input.query_id,
+            if cancelled_a_run_in_flight {
+                "cancelled"
+            } else {
+                "stopped_a_run_that_was_over"
+            },
+        );
         Ok(StopTelemetryQueryOutput {})
     }
 }

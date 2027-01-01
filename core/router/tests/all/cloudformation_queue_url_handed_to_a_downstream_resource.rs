@@ -54,6 +54,12 @@ use crate::sqs_queue_metric_series::sqs;
 /// which is what makes the rule under test observable at all.
 const SERVED_AT: &str = "https://127.0.0.1:9297";
 
+/// The endpoint root Amazon SQS reports a queue url at for an emulator served at
+/// [`SERVED_AT`]: that service's host for the queue's own region, written in the zone the
+/// served address resolves in and carrying its port — so the url names the service and the
+/// region and still leads back to this process.
+const REPORTED_ROOT: &str = "https://sqs.us-east-1.localhost:9297/";
+
 /// The status a stack that created everything it declared rests in.
 const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
 
@@ -307,13 +313,14 @@ async fn a_declared_queues_url_reaches_its_dependent_as_amazon_sqs_reports_it() 
         let role_arn = published("RoleArn");
         let queue_handle = published("QueueHandle");
 
-        // A url on the endpoint this emulator is SERVED at, which is the only kind a client can
-        // send back — and not the regional host the naming rules would compose. Without this the
-        // row could not tell a handle taken from Amazon SQS from one composed here.
+        // A url in the zone the endpoint this emulator is SERVED at resolves in, carrying its
+        // port, which is the only kind a client can send back — and the service host of the
+        // queue's own region, which is the form every reader parses. Without this the row
+        // could not tell a handle taken from Amazon SQS from one composed here.
         assert!(
-            queue_handle.starts_with(&format!("{SERVED_AT}/")),
-            "case {case:?}: expected the stack to publish a queue url on the served endpoint \
-             {SERVED_AT}, got {queue_handle:?}"
+            queue_handle.starts_with(REPORTED_ROOT),
+            "case {case:?}: expected the stack to publish a queue url under {REPORTED_ROOT}, \
+             got {queue_handle:?}"
         );
 
         // What Amazon SQS itself answers for the same queue, which is the value the rule is

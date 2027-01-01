@@ -91,6 +91,13 @@ pub use network_configuration::*;
 mod application_provider_catalog;
 pub use application_provider_catalog::*;
 
+/// The AUTHORIZATION refusal an `InstanceArn` this account holds no instance for earns on
+/// the permission-set / account-assignment surface. Re-exported, so
+/// `crate::state::instance_access_denied_message` stays the path every operation of that
+/// surface words its refusal through.
+mod instance_authorization;
+pub use instance_authorization::*;
+
 /// The principal an assignment request names, resolved in the identity store connected to
 /// the instance it is made under. Re-exported, so `crate::state::principal_is_absent` and
 /// `crate::state::principal_not_found_message` stay the paths the operations that resolve a
@@ -311,18 +318,21 @@ pub fn instance_quota_exceeded_message() -> String {
 pub const CLIENT_TOKEN_MISMATCH_MESSAGE: &str =
     "The request parameters are different from that of a previous request";
 
-/// The refusal an `InstanceArn` this account holds no instance for earns, as the message
-/// of whichever not-found the calling operation models — the `ResourceNotFoundException`
-/// (HTTP 404) most of this API declares, or the `AccessDeniedException` (HTTP 403) that is
-/// the only such channel on `DescribeInstance`/`DeleteInstance`, `AddRegion`,
-/// `ListRegions`, `ListApplications` and the trusted-token-issuer create and list
-/// ("DELETE_IN_PROGRESS — … Returns AccessDeniedException after the delete operation
-/// completes").
+/// The refusal an `InstanceArn` this account holds no instance for earns from an operation
+/// of the INSTANCE's own surface, as the message of whichever not-found that operation
+/// models — the `ResourceNotFoundException` (HTTP 404) most of this API declares, or the
+/// `AccessDeniedException` (HTTP 403) that is the only such channel on
+/// `DescribeInstance`/`DeleteInstance`, `AddRegion`, `ListRegions`, `ListApplications` and
+/// the trusted-token-issuer create and list ("DELETE_IN_PROGRESS — … Returns
+/// AccessDeniedException after the delete operation completes").
 ///
-/// One condition reads ONE way: every operation that resolves an `InstanceArn` reports it
-/// through this helper, so a client that branches on the detail text — the only member
-/// these error shapes carry — sees the same sentence for one ARN whichever operation it
-/// called.
+/// One condition reads ONE way: every operation of that surface reports it through this
+/// helper, so a client that branches on the detail text — the only member these error
+/// shapes carry — sees the same sentence for one ARN whichever of them it called. The
+/// permission-set / account-assignment surface answers the same ARN as an AUTHORIZATION
+/// refusal instead ([`instance_access_denied_message`]), which is a different condition
+/// with a different code and its own wording — and so does `UpdateInstance`, which
+/// authorizes the call against the instance it would write before it resolves one.
 ///
 /// Built from the request: it names the ARN that resolved to nothing.
 pub fn instance_not_found_message(instance_arn: &str) -> String {
@@ -363,9 +373,14 @@ pub enum PermissionSetSurfaceRefusal {
     /// surface is withdrawn: the operation's modelled `ValidationException` carries this
     /// message ([`ACCOUNT_INSTANCE_UNSUPPORTED_MESSAGE`]).
     Unsupported(String),
-    /// Nothing the request named is held: no instance under the `InstanceArn`, or no
-    /// permission set under the `PermissionSetArn` within it. The operation's modelled
-    /// `ResourceNotFoundException` carries this message.
+    /// This account holds no instance under the `InstanceArn` the request named, so the
+    /// call was authorized against nothing: the operation's modelled `AccessDeniedException`
+    /// carries the sentence [`instance_access_denied_message`] builds for the action it is
+    /// authorized by. Carries that ARN, because the sentence of some actions names it.
+    Unauthorized(String),
+    /// No permission set is held under the `PermissionSetArn` the request named within the
+    /// instance it resolved. The operation's modelled `ResourceNotFoundException` carries
+    /// this message.
     NotFound(String),
 }
 
@@ -3656,8 +3671,8 @@ impl ComAmazonawsSsoadminSwbexternalserviceState {
     ///    depend on whether the resource the request names does
     ///    ([`Self::permission_set_surface_withdrawn`], [`ACCOUNT_INSTANCE_UNSUPPORTED_MESSAGE`]);
     /// 2. the instance itself — a syntactically valid `InstanceArn` this account holds no
-    ///    instance for is a missing resource, not a bad request
-    ///    ([`instance_not_found_message`]), and it is NOT the restriction above, which
+    ///    instance for was authorized against nothing, so it is an AUTHORIZATION refusal
+    ///    ([`instance_access_denied_message`]), and it is NOT the restriction above, which
     ///    belongs to a RESOLVED instance.
     ///
     /// Answers the stored instance, so a handler that needs its canonical ARN or its
@@ -3669,7 +3684,7 @@ impl ComAmazonawsSsoadminSwbexternalserviceState {
         self.permission_set_surface_gate(instance_arn)
             .map_err(PermissionSetSurfaceRefusal::Unsupported)?;
         self.instance(instance_arn).ok_or_else(|| {
-            PermissionSetSurfaceRefusal::NotFound(instance_not_found_message(instance_arn))
+            PermissionSetSurfaceRefusal::Unauthorized(instance_arn.to_string())
         })
     }
 
@@ -3710,7 +3725,7 @@ impl ComAmazonawsSsoadminSwbexternalserviceState {
     ) -> Result<&mut Instance, PermissionSetSurfaceRefusal> {
         self.permission_set_surface(instance_arn)?;
         self.instance_mut(instance_arn).ok_or_else(|| {
-            PermissionSetSurfaceRefusal::NotFound(instance_not_found_message(instance_arn))
+            PermissionSetSurfaceRefusal::Unauthorized(instance_arn.to_string())
         })
     }
 

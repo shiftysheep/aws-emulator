@@ -105,7 +105,16 @@ async fn call(router: &MultiServiceRouter, method: &str, uri: &str, body: &Value
 }
 
 /// Create a function and publish `versions` versions of it, numbered from 1.
-async fn create_function_with_versions(router: &MultiServiceRouter, name: &str, versions: u32) {
+///
+/// A version past the first comes from a CHANGE to the function followed by a publish:
+/// "Lambda doesn't publish a version if the function's configuration and code haven't changed
+/// since the last version", and a description the publish request states is not such a change.
+async fn create_function_with_versions(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    name: &str,
+    versions: u32,
+) {
     let package: Vec<u8> = (0..64u16)
         .map(|byte| u8::try_from(byte % 251).unwrap_or(0))
         .collect();
@@ -131,11 +140,27 @@ async fn create_function_with_versions(router: &MultiServiceRouter, name: &str, 
         created.text()
     );
     for version in 2..=versions {
+        crate::function_lifecycle::make_update_due(engine);
+        let described = call(
+            router,
+            "PUT",
+            &format!("{FUNCTIONS_URI}/{name}/configuration"),
+            &json!({ "Description": format!("snapshot {version}") }),
+        )
+        .await;
+        assert_eq!(
+            described.status,
+            200,
+            "describing {name:?} for version {version} must succeed, got {} {}",
+            described.status,
+            described.text()
+        );
+        crate::function_lifecycle::make_update_due(engine);
         let published = call(
             router,
             "POST",
             &format!("{FUNCTIONS_URI}/{name}/versions"),
-            &json!({ "Description": format!("snapshot {version}") }),
+            &Value::Null,
         )
         .await;
         assert_eq!(
@@ -268,7 +293,7 @@ async fn every_alias_body_reports_the_description_member() {
 
         let engine = Arc::new(engine::InMemoryEngine::new());
         let router = router_on(&engine);
-        create_function_with_versions(&router, case.function, case.versions).await;
+        create_function_with_versions(&router, &engine, case.function, case.versions).await;
 
         let mut request = json!({
             "Name": case.alias,
@@ -392,7 +417,7 @@ async fn an_alias_whose_description_is_cleared_reports_the_empty_string() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     let function = "ad-cleared";
-    create_function_with_versions(&router, function, 1).await;
+    create_function_with_versions(&router, &engine, function, 1).await;
 
     let created = call(
         &router,

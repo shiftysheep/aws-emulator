@@ -197,6 +197,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // Every Region the update names has to BE a Region, asked as a fact of
+        // the request before the rule it addresses is resolved — see
+        // `CreateEventRule`, which asks the same of the same member.
+        if let Some(regions) = &input.regions {
+            if let Some(refusal) = crate::state::regions_outside_the_partition(regions) {
+                return Err(UpdateEventRuleErrorModeled::ValidationException(refusal).into());
+            }
+        }
+
         // The store is the only place an EventRule exists; without it there is
         // nothing to update, which is a server fault, not a client error.
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {

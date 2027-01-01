@@ -540,6 +540,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // ...and no multi-Region consistency configuration either, which is a
             // configuration of the group it is not yet part of.
             multi_region_consistency: None,
+            // ...nor a settings-replication mode, which is a mode of that group.
+            settings_replication_mode: None,
             witnesses: Vec::new(),
             // "The new server-side encryption settings for the restored table"
             // (`$SSESpecificationOverride`): the restored table is encrypted with the key

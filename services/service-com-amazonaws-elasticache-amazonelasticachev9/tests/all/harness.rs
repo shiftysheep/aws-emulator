@@ -328,7 +328,7 @@ pub fn is_own_host(address: &str) -> bool {
 }
 
 /// Assert that `address` and `port` are an endpoint of this emulator's own: a
-/// host it answers on and a port the core assigned.
+/// host it answers on and the port the cache answers on.
 pub fn assert_own_endpoint(case: &str, what: &str, address: &str, port: Option<&str>) {
     assert!(
         is_own_host(address),

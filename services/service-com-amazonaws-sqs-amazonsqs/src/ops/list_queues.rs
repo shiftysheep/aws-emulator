@@ -226,8 +226,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
 
         // `NextToken` is this listing's own cursor, under the one cursor rule every paged
-        // listing of this service shares: the count of entries already returned.
-        let start = crate::state::count_cursor(input.next_token.as_deref(), urls.len())
+        // listing of this service shares: the count of entries already returned, bound to the
+        // request parameters that SELECT the entries this listing holds — its name prefix — so
+        // a token handed back beside another prefix is refused rather than read as a position
+        // in a listing it names nothing in.
+        let scope = crate::state::listing_scope(&[&prefix]);
+        let start = crate::state::scoped_count_cursor(input.next_token.as_deref(), &scope, urls.len())
             .map_err(crate::scaffolded::Scaffolded::invalid_parameter_value)?;
         let page_size = requested_page
             // Inside the range checked above, so the conversion holds.
@@ -237,7 +241,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or(crate::state::DEFAULT_LIST_PAGE_SIZE);
 
         let page: Vec<String> = urls.iter().skip(start).take(page_size).cloned().collect();
-        let next_token = crate::state::next_count_cursor(start, page.len(), urls.len());
+        let next_token =
+            crate::state::next_scoped_count_cursor(start, page.len(), urls.len(), &scope);
 
         Ok(ListQueuesOutput {
             queue_urls: (!page.is_empty()).then_some(page),

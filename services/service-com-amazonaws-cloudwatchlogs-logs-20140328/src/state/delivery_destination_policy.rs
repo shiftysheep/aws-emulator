@@ -239,7 +239,11 @@ const ACCOUNT_PRINCIPAL: &str = "AWS";
 /// The policy elements that name the principal a statement grants to, the resources it covers
 /// and the actions it allows, each with its complement — the IAM policy language states each
 /// either way round, and a statement is read the same whichever way it is written.
-const PRINCIPAL_ELEMENTS: [&str; 2] = ["Principal", "NotPrincipal"];
+///
+/// `pub(super)` for the principal elements so the OTHER surface of this service that reads a
+/// submitted policy document — the destination access policy ([`super::destinations`]) — reads
+/// the same elements this one does rather than carrying a second spelling of them.
+pub(super) const PRINCIPAL_ELEMENTS: [&str; 2] = ["Principal", "NotPrincipal"];
 const RESOURCE_ELEMENTS: [&str; 2] = ["Resource", "NotResource"];
 const ACTION_ELEMENTS: [&str; 2] = ["Action", "NotAction"];
 
@@ -269,7 +273,9 @@ fn statement_element_values(statement: &::serde_json::Value, elements: [&str; 2]
 
 /// One policy element's values: an element is written as one string or as a list of them, and
 /// anything else names no value.
-fn policy_element_values(element: &::serde_json::Value) -> Vec<String> {
+///
+/// `pub(super)` for the same reason [`PRINCIPAL_ELEMENTS`] is.
+pub(super) fn policy_element_values(element: &::serde_json::Value) -> Vec<String> {
     match element {
         ::serde_json::Value::String(value) => vec![value.clone()],
         ::serde_json::Value::Array(entries) => {

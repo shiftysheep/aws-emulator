@@ -54,6 +54,9 @@ automod = { workspace = true }
 sha2 = { workspace = true }
 # Decodes the rpcv2Cbor error envelope a suite reads a refusal's code and message out of.
 aws-smithy-cbor = "0.62.2"
+# Reads the `vnd.amazon.eventstream` frames `AgenticRetrieveStream` answers with, so a suite
+# asserts on the frames a client's own decoder sees rather than on bytes read by hand.
+aws-smithy-eventstream = "0.60"
 
 [lints]
 workspace = true

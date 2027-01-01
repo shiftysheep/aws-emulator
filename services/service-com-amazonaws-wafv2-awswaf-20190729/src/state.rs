@@ -4539,6 +4539,28 @@ pub fn page_size(limit: Option<i32>, noun: &str) -> Result<usize, WAFInvalidPara
     Ok(usize::try_from(requested).expect("a page size in 1..=MAX_PAGE_SIZE fits a usize"))
 }
 
+/// Whether the page a paginated listing is about to answer carries a `NextMarker`.
+///
+/// "When you request a list of objects with a Limit setting, if the number of
+/// objects that are still available for retrieval exceeds the limit, WAF returns a
+/// NextMarker value in the response. To retrieve the next batch of objects, provide
+/// the marker from the prior call in your next request" (`NextMarker`'s own doc):
+/// the marker is CONDITIONAL on the listing being able to continue past the page it
+/// is handing back, so a page a caller's `Limit` did NOT truncate has exhausted the
+/// listing and carries no marker — which is where a client paging on the marker's
+/// presence stops, rather than one contentless call later.
+///
+/// A request that names no `Limit` at all is outside that condition: it is answered
+/// with the position its page ended at, so a client that pages on regardless is
+/// handed a resume point and learns it reached the end from the empty page that
+/// follows.
+///
+/// `available` is how many entries remain to be listed from the position this
+/// request resumed at, and `page` how many of them this response carries.
+pub fn reports_next_marker(limit: Option<i32>, available: usize, page: usize) -> bool {
+    limit.is_none() || available > page
+}
+
 /// This service's Smithy namespace, for the shadow member schemas below.
 const NAMESPACE: &str = "com.amazonaws.wafv2";
 

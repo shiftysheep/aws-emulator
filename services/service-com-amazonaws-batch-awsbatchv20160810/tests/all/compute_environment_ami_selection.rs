@@ -23,9 +23,15 @@
 //! The rows differ along what each rule generalises over: for the first, the LENGTH of the value
 //! (the modelled minimum, one short of the maximum, the maximum itself, one past it, far past it),
 //! its ALPHABET (ASCII and non-ASCII, whose characters and bytes differ in number) and the compute
-//! type of the environment carrying it (Fargate and Amazon EC2), so no row's verdict comes from
-//! the one recorded value; for the second, whether the create stated a selection and which
-//! orchestration it asked for.
+//! type of the environment carrying it (every `CRType` an AMI selection can arrive on, the two
+//! Fargate spellings included), so no row's verdict comes from the one recorded value; for the
+//! second, whether the create stated a selection and which orchestration it asked for.
+//!
+//! An `ec2Configuration` on FARGATE capacity is part of the first rule: the member's doc advises
+//! against stating it there, but guidance is not a modelled constraint and no error is modelled
+//! for the combination, so the create is accepted and the entries are stored and read back like
+//! any other compute type's (`state::fargate_inapplicable_compute_resource_detail` names the
+//! members a Fargate create IS held to, and the AMI selection is not one of them).
 //!
 //! Nothing here asserts on the wall clock: the settle is polled for the CONDITION
 //! (`crate::job_lifecycle::poll_interval`) under a generous number of looks.
@@ -107,10 +113,8 @@ async fn an_image_type_is_stored_whatever_its_length() {
     // (case, the value the entry carries, the compute type of the environment carrying it). The
     // lengths are the modelled minimum, one short of the modelled maximum, the maximum itself,
     // one past it and far past it; two rows carry non-ASCII text, whose characters and bytes
-    // differ in number, and the rows are split across the compute types an AMI selection can
-    // arrive on — the Fargate types take no `ec2Configuration` at all
-    // (`state::fargate_inapplicable_compute_resource_detail`), so they are no rows of this
-    // table.
+    // differ in number, and the rows are split across every compute type an AMI selection can
+    // arrive on, both Fargate spellings included.
     let rows: Vec<(&str, String, &str)> = vec![
         (
             "a documented image type",
@@ -151,6 +155,16 @@ async fn an_image_type_is_stored_whatever_its_length() {
             "non-ASCII text past the modelled maximum in bytes alone",
             "✦".repeat(MODELLED_IMAGE_TYPE_MAX / 2),
             "SPOT",
+        ),
+        (
+            "exactly the modelled maximum, on Fargate capacity",
+            "F".repeat(MODELLED_IMAGE_TYPE_MAX),
+            "FARGATE",
+        ),
+        (
+            "one character past the modelled maximum, on Fargate Spot capacity",
+            "G".repeat(MODELLED_IMAGE_TYPE_MAX + 1),
+            "FARGATE_SPOT",
         ),
     ];
 

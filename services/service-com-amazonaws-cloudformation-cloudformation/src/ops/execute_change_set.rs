@@ -415,20 +415,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ) {
                 Some(change_set) => change_set,
                 None => {
-                    // A change set a `DeleteChangeSet` DISCARDED after its execution had been
-                    // carried out is not a change set the stack holds any more, but the
-                    // execution it carried out is still what refuses this call: the plan it
-                    // names was applied to the stack, which is what the delete made sure
-                    // nobody could do again
-                    // ([`crate::state::StoredChangeSet::discarded`]).
-                    let discarded = store
-                        .discarded_change_set(
+                    // A change set CloudFormation has already applied an execution for is not
+                    // one of the stack's plans any more — the execution it carried out retired
+                    // the name it deployed under, and a `DeleteChangeSet` may since have
+                    // discarded the record — but that execution is still what refuses THIS
+                    // call, whichever identifier the request carried: the plan it names was
+                    // applied to the stack, which is the one thing nobody may do with it again
+                    // ([`crate::state::ComAmazonawsCloudformationCloudformationState::executed_change_set`]).
+                    let executed = store
+                        .executed_change_set(
                             &request_region,
                             &input.change_set_name,
                             input.stack_name.as_deref(),
                         )
-                        .and_then(|discarded| discarded.not_executable_refusal());
-                    if let Some(message) = discarded {
+                        .and_then(|executed| executed.not_executable_refusal());
+                    if let Some(message) = executed {
                         return Err(
                             ExecuteChangeSetErrorModeled::InvalidChangeSetStatusException(
                                 InvalidChangeSetStatusException {
@@ -1160,6 +1161,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         // that service for anything
                         // ([`crate::state::provisioning::Materialised::blocked_replacements`]).
                         blocked_replacements: materialised.blocked_replacements.clone(),
+                        // ...and the resources their owning service does not HOLD, which this
+                        // rollback reports as back the way they were without asking that
+                        // service for anything
+                        // ([`crate::state::provisioning::Materialised::absent_from_owning_service`]).
+                        absent_from_owning_service: materialised
+                            .absent_from_owning_service
+                            .clone(),
                         // ...and the resources whose change NO CALL of their owning service
                         // can make, whose rollback cannot be carried out either
                         // ([`crate::state::provisioning::Materialised::unappliable_change`]).

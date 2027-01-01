@@ -15,6 +15,15 @@
 //! token accounting, the stop reason and the metrics are all computed from the
 //! request that was actually served.
 //!
+//! An attachment the conversation carries by REFERENCE — a document, image or
+//! video whose source is an `s3Location` — is read out of the object store before
+//! the turn is composed ([`crate::state::s3_content_source`]), so such a block is
+//! served exactly as the same bytes supplied inline are, and a location this
+//! account cannot read is refused rather than answered with a turn grounded in
+//! nothing. What the turn then reports of the material it was handed, and what
+//! the material is billed, are in
+//! [`crate::state::attached_content`].
+//!
 //! The supplied `inferenceConfig` bounds that message: it is composed to fit
 //! `maxTokens` and it HALTS where the first configured `stopSequences` entry
 //! completes (see [`crate::state::halt_at_stop_sequence`]), so a configured stop
@@ -360,6 +369,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // could have produced. `ConverseStream` states the same rule.
         crate::state::conversation_turns::validate_turn_composition(messages)
             .map_err(validation)?;
+        // Every attachment the conversation passes by REFERENCE is read out of the
+        // object store here (`crate::state::s3_content_source`), so a document,
+        // image or video given as an `s3Location` is served from the bytes that
+        // location addresses and is indistinguishable, from here on, from the same
+        // bytes supplied inline. A location this account cannot read is refused
+        // before a turn is composed for it: an answer grounded in material the
+        // model never saw is not a turn this request asked for.
+        let resolved =
+            crate::state::s3_content_source::resolve_messages(&*self.engine, input.messages.as_ref())
+                .map_err(validation)?;
+        let messages = resolved.as_ref().or(input.messages.as_ref());
         // The MEDIA that conversation carries, against what each block declared it
         // to be (`crate::state::media_type`): the model reads the bytes, so a block
         // whose bytes are of another type than its own `format` is a model-side
@@ -368,7 +388,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // begun, as the `validationException` event that ends its stream.
         if let Some(mismatch) = crate::state::media_type::conversation_violation(
             input.system.as_ref(),
-            input.messages.as_ref(),
+            messages,
         ) {
             return Err(validation(crate::state::context_window::model_errors_message(
                 &mismatch,
@@ -398,7 +418,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &state,
             &model,
             input.system.as_ref(),
-            input.messages.as_ref(),
+            messages,
             input.tool_config.as_ref(),
             input.inference_config.as_ref(),
         )
@@ -431,7 +451,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let engine = ::std::sync::Arc::clone(&self.engine);
             let model = model.clone();
             let system = input.system.clone();
-            let messages = input.messages.clone();
+            let messages = messages.cloned();
             match crate::state::turn_composition::off_worker(move || {
                 crate::state::enforced_guardrail::guard_converse_turn(
                     &*engine,
@@ -478,7 +498,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_ref()
                 .map_or("", |config| config.trace.as_str()),
             input.system.as_ref(),
-            input.messages.as_ref(),
+            messages,
         )
         .map_err(validation)?;
         // The same seam, for the same reason: these policies are synchronous,

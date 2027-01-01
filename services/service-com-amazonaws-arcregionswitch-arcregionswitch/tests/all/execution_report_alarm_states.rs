@@ -23,8 +23,9 @@
 use serde_json::{json, Value};
 
 use crate::switch_support::{
-    approval_step, create_plan, decide, get_execution, plan_request, poll_until_state, role_arn,
-    start_execution, workflow_of, Emulator, ACCOUNT, DELIVERY_DEADLINE, POLL_INTERVAL,
+    approval_step, create_plan, decide, get_execution, object_address, plan_request,
+    poll_until_state, report_document, role_arn, start_execution, workflow_of, Emulator, ACCOUNT,
+    DELIVERY_DEADLINE, POLL_INTERVAL,
 };
 
 /// The Region the execution targets, which is also the Region the report is written in and
@@ -334,8 +335,8 @@ fn location_constraint() -> Vec<u8> {
     .into_bytes()
 }
 
-/// The report document of one finished execution, read out of the object store under the key
-/// `GetPlanExecution` reports for it.
+/// The report document of one finished execution, read out of the object store at the
+/// location `GetPlanExecution` reports for it.
 ///
 /// Waits for the CONDITION rather than for a duration: the report is written outside the
 /// store lock, so it lands on the settle pass that follows the execution's end.
@@ -346,15 +347,15 @@ async fn the_report_document(
     execution_id: &str,
 ) -> Value {
     let deadline = std::time::Instant::now() + DELIVERY_DEADLINE;
-    let key = loop {
+    let location = loop {
         let execution = get_execution(emulator, case, plan_arn, execution_id).await;
-        let key = execution["generatedReportDetails"]
+        let location = execution["generatedReportDetails"]
             .as_array()
             .and_then(|reports| reports.first())
             .map(|report| report["reportOutput"]["s3ReportOutput"]["s3ObjectKey"].clone())
             .and_then(|key| key.as_str().map(str::to_string));
-        if let Some(key) = key {
-            break key;
+        if let Some(location) = location {
+            break location;
         }
         assert!(
             std::time::Instant::now() < deadline,
@@ -363,6 +364,11 @@ async fn the_report_document(
         );
         tokio::time::sleep(POLL_INTERVAL).await;
     };
+    let (bucket, key) = object_address(&location);
+    assert_eq!(
+        bucket, BUCKET,
+        "case {case:?}: expected the location to name the configured bucket, got {location:?}"
+    );
     let (status, stored) = emulator
         .s3(TARGET_REGION, "GET", &format!("/{BUCKET}/{key}"), &[])
         .await;
@@ -370,10 +376,5 @@ async fn the_report_document(
         status, 200,
         "case {case:?}: expected the report object at {key:?} to be served, got {status}"
     );
-    serde_json::from_slice(&stored).unwrap_or_else(|error| {
-        panic!(
-            "case {case:?}: expected a JSON report, got {error} from {}",
-            String::from_utf8_lossy(&stored)
-        )
-    })
+    report_document(case, &stored)
 }

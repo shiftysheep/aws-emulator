@@ -180,8 +180,8 @@ async fn a_restore_seeds_the_captured_keyspace_whatever_shape_the_new_cluster_as
         );
         assert!(
             port.parse::<u16>().is_ok_and(|port| port > 0),
-            "case {:?}: the restored cluster must publish its node at the port the socket serving \
-             it answers on, got {port}",
+            "case {:?}: the restored cluster must publish its node at the port its engine accepts \
+             connections on, got {port}",
             shape.case
         );
 

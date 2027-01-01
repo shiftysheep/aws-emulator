@@ -4,9 +4,12 @@
 //! over this service's own wire protocol through the production `MultiServiceRouter`, so
 //! what is asserted is what a signed SDK request observes:
 //!
-//! 1. every problem found in ONE state is reported in the order the SUBMITTED definition
-//!    writes the member it is located at — whichever rule found it, since the rules are
-//!    read one after another and that order is the service's own;
+//! 1. every problem found in ONE state BY THE SAME PASS over the definition is reported in
+//!    the order the SUBMITTED definition writes the member it is located at — whichever
+//!    rule of that pass found it, since the rules are read one after another and that order
+//!    is the service's own (what the document's own nodes earn is reported before what the
+//!    transition graph earns, whichever member each sits at: `definition_validation_passes`
+//!    is where that rule is pinned);
 //! 2. a figure the language publishes a CEILING for is held to it wherever the schema
 //!    declares that figure, exactly as one with a published floor is — an `ItemBatcher`
 //!    bounds a batch by the bytes one child workflow execution's input carries;
@@ -128,15 +131,18 @@ async fn admitted(emulator: &Emulator, case: &str, name: &str, definition: &str)
 // Rule 1: one state's problems are reported as the document writes its members
 // ---------------------------------------------------------------------------
 
-/// The problems found in ONE state are reported in the order the submitted definition
-/// writes the members they are located at, whichever rule found each of them.
+/// The problems one state earns from ONE pass over the definition are reported in the
+/// order the submitted definition writes the members they are located at, whichever rule
+/// of that pass found each of them.
 ///
 /// The rows differ along the members at stake (a `Resource`, a bounded figure, the two
 /// ways a `Choice` state names a transition, a `Catch` catcher's own), along WHICH rules
 /// found them (a request with no template, a figure below its floor, a transition target
 /// no state declares) and along the order the document writes them in: each pair of rows
 /// is one definition with its two offending members written the other way round, so what
-/// decides the order is the document and nothing else.
+/// decides the order within a pass is the document and nothing else. The last pair is the
+/// exception that states the pass rule: a schema finding and a transition-graph finding of
+/// one state keep their passes' order however the document writes the two members.
 #[tokio::test]
 async fn one_states_problems_follow_the_order_the_document_writes_its_members_in() {
     let emulator = Emulator::new();
@@ -205,17 +211,21 @@ async fn one_states_problems_follow_the_order_the_document_writes_its_members_in
             ],
         ),
         (
+            // The same two members the other way round: these two findings belong to
+            // DIFFERENT passes — the `Resource` is what the state's own schema says, the
+            // `Catch` target what the transition graph does — so the document's order does
+            // not decide between them and the schema finding keeps the first place.
             "the same Task with its Catch written first",
             r#"{"StartAt":"A","States":{"A":{"Type":"Task","Catch":[{"ErrorEquals":["States.ALL"],"Next":"Gone"}],"Resource":"arn:aws:states:::lambda:invoke","End":true}}}"#,
             vec![
                 (
-                    "/States/A/Catch[0]/Next",
-                    "Missing 'Next' target: Gone".to_string(),
-                ),
-                (
                     "/States/A/Resource",
                     "Parameters field is required for resource ARN: arn:aws:states:::lambda:invoke"
                         .to_string(),
+                ),
+                (
+                    "/States/A/Catch[0]/Next",
+                    "Missing 'Next' target: Gone".to_string(),
                 ),
             ],
         ),

@@ -176,6 +176,11 @@ impl Emulator {
         for app_instance in [APP_INSTANCE, OTHER_APP_INSTANCE] {
             crate::channel_messaging::publish_app_instance(&engine, app_instance);
         }
+        // The identity [`BEARER`] names EXISTS: a create records its caller as the channel's
+        // creator and as its first participant, so the bearer is registered the way Chime SDK
+        // Identity registers an identity it creates
+        // ([`crate::channel_membership::publish_identities`]).
+        crate::channel_membership::publish_identities(&engine, &[BEARER]);
         let mut router = MultiServiceRouter::new();
         // Signature verification is the emulator's own concern and is exercised
         // elsewhere; these cases are about the service's behaviour.
@@ -1712,8 +1717,9 @@ async fn the_associated_channel_listing_pages_every_channel_once() {
 /// The rows span the three failures, which are the three steps of unwrapping a token:
 /// text that is not the token encoding at all, a value too short to carry an envelope id,
 /// a value wrapped under another envelope schema, and a real token with its tail altered.
-/// A sealed cursor that names no position in the view it is presented to is the case that
-/// is NOT one of them, and closes the test.
+/// A sealed cursor presented to ANOTHER view of the listing is the case that is none of
+/// them — the same error class under the reason that says the request's filters changed —
+/// and closes the test.
 #[tokio::test]
 async fn a_next_token_this_service_did_not_issue_is_refused() {
     let emulator = Emulator::new();
@@ -1825,10 +1831,10 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
         );
     }
 
-    // A token this store DID seal, presented to ANOTHER view: it unwraps, so this is not
-    // one of the three failures above — the cursor simply names no position in the view
-    // the listing is walking, which is refused on the view with the modelled
-    // `BadRequestException` rather than reported as a payload that failed to open.
+    // A token this store DID seal, presented to ANOTHER view of the same listing: it
+    // unwraps, so this is not one of the three failures above — the request asks for a view
+    // the token was not issued under, which is the same pagination-token refusal carrying
+    // the reason that says the request's filters are not the ones the token was issued with.
     let other_flow = emulator
         .channel_flow(APP_INSTANCE, "other-flow", "other-flow-token")
         .await;
@@ -1839,20 +1845,18 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
     let stale = emulator
         .list_associated_channels(&other_flow, &[("next-token", token.clone())])
         .await;
+    let expected = token_exception(
+        "ListChannelsAssociatedWithChannelFlow",
+        "filter parameters changed in the request",
+    );
     assert_eq!(
-        (stale.status, stale.error_shape()),
-        (400, "BadRequestException"),
-        "case \"a sealed cursor naming a channel outside this view\": expected HTTP 400 \
-         BadRequestException, got {} {:?} ({:?})",
+        (stale.status, stale.error_shape(), stale.message()),
+        (400, "ValidationException", expected.as_str()),
+        "case \"a sealed cursor presented to another flow's view\": expected HTTP 400 \
+         ValidationException {expected:?}, got {} {:?} ({:?})",
         stale.status,
         stale.error_type,
         stale.body
-    );
-    assert!(
-        !stale.message().starts_with("Pagination token exception"),
-        "case \"a sealed cursor naming a channel outside this view\": a token that unwrapped \
-         must not be reported as one that did not, got {:?}",
-        stale.message()
     );
 }
 

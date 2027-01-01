@@ -21,8 +21,9 @@
 //!   value, and it reaches `Success` once a client has put it there;
 //! * a step whose call the API REFUSES fails while that call was being invoked: the refusal
 //!   the called service worded is what its `FailureMessage` carries and what its
-//!   `FailureDetails` report under `VerificationErrorMessage`, classified as a failure of the
-//!   action rather than of a condition the step verified.
+//!   `FailureDetails` report under `VerificationErrorMessage` — the ONE detail a step whose
+//!   call did not hold reports, whether it was refused or answered outside the desired
+//!   values.
 //!
 //! An automation is `Pending` until the service picks it up, so the cases move the clock to
 //! that instant through the service's own state (`automation_step_actions::pick_up`) rather
@@ -101,9 +102,9 @@ struct AssertRow {
     status: &'static str,
     /// The `FailureMessage` the failing step must carry, when it fails.
     failure: Option<String>,
-    /// The `FailureDetails$FailureType` that failure must be classified as: a step whose own
-    /// condition did not hold is a `Verification` failure, and one whose call the API REFUSED
-    /// is a failure of the action that was being invoked.
+    /// The `FailureDetails$FailureType` that failure must be classified as: a step whose ONE
+    /// call did not hold — refused, or answered with a property outside its desired values —
+    /// is a `Verification` failure.
     failure_type: &'static str,
 }
 
@@ -214,7 +215,7 @@ async fn an_assert_property_step_decides_on_the_property_it_reads() {
                  Automation Service Troubleshooting Guide for more diagnosis details."
                     .to_string(),
             ),
-            failure_type: "Action",
+            failure_type: "Verification",
         },
     ];
 
@@ -266,29 +267,17 @@ async fn an_assert_property_step_decides_on_the_property_it_reads() {
                     ". Please refer to Automation Service Troubleshooting Guide for more \
                      diagnosis details.",
                 );
-            // A step whose own condition did not hold records that mismatch and nothing else;
-            // one whose call was REFUSED records the call it made beside the refusal. The
-            // refused row's `ExceptionMessage` is EMPTY because that is what the called service
-            // worded: Parameter Store's `ParameterNotFound` answer carries a code and no
-            // message, and the member reports the message that service sent rather than one
-            // composed here.
-            let expected_details = if failure_type == "Action" {
-                json!({
-                    "VerificationErrorMessage": [reported],
-                    "ExceptionMessage": [""],
-                    "ServiceName": ["ssm"],
-                    "APIName": ["GetParameter"],
-                    "StatusCode": ["400"],
-                })
-            } else {
-                json!({"VerificationErrorMessage": [reported]})
-            };
+            // What the call came to is the ONE detail reported, for the refused row as much as
+            // for the mismatched one: the refusal the called service worded (Parameter Store's
+            // `ParameterNotFound` answer carries a code and no message, so the rendering ends
+            // at its colon) or the mismatch the step read. Nothing of the call besides it — no
+            // service, operation, status or exception message — accompanies it.
             assert_eq!(
                 confirm["FailureDetails"],
                 json!({
                     "FailureStage": "Invocation",
                     "FailureType": failure_type,
-                    "Details": expected_details,
+                    "Details": {"VerificationErrorMessage": [reported]},
                 }),
                 "case {case:?}: expected the failure classified {failure_type}, got {confirm}"
             );

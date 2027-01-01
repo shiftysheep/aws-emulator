@@ -94,14 +94,13 @@ async fn the_role_is_filed_and_read_under_the_name_aws_assigns_the_service() {
         // duplicate, and the rows are independent services.
         let router = router();
 
-        // The service keeps its role provisioned, so the assigned name resolves
-        // before the account asks for one of its own — while the mechanically
-        // derived name resolves nothing at all.
+        // Before the service provisions it, the assigned name resolves nothing — and
+        // neither does the mechanically derived name, ever.
         let (status, body) = call(&router, "GetRole", &[("RoleName", assigned_name)]).await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: expected GetRole on {assigned_name:?} to answer 200, \
-             got {status}: {body}"
+            status, 404,
+            "case {case:?}: expected GetRole on {assigned_name:?} to answer 404 before the \
+             role is created, got {status}: {body}"
         );
         let derived = mechanically_derived_name(service_principal);
         assert_ne!(

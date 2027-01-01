@@ -734,7 +734,7 @@ mod tests {
             ("small".to_string(), Some(ColumnType::Integer)),
             ("big".to_string(), Some(ColumnType::BigInt)),
             ("rate".to_string(), Some(ColumnType::Double)),
-            ("label".to_string(), Some(ColumnType::VarChar)),
+            ("label".to_string(), Some(ColumnType::UNBOUNDED_VARCHAR)),
         ])
     }
 

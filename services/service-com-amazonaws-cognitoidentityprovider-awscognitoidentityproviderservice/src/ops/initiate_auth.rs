@@ -1330,6 +1330,17 @@ fn decide_password_sign_in(
     // user, which is what keeps the error code from telling a caller whether the
     // password it presented was the right one.
     refuse_unusable_user(user)?;
+    // A user that has never had a password offers this flow nothing to check the
+    // credential it carries against, so the request is refused as the input defect
+    // it is rather than counted as a wrong password
+    // ([`crate::state::PASSWORD_NOT_SET_MESSAGE`]). Asked before the attempt is
+    // judged, so a user owing a first password spends none of its attempts and is
+    // never locked out by a flow it cannot use yet.
+    if user.holds_no_password() {
+        return Err(invalid_parameter(
+            crate::state::PASSWORD_NOT_SET_MESSAGE.to_string(),
+        ));
+    }
     let stored_username = user.username.clone();
     // The stored credential, actually checked, and the attempt COUNTED against
     // this user: a user whose password attempts are spent is locked out, and

@@ -2290,6 +2290,108 @@ async fn a_text_of_everyday_trades_comes_back_with_no_source_word_left() {
     }
 }
 
+/// RULE: a text whose words a reader upstream recovered IMPERFECTLY is still
+/// translated word by word, so the answer is read as the language
+/// `TargetLanguageCode` names — a minority of tokens no lexicon accounts for
+/// stands as it was written and does not move the language the answer is read
+/// as. This is what an OCR -> translate -> detect chain observes: the text a page
+/// reader hands `TranslateText` carries its own mis-readings.
+///
+/// The rows span what the rule generalises over: how many of the line's words
+/// were mis-recognised and where they sit, how long the line is, which language
+/// it is translated into, and whether the source language is declared or
+/// detected.
+#[tokio::test]
+async fn an_imperfectly_read_line_is_still_answered_in_the_target_language() {
+    struct Row {
+        case: &'static str,
+        text: &'static str,
+        source: &'static str,
+        target: &'static str,
+    }
+
+    let rows = [
+        Row {
+            case: "the page line as read, with no mis-recognised word",
+            text: "the parcel arrives on the sixth of august",
+            source: "auto",
+            target: "es",
+        },
+        Row {
+            case: "one mis-recognised word in the middle of the line",
+            text: "the paroel arrives on the sixth of august",
+            source: "auto",
+            target: "es",
+        },
+        Row {
+            case: "one mis-recognised word at the end of the line",
+            text: "the parcel arrives on the sixth of augusb",
+            source: "auto",
+            target: "es",
+        },
+        Row {
+            case: "two mis-recognised words of eight",
+            text: "the paroel arrives on the sixth of augusb",
+            source: "auto",
+            target: "es",
+        },
+        Row {
+            case: "a mis-recognised verb, which no lexicon entry accounts for",
+            text: "the parcel arrlves on the sixth of august",
+            source: "auto",
+            target: "es",
+        },
+        Row {
+            case: "a mis-recognised ordinal",
+            text: "the parcel arrives on the slxth of august",
+            source: "auto",
+            target: "es",
+        },
+        Row {
+            case: "a mis-recognised word with the source language declared",
+            text: "the paroel arrives on the sixth of august",
+            source: "en",
+            target: "es",
+        },
+        Row {
+            case: "a longer line carrying a mis-recognised word",
+            text: "the harbor lights glow at night and the paroel arrives on the sixth of \
+                   august",
+            source: "auto",
+            target: "es",
+        },
+        Row {
+            case: "the same line into Portuguese",
+            text: "the paroel arrives on the sixth of august",
+            source: "auto",
+            target: "pt",
+        },
+        Row {
+            case: "the same line into Italian",
+            text: "the paroel arrives on the sixth of august",
+            source: "auto",
+            target: "it",
+        },
+        Row {
+            case: "the same line into French",
+            text: "the paroel arrives on the sixth of august",
+            source: "auto",
+            target: "fr",
+        },
+    ];
+
+    let router = language_router();
+    for row in &rows {
+        let answer = answered_translation(&router, row.case, row.text, row.source, row.target).await;
+        let read = dominant_language(&router, row.case, &answer).await;
+        assert_eq!(
+            read, row.target,
+            "case {:?}: expected a translation read as {:?}, got {read:?}: {answer:?}",
+            row.case, row.target
+        );
+    }
+}
+
 /// RULE: the rule holds in both directions of a pair, so a text answered in the
 /// target language is read back into English — and what comes back carries the
 /// content words the English text was written with rather than the intermediate.
@@ -2319,4 +2421,396 @@ async fn a_translation_read_back_recovers_the_english_it_was_made_from() {
             "case {case:?}: the back translation is read as English, got {read:?}: {back:?}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// The customer managed key a terminology is kept under
+// ---------------------------------------------------------------------------
+//
+// `ImportTerminology` takes an `EncryptionKey`, "the encryption key used to
+// encrypt this object" (`smithy_query shape=EncryptionKey`), so these cases
+// mount AWS KMS — where that key lives — and the object store — where the files
+// sealed under it are kept — beside this service on ONE engine, exactly as the
+// production router builds them. The key is created, disabled and re-enabled
+// through KMS's own operations rather than assumed into being.
+
+/// The `X-Amz-Target` prefix AWS KMS routes on (its service shape is
+/// `TrentService`).
+const KMS_TARGET_PREFIX: &str = "TrentService";
+
+/// The header a read of an object reports its server-side encryption in
+/// (`HeadObjectOutput$ServerSideEncryption`).
+const SSE_HEADER: &str = "x-amz-server-side-encryption";
+
+/// The header a read reports the KMS key an SSE-KMS object is sealed under in
+/// (`HeadObjectOutput$SSEKMSKeyId`).
+const SSE_KEY_HEADER: &str = "x-amz-server-side-encryption-aws-kms-key-id";
+
+/// Server-side encryption with KMS keys, as `ServerSideEncryption` names it.
+const SSE_KMS: &str = "aws:kms";
+
+/// How long a poll keeps looking before it gives up. Generous on purpose: it
+/// only bounds a wait that would otherwise never end, so neither a slow nor a
+/// loaded host decides the outcome.
+const GRANT_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long a poll waits between two looks.
+const GRANT_INTERVAL: Duration = Duration::from_millis(10);
+
+/// This service, AWS KMS and the object store over ONE shared engine.
+fn key_router() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.set_url_base(EndpointUrl::parse(LOCATION_URL_BASE).expect("a usable endpoint"));
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+        Arc::clone(&engine),
+    ));
+    router.register_service(service_com_amazonaws_kms_trentservice::EmulatedService::new(
+        engine,
+    ));
+    router
+}
+
+/// One AWS KMS call, answered with its status and body.
+async fn kms_call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
+    let payload = Bytes::from(serde_json::to_vec(body).expect("the request body serializes"));
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20240101/{REGION}/kms/aws4_request, \
+                 SignedHeaders=host;x-amz-target, Signature=0000"
+            ),
+        )
+        .header("host", format!("kms.{REGION}.amazonaws.com"))
+        .header("content-type", "application/x-amz-json-1.1")
+        .header("x-amz-target", format!("{KMS_TARGET_PREFIX}.{operation}"))
+        .body(payload)
+        .expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let parsed = if response.body().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(response.body()).unwrap_or(Value::Null)
+    };
+    (status, parsed)
+}
+
+/// One AWS KMS call that must succeed.
+async fn kms_ok(router: &MultiServiceRouter, operation: &str, body: &Value, case: &str) -> Value {
+    let (status, parsed) = kms_call(router, operation, body).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected kms:{operation} to answer 200, got {status} {parsed}"
+    );
+    parsed
+}
+
+/// A customer managed key of this account, as `(key id, key ARN)`.
+async fn customer_key(router: &MultiServiceRouter, case: &str) -> (String, String) {
+    let created = kms_ok(router, "CreateKey", &json!({}), case).await;
+    (
+        string_at(&created, "/KeyMetadata/KeyId"),
+        string_at(&created, "/KeyMetadata/Arn"),
+    )
+}
+
+/// The `KeyState` KMS reports for `key_id` right now.
+async fn key_state(router: &MultiServiceRouter, case: &str, key_id: &str) -> String {
+    let described = kms_ok(router, "DescribeKey", &json!({"KeyId": key_id}), case).await;
+    string_at(&described, "/KeyMetadata/KeyState")
+}
+
+/// The grants KMS holds on `key_id` whose `SourceArn` constraint names
+/// `resource_arn`.
+async fn grants_for(
+    router: &MultiServiceRouter,
+    case: &str,
+    key_id: &str,
+    resource_arn: &str,
+) -> Vec<Value> {
+    let listed = kms_ok(router, "ListGrants", &json!({"KeyId": key_id}), case).await;
+    listed["Grants"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|grant| string_at(grant, "/Constraints/SourceArn") == resource_arn)
+        .collect()
+}
+
+/// Look again until the grants `key_id` holds for `resource_arn` satisfy
+/// `settled`, and answer them then.
+///
+/// The CONDITION is waited for rather than a span of wall clock: the deadline is
+/// generous and only bounds a wait that would never end.
+async fn grants_until(
+    router: &MultiServiceRouter,
+    case: &str,
+    key_id: &str,
+    resource_arn: &str,
+    expectation: &str,
+    settled: impl Fn(&[Value]) -> bool,
+) -> Vec<Value> {
+    let since = std::time::Instant::now();
+    loop {
+        let found = grants_for(router, case, key_id, resource_arn).await;
+        if settled(&found) {
+            return found;
+        }
+        assert!(
+            since.elapsed() < GRANT_DEADLINE,
+            "case {case:?}: kms:ListGrants never reported {expectation} for {resource_arn}; it \
+             last reported {found:?}"
+        );
+        tokio::time::sleep(GRANT_INTERVAL).await;
+    }
+}
+
+/// What `HeadObject` reports about one object of the terminology bucket: the
+/// status, the encryption algorithm and the key it is sealed under.
+async fn head_encryption(
+    router: &MultiServiceRouter,
+    key: &str,
+) -> (u16, Option<String>, Option<String>) {
+    let bucket = location_bucket();
+    let request = http::Request::builder()
+        .method("HEAD")
+        .uri(format!("https://s3.{REGION}.amazonaws.com/{bucket}/{key}"))
+        .header("host", format!("s3.{REGION}.amazonaws.com"))
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20240101/{REGION}/s3/aws4_request, \
+                 SignedHeaders=host, Signature=0000"
+            ),
+        )
+        .body(Bytes::new())
+        .expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(ToString::to_string)
+    };
+    (
+        response.status().as_u16(),
+        header(SSE_HEADER),
+        header(SSE_KEY_HEADER),
+    )
+}
+
+/// One row of the import-key table: what is done to the key before the import,
+/// the `KeyState` KMS then reports it in, and whether the import goes through.
+struct ImportKeyCase {
+    name: &'static str,
+    /// The KMS operations that move the key out of `Enabled`, in order.
+    moves: &'static [&'static str],
+    /// The `KeyState` KMS must report the key in once those moves are made —
+    /// the values of that service's own `KeyState` enum
+    /// (`smithy_query(query="shape",shape="KeyState",
+    /// model_path="services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json")`).
+    expected_state: &'static str,
+}
+
+/// The rows: every way a key of this account can be one KMS will not take a
+/// grant on, which is what an import under it is judged by.
+const IMPORT_KEY_CASES: &[ImportKeyCase] = &[
+    ImportKeyCase {
+        name: "a key its owner turned off",
+        moves: &["DisableKey"],
+        expected_state: "Disabled",
+    },
+    ImportKeyCase {
+        name: "a key whose deletion is scheduled",
+        moves: &["ScheduleKeyDeletion"],
+        expected_state: "PendingDeletion",
+    },
+];
+
+/// RULE: an import whose `EncryptionKey` names a key AWS KMS will not take a
+/// grant on — a key in any state that admits no cryptographic use, and a key
+/// this account does not hold — is refused with
+/// `InvalidParameterValueException` naming that key, and no terminology is
+/// created; the identical import under a key KMS does grant on is accepted.
+///
+/// The rows differ along WHY KMS refuses the grant, which is what the rule
+/// generalises over rather than any one key state.
+#[tokio::test]
+async fn an_import_under_a_key_kms_will_not_grant_on_is_refused_and_creates_nothing() {
+    let router = key_router();
+
+    for (index, case) in IMPORT_KEY_CASES.iter().enumerate() {
+        let name = case.name;
+        let (key_id, key_arn) = customer_key(&router, name).await;
+        for operation in case.moves {
+            let body = if *operation == "ScheduleKeyDeletion" {
+                json!({"KeyId": key_id, "PendingWindowInDays": 7})
+            } else {
+                json!({"KeyId": key_id})
+            };
+            kms_ok(&router, operation, &body, name).await;
+        }
+        let state = key_state(&router, name, &key_id).await;
+        assert_eq!(
+            state, case.expected_state,
+            "case {name:?}: expected KMS to report the KeyState {:?}, got {state:?}",
+            case.expected_state
+        );
+
+        let terminology = format!("unusable-key-{index}");
+        let mut body = import_body(&terminology, EN_FR_CSV, "CSV", None);
+        body["EncryptionKey"] = json!({"Type": "KMS", "Id": key_arn});
+        let (status, refused) = call(&router, "ImportTerminology", &body).await;
+        assert_eq!(
+            status, 400,
+            "case {name:?}: expected HTTP 400, got {status} {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "InvalidParameterValueException",
+            "case {name:?}: got {refused}"
+        );
+        assert_eq!(
+            message(&refused),
+            format!("Unable to create Grant for the KMS key {key_arn}"),
+            "case {name:?}: got {refused}"
+        );
+
+        // Nothing was created: the read of the name the import asked for
+        // answers as it does for a name no import ever stored.
+        let (status, read) = call(&router, "GetTerminology", &json!({"Name": terminology})).await;
+        assert_eq!(
+            status, 400,
+            "case {name:?}: expected the terminology not to exist, got {status} {read}"
+        );
+        assert_eq!(
+            error_code(&read),
+            "ResourceNotFoundException",
+            "case {name:?}: got {read}"
+        );
+    }
+
+    // The same refusal for a key identifier of the right form that names no key
+    // of this account at all: there is no key to take a grant on either.
+    let case = "a key this account does not hold";
+    let absent_key =
+        format!("arn:aws:kms:{REGION}:{ACCOUNT}:key/1234abcd-12ab-34cd-56ef-1234567890ab");
+    let mut body = import_body("absent-key-terms", EN_FR_CSV, "CSV", None);
+    body["EncryptionKey"] = json!({"Type": "KMS", "Id": absent_key});
+    let (status, refused) = call(&router, "ImportTerminology", &body).await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected HTTP 400, got {status} {refused}"
+    );
+    assert_eq!(
+        error_code(&refused),
+        "InvalidParameterValueException",
+        "case {case:?}: got {refused}"
+    );
+    assert_eq!(
+        message(&refused),
+        format!("Unable to create Grant for the KMS key {absent_key}"),
+        "case {case:?}: got {refused}"
+    );
+    let (status, read) = call(
+        &router,
+        "GetTerminology",
+        &json!({"Name": "absent-key-terms"}),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected the terminology not to exist, got {status} {read}"
+    );
+    assert_eq!(
+        error_code(&read),
+        "ResourceNotFoundException",
+        "case {case:?}: got {read}"
+    );
+
+    // The control: the identical import under a key KMS does grant on goes
+    // through and reports that key back.
+    let case = "a key KMS takes a grant on";
+    let (_, usable_arn) = customer_key(&router, case).await;
+    let mut body = import_body("usable-key-terms", EN_FR_CSV, "CSV", None);
+    body["EncryptionKey"] = json!({"Type": "KMS", "Id": usable_arn});
+    let accepted = location_ok(&router, "ImportTerminology", &body, case).await;
+    assert_eq!(
+        accepted.pointer("/TerminologyProperties/EncryptionKey").cloned(),
+        Some(json!({"Type": "KMS", "Id": usable_arn})),
+        "case {case:?}: expected the import to report the key it was given, got {accepted}"
+    );
+}
+
+/// RULE: a terminology imported under a customer managed key holds this
+/// service's grant on that key while it exists — and every file the import
+/// stored for it is sealed under that key — so deleting the resource retires
+/// the grant again.
+///
+/// The files are asserted over every format a read of the resource may be
+/// asked for, which is what the rule generalises over.
+#[tokio::test]
+async fn an_imported_terminologys_files_are_sealed_under_its_customer_key() {
+    let case = "a terminology under a customer managed key";
+    let router = key_router();
+    let (key_id, key_arn) = customer_key(&router, case).await;
+
+    let name = "sealed-terms";
+    let mut body = import_body(name, EN_FR_CSV, "CSV", None);
+    body["EncryptionKey"] = json!({"Type": "KMS", "Id": key_arn});
+    let imported = location_ok(&router, "ImportTerminology", &body, case).await;
+    let arn = string_at(&imported, "/TerminologyProperties/Arn");
+    assert_eq!(
+        arn,
+        expected_arn(name, EN_FR_CSV),
+        "case {case:?}: expected the resource's own ARN, got {imported}"
+    );
+
+    // The authorization the resource holds on the key is a real grant of KMS's,
+    // confined to this resource.
+    let held = grants_until(&router, case, &key_id, &arn, "one grant", |found| {
+        found.len() == 1
+    })
+    .await;
+    assert_eq!(
+        string_at(&held[0], "/Constraints/SourceArn"),
+        arn,
+        "case {case:?}: expected the grant to be confined to the resource, got {held:?}"
+    );
+
+    // Every file the import stored for the resource is sealed under the key.
+    for format in TERMINOLOGY_FORMATS {
+        let object = format!("{name}/{name}.{}", format.to_lowercase());
+        let (status, algorithm, sealed_with) = head_encryption(&router, &object).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HeadObject {object} to answer 200, got {status}"
+        );
+        assert_eq!(
+            algorithm.as_deref(),
+            Some(SSE_KMS),
+            "case {case:?}: expected {object} to report {SSE_KMS:?}, got {algorithm:?}"
+        );
+        assert_eq!(
+            sealed_with.as_deref(),
+            Some(key_arn.as_str()),
+            "case {case:?}: expected {object} to be sealed under {key_arn}, got {sealed_with:?}"
+        );
+    }
+
+    // The resource is gone, so nothing of it holds permission on the key.
+    location_ok(&router, "DeleteTerminology", &json!({"Name": name}), case).await;
+    let left = grants_until(&router, case, &key_id, &arn, "no grant", <[Value]>::is_empty).await;
+    assert!(
+        left.is_empty(),
+        "case {case:?}: expected the grant to be retired, got {left:?}"
+    );
 }

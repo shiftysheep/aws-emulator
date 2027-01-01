@@ -70,10 +70,15 @@ fn value_clause(member: &str, requirement: &str) -> String {
 
 /// The clause a map at `member` holding a key outside its key shape's constraints is refused
 /// with: the whole requirement set a key has to satisfy, with the expression as this service
-/// publishes it (its whole-value anchors dropped) and no value at all.
-fn map_key_clause(member: &str) -> String {
+/// publishes it (its whole-value anchors dropped), and the MAP that member held where a
+/// response document can carry its rendering.
+fn map_key_clause(member: &str, quoted: Option<&str>) -> String {
+    let value = match quoted {
+        Some(map) => format!("Value '{map}' at"),
+        None => "Value at".to_string(),
+    };
     format!(
-        "1 validation error detected: Value at '{member}' failed to satisfy constraint: Map \
+        "1 validation error detected: {value} '{member}' failed to satisfy constraint: Map \
          keys must satisfy constraint: [Member must have length less than or equal to 255, \
          Member must have length greater than or equal to 1, Member must satisfy regular \
          expression pattern: \
@@ -168,16 +173,32 @@ async fn a_map_key_outside_its_key_shape_is_refused_at_the_map_member() {
 
     let over_long = "k".repeat(MAX_MAP_KEY + 1);
     // The keys no key shape of this model admits: past the length maximum, below its minimum,
-    // and outside the character class the expression writes.
+    // and outside the character class the expression writes — one a response document carries
+    // and one it does not, which is what decides whether the clause quotes the map.
     let outside: Vec<(&str, String)> = vec![
         ("one character past the maximum", over_long.clone()),
         ("far past the maximum", "k".repeat(4_096)),
         ("a key of no characters at all", String::new()),
         (
+            "a key holding the newline the class excludes",
+            "note\nkey".to_string(),
+        ),
+        (
             "a key holding a control character the class excludes",
             "note\u{1}key".to_string(),
         ),
     ];
+
+    /// What a clause quotes of the map one key sat in: its rendering, and nothing where a
+    /// response document cannot carry it (a control character other than the tab, the newline
+    /// and the carriage return).
+    fn quoted(key: &str) -> Option<String> {
+        let rendered = format!("{{{key}=a value}}");
+        (!rendered
+            .chars()
+            .any(|character| character.is_control() && !matches!(character, '\t' | '\n' | '\r')))
+        .then_some(rendered)
+    }
 
     // (case, the operation, the request the key is written into, the member a clause names)
     for (outside_case, key) in &outside {
@@ -215,7 +236,7 @@ async fn a_map_key_outside_its_key_shape_is_refused_at_the_map_member() {
                         ],
                     },
                 }),
-                "engineConfiguration.classifications.2.properties",
+                "engineConfiguration.classifications.2.member.properties",
             ),
             (
                 "a session start's additional configs",
@@ -277,7 +298,7 @@ async fn a_map_key_outside_its_key_shape_is_refused_at_the_map_member() {
                 status,
                 &refused,
                 ERROR_CODE_INVALID_INPUT,
-                &map_key_clause(member),
+                &map_key_clause(member, quoted(key).as_deref()),
             );
         }
     }

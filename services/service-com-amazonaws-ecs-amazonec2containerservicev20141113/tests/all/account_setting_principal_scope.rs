@@ -6,11 +6,13 @@
 //!
 //! THE RULE UNDER TEST: "In order to use this parameter, you must be the root user, or the
 //! principal" (`ListAccountSettings$principalArn`, and the same sentence on the write and the
-//! disable). A request made with the ACCOUNT's own credential speaks for the account rather
-//! than for one principal of it, so it reaches every principal's settings; a request signed
-//! with the credential of ONE principal — an IAM user's own access key — reaches that
-//! principal's settings and no other, and naming another is refused
-//! `InvalidParameterException` with the one sentence Amazon ECS states for it.
+//! disable). A request reaches the settings of the one principal its credential speaks for — an
+//! IAM user's own access key speaks for that user — and naming ANY other principal of the
+//! account is refused `InvalidParameterException` with the one sentence Amazon ECS states for
+//! it, unless the principal the credential speaks for IS the account's root user. What a policy
+//! permits is a different question: the credential this emulator publishes carries no identity
+//! policy at all and still speaks for one IAM user of the account, so it reaches that user's
+//! settings and no other's.
 //!
 //! The user and its access key are made the way a client makes them (`iam:CreateUser`,
 //! `iam:CreateAccessKey` over the wire against the same shared engine), so the principal the
@@ -19,18 +21,21 @@
 //!
 //! The rows span what the rule generalises over: the operation (the read, the write and the
 //! disable), the principal named (the caller's own, the account's root user, another user, a
-//! role) and the credential the call is signed with (one principal's own key, the account's
-//! published key).
+//! role) and the credential the call is signed with (an IAM user's own key, the key this
+//! emulator publishes).
 
 use serde_json::{json, Value};
 
 use crate::ecs_wire::{iam, xml_element, ACCOUNT};
 use crate::mutating_request_authorization::{ecs_as, emulator};
 
-/// The access key id of the account's own published credential — the key every other suite of
-/// this crate signs with, which neither STS nor IAM holds a record for: the position AWS
-/// account root credentials are in.
+/// The access key id of the credential this emulator publishes — the key every other suite of
+/// this crate signs with, which neither STS nor IAM holds a record for: it speaks for the one
+/// IAM user `sts:GetCallerIdentity` reports for it.
 const ACCOUNT_KEY: &str = "AKIDECSTEST";
+
+/// The principal that key speaks for: the IAM user this emulator authenticates it as.
+const EMULATOR_PRINCIPAL: &str = "emulator";
 
 /// The one sentence an account-setting call that names a principal its caller may not use is
 /// refused with.
@@ -116,8 +121,7 @@ fn refusal_of(answered: &Value, case: &str) -> (String, String) {
 }
 
 #[tokio::test]
-async fn a_caller_reaches_its_own_principals_settings_and_the_account_credential_reaches_every_one()
-{
+async fn a_caller_reaches_its_own_principals_settings_and_no_other_principals() {
     let router = emulator();
     let case = "a principal's own credential";
     let caller_name = "settings-owner";
@@ -239,8 +243,22 @@ async fn a_caller_reaches_its_own_principals_settings_and_the_account_credential
         "case {case:?}: a refused write must store nothing, got {status} with {after}"
     );
 
-    // The ACCOUNT's own credential reaches those same principals, because it speaks for the
-    // account rather than for one principal of it.
+    // The credential this emulator publishes speaks for ONE principal too — the IAM user
+    // `sts:GetCallerIdentity` reports for it — so it reaches that user's settings and is
+    // refused every other principal of the account, exactly as the user above is: carrying no
+    // identity policy is not being the root user.
+    let case = "the credential this emulator publishes";
+    let (status, mine) = ecs_as(
+        &router,
+        ACCOUNT_KEY,
+        "ListAccountSettings",
+        json!({ "principalArn": user_arn(EMULATOR_PRINCIPAL), "effectiveSettings": true }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: it must reach the principal it speaks for, got {status} with {mine}"
+    );
     for (row, principal_arn) in [
         ("the root user", format!("arn:aws:iam::{ACCOUNT}:root")),
         ("another user", user_arn("settings-outsider")),
@@ -254,8 +272,12 @@ async fn a_caller_reaches_its_own_principals_settings_and_the_account_credential
         )
         .await;
         assert_eq!(
-            status, 200,
-            "case {row:?}: the account's own credential must reach {principal_arn}, got \
+            (status, refusal_of(&answered, row)),
+            (
+                400,
+                (INVALID_PARAMETER.to_string(), ROOT_ONLY_MESSAGE.to_string())
+            ),
+            "case {row:?}: expected {principal_arn} to be refused this caller too, got \
              {status} with {answered}"
         );
     }

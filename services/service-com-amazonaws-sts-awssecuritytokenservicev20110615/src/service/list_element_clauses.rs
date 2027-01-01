@@ -29,7 +29,8 @@
 //! this service's own is the error code those clauses travel under
 //! ([`crate::scaffolded::VALIDATION_ERROR_CODE`]), the `@pattern` rendering its recordings
 //! show (the expression without the anchor pair a whole-value pattern wraps it in,
-//! [`::service_common::validation::unanchored`]), the members whose value it withholds
+//! [`::service_common::validation::unanchored`]), the ORDER an enumerated type's value set is
+//! listed in ([`super::stated_enum_value_sets`]), the members whose value it withholds
 //! ([`super::sensitive_members`]) and the one member whose own clause form it states
 //! ([`super::modelled_form_refusals`]).
 //!
@@ -75,10 +76,18 @@ pub(crate) fn stated(
     // Whatever a clause quotes — the value one violation is about, or the collection a
     // grouped clause states — is quoted as TEXT: a character with no rendering is stated as
     // the replacement character, the one decision [`super::quoted_value_text`] owns, asked
-    // here so both of this service's refusal paths state one value the same way.
+    // here so both of this service's refusal paths state one value the same way. And where the
+    // clause lists an enumerated type's value SET, it is listed in the order this service
+    // states that set in ([`super::stated_enum_value_sets`]) — here for the same reason, so
+    // neither refusal path can list one type's values differently from the other.
     let quoted: Vec<Violation> = violations
         .iter()
-        .cloned()
+        .map(|violation| {
+            ::service_common::validation_message::in_stated_enum_order(
+                violation,
+                super::stated_enum_value_sets::STATED_ENUM_VALUE_SETS,
+            )
+        })
         .map(|violation| Violation {
             value: violation.value.map(super::quoted_value_text::renderable),
             ..violation

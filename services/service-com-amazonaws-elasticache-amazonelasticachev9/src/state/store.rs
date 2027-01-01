@@ -221,13 +221,13 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
             announced_base: new.announced_base,
             dns_label,
             endpoint_address,
+            // The port the ENGINE accepts connections on, which every endpoint of this cluster
+            // publishes and which the socket's own port never replaces: see
+            // [`CacheClusterRecord::endpoint_port`].
             endpoint_port: new.port,
             // The node list a client has not read yet is at its first version; every change to
             // which nodes the cluster holds raises it ([`CacheClusterRecord::config_version`]).
             config_version: 1,
-            // The port the ENGINE accepts connections on, which the socket's own port never
-            // replaces: see [`CacheClusterRecord::engine_port`].
-            engine_port: new.port,
             availability_zones: new.availability_zones,
             az_mode: new.az_mode,
             preferred_maintenance_window: new.preferred_maintenance_window,

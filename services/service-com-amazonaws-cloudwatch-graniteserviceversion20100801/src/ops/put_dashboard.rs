@@ -370,6 +370,113 @@ fn should_be(json_type: &str) -> String {
     format!("Should be {json_type}")
 }
 
+/// The schema's words for a value below the smallest one it admits, and for one above the
+/// largest.
+fn at_least(bound: i32) -> String {
+    format!("Should be >= {bound}")
+}
+
+/// See [`at_least`].
+fn at_most(bound: i32) -> String {
+    format!("Should be <= {bound}")
+}
+
+/// How many COLUMNS one dashboard's grid is wide, from the dashboard body structure AWS
+/// documents (the "Dashboard Body Structure and Syntax" reference
+/// `PutDashboardInput$DashboardBody` points at): a widget's position and size are stated in
+/// grid units of that grid, so the whole of a widget's width lives inside these columns and the
+/// leftmost column a widget can start in is the last one of them.
+pub const DASHBOARD_GRID_COLUMNS: i32 = 24;
+
+/// The most grid units TALL one widget may be, from that same reference.
+pub const MAX_WIDGET_HEIGHT: i32 = 1_000;
+
+/// One member of a widget that places or sizes it on the dashboard grid, with the bounds that
+/// reference publishes for it.
+#[derive(Debug)]
+struct GridMember {
+    /// The member, as a widget object spells it.
+    member: &'static str,
+    /// The smallest value admitted: a widget sits at a column and row counted from zero, and
+    /// one of less than a single grid unit of width or height renders nothing.
+    minimum: i32,
+    /// The largest, where the grid bounds the member: the grid's WIDTH is published as 24
+    /// columns, which bounds both a widget's column and its width, and a widget's own height
+    /// is published with a maximum of its own.
+    ///
+    /// `y` carries NONE. How far down the grid a widget sits follows from the widgets stacked
+    /// above it — a dashboard holds hundreds of them — and no ceiling on it is stated where
+    /// the width and the height bounds above are read from, so none is enforced rather than
+    /// one being invented: a document this catalog cannot judge is left to the rest of the
+    /// walk, exactly as a widget kind the body structure does not define is
+    /// ([`widget_warnings`]).
+    maximum: Option<i32>,
+}
+
+/// Every grid member of a widget, in the order the body structure lists them.
+const GRID_MEMBERS: &[GridMember] = &[
+    GridMember {
+        member: "x",
+        minimum: 0,
+        maximum: Some(DASHBOARD_GRID_COLUMNS - 1),
+    },
+    GridMember {
+        member: "y",
+        minimum: 0,
+        maximum: None,
+    },
+    GridMember {
+        member: "width",
+        minimum: 1,
+        maximum: Some(DASHBOARD_GRID_COLUMNS),
+    },
+    GridMember {
+        member: "height",
+        minimum: 1,
+        maximum: Some(MAX_WIDGET_HEIGHT),
+    },
+];
+
+/// Every problem the grid states about where the widget at `index` sits and how big it is,
+/// appended to `problems`.
+///
+/// A grid member a widget does not declare is one the service lays out for it ("the default is
+/// 6" for a widget's size), so only a DECLARED value is judged. A declared value that is no
+/// whole number is no count of grid units at all, and one outside the member's bounds asks for
+/// a widget off the grid — which is why the body carrying it is refused rather than stored and
+/// rendered wrong.
+fn grid_problems(
+    index: usize,
+    members: &::serde_json::Map<String, ::serde_json::Value>,
+    problems: &mut Vec<Problem>,
+) {
+    for bounds in GRID_MEMBERS {
+        let Some(declared) = members.get(bounds.member) else {
+            continue;
+        };
+        let at = widget_path(index, &format!("/{}", bounds.member));
+        // A JSON number with no fractional part is the integer it spells, however it is
+        // written; anything else is no grid unit.
+        let Some(value) = declared
+            .as_f64()
+            .filter(|number| number.fract() == 0.0)
+        else {
+            problems.push(Problem::new(at, should_be("integer")));
+            continue;
+        };
+        if value < f64::from(bounds.minimum) {
+            problems.push(Problem::new(at, at_least(bounds.minimum)));
+            continue;
+        }
+        if let Some(maximum) = bounds
+            .maximum
+            .filter(|maximum| value > f64::from(*maximum))
+        {
+            problems.push(Problem::new(at, at_most(maximum)));
+        }
+    }
+}
+
 /// The member each widget type's `properties` must carry, from the dashboard body structure
 /// AWS documents for that type (the "Dashboard Body Structure and Syntax" reference
 /// `PutDashboardInput$DashboardBody` points at): a text widget renders `markdown`, an alarm
@@ -483,11 +590,11 @@ fn widget_problems(document: &::serde_json::Value) -> Vec<Problem> {
 
 /// Every problem of the one widget at `at`, appended to `problems`.
 ///
-/// A widget declares the kind of widget it is (`type`) and the configuration of that kind
-/// (`properties`), and what `properties` must carry follows from the `type`
-/// ([`DEFINING_PROPERTY`], [`metric_property_problems`]). A widget whose type is missing is
-/// reported for that, and its properties are then checked against no type's rule — there is
-/// none to apply.
+/// A widget declares the kind of widget it is (`type`), where it sits on the dashboard grid and
+/// how big it is ([`GRID_MEMBERS`]), and the configuration of its kind (`properties`) — and
+/// what `properties` must carry follows from the `type` ([`DEFINING_PROPERTY`],
+/// [`metric_property_problems`]). A widget whose type is missing is reported for that, and its
+/// properties are then checked against no type's rule — there is none to apply.
 fn widget_problems_at(index: usize, widget: &::serde_json::Value, problems: &mut Vec<Problem>) {
     let Some(members) = widget.as_object() else {
         problems.push(Problem::new(widget_path(index, ""), should_be("object")));
@@ -507,6 +614,9 @@ fn widget_problems_at(index: usize, widget: &::serde_json::Value, problems: &mut
             None
         }
     };
+    // The grid holds EVERY kind of widget, so where one sits and how big it is is judged
+    // whatever its type says and whether or not its properties are sound.
+    grid_problems(index, members, problems);
     let Some(properties) = members.get("properties") else {
         problems.push(Problem::new(widget_path(index, ""), missing("properties")));
         return;

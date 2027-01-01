@@ -1,38 +1,121 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHAT the `x-amzn-errortype` response header of this signaling endpoint carries, and what it
-//! does NOT.
+//! WHAT the `x-amzn-errortype` response header of this signaling endpoint carries, for each
+//! layer that answers a failure.
 //!
-//! A `restJson1` client resolves a failure's error SHAPE from that header, and `restJson1`
-//! defines its value as the shape's bare NAME — no namespace before it and no locator suffix
-//! after it:
+//! A `restJson1` client resolves a failure's error SHAPE from that header, and the value it
+//! reads it off is not the same at both layers of this endpoint:
 //!
-//! ```text
-//! HTTP/1.1 400 Bad Request
-//! x-amzn-errortype: InvalidArgumentException
+//! * a modelled error one of the OPERATIONS answers — a `ChannelARN` the service cannot parse,
+//!   a channel the registry does not hold — names its shape by the BARE name, with no
+//!   namespace before it and no locator suffix after it, which is the value `restJson1`
+//!   defines for the header and what the framework's renderers write:
 //!
-//! {"message":"Invalid request body"}
-//! ```
+//!   ```text
+//!   HTTP/1.1 404 Not Found
+//!   x-amzn-errortype: ResourceNotFoundException
 //!
-//! That is what the framework's renderers write at every layer of this endpoint — an
-//! operation's modelled error, the shared validator's refusal of a body
-//! ([`super::body_rejection`]), this service's wording for a refusal the framework raised
-//! ([`super::EmulatedService::override_refusal`]), a routing failure, and a transport failure
-//! detected up front — and this crate appends nothing to it and rewrites it at no layer.
+//!   {"Message":"demo-channel channel does not exist !"}
+//!   ```
 //!
-//! This is written down because the question has been asked of this service and the model
-//! states no serialized form for the header at all: a replay of this endpoint's recorded
-//! refusals reports the header's recorded value only as a SHAPE, never as a value, so anything
-//! appended to the name here would be an invented wire fact rather than an emulated one — and
-//! a client that reads the header verbatim to classify the failure (a non-SDK HTTP client, a
-//! proxy, a log-based alarm, SDK code comparing the header to an expected code) would match it
-//! against no modelled error and handle a precisely-classifiable refusal as an unknown fault.
+//! * a body the VALIDATOR AHEAD of the operations refuses — a member outside its modelled
+//!   `@length`, a value outside an enumerated type's value set ([`super::body_rejection`]) —
+//!   names the same modelled shape by the name QUALIFIED with the API namespace this
+//!   endpoint's own wire declares its shapes under ([`API_NAMESPACE`]), which is the value
+//!   recorded behaviour shows a client reading off that header for this class:
+//!
+//!   ```text
+//!   HTTP/1.1 400 Bad Request
+//!   x-amzn-errortype: com.amazon.kinesis.video.v20170930.InvalidArgumentException
+//!
+//!   {"message":"Invalid request body"}
+//!   ```
+//!
+//! RULE: the identity is the SAME either way — the shape this model declares for the class
+//! ([`super::error_type_locator`] owns which that is for each layer) — and only the FORM
+//! differs, by the layer that answered: the operations' own errors bare, the refusal raised
+//! before any operation ran qualified. That matters because a client branching on the code it
+//! reads off this header (a non-SDK HTTP client, a proxy, a log-based alarm, SDK code
+//! comparing `Error.Code`) matches the whole value: a bare name where the recording carries
+//! the qualified one falls into that client's default branch, and the qualified one where the
+//! recording carries a bare name does the same.
+//!
+//! The namespace is NOT a Smithy namespace and not a shape id: it is the Coral API namespace
+//! the service's own wire announces, so it is written out here rather than derived from the
+//! model's `com.amazonaws.kinesisvideosignaling` namespace, which the recorded value does not
+//! carry.
 //!
 //! A success names no shape, so it carries no such header at all: the header belongs to the
 //! RESPONSE and to no modelled shape, so no handler of this service sets it.
-//!
-//! WHICH error the header names is therefore the one question about it this crate answers, and
-//! [`super::error_type_locator`] is where it is answered: the layer that RAISED the failure
-//! owns the identity named there. Nothing about the header is decided in this module; it is the
-//! signpost to the one that decides it, so a reader who comes here for the question finds where
-//! it is answered.
+
+/// The API namespace this endpoint's wire qualifies an error shape with, for the layer that
+/// qualifies one (see the module docs): the Kinesis Video API namespace and its version,
+/// which is not this model's Smithy namespace.
+pub const API_NAMESPACE: &str = "com.amazon.kinesis.video.v20170930";
+
+/// The separator between that namespace and the shape's own name.
+const NAMESPACE_SEPARATOR: char = '.';
+
+/// `shape` qualified with [`API_NAMESPACE`] — the value the layer AHEAD of this endpoint's
+/// operations names a refused body's shape by.
+#[must_use]
+pub fn qualified(shape: &str) -> String {
+    format!("{API_NAMESPACE}{NAMESPACE_SEPARATOR}{shape}")
+}
+
+/// The bare SHAPE name a value of this header carries: the name with [`API_NAMESPACE`]
+/// stripped, if it carried it, and otherwise the value itself.
+///
+/// The reading half of [`qualified`], so a reader of a failure this endpoint answered — a
+/// test pinning the wire, a caller telling one refusal from another — resolves the modelled
+/// shape whichever layer answered and whichever form that layer used.
+#[must_use]
+pub fn shape_named(header_value: &str) -> &str {
+    let named = header_value.trim();
+    named
+        .strip_prefix(API_NAMESPACE)
+        .and_then(|rest| rest.strip_prefix(NAMESPACE_SEPARATOR))
+        .unwrap_or(named)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: a qualified value carries the namespace and the shape's own name, and reading
+    /// it back gives the bare shape — whichever form the value arrived in.
+    #[test]
+    fn a_qualified_name_carries_the_namespace_and_reads_back_as_the_shape() {
+        // The rows span the shapes this model declares for the classes the layer ahead of
+        // the operations and the operations themselves answer
+        // (`smithy_query(query="digest")`: common_errors ClientLimitExceededException,
+        // InvalidArgumentException, NotAuthorizedException, ResourceNotFoundException, plus
+        // the viewer route's InvalidClientException and SessionExpiredException).
+        let shapes = [
+            "InvalidArgumentException",
+            "ResourceNotFoundException",
+            "ClientLimitExceededException",
+            "NotAuthorizedException",
+            "InvalidClientException",
+            "SessionExpiredException",
+        ];
+        for shape in shapes {
+            let qualified = qualified(shape);
+            assert_eq!(
+                qualified,
+                format!("{API_NAMESPACE}.{shape}"),
+                "case {shape:?}: expected the namespace before the shape, got {qualified:?}"
+            );
+            assert_eq!(
+                shape_named(&qualified),
+                shape,
+                "case {shape:?}: a qualified value must read back as the bare shape"
+            );
+            assert_eq!(
+                shape_named(shape),
+                shape,
+                "case {shape:?}: a bare value must read back as itself"
+            );
+        }
+    }
+}

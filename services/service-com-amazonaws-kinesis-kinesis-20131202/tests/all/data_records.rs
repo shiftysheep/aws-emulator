@@ -38,7 +38,7 @@ use service_com_amazonaws_kinesis_kinesis_20131202::state::{
 // data-plane helpers this suite needs are added to it below rather than beside a second
 // copy of it.
 use crate::stream_tags::{
-    call_past_the_rate, error_code, error_message, past_activation, Emulator,
+    call_past_the_rate, error_code, error_message, past_activation, stream_arn, Emulator, REGION,
 };
 
 /// The payloads one table row writes, chosen along what `Record$Data` admits ("The data in
@@ -928,8 +928,10 @@ async fn a_read_or_write_the_rule_does_not_admit_is_refused() {
     // than moving the expectation with it.
     assert_eq!(
         message,
-        "StreamARN names a different stream than the ShardIterator does; the iterator \
-         already identifies the stream its position is in",
+        format!(
+            "Input stream name {stream} doesn't match the inferred name in stream arn \
+             {stream}-not-this-one"
+        ),
         "a StreamARN naming another stream is refused with the sentence that states the rule"
     );
     let (_, message) = emulator
@@ -958,6 +960,113 @@ async fn a_read_or_write_the_rule_does_not_admit_is_refused() {
     assert!(
         page.records.is_empty(),
         "case {case}: expected an empty shard, got {} records",
+        page.records.len()
+    );
+}
+
+/// The longest name a stream can carry
+/// (`smithy_query(query="shape",shape="com.amazonaws.kinesis#StreamName")` -> `length 1..128`).
+const STREAM_NAME_MAX_LENGTH: usize = 128;
+
+/// RULE: a `StreamARN` paired with a member that ALREADY identifies a stream — here the
+/// `ShardIterator` a read continues from — has to name that same stream, and a pair naming
+/// two different streams is refused with the one sentence this service words for a request
+/// that names a stream twice: the stream the other member identifies, and the name the
+/// request's own ARN carries in its `stream/<name>` segment.
+///
+/// The rows differ along what the rule generalises over: whether the ARN names a stream this
+/// account and region hold at all, how its name relates to the iterator's own, and how long
+/// that name is — the recorded case being the first row.
+#[tokio::test]
+async fn a_stream_arn_disagreeing_with_the_iterators_stream_is_refused_by_name() {
+    let emulator = Emulator::new();
+    let case = "iterator-arn-mismatch";
+    let stream = "records-iterator-arn";
+    let arn = emulator.active_stream(case, stream, 1).await;
+    let other = "records-iterator-arn-other";
+    let other_arn = emulator.active_stream(case, other, 1).await;
+    let longest = "l".repeat(STREAM_NAME_MAX_LENGTH);
+    let longest_arn = emulator.active_stream(case, &longest, 1).await;
+    let shard = shard_id(0);
+    let iterator = emulator.horizon_iterator(case, stream, &shard).await;
+
+    // The pair that AGREES is served: the cross-check refuses a disagreement and nothing
+    // else.
+    let page = emulator
+        .get_records(
+            case,
+            &json!({"ShardIterator": &iterator, "StreamARN": &arn}),
+        )
+        .await;
+    assert!(
+        page.records.is_empty(),
+        "case {case}: the iterator paired with its own stream's ARN reads that stream, which \
+         holds no record yet, got {} records",
+        page.records.len()
+    );
+
+    // Each row: the case, the `StreamARN` carried beside the iterator, and the stream NAME
+    // that ARN names.
+    let rows: Vec<(&str, String, String)> = vec![
+        (
+            "another stream of this account and region",
+            other_arn.clone(),
+            other.to_string(),
+        ),
+        (
+            "a stream this account and region hold none of",
+            stream_arn(REGION, "records-iterator-arn-absent"),
+            "records-iterator-arn-absent".to_string(),
+        ),
+        (
+            "a name that extends the iterator's own",
+            format!("{arn}-not-this-one"),
+            format!("{stream}-not-this-one"),
+        ),
+        (
+            "the longest name a stream can carry",
+            longest_arn.clone(),
+            longest.clone(),
+        ),
+    ];
+    for (label, carried, named) in rows {
+        let (code, message) = emulator
+            .refused(
+                label,
+                "GetRecords",
+                &json!({"ShardIterator": &iterator, "StreamARN": carried}),
+            )
+            .await;
+        assert_eq!(
+            code, "InvalidArgumentException",
+            "case {label}: expected InvalidArgumentException, got {code} with message \
+             {message:?}"
+        );
+        // The sentence is pinned as a LITERAL, so changing the wording fails this test
+        // rather than moving the expectation with it.
+        assert_eq!(
+            message,
+            format!(
+                "Input stream name {stream} doesn't match the inferred name in stream arn \
+                 {named}"
+            ),
+            "case {label}: the refusal names the stream the iterator was issued for and the \
+             name the request's ARN carries, got {message:?}"
+        );
+    }
+
+    // The refusals changed nothing: the iterator still reads its own stream, where a record
+    // written after them reads back.
+    emulator
+        .put_record(case, stream, "partition-a", b"after the refusals")
+        .await;
+    let page = emulator
+        .get_records(case, &json!({"ShardIterator": &iterator}))
+        .await;
+    assert_eq!(
+        page.payloads(case),
+        vec![b"after the refusals".to_vec()],
+        "case {case}: the iterator reads the record written to its own stream, got {} records",
         page.records.len()
     );
 }

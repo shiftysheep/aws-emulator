@@ -151,9 +151,11 @@ struct Refusal {
     detail: Option<(&'static str, &'static str)>,
 }
 
-/// RULE: a call that carries no value for a member its operation needs is refused at the
+/// RULE: a call that states no value for a member its operation needs is refused at the
 /// envelope, with the status, the body member and the constant sentence that member earns —
-/// and absent, `null`, an empty list and blank text all state the same nothing.
+/// absent, `null` and blank text stating the same nothing — while a BATCH the call does
+/// state, carrying fewer items than its member's modelled minimum, is refused for breaking
+/// that minimum instead: HTTP 400 with the sentence naming the member and the minimum.
 #[tokio::test]
 async fn a_call_that_carries_no_value_for_a_member_is_refused_at_the_envelope() {
     let router = emulator();
@@ -171,10 +173,22 @@ async fn a_call_that_carries_no_value_for_a_member_is_refused_at_the_envelope() 
         status: 500,
         detail: Some(("message", "Unhandled internal failure")),
     };
+    // `MetricQueryList` is `@length 1..100` and `RawMetricDataList` `@length 1..10`
+    // (smithy_query query="shape" shape="BatchGetMetricsRequest,BatchPutMetricsRequest"), so
+    // a stated batch of neither operation may carry nothing.
+    let no_queries_in_the_batch = Refusal {
+        status: 400,
+        detail: Some(("message", "MetricQueries must contain at least 1 item.")),
+    };
+    let no_points_in_the_batch = Refusal {
+        status: 400,
+        detail: Some(("message", "MetricData must contain at least 1 item.")),
+    };
 
     // case, method, path, body as sent, the refusal it earns. Each member is stated as
     // absent, as null, and as an empty value of its own type, so the answer is keyed to
-    // the member rather than to one spelling of "nothing".
+    // the member and to WHICH of the two facts the request states rather than to one
+    // spelling of "nothing".
     let cases: Vec<(&str, &str, &str, String, Refusal)> = vec![
         (
             "get: no queries member",
@@ -191,11 +205,11 @@ async fn a_call_that_carries_no_value_for_a_member_is_refused_at_the_envelope() 
             no_queries,
         ),
         (
-            "get: no queries at all",
+            "get: a batch carrying no query",
             "POST",
             "/BatchGetMetrics",
             json!({"MetricQueries": []}).to_string(),
-            no_queries,
+            no_queries_in_the_batch,
         ),
         (
             "get: no body at all",
@@ -248,11 +262,11 @@ async fn a_call_that_carries_no_value_for_a_member_is_refused_at_the_envelope() 
             unhandled,
         ),
         (
-            "put: no data points at all",
+            "put: a batch carrying no point",
             "PUT",
             "/BatchPutMetrics",
             json!({"TrialComponentName": "tc-envelope", "MetricData": []}).to_string(),
-            unhandled,
+            no_points_in_the_batch,
         ),
     ];
 
@@ -795,20 +809,21 @@ async fn the_bounds_this_emulator_sets_for_itself_are_enforced() {
         ]}),
     )
     .await;
-    // That name is past the modelled maximum of the member it arrived in, which the READ
-    // side holds a query's own name to as well: the query carrying it is that query's own
-    // `ValidationError` and selects nothing, so no point is addressable under it from either
-    // side (`query_metric_name_constraints.rs` for the whole class of such names).
+    // The READ side holds a query's own name to no bound at all, so the query carrying that
+    // name is answered rather than refused: it selects nothing, because the point was never
+    // stored (`query_metric_name_constraints.rs` for the whole class of such names).
     assert_eq!(
         read.body["MetricQueryResults"][0]["Status"].as_str(),
-        Some("ValidationError"),
-        "a name past the modelled maximum is that query's own ValidationError, got {:?}",
+        Some("Complete"),
+        "a name the store never held selects nothing, got {:?}",
         read.body["MetricQueryResults"][0]
     );
     assert_eq!(
-        read.body["MetricQueryResults"][0]["MetricValues"].as_array(),
-        None,
-        "a failed query carries no MetricValues, got {:?}",
+        read.body["MetricQueryResults"][0]["MetricValues"]
+            .as_array()
+            .map(Vec::len),
+        Some(0),
+        "a query that selected nothing carries two empty lists, got {:?}",
         read.body["MetricQueryResults"][0]
     );
     assert_eq!(

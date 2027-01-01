@@ -91,6 +91,27 @@ impl Comprehend {
         Self::over_engine(Arc::new(engine::InMemoryEngine::new()), false)
     }
 
+    /// The access key id every call of this harness presents unless a case names another
+    /// one: an id no IAM record holds, which is the account's own published credential.
+    pub const DEFAULT_ACCESS_KEY_ID: &'static str = "AKIDEXAMPLE";
+
+    /// A fresh emulator with the IAM service mounted beside Comprehend on the SAME engine,
+    /// as the assembled emulator mounts them, handing that engine back as well.
+    ///
+    /// For a suite about WHO may make a call: the principals and the policy documents such
+    /// a decision is taken on are IAM's own records, written through IAM's own operations
+    /// over this same engine (see `crate::data_access_role_pass_authorization`).
+    pub fn mounting_iam() -> (Self, Arc<engine::InMemoryEngine>) {
+        let engine = Arc::new(engine::InMemoryEngine::new());
+        let mut comprehend = Self::over_engine(Arc::clone(&engine), false);
+        comprehend.router.register_service(
+            service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(
+                Arc::clone(&engine),
+            ),
+        );
+        (comprehend, engine)
+    }
+
     /// A fresh emulator with the S3 service mounted beside Comprehend on the SAME
     /// engine — what the assembled emulator does.
     ///
@@ -129,8 +150,22 @@ impl Comprehend {
     /// Call `operation` with `body`, returning the HTTP status and the parsed JSON
     /// response (`Value::Null` for an empty body).
     pub async fn call(&self, operation: &str, body: &Value) -> (u16, Value) {
+        self.call_as(Self::DEFAULT_ACCESS_KEY_ID, operation, body)
+            .await
+    }
+
+    /// [`Comprehend::call`] presenting `access_key_id` in the SigV4 credential scope, which
+    /// is where a service reads the caller's own access key id from: how a suite drives a
+    /// call as one principal rather than as the account.
+    pub async fn call_as(
+        &self,
+        access_key_id: &str,
+        operation: &str,
+        body: &Value,
+    ) -> (u16, Value) {
         let response = self
-            .framed(
+            .framed_as(
+                access_key_id,
                 JSON_URI,
                 ::bytes::Bytes::from(serde_json::to_vec(body).expect("the request body serializes")),
                 &[
@@ -179,6 +214,18 @@ impl Comprehend {
         body: ::bytes::Bytes,
         headers: &[(&str, &str)],
     ) -> ::http::Response<::bytes::Bytes> {
+        self.framed_as(Self::DEFAULT_ACCESS_KEY_ID, uri, body, headers)
+            .await
+    }
+
+    /// [`Comprehend::framed`] presenting `access_key_id` in the credential scope.
+    pub async fn framed_as(
+        &self,
+        access_key_id: &str,
+        uri: &str,
+        body: ::bytes::Bytes,
+        headers: &[(&str, &str)],
+    ) -> ::http::Response<::bytes::Bytes> {
         let mut request = ::http::Request::builder().method("POST").uri(uri);
         for (name, value) in headers {
             request = request.header(*name, *value);
@@ -189,13 +236,27 @@ impl Comprehend {
             .header(
                 "authorization",
                 format!(
-                    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/comprehend/\
+                    "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{REGION}/comprehend/\
                      aws4_request, SignedHeaders=host, Signature=0123456789abcdef"
                 ),
             )
             .body(body)
             .expect("a well-formed request");
         self.router.dispatch(request).await
+    }
+
+    /// Dispatch one raw request through this emulator's front door, and answer its status
+    /// and body as text.
+    ///
+    /// For a suite that has to drive a service whose wire protocol is not this one's: the
+    /// IAM records a decision about the CALLER is taken on are written through IAM's own
+    /// awsQuery operations (see `crate::data_access_role_pass_authorization`).
+    pub async fn dispatch(&self, request: ::http::Request<::bytes::Bytes>) -> (u16, String) {
+        let response = self.router.dispatch(request).await;
+        (
+            response.status().as_u16(),
+            String::from_utf8_lossy(response.body()).into_owned(),
+        )
     }
 
     /// Send one path-style request to the emulator's S3 front door, returning the

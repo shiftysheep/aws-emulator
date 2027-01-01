@@ -353,7 +353,8 @@ async fn update_space_refuses_a_different_app_type() {
 }
 
 /// RULE: `UpdateUserProfile` replaces the stored `UserSettings` with the ones the request
-/// carries — each stored exactly as the create's are — and leaves them
+/// carries — each stored as the create's are, with the profile's own `AutoMountHomeEFS`
+/// resolved into a collection that names none — and leaves them
 /// exactly as they were when it carries none, so `DescribeUserProfile` reports the settings the
 /// profile was last given.
 #[tokio::test]
@@ -362,21 +363,28 @@ async fn update_user_profile_replaces_the_settings_it_carries() {
     // the profile and which the update states — the execution role on its own, a role
     // beside another member, settings naming no role at all, and the update that states no
     // settings.
-    // Every member under `UserSettings` is a caller's input the model gives no default, so a
-    // reader reports the members the write path named and nothing else — `AutoMountHomeEFS`
-    // included, which stands in an expected collection only where a request stated it.
+    // Every other member under `UserSettings` is a caller's input the model gives no default, so
+    // a reader reports the members the write path named and nothing else; `AutoMountHomeEFS`
+    // stands in every stated collection, carrying the value the request named or the profile's
+    // own default where it named none.
     let rows: Vec<(&str, Option<Value>, Value, Value)> = vec![
         (
             "role-replaced",
             Some(json!({ "ExecutionRole": EXECUTION_ROLE })),
             json!({ "UserSettings": { "ExecutionRole": OTHER_EXECUTION_ROLE } }),
-            json!({ "ExecutionRole": OTHER_EXECUTION_ROLE }),
+            json!({
+                "ExecutionRole": OTHER_EXECUTION_ROLE,
+                "AutoMountHomeEFS": DEFAULT_AS_DOMAIN,
+            }),
         ),
         (
             "role-set-on-a-profile-created-without-settings",
             None,
             json!({ "UserSettings": { "ExecutionRole": OTHER_EXECUTION_ROLE } }),
-            json!({ "ExecutionRole": OTHER_EXECUTION_ROLE }),
+            json!({
+                "ExecutionRole": OTHER_EXECUTION_ROLE,
+                "AutoMountHomeEFS": DEFAULT_AS_DOMAIN,
+            }),
         ),
         (
             "role-beside-another-member",
@@ -391,6 +399,7 @@ async fn update_user_profile_replaces_the_settings_it_carries() {
             json!({
                 "ExecutionRole": OTHER_EXECUTION_ROLE,
                 "StudioWebPortal": "DISABLED",
+                "AutoMountHomeEFS": DEFAULT_AS_DOMAIN,
             }),
         ),
         (
@@ -400,14 +409,17 @@ async fn update_user_profile_replaces_the_settings_it_carries() {
             // The settings the request carried REPLACE the stored collection, so the role
             // the earlier ones named is not carried over: a reader reports the settings the
             // profile was last given and nothing else.
-            json!({ "StudioWebPortal": "ENABLED" }),
+            json!({
+                "StudioWebPortal": "ENABLED",
+                "AutoMountHomeEFS": DEFAULT_AS_DOMAIN,
+            }),
         ),
         (
             "an-auto-mount-value-of-its-own",
             Some(json!({ "ExecutionRole": EXECUTION_ROLE })),
             json!({ "UserSettings": { "AutoMountHomeEFS": DEFAULT_AS_DOMAIN } }),
-            // A caller may state the value that says the profile follows its domain; what a
-            // reader reports is that it was stated, not that the service resolved it.
+            // A caller may state the value that says the profile follows its domain, which is
+            // the one the service resolves for a profile that states none.
             json!({ "AutoMountHomeEFS": DEFAULT_AS_DOMAIN }),
         ),
         (
@@ -415,8 +427,11 @@ async fn update_user_profile_replaces_the_settings_it_carries() {
             Some(json!({ "ExecutionRole": EXECUTION_ROLE })),
             json!({}),
             // An update that carries no settings leaves the stored collection standing,
-            // which is exactly the one the CREATE carried.
-            json!({ "ExecutionRole": EXECUTION_ROLE }),
+            // which is exactly the one the CREATE stored.
+            json!({
+                "ExecutionRole": EXECUTION_ROLE,
+                "AutoMountHomeEFS": DEFAULT_AS_DOMAIN,
+            }),
         ),
     ];
 

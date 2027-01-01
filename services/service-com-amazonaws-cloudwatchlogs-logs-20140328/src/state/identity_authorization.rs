@@ -211,6 +211,52 @@ pub fn refusal_for_identity<Eng: Send + Sync + 'static>(
     decided(&caller, operation, resource)
 }
 
+/// `Some(message)` when the identity `identity_arn` is EXPLICITLY DENIED `logs:<operation>` on
+/// `resource` — by its own identity-based policies, by the session policies its credential was
+/// minted with or by the permissions boundary in force on it — and `None` otherwise.
+///
+/// The difference from [`refusal_for_identity`] is what an absent statement MEANS: this asks
+/// only whether something DENIES the action, so a principal no document says anything about is
+/// not refused.
+///
+/// That is the question for an action that governs the CREDENTIAL a call is made with rather
+/// than the operation the call performs — `logs:CallWithBearerToken`, which governs CALLING
+/// with an API key (`crate::service::http_ingestion`) — where a deny takes the call away while
+/// a grant is not what admitted it.
+///
+/// Asked with NO store guard held, and before the request writes anything.
+#[must_use]
+pub fn explicit_deny_for_identity<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    identity_arn: &str,
+    operation: &str,
+    resource: &str,
+) -> Option<String> {
+    let mut caller = Caller {
+        arn: identity_arn.to_string(),
+        ..Caller::default()
+    };
+    if let Some(iam) = iam_store::service_state(engine) {
+        let store = iam.lock();
+        caller.read_policies_of(&store, identity_arn);
+    }
+    let action = action_for(operation);
+    let request = iam::Request::new(&action, resource, &[]);
+    let denied = iam::identity_decision(&caller.documents, &request) == Decision::Denied
+        || caller.scope.decision(&request) == Decision::Denied
+        || caller.boundary.as_ref().is_some_and(|boundary| {
+            iam::identity_decision(::std::slice::from_ref(boundary), &request) == Decision::Denied
+        });
+    denied.then(|| {
+        iam::not_authorized_by_identity_policy(
+            &caller.arn,
+            &action,
+            resource,
+            iam::IDENTITY_POLICY_EXPLICIT_DENY,
+        )
+    })
+}
+
 /// The ARN of the principal this request speaks for, as `sts:GetCallerIdentity` reports it —
 /// the same reading a refusal blames, which is what a record of this service names as the
 /// identity that made the call.

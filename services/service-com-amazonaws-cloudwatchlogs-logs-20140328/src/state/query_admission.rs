@@ -229,23 +229,26 @@ pub fn window_opens_before_a_group_existed(
         .any(|group| first_instant_ms < group.creation_time_ms)
 }
 
-/// Whether a pipelined query string SELECTS ITS OWN log groups: its first stage is the
-/// command that names them, which Logs Insights QL writes `SOURCE` and PPL writes `source`
-/// or `search`.
+/// Whether a pipelined query string SELECTS ITS OWN log groups: its FIRST stage is the command
+/// that names them, which Logs Insights QL writes `SOURCE` and PPL writes `source` or `search`.
 ///
 /// A query that does is a query whose log groups are named in the query string, so the
 /// request need name none of the three members — the second of the two forms `StartQuery`
 /// documents for naming them.
+///
+/// That command selects what the WHOLE pipeline reads from, so it OPENS the pipeline: a stage
+/// writing it after any other command selects nothing (the compiler refuses such a query,
+/// [`super::query_compile::placement`]), and a request carrying such a query names its log
+/// groups in its parameters or nowhere.
 pub fn pipeline_selects_its_own_sources(query_string: &str) -> bool {
-    query_string.split('|').any(|stage| {
-        stage
-            .split_whitespace()
-            .next()
-            .is_some_and(|command| {
-                let command = command.to_lowercase();
-                command == SOURCE_COMMAND || command == SEARCH_COMMAND
-            })
-    })
+    query_string
+        .split('|')
+        .next()
+        .and_then(|stage| stage.split_whitespace().next())
+        .is_some_and(|command| {
+            let command = command.to_lowercase();
+            command == SOURCE_COMMAND || command == SEARCH_COMMAND
+        })
 }
 
 /// The command a pipelined query names its log groups with, as `StartQuery` spells it.
@@ -271,9 +274,9 @@ mod tests {
                 true,
             ),
             (
-                "a source command further along",
+                "a source command further along, which opens no pipeline",
                 "fields @message | source 'a-group'",
-                true,
+                false,
             ),
             ("a PPL search command", "search source = my-group | head 5", true),
             (

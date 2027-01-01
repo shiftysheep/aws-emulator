@@ -192,19 +192,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         };
 
-        // The request-boundary validator refuses a modelled constraint on a member,
-        // but does not walk a MAP's key and value constraints, so `TagKey` and
-        // `TagValue` are enforced here — through the same helper every handler that
-        // writes this service's tags runs.
+        // The request-validation layer in front of this service weighs the tags a request
+        // WRITES: a collection carrying an entry outside the window the model publishes for a
+        // `TagKey` or a `TagValue` is refused with that layer's report, through the one report
+        // builder every layer that weighs a collection of this service shares — so a collection
+        // the create refuses cannot reach the store through this write either.
         let submitted: ::std::collections::BTreeMap<&str, &str> = input
             .tags
             .iter()
             .map(|(key, value)| (key.as_str(), value.as_str()))
             .collect();
-        if let Some(refusal) =
-            crate::state::out_of_bounds_tag_in(submitted.iter().map(|(key, value)| (*key, *value)))
+        if let Some(report) =
+            crate::state::tag_entry_report(submitted.iter().map(|(key, value)| (*key, *value)))
         {
-            return Err(TagResourceErrorModeled::ValidationException(refusal).into());
+            return Err(TagResourceError::tag_entry_report(report));
         }
 
         let now = ::std::time::SystemTime::now();

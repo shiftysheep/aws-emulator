@@ -9,8 +9,8 @@
 //! with the modelled `ValidationException` (HTTP 400), BEFORE any resource-existence
 //! check — and the instance an account DISCOVERS through `ListInstances` is one of those,
 //! which `discovered_instance_surface.rs` pins. On an organization instance the same
-//! requests are served, and an `InstanceArn` the account holds no instance under remains a
-//! missing resource rather than this refusal.
+//! requests are served, and an `InstanceArn` the account holds no instance under earns the
+//! authorization refusal of the action rather than this one.
 //!
 //! The account instance is reached the way a client reaches one — a `CreateInstance` on an
 //! account whose Identity Center is not enabled yet — not by writing a record into the
@@ -37,12 +37,13 @@ pub(crate) struct SurfaceCall {
     pub(crate) label: String,
     pub(crate) operation: &'static str,
     /// What the operation answers for an `InstanceArn` the account holds no instance
-    /// under: 400 `ResourceNotFoundException` for the operations that resolve the instance
-    /// themselves (every refusal of a request on this awsJson1_1 surface is 400, so the
-    /// error code is what tells it from the restriction). Every operation of the surface
-    /// resolves the instance itself now, so no row answers 501 any more — a 501 would mean
-    /// the operation models the account-instance refusal and nothing else, which is
-    /// exactly why an unknown ARN would then not be refused as one.
+    /// under: 400 `AccessDeniedException` — the surface authorizes the call against the
+    /// instance before it looks anything up, and every refusal of a request on this
+    /// awsJson1_1 surface is 400, so the error code is what tells it from the restriction.
+    /// Every operation of the surface resolves the instance itself now, so no row answers
+    /// 501 any more — a 501 would mean the operation models the account-instance refusal
+    /// and nothing else, which is exactly why an unknown ARN would then not be refused as
+    /// one.
     pub(crate) unknown_instance_status: u16,
     pub(crate) body: Value,
 }
@@ -454,7 +455,7 @@ async fn the_withdrawn_surface_is_refused_on_an_account_instance() {
 /// The refusal PRECEDES every existence check: on an account instance it is the answer
 /// whether or not the permission set, the assignment or the status record named exists —
 /// none of them ever can — while an `InstanceArn` the account holds no instance under is
-/// still a missing resource, because the restriction belongs to a RESOLVED instance.
+/// still the authorization refusal, because the restriction belongs to a RESOLVED instance.
 #[tokio::test]
 async fn the_restriction_precedes_the_existence_checks() {
     let (router, instance_arn) = account_instance_router().await;
@@ -481,7 +482,8 @@ async fn the_restriction_precedes_the_existence_checks() {
     }
 
     // The same requests against an ARN no instance is held under: the restriction does
-    // not apply, so each operation answers as it does for an unknown instance.
+    // not apply, so each operation answers the authorization decision it takes on the
+    // instance before any lookup.
     for case in surface_calls(UNKNOWN_INSTANCE_ARN, variant) {
         let (status, body) = call(&router, case.operation, &case.body).await;
         assert_eq!(
@@ -492,8 +494,8 @@ async fn the_restriction_precedes_the_existence_checks() {
         if case.unknown_instance_status == 400 {
             assert_eq!(
                 error_code(&body),
-                "ResourceNotFoundException",
-                "case {:?}: expected ResourceNotFoundException, got {body}",
+                "AccessDeniedException",
+                "case {:?}: expected AccessDeniedException, got {body}",
                 case.label
             );
         }

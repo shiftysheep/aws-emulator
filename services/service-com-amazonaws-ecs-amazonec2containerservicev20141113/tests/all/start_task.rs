@@ -47,8 +47,11 @@ enum Named {
     /// An instance that was registered and then deregistered: it is out of the cluster's
     /// capacity, so it can host nothing.
     Deregistered,
-    /// A registered instance of ANOTHER cluster, by full ARN: the `cluster` member scopes
-    /// the request, so it is not an instance this call names.
+    /// A registered instance of ANOTHER cluster, by the container-instance ID alone: the id
+    /// carries no cluster of its own and the `cluster` member scopes the request, so it names
+    /// no instance this cluster holds. (The ARN form of such an instance carries a cluster of
+    /// its own and contradicts the request, which is refused outright —
+    /// [`crate::start_task_host_cluster_scope`].)
     OtherCluster,
 }
 
@@ -235,7 +238,7 @@ async fn start_task_places_one_task_on_each_container_instance_the_call_names() 
             reason: INACTIVE,
         },
         Row {
-            case: "an instance of another cluster is not this cluster's",
+            case: "an instance of another cluster, by id, is not this cluster's",
             registered: 1,
             named: &[Named::OtherCluster],
             placed: 0,
@@ -285,8 +288,15 @@ async fn start_task_places_one_task_on_each_container_instance_the_call_names() 
                 Named::OtherCluster => {
                     let other = format!("elsewhere{index}");
                     create_cluster(&router, &other, case).await;
-                    register_instance(&router, &other, &format!("i-{index:04x}aaaaaaaaaaaa"), case)
-                        .await
+                    instance_id(
+                        &register_instance(
+                            &router,
+                            &other,
+                            &format!("i-{index:04x}aaaaaaaaaaaa"),
+                            case,
+                        )
+                        .await,
+                    )
                 }
             });
         }

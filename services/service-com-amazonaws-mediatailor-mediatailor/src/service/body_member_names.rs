@@ -188,6 +188,22 @@ macro_rules! serve_operations {
     };
 }
 
+/// Wire one operation per line into `table` the way [`serve_operations`] does, each served
+/// behind the layer that states ITS refusals in that operation's own words
+/// (`crate::service::worded_refusals`) as well.
+macro_rules! serve_worded_operations {
+    ($table:expr, $engine:expr, $($module:ident :: $operation:ident => $words:path),+ $(,)?) => {
+        $(
+            serve(
+                &mut $table,
+                crate::service::worded_refusals::WordedRefusals::<_, $words>::new(
+                    crate::ops::$module::$operation::new(Arc::clone($engine)),
+                ),
+            );
+        )+
+    };
+}
+
 /// Put `operation` in `table` under its modelled name, served with its body read under both
 /// spellings and with the request id reported on whatever it answered.
 ///
@@ -222,10 +238,7 @@ pub fn served_operations<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Opera
         table,
         engine,
         configure_logs_for_channel::ConfigureLogsForChannel,
-        configure_logs_for_playback_configuration::ConfigureLogsForPlaybackConfiguration,
-        create_channel::CreateChannel,
         create_live_source::CreateLiveSource,
-        create_prefetch_schedule::CreatePrefetchSchedule,
         create_program::CreateProgram,
         create_source_location::CreateSourceLocation,
         create_vod_source::CreateVodSource,
@@ -269,19 +282,22 @@ pub fn served_operations<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Opera
         update_source_location::UpdateSourceLocation,
         update_vod_source::UpdateVodSource,
     );
-    // The playback-configuration write is served behind ONE layer more than its siblings: it
-    // states a member whose value the model refuses in that operation's own words, which the
-    // service-level refusal seam cannot (see
-    // [`crate::service::playback_configuration_refusals`]). Everything else about it is every
-    // other operation's — the body rule above and the request-id report — because that layer
-    // is an `Operation` too, so `serve` wraps and keys it exactly as it does the rest.
-    serve(
-        &mut table,
-        crate::service::playback_configuration_refusals::MemberWordedRefusals::new(
-            crate::ops::put_playback_configuration::PutPlaybackConfiguration::new(Arc::clone(
-                engine,
-            )),
-        ),
+    // The operations whose refusals MediaTailor words per operation are served behind ONE
+    // layer more than their siblings: each states a member whose value the model refuses in
+    // that operation's own words, which the service-level refusal seam cannot (see
+    // [`crate::service::worded_refusals`]). Everything else about them is every other
+    // operation's — the body rule above and the request-id report — because that layer is an
+    // `Operation` too, so `serve` wraps and keys each of them exactly as it does the rest.
+    serve_worded_operations!(
+        table,
+        engine,
+        create_channel::CreateChannel => crate::service::channel_refusals::ChannelWords,
+        configure_logs_for_playback_configuration::ConfigureLogsForPlaybackConfiguration
+            => crate::service::log_configuration_refusals::LogConfigurationWords,
+        create_prefetch_schedule::CreatePrefetchSchedule
+            => crate::service::prefetch_schedule_refusals::PrefetchScheduleWords,
+        put_playback_configuration::PutPlaybackConfiguration
+            => crate::service::playback_configuration_refusals::PlaybackConfigurationWords,
     );
     table
 }

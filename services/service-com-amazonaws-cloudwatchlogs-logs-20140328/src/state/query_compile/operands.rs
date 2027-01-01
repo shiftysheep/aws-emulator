@@ -8,11 +8,16 @@
 //!
 //! * a comma-separated list of items has an item on each side of every comma, so a list with a
 //!   comma and nothing after it — or nothing before it, or two commas running — is a list the
-//!   compiler cannot read;
+//!   compiler cannot read, and two operands standing SIDE BY SIDE with nothing between them are
+//!   no item of such a list at all;
 //! * a clause that names a field (`as <name>`) names one, so a command ending ON that keyword
-//!   is a clause the query did not finish writing;
+//!   is a clause the query did not finish writing — and a command whose operand is a list of
+//!   FIELD references writes no such clause anywhere, naming the fields it reads and defining
+//!   none;
 //! * a comparison compares two operands, so an expression ending ON its operator is an
 //!   expression the query did not finish writing;
+//! * a `filterIndex` comparison is answered from the index a log group keeps over the field it
+//!   names, so it is written with one of the operators such an index answers;
 //! * the log groups a `SOURCE` command selects by NAME PREFIX are bounded in number, and a
 //!   selection naming one prefix past that bound is not a selection the service resolves;
 //! * that command's log-group selector selects by the PROPERTIES it names a key for, so a key it
@@ -35,10 +40,261 @@ use super::QueryCompileFailure;
 const LIST_COMMANDS: [&str; 5] = [
     "display",
     super::FIELDS,
-    "dedup",
+    super::DEDUP,
     super::SORT,
     super::STATS,
 ];
+
+/// The commands whose operand is a list of FIELD REFERENCES and of nothing else, each spelled as
+/// [`super::COMMANDS`] spells it.
+///
+/// Source: the CloudWatch Logs Insights query syntax `StartQuery` refers to, which writes `sort`
+/// over "the fields to sort by" and `dedup` over the fields whose distinct combinations it keeps
+/// the first record of. Each READS the records the stage before it produced and declares nothing,
+/// so the clause that names the field a value is assigned to ([`super::AS`]) is no part of either
+/// command's grammar.
+const FIELD_LIST_COMMANDS: [&str; 2] = [super::DEDUP, super::SORT];
+
+/// The failure a command written over a comma-separated LIST is refused with when two of its
+/// operands stand side by side with nothing between them — `None` for a command written with no
+/// such list and for every list whose items are separated as the grammar separates them.
+///
+/// The items of such a list are separated by its COMMAS, and inside one item the grammar reads an
+/// operator or one of the keywords the command's own clauses open with
+/// ([`super::functions::CLAUSE_WORDS`]) between two operands. Two operands with nothing but blank
+/// space between them are therefore nothing the grammar writes: the parse reads the first of them
+/// and stops at the second ([`super::stopped_at`]), which is the symbol the refusal names and
+/// places.
+///
+/// What counts as ONE operand is [`items`]: a call's arguments are that call's own and are read by
+/// the grammar of the call ([`super::functions`]), and a quoted field name is one reference
+/// however much white space its name carries, so neither is two operands here. A quoted STRING is
+/// text of the caller's own rather than an operand, so it is blanked before the scan
+/// ([`super::functions::masked_literals`]), which keeps every offset. `query` is the whole query
+/// the compiler read, which is the text that place is a place in.
+pub(super) fn unseparated_item(
+    query: &str,
+    command: &str,
+    arguments: &str,
+    arguments_offset: usize,
+) -> Option<QueryCompileFailure> {
+    if !LIST_COMMANDS.contains(&command) {
+        return None;
+    }
+    let masked = super::functions::masked_literals(command, arguments);
+    let written = items(&masked);
+    for pair in written.windows(2) {
+        let [earlier, item] = pair else { continue };
+        // An item the grammar separates from the next: one ending ON a separator or an operator,
+        // and one the next opens with, each of which writes what stands between two operands.
+        if ends_an_item(&earlier.text)
+            || opens_after_an_item(&item.text)
+            || is_clause_word(&earlier.text)
+            || is_clause_word(&item.text)
+        {
+            continue;
+        }
+        return Some(super::stopped_at(
+            query,
+            format!("The {command} command separates the items of its list with commas."),
+            arguments_offset + item.offset,
+        ));
+    }
+    None
+}
+
+/// The operands of a command's list, each as the text it is written in and where it starts inside
+/// the command's arguments.
+///
+/// An operand is a run of non-blank text, with two things it carries whole: the arguments a call
+/// stands between its brackets, which may be written with blanks of their own
+/// (`bin(5 m)`), and a quoted field name, which is one reference however much white space the name
+/// carries (`o.\`odd key\``). That grouping is what separates this from the whitespace tokens the
+/// rest of the module reads a command's words as ([`super::tokens`]), which splits both of those
+/// into several words.
+fn items(arguments: &str) -> Vec<Item> {
+    let characters: Vec<char> = arguments.chars().collect();
+    let mut found: Vec<Item> = Vec::new();
+    let mut current = String::new();
+    let mut offset = 0usize;
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    for (index, character) in characters.iter().copied().enumerate() {
+        match quote {
+            Some(open) => {
+                current.push(character);
+                if character == open {
+                    quote = None;
+                }
+                continue;
+            }
+            None => {
+                if character == '`' {
+                    quote = Some('`');
+                    if current.is_empty() {
+                        offset = index;
+                    }
+                    current.push(character);
+                    continue;
+                }
+            }
+        }
+        if character.is_whitespace() && depth == 0 {
+            if !current.is_empty() {
+                found.push(Item {
+                    text: std::mem::take(&mut current),
+                    offset,
+                });
+            }
+            continue;
+        }
+        if matches!(character, '(' | '[') {
+            depth = depth.saturating_add(1);
+        } else if matches!(character, ')' | ']') {
+            depth = depth.saturating_sub(1);
+        }
+        if current.is_empty() {
+            offset = index;
+        }
+        current.push(character);
+    }
+    if !current.is_empty() {
+        found.push(Item {
+            text: current,
+            offset,
+        });
+    }
+    found
+}
+
+/// One operand of a command's list ([`items`]).
+struct Item {
+    text: String,
+    offset: usize,
+}
+
+/// Whether `text` ends where the grammar writes something between two operands: a separator of the
+/// list, or an operator the next operand is an operand OF. A closing bracket or quote ends the
+/// operand itself, so neither of those stands between two.
+fn ends_an_item(text: &str) -> bool {
+    text.chars().next_back().is_some_and(is_between_operands)
+}
+
+/// The same for `text` opening with one, which is the other way a list writes the separator
+/// between two of its items (`fields a ,b`).
+fn opens_after_an_item(text: &str) -> bool {
+    text.chars().next().is_some_and(is_between_operands)
+}
+
+/// Whether `character` is a character the query language writes BETWEEN two operands: the
+/// separator of a list and the operators an expression joins operands with, as the query-syntax
+/// documentation writes them. A character a NAME is written from ([`super::is_word_character`]) is
+/// part of one operand, and so are the brackets and quotes that delimit one.
+fn is_between_operands(character: char) -> bool {
+    matches!(
+        character,
+        ',' | '=' | '!' | '<' | '>' | '~' | '+' | '-' | '*' | '/' | '%' | '|' | '&' | ':'
+    )
+}
+
+/// Whether `word` is a KEYWORD of a command's own grammar rather than an operand of it, however
+/// the query cased it ([`super::functions::CLAUSE_WORDS`]) and whatever separator it is written
+/// against (`sort crew asc, rank desc` writes the order of one key against the separator opening
+/// the next).
+fn is_clause_word(word: &str) -> bool {
+    let bare = word.trim_matches(is_between_operands);
+    super::functions::CLAUSE_WORDS
+        .iter()
+        .any(|keyword| bare.eq_ignore_ascii_case(keyword))
+}
+
+/// The failure a command whose operand is a list of FIELD references is refused with when it
+/// writes the clause that names a field a value is assigned to — `None` for every other command
+/// and for one whose field list carries no such clause.
+///
+/// Those commands ([`FIELD_LIST_COMMANDS`]) read the fields they name and define none, so the
+/// grammar reads no `as` clause there at all: the parse stops ON that keyword, the symbol the
+/// refusal names and places ([`super::stopped_at`]). `query` is the whole query the compiler read,
+/// which is the text that place is a place in.
+pub(super) fn alias_in_a_field_list(
+    query: &str,
+    command: &str,
+    arguments: &str,
+    arguments_offset: usize,
+) -> Option<QueryCompileFailure> {
+    if !FIELD_LIST_COMMANDS.contains(&command) {
+        return None;
+    }
+    let masked = super::functions::masked_literals(command, arguments);
+    let keyword = super::tokens(&masked)
+        .into_iter()
+        .find(|token| token.text.eq_ignore_ascii_case(super::AS))?;
+    Some(super::stopped_at(
+        query,
+        format!("The {command} command names the fields it reads and defines none."),
+        arguments_offset + keyword.offset,
+    ))
+}
+
+/// The failure a `filterIndex` command is refused with when its comparison is written with an
+/// operator the field's index does not answer — `None` for a command comparing with one it does.
+///
+/// That command "filters on a field that is indexed" and is answered FROM that index, which holds
+/// the records each VALUE of the field stands in: an index answers which records carry a value
+/// ([`INDEX_FILTER_OPERATOR`]) and which carry one of a list of them
+/// (`filterIndex <field> in [<value>, …]`), and no other comparison can be read off it. The grammar
+/// therefore reads only those two where the comparison's operator stands, so any other operator is
+/// a symbol the parse STOPS on: the failure carries no sentence of its own and the caller states it
+/// as that symbol and where it sits, the way every syntax fault of this module is stated. The
+/// modelled detail beside it carries the compiler's own account, which names the operator the query
+/// wrote.
+pub(super) fn index_filter_operator(
+    arguments: &str,
+    arguments_offset: usize,
+) -> Option<QueryCompileFailure> {
+    let characters: Vec<char> = super::functions::masked_literals(super::FILTER_INDEX, arguments)
+        .chars()
+        .collect();
+    let mut index = 0usize;
+    while index < characters.len() {
+        if !COMPARISON_CHARACTERS.contains(&characters[index]) {
+            index += 1;
+            continue;
+        }
+        let operator: String = characters[index..]
+            .iter()
+            .take_while(|character| COMPARISON_CHARACTERS.contains(character))
+            .collect();
+        if operator == INDEX_FILTER_OPERATOR {
+            index += operator.chars().count();
+            continue;
+        }
+        return Some(QueryCompileFailure {
+            message: unsupported_index_operator_message(&operator),
+            refusal: None,
+            start_char_offset: arguments_offset + index,
+            end_char_offset: arguments_offset + index + operator.chars().count(),
+        });
+    }
+    None
+}
+
+/// The one comparison operator a field index answers, as the query syntax writes it: whether the
+/// field carries the value (`filterIndex <field> = <value>`), which is the question an index of
+/// that field is an access path for. The membership test over a LIST of values
+/// (`filterIndex <field> in [<value>, …]`) is the same question asked of several values and is
+/// written as a word rather than as these characters.
+const INDEX_FILTER_OPERATOR: &str = "=";
+
+/// The compiler's own account of a `filterIndex` command written with an operator its field's
+/// index does not answer, which the modelled `QueryCompileError` detail carries: the rule the
+/// command broke, naming the operator the query wrote as its one variable part.
+fn unsupported_index_operator_message(operator: &str) -> String {
+    format!(
+        "FilterIndex compilation Failed : FilterIndex operation does not support the {operator} \
+         operator"
+    )
+}
 
 /// The failure a command whose list carries an EMPTY item is refused with — `None` for a command
 /// written with no such list and for every list whose items are all written.
@@ -287,25 +543,32 @@ pub(super) fn unknown_selector_key(
 ///
 /// The keys are read where the selector writes them
 /// ([`crate::state::insights::read_selector_keys`]), so the keys judged are the keys that select
-/// and not every `name: value` pair in the text. Only the selector that selects log groups by
-/// their properties is read: a `SOURCE` command naming its log groups directly writes no keys,
-/// and a selector of another kind — a data source the query reads instead of a log group — is
-/// written with keys of its own.
+/// and not every `name: value` pair in the text. The TAG FILTER's own list comes off the text
+/// first ([`crate::state::insights::read_tag_filters`]): that list is written in a syntax of its
+/// own — JSON objects naming a tag key and the values to match — so nothing inside it is a
+/// selector key. Only the selector that selects log groups by their properties is read: a
+/// `SOURCE` command naming its log groups directly writes no keys, and a selector of another
+/// kind — a data source the query reads instead of a log group — is written with keys of its own.
 fn undefined_key(arguments: &str) -> Option<(String, usize)> {
-    let open = arguments.find('(')?;
-    if !crate::state::insights::names_log_groups_selector(&arguments[..open]) {
+    let (arguments_without_filters, _) = crate::state::insights::read_tag_filters(arguments);
+    let open = arguments_without_filters.find('(')?;
+    if !crate::state::insights::names_log_groups_selector(&arguments_without_filters[..open]) {
         return None;
     }
-    let close = arguments[open..].rfind(')').map(|at| open + at)?;
-    let inside = &arguments[open + 1..close];
+    let close = arguments_without_filters[open..]
+        .rfind(')')
+        .map(|at| open + at)?;
+    let inside = &arguments_without_filters[open + 1..close];
     let key = crate::state::insights::read_selector_keys(inside)
         .into_iter()
         .map(|(key, _)| key)
         .find(|key| !selects_log_groups(key))?;
-    // Where the key stands, in CHARACTER offsets into the command's arguments, which is what a
-    // reported place is counted in.
-    let at = inside.find(key.as_str()).map_or(open + 1, |byte| {
-        arguments[..open + 1 + byte].chars().count()
+    // Where the key stands, in CHARACTER offsets into the command's arguments AS WRITTEN, which
+    // is what a reported place is counted in: the keys that are left are written in that text
+    // exactly as they are read here, the filter's list having only been taken out from between
+    // them.
+    let at = arguments.find(key.as_str()).map_or(open + 1, |byte| {
+        arguments[..byte].chars().count()
     });
     Some((key, at))
 }

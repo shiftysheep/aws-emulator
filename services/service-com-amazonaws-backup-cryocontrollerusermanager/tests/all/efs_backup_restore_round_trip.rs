@@ -230,13 +230,17 @@ async fn settled_restore_job(router: &MultiServiceRouter, case: &str, restore_jo
 }
 
 /// RULE: a backup of a file system captures what Amazon EFS reports for it, and a restore of
-/// that point creates a file system back in Amazon EFS — carrying the point's tags only when
-/// the restore was asked to copy them.
+/// that point creates a file system back in Amazon EFS — carrying the tags the backup INCLUDED
+/// (the ones the start put on the recovery point and the ones the file system itself carried)
+/// only when the restore was asked to copy them.
 ///
 /// The rows differ along what the rule generalises over: whether the restore asks for the
-/// source's tags, and whether the recovery point carries any to copy.
+/// source's tags, and whether the recovery point carries any of its own to copy.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_efs_backup_is_described_and_restored_through_amazon_efs() {
+    // The tag every source file system below carries, which the backup includes because it is
+    // what the protected resource carried when the backup ran.
+    let source_tags = json!([{ "Key": "Name", "Value": "books" }]);
     // (case, the tags the backup puts on the recovery point, whether the restore asks for them,
     // the tags the restored file system must carry)
     let cases: Vec<(&str, Value, bool, Value)> = vec![
@@ -244,7 +248,7 @@ async fn an_efs_backup_is_described_and_restored_through_amazon_efs() {
             "tags on the point, copied",
             json!({ "tier": "gold" }),
             true,
-            json!({ "tier": "gold" }),
+            json!({ "tier": "gold", "Name": "books" }),
         ),
         (
             "tags on the point, not asked for",
@@ -252,7 +256,12 @@ async fn an_efs_backup_is_described_and_restored_through_amazon_efs() {
             false,
             json!({}),
         ),
-        ("no tags at all, copied", json!({}), true, json!({})),
+        (
+            "no tags on the point, copied",
+            json!({}),
+            true,
+            json!({ "Name": "books" }),
+        ),
     ];
 
     for (row, (case, point_tags, copy_source_tags, expected_tags)) in cases.into_iter().enumerate()
@@ -267,7 +276,7 @@ async fn an_efs_backup_is_described_and_restored_through_amazon_efs() {
             &router,
             case,
             &format!("efs-round-trip-{row}"),
-            &json!([{ "Key": "Name", "Value": "books" }]),
+            &source_tags,
         )
         .await;
         let point_arn = backed_up(&router, case, "efs-round-trip", &source_arn, &point_tags).await;
@@ -931,6 +940,217 @@ async fn a_recovery_point_outlives_the_file_system_it_was_taken_of() {
         assert!(
             held.contains(&point_arn),
             "case {case:?}: the vault must still list the point, got {held:?}"
+        );
+    }
+}
+
+/// One row of the settled-restore table: the estate it works on, what the restore asks for, and
+/// what the source carried when the backup ran.
+struct SettledRow {
+    case: &'static str,
+    /// The `CreationToken` the SOURCE file system is created with, and the one the restore creates
+    /// its own with — each row works on its own estate, so no row can be satisfied by another's.
+    source_token: &'static str,
+    restore_token: &'static str,
+    /// The tags Amazon EFS holds for the source file system when the backup is taken, as that
+    /// service takes them.
+    source_tags: Value,
+    /// `CopySourceTagsToRestoredResource`.
+    copy_source_tags: bool,
+    /// Whether the protected resource is DELETED before the restore is started: a recovery point
+    /// is independent of the resource it was taken of, so the restore comes to the same thing.
+    delete_source_first: bool,
+}
+
+/// RULE: a restore AWS Backup accepts is PERFORMED by the call that accepts it, and the resource
+/// it created is READY in the service that holds it at the same instant — so the first read a
+/// client makes after the start reports the terminal status with `PercentDone` `100.0`, a
+/// `CompletionDate` and the `CreatedResourceArn` the owning service minted, and the first read of
+/// that resource reports it settled, with nothing left for a later call to materialise. The tags
+/// the backup INCLUDED — the ones the protected resource carried when it ran — land on it exactly
+/// when the start asked for them.
+///
+/// Value source: `smithy_query(query="shape", shape="RestoreJobStatus")` -> `PENDING | RUNNING |
+/// COMPLETED | ABORTED | FAILED`, and Amazon EFS's `LifeCycleState` -> `creating | available |
+/// updating | deleting | deleted | error`.
+///
+/// The rows differ along what the rule generalises over: whether the restore asks for the backup's
+/// tags, whether the protected resource still exists when the restore runs, and whether the source
+/// carried tags at all. Nothing here waits: every assertion is made on the FIRST read after the
+/// call, which is what the rule is about.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restore_and_the_file_system_it_created_are_settled_when_its_client_first_looks() {
+    let rows = [
+        SettledRow {
+            case: "a restore that asks for the backup's tags",
+            source_token: "efs-settled-copy-source",
+            restore_token: "efs-settled-copy-restored",
+            source_tags: json!([
+                { "Key": "workload", "Value": "orders" },
+                { "Key": "tier", "Value": "gold" },
+            ]),
+            copy_source_tags: true,
+            delete_source_first: false,
+        },
+        SettledRow {
+            case: "a restore that does not ask for them",
+            source_token: "efs-settled-plain-source",
+            restore_token: "efs-settled-plain-restored",
+            source_tags: json!([
+                { "Key": "workload", "Value": "orders" },
+                { "Key": "tier", "Value": "gold" },
+            ]),
+            copy_source_tags: false,
+            delete_source_first: false,
+        },
+        SettledRow {
+            case: "a restore of a point whose source file system has been deleted",
+            source_token: "efs-settled-orphan-source",
+            restore_token: "efs-settled-orphan-restored",
+            source_tags: json!([{ "Key": "workload", "Value": "orders" }]),
+            copy_source_tags: true,
+            delete_source_first: true,
+        },
+        SettledRow {
+            case: "a restore that asks for the tags of an untagged source",
+            source_token: "efs-settled-untagged-source",
+            restore_token: "efs-settled-untagged-restored",
+            source_tags: json!([]),
+            copy_source_tags: true,
+            delete_source_first: false,
+        },
+    ];
+
+    for row in rows {
+        let case = row.case;
+        let router = emulator();
+        let vault = "efs-settled-restore";
+        let (status, created) = create_vault(&router, vault, "{}").await;
+        assert_eq!(
+            status, 200,
+            "setup {case:?}: CreateBackupVault must answer 200, got {status} {created:?}"
+        );
+        let (source_id, source_arn) =
+            available_file_system(&router, case, row.source_token, &row.source_tags).await;
+        let point_arn = backed_up(&router, case, vault, &source_arn, &json!({})).await;
+
+        // A recovery point is a record of the resource as it WAS, so a row that deletes the
+        // protected resource first restores from a point whose source is gone.
+        if row.delete_source_first {
+            let (status, deleted) = efs(
+                &router,
+                "DELETE",
+                &format!("/file-systems/{}", as_path_label(&source_id)),
+                None,
+            )
+            .await;
+            assert_eq!(
+                status, 204,
+                "setup {case:?}: DeleteFileSystem must answer 204, got {status} {deleted:?}"
+            );
+        }
+
+        // THE RESTORE, with the metadata AWS Backup publishes for an Amazon EFS recovery point and
+        // a creation token of the client's own for the file system it creates.
+        let (status, started) = call(
+            &router,
+            "PUT",
+            "/restore-jobs",
+            Some(
+                &json!({
+                    "RecoveryPointArn": point_arn,
+                    "IamRoleArn": role(),
+                    "ResourceType": "EFS",
+                    "CopySourceTagsToRestoredResource": row.copy_source_tags,
+                    "Metadata": {
+                        "file-system-id": source_id,
+                        "newFileSystem": "true",
+                        "Encrypted": "false",
+                        "PerformanceMode": "generalPurpose",
+                        "CreationToken": row.restore_token,
+                    },
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: StartRestoreJob must answer 200, got {status} {started:?}"
+        );
+        let restore_job_id = string_at(&started, "RestoreJobId");
+
+        // THE FIRST READ OF THE JOB is already the terminal one.
+        let (status, read) = call(
+            &router,
+            "GET",
+            &format!("/restore-jobs/{restore_job_id}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: DescribeRestoreJob must answer 200, got {status} {read:?}"
+        );
+        assert_eq!(
+            (
+                string_at(&read, "Status"),
+                string_at(&read, "PercentDone"),
+                read.get("CompletionDate").is_some(),
+            ),
+            ("COMPLETED".to_string(), "100.0".to_string(), true),
+            "case {case:?}: the read after the start must report the restore finished, \
+             got {read:?}"
+        );
+        let created_arn = string_at(&read, "CreatedResourceArn");
+        assert_ne!(
+            created_arn, source_arn,
+            "case {case:?}: the restore must create a file system of its own, got {read:?}"
+        );
+
+        // AND THE FIRST READ OF WHAT IT CREATED finds Amazon EFS holding it READY, under the token
+        // the restore asked for.
+        let held = file_systems_with_token(&router, row.restore_token).await;
+        let restored = held
+            .first()
+            .cloned()
+            .unwrap_or_else(|| panic!("case {case:?}: the restore's token must find its file system, got {held:?}"));
+        assert_eq!(
+            (
+                string_at(&restored, "LifeCycleState"),
+                string_at(&restored, "FileSystemArn"),
+            ),
+            (EFS_AVAILABLE.to_string(), created_arn.clone()),
+            "case {case:?}: the file system a completed restore created must be {EFS_AVAILABLE} \
+             when its client first looks, got {restored:?}"
+        );
+
+        // THE TAGS: "if this equals True, tags included in the backup will be copied to the
+        // restored resource" — and only then. What the backup included is what the protected
+        // resource carried when it ran.
+        let carried: serde_json::Map<String, Value> = restored["Tags"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|tag| (string_at(tag, "Key"), tag["Value"].clone()))
+            .collect();
+        let expected: serde_json::Map<String, Value> = if row.copy_source_tags {
+            row.source_tags
+                .as_array()
+                .expect("the row's source tags are an array")
+                .iter()
+                .map(|tag| (string_at(tag, "Key"), tag["Value"].clone()))
+                .collect()
+        } else {
+            serde_json::Map::new()
+        };
+        assert_eq!(
+            Value::Object(carried),
+            Value::Object(expected.clone()),
+            "case {case:?}: expected the restored file system to carry \
+             {:?}, got {restored:?}",
+            Value::Object(expected)
         );
     }
 }

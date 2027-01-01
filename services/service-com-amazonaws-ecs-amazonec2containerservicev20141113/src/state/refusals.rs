@@ -1395,6 +1395,22 @@ pub(super) fn publishes_exactly(published: &[&str], accepted: &[String]) -> bool
             .all(|value| accepted.iter().any(|named| named == value))
 }
 
+/// The spelling `declared` names among `published`, matched WITHOUT REGARD TO ASCII CASE and
+/// ignoring the space around it — or `None` when it names none of them, a value that spells
+/// nothing included.
+///
+/// The ONE such lookup the members a REGISTRATION resolves for itself are read through — a
+/// container's image resolution ([`crate::state::stored_version_consistency`]) and the members of
+/// a task definition's runtime platform — so two resolved members cannot come to read one value
+/// differently.
+pub fn published_spelling<'a>(declared: &str, published: &'a [&'a str]) -> Option<&'a str> {
+    let named = declared.trim();
+    published
+        .iter()
+        .copied()
+        .find(|value| value.eq_ignore_ascii_case(named))
+}
+
 /// The member a service's gateway connectors are submitted through
 /// (`CreateService$gatewayConnectors` and `UpdateService$gatewayConnectors`).
 const GATEWAY_CONNECTORS_MEMBER: &str = "gatewayConnectors";
@@ -1718,6 +1734,44 @@ pub fn invalid_principal_arn_message(principal_arn: &str) -> String {
     format!("Invalid PrincipalArn: {principal_arn}")
 }
 
+/// The IAM resource type the role behind an assumed-role session is named under:
+/// `arn:<partition>:iam::<account>:role/<role name>`.
+const ROLE_RESOURCE_TYPE: &str = "role";
+
+/// The PRINCIPAL an account setting made by a request signed with `caller_arn` belongs to:
+/// the IAM identity that credential is of.
+///
+/// `Setting$principalArn` is "the ARN of the principal. It can be a user, role, or the root
+/// user. If this field is omitted, the authenticated user is assumed" — a user, a role or the
+/// root user, which are IAM identities ([`is_principal_arn`]). A credential obtained by
+/// ASSUMING a role is reported by `sts:GetCallerIdentity` as the session it minted
+/// (`assumed-role/<role name>/<session name>`) rather than as the role, and a session is no
+/// principal a setting could belong to: it is one credential of the role, while the setting is
+/// the ROLE's — which is what makes an opt-in taken for the role an agent assumes apply to
+/// every host whose agent assumes it. So a session ARN names the role it is a session of, and
+/// every other identity names itself.
+///
+/// The session is read through the workspace's ONE reading of that form
+/// ([`::service_common::iam_role::assumed_role_session_role_name`], the same reading this
+/// service's authorization takes of the same value) and the partition and account through the
+/// crate's one ARN parse, so nothing of the grammar is spelled here.
+pub fn account_setting_principal(caller_arn: &str) -> String {
+    let Some(role_name) = ::service_common::iam_role::assumed_role_session_role_name(caller_arn)
+    else {
+        return caller_arn.to_string();
+    };
+    // The role is of the same partition and account the session is, and the value parses as an
+    // ARN by the reading above — which has also settled that it carries no Region, as an
+    // identity ARN does not.
+    let Some(session) = ::service_common::arn::parse(caller_arn) else {
+        return caller_arn.to_string();
+    };
+    format!(
+        "arn:{}:iam::{}:{ROLE_RESOURCE_TYPE}/{role_name}",
+        session.partition, session.account
+    )
+}
+
 /// `InvalidParameterException$message` for an account-setting request that names a
 /// principal OTHER than the one it is signed for, from a caller that is not the account's
 /// root user.
@@ -1738,12 +1792,13 @@ pub const PRINCIPAL_ARN_ROOT_ONLY_MESSAGE: &str =
 ///
 /// "In order to use this parameter, you must be the root user, or the principal"
 /// (`ListAccountSettings$principalArn`, and the same sentence on the write of a setting): a
-/// request may name the principal the credential it was signed with SPEAKS FOR, and a request
-/// signed with the ACCOUNT's own published credential may name any principal of the account —
-/// that credential is the account itself rather than one principal of it, which is why nothing
-/// in the account bounds what it may do
-/// ([`crate::service::authorization::CallingPrincipal`]). Every other caller reaches its own
-/// principal and no other.
+/// request may name the principal the credential it was signed with SPEAKS FOR, and any other
+/// principal of the account only when that principal IS the account's root user — whose settings
+/// are the account-wide defaults. Every other caller reaches its own principal and no other,
+/// whatever IAM does or does not bound it with: what a policy permits is a different question
+/// from WHO the credential speaks for
+/// ([`crate::service::authorization::CallingPrincipal`]), and a credential that resolves to an
+/// IAM user of the account speaks for that user rather than for the account.
 ///
 /// Shared by every account-setting operation that takes a `principalArn`, so the same request
 /// is refused by all of them alike, whether it reads or writes.
@@ -1751,9 +1806,7 @@ pub fn account_setting_principal_refusal(
     caller: &crate::service::authorization::CallingPrincipal,
     principal_arn: &str,
 ) -> Option<String> {
-    let reachable = caller.speaks_for_the_account
-        || principal_arn == caller.arn
-        || caller.arn == root_principal_arn();
+    let reachable = principal_arn == caller.arn || caller.arn == root_principal_arn();
     (!reachable).then(|| PRINCIPAL_ARN_ROOT_ONLY_MESSAGE.to_string())
 }
 

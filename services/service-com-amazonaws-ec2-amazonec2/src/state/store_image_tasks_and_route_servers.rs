@@ -255,13 +255,21 @@ impl StoreImageTaskRecord {
 /// this account holds it (the members `DescribeImages` reports for it), written as one JSON
 /// document rather than as filler of the right length. Every value is read off the image
 /// record; nothing here comes from a request.
-pub fn stored_ami_object(image: &Image) -> Vec<u8> {
+///
+/// An AMI is stored together with its TAGS, and so are the snapshots its devices restore from:
+/// the AMI's own tag set is read off the image record and each device's off the snapshot that
+/// device restores from, which `snapshot_tags` holds keyed by snapshot id
+/// ([`crate::state::image_snapshot_tags`] reads them from whichever plane holds each snapshot's
+/// record). That is what lets a restore bring an AMI and its snapshots back carrying the tags
+/// they were archived with ([`crate::state::StoredAmiDefinition`]).
+pub fn stored_ami_object(image: &Image, snapshot_tags: &BTreeMap<String, Vec<Tag>>) -> Vec<u8> {
     let mappings: Vec<::serde_json::Value> = image
         .block_device_mappings
         .iter()
         .flatten()
         .map(|mapping| {
             let ebs = mapping.ebs.as_ref();
+            let archived_snapshot = ebs.and_then(|ebs| ebs.snapshot_id.as_deref());
             ::serde_json::json!({
                 "deviceName": mapping.device_name,
                 "virtualName": mapping.virtual_name,
@@ -269,6 +277,12 @@ pub fn stored_ami_object(image: &Image) -> Vec<u8> {
                 "volumeSize": ebs.and_then(|ebs| ebs.volume_size),
                 "volumeType": ebs.and_then(|ebs| ebs.volume_type.clone()),
                 "encrypted": ebs.and_then(|ebs| ebs.encrypted),
+                "tags": stored_tag_array(
+                    archived_snapshot
+                        .and_then(|snapshot_id| snapshot_tags.get(snapshot_id))
+                        .map(Vec::as_slice)
+                        .unwrap_or_default(),
+                ),
             })
         })
         .collect();
@@ -292,10 +306,29 @@ pub fn stored_ami_object(image: &Image) -> Vec<u8> {
         "enaSupport": image.ena_support,
         "kernelId": image.kernel_id,
         "ramdiskId": image.ramdisk_id,
+        "tags": stored_tag_array(image.tags.as_deref().unwrap_or_default()),
         "blockDeviceMappings": mappings,
     })
     .to_string()
     .into_bytes()
+}
+
+/// A resource's tag set as the archive document records it: one entry per tag, each carrying
+/// the key and the value the tagged resource reports for it.
+///
+/// The WRITE side of the archive's tag set; [`crate::state::StoredAmiDefinition`] reads the same
+/// members back, so the tags a restore brings back are the ones the store wrote.
+fn stored_tag_array(tags: &[Tag]) -> ::serde_json::Value {
+    ::serde_json::Value::Array(
+        tags.iter()
+            .map(|tag| {
+                ::serde_json::json!({
+                    "key": tag.key,
+                    "value": tag.value,
+                })
+            })
+            .collect(),
+    )
 }
 
 /// Write the stored AMI object `body` into `bucket` under `object_key`, carrying the object tag

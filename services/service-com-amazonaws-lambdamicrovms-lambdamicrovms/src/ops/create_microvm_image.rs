@@ -237,6 +237,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The constraints the KEY shapes of this input's MAP members declare are the one class
+        // the request boundary does not reach (`crate::service::map_key_constraints`), so they
+        // are applied HERE, before anything the request names is resolved and before anything
+        // is persisted — in the order the input declares those members, which is the order the
+        // boundary's own walk reports a member in.
+        if let Some(message) = [
+            crate::service::map_key_constraints::ENVIRONMENT_VARIABLES
+                .refusal_of(input.environment_variables.as_ref()),
+            crate::service::map_key_constraints::TAGS.refusal_of(input.tags.as_ref()),
+        ]
+        .into_iter()
+        .flatten()
+        .next()
+        {
+            return Err(
+                CreateMicrovmImageErrorModeled::ValidationException(ValidationException {
+                    message: Some(message),
+                })
+                .into(),
+            );
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(unavailable());
         };

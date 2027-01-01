@@ -177,6 +177,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // live with the store that holds them.
         let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
 
+        // The reserved tag namespace is closed to a CALLER and open to the in-process
+        // path another emulated service's own provisioning request arrives on, which is
+        // where the records such a service keeps about a resource it created come from.
+        let tag_origin = crate::state::tag_key_origin(ctx.parts());
         if let Some(why) = crate::state::license_input_rejection(&crate::state::LicenseInput {
             license_name: &input.license_name,
             product_name: &input.product_name,
@@ -189,6 +193,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             consumption_configuration: &input.consumption_configuration,
             license_metadata: input.license_metadata.as_deref(),
             tags: input.tags.as_deref(),
+            tag_origin,
         }) {
             return Err(invalid_parameter(why));
         }
@@ -251,7 +256,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // already bounded above and the license is now stored, so the only way this
         // can be refused is a bound; the half-made license goes with it.
         if let Some(tags) = input.tags {
-            if let Err(why) = store.merge_tags(&arn, &tags) {
+            if let Err(why) = store.merge_tags_from(&arn, &tags, tag_origin) {
                 store.remove_license(&arn);
                 return Err(invalid_parameter(why));
             }

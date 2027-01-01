@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What the bulk source-server starts and the action removal answer a client's VERY FIRST
-//! request — nothing called on the emulator ahead of it — end to end over HTTP.
+//! What the bulk source-server starts and the action removal answer a client's first request
+//! after its onboarding call — nothing else called on the emulator ahead of it — end to end over
+//! HTTP.
 //!
-//! THE RULE UNDER TEST: on an account this service holds an initialization of — which the
-//! account this emulator serves is from the moment its store comes up — every operation whose
+//! THE RULE UNDER TEST: on an account this service holds an initialization of — which a
+//! concluded `InitializeService` is what records — every operation whose
 //! model declares `UninitializedAccountException` answers by its OWN contract, and the account
 //! refusal (HTTP 400, that shape in `x-amzn-errortype` and in the body's `__type`, the fixed
 //! sentence `Account not initialized`) is reserved for an account it holds NO initialization
@@ -28,11 +29,13 @@
 //! resolve to nothing, WHERE in the list the offending ids sit, and the ALPHABET of each id
 //! across the modelled `^s-[0-9a-zA-Z]{17}$` pattern.
 //!
-//! What this suite adds to its siblings: `migration_jobs.rs` drives the same batch refusal with
-//! the client's own `InitializeService` ahead of it, and
+//! What this suite adds to its siblings: `migration_jobs.rs` drives the same batch refusal over a
+//! longer sequence, and
 //! `the_gated_surface_answers_a_first_request.rs` spans the creates, the paginated reads and the
-//! single-server write and read; the rows here make NO call at all ahead of the probe for the
-//! bulk starts and the removal, which is the position every client of this emulator starts in,
+//! single-server write and read; the rows here make no call but the onboarding ahead of the probe
+//! for the
+//! bulk starts and the removal, which is the position every client of this emulator starts its
+//! work in,
 //! and they follow the whole sequence a client drives — report the absent servers, be refused
 //! about them by name, then read the job ledger back.
 //!
@@ -198,15 +201,18 @@ async fn assert_empty_page(mgn: &Mgn, case: &str, operation: &str, request: &Val
 }
 
 /// RULE: a bulk start naming `sourceServerID`s the account holds no source server under answers
-/// the modelled conflict on a client's FIRST request, with one `errors` entry per offending id
+/// the modelled conflict on a client's first request after its onboarding call, with one `errors`
+/// entry per offending id
 /// naming that id, its kind, the not-found condition's own shape and this service's
 /// missing-source-server sentence — and the ids it was refused about stay readable as absent.
 #[tokio::test]
 async fn a_first_bulk_start_naming_unheld_servers_is_refused_about_those_servers() {
     for operation in BULK_STARTS {
-        // A fresh emulator per operation with NOTHING called on it, holding one source server
-        // of the served account: what decides the answer is the ids the request names.
+        // A fresh emulator per operation with nothing but the onboarding called on it, holding
+        // one source server of the served account: what decides the answer is the ids the request
+        // names.
         let mgn = Mgn::new();
+        mgn.initialize().await;
         let held = seed_source_servers(&mgn, EMULATOR_ACCOUNT, 1)
             .into_iter()
             .next()
@@ -261,7 +267,8 @@ async fn a_first_bulk_start_naming_unheld_servers_is_refused_about_those_servers
 }
 
 /// RULE: `RemoveSourceServerAction` answers an id the account holds no source server under with
-/// the modelled not-found on a client's FIRST request — the sentence naming the kind and the id
+/// the modelled not-found on a client's first request after its onboarding call — the sentence
+/// naming the kind and the id
 /// asked for, `resourceId` that id and `resourceType` that kind — while an action the HELD
 /// server does not carry is simply gone, which is what the removal asks for.
 #[tokio::test]
@@ -272,6 +279,7 @@ async fn a_first_removal_on_an_unheld_server_is_the_modeled_not_found() {
         ("a mixed-case sourceServerID", UNHELD_MIXED),
     ] {
         let mgn = Mgn::new();
+        mgn.initialize().await;
         let (status, error_type, refused) = mgn
             .call_reporting_error_type(
                 "RemoveSourceServerAction",
@@ -304,6 +312,7 @@ async fn a_first_removal_on_an_unheld_server_is_the_modeled_not_found() {
     // The refusal follows the server lookup: on a server the account DOES hold, the same
     // removal is served even though that server carries no such action.
     let mgn = Mgn::new();
+    mgn.initialize().await;
     let held = seed_source_servers(&mgn, EMULATOR_ACCOUNT, 1)
         .into_iter()
         .next()

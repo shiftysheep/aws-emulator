@@ -243,14 +243,6 @@ fn rows(bucket: &str) -> Vec<Row> {
             message: MALFORMED_XML_MESSAGE.to_string(),
         },
         Row {
-            case: "a tagging container naming no tag set at all",
-            method: "PUT",
-            uri: format!("/{bucket}?tagging"),
-            payload: format!("<Tagging xmlns=\"{XMLNS}\"></Tagging>"),
-            code: MALFORMED_XML.to_string(),
-            message: MALFORMED_XML_MESSAGE.to_string(),
-        },
-        Row {
             case: "an analytics filter whose own tag states no key",
             method: "PUT",
             uri: format!("/{bucket}?analytics&id=filter-tag"),

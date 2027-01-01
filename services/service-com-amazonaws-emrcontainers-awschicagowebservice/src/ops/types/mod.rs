@@ -24,7 +24,9 @@ pub mod date_time_wire;
 // The shapes those macros serve that more than one operation reaches. Hand-added, not
 // generated: `shared_types` is re-rendered from the model by every model update, so a
 // shape declared there cannot keep a hand-written schema. Declared after
-// `date_time_wire`, which is what puts the macros in its textual scope.
+// `date_time_wire`, which is what puts the macros in its textual scope. Each of those
+// shapes is ALSO rendered into `shared_types`, so the explicit re-export at the foot of
+// this file is what decides which of the two this module exports.
 pub mod dated_shared_types;
 
 pub mod cancel_job_run_types;
@@ -108,4 +110,20 @@ pub use tag_resource_types::*;
 pub use untag_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_virtual_cluster_types::*;
+
+// Which declaration of a hand-written shape this module exports.
+//
+// A model update re-renders `shared_types` from the model with EVERY shape the model
+// declares, the ones `dated_shared_types` writes by hand included, so each of those names
+// arrives here through two glob re-exports — which makes it ambiguous (`E0659`) and stops
+// the crate building. An explicit re-export takes precedence over every glob one, so this
+// block is what makes `types::JobRun`, its `JOB_RUN_SCHEMA` static and their siblings name
+// the hand-written declaration, whose member schemas carry the `@timestampFormat` the
+// derive drops (see `date_time_wire`). The rendered twin stays reachable as
+// `shared_types::JobRun`, which nothing names.
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use dated_shared_types::{
+    Endpoint, JobRun, JobTemplate, SecurityConfiguration, VirtualCluster, ENDPOINT_SCHEMA,
+    JOB_RUN_SCHEMA, JOB_TEMPLATE_SCHEMA, SECURITY_CONFIGURATION_SCHEMA, VIRTUAL_CLUSTER_SCHEMA,
+};
 

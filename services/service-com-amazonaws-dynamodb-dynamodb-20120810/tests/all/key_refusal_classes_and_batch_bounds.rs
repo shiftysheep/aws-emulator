@@ -833,17 +833,17 @@ async fn a_refused_request_map_renders_the_values_the_request_nested() {
     create_active_table(&router, "Nested2", &[("pk", "HASH", "S")]).await;
 
     // A map one of whose KEYS names no table at all, carrying a value the
-    // request nested a map inside a list inside a map: the clause about the map's KEYS
-    // quotes the map as the JSON the request carried, so the clause states the whole structure,
-    // each level as it was sent.
-    let requests = json!([{"PutRequest": {"Item": {
+    // request nested a map inside a list inside a map: the clause about the map quotes it in the
+    // request-model rendering, so the clause states the whole structure, each level as it was
+    // sent.
+    let request_items = json!({"ab": [{"PutRequest": {"Item": {
         "pk": {"S": "nested"},
         "doc": {"M": {"inner": {"L": [{"S": "a"}, {"NULL": true}]}}},
-    }}}]);
+    }}}]});
     let (status, answered) = call(
         &router,
         "BatchWriteItem",
-        json!({"RequestItems": {"ab": requests}}),
+        json!({"RequestItems": request_items.clone()}),
     )
     .await;
     let stated = message(&answered);
@@ -853,9 +853,11 @@ async fn a_refused_request_map_renders_the_values_the_request_nested() {
         "case a nested value under a key that names no table: expected 400 \
          ValidationException, got {status} with {answered}"
     );
-    let expected = r#""doc":{"M":{"inner":{"L":[{"S":"a"},{"NULL":true}]}}}"#;
+    let expected = crate::coral_value_rendering::value_map(
+        &request_items["ab"][0]["PutRequest"]["Item"],
+    );
     assert!(
-        stated.contains(expected),
+        stated.contains(&expected),
         "case a nested value under a key that names no table: expected the clause to state \
          {expected:?}, got {stated:?}"
     );

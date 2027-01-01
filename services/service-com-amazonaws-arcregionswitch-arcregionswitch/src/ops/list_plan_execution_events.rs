@@ -74,19 +74,18 @@ use super::types::*;
 // `ListPlanExecutionEventsError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-arcregionswitch-arcregionswitch.json");
 
-// The operation's MODELED errors. `InternalServerException` and `IllegalArgumentException`
-// — shapes the SERVICE models, which this operation does not list — are widened in through
+// The operation's MODELED errors. `InternalServerException`
+// — a shape the SERVICE models, which this operation does not list — is widened in through
 // `extra_errors`, so an unreachable shared store has a modelled server failure to answer
-// with, and a `nextToken` this service never issued is refused with the shape it models
-// for an invalid argument.
+// with. A `nextToken` this service never issued is refused through the shared page-marker
+// refusal, which is not one of this operation's modelled shapes.
 #[smithy_macros::operation_error(
     "com.amazonaws.arcregionswitch#ListPlanExecutionEvents",
-    extra_errors = ["IllegalArgumentException", "InternalServerException"]
+    extra_errors = ["InternalServerException"]
 )]
 #[derive(Debug)]
 pub enum ListPlanExecutionEventsErrorModeled {
     AccessDeniedException(AccessDeniedException),
-    IllegalArgumentException(IllegalArgumentException),
     InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
 }
@@ -156,15 +155,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The token names the event the walk last served; a value this service did not
-        // serialise carries no such event, so it is an invalid argument, refused with the
-        // shape this service models for one.
-        let resume_after = crate::state::next_token_key(input.next_token.as_deref()).map_err(
-            |message| {
-                ListPlanExecutionEventsErrorModeled::IllegalArgumentException(
-                    IllegalArgumentException { message },
-                )
-            },
-        )?;
+        // serialise carries no such event, so it is refused as every paginated operation of
+        // this service refuses an unusable page marker.
+        let resume_after = crate::state::resume_after(input.next_token.as_deref())?;
         let page_size = crate::state::page_size(Some(input.max_results));
 
         let now = ::std::time::SystemTime::now();
@@ -187,8 +180,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // `name` selects the events of one step; the execution's own lifecycle events
-        // carry no step name, so they are not in a filtered timeline. Each selected event
+        // `name` selects the events ABOUT one step: every event the timeline carries for
+        // a step of that name, whether it reports what became of the step itself
+        // (`stepStarted`, `stepSucceeded`, …) or what the step's outcome did to the
+        // execution around it (the `executionCanceled` a declined approval or a cancel
+        // appends, which names the step it interrupted). An event about no step carries no
+        // step name, so it is not in a filtered timeline. Each selected event
         // is carried with its KEY in the timeline — its ordinal among every event the
         // execution ever appended — so the token names the event a page ended on: the
         // timeline grows at its tail and drops its head at its ceiling, and neither moves

@@ -4641,11 +4641,15 @@ pub mod table_bucket_files;
 // The `Referer` the request being served states, which is the one fact about a REQUEST that
 // the decision a bucket policy is taken by may be written over.
 pub mod stated_referer;
+// HOW the request being served presented its credential — header-signed, presigned or a
+// browser form — which a bucket policy restricting the authentication method is written over.
+pub mod request_auth_type;
 // Who named the tag keys one request carries, which is what decides whether a key in the
 // namespace AWS keeps for its own tags may be stored.
 mod tag_key_origin;
 // The user-defined metadata a write carries, as the object stores it and as a read states it:
-// the value each `x-amz-meta-` header carried, kept as it arrived and replayed as it stands.
+// the TEXT each `x-amz-meta-` header states, an RFC 2047 encoded word decoded to the text it
+// spells, and the one spelling a read states text a response field cannot carry in.
 mod user_metadata;
 // The system-metadata header values a write carries, as the object stores them: the value each
 // header carried, kept whichever way the request could state it.

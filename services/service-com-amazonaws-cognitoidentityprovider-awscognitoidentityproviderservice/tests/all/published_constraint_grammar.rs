@@ -20,10 +20,12 @@
 //! `AttributeNameType`, `ManagedLoginBrandingId` -> `ManagedLoginBrandingIdType`,
 //! `ChallengeName` -> `ChallengeNameType`, from
 //! `smithy_query(query="shape",shape="UsernameType,ClientIdType,AttributeNameType,\
-//! ManagedLoginBrandingIdType,ChallengeNameType")`), the operation carrying it, where the
+//! ManagedLoginBrandingIdType,ChallengeNameType")`), the operation carrying it (the
+//! administrative delete and sign-in, the self-service password reset among them), where the
 //! member sits (a top-level member and a member inside a list element), which requirement the
 //! value breaks (an expression, a length floor, a length ceiling, an enumerated set) and —
-//! for the admitted values — each whitespace code point the widest published class admits.
+//! for the admitted values — each whitespace code point the widest published class admits and
+//! each count and position of the hyphen the client-id class admits.
 //!
 //! The boundary tables are the other half: the same member on an operation that publishes
 //! nothing of its own keeps the modelled expression, every
@@ -81,6 +83,11 @@ const CLIENT_ID_EXPRESSION_PUBLISHED: &str = r"[\w+-]+";
 
 /// The expression every other operation's client id clause quotes.
 const CLIENT_ID_EXPRESSION_MODELLED: &str = r"[\w+]+";
+
+/// The one sentence the self-service password reset words for a `Username`/`ClientId` pair it
+/// could not resolve: it models no `UserPoolId`, so it resolves the two together and names
+/// neither half of the pair back.
+const PAIR_NOT_FOUND: &str = "Username/client id combination not found.";
 
 /// The expression the two operations below publish for an attribute name: narrower than
 /// `AttributeNameType`'s own text, which admits tab, newline, carriage return and space.
@@ -528,6 +535,76 @@ async fn a_published_class_decides_the_request_it_governs() {
          {:?}",
         error_message(&payload)
     );
+
+    // And the same publication on the self-service password reset, which models no
+    // `UserPoolId` and so resolves the username and the client id TOGETHER: every client id the
+    // published class admits reaches that pair lookup — the hyphen the modelled class refuses
+    // included, at each count, position and length a caller sends one in — while a value
+    // outside the published class is refused for its form, quoting the class that refused it.
+    let rows: Vec<(&str, String, bool)> = vec![
+        (
+            "an issued-looking client id with one hyphen",
+            "1h57kf5cpq17m0-EXAMPLE".to_string(),
+            true,
+        ),
+        (
+            "a client id of several hyphens and an underscore",
+            "not-a-client_id-either".to_string(),
+            true,
+        ),
+        (
+            "a client id that is one hyphen",
+            "-".to_string(),
+            true,
+        ),
+        (
+            "a leading hyphen at the member's declared maximum width",
+            format!("-{}", "c".repeat(127)),
+            true,
+        ),
+        (
+            "a client id the modelled class admits anyway",
+            WELL_FORMED_CLIENT_ID.to_string(),
+            true,
+        ),
+        (
+            "a client id carrying a full stop, which the published class refuses too",
+            "4fj2n8.p0xw6t3c".to_string(),
+            false,
+        ),
+        (
+            "a client id carrying a space",
+            "client id".to_string(),
+            false,
+        ),
+    ];
+
+    for (case, client_id, admitted) in rows {
+        let (status, payload) = call(
+            &router,
+            "ForgotPassword",
+            &json!({ "ClientId": &client_id, "Username": WELL_FORMED_USERNAME }),
+        )
+        .await;
+        let (expected_code, expected_message) = if admitted {
+            (RESOURCE_NOT_FOUND, PAIR_NOT_FOUND.to_string())
+        } else {
+            (
+                INVALID_PARAMETER,
+                one_validation_error(&clause(
+                    &client_id,
+                    "clientId",
+                    &must_match(CLIENT_ID_EXPRESSION_PUBLISHED),
+                )),
+            )
+        };
+        assert_eq!(
+            (status, error_code(&payload), error_message(&payload)),
+            (400, expected_code, expected_message.as_str()),
+            "case {case:?}: expected a 400 {expected_code} saying {expected_message:?}, got \
+             {status} with {payload}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -602,8 +602,8 @@ async fn a_plan_is_refused_more_than_the_documented_maximum_of_tags() {
         listed.len()
     );
 
-    // One past the bound, by three routes. Each must be refused with the modelled
-    // client error, and must leave the stored tags exactly as they were.
+    // One past the bound, by three routes. Each must be refused under the validation
+    // code, and must leave the stored tags exactly as they were.
     let past_bound = bulk_tags(MAX_TAGS_PER_PLAN + 1, "past");
     let fresh = create_plan(&router, "one past the maximum, in one call", "past-bound").await;
     let seed = bulk_tags(MAX_TAGS_PER_PLAN, "seed");
@@ -644,8 +644,8 @@ async fn a_plan_is_refused_more_than_the_documented_maximum_of_tags() {
         );
         assert_eq!(
             error_code(&body),
-            "IllegalArgumentException",
-            "case {case:?}: {operation} expected IllegalArgumentException, got {body}"
+            "ValidationException",
+            "case {case:?}: {operation} expected ValidationException, got {body}"
         );
         if *operation == "TagResource" {
             let arn = request["arn"].as_str().unwrap_or_default();
@@ -684,9 +684,9 @@ async fn a_plan_is_refused_more_than_the_documented_maximum_of_tags() {
 /// `TagKey` is `@length(1..128)` and `TagValue` is `@length(0..256)`. The boundary
 /// validator reaches a map's VALUE target, so an over-long value is refused there as
 /// `ValidationException`; it does not reach a map's KEY target, so a key outside its
-/// bounds is refused by the handler with the service's modelled
-/// `IllegalArgumentException`. Either way the request is a 400 and the stored tags are
-/// untouched, which is what a caller observes.
+/// bounds is refused by the handler — under that same validation code, since neither of
+/// these operations' models declares a shape for an invalid argument. Either way the
+/// request is a 400 and the stored tags are untouched, which is what a caller observes.
 #[tokio::test]
 async fn a_tag_key_or_value_outside_its_modelled_bounds_is_refused() {
     let router = router();
@@ -703,7 +703,7 @@ async fn a_tag_key_or_value_outside_its_modelled_bounds_is_refused() {
             "TagResource with a key one character too long",
             "TagResource",
             json!({"arn": &arn, "tags": {too_long_key.clone(): "value"}}),
-            "IllegalArgumentException",
+            "ValidationException",
         ),
         (
             "TagResource with a value one character too long",
@@ -715,7 +715,7 @@ async fn a_tag_key_or_value_outside_its_modelled_bounds_is_refused() {
             "TagResource with an empty key",
             "TagResource",
             json!({"arn": &arn, "tags": {"": "value"}}),
-            "IllegalArgumentException",
+            "ValidationException",
         ),
         (
             "CreatePlan with a key one character too long",
@@ -725,7 +725,7 @@ async fn a_tag_key_or_value_outside_its_modelled_bounds_is_refused() {
                 request["tags"] = json!({too_long_key.clone(): "value"});
                 request
             },
-            "IllegalArgumentException",
+            "ValidationException",
         ),
         (
             "CreatePlan with a value one character too long",

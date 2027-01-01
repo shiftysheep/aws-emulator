@@ -523,7 +523,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObjects<Eng
                         identifier.version_id.as_deref(),
                     ),
                     &crate::state::object_arn(&input.bucket, key),
-                    &crate::service::authorization::read_conditions(),
+                    // The condition context is THIS identifier's own: each entry performs
+                    // exactly what a `DeleteObject` for it would, so it answers the
+                    // conditional-delete precondition it carries — a policy making
+                    // compare-and-delete mandatory is written over `s3:if-match`
+                    // (`ObjectIdentifier$ETag` is the entry's own spelling of that header) —
+                    // and the version it addresses.
+                    &crate::service::authorization::ObjectWriteContext {
+                        if_match: identifier.e_tag.as_deref(),
+                        version_id: identifier.version_id.as_deref(),
+                        ..crate::service::authorization::ObjectWriteContext::default()
+                    }
+                    .conditions(),
                 )
             } {
                 errors.push(Error {

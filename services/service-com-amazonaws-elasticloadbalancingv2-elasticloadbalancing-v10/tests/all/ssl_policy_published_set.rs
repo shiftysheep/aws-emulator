@@ -36,10 +36,10 @@ use smithy_server_runtime::MultiServiceRouter;
 /// Each is a different kind of near-miss, rather than four spellings of one.
 const UNPUBLISHED: &[&str] = &[
     // A generation the service does not publish at all.
-    "ELBSecurityPolicy-TLS13-1-2-CNSA2-INTEROP2-FIPS-PQ-2026-07",
-    "ELBSecurityPolicy-TLS13-1-3-CNSA2-INTEROP1-FIPS-PQ-2026-07",
+    "ELBSecurityPolicy-TLS13-1-2-CNSA2-INTEROP2-FIPS-PQ-2024-07",
     // A shape a published generation does not carry.
     "ELBSecurityPolicy-TLS13-1-1-PQ-2025-09",
+    "ELBSecurityPolicy-TLS13-1-0-CNSA2-INTEROP2-FIPS-PQ-2026-07",
     // A published name in another case: the catalogue, not the spelling, decides.
     "elbsecuritypolicy-2016-08",
     // A plausible future name in the published naming scheme.

@@ -89,6 +89,16 @@ const MAX_EVENT_FIELDS: usize = 1_000;
 /// that clones either.
 const MAX_EVENT_BYTES: usize = crate::state::MAX_LOG_EVENT_BYTES as usize;
 
+/// The largest log event a TRANSFORMER is applied to at all: CloudWatch Logs publishes a
+/// quota of 512 KB for "maximum size of a log event that can be transformed", so an event
+/// larger than that is ingested exactly as it arrived, with no processor of the group's
+/// pipeline run over it.
+///
+/// It is smaller than the event this service HOLDS ([`MAX_EVENT_BYTES`]): a group with a
+/// transformer takes such an event — the ingestion neither refuses it nor truncates it — and
+/// what it does not do is transform it, so every reader sees the message the client sent.
+pub const MAX_TRANSFORMED_EVENT_BYTES: usize = 512 * 1_024;
+
 /// THE EMULATOR'S OWN CEILING on how many values one event's transformation may VISIT,
 /// beyond the one pass that reads the ingested message in.
 ///
@@ -245,8 +255,13 @@ impl Pipeline {
     /// had — while a TEST of the transformer answers for the configuration itself, and a match
     /// pattern that captures nothing from the event it is handed is a configuration that does
     /// not apply to it.
+    ///
+    /// An event past the size a transformer is applied to at all
+    /// ([`MAX_TRANSFORMED_EVENT_BYTES`]) is left exactly as it arrived, which is the same
+    /// answer a group carrying no pipeline gives: no processor of the pipeline is run over it,
+    /// so it has no transformed version and every reader sees the message the client sent.
     pub fn transformation(&self, message: &str) -> Transformation {
-        if self.is_empty() {
+        if self.is_empty() || message.len() > MAX_TRANSFORMED_EVENT_BYTES {
             return Transformation {
                 message: None,
                 grok_captured: true,

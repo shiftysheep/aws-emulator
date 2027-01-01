@@ -192,7 +192,8 @@ async fn an_entry_that_states_no_policy_tracks_the_newest_release() {
         let (policy, running) = default_version_binding(&router, extension).await;
         assert_eq!(
             entry["versionPolicy"], policy,
-            "case {extension:?}: an entry that states no policy holds none, got {entry}"
+            "case {extension:?}: an entry that states no policy is created under the \
+             service's own, got {entry}"
         );
         assert_eq!(
             entry["resolvedVersion"],

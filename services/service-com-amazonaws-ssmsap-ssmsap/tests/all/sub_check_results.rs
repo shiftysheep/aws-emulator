@@ -37,8 +37,8 @@ use service_com_amazonaws_ssmsap_ssmsap::ops::types::{
     CONFIGURATION_CHECK_TYPE_VALUES, RULE_RESULT_STATUS_VALUES,
 };
 use service_com_amazonaws_ssmsap_ssmsap::state::{
-    configuration_check_entry, no_configuration_check_operation_message,
-    no_sub_check_result_message, StoredRuleResult, StoredSubCheckResult, MAX_PAGE_SIZE,
+    configuration_check_entry, no_operation_message, no_sub_check_result_message,
+    StoredRuleResult, StoredSubCheckResult, MAX_PAGE_SIZE,
 };
 
 use crate::application_lifecycle::{Emulator, Reply, REGION};
@@ -626,7 +626,7 @@ async fn an_operation_id_that_names_no_run_is_refused() {
             VALIDATION_EXCEPTION,
             "case {label:?}: expected {VALIDATION_EXCEPTION}, got {reply:?}"
         );
-        let expected = no_configuration_check_operation_message(&operation_id);
+        let expected = no_operation_message(&operation_id);
         let actual = message(&reply);
         assert_eq!(
             actual, expected,
@@ -651,7 +651,7 @@ async fn an_operation_id_that_names_no_run_is_refused() {
     );
     assert_eq!(
         message(&crossed),
-        no_configuration_check_operation_message(&here),
+        no_operation_message(&here),
         "the refusal must name the id it could not resolve, got {:?}",
         message(&crossed)
     );

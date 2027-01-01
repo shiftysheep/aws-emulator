@@ -210,6 +210,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|tag| (tag.key, tag.value))
             .collect();
 
+        // A `registrationConfig` names the role just-in-time provisioning would run under,
+        // so a role this service could not assume FOR THIS CA is refused before the
+        // registration is written — the same rule, through the same reading, as the update
+        // that configures an already registered CA
+        // (`crate::state::ca_registration_role`). The resource that assume is for is the CA
+        // this call registers, whose ARN is derived from the material itself: the id is the
+        // certificate's own fingerprint, so it is known before any record exists. Material
+        // this service cannot read names no CA at all and is refused by the write below.
+        if let Some(certificate_arn) =
+            crate::state::ca_registration_role::registered_ca_certificate_arn(
+                &region,
+                &input.ca_certificate,
+            )
+        {
+            if let Some(message) =
+                crate::state::ca_registration_role::unassumable_registration_role_refusal(
+                    ctx,
+                    &region,
+                    &certificate_arn,
+                    input.registration_config.as_ref(),
+                )
+                .await
+            {
+                return Err(RegisterCACertificateErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+        }
+
         let registration = crate::state::CaCertificateRegistration {
             ca_certificate: input.ca_certificate,
             verification_certificate: input.verification_certificate,

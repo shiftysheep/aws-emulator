@@ -2242,17 +2242,90 @@ pub fn invalid_ipam_prefix_list_resolver_target_id_not_found<E>() -> Scaffolded<
 /// modelled type ([`RESOURCE_TYPE_IPAM_PREFIX_LIST_RESOLVER`]) and the id the REQUEST named,
 /// never a stored one.
 ///
-/// The MUTATIONS of this resource — its delete and its modify — are recorded answering that
+/// The MUTATIONS of this resource — its delete and its modify — and the `Get` reads addressed BY
+/// one resolver (its rules, its versions and a version's entries) are recorded answering that
 /// sentence, while its DESCRIBES answer the same code with the fixed sentence above
-/// ([`invalid_ipam_prefix_list_resolver_id_not_found`]) that interpolates nothing, so neither
-/// can be reworded into the other. One template per side, here, so no two handlers of the same
-/// side can word it differently.
+/// ([`invalid_ipam_prefix_list_resolver_id_not_found`]) that interpolates nothing, so neither can
+/// be reworded into the other. One template per side, here, so no two handlers of the same side
+/// can word it differently.
 pub fn ipam_prefix_list_resolver_id_not_found<E>(resolver_id: &str) -> Scaffolded<E> {
     id_not_found(
         INVALID_IPAM_PREFIX_LIST_RESOLVER_ID_NOT_FOUND,
         &format!("{RESOURCE_TYPE_IPAM_PREFIX_LIST_RESOLVER} ID"),
         resolver_id,
     )
+}
+
+/// `InvalidIpamPrefixListResolverId.Malformed` (HTTP 400): the request named a value that is no
+/// IPAM prefix list resolver id AT ALL, so there is nothing to look up.
+///
+/// The `.Malformed` half of [`INVALID_IPAM_PREFIX_LIST_RESOLVER_ID_NOT_FOUND`], the way every
+/// other id of this service is answered in two classes: "not an id of this kind" is a fact about
+/// the request and is answered BEFORE any lookup, so a caller can always tell it from "no such
+/// resolver".
+pub const INVALID_IPAM_PREFIX_LIST_RESOLVER_ID_MALFORMED: &str =
+    "InvalidIpamPrefixListResolverId.Malformed";
+
+/// Whether `value` READS AS an IPAM prefix list resolver id — one this service could have issued.
+///
+/// [`IPAM_PREFIX_LIST_RESOLVER_ID_PREFIX`] followed by lowercase hexadecimal digits, however many
+/// of them: the digit COUNT is not what decides the class, exactly as it is not for a public IPv4
+/// pool id ([`public_ipv4_pool_id_reads_as_one`]), so a well-formed id of another length is
+/// reported ABSENT rather than unreadable — which is what the recorded refusals of this resource
+/// show, an id under this prefix being answered `.NotFound` whatever its length.
+pub fn ipam_prefix_list_resolver_id_reads_as_one(value: &str) -> bool {
+    value
+        .strip_prefix(&format!("{IPAM_PREFIX_LIST_RESOLVER_ID_PREFIX}-"))
+        .is_some_and(|digits| {
+            !digits.is_empty()
+                && digits
+                    .chars()
+                    .all(|digit| digit.is_ascii_hexdigit() && !digit.is_ascii_uppercase())
+        })
+}
+
+/// Refuse a value that is no IPAM prefix list resolver id at all: HTTP 400
+/// [`INVALID_IPAM_PREFIX_LIST_RESOLVER_ID_MALFORMED`], worded the way AWS words a malformed id of
+/// this resource — the fixed `The `, ` ID '` and `' is malformed` around this resource's modelled
+/// type ([`RESOURCE_TYPE_IPAM_PREFIX_LIST_RESOLVER`]) and the value the REQUEST sent, the same
+/// template the internet registry association's own malformed refusal carries
+/// ([`invalid_ipam_internet_registry_association_id_malformed`]) rather than the
+/// `Invalid id: "<value>"` the instance-family ids answer.
+pub fn invalid_ipam_prefix_list_resolver_id_malformed<E>(id: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_IPAM_PREFIX_LIST_RESOLVER_ID_MALFORMED,
+        400,
+        format!(
+            "The {RESOURCE_TYPE_IPAM_PREFIX_LIST_RESOLVER} ID '{}' is malformed",
+            echoed_resource_id(id)
+        ),
+    )
+}
+
+/// Refuse an `IpamPrefixListResolverId` this service cannot resolve: a value that is no id of
+/// this kind before an id the account holds no resolver for, the order
+/// [`require_well_formed_id`] documents.
+///
+/// The ONE place a resolver id is resolved for the reads addressed BY one resolver, so each of
+/// them refuses the same id the same way. A resolver whose deletion has SETTLED is not one the
+/// account holds any more ([`ipam_prefix_list_resolver_is_deleted`]): the record left behind is a
+/// tombstone that only reports what became of it, the reading every operation of this resource
+/// family makes.
+pub fn require_known_ipam_prefix_list_resolver<E>(
+    store: &ComAmazonawsEc2Amazonec2State,
+    resolver_id: &str,
+) -> Result<(), Scaffolded<E>> {
+    if !ipam_prefix_list_resolver_id_reads_as_one(resolver_id) {
+        return Err(invalid_ipam_prefix_list_resolver_id_malformed(resolver_id));
+    }
+    if store
+        .ipam_prefix_list_resolvers
+        .get(resolver_id)
+        .is_none_or(ipam_prefix_list_resolver_is_deleted)
+    {
+        return Err(ipam_prefix_list_resolver_id_not_found(resolver_id));
+    }
+    Ok(())
 }
 
 /// The same for the resolver TARGET, by the same reading and for the same reason: the

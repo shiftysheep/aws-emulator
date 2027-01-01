@@ -36,8 +36,8 @@
 //! exactly the way the published sprite iconography in [`crate::state`] is.
 
 use super::{
-    ADMIN_LAYER, BUILDING_LAYER, LANDUSE_LAYER, POI_LAYER, ROAD_LAYER, TRAFFIC_FLOW_LAYER,
-    TRAFFIC_INCIDENT_LAYER, WATER_LAYER,
+    ADMIN_LAYER, BUILDING_LAYER, CONTOUR_LAYER, HILLSHADE_LAYER, LANDUSE_LAYER, LOGISTICS_LAYER,
+    POI_LAYER, ROAD_LAYER, TRAFFIC_FLOW_LAYER, TRAFFIC_INCIDENT_LAYER, TRANSIT_LAYER, WATER_LAYER,
 };
 
 /// What a published style layer draws. It decides the MapLibre layer type, the
@@ -130,18 +130,20 @@ const fn layer(
     }
 }
 
-/// The tile layer the `ContourDensity` knob adds, and the one `Hillshade` adds.
-/// Both are `TileAdditionalFeature` members in snake case, which is the one
-/// place the layer name is decided (see
-/// [`crate::state::assets::additional_feature_layer`]).
-const CONTOUR_TILE_LAYER: &str = "contour_lines";
-const HILLSHADE_TILE_LAYER: &str = "hillshade";
-
-/// The tile layer the `Truck` travel mode adds: the heavy-goods network, which
-/// the truck carriageways and restriction shields are drawn from. The `Transit`
-/// travel mode adds the public-transport network the same way.
-const LOGISTICS_TILE_LAYER: &str = "logistics";
-const TRANSIT_TILE_LAYER: &str = "transit";
+/// The tile layer the `ContourDensity` knob adds, and the one `Hillshade` adds;
+/// then the one the `Truck` travel mode adds — the heavy-goods network, which
+/// the truck carriageways and restriction shields are drawn from — and the
+/// public-transport network the `Transit` travel mode adds the same way.
+///
+/// Each is the layer the published tileset carries for the
+/// `TileAdditionalFeature` that brings it, read from the one place this crate
+/// states that layer's name (see
+/// [`crate::state::assets::additional_feature_layer`]), so a source-layer here
+/// cannot drift from the layer the tiles carry.
+const CONTOUR_TILE_LAYER: &str = CONTOUR_LAYER;
+const HILLSHADE_TILE_LAYER: &str = HILLSHADE_LAYER;
+const LOGISTICS_TILE_LAYER: &str = LOGISTICS_LAYER;
+const TRANSIT_TILE_LAYER: &str = TRANSIT_LAYER;
 
 /// The zoom the published documents draw an AERODROME ground from: the airfield
 /// is one of the few land-use surfaces a reader needs before the detailed land

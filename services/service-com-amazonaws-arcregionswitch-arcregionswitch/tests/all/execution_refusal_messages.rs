@@ -301,6 +301,112 @@ async fn a_post_recovery_start_without_a_recovery_execution_id_is_refused() {
     );
 }
 
+/// RULE 3 over the wire: a `clientToken` reused with a DIFFERENT request parameter is the
+/// modelled `ConflictException` (409), worded with the member's own name and the rejected
+/// token in single quotes, whatever the token is and whichever parameter differs.
+#[tokio::test]
+async fn a_reused_client_token_conflict_names_the_token_in_the_services_sentence() {
+    let emulator = Emulator::new();
+    let case = "a plan one execution at a time";
+    let plan_arn = crate::switch_support::plan_with_steps(
+        &emulator,
+        case,
+        "token-conflict",
+        vec![approval_step("Approve")],
+    )
+    .await;
+    let start = |token: &str, changed: Option<(&str, &serde_json::Value)>| {
+        let mut request = json!({
+            "planArn": &plan_arn,
+            "targetRegion": "us-west-2",
+            "action": "activate",
+            "mode": "graceful",
+            "clientToken": token,
+        });
+        if let Some((member, value)) = changed {
+            request[member] = value.clone();
+        }
+        request
+    };
+
+    // The rows differ along what the rule generalises over: the token's own text (a word, a
+    // UUID, a token carrying the punctuation its `^[\x21-\x7E]+$` pattern admits, the
+    // shortest one) and WHICH parameter the second request changes.
+    let rows: Vec<(&str, &str, &str, serde_json::Value)> = vec![
+        (
+            "a word, with a comment added",
+            "token-one",
+            "comment",
+            json!("different parameters under the same token"),
+        ),
+        (
+            "a UUID, with another Region targeted",
+            "b2c2cc0a-4ad0-4b48-9b2f-0d0a8d9f6d55",
+            "targetRegion",
+            json!("us-east-1"),
+        ),
+        (
+            "a token carrying punctuation, with another mode",
+            "token/two:three|four",
+            "mode",
+            json!("ungraceful"),
+        ),
+        (
+            "the shortest token, with another action",
+            "t",
+            "action",
+            json!("deactivate"),
+        ),
+    ];
+
+    for (row, token, member, value) in rows {
+        let (status, first) = emulator.call("StartPlanExecution", &start(token, None)).await;
+        assert_eq!(
+            status, 200,
+            "case {row:?}: the first start expected 200, got {status} with {first}"
+        );
+        let (status, refused) = emulator
+            .call("StartPlanExecution", &start(token, Some((member, &value))))
+            .await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (409, "ConflictException"),
+            "case {row:?}: expected 409 ConflictException, got {status} with {refused}"
+        );
+        assert_eq!(
+            error_message(&refused),
+            format!("The clientToken '{token}' was already used with different request parameters."),
+            "case {row:?}: expected the service's own sentence, got {refused}"
+        );
+
+        // The execution the first use started is the one the plan still holds, so the next
+        // row starts from a plan nothing of its own is running on: the approval is declined,
+        // which ends it.
+        let execution_id = first["executionId"].as_str().unwrap_or_default().to_string();
+        poll_until_state(
+            &emulator,
+            row,
+            &plan_arn,
+            &execution_id,
+            &["pendingManualApproval"],
+        )
+        .await;
+        let (status, decided) = crate::switch_support::decide(
+            &emulator,
+            &plan_arn,
+            &execution_id,
+            "Approve",
+            "decline",
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {row:?}: declining the gate expected 200, got {status} with {decided}"
+        );
+        poll_until_state(&emulator, row, &plan_arn, &execution_id, &["canceled"]).await;
+    }
+}
+
 /// The crate's fixed duplicate-region text is a constant of the service, not a template:
 /// it is the same sentence whichever Region a request names twice.
 #[test]

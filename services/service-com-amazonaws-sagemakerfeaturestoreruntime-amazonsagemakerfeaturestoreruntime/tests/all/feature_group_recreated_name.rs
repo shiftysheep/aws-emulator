@@ -289,7 +289,13 @@ fn error_code(body: &Value) -> String {
 /// their status alone.
 fn reported_records(call: Call, body: &Value) -> usize {
     match call {
-        Call::GetRecord => usize::from(body.get("Record").is_some()),
+        Call::GetRecord => usize::from(
+            !body
+                .get("Record")
+                .cloned()
+                .unwrap_or(Value::Null)
+                .is_null(),
+        ),
         Call::BatchGetRecord => body
             .get("Records")
             .and_then(Value::as_array)
@@ -356,7 +362,12 @@ async fn no_call_serves_a_deleted_feature_group_s_record_as_the_recreated_group_
         // Whatever the call answered, the record stays absent from the recreated group.
         let (status, body) = emulator.get_record(GROUP).await;
         assert!(
-            status == 200 && body.get("Record").is_none(),
+            status == 200
+                && body
+                    .get("Record")
+                    .cloned()
+                    .unwrap_or(Value::Null)
+                    .is_null(),
             "case {case:?}: expected the recreated group to hold no record after the call, \
              got {status} ({body})"
         );
@@ -461,7 +472,12 @@ async fn a_recreated_group_serves_no_feature_its_own_schema_does_not_declare() {
     // consistent.
     let (status, body) = emulator.get_record(GROUP).await;
     assert!(
-        status == 200 && body.get("Record").is_none(),
+        status == 200
+            && body
+                .get("Record")
+                .cloned()
+                .unwrap_or(Value::Null)
+                .is_null(),
         "case \"the unprojected read\": expected 200 with no record, got {status} ({body})"
     );
 }
@@ -502,7 +518,12 @@ async fn a_live_group_keeps_its_records_when_its_definition_is_registered_again(
     emulator.create_feature_group(GROUP, SECOND_ONLY_FEATURE);
     let (status, body) = emulator.get_record(GROUP).await;
     assert!(
-        status == 200 && body.get("Record").is_none(),
+        status == 200
+            && body
+                .get("Record")
+                .cloned()
+                .unwrap_or(Value::Null)
+                .is_null(),
         "case \"the recreated group\": expected no record, got {status} ({body})"
     );
     let (status, body) = emulator.get_record(other).await;

@@ -153,11 +153,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(DeleteConnectionErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    // The same fixed sentence every connection-addressed refusal of this
-                    // service carries (`state::CONNECTION_NOT_FOUND_MESSAGE`): a second
+                    // The same sentence every connection-addressed refusal of this
+                    // service carries (`state::connection_not_found_message`): a second
                     // delete, and a delete of an ARN that was never minted, are worded
-                    // identically and neither echoes the ARN back.
-                    message: Some(crate::state::CONNECTION_NOT_FOUND_MESSAGE.to_string()),
+                    // identically, each naming the ARN the request supplied.
+                    message: Some(crate::state::connection_not_found_message(
+                        &input.connection_arn,
+                    )),
                 },
             )
             .into());

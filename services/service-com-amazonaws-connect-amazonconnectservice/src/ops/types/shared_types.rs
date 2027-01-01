@@ -1412,11 +1412,11 @@ pub struct AIAgent {
     pub r#type: Option<String>,
 }
 
-// `GranularAccessControlConfiguration` is declared by hand instead
-// (`super::granular_access_control_wire`, re-exported here), because a read of a security
-// profile carries a sub-structure the published snapshot declares no member for and the
-// snapshot is kept as shipped. See `smithy-model/LOCAL-ADDITIONS.md`.
-pub use super::granular_access_control_wire::GranularAccessControlConfiguration;
+// `GranularAccessControlConfiguration` is NOT declared here, for the reason the re-export
+// above states: a security profile read carries a data-classification sub-structure the
+// snapshot declares no shape for, so the one type of that name is the one
+// `granular_access_control_wire` declares, and this is its re-export.
+pub use super::local::granular_access_control_wire::GranularAccessControlConfiguration;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#DataTableAccessControlConfiguration")]
 #[derive(Debug, Clone, Default)]
@@ -1976,10 +1976,12 @@ pub struct EvaluationNote {
     pub value: Option<String>,
 }
 
-// `ContactFlow` is generated from this crate's OVERLAY model instead
-// (`super::local::contact_flow_wire`, re-exported here), because a flow read answers with one
-// member the published snapshot does not declare and the snapshot is kept as shipped. See
-// `smithy-model/LOCAL-ADDITIONS.md`.
+// `ContactFlow` is NOT declared here. This crate's one `ContactFlow` is the type
+// `contact_flow_wire` renders from the overlay model beside the snapshot, because the
+// snapshot declares none of the `IsDefault` member a flow read carries (see
+// `smithy-model/LOCAL-ADDITIONS.md`): this module loads the snapshot alone, so a
+// declaration carrying that member does not compile here. The re-export keeps the name
+// resolving through this module exactly as a rendered shape does.
 pub use super::local::contact_flow_wire::ContactFlow;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#ContactFlowModule")]
@@ -2269,13 +2271,11 @@ pub struct HierarchyGroupSummary {
     pub last_modified_region: Option<String>,
 }
 
-// `skip_validation` names the two resource lists, because the v1 metric operations that carry
-// this filter judge each themselves: the limit on how many queues and how many routing profiles
-// one metric request may narrow by is stated in Amazon Connect's own published sentence
-// (`crate::state::metric_requests`), while the request boundary would refuse the same request
-// first, reporting the member path and the modelled bound under another error shape.
-// `skip_validation` drops only those two members' constraint traits; every other member of this
-// structure keeps its own.
+// `skip_validation = ["Queues", "RoutingProfiles"]`: the two members' `@length` is judged by
+// the v1 metric handlers (`crate::state::metric_requests`), which state the limit in this
+// service's own published sentence for it; rendered with their constraint traits, the request
+// boundary refuses the same requests first, in its member-path envelope under another error
+// shape. `skip_validation` drops only those two members' constraint traits.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.connect#Filters",
     skip_validation = ["Queues", "RoutingProfiles"]
@@ -3414,7 +3414,7 @@ pub const STORAGE_TYPE_VALUES: &[&str] = &["KINESIS_FIREHOSE", "KINESIS_STREAM",
 
 
 /// The values `StringComparisonType` accepts on the wire.
-pub const STRING_COMPARISON_TYPE_VALUES: &[&str] = &["CONTAINS", "EXACT", "STARTS_WITH"];
+pub const STRING_COMPARISON_TYPE_VALUES: &[&str] = &["CONTAINS", "EXACT", "RELEVANCE", "STARTS_WITH"];
 
 
 /// The values `SummaryMode` accepts on the wire.

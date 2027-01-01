@@ -45,7 +45,7 @@ pub(crate) const PLATFORM: &str = "Notation-OCI-SHA384-ECDSA";
 /// The platform a seeded SIGNING JOB is started on: a published platform that signs
 /// through the signing-job workflow (`StartSigningJob`) and whose signatures can be
 /// revoked, which the container-image platform above does not.
-const JOB_PLATFORM: &str = "AWSLambda-SHA384-ECDSA";
+pub(crate) const JOB_PLATFORM: &str = "AWSLambda-SHA384-ECDSA";
 
 /// The ACM certificate ARN a seeded profile names as its `signingMaterial`.
 const CERTIFICATE_ARN: &str = "arn:aws:acm:us-east-1:000000000000:certificate/abc";
@@ -61,7 +61,7 @@ pub(crate) fn base_instant() -> SystemTime {
 }
 
 /// `base_instant()` shifted by `millis`, which may be negative.
-fn at_offset_millis(millis: i64) -> SystemTime {
+pub(crate) fn at_offset_millis(millis: i64) -> SystemTime {
     let magnitude = Duration::from_millis(millis.unsigned_abs());
     if millis < 0 {
         base_instant()
@@ -1734,10 +1734,11 @@ async fn a_signature_timestamp_the_present_has_not_reached_is_refused() {
 ///
 /// The rows differ along which member carries the value and HOW the value misses the
 /// shape: not an ARN at all, a value exactly on the modelled minimum length, an ARN of
-/// another service, one missing the partition, region or account field, one whose
+/// another service, one missing the partition or account field, one whose
 /// resource names nothing of this service, one naming the OTHER kind of Signer resource,
 /// and (per kind) a missing, empty or over-long resource form. The positive controls
-/// walk what the shape rule must still admit: another region, another account, another
+/// walk what the shape rule must still admit: another region, an EMPTY region field (the
+/// one field the ARN format leaves omissible), another account, another
 /// partition, segments outside the bounds the model puts on the members that carry a
 /// name or a version directly, and a value on the modelled maximum length.
 #[tokio::test]
@@ -1752,7 +1753,6 @@ async fn a_profile_version_or_job_arn_that_is_no_signer_arn_is_refused() {
     let on_minimum_length = "a".repeat(20);
     let other_service = format!("arn:aws:lambda:{REGION}:{account}:function:not-signer");
     let no_partition = format!("arn::signer:{REGION}:{account}:/signing-profiles/Name/v1");
-    let no_region = format!("arn:aws:signer::{account}:/signing-profiles/Name/v1");
     let no_account = format!("arn:aws:signer:{REGION}::/signing-profiles/Name/v1");
     let other_resource_kind = format!("arn:aws:signer:{REGION}:{account}:/widgets/Name/v1");
     let profile_without_version = engine::emulator_arn("signer", REGION, "/signing-profiles/Name");
@@ -1760,7 +1760,6 @@ async fn a_profile_version_or_job_arn_that_is_no_signer_arn_is_refused() {
     let empty_version_segment = engine::emulator_arn("signer", REGION, "/signing-profiles/Name/");
     let segment_past_the_version =
         engine::emulator_arn("signer", REGION, "/signing-profiles/Name/v1/extra");
-    let job_no_region = format!("arn:aws:signer::{account}:/signing-jobs/id");
     let job_no_account = format!("arn:aws:signer:{REGION}::/signing-jobs/id");
     let empty_job_id = engine::emulator_arn("signer", REGION, "/signing-jobs/");
     let segment_past_the_job_id =
@@ -1789,11 +1788,6 @@ async fn a_profile_version_or_job_arn_that_is_no_signer_arn_is_refused() {
             "a profileVersionArn carrying no partition",
             "profileVersionArn",
             &no_partition,
-        ),
-        (
-            "a profileVersionArn carrying no region",
-            "profileVersionArn",
-            &no_region,
         ),
         (
             "a profileVersionArn carrying no account",
@@ -1837,7 +1831,6 @@ async fn a_profile_version_or_job_arn_that_is_no_signer_arn_is_refused() {
             &on_minimum_length,
         ),
         ("a jobArn of another service", "jobArn", &other_service),
-        ("a jobArn carrying no region", "jobArn", &job_no_region),
         ("a jobArn carrying no account", "jobArn", &job_no_account),
         (
             "a jobArn whose resource names nothing of this service",
@@ -1898,7 +1891,22 @@ async fn a_profile_version_or_job_arn_that_is_no_signer_arn_is_refused() {
     let other_account_job = format!("arn:aws:signer:{REGION}:111122223333:/signing-jobs/id");
     let unbounded_segment_job =
         engine::emulator_arn("signer", REGION, "/signing-jobs/id.with.dots");
+    // The ARN format leaves the REGION field omissible, so an ARN carrying the separator
+    // and nothing between it is ARN-shaped: it names a resource of no region, which this
+    // registry holds nothing for.
+    let regionless_profile = format!("arn:aws:signer::{account}:/signing-profiles/Name/v1");
+    let regionless_job = format!("arn:aws:signer::{account}:/signing-jobs/id");
     let admitted: Vec<(&str, &str, &str)> = vec![
+        (
+            "a profileVersionArn whose region field is empty",
+            "profileVersionArn",
+            &regionless_profile,
+        ),
+        (
+            "a jobArn whose region field is empty",
+            "jobArn",
+            &regionless_job,
+        ),
         (
             "a profileVersionArn of another region",
             "profileVersionArn",
@@ -2779,13 +2787,26 @@ const ENTRY_MIN_LENGTH: usize = 1;
 /// The other end of that length (see [`ENTRY_MIN_LENGTH`]).
 const ENTRY_MAX_LENGTH: usize = 2048;
 
-/// The clause the published length on the ENTRY at `position` earns — the entry as the
-/// request carried it, the element's own path (the member, the element's 1-based position,
-/// then the step into the collection) and the requirement it failed.
-fn entry_length_clause(position: usize, entry: &str, requirement: &str) -> String {
+/// The whole published length an ENTRY has to satisfy, as a clause stated at the
+/// collection member nests it: every requirement an element has to meet — the ceiling,
+/// then the floor — inside `Member must satisfy constraint: [ … ]`.
+fn entry_length_set() -> String {
     format!(
-        "Value '{entry}' at 'certificateHashes.{position}.member' failed to satisfy \
-         constraint: {requirement}"
+        "Member must satisfy constraint: [Member must have length less than or equal to \
+         {ENTRY_MAX_LENGTH}, Member must have length greater than or equal to \
+         {ENTRY_MIN_LENGTH}]"
+    )
+}
+
+/// The ONE clause the published length on an ENTRY earns, stated at the
+/// `certificateHashes` member: the collection the request carried, rendered as a clause
+/// quotes a list, and the whole set an entry has to satisfy. One list is one validation
+/// error however many of its entries broke the length.
+fn entry_length_clause(entries: &[&str]) -> String {
+    format!(
+        "Value '[{}]' at 'certificateHashes' failed to satisfy constraint: {}",
+        entries.join(", "),
+        entry_length_set()
     )
 }
 
@@ -2805,7 +2826,11 @@ fn constraint_envelope(clauses: &[String]) -> String {
 /// any handler of the route runs, so it preempts every rule a handler takes — and both
 /// endpoints of the one route answer one request alike: the endpoint whose own copy of the
 /// model carries the constraint has the boundary walk take it, and the endpoint whose copy
-/// omits it takes it at that same point, in the same clause and envelope. The `@length(1,
+/// omits it takes it at that same point, in the same clause and envelope. A constraint
+/// declared on an ELEMENT of a list is stated at the COLLECTION member: the clause names
+/// that member, quotes the collection the request carried and nests the whole set an
+/// element has to satisfy, so one list is ONE validation error however many of its entries
+/// broke the constraint. The `@length(1,
 /// 2048)` this model declares on a `certificateHashes` ENTRY is such a constraint, and the
 /// control plane's copy of that list targets a bare `String`.
 ///
@@ -2829,8 +2854,6 @@ async fn the_published_entry_length_is_refused_alike_at_both_endpoints() {
     let far_past_the_ceiling = "a".repeat(3_000);
     let unpublished_class = "Not.A.Platform";
 
-    let too_short = format!("Member must have length greater than or equal to {ENTRY_MIN_LENGTH}");
-    let too_long = format!("Member must have length less than or equal to {ENTRY_MAX_LENGTH}");
     // The identifier band this route holds an entry inside the published length to, taken by
     // the handler at either endpoint.
     let band_refusal = |entry: &str| {
@@ -2858,9 +2881,7 @@ async fn the_published_entry_length_is_refused_alike_at_both_endpoints() {
             base_instant(),
             PLATFORM,
             vec![empty.clone()],
-            Some(constraint_envelope(&[entry_length_clause(
-                1, &empty, &too_short,
-            )])),
+            Some(constraint_envelope(&[entry_length_clause(&[&empty])])),
         ),
         (
             "an entry exactly on the published floor".to_string(),
@@ -2883,32 +2904,29 @@ async fn the_published_entry_length_is_refused_alike_at_both_endpoints() {
             base_instant(),
             PLATFORM,
             vec![one_past_the_ceiling.clone()],
-            Some(constraint_envelope(&[entry_length_clause(
-                1,
+            Some(constraint_envelope(&[entry_length_clause(&[
                 &one_past_the_ceiling,
-                &too_long,
-            )])),
+            ])])),
         ),
         (
             "an entry far past the published ceiling".to_string(),
             base_instant(),
             PLATFORM,
             vec![far_past_the_ceiling.clone()],
-            Some(constraint_envelope(&[entry_length_clause(
-                1,
+            Some(constraint_envelope(&[entry_length_clause(&[
                 &far_past_the_ceiling,
-                &too_long,
-            )])),
+            ])])),
         ),
         (
             "two entries outside the published length".to_string(),
             base_instant(),
             PLATFORM,
             vec![empty.clone(), far_past_the_ceiling.clone()],
-            Some(constraint_envelope(&[
-                entry_length_clause(1, &empty, &too_short),
-                entry_length_clause(2, &far_past_the_ceiling, &too_long),
-            ])),
+            // Two offending entries of ONE list are one validation error about one member.
+            Some(constraint_envelope(&[entry_length_clause(&[
+                &empty,
+                &far_past_the_ceiling,
+            ])])),
         ),
         (
             "an over-long entry beside a signatureTimestamp the present has not reached"
@@ -2916,11 +2934,9 @@ async fn the_published_entry_length_is_refused_alike_at_both_endpoints() {
             future,
             PLATFORM,
             vec![far_past_the_ceiling.clone()],
-            Some(constraint_envelope(&[entry_length_clause(
-                1,
+            Some(constraint_envelope(&[entry_length_clause(&[
                 &far_past_the_ceiling,
-                &too_long,
-            )])),
+            ])])),
         ),
         (
             "an over-long entry beside a platformId outside the published class".to_string(),
@@ -2932,7 +2948,7 @@ async fn the_published_entry_length_is_refused_alike_at_both_endpoints() {
                     "Value '{unpublished_class}' at 'platformId' failed to satisfy constraint: \
                      Member must satisfy regular expression pattern: ^[a-zA-Z0-9_-]+$"
                 ),
-                entry_length_clause(1, &far_past_the_ceiling, &too_long),
+                entry_length_clause(&[&far_past_the_ceiling]),
             ])),
         ),
         (
@@ -2943,20 +2959,19 @@ async fn the_published_entry_length_is_refused_alike_at_both_endpoints() {
             None,
         ),
     ];
-    // The offending entry is found wherever in a batch it sits, reported at its own position.
+    // The offending entry is found wherever in a batch it sits, and the clause states the
+    // whole batch the request carried.
     for position in 0..3 {
         let mut entries = vec![well_formed.clone(); 3];
         entries[position] = far_past_the_ceiling.clone();
+        let quoted: Vec<&str> = entries.iter().map(String::as_str).collect();
+        let expected = constraint_envelope(&[entry_length_clause(&quoted)]);
         rows.push((
             format!("a batch of 3 whose entry {position} is past the published ceiling"),
             base_instant(),
             PLATFORM,
             entries,
-            Some(constraint_envelope(&[entry_length_clause(
-                position + 1,
-                &far_past_the_ceiling,
-                &too_long,
-            )])),
+            Some(expected),
         ));
     }
 

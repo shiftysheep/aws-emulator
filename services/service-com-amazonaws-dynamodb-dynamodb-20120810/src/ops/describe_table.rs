@@ -7,23 +7,34 @@
 //! stored — so this is how a client polls a table to `ACTIVE`, and how it learns a
 //! deleted one is gone. An unknown table is `ResourceNotFoundException`.
 //!
-//! This is the operation an SDK waiter polls, and what it answers is the status the clock
-//! holds at the instant the request arrives — it never waits a transition out. "CreateTable
-//! ... returns a response with a TableStatus of CREATING. After the table is created,
-//! DynamoDB sets the TableStatus to ACTIVE. You can use the DescribeTable action to check
-//! the table status" (the `CreateTable` doc), and "the specified table is in the DELETING
-//! state until DynamoDB completes the deletion" (the `DeleteTable` doc): both transient
-//! statuses are reported here for as long as the clock owes the transition out of them, and
-//! a removal that has fallen due is the `ResourceNotFoundException` a completed delete is
-//! observed by (the enum has no terminal deleted status, so the refusal IS the completed
-//! delete). That window is the contract: it is where `CreateBackup`,
-//! `UpdateContinuousBackups`, `UpdateTable` and `DeleteTable` answer the refusal each of
-//! their models declares for a table that is not settled, and a client cannot exercise those
-//! refusals against a reader that reports a table settled before it is
-//! ([`crate::ops::create_backup`], [`crate::ops::update_continuous_backups`],
-//! [`crate::ops::update_table`], [`crate::ops::delete_table`]).
+//! This is the operation an SDK waiter POLLS, so it answers once the lifecycle transition
+//! the clock already owes the table has fallen due — never later than one
+//! [`crate::state::STATUS_TRANSITION`]. "CreateTable ... returns a response with a
+//! TableStatus of CREATING. After the table is created, DynamoDB sets the TableStatus to
+//! ACTIVE. You can use the DescribeTable action to check the table status" (the
+//! `CreateTable` doc), and "the specified table is in the DELETING state until DynamoDB
+//! completes the deletion" (the `DeleteTable` doc): each of those two transitions is what a
+//! client waits out by looking again, on a cadence far coarser than the span this emulator
+//! compresses them into, so a poll that lands inside the span is answered once the table has
+//! settled — `ACTIVE`, with every index the create declared beside it, or the
+//! `ResourceNotFoundException` a completed delete is observed by (the enum has no terminal
+//! deleted status, so the refusal IS the completed delete). It is the rule
+//! [`crate::ops::describe_backup`] and [`crate::ops::describe_export`] already answer a poll
+//! of their own asynchronous work by, and nothing is written for it: the wait ends where the
+//! instant the lifecycle call stored falls due ([`crate::state::Table::lifecycle_settles_in`]).
 //!
-//! The one wait left is for a table that is not there YET: an IMPORT creates its target
+//! The transient window itself is untouched — it is the call that OPENED the transition that
+//! reports it (`CreateTable` answers `CREATING` and `DeleteTable` answers `DELETING`), and it
+//! is in force for every operation gated on a settled table, which is where `CreateBackup`,
+//! `UpdateContinuousBackups`, `UpdateTable` and `DeleteTable` answer the refusal each of
+//! their models declares ([`crate::ops::create_backup`],
+//! [`crate::ops::update_continuous_backups`], [`crate::ops::update_table`],
+//! [`crate::ops::delete_table`]). What is NOT waited out here is work that is not the table's
+//! own lifecycle: a table being UPDATED keeps serving its items, and a secondary or vector
+//! index being BUILT publishes its phases through its own `IndexStatus` and `Backfilling`
+//! members, which a client reads rather than waits out.
+//!
+//! A table that is not there YET is waited for the same way: an IMPORT creates its target
 //! table as the task's own work ([`crate::state::PendingImportTable`]), so a poll landing
 //! between the accepted `ImportTable` and that table coming into being is answered once it
 //! has — never later than one [`crate::state::STATUS_TRANSITION`] — rather than told the
@@ -175,14 +186,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // items is ([`crate::state::authorization`]).
         let caller = crate::state::request_caller(&*self.engine, ctx);
 
-        // Whether this request has to wait for the table to come into BEING at all: the
-        // table a running import's task is due to create is not there yet, and creating it is
-        // the task's own work ([`crate::state::PendingImportTable`]), so a poll landing
-        // inside that span is answered once the table has come into being rather than told it
-        // is missing a fraction of a second before it is there. Nothing else is waited for:
-        // the status of a table that IS there is reported as the clock holds it, transient
-        // statuses included. The store guard is dropped with the block, so nothing else is
-        // held while this request waits below.
+        // What this POLL has to wait for, if anything: the table a running import's task is
+        // due to create is not there yet, and creating it is the task's own work
+        // ([`crate::state::PendingImportTable`]), while a table that is there may still owe
+        // its own creation or deletion ([`crate::state::Table::lifecycle_settles_in`]). Either
+        // way the poll is answered once that transition has fallen due — never later than one
+        // [`crate::state::STATUS_TRANSITION`] — rather than told about work a fraction of a
+        // second from done. Nothing else is waited for: a table being UPDATED serves its items
+        // throughout, and an index's build publishes its own phases. The store guard is
+        // dropped with the block, so nothing else is held while this request waits below.
         let awaited = {
             let mut store = state.lock();
             // Finish any transition the clock already made due before reporting: a table
@@ -190,7 +202,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the only write it makes.
             store.apply_due_transitions(now);
             match store.table(&region, &name) {
-                Ok(_) => None,
+                // ...and a table that IS there, with its own creation or deletion still
+                // owed, is answered once that transition has fallen due
+                // ([`crate::state::Table::lifecycle_settles_in`]).
+                Ok(table) => table.lifecycle_settles_in(now),
                 Err(missing) => match store.import_table_due_in(&region, &name, now) {
                     Some(left) => Some(left),
                     None => return Err(lift(missing)),

@@ -344,14 +344,25 @@ async fn list_codegen_jobs_pages_over_one_stable_order() {
         empty.body
     );
 
-    // One past each published bound of `maxResults` is refused at the boundary.
-    for page_size in [MAX_RESULTS_FLOOR - 1, MAX_RESULTS_CEILING + 1] {
-        let refused = list(&router, &format!("?maxResults={page_size}")).await;
+    // A value outside each published bound of `maxResults` is admitted and served a page:
+    // this endpoint does not hold a request to the modelled `@range`, so the asked-for size
+    // is held to this operation's own published ceiling instead.
+    for (page_size, expected) in [
+        (MAX_RESULTS_FLOOR - 1, MAX_RESULTS_FLOOR as usize),
+        (MAX_RESULTS_CEILING + 1, started.len()),
+    ] {
+        let served = list(&router, &format!("?maxResults={page_size}")).await;
         assert_eq!(
-            refused.status, 400,
-            "case maxResults={page_size}: a value outside @range(1, 100) must be refused, got \
+            served.status, 200,
+            "case maxResults={page_size}: a value outside @range(1, 100) must be served, got \
              {} with {:?}",
-            refused.status, refused.body
+            served.status, served.body
+        );
+        assert_eq!(
+            listed_ids(&served).len(),
+            expected,
+            "case maxResults={page_size}: the page must carry {expected} jobs, got {:?}",
+            listed_ids(&served)
         );
     }
 }

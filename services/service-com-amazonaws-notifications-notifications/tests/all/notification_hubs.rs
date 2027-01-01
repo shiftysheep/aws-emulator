@@ -31,20 +31,21 @@ use crate::harness::{encode_path_label, error_code, is_an_instant, Emulator};
 /// certainly fallen due, without depending on how slow the machine is.
 const PAST_THE_TRANSITION: Duration = HUB_TRANSITION_SPAN.saturating_add(Duration::from_millis(400));
 
-/// Regions to register hubs in. Catalog source: the `Region` shape the model
-/// declares for `notificationHubRegion` — `@length(2..25)` and
-/// `@pattern("^([a-z]{1,4})-([a-z]{1,15}-)+([0-9])$")` — so the rows differ in
-/// prefix length, middle-segment length, segment count and total length, and
-/// include Regions no issue cited.
+/// Regions to register hubs in. Catalog source: `state::REGION_CATALOG`, the one
+/// catalog of Regions that EXIST a `notificationHubRegion` is held to — every one
+/// of them also satisfying the `Region` shape the model declares for that member
+/// (`@length(2..25)`, `@pattern("^([a-z]{1,4})-([a-z]{1,15}-)+([0-9])$")`) — so
+/// the rows differ in prefix length, middle-segment length, segment count and
+/// total length, and include Regions no issue cited.
 const REGIONS: &[(&str, &str)] = &[
     ("a commonplace three-segment Region", "us-east-1"),
     ("a longer middle segment", "ap-southeast-2"),
-    ("four segments", "us-gov-east-1"),
+    ("another geography", "me-central-1"),
     (
-        "the longest prefix and middle segment the pattern allows",
-        "asia-northeasternmid-1",
+        "the longest Region code the catalog holds",
+        "us-isof-south-1",
     ),
-    ("the shortest Region the pattern and length allow", "a-b-1"),
+    ("the shortest Region code the catalog holds", "sa-east-1"),
 ];
 
 /// The hub-specific helpers this suite adds to the shared harness.
@@ -563,5 +564,96 @@ async fn a_listing_refuses_a_page_token_it_did_not_issue() {
         listed_hubs("after a refusal", &listed).len(),
         1,
         "a refused listing changes nothing, got {listed:?}"
+    );
+}
+
+/// RULE: a `notificationHubRegion` that satisfies the modelled `Region` shape but names no
+/// Region at all names nowhere a hub could be hosted, so both the register and the
+/// deregister refuse it with the modelled `ValidationException` (HTTP 400) — `reason`
+/// `fieldValidationFailed`, a `fieldList` entry naming `region` and carrying the submitted
+/// code, and a message naming that code and the partition — the deregister BEFORE it looks
+/// for a hub in it, and nothing is registered.
+#[tokio::test]
+async fn a_hub_region_outside_the_partition_is_refused_before_any_hub_is_looked_up() {
+    let emulator = Emulator::new();
+
+    // Rows differ in HOW a code fails to name a Region — a plausible index no Region
+    // carries, a geography no Region uses, a code of no geography at all, and both extremes
+    // of the shape the modelled `Region` admits. Catalog source: `state::REGION_CATALOG`,
+    // which holds none of them.
+    let rows = [
+        ("a plausible index no Region carries", "us-east-9"),
+        ("a geography no Region uses", "zz-nowhere-1"),
+        ("a code of no geography at all", "us-abcdefghijklmno-abcd-1"),
+        ("the shortest code the modelled pattern admits", "a-b-1"),
+        (
+            "the longest code the modelled pattern admits",
+            "abcd-efghijklmnop-opqrs-1",
+        ),
+    ];
+
+    for (case, region) in rows {
+        let expected = format!("Region '{region}' is not supported in the aws partition");
+        for (operation, (status, refused)) in [
+            ("a register", emulator.register_hub(region).await),
+            ("a deregister", emulator.deregister_hub(region).await),
+        ] {
+            assert_eq!(
+                status, 400,
+                "case {case:?}: {operation} naming it answers the modelled 400, got {status} {refused:?}"
+            );
+            assert!(
+                error_code(&refused).contains("ValidationException"),
+                "case {case:?}: {operation} is refused with a ValidationException, got {refused:?}"
+            );
+            assert_eq!(
+                refused["message"].as_str(),
+                Some(expected.as_str()),
+                "case {case:?}: {operation} expected {expected:?}, got {refused:?}"
+            );
+            assert_eq!(
+                refused["reason"].as_str(),
+                Some("fieldValidationFailed"),
+                "case {case:?}: {operation} states the reason, got {refused:?}"
+            );
+            assert_eq!(
+                refused["fieldList"][0]["name"].as_str(),
+                Some("region"),
+                "case {case:?}: {operation} names the member, got {refused:?}"
+            );
+            assert_eq!(
+                refused["fieldList"][0]["message"].as_str(),
+                Some(region),
+                "case {case:?}: {operation} carries the submitted code, got {refused:?}"
+            );
+        }
+
+        let (status, listed) = emulator.list_hubs("").await;
+        assert_eq!(status, 200, "case {case:?}: the listing answers, got {listed:?}");
+        assert!(
+            listed_hubs(case, &listed).is_empty(),
+            "case {case:?}: a refused register persists no hub, got {listed:?}"
+        );
+    }
+
+    // A Region the catalog DOES hold reaches the store: the register is served, and a
+    // deregister of a Region that holds no hub is the not-found refusal rather than this
+    // one — the two failures are told apart.
+    let held = REGIONS[0].1;
+    let (status, registered) = emulator.register_hub(held).await;
+    assert_eq!(
+        status, 201,
+        "a Region the catalog holds is registered, got {status} {registered:?}"
+    );
+    let unregistered = REGIONS[1].1;
+    let (status, missing) = emulator.deregister_hub(unregistered).await;
+    assert_eq!(
+        status, 404,
+        "a Region the catalog holds but no hub is in is the not-found refusal, got {status} {missing:?}"
+    );
+    assert_eq!(
+        missing["message"].as_str(),
+        Some(format!("notification hub with region {unregistered} not found").as_str()),
+        "that refusal states the missing hub rather than the partition, got {missing:?}"
     );
 }

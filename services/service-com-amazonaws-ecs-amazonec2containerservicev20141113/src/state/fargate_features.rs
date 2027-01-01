@@ -44,11 +44,10 @@ pub const RESOURCE_TYPE_GPU: &str = "GPU";
 pub const FARGATE_GPU_UNSUPPORTED_MESSAGE: &str =
     "Tasks using the Fargate launch type do not support GPU resource requirements.";
 
-/// `ClientException$message` for a Fargate registration that bind-mounts a path of a
-/// container instance, which Amazon ECS states by naming the one member that asked for it
+/// The member a `host` volume names the path of the container instance it presents, as the API
+/// spells it — one of the members Fargate capacity provides nothing for
 /// ([`fargate_unsupported_member_message`]).
-pub const FARGATE_SOURCE_PATH_UNSUPPORTED_MESSAGE: &str =
-    "Fargate compatible task definitions do not support sourcePath";
+pub const SOURCE_PATH_MEMBER: &str = "sourcePath";
 
 /// `ClientException$message` for a Fargate registration that declares a member Fargate
 /// capacity supports nothing for: the one sentence this API states for the class, naming the
@@ -207,23 +206,39 @@ pub fn fargate_feature_violation(
         return Some(fargate_capability_not_allowed_message(capability));
     }
     if binds_a_host_path(volumes) {
-        return Some(FARGATE_SOURCE_PATH_UNSUPPORTED_MESSAGE.to_string());
+        return Some(fargate_unsupported_member_message(SOURCE_PATH_MEMBER));
     }
     None
 }
 
-/// The member a revision declares its IPC resource namespace in, as the API spells it.
-pub const IPC_MODE_MEMBER: &str = "ipcMode";
+/// The member a revision declares the ISOLATION its tasks run under in, as the API spells it.
+pub const TRUSTED_EXECUTION_MEMBER: &str = "trustedExecutionConfiguration";
 
-/// `ClientException$message` for a Fargate registration that declares an IPC resource
-/// namespace: `RegisterTaskDefinition$ipcMode` is "the IPC resource namespace to use for the
-/// containers in the task", whose own note says "this parameter is not supported for Windows
-/// containers or tasks run on Fargate" — Fargate capacity shares no IPC namespace with a
-/// container instance and offers none of the modes, so the sentence names the MEMBER and not a
-/// value: there is no value of it Fargate serves.
-pub fn fargate_member_unsupported_message(member: &str) -> String {
-    format!("Tasks using the Fargate launch type do not support {member}.")
+/// The refusal a FARGATE registration earns for declaring that isolation, or `None` when it
+/// declares none.
+///
+/// "Trusted execution is supported only for Amazon ECS Managed Instances"
+/// (`TrustedExecutionConfiguration`): the isolation is a property of the MACHINE a task runs
+/// on — a sandbox of the Nitro System the instance provides — which Fargate capacity presents
+/// nothing of to the caller, so a registration that REQUIRES Fargate and asks for it is refused
+/// naming the member, in the one sentence this API states that condition in
+/// ([`fargate_unsupported_member_message`]). Whichever `isolationMode` it names: the member's
+/// PRESENCE is what asks for the isolation, which is the same reading the launch types a stored
+/// revision admits are derived under ([`TaskDefinitionRecord::needs_trusted_execution`]).
+pub fn fargate_trusted_execution_violation(
+    configuration: Option<&TrustedExecutionConfiguration>,
+) -> Option<String> {
+    configuration.map(|_| fargate_unsupported_member_message(TRUSTED_EXECUTION_MEMBER))
 }
+
+/// The member a revision declares its IPC resource namespace in, as the API spells it.
+///
+/// `RegisterTaskDefinition$ipcMode` is "the IPC resource namespace to use for the containers in
+/// the task", whose own note says "this parameter is not supported for Windows containers or
+/// tasks run on Fargate" — Fargate capacity shares no IPC namespace with a container instance
+/// and offers none of the modes, so the refusal names the MEMBER and not a value: there is no
+/// value of it Fargate serves ([`fargate_unsupported_member_message`]).
+pub const IPC_MODE_MEMBER: &str = "ipcMode";
 
 /// `ClientException$message` for a Fargate registration whose PROCESS namespace is one Fargate
 /// does not serve: `RegisterTaskDefinition$pidMode` is "the process namespace to use for the
@@ -262,7 +277,7 @@ pub fn fargate_namespace_violation(
     if let Some(pid_mode) = stated(pid_mode).filter(|mode| mode != super::PID_MODE_TASK) {
         return Some(fargate_pid_mode_message(&pid_mode));
     }
-    stated(ipc_mode).map(|_| fargate_member_unsupported_message(IPC_MODE_MEMBER))
+    stated(ipc_mode).map(|_| fargate_unsupported_member_message(IPC_MODE_MEMBER))
 }
 
 impl TaskDefinitionRecord {
@@ -514,10 +529,36 @@ mod tests {
         for (case, volumes, refused) in rows {
             let answer = fargate_feature_violation(&[plain("app")], volumes);
             assert_eq!(
-                answer.as_deref(),
-                refused.then_some(FARGATE_SOURCE_PATH_UNSUPPORTED_MESSAGE),
+                answer,
+                refused.then(|| fargate_unsupported_member_message(SOURCE_PATH_MEMBER)),
                 "case {case:?}: expected refused == {refused}, got {answer:?}"
             );
         }
+    }
+
+    /// RULE: a Fargate registration is refused for the ISOLATION it asks its tasks to run
+    /// under, whichever mode it names, and accepted when it asks for none.
+    #[test]
+    fn trusted_execution_is_refused_on_fargate() {
+        // The rows span every `IsolationMode` the API publishes
+        // (`crate::ops::types::ISOLATION_MODE_VALUES`), plus the revision asking for none.
+        let refusal = fargate_unsupported_member_message(TRUSTED_EXECUTION_MEMBER);
+        for mode in crate::ops::types::ISOLATION_MODE_VALUES {
+            let configuration = TrustedExecutionConfiguration {
+                isolation_mode: (*mode).to_string(),
+                attestation_policy: None,
+            };
+            let answer = fargate_trusted_execution_violation(Some(&configuration));
+            assert_eq!(
+                answer.as_deref(),
+                Some(refusal.as_str()),
+                "case {mode:?}: expected the isolation to be refused on Fargate, got {answer:?}"
+            );
+        }
+        let answer = fargate_trusted_execution_violation(None);
+        assert_eq!(
+            answer, None,
+            "case \"no isolation at all\": expected no refusal, got {answer:?}"
+        );
     }
 }

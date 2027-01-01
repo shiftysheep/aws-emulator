@@ -79,6 +79,10 @@ const READ_ONLY: &str = "READ_ONLY";
 /// under.
 const BASE_ADDRESS: &str = "URL";
 
+/// The label the catalog publishes that key under for a connector it publishes by the protocol
+/// the connector speaks: what the value is, rather than the key as written.
+const BASE_ADDRESS_LABEL: &str = "Url";
+
 /// The rows, one per way a provider takes the key it issues and per kind of create property its
 /// API takes beside that key.
 const PROVIDER_CREDENTIALS: &[ProviderCredential] = &[
@@ -395,9 +399,13 @@ async fn a_read_answers_the_create_properties_the_providers_api_takes() {
             );
             assert_eq!(
                 descriptor["DisplayName"].as_str(),
-                Some(key),
-                "case {case:?}: expected {key} published under the provider's own key, got \
-                 {descriptor}"
+                Some(match property.key {
+                    // The base address is published under the label the catalog records for
+                    // that key, which names what the value is rather than spelling the key.
+                    BASE_ADDRESS => BASE_ADDRESS_LABEL,
+                    key => key,
+                }),
+                "case {case:?}: expected the label {key} is published under, got {descriptor}"
             );
             // The base address of the provider's API is the address the requests go to rather
             // than a value carried in one of them, so the catalog publishes no place in the

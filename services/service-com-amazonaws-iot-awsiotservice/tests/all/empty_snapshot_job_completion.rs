@@ -200,20 +200,31 @@ impl Emulator {
             .clone()
     }
 
-    /// Read the job again until it reports `status`, and answer that reading.
+    /// Read the job again until it reports `status` and counts `queued` of its target group's
+    /// devices as owing the work, and answer that reading.
     ///
-    /// The condition is the job's own status, never the clock: a host whose rollout lands
-    /// slowly is looked at again rather than failed.
-    async fn poll_until_status(&self, case: &str, job_id: &str, status: &str) -> Value {
+    /// Both halves are the job's OWN state, never the clock: a job reports `IN_PROGRESS` as
+    /// soon as it is rolling out, and the executions it rolls out to the devices of its target
+    /// group are counted as they are created, so a host that lands that rollout a moment after
+    /// the status is looked at again rather than failed.
+    async fn poll_until_status(
+        &self,
+        case: &str,
+        job_id: &str,
+        status: &str,
+        queued: usize,
+    ) -> Value {
         let deadline = Instant::now() + COMPLETION_DEADLINE;
         loop {
             let job = self.describe_job(case, job_id).await;
-            if job["status"] == json!(status) {
+            let counted = job["jobProcessDetails"]["numberOfQueuedThings"].as_i64();
+            if job["status"] == json!(status) && counted == Some(queued as i64) {
                 return job;
             }
             assert!(
                 Instant::now() < deadline,
-                "case {case:?}: expected {job_id} to report {status}, got {job}"
+                "case {case:?}: expected {job_id} to report {status} with {queued} device(s) \
+                 queued, got {job}"
             );
             tokio::time::sleep(LOOK_AGAIN).await;
         }
@@ -294,7 +305,9 @@ async fn a_snapshot_job_with_no_execution_completes_and_its_summary_agrees() {
 
     for row in &rows {
         let case = row.case;
-        let job = emulator.poll_until_status(case, row.job_id, row.status).await;
+        let job = emulator
+            .poll_until_status(case, row.job_id, row.status, row.members)
+            .await;
         let completed = row.status == JOB_STATUS_COMPLETED;
 
         // `Job$completedAt` is "the time, in seconds since the epoch, when the job was

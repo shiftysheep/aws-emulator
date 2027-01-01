@@ -187,6 +187,33 @@ const IPV4_PREFIXES_PARAMETER: &str = "ipv4PrefixSet";
 /// How the wire spells `Ipv4PrefixCount`, in the same refusal.
 const IPV4_PREFIX_COUNT_PARAMETER: &str = "ipv4PrefixCount";
 
+/// The four alternatives as the sentence that states this input's MUTUAL-EXCLUSION rule names
+/// them: the address list under the name the wire gives the whole set
+/// ([`PRIVATE_IP_ADDRESS_SET_PARAMETER`]), and the other three under the member names the
+/// model declares, lower-camel-cased the way EC2 spells a parameter in a refusal
+/// (`SecondaryPrivateIpAddressCount`, `Ipv4Prefixes`, `Ipv4PrefixCount` —
+/// `smithy_query(query="operation",operation="AssignPrivateIpAddresses")`).
+///
+/// Which vocabulary a sentence of this operation uses is a fact of that SENTENCE, so the
+/// nothing-given half of the same rule keeps its own ([`ALTERNATIVES_WHEN_NONE_IS_GIVEN`]):
+/// the two are separate refusals with separate recorded wordings, and neither is the
+/// specification for the other.
+const ALTERNATIVES_WHEN_MORE_THAN_ONE_IS_GIVEN: [&str; 4] = [
+    PRIVATE_IP_ADDRESS_SET_PARAMETER,
+    "secondaryPrivateIpAddressCount",
+    "ipv4Prefixes",
+    IPV4_PREFIX_COUNT_PARAMETER,
+];
+
+/// The same four alternatives as the sentence that states the NOTHING-GIVEN half of the rule
+/// names them: the two sets under their wire names and the count beside the set it belongs to.
+const ALTERNATIVES_WHEN_NONE_IS_GIVEN: [&str; 4] = [
+    PRIVATE_IP_ADDRESS_SET_PARAMETER,
+    PRIVATE_IP_ADDRESS_COUNT_PARAMETER,
+    IPV4_PREFIXES_PARAMETER,
+    IPV4_PREFIX_COUNT_PARAMETER,
+];
+
 /// The `AssignPrivateIpAddresses` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -268,25 +295,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // can't use this option if you use the Ipv4PrefixCount option" (`Ipv4Prefixes`) and
         // "you can't use this option if you use the Ipv4 Prefixes option" (`Ipv4PrefixCount`) —
         // so a request carrying two of them asks for two assignments where only one may be
-        // made. EC2 states the WHOLE rule rather than the pair that was sent, naming all four
-        // parameters as the wire spells them
-        // ([`crate::state::only_one_parameter_can_be_specified`]), so a caller that swaps one
-        // for another is not refused a second time.
-        let selections = [
-            (PRIVATE_IP_ADDRESS_SET_PARAMETER, !named.is_empty()),
-            (PRIVATE_IP_ADDRESS_COUNT_PARAMETER, secondary_count > 0),
-            (IPV4_PREFIXES_PARAMETER, named_prefixes),
-            (IPV4_PREFIX_COUNT_PARAMETER, counted_prefixes),
+        // made. EC2 states the WHOLE rule rather than the pair that was sent — naming all four
+        // alternatives, whichever of them the request carried, so a caller that swaps one for
+        // another is not refused a second time — in the sentence it words a set of three or
+        // more mutually exclusive members with
+        // ([`crate::state::only_one_parameter_may_be_specified`]).
+        let given = [
+            !named.is_empty(),
+            secondary_count > 0,
+            named_prefixes,
+            counted_prefixes,
         ];
-        let alternatives: Vec<&str> = selections.iter().map(|(name, _)| *name).collect();
-        if selections.iter().filter(|(_, present)| *present).count() > 1 {
-            return Err(state::only_one_parameter_can_be_specified(&alternatives));
+        if given.iter().filter(|present| **present).count() > 1 {
+            return Err(state::only_one_parameter_may_be_specified(
+                &ALTERNATIVES_WHEN_MORE_THAN_ONE_IS_GIVEN,
+            ));
         }
         // The other half of the same rule: a request that named NONE of the four asks for no
-        // assignment at all, and is told the same alternative the two-given form is told,
-        // under the class EC2 answers a request that carried nothing with.
-        if named.is_empty() && secondary_count == 0 && !named_prefixes && !counted_prefixes {
-            return Err(state::one_parameter_must_be_specified(&alternatives));
+        // assignment at all, and is told the same four alternatives the two-given form is
+        // told, under the class EC2 answers a request that carried nothing with.
+        if given.iter().all(|present| !*present) {
+            return Err(state::one_parameter_must_be_specified(
+                &ALTERNATIVES_WHEN_NONE_IS_GIVEN,
+            ));
         }
 
         // "You can optionally use Prefix Delegation on the network interface" (above). A

@@ -92,6 +92,22 @@ pub(crate) async fn call(
     operation: &str,
     body: &Value,
 ) -> (u16, Value) {
+    let (status, _headers, parsed) = call_reported(router, operation, body).await;
+    (status, parsed)
+}
+
+/// [`call`], reporting the response HEADERS beside the status and the body.
+///
+/// The id a response names its request by is a header (`x-amzn-RequestId`) and no member of
+/// any output shape, so a suite that joins a response to the record of that very call in event
+/// history needs it. One request builder serves both readings.
+///
+/// `pub(crate)`: see [`emulator_with_engine`].
+pub(crate) async fn call_reported(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> (u16, ::http::HeaderMap, Value) {
     let request = smithy_server_runtime::http::Request::builder()
         .method("POST")
         .uri("/")
@@ -108,12 +124,13 @@ pub(crate) async fn call(
         .expect("build the request");
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
+    let headers = response.headers().clone();
     let parsed = if response.body().is_empty() {
         Value::Null
     } else {
         serde_json::from_slice(response.body()).unwrap_or(Value::Null)
     };
-    (status, parsed)
+    (status, headers, parsed)
 }
 
 /// Materialise the lifecycle transitions the clock owes, by naming the instant to

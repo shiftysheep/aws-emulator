@@ -114,11 +114,6 @@ const SESSION_ALREADY_USED: &str = "Invalid session for the user, session can on
 /// parameters, so a session half that resolves nothing is refused as that pair failing.
 const CHALLENGE_SESSION_MISMATCH: &str = "Invalid code/session provided";
 
-/// The sentence a challenge response answers a session this service DID issue that the
-/// request may not answer with — one issued for another app client or another user — with:
-/// the session is bound to a sign-in this request is not part of.
-const SESSION_NOT_FOR_THIS_REQUEST: &str = "Invalid session for the user.";
-
 /// The sentence `AdminLinkProviderForUser` answers a `SourceUser` naming the pool's own
 /// native provider with.
 const INVALID_SOURCE_USER: &str = "Invalid SourceUser: Cognito users with a username/password \
@@ -1230,10 +1225,11 @@ async fn a_challenge_session_answers_once_and_an_unknown_one_is_a_code_mismatch(
             "case {case:?}: expected the spent-session sentence, got {status} with {payload}"
         );
 
-        // A spent session is NOT this caller's to be told the single-use clause where
-        // the request names another app client of the pool, or another pool: there the
-        // session this service issued is bound to a sign-in the request is not part of,
-        // which is the refusal a session issued elsewhere owes whatever state it is in.
+        // WHICH fact a spent session is reported with depends on the request: a sibling
+        // app client of the SAME pool answers for the same user of the same pool, so the
+        // session is that caller's too and it is told the single-use clause; an app
+        // client of ANOTHER pool names a user that pool does not hold, which is the user
+        // that cannot be found there.
         let elsewhere = create_client(
             &router,
             &user_pool_id,
@@ -1255,13 +1251,21 @@ async fn a_challenge_session_answers_once_and_an_unknown_one_is_a_code_mismatch(
             None,
         )
         .await;
-        for (elsewhere_case, pool, client) in [
+        for (elsewhere_case, pool, client, code, message) in [
             (
                 "another app client of the pool",
                 user_pool_id.as_str(),
                 elsewhere.as_str(),
+                "NotAuthorizedException",
+                SESSION_ALREADY_USED,
             ),
-            ("an app client of another pool", abroad_pool.as_str(), abroad.as_str()),
+            (
+                "an app client of another pool",
+                abroad_pool.as_str(),
+                abroad.as_str(),
+                "UserNotFoundException",
+                "User does not exist.",
+            ),
         ] {
             let mut body = Map::new();
             if replay_operation == "AdminRespondToAuthChallenge" {
@@ -1274,9 +1278,9 @@ async fn a_challenge_session_answers_once_and_an_unknown_one_is_a_code_mismatch(
             let (status, payload) = call(&router, replay_operation, &Value::Object(body)).await;
             assert_eq!(
                 (status, error_code(&payload), error_message(&payload)),
-                (400, "NotAuthorizedException", SESSION_NOT_FOR_THIS_REQUEST),
-                "case {case:?} replayed through {elsewhere_case:?}: the spent session must not \
-                 be reported to it, got {status} with {payload}"
+                (400, code, message),
+                "case {case:?} replayed through {elsewhere_case:?}: expected {code} \
+                 {message:?}, got {status} with {payload}"
             );
         }
     }

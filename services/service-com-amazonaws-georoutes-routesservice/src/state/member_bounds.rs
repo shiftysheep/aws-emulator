@@ -31,10 +31,11 @@ pub const MAX_VEHICLE_HEIGHT_CM: i64 = 5_000;
 pub const MAX_VEHICLE_WIDTH_CM: i64 = 5_000;
 pub const MAX_VEHICLE_LENGTH_CM: i64 = 30_000;
 
-/// The longest service time or rest-cycle phase a waypoint optimization accepts, in
-/// seconds: the maximum this service documents for its `DurationSeconds` members as the
-/// valid range of a duration a stop or a driver schedule states (seven days), which the
-/// `0..4294967295` the model declares on `DurationSeconds` does not carry.
+/// The longest service time a waypoint optimization accepts at one stop, in seconds: the
+/// maximum this service documents for the `DurationSeconds` a stop states as the time spent
+/// there (seven days), which the `0..4294967295` the model declares on `DurationSeconds`
+/// does not carry. A phase of a driver's work-rest schedule is bounded by that schedule's
+/// own rules instead ([`super::rest_cycles`]).
 pub const MAX_STATED_DURATION_S: i64 = 604_800;
 
 /// The dimensions of a truck as one request stated them, in centimetres.
@@ -79,8 +80,8 @@ pub fn check_truck_dimensions(dimensions: TruckDimensionsCm) -> Result<(), (Stri
     Ok(())
 }
 
-/// A duration a request stated against the maximum this service documents for it, by the
-/// member's own request path.
+/// A service time a request stated against the maximum this service documents for it, by
+/// the member's own request path.
 ///
 /// The modelled range of the shape the member targets is the boundary's to enforce and is
 /// the wider bound; this is the cap the service states for the member itself.

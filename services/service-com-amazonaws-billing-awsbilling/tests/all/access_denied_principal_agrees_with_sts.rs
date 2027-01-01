@@ -69,6 +69,7 @@ fn element(body: &str, name: &str) -> String {
     body[start..end].to_string()
 }
 
+
 /// The `Arn` STS reports for the credential this suite signs with, over STS's own
 /// awsQuery wire.
 async fn caller_identity_arn(router: &MultiServiceRouter) -> String {
@@ -107,6 +108,7 @@ async fn billing(router: &MultiServiceRouter, operation: &str, body: &Value) -> 
     let decoded = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
     (status, decoded)
 }
+
 
 #[tokio::test]
 async fn billing_denies_in_the_name_of_the_identity_sts_reports() {

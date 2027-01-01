@@ -142,6 +142,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The IAM instance profile" (`AssociateIamInstanceProfileRequest$IamInstanceProfile`)
         // is read BEFORE the store is touched, so a request that names no profile this
         // service can act on is refused without the store being locked.
+        //
+        // A profile named BY NAME that this account's IAM records hold none of names no
+        // profile an instance could ever run as, so the request is refused for that member —
+        // the one reading of that refusal this crate has
+        // ([`crate::state::unheld_iam_instance_profile`], which a launch answers from too) —
+        // and the instance keeps whatever association it already had.
+        if let Some(refusal) = crate::state::unheld_iam_instance_profile(
+            ctx,
+            &region,
+            &input.iam_instance_profile,
+        )
+        .await
+        {
+            return Err(refusal);
+        }
         let iam_instance_profile =
             crate::state::resolve_iam_instance_profile(&*self.engine, &input.iam_instance_profile)?;
 

@@ -164,8 +164,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::active_at;
         use crate::state::metric_attribution::{
-            metric_attribution_arn, metric_expression_refusal, withheld_output_access,
-            MetricAttributionRecord,
+            metric_attribution_arn, metric_expression_refusal, stored_metric,
+            withheld_output_access, MetricAttributionRecord,
         };
         use std::time::SystemTime;
 
@@ -245,7 +245,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 name: input.name,
                 metric_attribution_arn: arn.clone(),
                 dataset_group_arn: input.dataset_group_arn,
-                metrics: input.metrics,
+                // The metrics as the service holds them: the name upper-cased, which is the one
+                // spelling every read of this attribution's metrics reports
+                // ([`crate::state::metric_attribution::stored_metric`]).
+                metrics: input.metrics.iter().map(stored_metric).collect(),
                 metrics_output_config: input.metrics_output_config,
                 creation_date_time: now,
                 last_updated_date_time: now,

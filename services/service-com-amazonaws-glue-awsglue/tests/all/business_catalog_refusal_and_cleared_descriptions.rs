@@ -8,13 +8,13 @@
 //!
 //! RULE 1 — a refusal this surface words about an ENTITY (`EntityNotFoundException`, an
 //! identifier that resolves to nothing, and `AlreadyExistsException`, a name already taken)
-//! carries the CATALOG's own answer in the modelled `Message`, which is the SENTENCE that
-//! refusal states, with nothing wrapping it, because the
+//! carries the CATALOG's own answer in the modelled `Message`: the one-member DOCUMENT stating
+//! the SENTENCE that refusal states, because the
 //! business-metadata resources are served by a catalog behind this API's front end and that
 //! front end carries the catalog's answer out as the text of that member. RECORDED: the
 //! recorded 400 of the glossary, glossary-term, form-type, asset and asset-type misses, of
 //! the taken glossary name, of the glossary updates and of the asset disassociation all carry
-//! `$.Message` = that sentence. A refusal the front end
+//! `$.Message` = that document. A refusal the front end
 //! words ITSELF — `InvalidInputException` over a reference the request named — carries its
 //! sentence the same way.
 //!
@@ -41,7 +41,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, emulator, error_code, error_message, ok};
+use crate::wire::{call, carried_catalog_document, emulator, error_code, ok, stated_message};
 
 /// The `Id` of a created record, which every row addresses the record by afterwards.
 fn id_of(operation: &str, body: &Value) -> String {
@@ -95,8 +95,9 @@ struct RefusalRow {
     sentence: String,
 }
 
-/// Every refusal of this surface states its SENTENCE as the whole value of the modelled
-/// `Message`, whether the catalog behind the front end worded it or the front end itself did.
+/// Every refusal of this surface reports the catalog's own DOCUMENT stating its SENTENCE as the
+/// whole value of the modelled `Message`, whether the catalog behind the front end worded it or
+/// the front end itself did.
 ///
 /// The rows differ along the operation that states the refusal (a read, an update, an
 /// association and two creates), along the kind of entity the refusal is about (a glossary, a
@@ -244,21 +245,26 @@ async fn every_business_catalog_refusal_carries_its_sentence_as_the_message() {
             "case {case:?}: expected {error}, got {} in {body}",
             error_code(&body)
         );
-        // Every class of refusal states its SENTENCE in the modelled member: the catalog's own
-        // answer for a class about an entity, and the front end's own wording for the rest.
+        // Every class of refusal reports the catalog's own document stating its SENTENCE in
+        // the modelled member, whether the catalog behind the front end worded it or the front
+        // end itself did.
+        let stated = carried_catalog_document(Some(sentence));
         assert_eq!(
-            error_message(&body),
-            *sentence,
-            "case {case:?}: expected Message {sentence:?}, got {:?}",
-            error_message(&body)
+            stated_message(&body),
+            stated,
+            "case {case:?}: expected Message {stated:?}, got {:?}",
+            stated_message(&body)
         );
-        // It is prose and not a document a client would have to decode.
-        assert!(
-            serde_json::from_str::<Value>(&error_message(&body))
+        // The document states the sentence and nothing else, so the sentence a client reads
+        // off it is the one this surface worded.
+        assert_eq!(
+            serde_json::from_str::<Value>(&stated_message(&body))
                 .ok()
-                .filter(Value::is_object)
-                .is_none(),
-            "case {case:?}: expected the sentence {sentence:?} itself, got {body}"
+                .as_ref()
+                .and_then(|document| document.get("Message"))
+                .and_then(Value::as_str),
+            Some(sentence.as_str()),
+            "case {case:?}: expected the document to state the sentence {sentence:?}, got {body}"
         );
     }
 }

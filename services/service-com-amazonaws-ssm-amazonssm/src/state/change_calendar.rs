@@ -992,3 +992,152 @@ fn rendered_line(property: &::icalendar::parser::Property) -> Option<String> {
     line.push_str(single_line(property.val.as_str().trim())?);
     Some(line)
 }
+
+/// The error code a write that names a Change Calendar which does not exist reports INSIDE
+/// its message: the class the backend read of that calendar was refused with
+/// (`InvalidDocument`, "the specified SSM document doesn't exist"), which the envelope below
+/// names.
+const CALENDAR_ABSENT_CODE: &str = "InvalidDocument";
+
+/// The HTTP status that read was refused with, which the same envelope names
+/// ([`CALENDAR_ABSENT_CODE`]).
+const CALENDAR_ABSENT_STATUS: u16 = 400;
+
+/// How a WRITE that is gated under a Change Calendar states that an entry of its
+/// `CalendarNames` names no such calendar: the miss a calendar read words
+/// ([`calendar_not_found_message`]), followed by the envelope this service appends to a
+/// refusal it words itself ([`super::with_sdk_error_envelope`]).
+///
+/// The variable parts are the name the request carried and the serving response's own
+/// request id; everything else is fixed text.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, unit
+/// `ssm.update-association-naming-a-calendar-that-does-not-exist-rejected`): such a write is
+/// refused 400 beside this sentence, and the association keeps the version and the gates it
+/// already had.
+pub fn calendar_document_absent_message(name: &str) -> String {
+    super::with_sdk_error_envelope(
+        &calendar_not_found_message(name),
+        CALENDAR_ABSENT_STATUS,
+        CALENDAR_ABSENT_CODE,
+    )
+}
+
+/// Why a write may not store `named` as the calendars an association is gated under, or `None`
+/// when it may.
+///
+/// The gate list is the caller's and it is read on the CLOCK path — the scheduler evaluates it
+/// once per run it dispatches ([`ComAmazonawsSsmAmazonssmState::calendars_closed_at`]) — so a
+/// list longer than one read of this service may name is refused at the write rather than
+/// stored and re-read for ever. Named as this emulator's own bound, the way the read states it
+/// ([`MAX_CALENDARS_PER_READ`], which `GetCalendarState` holds a request to).
+pub fn calendar_list_rejection(named: &[String]) -> Option<String> {
+    (named.len() > MAX_CALENDARS_PER_READ).then(|| {
+        format!(
+            "This emulator gates an association under at most {MAX_CALENDARS_PER_READ} \
+             calendars; the request names {}",
+            named.len()
+        )
+    })
+}
+
+impl ComAmazonawsSsmAmazonssmState {
+    /// The FIRST entry of `named` that names no Change Calendar document of this endpoint, or
+    /// `None` when every one of them does.
+    ///
+    /// "The names or Amazon Resource Names (ARNs) of the Change Calendar type documents your
+    /// associations are gated under" (`CalendarNames`): a gate IS a calendar document, so a
+    /// name no Change Calendar is held under gates nothing at all — whether this endpoint
+    /// holds no document of that name or holds one of another type, neither of which a
+    /// calendar state could ever be read from. Each name is resolved the way every document
+    /// read of this service resolves one, so a calendar is reached by its name or by its ARN
+    /// and the documents Systems Manager publishes resolve as well as the ones a caller
+    /// created.
+    ///
+    /// One document lookup per entry, so a write puts this question only to a list it has
+    /// already held to its length ([`calendar_list_rejection`]).
+    pub fn calendar_naming_no_document(
+        &mut self,
+        named: &[String],
+        region: &str,
+        now: SystemTime,
+    ) -> Option<String> {
+        named
+            .iter()
+            .find(|name| {
+                self.resolve_document_for_request(name, region, now)
+                    .is_none_or(|held| held.document_type != CHANGE_CALENDAR_DOCUMENT_TYPE)
+            })
+            .cloned()
+    }
+
+    /// Whether the calendars `named` gate a run at `at`: `true` when at least one of them is
+    /// CLOSED there.
+    ///
+    /// "An OPEN calendar indicates that actions are allowed to proceed"
+    /// (`GetCalendarStateResponse$State`) and a read of several calendars "returns the status
+    /// of OPEN only if all calendars in the request are open", so the gate is the same
+    /// intersection a calendar read reports ([`state_at`]) — read here off the same documents
+    /// and through the same bounded expansion, so the gate a scheduler evaluates and the state
+    /// a caller reads cannot disagree.
+    ///
+    /// A name that names no calendar, and an entry this service cannot read around `at`, gate
+    /// NOTHING: a write that names a calendar is held to its existence when it is made
+    /// ([`Self::calendar_naming_no_document`]), and a gate nothing can be read from must not
+    /// stop work that was never gated.
+    ///
+    /// ## What bounds the work
+    ///
+    /// The gate list is the caller's, and it is read on the CLOCK path — once per association
+    /// the scheduler finds due — so every quantity it could grow is bounded exactly as the read
+    /// of the same machinery bounds it: one calendar is read ONCE however many times the list
+    /// names it, at most [`MAX_CALENDARS_PER_READ`] of them are read at all (the entries a list
+    /// carries past that bound are not read, so nothing here parses more entries than one
+    /// `GetCalendarState` may), and every occurrence those calendars are expanded to comes out
+    /// of the one [`OccurrenceBudget`] this evaluation spends.
+    pub fn calendars_closed_at(
+        &mut self,
+        named: &[String],
+        region: &str,
+        now: SystemTime,
+        at: SystemTime,
+    ) -> bool {
+        let Some(at) = maintenance_windows::calendar_instant(at) else {
+            return false;
+        };
+        // One calendar is one gate however often the list names it, so a repeated name is read
+        // once rather than parsed again — and only as many entries as one read of this service
+        // may name are read at all, so what this evaluation costs is bounded by that constant
+        // whatever length of list a write left behind.
+        let mut gates: Vec<&str> = named
+            .iter()
+            .map(String::as_str)
+            .take(MAX_CALENDARS_PER_READ)
+            .collect();
+        gates.sort_unstable();
+        gates.dedup();
+        // The occurrences every calendar of ONE evaluation may be expanded to come out of one
+        // budget, the way a read of several calendars spends one.
+        let mut budget = OccurrenceBudget::for_one_read();
+        let mut views = Vec::with_capacity(gates.len());
+        for name in gates {
+            let Some(held) = self.resolve_document_for_request(name, region, now) else {
+                continue;
+            };
+            if held.document_type != CHANGE_CALENDAR_DOCUMENT_TYPE {
+                continue;
+            }
+            let Some(version) = held.select(super::DOCUMENT_VERSION_DEFAULT) else {
+                continue;
+            };
+            let Ok(calendar) = parse_calendar(&version.content) else {
+                continue;
+            };
+            let Ok(view) = calendar.view(at, &mut budget) else {
+                continue;
+            };
+            views.push(view);
+        }
+        !views.is_empty() && !state_at(&views, at).open
+    }
+}

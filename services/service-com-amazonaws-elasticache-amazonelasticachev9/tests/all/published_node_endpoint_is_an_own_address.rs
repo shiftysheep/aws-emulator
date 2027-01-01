@@ -209,8 +209,8 @@ async fn available_cache(emulator: &Emulator, row: &Row) {
 fn assert_published_node_host(row: &Row, what: &str, address: &str) {
     let parsed: ::std::net::IpAddr = address.parse().unwrap_or_else(|_| {
         panic!(
-            "case {:?}: {what} publishes the pair its own socket answers at, so it must be an \
-             address this emulator answers at, got the name {address:?}",
+            "case {:?}: {what} publishes an address this emulator answers that endpoint at, so it \
+             must be an address and not the name {address:?}",
             row.case
         )
     });

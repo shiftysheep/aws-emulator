@@ -84,6 +84,11 @@ service-com-amazonaws-kms-trentservice = { workspace = true }
 # them, and the service that owns them is the only component that holds them
 # (`state::captured_restore_metadata`).
 service-com-amazonaws-applicationautoscaling-anyscalefrontendservice = { workspace = true }
+# The Amazon EFS store, for the file system a finished restore created: a restore reports the
+# resource it created only once it has finished making it, so the provisioning phase that
+# service owes a plain create is over for that file system, and there is no AWS API that says
+# so (`state::restored_resource`).
+service-com-amazonaws-efs-magnolioapiservice-v20150201 = { workspace = true }
 # The STS store, for the identity an access key id speaks for: the principal
 # `sts:GetCallerIdentity` answers for the credentials a request signed with, which is
 # the caller a call that starts a job is authorized as
@@ -127,10 +132,6 @@ service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
 # the protected resource in the service that owns it, so the table a restore
 # creates is read back through DynamoDB's own wire.
 service-com-amazonaws-dynamodb-dynamodb-20120810 = { workspace = true }
-# Amazon EFS is mounted beside Backup for the same reason in the file-system suite: a backup
-# captures the configuration Amazon EFS reports for a file system and a restore creates one
-# back there, so both are read through that service's own wire.
-service-com-amazonaws-efs-magnolioapiservice-v20150201 = { workspace = true }
 # Multi-party approval is mounted beside Backup in the approval-team suite: the team a
 # vault is put under is resolved through that service's own read, so the team a case
 # associates is one created through its create and read back through its get.

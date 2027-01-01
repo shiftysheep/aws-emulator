@@ -24,7 +24,7 @@
 //!
 //! * the event the function is handed is the INTEGRATION REQUEST — the request template this
 //!   call selects, rendered, or the method request's own payload where no template maps it and
-//!   the `passthroughBehavior` lets it through ([`super::integration_request_body`]) — rather
+//!   the `passthroughBehavior` lets it through ([`super::integration_request`]) — rather
 //!   than the proxy event a `AWS_PROXY` integration passes the whole request through as;
 //! * what the function returned is the backend answer, with the status Lambda answered the
 //!   invocation with (`InvocationResponse$StatusCode` is bound to the response code: "for the
@@ -103,7 +103,7 @@ use super::super::{
     INTEGRATION_TIMEOUT,
 };
 use super::{
-    bounded, integration_request_body, named_service, substituted, unanswered, Answered, Backend,
+    bounded, integration_request, named_service, substituted, unanswered, Answered, Backend,
     APIGATEWAY_VENDOR,
 };
 
@@ -153,9 +153,10 @@ pub(super) struct Call {
     /// How long the invocation waits for the function's answer: the integration's own
     /// `timeoutInMillis`.
     within: Duration,
-    /// WHICH invocation is made: the `InvocationType` the integration's own
-    /// `requestParameters` map onto the integration request ([`invocation_type`]), which is
-    /// what decides whether the answer this call is served from carries a run at all.
+    /// WHICH invocation is made: the `InvocationType` the integration request of this call
+    /// carries — whatever the integration's own `requestParameters` map onto it and whatever
+    /// its request template states onto it ([`invocation_type`]) — which is what decides
+    /// whether the answer this call is served from carries a run at all.
     invocation: ::aws_sdk_lambda::types::InvocationType,
     /// The integration request's body, which IS the event the function is handed.
     body: Vec<u8>,
@@ -287,7 +288,7 @@ fn resolved(
     if let Some(reason) = verb_reaches_no_invocation(integration.http_method.as_deref()) {
         return Err(unanswered(&reason));
     }
-    let body = integration_request_body(integration, call)?;
+    let rendered = integration_request(integration, call)?;
     Ok(Call {
         partition: arn.partition.to_string(),
         region: region.to_string(),
@@ -297,8 +298,15 @@ fn resolved(
             integration.credentials.as_deref(),
         ),
         within: waited_for(integration),
-        invocation: invocation_type::asked_for(integration, &call.inputs),
-        body,
+        // WHICH invocation is made is the integration request's own to say
+        // ([`invocation_type`]): whatever this call's records and its request template put on
+        // that header of the integration request.
+        invocation: invocation_type::asked_for(
+            integration,
+            &call.inputs,
+            &rendered.stated.request,
+        ),
+        body: rendered.body,
     })
 }
 

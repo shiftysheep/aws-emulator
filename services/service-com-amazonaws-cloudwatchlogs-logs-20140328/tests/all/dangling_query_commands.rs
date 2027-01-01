@@ -206,39 +206,48 @@ async fn a_command_the_query_ends_before_the_operand_of_is_refused_at_the_end_of
     }
 }
 
-/// Where the operand was owed but the query did NOT end there, the diagnostic names the
-/// symbol that stands in its place rather than the end of input: the stage separator opening
-/// the next command of the pipeline.
+/// Where the operand was owed but the query did NOT end there, the parse does not stop on the
+/// stage separator standing in its place: a separator closes a stage the parse read to its end,
+/// so it reads past that separator, takes the word the next stage opens with as the operand that
+/// was owed, and stops at the symbol AFTER that word.
 #[tokio::test]
 async fn a_command_with_no_operand_mid_pipeline_names_the_symbol_that_stands_there() {
     let logs = Logs::new();
     const GROUP: &str = "/dangling/mid-pipeline";
     let window = group_with_window(&logs, GROUP).await;
 
-    // (case, the query string, the command left without its operand) — the incomplete
-    // command is followed by the `|` that opens the next stage, at a different place in each
-    // row.
-    let cases: Vec<(&str, &str, &str)> = vec![
-        ("the first stage", "fields | sort @timestamp", "fields"),
+    // (case, the query string, the text the parse stops at — a run of the query unique enough to
+    // place it, opening with the symbol itself, and that symbol: a system field's reference is
+    // named by the sigil it opens with, which is one token)
+    let cases: Vec<(&str, &str, &str, &str)> = vec![
+        (
+            "the first stage",
+            "fields | sort @timestamp",
+            "@timestamp",
+            "@",
+        ),
         (
             "the second stage",
             "fields @message | sort | limit 10",
-            "sort",
+            "10",
+            "10",
         ),
         (
             "the second stage of a longer pipeline",
             "fields @timestamp, @message | stats | sort @timestamp | limit 5",
-            "stats",
+            "@timestamp | limit 5",
+            "@",
         ),
         (
-            // The separator written against the next command: one character is one token, so
-            // the diagnostic names the separator and not the word behind it.
+            // The separator written against the next command: the parse reads past it the same
+            // way, whatever blank space the query left around it.
             "a separator with no blank space after it",
             "fields |sort @timestamp",
-            "fields",
+            "@timestamp",
+            "@",
         ),
     ];
-    for (case, query_string, command) in cases {
+    for (case, query_string, needle, symbol) in cases {
         let (status, body) = start(&logs, GROUP, window, query_string).await;
         assert_eq!(
             status, 400,
@@ -249,32 +258,29 @@ async fn a_command_with_no_operand_mid_pipeline_names_the_symbol_that_stands_the
             code, MALFORMED,
             "case {case}: expected {MALFORMED}, got {code} with {body}"
         );
-        // The separator that follows the operand-less command, read off the query string here
-        // rather than restated per row — and moved along by the clause the compiled query puts
-        // in front of the submitted text.
-        let after = query_string
-            .find(command)
-            .map(|at| at + command.len())
-            .unwrap_or_else(|| panic!("case {case}: the row carries the command {command:?}"));
+        // Where that symbol stands in the query the service compiled: read off the row's own
+        // string here rather than restated per row, and moved along by the clause the compiled
+        // query puts in front of the submitted text.
+        let byte = query_string
+            .find(needle)
+            .unwrap_or_else(|| panic!("case {case}: the row carries {needle:?}"));
         let at = crate::harness::compiled_offset(&[GROUP], window.0, window.1, query_string)
-            + after
-            + query_string[after..]
-                .find('|')
-                .unwrap_or_else(|| panic!("case {case}: the row carries a stage separator"));
+            + query_string[..byte].chars().count();
         assert_eq!(
             diagnostic(case, &body),
-            format!("unexpected symbol found | at line 1 and position {at}"),
-            "case {case}: expected the separator to be named as the symbol, got {body}"
+            format!("unexpected symbol found {symbol} at line 1 and position {at}"),
+            "case {case}: expected {symbol:?} to be named as the symbol, got {body}"
         );
-        // … and the located range covers exactly that one character.
+        // … and the located range covers exactly that symbol.
         let location = &body["queryCompileError"]["location"];
         let at = i64::try_from(at).unwrap_or(i64::MAX);
+        let length = i64::try_from(symbol.chars().count()).unwrap_or(i64::MAX);
         assert_eq!(
             (
                 location["startCharOffset"].as_i64(),
                 location["endCharOffset"].as_i64(),
             ),
-            (Some(at), Some(at + 1)),
+            (Some(at), Some(at + length)),
             "case {case}: the compile error locates the symbol it stopped on, got {body}"
         );
     }

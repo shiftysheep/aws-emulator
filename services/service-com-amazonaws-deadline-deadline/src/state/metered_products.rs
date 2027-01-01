@@ -143,11 +143,15 @@ impl AvailableMeteredProduct {
 /// Source: the AWS Deadline Cloud usage-based licensing catalog as the service publishes
 /// it — the applications whose licences it meters, the releases of each one it offers, the
 /// vendor that publishes each application, and the licence-server port that application's
-/// licence client dials: the Autodesk network licence manager (2702 for Maya and 3ds Max,
-/// 2701 for Arnold), SideFX's `sesinetd` (1715 for Houdini itself, 1716 for Karma and 1717
-/// for Mantra, the two renderers it ships, each licensed on its own port), the ISV port of
-/// the Foundry licence server (6101) for Nuke and Katana, Maxon's (5057 for Cinema 4D, 5054
-/// for Redshift) and the Chaos licence server's (30304). The row's shape is the model's
+/// licence client dials: the Autodesk network licence manager (2702 for Maya, 2704 for 3ds
+/// Max, 2701 for Arnold), SideFX's `sesinetd` (1715 for Houdini itself, 1716 for Karma and
+/// 1717 for Mantra, the two renderers it ships, each licensed on its own port), the ISV port
+/// of the Foundry licence server (6101) for Nuke, the Maxon licence server (7054 for
+/// Redshift, 7055 for Red Giant, 7057 for Cinema 4D — one port per application, as that
+/// vendor publishes them) and the Chaos licence server (30304) for V-Ray. An application
+/// this service does not meter licences for is published nowhere in this table, whatever
+/// else its vendor sells, and a release it does not meter is published in no family.
+/// The row's shape is the model's
 /// (`smithy_query(query="shape", shape="MeteredProductSummary")`): `productId` names a
 /// release of an application, so a family appears once per release it is offered for, and
 /// both `family` and `productId` are derived from it
@@ -199,32 +203,32 @@ pub const AVAILABLE_METERED_PRODUCT_FAMILIES: &[MeteredProductFamily] = &[
     MeteredProductFamily {
         application: "3dsmax",
         vendor: "autodesk",
-        port: 2702,
-        releases: &["2024", "2025"],
-    },
-    MeteredProductFamily {
-        application: "cinema4d",
-        vendor: "maxon",
-        port: 5057,
-        releases: &["2024", "2025"],
-    },
-    MeteredProductFamily {
-        application: "katana",
-        vendor: "foundry",
-        port: 6101,
-        releases: &["7"],
+        port: 2704,
+        releases: &["2025", "2026"],
     },
     MeteredProductFamily {
         application: "redshift",
         vendor: "maxon",
-        port: 5054,
-        releases: &["3.5"],
+        port: 7054,
+        releases: &["2025", "2026", "2027"],
+    },
+    MeteredProductFamily {
+        application: "cinema4d",
+        vendor: "maxon",
+        port: 7057,
+        releases: &["2025", "2026", "2027"],
+    },
+    MeteredProductFamily {
+        application: "redgiant",
+        vendor: "maxon",
+        port: 7055,
+        releases: &["2025"],
     },
     MeteredProductFamily {
         application: "vray",
         vendor: "chaos",
         port: 30304,
-        releases: &["6", "7"],
+        releases: &["7"],
     },
 ];
 
@@ -315,9 +319,9 @@ mod tests {
         let cases: &[(&str, &str, &str)] = &[
             ("nuke", "13", "product-nuke"),
             ("maya", "2027", "product-maya"),
-            ("3dsmax", "2024", "product-3dsmax"),
+            ("3dsmax", "2025", "product-3dsmax"),
             ("houdini", "19.5", "product-houdini"),
-            ("redshift", "3.5", "product-redshift"),
+            ("redgiant", "2025", "product-redgiant"),
             ("arnold", "7.1", "product-arnold"),
         ];
         for (application, release, want) in cases {
@@ -445,8 +449,11 @@ mod tests {
             ("mantra-22.0", "sidefx", 1717),
             ("maya-2027", "autodesk", 2702),
             ("nuke-17", "foundry", 6101),
-            ("cinema4d-2025", "maxon", 5057),
-            ("vray-6", "chaos", 30304),
+            ("3dsmax-2026", "autodesk", 2704),
+            ("cinema4d-2025", "maxon", 7057),
+            ("cinema4d-2027", "maxon", 7057),
+            ("redshift-2026", "maxon", 7054),
+            ("redgiant-2025", "maxon", 7055),
             ("vray-7", "chaos", 30304),
         ];
         for (product_id, vendor, port) in cases {
@@ -488,7 +495,7 @@ mod tests {
             "mantra-20.5",
             "mantra-22.0",
             "maya-2027",
-            "redshift-3.5",
+            "redshift-2027",
         ];
         for case in published {
             assert!(
@@ -507,6 +514,8 @@ mod tests {
             "karma-20",
             "mantra-21",
             "redshift-3",
+            "redshift-3.5",
+            "vray-6",
         ];
         for case in unpublished {
             let found = available_metered_product(case);
@@ -587,51 +596,78 @@ mod tests {
     /// family: it carries its own licence port and its own release line, so two of them that
     /// share a vendor and number their releases alike are still two families and two ports.
     ///
-    /// The rows are the applications one vendor publishes beside each other — a host
-    /// application and each renderer published with it — and the release each of them is
-    /// looked up by is one the others publish too, so a row that confused two of them would
-    /// report the other's port.
+    /// The rows are the groups of applications one vendor publishes beside each other — the
+    /// host application and each renderer published with it, and the renderers one vendor
+    /// licenses on neighbouring ports — and the release each of them is looked up by is one
+    /// the others of its group publish too, so a row that confused two of them would report
+    /// the other's port.
     #[test]
     fn an_application_published_beside_another_is_its_own_family_on_its_own_port() {
-        let together: &[(&str, &str, i32)] = &[
-            ("houdini", "sidefx", 1715),
-            ("karma", "sidefx", 1716),
-            ("mantra", "sidefx", 1717),
-        ];
-        let shared_releases: &[&str] = &["19.5", "20.0", "20.5", "21.0", "22.0"];
+        /// One group of applications one vendor publishes beside each other: each of them as
+        /// (application, vendor, licence port), and a release every one of them offers.
+        type SideBySide = (
+            &'static [(&'static str, &'static str, i32)],
+            &'static [&'static str],
+        );
 
-        let mut ports: Vec<i32> = Vec::new();
-        for (application, vendor, port) in together {
-            for release in shared_releases {
-                let case = format!("{application}-{release}");
-                let found = available_metered_product(&case).unwrap_or_else(|| {
-                    panic!("case {case:?}: expected the catalog to publish this release")
-                });
-                let summary = found.summary();
-                assert_eq!(
-                    (
-                        summary.family.as_str(),
-                        summary.vendor.as_str(),
-                        summary.port
-                    ),
-                    (
-                        format!("{METERED_PRODUCT_FAMILY_PREFIX}{application}").as_str(),
-                        *vendor,
-                        *port
-                    ),
-                    "case {case:?}: expected its own family on port {port}, got {:?}",
-                    (
-                        summary.family.as_str(),
-                        summary.vendor.as_str(),
-                        summary.port
-                    )
+        // (the applications one vendor publishes side by side, a release all of them offer)
+        let groups: &[SideBySide] = &[
+            (
+                &[
+                    ("houdini", "sidefx", 1715),
+                    ("karma", "sidefx", 1716),
+                    ("mantra", "sidefx", 1717),
+                ],
+                &["19.5", "20.0", "20.5", "21.0", "22.0"],
+            ),
+            (
+                &[
+                    ("redshift", "maxon", 7054),
+                    ("redgiant", "maxon", 7055),
+                    ("cinema4d", "maxon", 7057),
+                ],
+                &["2025"],
+            ),
+            (
+                &[("maya", "autodesk", 2702), ("3dsmax", "autodesk", 2704)],
+                &["2025", "2026"],
+            ),
+        ];
+
+        for (together, shared_releases) in groups {
+            let mut ports: Vec<i32> = Vec::new();
+            for (application, vendor, port) in *together {
+                for release in *shared_releases {
+                    let case = format!("{application}-{release}");
+                    let found = available_metered_product(&case).unwrap_or_else(|| {
+                        panic!("case {case:?}: expected the catalog to publish this release")
+                    });
+                    let summary = found.summary();
+                    assert_eq!(
+                        (
+                            summary.family.as_str(),
+                            summary.vendor.as_str(),
+                            summary.port
+                        ),
+                        (
+                            format!("{METERED_PRODUCT_FAMILY_PREFIX}{application}").as_str(),
+                            *vendor,
+                            *port
+                        ),
+                        "case {case:?}: expected its own family on port {port}, got {:?}",
+                        (
+                            summary.family.as_str(),
+                            summary.vendor.as_str(),
+                            summary.port
+                        )
+                    );
+                }
+                assert!(
+                    !ports.contains(port),
+                    "case {application:?}: expected its own licence port, got {port} twice"
                 );
+                ports.push(*port);
             }
-            assert!(
-                !ports.contains(port),
-                "case {application:?}: expected its own licence port, got {port} twice"
-            );
-            ports.push(*port);
         }
     }
 

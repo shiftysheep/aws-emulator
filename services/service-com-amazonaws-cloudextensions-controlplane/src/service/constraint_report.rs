@@ -258,32 +258,13 @@ mod tests {
 
     use super::*;
 
-    /// A violation the walk found at a list ELEMENT of a collection the SERVICE names is
-    /// stated at that collection member, quoting the element and listing the element shape's
-    /// whole declared set.
-    #[test]
-    fn a_collections_element_is_stated_at_the_collection_member() {
-        let refusal = Refusal::Invalid(vec![Violation {
-            path: "approve.1.member".to_string(),
-            kind: ViolationKind::MinLength(3),
-            value: Some("ab".to_string()),
-            sensitive: false,
-        }]);
-        let refused = reworded(&refusal).expect("a list element's constraint is stated here");
-        assert_eq!(refused.code, "ValidationException", "got {refused:?}");
-        assert_eq!(
-            refused.message,
-            "1 validation error detected: Value '[ab]' at 'approve' failed to satisfy \
-             constraint: Member must satisfy constraint: [Member must have length less than \
-             or equal to 128, Member must have length greater than or equal to 3, Member must \
-             satisfy regular expression pattern: \
-             ^[a-z][a-zA-Z0-9]{2,31}(\\.([a-z][a-zA-Z0-9]{2,31}|0|[1-9][0-9]?))*$]",
-            "got {refused:?}"
-        );
-    }
-
     /// A violation the walk found in a TAG collection is the tagging layer's report: that
     /// layer's own class and the member it names the collection by.
+    ///
+    /// A tag key list is the one collection of constrained scalars any input of this service
+    /// still leaves to the walk: every other member a request names — `approve`'s elements
+    /// among them — is judged by the operation itself, which reports a broken element at
+    /// that element rather than at the member holding it ([`crate::state::input_fields`]).
     #[test]
     fn a_tag_collection_is_the_tagging_layers_report() {
         let key = "k".repeat(129);

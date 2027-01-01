@@ -12,7 +12,8 @@
 //! resource of this service
 //! that does not exist is refused with the modelled client error carrying the `NotFound`
 //! code, and one that would take a resource past the modelled maximum number of tags with
-//! the modelled resource-limit error. The tags a CREATE carries are the same state and the
+//! the modelled `BadRequestException` carrying the `BadRequest` code. The tags a CREATE
+//! carries are the same state and the
 //! same write: they count against that one per-resource maximum, and the refusal of a write
 //! past it carries one sentence whichever route asked for it.
 //!
@@ -545,7 +546,7 @@ async fn tags_supplied_at_create_time_are_listed_and_can_be_changed() {
 
 /// RULE: a tagging call that names a resource of this service that does not exist is
 /// refused with the `NotFound` code and writes nothing, and a call past the modelled
-/// maximum number of tags per resource is refused with the modelled resource-limit error,
+/// maximum number of tags per resource is refused with the modelled `BadRequestException`,
 /// leaving the resource's tags as they were.
 #[tokio::test]
 async fn a_tagging_call_this_service_cannot_serve_is_refused_and_writes_nothing() {

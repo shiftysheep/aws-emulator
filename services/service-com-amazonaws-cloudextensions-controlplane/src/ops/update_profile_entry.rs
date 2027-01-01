@@ -242,15 +242,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `GetProfile` for why the refusal is the modelled `ValidationException` and not the
         // centralized walk's. The `description` and the `executionRole` are the clearable
         // ones, which admit the empty string that removes a stored value; the bound each
-        // refusal states is the VALUE's own. The bounds on `interfaces` and `approve` — their
-        // own and their element shapes' — stay with that walk.
+        // refusal states is the VALUE's own. `approve` is judged here too, element by
+        // element, because a constraint one of its elements breaks is reported at that
+        // element — the member joined to the element's own position — which the walk cannot
+        // state. The bounds on `interfaces` stay with that walk.
         if let Some(refusal) = crate::state::field_refusal(vec![
-            crate::state::PROFILE_IDENTIFIER.violation(&input.profile_identifier),
-            crate::state::IDENTIFIER.violation(&input.identifier),
-            crate::state::NAME.violation_in(input.name.as_deref()),
-            crate::state::CLEARABLE_DESCRIPTION.violation_in(input.description.as_deref()),
-            crate::state::CLEARABLE_EXECUTION_ROLE.violation_in(input.execution_role.as_deref()),
-            crate::state::VERSION_SELECTOR.violation_in(
+            crate::state::PROFILE_IDENTIFIER.violations(&input.profile_identifier),
+            crate::state::IDENTIFIER.violations(&input.identifier),
+            crate::state::NAME.violations_in(input.name.as_deref()),
+            crate::state::CLEARABLE_DESCRIPTION.violations_in(input.description.as_deref()),
+            crate::state::CLEARABLE_EXECUTION_ROLE.violations_in(input.execution_role.as_deref()),
+            crate::state::APPROVE.violations_in(input.approve.as_deref()),
+            crate::state::VERSION_SELECTOR.violations_in(
                 input
                     .version_policy
                     .as_ref()

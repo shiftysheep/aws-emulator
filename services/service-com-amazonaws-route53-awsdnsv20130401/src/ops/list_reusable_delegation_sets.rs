@@ -180,7 +180,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `Marker` is the id of the LAST reusable delegation set the previous page
         // served, so this page resumes after it
         // ([`crate::state::page_marker`]), and the response echoes it back as the
-        // caller sent it.
+        // caller sent it. A marker naming no set of this listing identifies no page
+        // of it and is refused there.
         let marker = input.marker.clone().unwrap_or_default();
         // A caller may resume with the bare id or with the `/delegationset/`
         // prefixed `Id` a delegation-set response handed it back; both name the
@@ -195,7 +196,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // skips are never projected.
         let matching = store.delegation_sets.values().map(|set| (set.id.clone(), set));
 
-        let page = marked_page(matching, &resume_after, page_size as usize);
+        let page = marked_page(matching, &resume_after, page_size as usize)
+            .map_err(ListReusableDelegationSetsErrorModeled::InvalidInput)?;
         let is_truncated = page.is_truncated();
         let delegation_sets = page
             .items

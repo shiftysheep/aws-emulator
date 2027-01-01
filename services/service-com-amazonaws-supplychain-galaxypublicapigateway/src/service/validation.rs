@@ -24,6 +24,19 @@
 //!   length, a bound on a value, a regular expression, an enumerated value set, the
 //!   uniqueness of a collection's elements — with the bound taken from the MODEL, so the
 //!   number a refusal quotes is the one the model declares and cannot drift from it;
+//! * an ENUMERATED value set is listed as the SERVICE publishes it — its own membership and
+//!   its own order, which a published model does not always share
+//!   ([`published_value_sets`], whose rows the tree's own
+//!   [`::service_common::validation_message::in_stated_enum_order`] applies) — so a client
+//!   reading a refusal to learn the accepted values is shown the ones that really are accepted;
+//! * a constraint broken by an ELEMENT of a collection is one validation error about the
+//!   COLLECTION member: the clause names the member holding the elements and never an
+//!   element's position, and the requirement the elements failed is nested inside AWS's
+//!   list-member wrapper, `Member must satisfy constraint: [ … ]`
+//!   ([`::service_common::validation_message::element_set_requirement`], the tree's one
+//!   statement of that wrapper). Two offending elements of one collection are therefore
+//!   still one clause. A map ENTRY is not such an element, and which of the two a member is is
+//!   read off the MODEL rather than off the path's spelling ([`scalar_element_of`]);
 //! * a regular expression is quoted as the service PUBLISHES it, which is the model's text
 //!   without the whole-value anchors the model writes around it: the `^` / `$` are how
 //!   Smithy turns a find into a whole-string match rather than part of the character
@@ -57,79 +70,118 @@ pub(crate) const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// The member path every listing of this service asks for a page size at.
 pub(crate) const MAX_RESULTS: &str = "maxResults";
 
+/// The value sets this service publishes for its enumerated members, which is what a refusal
+/// lists and what such a member is admitted against.
+pub(crate) mod published_value_sets;
+
 /// The member path every tagging operation of this service carries a resource's tags at,
 /// and so the path a refusal of the `TagMap` `@length` sits at whether the boundary walk or
 /// a handler established it.
 pub(crate) const TAGS: &str = "tags";
 
-/// The page size every listing of this service PUBLISHES, which is what one page of any of
-/// them holds and the bound a refusal quotes.
+/// The bounds one listing's page size is held to: the `@range` the model declares on that
+/// listing's OWN page-size shape, both ends INCLUSIVE.
 ///
-/// Every page-size shape of this service carries `@range(max: 20)`, and the ones whose
-/// `@range` states a minimum at all state ONE (`DataIntegrationEventMaxResults`,
-/// `DataLakeNamespaceMaxResults`, `DataIntegrationFlowExecutionMaxResults`), while the rest
-/// state zero (`InstanceMaxResults`, `DataLakeDatasetMaxResults`,
-/// `DataIntegrationFlowMaxResults`); the recorded refusal of a listing asking for fewer than
-/// one names ONE as the minimum even for a member of the second group. So the published
-/// minimum page size is one for EVERY listing of this service, whatever its own shape's
-/// `@range` understates it as — stated here once, for every listing to ask ([`page_size`]),
-/// rather than re-derived per operation.
-pub(crate) const PUBLISHED_MIN_MAX_RESULTS: i32 = 1;
-pub(crate) const PUBLISHED_MAX_MAX_RESULTS: i32 = 20;
-
-/// The member paths whose PUBLISHED minimum value differs from the one their model shape
-/// declares, with the published one — so a refusal states the bound the SERVICE enforces
-/// rather than the bound the model understates.
-///
-/// One row: a listing's `maxResults` ([`PUBLISHED_MIN_MAX_RESULTS`]).
-const PUBLISHED_MINIMUM_VALUES: &[(&str, i32)] = &[(MAX_RESULTS, PUBLISHED_MIN_MAX_RESULTS)];
-
-/// The minimum `path` publishes, when that is not the one the model declares.
-fn published_minimum(path: &str) -> Option<i32> {
-    PUBLISHED_MINIMUM_VALUES
-        .iter()
-        .find(|(member, _)| *member == path)
-        .map(|(_, minimum)| *minimum)
+/// A page size is judged against the bounds of the member the request spells it at, and never
+/// against a bound borrowed from another listing: the six page-size shapes of this service do
+/// not all declare the same `@range`, so one shared number would quote a bound the member it
+/// was quoted for does not have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PageSizeBounds {
+    /// The smallest page the member admits — the `@range` minimum, inclusive.
+    pub(crate) minimum: i32,
+    /// The largest — the `@range` maximum, inclusive.
+    pub(crate) maximum: i32,
 }
 
+impl PageSizeBounds {
+    /// The bounds a page-size shape's `@range` declares.
+    const fn declared(minimum: i32, maximum: i32) -> Self {
+        Self { minimum, maximum }
+    }
+}
+
+/// The `@range` each of this service's page-size shapes declares, as the shape the listing's
+/// `maxResults` targets (`smithy_query(query="shape",
+/// shape="InstanceMaxResults,DataIntegrationFlowMaxResults,DataLakeDatasetMaxResults,
+/// DataLakeNamespaceMaxResults,DataIntegrationEventMaxResults,
+/// DataIntegrationFlowExecutionMaxResults")`). Three of them state a minimum of zero and
+/// three a minimum of one; every one of them states a maximum of twenty. Each constant is
+/// held against the model on disk by the crate's own suite, so a bound cannot drift from the
+/// shape it is quoted for.
+pub(crate) const INSTANCE_MAX_RESULTS: PageSizeBounds = PageSizeBounds::declared(0, 20);
+/// See [`INSTANCE_MAX_RESULTS`].
+pub(crate) const DATA_INTEGRATION_FLOW_MAX_RESULTS: PageSizeBounds =
+    PageSizeBounds::declared(0, 20);
+/// See [`INSTANCE_MAX_RESULTS`].
+pub(crate) const DATA_LAKE_DATASET_MAX_RESULTS: PageSizeBounds = PageSizeBounds::declared(0, 20);
+/// See [`INSTANCE_MAX_RESULTS`].
+pub(crate) const DATA_LAKE_NAMESPACE_MAX_RESULTS: PageSizeBounds = PageSizeBounds::declared(1, 20);
+/// See [`INSTANCE_MAX_RESULTS`].
+pub(crate) const DATA_INTEGRATION_EVENT_MAX_RESULTS: PageSizeBounds =
+    PageSizeBounds::declared(1, 20);
+/// See [`INSTANCE_MAX_RESULTS`].
+pub(crate) const DATA_INTEGRATION_FLOW_EXECUTION_MAX_RESULTS: PageSizeBounds =
+    PageSizeBounds::declared(1, 20);
+
 /// The page size a listing asked for, or the message the request is refused with: this
-/// service's own constraint wording for a `maxResults` outside the bounds it PUBLISHES for
-/// every listing ([`PUBLISHED_MIN_MAX_RESULTS`]).
+/// service's constraint wording for a `maxResults` outside `bounds`, the `@range` the member
+/// it was asked at declares.
 ///
-/// Asked by every listing of this service, so a page size below the published minimum — one
-/// whose own shape's `@range` lets through the boundary walk — is a refusal rather than a
-/// page holding nothing, which would tell a client the store is empty and hand it no token to
-/// continue with.
+/// Asked by every listing of this service with its own member's bounds, so a page size is held
+/// to the range the model publishes for THAT member and a refusal quotes that member's own
+/// number. Both ends are inclusive: a request asking for the largest page the member admits is
+/// served, never refused at the top of its own range.
 ///
-/// This is a rule the HANDLER states and not one the model expresses, so an instance-scoped
-/// listing asks it where it asks its other own rules: once the call's address has resolved
-/// (see [`super::instance_authorization`]).
-pub(crate) fn page_size(max_results: i32) -> Result<usize, String> {
-    if max_results < PUBLISHED_MIN_MAX_RESULTS {
+/// WHEN a bound is judged is the SURFACE's, not this function's. Most listings of this service
+/// keep `maxResults` on the boundary walk, which holds it to the same `@range` before any
+/// handler runs and whatever the request addresses; this call then restates the bounds the walk
+/// already applied, so the page a listing cuts can never be sized outside its member's range.
+/// The DATA-INTEGRATION FLOW listing is the one whose recorded refusals put its page size on
+/// both sides of the address: a page size under the minimum is answered before the addressed
+/// instance is authorized ([`page_size_minimum`]) and one over the maximum only after
+/// (see [`super::instance_authorization`]), so an instance this account does not hold is
+/// answered as that authorization failure rather than as a page size to correct in a request
+/// that could not have been served either way. That is why its member alone is kept off the
+/// walk (`skip_validation` on its input type).
+pub(crate) fn page_size(max_results: i32, bounds: PageSizeBounds) -> Result<usize, String> {
+    page_size_minimum(max_results, bounds)?;
+    if max_results > bounds.maximum {
         return Err(one_violation_message(
             MAX_RESULTS,
-            ViolationKind::MinValue(PUBLISHED_MIN_MAX_RESULTS.to_string()),
+            ViolationKind::MaxValue(bounds.maximum.to_string()),
         ));
     }
-    if max_results > PUBLISHED_MAX_MAX_RESULTS {
-        return Err(one_violation_message(
-            MAX_RESULTS,
-            ViolationKind::MaxValue(PUBLISHED_MAX_MAX_RESULTS.to_string()),
-        ));
-    }
-    // Inside the published range the conversion cannot fail; one that somehow did is
+    // Inside the declared range the conversion cannot fail; one that somehow did is
     // answered as the same refusal rather than read as a page of nothing.
     usize::try_from(max_results).map_err(|_| {
         one_violation_message(
             MAX_RESULTS,
-            ViolationKind::MinValue(PUBLISHED_MIN_MAX_RESULTS.to_string()),
+            ViolationKind::MinValue(bounds.minimum.to_string()),
         )
     })
 }
 
-/// The requirement a violation at `path` states, worded as this service words it. `None`
-/// for a class this service has no wording for.
-fn requirement(path: &str, kind: &ViolationKind) -> Option<String> {
+/// The MINIMUM half of [`page_size`], asked on its own: `Ok(())` for a page size at or above
+/// the `@range` minimum `bounds` declares, else the message the request is refused with.
+///
+/// Asked by the one listing whose page size is kept off the boundary walk, BEFORE it resolves
+/// the call's address, because that is where its recorded refusal of a page size under the
+/// minimum is answered: such a request is refused whatever instance it names, exactly as the
+/// boundary walk refuses every other member it can judge without reading the store.
+pub(crate) fn page_size_minimum(max_results: i32, bounds: PageSizeBounds) -> Result<(), String> {
+    if max_results < bounds.minimum {
+        return Err(one_violation_message(
+            MAX_RESULTS,
+            ViolationKind::MinValue(bounds.minimum.to_string()),
+        ));
+    }
+    Ok(())
+}
+
+/// The requirement a violation states, worded as this service words it. `None` for a class
+/// this service has no wording for.
+fn requirement(kind: &ViolationKind) -> Option<String> {
     let text = match kind {
         ViolationKind::MissingRequiredMember => "Member must not be null".to_string(),
         ViolationKind::MinLength(min) => {
@@ -139,8 +191,6 @@ fn requirement(path: &str, kind: &ViolationKind) -> Option<String> {
             format!("Member must have length less than or equal to {max}")
         }
         ViolationKind::MinValue(min) => {
-            let published = published_minimum(path).map(|minimum| minimum.to_string());
-            let min = published.as_deref().unwrap_or(min);
             format!("Member must have value greater than or equal to {min}")
         }
         ViolationKind::MaxValue(max) => {
@@ -153,6 +203,9 @@ fn requirement(path: &str, kind: &ViolationKind) -> Option<String> {
             format!("Member must satisfy regular expression pattern: {published}")
         }
         ViolationKind::EnumValue(allowed) => {
+            // The set as the SERVICE publishes it, restated before the clause is built
+            // ([`clause`]); a set this service publishes no reading of arrives here exactly as
+            // the model declared it.
             format!("Member must satisfy enum value set: [{}]", allowed.join(", "))
         }
         ViolationKind::UniqueItems => "Member must have unique values".to_string(),
@@ -161,31 +214,154 @@ fn requirement(path: &str, kind: &ViolationKind) -> Option<String> {
     Some(text)
 }
 
+/// One clause of the envelope under construction: the subject, the member path it names, and
+/// the requirements stated at that member.
+///
+/// A clause carries several requirements only when it is stated at a COLLECTION member for
+/// constraints its ELEMENTS broke: those are ONE validation error about that member, so the
+/// requirements its elements failed are collected into one nested set rather than counted as a
+/// clause each.
+struct Clause {
+    subject: &'static str,
+    path: String,
+    requirements: Vec<String>,
+    over_elements: bool,
+}
+
+impl Clause {
+    /// The clause as the envelope carries it.
+    fn stated(&self) -> String {
+        let requirement = if self.over_elements {
+            ::service_common::validation_message::element_set_requirement(&self.requirements)
+        } else {
+            self.requirements.join(", ")
+        };
+        format!(
+            "{} at '{}' failed to satisfy constraint: {requirement}",
+            self.subject, self.path
+        )
+    }
+}
+
 /// One violation as a clause of the envelope, or `None` for a class this service has no
 /// wording for.
-fn clause(violation: &Violation) -> Option<String> {
-    let requirement = requirement(&violation.path, &violation.kind)?;
+///
+/// Two readings are made of the violation before the clause is built, and both are the tree's
+/// own. An enumerated value set is restated as the SERVICE publishes it
+/// ([`::service_common::validation_message::in_stated_enum_order`] over
+/// [`published_value_sets::STATED_VALUE_SETS`]). And the member path is the one the clause
+/// NAMES, which for a constraint an ELEMENT of a collection broke is the collection member
+/// itself ([`scalar_element_of`]): the element's position is a reading of the request rather
+/// than a member the request's shape has.
+fn clause(violation: &Violation) -> Option<Clause> {
+    let violation = ::service_common::validation_message::in_stated_enum_order(
+        violation,
+        published_value_sets::STATED_VALUE_SETS,
+    );
+    let requirement = requirement(&violation.kind)?;
     // The value is never rendered. An absent member is reported as the `null` it was,
     // which is the shape of the request rather than a value the caller sent.
     let subject = match &violation.kind {
         ViolationKind::MissingRequiredMember => "Value null",
         _ => "Value",
     };
-    Some(format!(
-        "{subject} at '{}' failed to satisfy constraint: {requirement}",
-        violation.path
+    let (path, over_elements) = match scalar_element_of(&violation.path) {
+        Some(collection) => (collection.to_string(), true),
+        None => (violation.path.clone(), false),
+    };
+    Some(Clause {
+        subject,
+        path,
+        requirements: vec![requirement],
+        over_elements,
+    })
+}
+
+/// Every operation input of this service, which is where a member path a refusal names is read
+/// against the model ([`scalar_element_of`]).
+///
+/// ALL of them, not the ones one refusal happens to name: the refusal seam is handed violations
+/// alone and does not say which operation the request reached, and the rule holds for every
+/// collection of every operation. `grep -h 'const INPUT_SCHEMA' src/ops/*.rs` names exactly
+/// these statics.
+const INPUT_SCHEMAS: &[&::aws_smithy_schema::Schema] = &[
+    crate::ops::types::CREATE_BILL_OF_MATERIALS_IMPORT_JOB_INPUT_SCHEMA,
+    crate::ops::types::CREATE_DATA_INTEGRATION_FLOW_INPUT_SCHEMA,
+    crate::ops::types::CREATE_DATA_LAKE_DATASET_INPUT_SCHEMA,
+    crate::ops::types::CREATE_DATA_LAKE_NAMESPACE_INPUT_SCHEMA,
+    crate::ops::types::CREATE_INSTANCE_INPUT_SCHEMA,
+    crate::ops::types::DELETE_DATA_INTEGRATION_FLOW_INPUT_SCHEMA,
+    crate::ops::types::DELETE_DATA_LAKE_DATASET_INPUT_SCHEMA,
+    crate::ops::types::DELETE_DATA_LAKE_NAMESPACE_INPUT_SCHEMA,
+    crate::ops::types::DELETE_INSTANCE_INPUT_SCHEMA,
+    crate::ops::types::GET_BILL_OF_MATERIALS_IMPORT_JOB_INPUT_SCHEMA,
+    crate::ops::types::GET_DATA_INTEGRATION_EVENT_INPUT_SCHEMA,
+    crate::ops::types::GET_DATA_INTEGRATION_FLOW_EXECUTION_INPUT_SCHEMA,
+    crate::ops::types::GET_DATA_INTEGRATION_FLOW_INPUT_SCHEMA,
+    crate::ops::types::GET_DATA_LAKE_DATASET_INPUT_SCHEMA,
+    crate::ops::types::GET_DATA_LAKE_NAMESPACE_INPUT_SCHEMA,
+    crate::ops::types::GET_INSTANCE_INPUT_SCHEMA,
+    crate::ops::types::LIST_DATA_INTEGRATION_EVENTS_INPUT_SCHEMA,
+    crate::ops::types::LIST_DATA_INTEGRATION_FLOWS_INPUT_SCHEMA,
+    crate::ops::types::LIST_DATA_INTEGRATION_FLOW_EXECUTIONS_INPUT_SCHEMA,
+    crate::ops::types::LIST_DATA_LAKE_DATASETS_INPUT_SCHEMA,
+    crate::ops::types::LIST_DATA_LAKE_NAMESPACES_INPUT_SCHEMA,
+    crate::ops::types::LIST_INSTANCES_INPUT_SCHEMA,
+    crate::ops::types::LIST_TAGS_FOR_RESOURCE_INPUT_SCHEMA,
+    crate::ops::types::SEND_DATA_INTEGRATION_EVENT_INPUT_SCHEMA,
+    crate::ops::types::TAG_RESOURCE_INPUT_SCHEMA,
+    crate::ops::types::UNTAG_RESOURCE_INPUT_SCHEMA,
+    crate::ops::types::UPDATE_DATA_INTEGRATION_FLOW_INPUT_SCHEMA,
+    crate::ops::types::UPDATE_DATA_LAKE_DATASET_INPUT_SCHEMA,
+    crate::ops::types::UPDATE_DATA_LAKE_NAMESPACE_INPUT_SCHEMA,
+    crate::ops::types::UPDATE_INSTANCE_INPUT_SCHEMA,
+];
+
+/// The COLLECTION member a violation's path names a scalar ELEMENT of, and `None` for a path
+/// that names none.
+///
+/// The spelling alone cannot decide it: the walk gives a list element its 1-based position and
+/// a MAP entry the key the caller chose, then the same step into the collection after either,
+/// so a key written in digits is spelled exactly like a position. WHICH of the two a member is,
+/// is a property of the MODEL, and that is what is read
+/// ([`::service_common::validation_message::declares_map_member`] over [`INPUT_SCHEMAS`], the
+/// tree's one reading of what a member IS) — otherwise the clause a caller gets would be
+/// decided by the text of their own key. The member is looked up by its OWN name
+/// ([`::service_common::submitted_collections::declaring_member`]), because a nested collection
+/// is declared by the structure holding it rather than by the operation's input.
+fn scalar_element_of(path: &str) -> Option<&str> {
+    let collection = ::service_common::validation::list_of_element(path)?;
+    (!::service_common::validation_message::declares_map_member(
+        INPUT_SCHEMAS,
+        ::service_common::submitted_collections::declaring_member(collection),
     ))
+    .then_some(collection)
 }
 
 /// The `ValidationException` message for a refused request: AWS's envelope over one clause
-/// per violation, in the order the walk found them.
+/// per offending member, in the order the walk found them.
 ///
 /// `None` declines the whole refusal — see [`clause`].
 pub(crate) fn envelope(violations: &[Violation]) -> Option<String> {
-    let mut clauses: Vec<String> = Vec::with_capacity(violations.len());
+    let mut stated: Vec<Clause> = Vec::with_capacity(violations.len());
     for violation in violations {
-        clauses.push(clause(violation)?);
+        let clause = clause(violation)?;
+        // A second constraint broken by the elements of a collection already stated at is part
+        // of that one clause, and a requirement two elements broke is stated once.
+        match stated.iter_mut().find(|other| {
+            other.over_elements && clause.over_elements && other.path == clause.path
+        }) {
+            Some(other) => {
+                for requirement in clause.requirements {
+                    if !other.requirements.contains(&requirement) {
+                        other.requirements.push(requirement);
+                    }
+                }
+            }
+            None => stated.push(clause),
+        }
     }
+    let clauses: Vec<String> = stated.iter().map(Clause::stated).collect();
     match clauses.len() {
         0 => None,
         1 => Some(format!("1 validation error detected: {}", clauses[0])),
@@ -281,12 +457,12 @@ mod tests {
                  greater than or equal to 0",
             ),
             (
-                // A member whose published minimum is higher than the modelled one states
-                // the published bound ([`PUBLISHED_MINIMUM_VALUES`]).
-                "a @range minimum the member's published bound overrides",
+                // The bound is the one the member's own shape declares, whatever another
+                // member of another listing declares ([`PageSizeBounds`]).
+                "a @range minimum a listing's page size declares as zero",
                 violation("maxResults", ViolationKind::MinValue("0".to_string()), Some("-1")),
                 "Value at 'maxResults' failed to satisfy constraint: Member must have value \
-                 greater than or equal to 1",
+                 greater than or equal to 0",
             ),
             (
                 "a @length maximum on a payload",
@@ -325,20 +501,65 @@ mod tests {
                  regular expression pattern: [a-f0-9]+",
             ),
             (
-                "an enumerated value set",
+                // The set is listed as the SERVICE publishes it, not in the order the walk
+                // read off the model ([`published_value_sets`]); the set a violation carries is
+                // the whole value set the member admits, which is what the row is found by.
+                "an enumerated value set this service publishes a reading of",
                 violation(
                     "eventType",
-                    ViolationKind::EnumValue(vec![
-                        "scn.data.dataset".to_string(),
-                        "scn.data.supplyplan".to_string(),
-                    ]),
+                    ViolationKind::EnumValue(
+                        crate::ops::types::DATA_INTEGRATION_EVENT_TYPE_VALUES
+                            .iter()
+                            .map(|value| (*value).to_string())
+                            .collect(),
+                    ),
                     Some("scn.data.nothing"),
                 ),
                 "Value at 'eventType' failed to satisfy constraint: Member must satisfy enum \
-                 value set: [scn.data.dataset, scn.data.supplyplan]",
+                 value set: [scn.data.dataset, scn.data.processheader, scn.data.inboundorder, \
+                 scn.data.supplyplan, scn.data.processoperation, scn.data.shipment, \
+                 scn.data.forecast, scn.data.shipmentstop, scn.data.processproduct, \
+                 scn.data.inboundorderlineschedule, scn.data.reservation, \
+                 scn.data.inventorylevel, scn.data.inboundorderline, \
+                 scn.data.shipmentstoporder, scn.data.outboundshipment, \
+                 scn.data.outboundorderline]",
             ),
             (
-                "a collection element, by its position",
+                // A set no published reading covers is listed exactly as declared.
+                "an enumerated value set this service publishes no reading of",
+                violation(
+                    "fileType",
+                    ViolationKind::EnumValue(
+                        ["CSV", "JSON", "PARQUET"]
+                            .iter()
+                            .map(|value| (*value).to_string())
+                            .collect(),
+                    ),
+                    Some("XML"),
+                ),
+                "Value at 'fileType' failed to satisfy constraint: Member must satisfy enum \
+                 value set: [CSV, JSON, PARQUET]",
+            ),
+            (
+                // A constraint an ELEMENT of a list broke is stated at the LIST, with the
+                // element's requirement nested in the list-member wrapper.
+                "a constraint one element of a list broke",
+                violation("tagKeys.2.member", ViolationKind::MinLength(1), Some("")),
+                "Value at 'tagKeys' failed to satisfy constraint: Member must satisfy \
+                 constraint: [Member must have length greater than or equal to 1]",
+            ),
+            (
+                // A map ENTRY is not a list element: which of the two a member is, is read off
+                // the model, so a key written in DIGITS is not mistaken for a position.
+                "a constraint the value of a map entry keyed in digits broke",
+                violation("tags.2.member", ViolationKind::MaxLength(256), Some("x")),
+                "Value at 'tags.2.member' failed to satisfy constraint: Member must have \
+                 length less than or equal to 256",
+            ),
+            (
+                // A map ENTRY is not a list element: its key is a segment of the path, so the
+                // clause keeps the whole path the walk reported.
+                "a constraint one entry of a map broke",
                 violation("tags.1.member.key", ViolationKind::MinLength(1), Some("")),
                 "Value at 'tags.1.member.key' failed to satisfy constraint: Member must have \
                  length greater than or equal to 1",
@@ -358,11 +579,141 @@ mod tests {
             ),
         ];
         for (case, violation, expected) in rows {
-            let actual = clause(&violation);
+            let actual = clause(&violation).map(|clause| clause.stated());
             assert_eq!(
                 actual.as_deref(),
                 Some(expected),
                 "case {case:?}: expected the member-and-requirement clause, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: every constraint the ELEMENTS of one collection broke is ONE validation error
+    /// about that collection member, whose nested set states each requirement once.
+    ///
+    /// The rows differ in how many elements broke a constraint, whether they broke the SAME
+    /// one, and whether another member broke one of its own beside them.
+    #[test]
+    fn the_elements_of_one_collection_are_one_validation_error() {
+        let short = |position: usize| {
+            violation(
+                &format!("tagKeys.{position}.member"),
+                ViolationKind::MinLength(1),
+                Some(""),
+            )
+        };
+        let long = |position: usize| {
+            violation(
+                &format!("tagKeys.{position}.member"),
+                ViolationKind::MaxLength(128),
+                Some("a-very-long-key"),
+            )
+        };
+        let elsewhere = violation(
+            "maxResults",
+            ViolationKind::MaxValue("20".to_string()),
+            Some("21"),
+        );
+        let rows: Vec<(&str, Vec<Violation>, &str)> = vec![
+            (
+                "one element",
+                vec![short(1)],
+                "1 validation error detected: Value at 'tagKeys' failed to satisfy constraint: \
+                 Member must satisfy constraint: [Member must have length greater than or \
+                 equal to 1]",
+            ),
+            (
+                "two elements breaking the same constraint",
+                vec![short(1), short(3)],
+                "1 validation error detected: Value at 'tagKeys' failed to satisfy constraint: \
+                 Member must satisfy constraint: [Member must have length greater than or \
+                 equal to 1]",
+            ),
+            (
+                "two elements breaking different constraints",
+                vec![long(1), short(2)],
+                "1 validation error detected: Value at 'tagKeys' failed to satisfy constraint: \
+                 Member must satisfy constraint: [Member must have length less than or equal \
+                 to 128, Member must have length greater than or equal to 1]",
+            ),
+            (
+                "an element and another member",
+                vec![short(1), elsewhere.clone()],
+                "2 validation errors detected: Value at 'tagKeys' failed to satisfy \
+                 constraint: Member must satisfy constraint: [Member must have length greater \
+                 than or equal to 1]; Value at 'maxResults' failed to satisfy constraint: \
+                 Member must have value less than or equal to 20",
+            ),
+        ];
+        for (case, violations, expected) in rows {
+            let actual = envelope(&violations);
+            assert_eq!(
+                actual.as_deref(),
+                Some(expected),
+                "case {case:?}: expected one clause per offending member, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: a page size is held to the `@range` of the member it was asked at, both ends
+    /// INCLUSIVE, and a refusal quotes that member's own bound.
+    ///
+    /// The rows span the two page-size ranges this service's shapes declare, each at both of
+    /// its bounds, one inside and one past each end.
+    #[test]
+    fn a_page_size_is_held_to_its_own_members_declared_range() {
+        let rows: Vec<(&str, i32, PageSizeBounds, Result<usize, String>)> = vec![
+            (
+                "the smallest page a member declaring zero admits",
+                0,
+                DATA_INTEGRATION_FLOW_MAX_RESULTS,
+                Ok(0),
+            ),
+            (
+                "one below a member declaring zero",
+                -1,
+                DATA_INTEGRATION_FLOW_MAX_RESULTS,
+                Err(one_violation_message(
+                    MAX_RESULTS,
+                    ViolationKind::MinValue("0".to_string()),
+                )),
+            ),
+            (
+                "the smallest page a member declaring one admits",
+                1,
+                DATA_INTEGRATION_EVENT_MAX_RESULTS,
+                Ok(1),
+            ),
+            (
+                "one below a member declaring one",
+                0,
+                DATA_INTEGRATION_EVENT_MAX_RESULTS,
+                Err(one_violation_message(
+                    MAX_RESULTS,
+                    ViolationKind::MinValue("1".to_string()),
+                )),
+            ),
+            (
+                "the largest page the maximum admits",
+                20,
+                DATA_LAKE_NAMESPACE_MAX_RESULTS,
+                Ok(20),
+            ),
+            (
+                "one past the maximum",
+                21,
+                DATA_LAKE_DATASET_MAX_RESULTS,
+                Err(one_violation_message(
+                    MAX_RESULTS,
+                    ViolationKind::MaxValue("20".to_string()),
+                )),
+            ),
+        ];
+        for (case, max_results, bounds, expected) in rows {
+            let actual = page_size(max_results, bounds);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }
     }

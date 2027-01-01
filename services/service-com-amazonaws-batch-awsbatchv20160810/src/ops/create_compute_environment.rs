@@ -252,6 +252,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let region = batch::request_region(ctx);
         let now = batch::now_millis();
+        // Whether this create falls back to this account's Batch service-linked role, read
+        // BEFORE the request is consumed: the role is IAM's resource, so a create that falls
+        // back to it establishes it THERE once this store's lock is released
+        // (`state::service_linked_role`).
+        let falls_back_to_the_service_linked_role = batch::falls_back_to_the_service_linked_role(
+            &input.r#type,
+            input.service_role.as_deref(),
+        );
         // The AMI selection a create carries is checked against the Kubernetes versions Batch
         // supports BEFORE the Amazon EKS cluster the request names is resolved
         // ([`batch::unsupported_image_kubernetes_version_detail`]): a version Batch cannot select
@@ -562,6 +570,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // released, so the environment reports the ARN that service answered with from the
         // moment it exists.
         batch::settle_compute_environment_clusters(ctx, &*self.engine).await;
+        // The service-linked role this environment fell back to is an IAM resource, and "the
+        // service attempts to create the Batch service-linked role in your account" where the
+        // account holds none: it is established in IAM now, with the lock released, so the
+        // role the environment reports is a role IAM answers a read of
+        // (`state::service_linked_role`).
+        if falls_back_to_the_service_linked_role {
+            batch::ensure_service_linked_role(&*self.engine);
+        }
         // The environment settles out of `CREATING` one span from now, and a settling
         // environment is what releases the jobs resting on its queues
         // (`state::ComAmazonawsBatchAwsbatchv20160810State::rearm_resting_jobs`): both are

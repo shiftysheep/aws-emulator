@@ -394,12 +394,28 @@ fn code_storage_exceeded(message: String) -> PublishLayerVersionError {
 /// archive that contains the contents of an Lambda layer. You can specify either an
 /// Amazon S3 location, or upload a layer archive directly." So exactly one of the two
 /// has to be named, and an S3 location is the bucket AND the key of one object.
+///
+/// A layer's `Content` and a function's `Code` describe that location over the same members
+/// (`smithy_query(query="shape", shape="LayerVersionContentInput,FunctionCode")`: `S3Bucket`,
+/// `S3Key`, `S3ObjectVersion`, `S3ObjectStorageMode` and `ZipFile`), and Lambda answers a
+/// `Content` that names them wrongly with the sentences it words for a function's code — the
+/// recorded refusal of a `Content` naming the inline bytes beside a location calls the rest
+/// "other FunctionCode parameters" ([`crate::state::ZIP_FILE_WITH_OTHER_MEMBERS_MESSAGE`]).
+/// So the two refusals a part-named location earns are the ones every write naming an archive
+/// in Amazon S3 states: a `Content` carrying some S3 member without the two that identify the
+/// object HAS named a source, just not a whole one, and is told which two the location needs
+/// ([`crate::state::INCOMPLETE_S3_SOURCE_MESSAGE`]), while a `Content` carrying no member of
+/// either form named no source at all ([`crate::state::NO_CODE_SOURCE_MESSAGE`]).
 fn layer_archive(
     content: &LayerVersionContentInput,
 ) -> Result<crate::state::LayerArchiveRecord, PublishLayerVersionError> {
+    // Every member that only an archive held in Amazon S3 has — the two that identify the
+    // object, and the two that merely qualify it — names such a location, so a `Content`
+    // carrying any of them is judged as a location and not as a `Content` that named nothing.
     let names_s3 = content.s3_bucket.is_some()
         || content.s3_key.is_some()
-        || content.s3_object_version.is_some();
+        || content.s3_object_version.is_some()
+        || content.s3_object_storage_mode.is_some();
     match (&content.zip_file, names_s3) {
         // Both forms at once names no single archive. The sentence is AWS's fixed text for
         // it, which names the member that WAS honoured and calls the rest "other
@@ -410,9 +426,10 @@ fn layer_archive(
         (Some(_), true) => Err(invalid_parameter(
             crate::state::ZIP_FILE_WITH_OTHER_MEMBERS_MESSAGE.to_string(),
         )),
+        // A `Content` short of every member of both forms named no archive at all, which is
+        // the one thing the caller has to do about it.
         (None, false) => Err(invalid_parameter(
-            "Content must name an Amazon S3 location (S3Bucket and S3Key) or an inline ZipFile"
-                .to_string(),
+            crate::state::NO_CODE_SOURCE_MESSAGE.to_string(),
         )),
         (Some(zip_file), false) => {
             // The ceiling a .zip archive's CONTENTS are held to is the same for a layer
@@ -436,10 +453,10 @@ fn layer_archive(
         }
         (None, true) => {
             let (Some(bucket), Some(key)) = (&content.s3_bucket, &content.s3_key) else {
+                // Half a location: the caller is told which two members identify the object,
+                // the sentence every write naming an archive in Amazon S3 states for it.
                 return Err(invalid_parameter(
-                    "Content must name both S3Bucket and S3Key to publish from an Amazon S3 \
-                     location"
-                        .to_string(),
+                    crate::state::INCOMPLETE_S3_SOURCE_MESSAGE.to_string(),
                 ));
             };
             Ok(crate::state::LayerArchiveRecord {

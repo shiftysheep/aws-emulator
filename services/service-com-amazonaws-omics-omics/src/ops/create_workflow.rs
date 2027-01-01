@@ -317,6 +317,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // A workflow is built from ONE definition: `definitionZip`, `definitionUri` and
+        // `definitionRepository` are the mutually exclusive ways of naming it, so a request
+        // carrying more than one of them leaves it unsettled which definition the workflow
+        // would be built from. It is refused here, before anything is stored, rather than
+        // materialising a workflow built from whichever source this emulator happened to
+        // prefer.
+        if let Some(why) = crate::state::several_definition_sources_rejection(
+            input.definition_zip.as_deref(),
+            input.definition_uri.as_deref(),
+            input.definition_repository.as_ref(),
+        ) {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::ValidationRefused,
+                None,
+            );
+            return Err(
+                CreateWorkflowErrorModeled::ValidationException(ValidationException {
+                    message: why,
+                })
+                .into(),
+            );
+        }
+
         // The two default storage settings are modelled as independent members, but the
         // configuration they describe together is not: DYNAMIC storage sizes itself, so a
         // capacity named beside it is refused here, before anything is stored, rather than

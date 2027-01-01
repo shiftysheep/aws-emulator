@@ -22,8 +22,8 @@
 //!    the service cannot use: `InvalidParameterValue`, in the ONE sentence this crate words a
 //!    catalog refusal with, whichever side of dispatch refused it.
 //! 2. A CIDR block of the OTHER IP version than the prefix list's declared address family is a
-//!    conflict between two parameters of one request: `InvalidParameterCombination`, while text
-//!    that is no CIDR block at all stays `InvalidParameterValue`.
+//!    parameter carrying a value that list cannot take: `InvalidParameterValue`, as is text
+//!    that is no CIDR block at all — one class, two sentences.
 //! 3. A placement group member the model documents as valid only for one `Strategy`, carried
 //!    with another strategy, is a value that operation cannot use: `InvalidParameterValue`.
 //! 4. A `PolicyDocument` EC2 will not take as a VPC endpoint policy — past the published quota,
@@ -207,39 +207,41 @@ fn prefix_list_params(name: &str, family: &str, cidr: Option<&str>) -> Vec<Param
     params
 }
 
-/// Rule 2: an entry's `Cidr` is read against the list's own `AddressFamily`, and the two ways
-/// it can fail are two CLASSES — a block of the other IP version is a conflict between two
-/// parameters that are each valid alone (`InvalidParameterCombination`), while text that is no
-/// CIDR block at all is one parameter carrying a value the service cannot read
-/// (`InvalidParameterValue`).
+/// Rule 2: an entry's `Cidr` is read against the list's own `AddressFamily`, and both ways it
+/// can fail are one PARAMETER carrying a value that list cannot take
+/// (`InvalidParameterValue`) — in two SENTENCES, because what the caller has to repair differs:
+/// a block of the other IP version names the block and the family the list can hold, while text
+/// that is no CIDR block at all names the member and the value.
 ///
 /// The rows differ along the family, the version of the block and the way the text fails, and
 /// cover BOTH operations that read an entry through the one reader — the create that names a
 /// list's first entries and the modify that adds one — so the rule is pinned where it lives
 /// rather than for one call. Two rows the rule serves close the table.
 #[tokio::test]
-async fn a_prefix_list_entry_of_the_other_family_is_a_parameter_combination_refusal() {
+async fn a_prefix_list_entry_of_the_other_family_is_a_parameter_value_refusal() {
     let (router, _engine) = super::ec2_query::emulator();
     let ipv4 = ec2::state::PREFIX_LIST_ADDRESS_FAMILY_IPV4;
     let ipv6 = ec2::state::PREFIX_LIST_ADDRESS_FAMILY_IPV6;
 
-    // (the family the list declares, the block an entry carries, the expected code)
-    let rows: [(&str, &str, &str); 6] = [
+    // (the family the list declares, the block an entry carries, whether the block is a
+    // well-formed CIDR of the OTHER version — which decides the sentence, both rows carrying
+    // the one code)
+    let rows: [(&str, &str, bool); 6] = [
         // A well-formed block of the other version: the family and the block disagree.
-        (ipv4, "2001:db8::/32", ec2::state::INVALID_PARAMETER_COMBINATION),
-        (ipv4, "::/0", ec2::state::INVALID_PARAMETER_COMBINATION),
-        (ipv6, "10.0.0.0/8", ec2::state::INVALID_PARAMETER_COMBINATION),
-        (ipv6, "0.0.0.0/0", ec2::state::INVALID_PARAMETER_COMBINATION),
-        // Text that is no CIDR block of EITHER version: one parameter's own value.
-        (ipv4, "not-a-cidr", ec2::state::INVALID_PARAMETER_VALUE),
-        (ipv6, "2001:db8::/zz", ec2::state::INVALID_PARAMETER_VALUE),
+        (ipv4, "2001:db8::/32", true),
+        (ipv4, "::/0", true),
+        (ipv6, "10.0.0.0/8", true),
+        (ipv6, "0.0.0.0/0", true),
+        // Text that is no CIDR block of EITHER version: the member and the value.
+        (ipv4, "not-a-cidr", false),
+        (ipv6, "2001:db8::/zz", false),
     ];
 
-    for (index, (family, cidr, expected_code)) in rows.into_iter().enumerate() {
+    for (index, (family, cidr, other_family_block)) in rows.into_iter().enumerate() {
         let case = format!("a {family} list carrying {cidr:?}");
-        // Two classes, two sentences: the conflict names the two parameters that cannot be
-        // combined, while an unreadable value names the member and the value.
-        let expected_message = if expected_code == ec2::state::INVALID_PARAMETER_COMBINATION {
+        // One class, two sentences: a block of the other version names the block and the family
+        // the list can hold, while an unreadable value names the member and the value.
+        let expected_message = if other_family_block {
             ec2::ops::modify_managed_prefix_list::managed_prefix_list_entries::
                 entry_block_family_mismatch_message(cidr, family)
         } else {
@@ -251,7 +253,10 @@ async fn a_prefix_list_entry_of_the_other_family_is_a_parameter_combination_refu
             &router,
             "CreateManagedPrefixList",
             &prefix_list_params(&format!("entry-row-{index}"), family, Some(cidr)),
-            (expected_code, expected_message.as_str()),
+            (
+                ec2::state::INVALID_PARAMETER_VALUE,
+                expected_message.as_str(),
+            ),
         )
         .await;
     }
@@ -276,8 +281,9 @@ async fn a_prefix_list_entry_of_the_other_family_is_a_parameter_combination_refu
             param("AddEntry.1.Cidr", "2001:db8::/32"),
         ],
         (
-            ec2::state::INVALID_PARAMETER_COMBINATION,
-            "An (IPv4) prefix list cannot contain an (2001:db8::/32) CIDR.",
+            ec2::state::INVALID_PARAMETER_VALUE,
+            "The specified CIDR (2001:db8::/32) is not valid. The prefix list can only contain \
+             (IPv4) CIDRs.",
         ),
     )
     .await;

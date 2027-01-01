@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A `ComposeEnvironments` call creates NO group, and takes none of the names
-//! its manifests declare.
+//! A `ComposeEnvironments` call CREATES the group, and TAKES every name its
+//! manifests declare.
 //!
-//! The rule under test: the composition launches no environment for any version
+//! The rule under test: the composition launches one environment per version
 //! label it resolves, so the name that label's manifest asks for — a name the
 //! manifest declares as written, and one ending in the `+` the request's
-//! `GroupName` completes — is still FREE after the call. A `CreateEnvironment`
-//! asking for one of them is SERVED rather than refused for a name another
-//! environment already holds (`Environment <name> already exists.`), which is
-//! what says the composition took none of them.
+//! `GroupName` completes — is HELD after the call. A `CreateEnvironment` asking
+//! for one of them is refused for a name another environment already holds
+//! (`Environment <name> already exists.`), which is what says the composition
+//! took it: "this name must be unique within a region in your account. If the
+//! specified name already exists in the region, Elastic Beanstalk returns an
+//! InvalidParameterValue error" (`CreateEnvironmentMessage$EnvironmentName`).
 //!
 //! The rows span what the manifests can ask for: a plain environment name and one
 //! a group completes.
@@ -23,7 +25,7 @@ use crate::composed_environments::{
 };
 use crate::harness::{Answer, Emulator, SOLUTION_STACK};
 
-/// The group the composition names, which would complete every manifest name that
+/// The group the composition names, which completes every manifest name that
 /// ends in the placeholder.
 const GROUP_NAME: &str = "ops";
 
@@ -76,10 +78,10 @@ async fn described_by_name(emulator: &Emulator, case: &str, name: &str) -> Answe
     described
 }
 
-/// RULE: the call creates no environment of the group, and every name its
-/// manifests asked for is still free afterwards.
+/// RULE: the call creates the environments of the group, and every name its
+/// manifests asked for is HELD afterwards.
 #[tokio::test]
-async fn a_composition_creates_no_group_and_takes_none_of_its_names() {
+async fn a_composition_creates_the_group_and_takes_its_names() {
     let emulator = Emulator::with_object_storage();
     given_application(&emulator, "setup").await;
     let stack = SOLUTION_STACK.as_str().to_string();
@@ -104,27 +106,35 @@ async fn a_composition_creates_no_group_and_takes_none_of_its_names() {
         "case \"the group\": expected HTTP 200 from ComposeEnvironments, got {} and body {}",
         composed.status, composed.body
     );
-    assert!(
-        composed_environment_names(&composed).is_empty(),
-        "case \"the group\": expected no environment to be reported, got {:?} and body {}",
+    let expected: Vec<String> = manifests
+        .iter()
+        .map(|row| row.requested_name.to_string())
+        .collect();
+    assert_eq!(
+        composed_environment_names(&composed),
+        expected,
+        "case \"the group\": expected the composed environments to be reported, got {:?} and \
+         body {}",
         composed_environment_names(&composed),
         composed.body
     );
 
     for row in &manifests {
         let case = row.case;
-        // Nothing answers to the name the manifest asked for …
+        // The name the manifest asked for answers to the environment the
+        // composition launched …
         let described = described_by_name(&emulator, case, row.requested_name).await;
-        assert!(
-            composed_environment_names(&described).is_empty(),
-            "case {case:?}: expected no environment under {:?}, got {:?} and body {}",
+        assert_eq!(
+            composed_environment_names(&described),
+            vec![row.requested_name.to_string()],
+            "case {case:?}: expected an environment under {:?}, got {:?} and body {}",
             row.requested_name,
             composed_environment_names(&described),
             described.body
         );
-        // … and the name is still FREE, which a launch asking for it is the
-        // proof of: a name an environment already held would be refused with
-        // `Environment <name> already exists.`
+        // … and the name is TAKEN, which a launch asking for it is the proof of:
+        // a name an environment already holds is refused with `Environment
+        // <name> already exists.`
         let launched = emulator
             .call(
                 "CreateEnvironment",
@@ -136,19 +146,19 @@ async fn a_composition_creates_no_group_and_takes_none_of_its_names() {
             )
             .await;
         assert_eq!(
-            launched.status, 200,
-            "case {case:?}: the name {:?} the composition did not take must still be free, got \
-             {} and body {}",
+            launched.status, 400,
+            "case {case:?}: the name {:?} the composition took must no longer be free, got {} \
+             and body {}",
             row.requested_name,
             launched.status,
             launched.body
         );
         assert_eq!(
-            launched.value("EnvironmentName"),
-            Some(row.requested_name),
-            "case {case:?}: expected the launch to take {:?}, got body {}",
+            launched.error_message(),
+            format!("Environment {} already exists.", row.requested_name),
+            "case {case:?}: unexpected refusal for {:?}, got {:?}",
             row.requested_name,
-            launched.body
+            launched.error_message()
         );
     }
 }

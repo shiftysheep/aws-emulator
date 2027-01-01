@@ -144,6 +144,11 @@ fn kms_shared_cryptographic_rate(
 /// with the operations the sentence it states names), which is a class of its own
 /// ([`kms_shared_cryptographic_rate`]).
 ///
+/// It states three more rows of the per-operation class, each published below under its own
+/// code: the `UpdatePrimaryRegion` rate (`L-F83AC7F7`, at the limit it states), the
+/// `RetireGrant` rate (`L-74021A59`, at the limit it states) and the `DisableKey` rate
+/// (`L-6B8C93BD`, whose throttled operation it states without its figure).
+///
 /// It states two more: the SHARED cryptographic-operation rate of ECC and SM2 keys
 /// (`L-DC14942D`, under the name, at the limit, over the window, with the usage series and
 /// with the sentence it states) and the
@@ -271,5 +276,18 @@ pub(in crate::state) fn kms_quotas() -> Vec<QuotaRow> {
         // `ListAliases` — like the other key-listing operations' — publishes 500 requests per
         // second.
         kms_request_rate("ListAliases", 500.0).code("L-BF3F8F1D"),
+        // The PRIMARY-REGION update rate and the GRANT RETIREMENT rate, each published under
+        // the code, for the operation and at the limit the recorded listing states for it: two
+        // more rows of the per-operation class above, so each carries that class's one-second
+        // window, its `AWS/Usage` call count under the `KMS` service dimension and its
+        // sentence with its own operation named in it.
+        kms_request_rate("UpdatePrimaryRegion", 5.0).code("L-F83AC7F7"),
+        kms_request_rate("RetireGrant", 50.0).code("L-74021A59"),
+        // The KEY DISABLE rate, one more row of the same class. The recording states this
+        // code's throttled operation but not its value. SOURCE for the 5: the "Request quotas
+        // for each AWS KMS API operation" table of the KMS Developer Guide's "Quotas" chapter,
+        // whose row for `DisableKey` — like every key-state management operation's — publishes
+        // 5 requests per second.
+        kms_request_rate("DisableKey", 5.0).code("L-6B8C93BD"),
     ]
 }

@@ -1527,9 +1527,13 @@ async fn a_lifecycle_document_the_published_schema_admits_is_stored() {
 /// One row of the tag-key table: the case and the rule body.
 ///
 /// The rows differ along HOW the key misses the published bounds — the element spelled empty,
-/// the element left out, a predicate that names neither half, and a key one character past the
-/// published maximum — and along WHERE the predicate sits (the filter's own `Tag` and the one
-/// inside its `And`), since the bounds belong to the tag rather than to its container.
+/// and a key one character past the published maximum — and along WHERE the predicate sits (the
+/// filter's own `Tag` and the one inside its `And`), since the bounds belong to the tag rather
+/// than to its container.
+///
+/// A predicate that names NO `Key` element at all is no row of this table: the element is simply
+/// not there, which is a document the published schema does not validate rather than a key
+/// outside its bounds (`super::request_document_schema_verdicts` drives that class).
 fn tag_key_rows() -> Vec<(&'static str, String)> {
     let over_long = "k".repeat(MAX_TAG_KEY_CHARS + 1);
     vec![
@@ -1538,20 +1542,6 @@ fn tag_key_rows() -> Vec<(&'static str, String)> {
             format!(
                 "<ID>empty-key</ID><Status>Enabled</Status>\
                  <Filter><Tag><Key></Key><Value>data</Value></Tag></Filter>{ONE_EXPIRATION}"
-            ),
-        ),
-        (
-            "a tag predicate naming no key element at all",
-            format!(
-                "<ID>keyless-tag</ID><Status>Enabled</Status>\
-                 <Filter><Tag><Value>data</Value></Tag></Filter>{ONE_EXPIRATION}"
-            ),
-        ),
-        (
-            "a self-closing tag predicate, which names neither half of the pair",
-            format!(
-                "<ID>empty-tag</ID><Status>Enabled</Status>\
-                 <Filter><Tag/></Filter>{ONE_EXPIRATION}"
             ),
         ),
         (

@@ -2888,7 +2888,8 @@ const TRANSFER_DIRECTIONS: &[&str] = &["inbound", "outbound"];
 ///   also carries the generations of it that later writes superseded, at most
 ///   [`MAX_PRICING_RULE_VERSIONS`], oldest dropped first;
 ///   `pricing_plans` / `pricing_plan_names` hold one entry per plan, at most
-///   [`MAX_PRICING_PLANS`], one plan also carrying the generations of it that later
+///   [`MAX_PRICING_PLANS`], and `DeletePricingPlan` reclaims both entries; one plan
+///   also carrying the generations of it that later
 ///   writes superseded, at most [`MAX_PRICING_PLAN_VERSIONS`], oldest dropped first; a
 ///   plan's own association set at most
 ///   [`MAX_PRICING_RULES_PER_PRICING_PLAN`], beside at most
@@ -4536,14 +4537,19 @@ pub const MAX_ENDED_ACCOUNT_ASSOCIATIONS_PER_ACCOUNT: usize = 100;
 /// How many pricing plans this emulator stores for the account.
 ///
 /// A CHOSEN bound, not an AWS limit (the real service's quota is adjustable per
-/// account). It exists because nothing in this slice deletes a pricing plan, so
-/// without it one caller could grow the store with every request. A create past the
-/// cap is REFUSED with the modelled `ServiceLimitExceededException` rather than
-/// evicting someone else's resource: a stored resource must stay readable.
+/// account). It exists because every create stores one more plan, so without it one
+/// caller could grow the store with every request. A create past the cap is REFUSED
+/// with the modelled `ServiceLimitExceededException` rather than evicting someone
+/// else's resource: a stored resource must stay readable. A plan IS deletable
+/// (`DeletePricingPlan`, which takes it out of the bounded map through
+/// [`ComAmazonawsBillingconductorAwsbillingconductorState::remove_pricing_plan`]), so a
+/// caller that reaches the cap can make room by deleting one rather than being stuck.
 pub const MAX_PRICING_PLANS: usize = 1000;
 
 /// How many billing groups this emulator stores for the account. A CHOSEN bound;
-/// see [`MAX_PRICING_PLANS`] for why it exists and how it is enforced.
+/// see [`MAX_PRICING_PLANS`] for why it exists and how it is enforced. A group IS
+/// deletable (`DeleteBillingGroup`), so a caller that reaches the cap can make room by
+/// deleting one rather than being stuck.
 pub const MAX_BILLING_GROUPS: usize = 1000;
 
 /// How many DELETED billing groups this emulator keeps the record of, so a billing
@@ -4592,7 +4598,10 @@ pub const MAX_DELETED_PRICING_PLANS: usize = 1000;
 pub const MAX_AUTO_ASSOCIATE_BILLING_GROUPS: usize = 1;
 
 /// How many custom line items this emulator stores for the account. A CHOSEN bound;
-/// see [`MAX_PRICING_PLANS`] for why it exists and how it is enforced.
+/// see [`MAX_PRICING_PLANS`] for why it exists and how it is enforced. An item IS
+/// deletable (`DeleteCustomLineItem`), and a delete that leaves it applying in no billing
+/// period at all takes it out of the store, so a caller that reaches the cap can make
+/// room rather than being stuck.
 pub const MAX_CUSTOM_LINE_ITEMS: usize = 1000;
 
 /// How many resources one percentage custom line item may hold.

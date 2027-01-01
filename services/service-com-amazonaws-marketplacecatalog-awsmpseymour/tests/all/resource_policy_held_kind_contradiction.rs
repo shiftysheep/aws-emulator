@@ -647,47 +647,27 @@ async fn the_resource_policy_operations_serve_an_id_no_record_contradicts() {
         );
 
         let attached = put_resource_policy(&router, &arn, MINIMAL_POLICY_DOCUMENT).await;
+        // An ARN no record of this catalog contradicts is served by all three operations
+        // alike, the attach included: a policy is recorded against the resource the ARN
+        // names, not on this catalog's own record of it.
+        assert_eq!(
+            (attached.status, attached.content_type.as_str()),
+            (200, JSON),
+            "case {case:?}: attaching to an ARN no record of this catalog contradicts must \
+             answer 200 application/json, got {} {:?} with {:?}",
+            attached.status,
+            attached.content_type,
+            attached.body
+        );
         let read = get_resource_policy(&router, &arn).await;
-        // An attach writes state, so it is served only for a resource this catalog really
-        // holds; the report and the clear are served for either.
-        let holds = arn == product_arn || arn == offer_arn;
-        if holds {
-            assert_eq!(
-                (attached.status, attached.content_type.as_str()),
-                (200, JSON),
-                "case {case:?}: attaching to a held entity must answer 200 application/json, \
-                 got {} {:?} with {:?}",
-                attached.status,
-                attached.content_type,
-                attached.body
-            );
-            assert_eq!(
-                (read.status, read.text("/Policy")),
-                (200, MINIMAL_POLICY_DOCUMENT.to_string()),
-                "case {case:?}: the report must be the document that was attached, got {} \
-                 with {:?}",
-                read.status,
-                read.body
-            );
-        } else {
-            assert_eq!(
-                (attached.status, attached.error_code()),
-                (404, "ResourceNotFoundException"),
-                "case {case:?}: attaching to an entity this catalog does not hold must be \
-                 refused 404 ResourceNotFoundException, got {} {:?} with {:?}",
-                attached.status,
-                attached.error_code(),
-                attached.body
-            );
-            assert_eq!(
-                (read.status, read.text("/Policy")),
-                (200, EMPTY_POLICY_DOCUMENT.to_string()),
-                "case {case:?}: the report of an unheld entity must stay the empty policy \
-                 document, got {} with {:?}",
-                read.status,
-                read.body
-            );
-        }
+        assert_eq!(
+            (read.status, read.text("/Policy")),
+            (200, MINIMAL_POLICY_DOCUMENT.to_string()),
+            "case {case:?}: the report must be the document that was attached, got {} \
+             with {:?}",
+            read.status,
+            read.body
+        );
 
         let cleared = delete_resource_policy(&router, &arn).await;
         assert_eq!(
@@ -709,5 +689,138 @@ async fn the_resource_policy_operations_serve_an_id_no_record_contradicts() {
             after_clear.status,
             after_clear.body
         );
+    }
+}
+
+/// The rule the whole resource-policy surface follows, asked of all three operations at
+/// once: a resource ARN is refused 404 `ResourceNotFoundException` exactly when it names no
+/// entity resource of this catalog — an id a record of this catalog CONTRADICTS, held under
+/// another resource kind or another entity type, or a resource type the catalog does not
+/// have — and is served otherwise, absence of a record included. So no two of the three ever
+/// answer one ARN differently.
+///
+/// The rows differ along whether the catalog holds the id and as what, the resource type the
+/// ARN names it under, the entity type, and the form of the id.
+#[tokio::test]
+async fn no_two_resource_policy_operations_answer_one_arn_differently() {
+    let router = emulator();
+    let (entity_ids, change_set_id) = created_entities(
+        &router,
+        &[
+            ("AmiProduct", ami_version()),
+            ("Offer", json!({"Name": "an offer", "ProductId": "prod-1"})),
+        ],
+    )
+    .await;
+    let (product_id, offer_id) = (entity_ids[0].clone(), entity_ids[1].clone());
+    let product_arn = entity_arn(&router, &product_id).await;
+    let offer_arn = entity_arn(&router, &offer_id).await;
+    let (assessment_id, assessment_arn) = started_assessment(&router, &product_id).await;
+
+    // (case, the ARN, whether every operation serves it). The entity types are ones this
+    // catalog has (`smithy_query(query="doc", shape="ListEntitiesRequest",
+    // member="EntityType")`); `Bucket` is a resource type it does not have.
+    let rows: Vec<(String, String, bool)> = vec![
+        ("the held AmiProduct under its own type".to_string(), product_arn.clone(), true),
+        ("the held Offer under its own type".to_string(), offer_arn.clone(), true),
+        (
+            "a product id nothing created".to_string(),
+            catalog_arn("AmiProduct", "prod-9z8y7x6w5v4u3"),
+            true,
+        ),
+        (
+            "an entity id of another type nothing created".to_string(),
+            catalog_arn("SaaSProduct", "ent-000000008888"),
+            true,
+        ),
+        (
+            "an entity id in the change set form nothing created".to_string(),
+            catalog_arn("Solution", "cs-000000008888"),
+            true,
+        ),
+        (
+            "the held AmiProduct id under another entity type".to_string(),
+            catalog_arn("SaaSProduct", &product_id),
+            false,
+        ),
+        (
+            "the held Offer id under another entity type".to_string(),
+            catalog_arn("AmiProduct", &offer_id),
+            false,
+        ),
+        (
+            "the held change set id under an entity type".to_string(),
+            catalog_arn("AmiProduct", &change_set_id),
+            false,
+        ),
+        (
+            "the held assessment id under an entity type".to_string(),
+            catalog_arn("AmiProduct", &assessment_id),
+            false,
+        ),
+        (
+            "the held change set under its own type".to_string(),
+            catalog_arn(CHANGE_SET_RESOURCE_TYPE, &change_set_id),
+            false,
+        ),
+        (
+            "the held assessment under its own type".to_string(),
+            catalog_arn(ASSESSMENT_RESOURCE_TYPE, &assessment_id),
+            false,
+        ),
+        (
+            "a resource type this catalog does not have".to_string(),
+            catalog_arn("Bucket", "prod-9z8y7x6w5v4u3"),
+            false,
+        ),
+    ];
+    assert!(
+        !assessment_arn.is_empty(),
+        "the fixture's assessment must be named by an ARN, got {assessment_arn:?}"
+    );
+
+    for (case, arn, served) in rows {
+        let answers = policy_operations(&router, &arn).await;
+        let statuses: Vec<u16> = answers.iter().map(|(_, answer)| answer.status).collect();
+        assert!(
+            statuses.windows(2).all(|pair| pair[0] == pair[1]),
+            "case {case:?}: every resource-policy operation must answer {arn} alike, got \
+             {statuses:?}"
+        );
+
+        for (operation, answer) in &answers {
+            if served {
+                assert_eq!(
+                    (answer.status, answer.content_type.as_str(), answer.error_code()),
+                    (200, JSON, ""),
+                    "case {case:?}: {operation} must serve an ARN no record of this catalog \
+                     contradicts with 200 application/json, got {} {:?} with {:?}",
+                    answer.status,
+                    answer.content_type,
+                    answer.body
+                );
+            } else {
+                assert_eq!(
+                    (
+                        answer.status,
+                        answer.error_code().to_string(),
+                        answer.content_type.clone(),
+                        answer.message(),
+                    ),
+                    (
+                        404,
+                        "ResourceNotFoundException".to_string(),
+                        JSON.to_string(),
+                        entity_missing(&resource_id_of(&arn)),
+                    ),
+                    "case {case:?}: {operation} must refuse an ARN naming no entity resource \
+                     of this catalog 404 ResourceNotFoundException naming the id asked for, \
+                     got {} {:?} with {:?}",
+                    answer.status,
+                    answer.error_code(),
+                    answer.body
+                );
+            }
+        }
     }
 }

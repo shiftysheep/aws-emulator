@@ -133,8 +133,29 @@ impl ConstrainedText {
 
     /// Whether `value` satisfies everything this shape declares.
     fn admits(self, value: &str) -> bool {
-        self.length_violated_by(value).is_none() && self.regex.is_match(value)
+        text_admits(value, self.min_length, Some(self.max_length), self.regex)
     }
+}
+
+/// Whether `value` satisfies a string shape's declared `@length` bounds — counted in
+/// CHARACTERS, not bytes, which is the count the framework's own walk checks — and its
+/// compiled `@pattern`.
+///
+/// The ONE reading of that question in this crate: the constraint sets this module holds as
+/// constants ([`ConstrainedText::admits`]) and the one the sibling pre-dispatch layer reads
+/// off this service's model ([`super::addressed_payment_manager`]) both ask it here, so no
+/// two layers can hold one value to two different forms. A shape declaring no `@length`
+/// maximum passes `None`.
+pub(super) fn text_admits(
+    value: &str,
+    min_length: i64,
+    max_length: Option<i64>,
+    expression: &Regex,
+) -> bool {
+    let length = i64::try_from(value.chars().count()).unwrap_or(i64::MAX);
+    length >= min_length
+        && max_length.is_none_or(|max| length <= max)
+        && expression.is_match(value)
 }
 
 /// One violation of `kind` at `path`, quoting `value` under the same ceiling every clause

@@ -199,19 +199,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             application_account,
             application_provider,
         );
-        // A `NextToken` this service did not issue for THIS enumeration is a bad request,
-        // not an empty page: answering an empty page would silently end a caller's
-        // enumeration early.
-        let after = crate::state::cursor_after(&scope, input.next_token.as_deref()).map_err(
-            |message| {
-                ListApplicationsErrorModeled::ValidationException(ValidationException {
-                    message: Some(message.to_string()),
-                    // The model's `ValidationExceptionReason` enum carries only KMS key
-                    // states, none of which this refusal is.
-                    reason: None,
-                })
-            },
-        )?;
 
         let ordered: Vec<(String, Application)> = {
             let mut store = state.lock();
@@ -290,6 +277,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .max_results
             .unwrap_or(crate::state::MAX_APPLICATIONS_PER_PAGE)
             .clamp(1, crate::state::MAX_APPLICATIONS_PER_PAGE);
+        // A `NextToken` this service did not issue for THIS enumeration is a bad request,
+        // not an empty page: answering an empty page would silently end a caller's
+        // enumeration early. It is read only once the enumeration it belongs to is known to
+        // be SERVED: a token is a position WITHIN this enumeration, so the resolution above
+        // is what answers a request whose instance this account holds none of, whatever the
+        // token says, and a caller that re-mints its cursor still learns why it was refused.
+        let after = crate::state::cursor_after(&scope, input.next_token.as_deref()).map_err(
+            |message| {
+                ListApplicationsErrorModeled::ValidationException(ValidationException {
+                    message: Some(message.to_string()),
+                    // The model's `ValidationExceptionReason` enum carries only KMS key
+                    // states, none of which this refusal is.
+                    reason: None,
+                })
+            },
+        )?;
+
         let (applications, next_token) =
             crate::state::page(&scope, ordered, after.as_deref(), Some(limit));
         Ok(ListApplicationsOutput {

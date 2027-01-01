@@ -22,12 +22,13 @@
 //! 3. A COMPLETED upload is read part-wise only where the numbers it was assembled from ARE the
 //!    positions of the object's parts: "a part number uniquely identifies a part and also defines
 //!    its position within the object being created", so a completion that left a number out
-//!    assembled an object no part number addresses a part of, and every number of such an upload
-//!    is refused. Where the numbers are the positions, each addresses its own part, and a number
-//!    the object holds no part under is `NoSuchPart` (404) with the sentence S3 words that class
-//!    with and the upload and part the request addressed in the document's own members. While the
-//!    upload is still IN PROGRESS the part is the one `UploadPart` recorded under that number,
-//!    whatever the numbering looks like.
+//!    assembled an object that is not part-addressable at all, and every number of such an upload
+//!    is refused `UnsupportedOperation` (405) with the sentence naming that condition and the call
+//!    to use instead. Where the numbers are the positions, each addresses its own part, and a
+//!    number the object holds no part under is `NoSuchPart` (404) with the sentence S3 words that
+//!    class with and the upload and part the request addressed in the document's own members.
+//!    While the upload is still IN PROGRESS the part is the one `UploadPart` recorded under that
+//!    number, whatever the numbering looks like.
 
 use service_com_amazonaws_s3_amazons3::state::MIN_MULTIPART_PART_BYTES;
 use smithy_server_runtime::MultiServiceRouter;
@@ -55,6 +56,18 @@ const UNREADABLE_RANGE: &str = "The requested range is not valid.";
 const NO_SUCH_PART: &str = "NoSuchPart";
 /// See [`NO_SUCH_PART`] — fixed text stating the condition alone (recorded behaviour).
 const NO_SUCH_PART_MESSAGE: &str = "The specified part does not exist.";
+
+/// The code S3 answers a `GetPart` of an object that is not part-addressable at all with, and the
+/// status that refusal carries: the call is not allowed against THIS object, which is the 405
+/// class (recorded behaviour).
+const UNSUPPORTED_OPERATION: &str = "UnsupportedOperation";
+/// See [`UNSUPPORTED_OPERATION`].
+const UNSUPPORTED_OPERATION_STATUS: u16 = 405;
+/// See [`UNSUPPORTED_OPERATION`] — fixed text naming the condition and the call that does serve
+/// such an object, with nothing of the request in it (recorded behaviour).
+const NOT_PART_ADDRESSABLE_MESSAGE: &str = "GetPart is not supported for this object because its \
+                                            multipart upload was completed with non-consecutive \
+                                            part numbers. Use GetObject instead.";
 
 /// `length` bytes from a fixed seed, so a part is byte-varied without anything random: a 32-bit
 /// LCG (the "ANSI C" multiplier and increment), taking the high byte of each step.
@@ -526,11 +539,9 @@ async fn a_completed_upload_is_read_part_wise_only_where_its_numbers_are_the_pos
                         answer.header("x-amz-multipart-upload-status")
                     );
                 }
-                false => assert_refuses_the_part(
+                false => assert_refuses_the_object(
                     &answer,
                     &format!("{case}/completed/part {number}"),
-                    &upload_id,
-                    *number,
                 ),
             }
         }
@@ -546,12 +557,14 @@ async fn a_completed_upload_is_read_part_wise_only_where_its_numbers_are_the_pos
             if *numbered_by_position && numbers.contains(&number) {
                 continue;
             }
-            assert_refuses_the_part(
-                &get_part(&router, name, &key, &upload_id, number, &[]).await,
-                &format!("{case}/completed/part {number}"),
-                &upload_id,
-                number,
-            );
+            let answer = get_part(&router, name, &key, &upload_id, number, &[]).await;
+            let case = format!("{case}/completed/part {number}");
+            match numbered_by_position {
+                // An object the numbers ARE the positions of holds no part under these numbers.
+                true => assert_refuses_the_part(&answer, &case, &upload_id, number),
+                // An object they are not is not part-addressable under any number at all.
+                false => assert_refuses_the_object(&answer, &case),
+            }
         }
 
         // The object itself is the parts concatenated in ascending part-number order whichever
@@ -607,5 +620,29 @@ fn assert_refuses_the_part(answer: &Answer, case: &str, upload_id: &str, part_nu
         Some(part_number.to_string().as_str()),
         "case {case:?}: the document names the part the request addressed, got {:?}",
         text(answer)
+    );
+}
+
+/// Assert `answer` is the refusal S3 answers a `GetPart` of an object that is not part-addressable
+/// at all with: `UnsupportedOperation` at HTTP 405, carrying the whole sentence that condition
+/// publishes — the condition and the call to use instead, with nothing of the request in it.
+fn assert_refuses_the_object(answer: &Answer, case: &str) {
+    assert_eq!(
+        answer.status, UNSUPPORTED_OPERATION_STATUS,
+        "case {case:?}: expected HTTP {UNSUPPORTED_OPERATION_STATUS}, got {} with body {:?}",
+        answer.status,
+        text(answer)
+    );
+    assert_eq!(
+        answer.error_code(),
+        UNSUPPORTED_OPERATION,
+        "case {case:?}: expected {UNSUPPORTED_OPERATION:?}, got {:?}",
+        answer.error_code()
+    );
+    assert_eq!(
+        answer.error_message(),
+        NOT_PART_ADDRESSABLE_MESSAGE,
+        "case {case:?}: expected the sentence {NOT_PART_ADDRESSABLE_MESSAGE:?}, got {:?}",
+        answer.error_message()
     );
 }

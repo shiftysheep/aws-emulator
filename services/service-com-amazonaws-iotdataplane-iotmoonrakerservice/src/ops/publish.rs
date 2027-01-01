@@ -329,6 +329,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The MQTT5 properties this request set reach a subscriber as MQTT 5 properties,
+        // which the broker bounds by size: one past that ceiling is refused here — before
+        // anything is delivered or retained — rather than carried truncated or dropped. See
+        // `crate::state::message_property_refusal`, the one place that rule lives.
+        if let Some(refusal) = crate::state::message_property_refusal(
+            input.content_type.as_deref(),
+            input.response_topic.as_deref(),
+        ) {
+            return Err(PublishErrorModeled::InvalidRequestException(
+                InvalidRequestException::new(refusal),
+            )
+            .into());
+        }
+
         // The `responseTopic` names the topic a responder is told to publish its reply
         // to, so it is a topic NAME too: one carrying an MQTT subscription wildcard names
         // no topic a reply could reach, and the publish is refused here — before the

@@ -350,6 +350,27 @@ fn assume_role_policy() -> Value {
     })
 }
 
+/// The inline permissions policy a role declared IN the stack carries: the read of the build
+/// files at the storage location that names it.
+///
+/// A role of THIS account that IAM holds is one the owning service can ask about, and what
+/// decides whether it may fetch the files is the permissions in force on it
+/// ([`super::storage_location_object_read`]) — so a stack that declares the role declares the
+/// grant with it, the way a template that means its build to be fetched does.
+fn storage_read_policies(bucket: &str) -> Value {
+    json!([{
+        "PolicyName": "gamelift-storage-read",
+        "PolicyDocument": {
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Allow",
+                "Action": ["s3:GetObject", "s3:GetObjectVersion"],
+                "Resource": format!("arn:aws:s3:::{bucket}/*"),
+            }],
+        },
+    }])
+}
+
 fn rows() -> Vec<Row> {
     vec![
         // The issue's own build stack: the role is declared IN the stack and the storage
@@ -367,6 +388,7 @@ fn rows() -> Vec<Row> {
                         "Properties": {
                             "RoleName": "gamelift-build-access",
                             "AssumeRolePolicyDocument": assume_role_policy(),
+                            "Policies": storage_read_policies("studio-build-artifacts"),
                         }
                     },
                     "Build": {

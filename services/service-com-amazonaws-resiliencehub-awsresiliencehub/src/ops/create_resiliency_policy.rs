@@ -220,7 +220,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let policy = ResiliencyPolicy {
             policy_arn: Some(policy_arn.clone()),
             policy_name: Some(input.policy_name),
-            policy_description: input.policy_description,
+            // A policy that states no description is stored with the empty
+            // description, so the member is answered on every policy.
+            policy_description: crate::state::reported_description(input.policy_description),
             // A policy that states no geographical constraint is stored with the
             // constraint that constrains nothing, so the member is answered on
             // every policy.
@@ -298,7 +300,8 @@ fn conflict(message: impl Into<String>, policy_arn: String) -> CreateResiliencyP
 /// token with different parameters is a conflict.
 fn describes_same_policy(stored: &ResiliencyPolicy, request: &CreateResiliencyPolicyInput) -> bool {
     stored.policy_name.as_deref() == Some(request.policy_name.as_str())
-        && stored.policy_description == request.policy_description
+        && stored.policy_description
+            == crate::state::reported_description(request.policy_description.clone())
         && stored.data_location_constraint.as_deref()
             == Some(
                 request

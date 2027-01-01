@@ -12,20 +12,16 @@
 //! attribution, and nothing of the request's own value in the text — the replicator
 //! surface included, which names its member there and not in the sentence either.
 //!
-//! RULE 2 — which refusal an absent cluster draws follows WHOSE document could grant the
-//! call. A call on any part of a cluster of the caller's OWN account but the surface
-//! clients CONNECT TO it over rests on that caller's own
-//! identity-based documents, which hold whether or not the cluster exists, so it reports
-//! the absence by rule 1's answer — a mutation of its BROKERS, say. The calls over that
-//! connection surface are refused as unauthorized instead (HTTP 403
-//! `AccessDeniedException`, the
-//! IAM sentence naming the calling principal, the action and the ARN as submitted, closing
-//! on the clause for a decision no resource-based policy allowed), because the document
-//! that can grant them lives ON the target cluster: its configuration
-//! (`UpdateConnectivity`) and the
-//! management of a connection made over its multi-VPC half
-//! (`RejectClientVpcConnection`). So is any call over an ARN of
-//! ANOTHER account, which nothing this endpoint holds can carry a policy over.
+//! RULE 2 — an absent cluster draws that same answer whichever part of the cluster the
+//! call acts on: a call on any part of a cluster of the caller's OWN account — a
+//! mutation of its BROKERS, the configuration of the surface clients CONNECT TO it
+//! over (`UpdateConnectivity`), the management of a connection made over its multi-VPC
+//! half (`RejectClientVpcConnection`) — reports it by rule 1's answer, a document
+//! attached to a cluster being able to widen a grant only on a cluster that exists. A
+//! call over an ARN of ANOTHER account is refused as unauthorized instead (HTTP 403
+//! `AccessDeniedException`, the IAM sentence naming the calling principal, the action
+//! and the ARN as submitted, closing on the clause for a decision no resource-based
+//! policy allowed), nothing this endpoint holds carrying a policy over it.
 //!
 //! The rows differ along what each rule generalises over: for rule 1, the replicator
 //! operation that resolves the ARN (its reader's own route and its delete), the HTTP method
@@ -240,14 +236,12 @@ async fn an_absent_replicator_is_reported_in_the_services_one_sentence() {
 }
 
 /// RULE 2: a cluster ARN of the caller's own account that this endpoint holds no cluster
-/// for reaches no grant on the surface CLIENTS CONNECT TO that cluster over — whatever the
-/// body carries, the configuration of that surface and the management of a connection made
-/// over its multi-VPC half alike, since the document that can grant either lives on the
-/// cluster — while a mutation of the cluster's BROKERS, which rests on the caller's own
-/// documents, reports the same ARN as the absence it is; an ARN of ANOTHER account reaches
-/// no grant either way.
+/// for is reported as the absence it is on every surface alike — whatever the body
+/// carries, the configuration of the connection surface, the management of a connection
+/// made over its multi-VPC half and a mutation of the cluster's BROKERS — while an ARN of
+/// ANOTHER account reaches no grant.
 #[tokio::test]
-async fn an_absent_clusters_refusal_follows_whose_document_could_grant_the_call() {
+async fn an_absent_cluster_is_reported_absent_on_every_surface() {
     let emulator = Emulator::new();
     let version = "K3AEGXETSR30VB";
 
@@ -308,17 +302,18 @@ async fn an_absent_clusters_refusal_follows_whose_document_could_grant_the_call(
                     Some(body.clone()),
                 )
                 .await;
-            assert_reaches_no_grant(
+            assert_reported_absent(
                 &reply,
                 &format!("{target_case}/{body_case}"),
-                "kafka:UpdateConnectivity",
+                CLUSTER_ARN_MEMBER,
                 target,
+                NOT_FOUND_SENTENCE,
             );
         }
 
         // The contrast on the ACCOUNT dimension: the same ARN in an account this emulator
-        // does not serve is allowed by nothing it holds either, so it reaches no grant for
-        // the same call over the ARN as submitted.
+        // does not serve is allowed by nothing it holds, so it reaches no grant for the
+        // same call over the ARN as submitted.
         let foreign = target.replace(ACCOUNT, OTHER_ACCOUNT);
         let reply = emulator
             .call(
@@ -330,9 +325,8 @@ async fn an_absent_clusters_refusal_follows_whose_document_could_grant_the_call(
         let case = format!("{target_case}/another-account");
         assert_reaches_no_grant(&reply, &case, "kafka:UpdateConnectivity", &foreign);
 
-        // The other contrast: the MANAGEMENT of a client connection made over the
-        // multi-VPC half of that same surface is granted by the same document, which an
-        // absent target carries none of, so that call reaches no grant as well.
+        // The MANAGEMENT of a client connection made over the multi-VPC half of that
+        // same surface names the same target, so it reports the same absence.
         for (body_case, body) in &connections {
             let reply = emulator
                 .call(
@@ -342,12 +336,11 @@ async fn an_absent_clusters_refusal_follows_whose_document_could_grant_the_call(
                 )
                 .await;
             let case = format!("{target_case}/{body_case}");
-            assert_reaches_no_grant(&reply, &case, "kafka:RejectClientVpcConnection", target);
+            assert_reported_absent(&reply, &case, CLUSTER_ARN_MEMBER, target, NOT_FOUND_SENTENCE);
         }
 
-        // The other end of the generalisation: a mutation of the cluster's BROKERS rests on
-        // the CALLER's own documents, which hold whether or not the cluster is there, so the
-        // same absent target is reported absent there.
+        // And a mutation of the cluster's BROKERS, which resolves the same target,
+        // reports it the same way.
         for (operation, suffix, body) in [
             (
                 "UpdateStorage",

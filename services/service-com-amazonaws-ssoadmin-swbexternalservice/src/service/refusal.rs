@@ -227,6 +227,25 @@ pub fn value_above_maximum(member_path: &str, maximum: i32) -> String {
     })
 }
 
+/// The clause this service states for a value its member's `@pattern` does not admit, for a
+/// handler to refuse with.
+///
+/// The validating walk compiles every expression with one engine and treats an expression
+/// that engine cannot compile as SATISFIED, so a member whose expression it cannot read is
+/// the one place the declared requirement can be checked at all
+/// ([`crate::service::declared_patterns`]). Worded through [`clause`] rather than spelled
+/// out, so such a refusal is indistinguishable from the one the walk states for the same
+/// member and the same constraint class — the expression included, quoted as this service
+/// publishes it.
+pub fn value_outside_declared_pattern(member_path: &str, pattern: &str) -> String {
+    clause(&Violation {
+        path: member_path.to_string(),
+        kind: ViolationKind::Pattern(pattern.to_owned()),
+        value: None,
+        sensitive: false,
+    })
+}
+
 /// The member path as the clause names it: the framework's own path, with the three
 /// sequences the message format itself uses taken out of it.
 ///

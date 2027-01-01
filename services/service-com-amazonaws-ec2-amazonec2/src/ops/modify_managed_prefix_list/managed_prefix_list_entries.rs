@@ -65,8 +65,8 @@ use crate::scaffolded::Scaffolded;
 use crate::state::{
     INVALID_PREFIX_LIST_ID_NOT_FOUND, MAX_PREFIX_LIST_ENTRY_DESCRIPTION_CHARS,
     MAX_STORED_RECORDS_PER_STORE, PREFIX_LIST_ADDRESS_FAMILY_IPV6,
-    PREFIX_LIST_STATE_CREATE_COMPLETE, canonical_cidr_block, invalid_parameter_combination,
-    invalid_parameter_value, managed_prefix_list_payload_bytes,
+    PREFIX_LIST_STATE_CREATE_COMPLETE, canonical_cidr_block, invalid_parameter_value,
+    managed_prefix_list_payload_bytes,
 };
 
 /// Refuse a request that named an id no prefix list the caller can see carries: HTTP 400
@@ -86,6 +86,30 @@ pub fn prefix_list_not_found<E>(prefix_list_id: &str) -> Scaffolded<E> {
         INVALID_PREFIX_LIST_ID_NOT_FOUND,
         400,
         format!("Prefix List {prefix_list_id} not found."),
+    )
+}
+
+/// `InvalidPrefixListModification` (HTTP 400): the revision a request asked for is not one the
+/// list's own entry set admits — the error class dedicated to a conflict between a
+/// modification and the prefix list it is of, as opposed to a parameter carrying a value the
+/// service cannot use.
+pub const INVALID_PREFIX_LIST_MODIFICATION: &str = "InvalidPrefixListModification";
+
+/// Refuse a `RemoveEntries` entry the list carries no entry for: HTTP 400
+/// [`INVALID_PREFIX_LIST_MODIFICATION`], `The specified entry with the CIDR (<cidr>) does not
+/// exist.`
+///
+/// "One or more entries to remove from the prefix list" (`$RemoveEntries`): a range the list
+/// does not carry has no entry to remove, which is a fact of the MODIFICATION against the list
+/// rather than of the value the parameter carried — the block is a well-formed CIDR of the
+/// list's own family, so nothing about the parameter is wrong — and EC2 answers that class with
+/// its own prefix-list code. The one variable part is the block as the request spelled it; the
+/// list's id is not in the sentence.
+pub fn prefix_list_entry_does_not_exist<E>(cidr: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_PREFIX_LIST_MODIFICATION,
+        400,
+        format!("The specified entry with the CIDR ({cidr}) does not exist."),
     )
 }
 
@@ -136,23 +160,21 @@ pub const PREFIX_LIST_STATES_ADMITTING_A_REVISION: [&str; 3] = [
 /// range of this service is stored ([`canonical_cidr_block`]), so two spellings of one range
 /// name one entry.
 ///
-/// The two refusals are two CLASSES, and two sentences, because what the caller has to repair
+/// Both refusals are EC2's [`invalid_parameter_value`] — one PARAMETER carrying a value this
+/// list cannot take — and they are two SENTENCES, because what the caller has to repair
 /// differs:
 ///
-/// * text that is no CIDR block at all is one parameter carrying a value the service cannot
-///   read, which EC2 answers [`invalid_parameter_value`] for, naming the member and the value
+/// * text that is no CIDR block at all names the member and the value
 ///   ([`unreadable_entry_block_message`]);
-/// * a well-formed block of the OTHER IP version is a conflict BETWEEN two parameters of the
-///   request — the family the list is declared with and the version the block is of, each valid
-///   on its own — which EC2 answers [`invalid_parameter_combination`] for, in the sentence that
-///   states the two that cannot be combined ([`entry_block_family_mismatch_message`]).
+/// * a well-formed block of the OTHER IP version names the block and the family the list can
+///   hold ([`entry_block_family_mismatch_message`]).
 pub fn read_entry_block<E>(cidr: &str, family: &str) -> Result<String, Scaffolded<E>> {
     let wants_ipv6 = family == PREFIX_LIST_ADDRESS_FAMILY_IPV6;
     match canonical_cidr_block(cidr) {
         Some(canonical) if cidr.contains(':') == wants_ipv6 => Ok(canonical),
-        Some(_) => Err(invalid_parameter_combination(
-            entry_block_family_mismatch_message(cidr, family),
-        )),
+        Some(_) => Err(invalid_parameter_value(entry_block_family_mismatch_message(
+            cidr, family,
+        ))),
         None => Err(invalid_parameter_value(unreadable_entry_block_message(
             cidr, family,
         ))),
@@ -160,15 +182,17 @@ pub fn read_entry_block<E>(cidr: &str, family: &str) -> Result<String, Scaffolde
 }
 
 /// How EC2 states a `Cidr` whose IP version is not the list's declared `AddressFamily`: the
-/// family the list carries and the block the request named, each in parentheses — `An (IPv6)
-/// prefix list cannot contain an (10.50.0.0/24) CIDR.`
+/// block the request named and the family the list carries, each in parentheses — `The
+/// specified CIDR (2001:db8:70::/48) is not valid. The prefix list can only contain (IPv4)
+/// CIDRs.`
 ///
-/// Fixed text around the two variable parts, both of which come from the request: the family
-/// the list is declared with and the block as the caller spelled it. It names the two
-/// parameters that cannot be combined and no clause, which is what makes it EC2's sentence for
-/// this class rather than a validation clause.
+/// Fixed text around the two variable parts, both of which come from the request: the block as
+/// the caller spelled it and the family the list is declared with.
 pub fn entry_block_family_mismatch_message(cidr: &str, family: &str) -> String {
-    format!("An ({family}) prefix list cannot contain an ({cidr}) CIDR.")
+    format!(
+        "The specified CIDR ({cidr}) is not valid. \
+         The prefix list can only contain ({family}) CIDRs."
+    )
 }
 
 /// How EC2 states a `Cidr` that is no CIDR block of either version: the member, the value the

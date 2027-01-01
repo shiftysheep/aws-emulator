@@ -431,34 +431,33 @@ async fn an_unknown_instance_or_permission_set_is_not_found() {
         "DeletePermissionSet expected 200, got {status} {body}"
     );
 
-    let rows: Vec<(String, String, String)> = vec![
+    // Each row names its expected wire code: the instance decision is the authorization
+    // one, the permission-set lookup is the not-found one.
+    let rows: Vec<(String, String, String, &str)> = vec![
         (
             "an InstanceArn no instance is held under".to_string(),
             UNKNOWN_INSTANCE_ARN.to_string(),
             present_arn.clone(),
+            "AccessDeniedException",
         ),
         (
             "a PermissionSetArn never minted".to_string(),
             instance_arn.clone(),
             UNKNOWN_PERMISSION_SET_ARN.to_string(),
+            "ResourceNotFoundException",
         ),
         (
             "a deleted PermissionSetArn".to_string(),
             instance_arn.clone(),
             deleted_arn,
+            "ResourceNotFoundException",
         ),
     ];
 
     let sent = json!({"Description": "Should never be stored", "SessionDuration": "PT3H"});
-    for (label, instance, permission_set) in rows {
+    for (label, instance, permission_set, expected) in rows {
         let (status, body) = update(&router, &instance, &permission_set, &sent).await;
-        assert_refused(
-            &label,
-            "UpdatePermissionSet",
-            "ResourceNotFoundException",
-            status,
-            &body,
-        );
+        assert_refused(&label, "UpdatePermissionSet", expected, status, &body);
 
         let untouched = describe(&router, &instance_arn, &present_arn).await;
         assert_eq!(

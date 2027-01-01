@@ -4,7 +4,7 @@
 //! wire (the same `MultiServiceRouter` the emulator boots, through the harness in
 //! `canary_lifecycle`).
 //!
-//! Two rules are pinned here.
+//! Four rules are pinned here.
 //!
 //! 1. A request that breaks a rule the MODEL declares — a value outside a `@length`,
 //!    `@range` or `@pattern` constraint, or a required member left out — is refused with
@@ -20,18 +20,35 @@
 //!    is refused with the same modelled `ValidationException` and leaves no canary
 //!    behind, while a well-formed one round-trips through `GetCanary`.
 //!
+//! 3. The VALUE a clause quotes is the one the caller submitted: a string is echoed in full
+//!    however long it is, and a clause stated at a COLLECTION member quotes that collection
+//!    rendered as its members (`[<element>, <element>, …]`) — never a count of them, and
+//!    never a prefix of a string with a byte count after it.
+//!
+//! 4. A constraint broken by one of a LIST's ELEMENTS is stated at the list member, with the
+//!    element shape's WHOLE declared constraint set nested inside
+//!    `Member must satisfy constraint: [ … ]` — so two offending elements of one list, and
+//!    two constraints of one element, are one validation error about one member — and the
+//!    expressions inside that set are the model's own, where a MEMBER's own `@pattern`
+//!    requirement states the one this validator publishes
+//!    (`tests/all/pattern_requirement_wording.rs` owns that half).
+//!
 //! Every constraint quoted below is the model's own, read with
 //! `smithy_query(query="operation",operation="…",model_path="services/service-com-amazonaws-synthetics-synthetics/smithy-model/com-amazonaws-synthetics-synthetics.json")`;
 //! nothing here restates a rule the model does not carry.
 
 use serde_json::{json, Value};
+use service_common::validation::{rendered_record, UNSET_MEMBER};
 
-use super::canary_lifecycle::{create_body, pattern_requirement as pattern_clause, Synthetics};
+use super::canary_lifecycle::{
+    create_body, declared_pattern, pattern_requirement as pattern_clause, poll_until, Synthetics,
+};
+use crate::group_membership::CANARY_NOT_FOUND;
 
 /// `CanaryName`'s `@pattern` (`CreateCanary$Name`, `GetCanary$Name`), as the model
-/// DECLARES it — the whole-value `^` / `$` pair included, which is what the operations that
-/// declare `ValidationException` quote. See `tests/all/server_side_validation.rs` for the
-/// two dialects and which operation takes which.
+/// DECLARES it. Every refusal below quotes the expression this service's request validator
+/// PUBLISHES instead — the declared one with the whole-value `^` / `$` pair dropped — see
+/// `tests/all/pattern_requirement_wording.rs`, which owns that rule.
 const CANARY_NAME_PATTERN: &str = r"^[0-9a-z_\-]+$";
 
 /// `RoleArn`'s `@pattern` (`CreateCanary$ExecutionRoleArn`), likewise as declared.
@@ -40,10 +57,7 @@ const ROLE_ARN_PATTERN: &str = r"^arn:(aws[a-zA-Z-]*)?:iam::\d{12}:role/?[a-zA-Z
 /// `UUID`'s `@pattern` (`GetCanary$DryRunId`), likewise as declared.
 const UUID_PATTERN: &str = r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$";
 
-/// `ResourceArn`'s `@pattern` (`TagResource$ResourceArn`), likewise as declared. The
-/// tagging operations, whose error set declares no `ValidationException`, quote it WITHOUT
-/// the whole-value pair — see `tests/all/pattern_requirement_wording.rs`, which owns that
-/// rule and both dialects.
+/// `ResourceArn`'s `@pattern` (`TagResource$ResourceArn`), likewise as declared.
 const RESOURCE_ARN_PATTERN: &str = r"^arn:(aws[a-zA-Z-]*)?:synthetics:[a-z]{2,4}(-[a-z]{2,4})?-[a-z]+-\d{1}:\d{12}:(canary|group):[0-9a-z_\-]+$";
 
 /// How Synthetics words a malformed artifact location (`src/state.rs`).
@@ -69,17 +83,11 @@ fn envelope(clauses: &[String]) -> String {
     }
 }
 
-/// The requirement clause an operation that declares `ValidationException` states: the
-/// expression as the model declares it, character for character.
+/// The requirement clause this service's request validator states for a member's own
+/// `@pattern`: the expression it PUBLISHES, which is the declared one with the model's
+/// whole-value pair dropped (`service_common::validation::unanchored`, the tree's one
+/// reading of that rule).
 fn pattern_requirement(declared: &str) -> String {
-    pattern_clause(declared)
-}
-
-/// The requirement clause an operation whose error set declares NO `ValidationException`
-/// states — the three tagging operations, refused by the generic request validator ahead of
-/// them, which publishes the expression without the model's whole-value pair
-/// (`service_common::validation::unanchored`, the tree's one reading of that rule).
-fn published_pattern_requirement(declared: &str) -> String {
     pattern_clause(&service_common::validation::unanchored(declared))
 }
 
@@ -271,9 +279,8 @@ async fn a_refused_request_carries_the_modelled_validation_exception_message() {
             )]),
         },
         // A tag operation's ARN: a constraint belongs to the INPUT SHAPE, so the refusal
-        // comes before the handler and before any lookup in the store. `TagResource`'s own
-        // error set declares no `ValidationException`, so the refusal is the generic
-        // validator's and quotes the expression WITHOUT the model's whole-value pair.
+        // comes before the handler and before any lookup in the store, whichever error
+        // family the operation's own contract declares.
         Refused {
             case: "tag-resource-arn-pattern",
             method: "POST",
@@ -282,7 +289,7 @@ async fn a_refused_request_carries_the_modelled_validation_exception_message() {
             message: envelope(&[clause(
                 Some("not-an-arn"),
                 "resourceArn",
-                &published_pattern_requirement(RESOURCE_ARN_PATTERN),
+                &pattern_requirement(RESOURCE_ARN_PATTERN),
             )]),
         },
     ];
@@ -465,6 +472,366 @@ async fn a_malformed_artifact_location_is_refused_and_a_well_formed_one_round_tr
             Some(location.as_str()),
             "case {case}: expected the stored artifact location {location:?}, got {:?}",
             read.at("Canary.ArtifactS3Location")
+        );
+    }
+}
+
+/// Subnet ids that differ only in their last characters, so a rendered list is long enough to
+/// show that nothing of it was summarised or cut.
+fn subnet_ids(count: usize) -> Vec<String> {
+    (0..count)
+        .map(|position| format!("subnet-{position:017x}"))
+        .collect()
+}
+
+/// `ids` as a list renders in a clause: the members in order, comma-separated, in brackets.
+fn rendered(ids: &[String]) -> String {
+    format!("[{}]", ids.join(", "))
+}
+
+/// A `VisualReferenceInput` as a clause quotes one: every member `VisualReferenceInput`
+/// declares, in declaration order (`smithy_query(query="shape",shape="VisualReferenceInput")`),
+/// with one the request left unset stated as `service_common::validation::UNSET_MEMBER` — the
+/// form the tree renders a structure in, called rather than re-spelled here.
+fn visual_reference_record(base_canary_run_id: &str, browser_type: &str) -> String {
+    rendered_record(
+        "VisualReferenceInput",
+        &[
+            ("baseScreenshots", UNSET_MEMBER),
+            ("baseCanaryRunId", base_canary_run_id),
+            ("browserType", browser_type),
+        ],
+    )
+}
+
+/// The requirement a clause stated at `RemoveReplicaLocations` nests: `Location`'s whole
+/// declared constraint set (`@length 1..20` and its `@pattern`, read with
+/// `smithy_query(query="shape",shape="Location")`), with the expression as the MODEL writes
+/// it — the one place a refusal of this service quotes a pattern with its anchors.
+fn location_element_set() -> String {
+    format!(
+        "Member must satisfy constraint: [Member must have length less than or equal to 20, \
+         Member must have length greater than or equal to 1, {}]",
+        pattern_clause(&declared_pattern("Location"))
+    )
+}
+
+/// Rule 3 and rule 4 over the shapes they generalise over.
+///
+/// The rows differ along what each rule covers: the value's KIND (a long string, a list of
+/// scalars, a list of STRUCTURES) and SIZE (well past the framework's own echo ceiling, and
+/// past each collection's own maximum), the member's DEPTH (a top-level member, a member of a
+/// nested structure, a member of a structure inside a list), the OPERATION, and — for rule 4
+/// — how many elements of one list offend and how many constraints each breaks.
+#[tokio::test]
+async fn a_clause_quotes_the_whole_submitted_value_and_states_an_element_constraint_at_its_list() {
+    let aws = Synthetics::new("us-east-1");
+
+    // Past `SubnetIds`' modelled maximum of 16, and past `SecurityGroupIds`' of 5.
+    let seventeen = subnet_ids(17);
+    let six = subnet_ids(6);
+    // Past `VisualReferenceInput$BaseCanaryRunId`'s modelled maximum of 1024, and far past
+    // the 256-byte ceiling the framework's own walk elides a value at.
+    let long_run_id = "r".repeat(1025);
+    // Past `CanaryName`'s modelled maximum of 255, and past that same ceiling.
+    let long_name = "n".repeat(300);
+
+    let cases = vec![
+        // The recorded instance: a list bound inside a structure that is itself an element
+        // of a list, quoted as its members.
+        Refused {
+            case: "replica-subnet-ids-over-the-maximum",
+            method: "POST",
+            path: "/canary".to_string(),
+            body: Some({
+                let mut body = create_body("replica-subnets");
+                body["AddReplicaLocations"] = json!([{
+                    "Location": "us-west-2",
+                    "VpcConfig": { "SubnetIds": seventeen },
+                }]);
+                body
+            }),
+            message: envelope(&[clause(
+                Some(&rendered(&seventeen)),
+                "addReplicaLocations.1.member.vpcConfig.subnetIds",
+                "Member must have length less than or equal to 16",
+            )]),
+        },
+        // The same list one level up, on the operation's own `VpcConfig`.
+        Refused {
+            case: "subnet-ids-over-the-maximum",
+            method: "POST",
+            path: "/canary".to_string(),
+            body: Some({
+                let mut body = create_body("vpc-subnets");
+                body["VpcConfig"] = json!({ "SubnetIds": seventeen });
+                body
+            }),
+            message: envelope(&[clause(
+                Some(&rendered(&seventeen)),
+                "vpcConfig.subnetIds",
+                "Member must have length less than or equal to 16",
+            )]),
+        },
+        // A different collection with a different maximum, so the rule is not the one list's.
+        Refused {
+            case: "security-group-ids-over-the-maximum",
+            method: "POST",
+            path: "/canary".to_string(),
+            body: Some({
+                let mut body = create_body("vpc-groups");
+                body["VpcConfig"] = json!({ "SecurityGroupIds": six });
+                body
+            }),
+            message: envelope(&[clause(
+                Some(&rendered(&six)),
+                "vpcConfig.securityGroupIds",
+                "Member must have length less than or equal to 5",
+            )]),
+        },
+        // A long STRING, echoed in full: a member of a nested structure, on another
+        // operation.
+        Refused {
+            case: "base-canary-run-id-over-the-maximum",
+            method: "POST",
+            path: "/canary/probe-canary/dry-run/start".to_string(),
+            body: Some(json!({ "VisualReference": { "BaseCanaryRunId": long_run_id } })),
+            message: envelope(&[clause(
+                Some(&long_run_id),
+                "visualReference.baseCanaryRunId",
+                "Member must have length less than or equal to 1024",
+            )]),
+        },
+        // The same, for a top-level member with a different maximum.
+        Refused {
+            case: "name-over-the-maximum",
+            method: "POST",
+            path: "/canary".to_string(),
+            body: Some(create_with("placeholder", "Name", json!(long_name.clone()))),
+            message: envelope(&[clause(
+                Some(&long_name),
+                "name",
+                "Member must have length less than or equal to 255",
+            )]),
+        },
+        // Rule 4: one element over the element shape's `@length` maximum, stated at the LIST
+        // with that shape's whole set.
+        Refused {
+            case: "one-replica-location-over-the-element-maximum",
+            method: "PATCH",
+            path: "/canary/probe-canary".to_string(),
+            body: Some(json!({ "RemoveReplicaLocations": ["us-abcdefghijklmnopqr"] })),
+            message: envelope(&[clause(
+                Some("[us-abcdefghijklmnopqr]"),
+                "removeReplicaLocations",
+                &location_element_set(),
+            )]),
+        },
+        // An element that breaks the element shape's `@pattern` instead: the same clause,
+        // because the set is the shape's and not the constraint that failed.
+        Refused {
+            case: "one-replica-location-outside-the-element-pattern",
+            method: "PATCH",
+            path: "/canary/probe-canary".to_string(),
+            body: Some(json!({ "RemoveReplicaLocations": ["us-west-2", "US-WEST-2"] })),
+            message: envelope(&[clause(
+                Some("[us-west-2, US-WEST-2]"),
+                "removeReplicaLocations",
+                &location_element_set(),
+            )]),
+        },
+        // Two offending elements, breaking two different constraints: still ONE validation
+        // error about one member.
+        Refused {
+            case: "two-offending-replica-locations",
+            method: "PATCH",
+            path: "/canary/probe-canary".to_string(),
+            body: Some(json!({
+                "RemoveReplicaLocations": ["us-abcdefghijklmnopqr", "UP-1"]
+            })),
+            message: envelope(&[clause(
+                Some("[us-abcdefghijklmnopqr, UP-1]"),
+                "removeReplicaLocations",
+                &location_element_set(),
+            )]),
+        },
+        // A list of STRUCTURES, quoted as the form AWS prints a modelled structure in: one
+        // past `VisualReferences`' modelled maximum of 2.
+        Refused {
+            case: "visual-references-over-the-maximum",
+            method: "POST",
+            path: "/canary/probe-canary/dry-run/start".to_string(),
+            body: Some(json!({
+                "VisualReferences": [
+                    { "BaseCanaryRunId": "nextrun", "BrowserType": "CHROME" },
+                    { "BaseCanaryRunId": "nextrun", "BrowserType": "FIREFOX" },
+                    { "BaseCanaryRunId": "lastrun", "BrowserType": "CHROME" },
+                ]
+            })),
+            message: envelope(&[clause(
+                Some(&format!(
+                    "[{}, {}, {}]",
+                    visual_reference_record("nextrun", "CHROME"),
+                    visual_reference_record("nextrun", "FIREFOX"),
+                    visual_reference_record("lastrun", "CHROME"),
+                )),
+                "visualReferences",
+                "Member must have length less than or equal to 2",
+            )]),
+        },
+        // Another list of structures, on another operation, whose element shape declares a
+        // single member — so the rendering is the shape's and not one list's.
+        Refused {
+            case: "browser-configs-over-the-maximum",
+            method: "PATCH",
+            path: "/canary/probe-canary".to_string(),
+            body: Some(json!({
+                "BrowserConfigs": [
+                    { "BrowserType": "CHROME" },
+                    { "BrowserType": "FIREFOX" },
+                    { "BrowserType": "CHROME" },
+                ]
+            })),
+            message: envelope(&[clause(
+                Some(&format!(
+                    "[{}, {}, {}]",
+                    rendered_record("BrowserConfig", &[("browserType", "CHROME")]),
+                    rendered_record("BrowserConfig", &[("browserType", "FIREFOX")]),
+                    rendered_record("BrowserConfig", &[("browserType", "CHROME")]),
+                )),
+                "browserConfigs",
+                "Member must have length less than or equal to 2",
+            )]),
+        },
+    ];
+
+    for Refused {
+        case,
+        method,
+        path,
+        body,
+        message,
+    } in cases
+    {
+        let answer = aws.call(method, &path, body).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case}: expected 400, got {} ({:?})",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code.as_deref(),
+            Some("ValidationException"),
+            "case {case}: expected x-amzn-errortype: ValidationException, got {:?}",
+            answer.error_code
+        );
+        assert_eq!(
+            answer.at("Message").as_str(),
+            Some(message.as_str()),
+            "case {case}: expected Message {message:?}, got {:?}",
+            answer.body
+        );
+    }
+}
+
+/// A capability this emulator does not have is reported only after every answer the SERVICE
+/// itself gives: a request naming a canary that does not exist is answered
+/// `ResourceNotFoundException` (404) whichever member it carries, exactly as one carrying no
+/// such member is, and the capability is still not reported as supported for a canary that
+/// does exist.
+#[tokio::test]
+async fn an_unsupported_capability_is_reported_after_the_services_own_answers() {
+    let aws = Synthetics::new("us-east-1");
+
+    // Each row is a request the model ACCEPTS — every value inside its declared bounds — so
+    // whatever answers it answers from behind the constraint gate. The rows differ along the
+    // member, the capability it names and the operation.
+    let rows: Vec<(&str, &str, &str, Value)> = vec![
+        (
+            "update-remove-replica-locations",
+            "PATCH",
+            "/canary/{name}",
+            json!({ "RemoveReplicaLocations": ["us-west-2"] }),
+        ),
+        (
+            "update-add-replica-locations",
+            "PATCH",
+            "/canary/{name}",
+            json!({ "AddReplicaLocations": [{ "Location": "us-west-2" }] }),
+        ),
+        (
+            "update-visual-reference",
+            "PATCH",
+            "/canary/{name}",
+            json!({ "VisualReference": { "BaseCanaryRunId": "lastrun" } }),
+        ),
+        (
+            "dry-run-visual-reference",
+            "POST",
+            "/canary/{name}/dry-run/start",
+            json!({ "VisualReference": { "BaseCanaryRunId": "lastrun" } }),
+        ),
+        (
+            "dry-run-visual-references",
+            "POST",
+            "/canary/{name}/dry-run/start",
+            json!({ "VisualReferences": [{ "BaseCanaryRunId": "lastrun" }] }),
+        ),
+    ];
+
+    // The canary each row's second half names, created so the two halves differ only in
+    // whether the canary the request names exists. The wait is for the CONDITION the clock
+    // owes — the canary out of `CREATING`, which an update would otherwise answer with the
+    // conflict that state earns — rather than for a span of its own.
+    let present = "capability-order";
+    let created = aws.create(create_body(present)).await;
+    assert_eq!(
+        created.status, 200,
+        "case setup: expected the canary to be created, got {} ({:?})",
+        created.status, created.body
+    );
+    poll_until("setup/provisioned", || aws.get(present), |answer| {
+        answer.string_at("Canary.Status.State") != "CREATING"
+    })
+    .await;
+
+    for (case, method, template, body) in rows {
+        let absent = template.replace("{name}", "no-such-canary");
+        let answer = aws.call(method, &absent, Some(body.clone())).await;
+        assert_eq!(
+            answer.status, 404,
+            "case {case}/absent-canary: expected the 404 a missing canary earns, got {} ({:?})",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code.as_deref(),
+            Some("ResourceNotFoundException"),
+            "case {case}/absent-canary: expected x-amzn-errortype: ResourceNotFoundException, \
+             got {:?}",
+            answer.error_code
+        );
+        assert_eq!(
+            answer.at("Message").as_str(),
+            Some(CANARY_NOT_FOUND),
+            "case {case}/absent-canary: expected Message {CANARY_NOT_FOUND:?}, got {:?}",
+            answer.body
+        );
+
+        // The canary exists, so the service has nothing left to answer and this emulator's
+        // own limitation is reported: the capability is refused, never accepted and dropped.
+        let existing = template.replace("{name}", present);
+        let answer = aws.call(method, &existing, Some(body)).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case}/existing-canary: expected the capability to be refused, got {} ({:?})",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code.as_deref(),
+            Some("ValidationException"),
+            "case {case}/existing-canary: expected x-amzn-errortype: ValidationException, got \
+             {:?}",
+            answer.error_code
         );
     }
 }

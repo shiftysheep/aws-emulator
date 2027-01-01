@@ -49,15 +49,14 @@ fn assurance_throttle(code: &str, api_name: &str, transactions_per_second: f64) 
     .describe(&assurance_throttle_description(api_name))
 }
 
-/// The per-API throttle this service's recorded rows publish for an operation whose own
-/// limit no source available here states.
+/// The per-API throttle this service publishes for the operations of its control plane, which
+/// is the figure of that class.
 ///
-/// SOURCE: the recorded default-quota listing of `assurance`, whose `UpdateEvidence` throttle
-/// is published at this rate. It is the figure of the CLASS as this service publishes it, and
-/// a row carrying it is marked where it is built: publishing no row at all would make a quota
-/// AWS publishes under a code a client resolves limits by look nonexistent (see the module
-/// header of [`super`]).
-const ASSURANCE_CLASS_TPS: f64 = 20.0;
+/// SOURCE: the recorded default-quota listing of `assurance`, whose per-API throttle rows are
+/// published at this rate — the one its `CreateFramework`, `UpdateFramework`, `DeleteProject`
+/// and `ListChatSessions` rows all carry. The two rows published at a rate of their own state
+/// it where they are built.
+const ASSURANCE_CONTROL_PLANE_TPS: f64 = 2.0;
 
 /// AWS Assurance's published default-quota catalog.
 ///
@@ -74,11 +73,30 @@ const ASSURANCE_CLASS_TPS: f64 = 20.0;
 pub(in crate::state) fn assurance_quotas() -> Vec<QuotaRow> {
     vec![
         assurance_throttle("L-E57C7FF8", "UpdateEvidence", 20.0),
-        assurance_throttle("L-7C319118", "CreateFramework", 2.0),
-        // The COMMENT read: the recorded listing states the code and the operation it
-        // throttles, but not the rate published under it, so the row carries the figure of
-        // this service's own throttle class (see [`ASSURANCE_CLASS_TPS`]) and is replaced the
-        // moment its own figure can be sourced.
-        assurance_throttle("L-DF998DFF", "GetComment", ASSURANCE_CLASS_TPS),
+        assurance_throttle(
+            "L-7C319118",
+            "CreateFramework",
+            ASSURANCE_CONTROL_PLANE_TPS,
+        ),
+        assurance_throttle("L-DF998DFF", "GetComment", 100.0),
+        assurance_throttle(
+            "L-30DD5419",
+            "UpdateFramework",
+            ASSURANCE_CONTROL_PLANE_TPS,
+        ),
+        assurance_throttle("L-BC643D48", "DeleteProject", ASSURANCE_CONTROL_PLANE_TPS),
+        // The chat-session listing: the recorded listing states the code and the operation it
+        // throttles, and the row carries the figure of this service's own control-plane
+        // throttle class (see [`ASSURANCE_CONTROL_PLANE_TPS`]) until the rate published under
+        // that code can be sourced on its own.
+        // The chat-session listing: the recorded listing states the code and the operation it
+        // throttles, and the row carries the figure of this service's own control-plane
+        // throttle class (see [`ASSURANCE_CONTROL_PLANE_TPS`]) until the rate published under
+        // that code can be sourced on its own.
+        assurance_throttle(
+            "L-0AF8E19E",
+            "ListChatSessions",
+            ASSURANCE_CONTROL_PLANE_TPS,
+        ),
     ]
 }

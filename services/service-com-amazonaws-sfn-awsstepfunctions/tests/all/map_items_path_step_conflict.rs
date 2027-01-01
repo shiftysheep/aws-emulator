@@ -11,7 +11,8 @@
 //! object or that does not carry that member, an index of a value that is not an array or
 //! that the array does not reach) ends the execution `FAILED` with error
 //! `States.ReferencePathConflict` and cause `Unable to apply step "<step>" to input
-//! <value>`, before any iteration runs and with neither a `Retry` nor a `Catch` — that
+//! <the whole document the path was applied to>`, before any iteration runs and with
+//! neither a `Retry` nor a `Catch` — that
 //! error named included — taking it over.** Applying a step is not searching for it: there
 //! is nothing for the rest of the path to be applied to, whichever way the step failed.
 //!
@@ -51,8 +52,9 @@ const FAILED_BEFORE_ANY_ITERATION: [&str; 3] =
 
 /// What one row expects of its run.
 enum Expected {
-    /// A step the path could not apply: the step as the path wrote it, and the value it
-    /// was applied to as the execution carries it.
+    /// A step the path could not apply: the step as the path wrote it, and the document
+    /// the path was applied to as the execution carries it — the whole document, however
+    /// deep in the path the failing step sits.
     Conflict {
         step: &'static str,
         applied_to: &'static str,
@@ -104,7 +106,7 @@ fn rows() -> Vec<Row> {
             input: r#"{"batch":7}"#,
             expected: Expected::Conflict {
                 step: "items",
-                applied_to: "7",
+                applied_to: r#"{"batch":7}"#,
             },
         },
         Row {
@@ -113,7 +115,7 @@ fn rows() -> Vec<Row> {
             input: r#"{"batch":null}"#,
             expected: Expected::Conflict {
                 step: "items",
-                applied_to: "null",
+                applied_to: r#"{"batch":null}"#,
             },
         },
         Row {
@@ -122,7 +124,7 @@ fn rows() -> Vec<Row> {
             input: r#"{"flag":true}"#,
             expected: Expected::Conflict {
                 step: "items",
-                applied_to: "true",
+                applied_to: r#"{"flag":true}"#,
             },
         },
         Row {
@@ -131,7 +133,7 @@ fn rows() -> Vec<Row> {
             input: r#"{"batch":{"a":1}}"#,
             expected: Expected::Conflict {
                 step: "0",
-                applied_to: r#"{"a":1}"#,
+                applied_to: r#"{"batch":{"a":1}}"#,
             },
         },
         // A step that names a place the document does not carry cannot be applied to it
@@ -151,7 +153,7 @@ fn rows() -> Vec<Row> {
             input: r#"{"items":[1,2]}"#,
             expected: Expected::Conflict {
                 step: "3",
-                applied_to: "[1,2]",
+                applied_to: r#"{"items":[1,2]}"#,
             },
         },
         // The control row: every step of the path APPLIES, so nothing conflicted.
@@ -208,7 +210,8 @@ async fn event_kinds(emulator: &Emulator, execution: &str) -> Vec<String> {
 
 /// RULE: a step of a `Map` state's `ItemsPath` that cannot be applied to the value it
 /// reaches fails the execution with `States.ReferencePathConflict`, naming the step and
-/// that value, with nothing iterated and nothing catching it.
+/// the document the path was applied to — whole — with nothing iterated and nothing
+/// catching it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_items_path_step_that_cannot_be_applied_is_a_reference_path_conflict() {
     let emulator = Emulator::new();

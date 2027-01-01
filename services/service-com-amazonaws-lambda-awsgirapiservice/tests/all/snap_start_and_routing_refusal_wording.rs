@@ -167,14 +167,39 @@ async fn read_configuration(
     json_call(router, "GET", &uri, &Value::Null).await
 }
 
-/// `PublishVersion`, which freezes the function's current configuration as its next
-/// version, and answer the version number it minted.
-async fn publish_version(router: &MultiServiceRouter, name: &str, description: &str) -> String {
+/// A CHANGE to the function followed by `PublishVersion`, which freezes the function's
+/// current configuration as its next version, and answer the version number it minted.
+///
+/// "Lambda doesn't publish a version if the function's configuration and code haven't changed
+/// since the last version", and what that compares is the function's own code and
+/// configuration, so the description goes on the FUNCTION and the publish freezes it.
+async fn publish_version(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    name: &str,
+    description: &str,
+) -> String {
+    make_update_due(engine);
+    let described = json_call(
+        router,
+        "PUT",
+        &format!("{FUNCTIONS_URI}/{name}/configuration"),
+        &json!({ "Description": description }),
+    )
+    .await;
+    assert_eq!(
+        described.status,
+        200,
+        "setup {name:?}: expected 200 from UpdateFunctionConfiguration, got {} {}",
+        described.status,
+        body_text(&described)
+    );
+    make_update_due(engine);
     let answer = json_call(
         router,
         "POST",
         &format!("{FUNCTIONS_URI}/{name}/versions"),
-        &json!({ "Description": description }),
+        &Value::Null,
     )
     .await;
     assert_eq!(
@@ -348,9 +373,9 @@ async fn provisioned_concurrency_on_a_snap_start_version_keeps_one_sentence() {
             body_text(&created)
         );
         make_update_due(&engine);
-        publish_version(&router, function, "the first snapshot").await;
+        publish_version(&router, &engine, function, "the first snapshot").await;
         make_update_due(&engine);
-        publish_version(&router, function, "the second snapshot").await;
+        publish_version(&router, &engine, function, "the second snapshot").await;
     }
     let aliased = create_alias(
         &router,
@@ -371,7 +396,7 @@ async fn provisioned_concurrency_on_a_snap_start_version_keeps_one_sentence() {
     for (function, runtime) in [("plain-pc-python", "python3.12"), ("plain-pc-java", "java21")] {
         create_stored(&router, function, runtime, ROLE).await;
         make_update_due(&engine);
-        publish_version(&router, function, "the first snapshot").await;
+        publish_version(&router, &engine, function, "the first snapshot").await;
     }
 
     // (case, the function, the qualifier the allocation is asked for, the amount, refused)
@@ -503,9 +528,9 @@ async fn a_routing_configuration_an_alias_cannot_route_by_keeps_its_own_sentence
     // a change to it.
     create_stored(&router, FUNCTION, "python3.12", ROLE).await;
     make_update_due(&engine);
-    publish_version(&router, FUNCTION, "the first snapshot").await;
+    publish_version(&router, &engine, FUNCTION, "the first snapshot").await;
     make_update_due(&engine);
-    publish_version(&router, FUNCTION, "the second snapshot").await;
+    publish_version(&router, &engine, FUNCTION, "the second snapshot").await;
     make_update_due(&engine);
     let moved = update_configuration(&router, FUNCTION, &json!({ "Role": OTHER_ROLE })).await;
     assert_eq!(
@@ -516,7 +541,7 @@ async fn a_routing_configuration_an_alias_cannot_route_by_keeps_its_own_sentence
         body_text(&moved)
     );
     make_update_due(&engine);
-    publish_version(&router, FUNCTION, "the third snapshot").await;
+    publish_version(&router, &engine, FUNCTION, "the third snapshot").await;
 
     // The alias every UPDATE row rewrites: it invokes version 1 and routes nothing, so a
     // refused update is visible as that configuration still standing.

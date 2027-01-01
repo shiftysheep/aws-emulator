@@ -17,14 +17,20 @@ const PCA_CONNECTOR_AD_REQUEST_RATE: f64 = 50.0;
 ///
 /// Every member of such a row but the operation's own name and the rate is the same across the
 /// class — the name is `Rate of <Api> requests`, the window is one second, the unit is the
-/// countable `None` and this connector publishes the class as adjustable — so one constructor
-/// fills them and two rows of the class cannot drift apart, the way [`super::request_rate`] does
-/// for the services whose rate rows word the same fact their own way.
+/// countable `None`, this connector publishes the class as adjustable and its sentence is the
+/// maximum number of that operation's requests the account may PERFORM in the current region
+/// per second — so one constructor fills them and two rows of the class cannot drift apart, the
+/// way [`super::request_rate`] does for the services whose rate rows word the same fact their
+/// own way.
 ///
-/// The row publishes NO sentence and no usage series: neither the text AWS publishes under these
-/// codes nor the `AWS/Usage` series their calls are counted on is among the data available here,
-/// so a row of the class carries the members that are sourced rather than a sentence or a series
-/// another service's class is built with, and each is replaced the moment its own can be sourced.
+/// SOURCE for the sentence: the recorded default-quota listing of `pca-connector-ad`, which
+/// states that one wording on every rate row it carries a sentence for, with the throttled
+/// operation named in it.
+///
+/// The row publishes no usage series: the `AWS/Usage` series these calls are counted on is not
+/// among the data available here, so a row of the class carries the members that are sourced
+/// rather than a series another service's class is built with, and is replaced the moment its
+/// own can be sourced.
 fn pca_connector_ad_request_rate(code: &str, api_name: &str) -> QuotaRow {
     quota(
         format!("Rate of {api_name} requests"),
@@ -32,6 +38,10 @@ fn pca_connector_ad_request_rate(code: &str, api_name: &str) -> QuotaRow {
     )
     .code(code)
     .period(1, "SECOND")
+    .describe(&format!(
+        "The maximum number of {api_name} requests that you can perform in this account in the \
+         current region per second."
+    ))
 }
 
 /// The Private CA Connector for Active Directory's published default-quota catalog.

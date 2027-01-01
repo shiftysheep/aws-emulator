@@ -11,19 +11,24 @@
 //! `Policy` admitting the delivering service under an `aws:SourceArn` condition, and the tasks
 //! placed in the account's own default network).
 //!
-//! Who holds that rule now, each over a wider table, as this file's own header already stated:
+//! Who holds that rule now, as the chain of these husks resolves to the one LIVE driving of it:
 //! * the GRANT DECISION itself — `TaskDefinition$taskRoleArn` is "the IAM role that grants
 //!   containers in the task permission to call Amazon Web Services APIs on your behalf", so a
 //!   container's own call is decided by the documents in force on that role at the instant the
 //!   call is made, served on a readable `Allow` of the action on the resource the call names and
-//!   refused with `AuthorizationErrorException` (HTTP 403, wire code `AuthorizationError`)
-//!   otherwise — is stated and spanned by
-//!   [`crate::ecs_task_role_documents_in_force_at_each_launch`], over both FORMS a grant is in
-//!   force in (a statement on the role, a managed policy of the account attached to it) and both
-//!   DIRECTIONS the account's last change went, with the task `STOPPED`, its essential container's
-//!   `exitCode` and the lines its program wrote read back the same way;
-//! * the same decision taken against a task that was ALREADY RUNNING when the client changed the
-//!   role is [`crate::ecs_running_task_follows_its_roles_live_policy_change`];
+//!   refused otherwise — is driven by
+//!   [`crate::ecs_task_role_signs_container_aws_calls`], the live suite of this family (five
+//!   tests, among them `the_task_role_decides_what_a_containers_own_aws_call_may_do` and
+//!   `the_task_roles_grant_decides_the_exit_status_a_stopped_task_reports`): a role carrying no
+//!   statement is refused and its program reports the refusal, the statement added lifts that
+//!   refusal at the next launch, a role granted another action is refused this one, and a task
+//!   resolving no task role locates no credentials — with the task `STOPPED`, its essential
+//!   container's `exitCode` and the lines its program wrote read back the same way;
+//! * the suites that stated the further forms and directions of that decision
+//!   ([`crate::ecs_task_role_documents_in_force_at_each_launch`]) and the decision taken against
+//!   a task that was ALREADY RUNNING
+//!   ([`crate::ecs_running_task_follows_its_roles_live_policy_change`]) are themselves retired
+//!   to this target's link budget, each naming that live suite;
 //! * the execution role's own authorization out of IAM's catalogue of managed policies is
 //!   [`crate::ecs_registry_authentication_is_retrieved_as_the_execution_role`], and the `awslogs`
 //!   driver's stream per started container is

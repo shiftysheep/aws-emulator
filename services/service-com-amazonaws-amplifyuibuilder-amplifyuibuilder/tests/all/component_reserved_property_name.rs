@@ -225,6 +225,19 @@ fn map_at(component: &Value, path: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// A map a request carried, as a reported component carries it: a `ComponentProperties` map
+/// reports every property with its `bindings` map and its `concat` list
+/// (`component_property_reported_members.rs` pins that rule and spells the form), and every
+/// other map the rule covers is reported as it was sent.
+fn reported_map(kind: MapKind, submitted: Value) -> Value {
+    match kind {
+        MapKind::Properties => {
+            crate::component_property_reported_members::reported_properties(&submitted)
+        }
+        _ => submitted,
+    }
+}
+
 /// One row per map the model documents the rule for: the case name, the member path the
 /// refusal must name, and the create members that put the reserved key in that map. The
 /// rows differ along what the rule generalises over — which map, which value shape, which
@@ -670,10 +683,10 @@ async fn the_reserved_key_is_refused_in_a_generated_payload() {
             created.status, created.body
         );
         let id = created.id();
-        for (stored_path, _) in &generated.maps {
+        for (stored_path, kind) in &generated.maps {
             assert_eq!(
                 map_at(&created.body, stored_path),
-                map_at(&generated.members, stored_path),
+                reported_map(*kind, map_at(&generated.members, stored_path)),
                 "case {case}: the created component's {stored_path} must be what the create \
                  carried"
             );
@@ -718,10 +731,10 @@ async fn the_reserved_key_is_refused_in_a_generated_payload() {
             patched.status, patched.body
         );
         let read_back = get(&router, &id).await.body;
-        for (patched_path, _) in &patch.maps {
+        for (patched_path, kind) in &patch.maps {
             assert_eq!(
                 map_at(&read_back, patched_path),
-                map_at(&patch.members, patched_path),
+                reported_map(*kind, map_at(&patch.members, patched_path)),
                 "case {case}: GetComponent must report the {patched_path} the update stored"
             );
         }

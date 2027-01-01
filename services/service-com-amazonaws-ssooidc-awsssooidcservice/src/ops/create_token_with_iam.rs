@@ -300,19 +300,6 @@ fn slow_down() -> CreateTokenWithIAMError {
     .into()
 }
 
-/// `UnsupportedGrantTypeException` (400): the `grantType` names a grant flow this
-/// operation does not serve — "the grant type in the request is not supported by the
-/// service", whose `error` "will be `unsupported_grant_type`"
-/// (`smithy_query(query="shape",shape="com.amazonaws.ssooidc#UnsupportedGrantTypeException")`).
-/// The text is the FIXED one of the class, so the rejected value is not echoed back.
-fn unsupported_grant_type() -> CreateTokenWithIAMError {
-    CreateTokenWithIAMErrorModeled::UnsupportedGrantTypeException(UnsupportedGrantTypeException {
-        error: Some("unsupported_grant_type".to_string()),
-        error_description: Some(st::DESCRIPTION_UNSUPPORTED_GRANT_TYPE.to_string()),
-    })
-    .into()
-}
-
 /// `UnauthorizedClientException` (400): the client the request names exists and is not
 /// authorized to make this exchange — RFC 6749 §5.2's `unauthorized_client`, "the
 /// authenticated client is not authorized to use this authorization grant type". The text
@@ -338,11 +325,14 @@ fn unresolved_identity() -> CreateTokenWithIAMError {
 /// The modelled refusal one class of assertion failure answers with.
 fn assertion_refusal(refusal: st::AssertionRefusal) -> CreateTokenWithIAMError {
     match refusal {
-        // An assertion from no issuer this exchange may spend one of, and one already
-        // spent, are the same answer to the caller: an invalid grant naming the member
-        // that carried it.
-        st::AssertionRefusal::InvalidAssertion | st::AssertionRefusal::ReplayedAssertion => {
-            invalid_grant(st::DESCRIPTION_INVALID_ASSERTION)
+        // An assertion from no issuer this exchange may spend one of is an invalid grant
+        // naming the member that carried it…
+        st::AssertionRefusal::InvalidAssertion => invalid_grant(st::DESCRIPTION_INVALID_ASSERTION),
+        // …while one an earlier exchange already spent is the same class under its OWN
+        // text: the assertion was usable and is now redeemed, which is what a client
+        // retrying after a timeout has to be able to tell from an unusable one.
+        st::AssertionRefusal::ReplayedAssertion => {
+            invalid_grant(st::DESCRIPTION_REDEEMED_ASSERTION)
         }
         st::AssertionRefusal::UnknownClient => invalid_client(),
         st::AssertionRefusal::UnauthorizedClient => unauthorized_client(),
@@ -460,15 +450,15 @@ fn presented_grant(
         // above and no other
         // (`smithy_query(query="doc",shape="com.amazonaws.ssooidc#CreateTokenWithIAMRequest",member="grantType")`).
         //
-        // The failure is entirely about the grant type and about no credential and
-        // no record, and the model declares the refusal for exactly that condition:
-        // `UnsupportedGrantTypeException` (HTTP 400) "indicates that the grant type
-        // in the request is not supported by the service". It is settled on the
-        // grant alone, ahead of every record: a `clientId` naming no application of
-        // this account earns the same answer as one naming a configured application,
-        // while a grant this operation DOES serve goes on to grant resolution and is
-        // answered from the record it names.
-        _ => Err(unsupported_grant_type()),
+        // This endpoint authenticates an IAM entity as a CLIENT of the application the
+        // request names, and a grant flow it does not serve is one that application can
+        // never be a client for here: the request is turned away as the unusable client
+        // it names, `InvalidClientException` (HTTP 401) with the fixed text of that
+        // class. It is settled on the grant alone, ahead of every record: a `clientId`
+        // naming no application of this account earns the same answer as one naming a
+        // configured application, while a grant this operation DOES serve goes on to
+        // grant resolution and is answered from the record it names.
+        _ => Err(invalid_client()),
     }
 }
 
@@ -554,18 +544,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // `clientId` "is an application ARN that has OAuth grants configured", so
-        // a token is only ever issued for a client this service knows: one it does
-        // not know has no OAuth grant configured at all, which is an invalid
-        // grant and not a bad credential — the request carries no credential to
-        // reject. The registrations `RegisterClient` mints are this service's only
-        // client registry, and a registration is in it only while its own expiry is
-        // still ahead: the instant `clientSecretExpiresAt` states is when "the clientId
-        // and clientSecret will become invalid", so from then on this `clientId` names
-        // no client here at all — whether or not the reclaim that drops the record has
-        // happened to run since ([`st::ComAmazonawsSsooidcAwsssooidcserviceState::live_client`]).
-        let Some(client) = store.live_client(&input.client_id, now).cloned() else {
+        // a token is only ever issued for a client this service knows. WHICH record
+        // knows it depends on the grant being spent:
+        //
+        // - a refresh grant is a record this service ISSUED to a client, and that
+        //   record names the client it was issued to — an application ARN for a grant
+        //   an exchange minted, a registration's `clientId` for one `CreateToken`
+        //   minted. So the grant itself resolves the client, and presenting it under
+        //   any other client is refused below as the refresh token it is, which is the
+        //   one answer every unspendable refresh token gets;
+        // - every other grant is built on a record of somebody else, so the client is
+        //   resolved against the registrations `RegisterClient` mints — this service's
+        //   only client registry — and one it does not know has no OAuth grant
+        //   configured at all, which is an invalid grant and not a bad credential (the
+        //   request carries no credential to reject). A registration is in that registry
+        //   only while its own expiry is still ahead: the instant `clientSecretExpiresAt`
+        //   states is when "the clientId and clientSecret will become invalid", so from
+        //   then on this `clientId` names no client here at all — whether or not the
+        //   reclaim that drops the record has happened to run since
+        //   ([`st::ComAmazonawsSsooidcAwsssooidcserviceState::live_client`]).
+        let client = store.live_client(&input.client_id, now).cloned();
+        if client.is_none() && !matches!(grant, StoredGrant::RefreshToken(_)) {
             return Err(invalid_grant(st::DESCRIPTION_INVALID_GRANT));
-        };
+        }
         // The registration's `grantTypes` is NOT an entitlement gate: it states the
         // grants the client defined for itself, and the service does not refuse a
         // grant for a registration that left it out — what the request presents is
@@ -577,7 +578,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // scope only ever narrows what the client and the grant being spent
         // already carry, and a request naming none keeps that grant's own scopes.
         let requested_scopes = input.scope.clone().unwrap_or_default();
-        if !client.allows_scopes(&requested_scopes) {
+        if client
+            .as_ref()
+            .is_some_and(|client| !client.allows_scopes(&requested_scopes))
+        {
             return Err(invalid_scope());
         }
         // "At authorization, the scopes ... available to this client will be restricted by
@@ -827,6 +831,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateTokenWithIA
             region,
             granted,
             resolved.identity,
+            // "A token that, if present, can be used to refresh a previously issued
+            // access token that might have expired" (`CreateTokenWithIAMResponse$refreshToken`):
+            // an exchange hands one back exactly when the application it was made at holds
+            // the refresh-token grant, since that grant is what a later request spending the
+            // token presents, and an application configured without it can spend none.
+            resolved.refresh_grant,
             now,
         );
 
@@ -834,7 +844,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateTokenWithIA
             access_token: Some(token.access_token),
             token_type: Some(token.token_type),
             expires_in: token.expires_in,
-            // No refresh token: see `issue_identity_bound_token`.
+            // The refresh token the application's refresh-token grant entitles this
+            // exchange to, and nothing when it holds no such grant.
             refresh_token: token.refresh_token,
             // "A JSON Web Token (JWT) that identifies the user associated with the issued
             // access token": the identity this exchange resolved.

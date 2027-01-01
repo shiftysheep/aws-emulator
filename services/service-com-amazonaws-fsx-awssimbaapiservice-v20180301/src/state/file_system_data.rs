@@ -102,6 +102,22 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
                 .clone(),
         )
     }
+
+    /// Drop the files `file_system_id` held: the file system is gone, so its tree goes with
+    /// it rather than outliving it.
+    ///
+    /// Called from
+    /// [`ComAmazonawsFsxAwssimbaapiserviceV20180301State::settle_due_transitions`] as the
+    /// record is removed, which is what makes this map bounded by the file systems the store
+    /// holds AT ALL TIMES rather than from the next mount onwards: the tree holds the bytes a
+    /// client wrote, so a caller looping create, mount, write and delete would otherwise leave
+    /// one orphaned tree of its own choosing behind per iteration — memory nothing in the
+    /// process frees. [`ComAmazonawsFsxAwssimbaapiserviceV20180301State::mounted_file_system`]
+    /// still prunes as it hands a handle out, so a tree can be reached only while its file
+    /// system is held either way.
+    pub(super) fn remove_file_system_data(&mut self, file_system_id: &str) {
+        self.file_system_data.remove(file_system_id);
+    }
 }
 
 /// A handle onto the files `file_system_id` holds, read out of THIS service's own store
@@ -215,6 +231,97 @@ mod tests {
         assert!(
             remounted.files().read("/held.txt").is_none(),
             "case \"after a deletion\": the surviving file system keeps its own tree"
+        );
+    }
+
+    /// One stored file system, owing the clock `pending`.
+    fn stored_file_system(file_system_id: &str, pending: Option<PendingTransition>) -> FileSystemRecord {
+        FileSystemRecord {
+            file_system_id: file_system_id.to_string(),
+            owner_id: ::engine::emulator_account_id().to_string(),
+            creation_time: SystemTime::UNIX_EPOCH,
+            file_system_type: "LUSTRE".to_string(),
+            lifecycle: "AVAILABLE".to_string(),
+            storage_capacity: Some(1200),
+            storage_type: "SSD".to_string(),
+            vpc_id: None,
+            subnet_ids: Vec::new(),
+            security_group_ids: Vec::new(),
+            network_interface_ids: Vec::new(),
+            dns_name: String::new(),
+            kms_key_id: None,
+            resource_arn: String::new(),
+            file_system_type_version: None,
+            network_type: "IPV4".to_string(),
+            windows_configuration: None,
+            lustre_configuration: None,
+            ontap_configuration: None,
+            open_zfs_configuration: None,
+            tags: BTreeMap::new(),
+            administrative_actions: Vec::new(),
+            pending,
+        }
+    }
+
+    /// RULE: the tree a file system holds is the FILE SYSTEM's, so it is released WITH the
+    /// record — the moment the clock-owed deletion settles, not on some later mount — while
+    /// every surviving file system keeps the bytes written to it.
+    ///
+    /// Two rows: the file system that was written to and deleted, and the one beside it that
+    /// was not, so the release is not "every tree goes". The deletion is driven through the
+    /// real path a `DeleteFileSystem` leaves behind (a transition the clock already owes),
+    /// never by reaching into the map, and the instant is stored rather than waited for.
+    #[test]
+    fn a_deleted_file_systems_tree_is_released_with_the_record() {
+        let mut store = ComAmazonawsFsxAwssimbaapiserviceV20180301State::default();
+        let deleted = store.mint_file_system_id();
+        let kept = store.mint_file_system_id();
+        store.file_systems.insert(
+            deleted.clone(),
+            stored_file_system(
+                &deleted,
+                // Already due, so the next call settles it without anything being slept for.
+                Some(PendingTransition {
+                    due: Instant::now(),
+                    target: TransitionTarget::Removed,
+                }),
+            ),
+        );
+        store
+            .file_systems
+            .insert(kept.clone(), stored_file_system(&kept, None));
+
+        for id in [&deleted, &kept] {
+            let mounted = store
+                .mounted_file_system(id)
+                .unwrap_or_else(|| panic!("case {id:?}: a stored file system must be mountable"));
+            assert!(
+                mounted.files().write("/held.txt", "the bytes", false),
+                "case {id:?}: the file must be written"
+            );
+        }
+
+        store.settle_due_transitions();
+
+        assert!(
+            !store.file_systems.contains_key(&deleted),
+            "case \"the deleted file system\": expected the record to be gone, got {:?}",
+            store.file_systems.keys().collect::<Vec<&String>>()
+        );
+        assert_eq!(
+            store.file_system_data.keys().collect::<Vec<&String>>(),
+            vec![&kept],
+            "case \"the deleted file system\": expected only the surviving file system's tree \
+             to be held, got {:?}",
+            store.file_system_data.keys().collect::<Vec<&String>>()
+        );
+        let survivor = store
+            .mounted_file_system(&kept)
+            .expect("case \"the surviving file system\": it must still be mountable");
+        assert_eq!(
+            survivor.files().read("/held.txt").as_deref(),
+            Some("the bytes"),
+            "case \"the surviving file system\": expected it to keep the bytes written to it"
         );
     }
 }

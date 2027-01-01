@@ -75,8 +75,14 @@ const fn authorization_credential(
 }
 
 /// The same credential where the provider takes it as a BEARER token: sent in the one header
-/// that scheme names, written into that scheme's own template ([`BEARER_FORMAT`]).
-const fn bearer_credential(name: &'static str, description: &'static str) -> PropertySpec {
+/// that scheme names, written into that scheme's own template ([`BEARER_FORMAT`]). The scheme a
+/// provider that publishes none of its own is reached under, so the credential every connector
+/// of this kind is published with is composed from this one too
+/// ([`published_rest_connectors`](super::published_rest_connectors)).
+pub(super) const fn bearer_credential(
+    name: &'static str,
+    description: &'static str,
+) -> PropertySpec {
     authorization_credential(name, description, BEARER_FORMAT)
 }
 
@@ -147,7 +153,7 @@ const fn addressed_by(
 /// per environment or per region of the provider's API: the caller picks which of them the
 /// connection reaches, so the value is one a create states, the published addresses are the
 /// ones it admits, and the first of them is the value it takes when a create states none.
-const fn base_address_among(addresses: &'static [PublishedValue]) -> PropertySpec {
+pub(super) const fn base_address_among(addresses: &'static [PublishedValue]) -> PropertySpec {
     published_base_address(addresses[0].value)
         .admitting(addresses)
         .required()
@@ -372,9 +378,127 @@ const SENTRY_ENDPOINTS: &[PublishedValue] = &[
     ),
 ];
 
+/// The base addresses of the Amplitude API, one per region the provider serves an account's own
+/// data in.
+const AMPLITUDE_ENDPOINTS: &[PublishedValue] = &[
+    described_value(
+        "https://amplitude.com",
+        "The Amplitude API for an account served outside the European Union.",
+    ),
+    described_value(
+        "https://analytics.eu.amplitude.com",
+        "The Amplitude API for an account served in the European Union.",
+    ),
+];
+
+/// The base addresses of the Coalesce app, one per region the provider serves an account's own
+/// data in.
+const COALESCE_ENDPOINTS: &[PublishedValue] = &[
+    described_value(
+        "https://app.coalescesoftware.io",
+        "The Coalesce app for an account served in the United States.",
+    ),
+    described_value(
+        "https://app.eu.coalescesoftware.io",
+        "The Coalesce app for an account served in the European Union.",
+    ),
+];
+
+/// The address the Bitbucket authorization server sends a user to for an authorization code.
+const BITBUCKET_AUTHORIZATION_URLS: &[PublishedValue] = &[described_value(
+    "https://bitbucket.org/site/oauth2/authorize",
+    "Bitbucket auth code URL.",
+)];
+
+/// The address that same server issues tokens at; see [`BITBUCKET_AUTHORIZATION_URLS`].
+const BITBUCKET_TOKEN_URLS: &[PublishedValue] = &[described_value(
+    "https://bitbucket.org/site/oauth2/access_token",
+    "Bitbucket token URL.",
+)];
+
+/// The address the Contentful authorization server sends a user to for an authorization code.
+/// The catalog records no address for the endpoint the code is exchanged at, so that one is the
+/// caller's to write, as every endpoint the catalog publishes no address of is.
+const CONTENTFUL_AUTHORIZATION_URLS: &[PublishedValue] = &[described_value(
+    "https://be.contentful.com/oauth/authorize",
+    "Contentful auth code URL.",
+)];
+
+/// The scheme the dbt Cloud API presents a provider-issued key under: the scheme that provider
+/// named after the token it issues, which carries the key in place of the template's
+/// placeholder.
+const DBT_TOKEN_FORMAT: &str = "Token {value}";
+
+/// The base addresses of the Brex platform API, one per environment of the product a connection
+/// may be created against.
+const BREX_ENDPOINTS: &[PublishedValue] = &[
+    described_value(
+        "https://platform.brexapis.com",
+        "The production environment of the Brex platform API.",
+    )
+    .named(PRODUCTION_ENVIRONMENT),
+    described_value(
+        "https://platform.staging.brexapis.com",
+        "The customer's own staging environment of the Brex platform API.",
+    )
+    .named(STAGING_ENVIRONMENT),
+];
+
+/// The base addresses of the ShipBob API, one per environment of the product, under the same
+/// rule; see [`BREX_ENDPOINTS`].
+const SHIPBOB_ENDPOINTS: &[PublishedValue] = &[
+    described_value(
+        "https://api.shipbob.com",
+        "The production environment of the ShipBob API.",
+    )
+    .named(PRODUCTION_ENVIRONMENT),
+    described_value(
+        "https://sandbox-api.shipbob.com",
+        "The customer's own test environment of the ShipBob API.",
+    )
+    .named(SANDBOX_ENVIRONMENT),
+];
+
+/// The media type the Recurly API answers a request in: the type that provider versions its own
+/// API by, so the version this connector reads through is the media type it accepts rather than a
+/// header of its own.
+const RECURLY_MEDIA_TYPE: &str = "application/vnd.recurly.v2021-02-25";
+
 /// One row per connector read over its provider's own API whose published catalog the service
 /// records; see this module's own documentation for what a row holds.
 pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
+    // The connectors reached with a key or a token the vendor issues rather than through an
+    // authorization server, whose rows the catalog records the credential key of: each publishes
+    // the BASE ADDRESS of the vendor's own API as the value its `URL` property takes when a
+    // create states none ([`published_base_address`]) and the KEYS its credential map is keyed
+    // by — the keys `AuthenticationConfigurationInput$CustomAuthenticationCredentials` is
+    // addressed with, "the connector itself defines" them, so a create of such a connection
+    // states its credential under the key published here and under no other, in the place and
+    // under the key that provider takes it in.
+    profile("ADYEN")
+        .properties(&[published_base_address("https://management-live.adyen.com")])
+        .credentials(&[provider_credential("api_key", "Your Adyen API key.")
+            .sent_as("X-API-Key")]),
+    profile("AIRSHIP")
+        .properties(&[published_base_address("https://go.airship.com")])
+        .credentials(&[bearer_credential(
+            "access_token",
+            "Your Airship bearer token.",
+        )]),
+    // Reached with the account's own key pair, which that product's API takes as a user name
+    // and a password — so its credentials are the modelled basic ones rather than a credential
+    // map of the connector's own, and the catalog publishes no credential key for it. Its API is
+    // served at the address of the region the account's own data is served in, which is the
+    // choice a create of such a connection picks from.
+    profile("AMPLITUDE").properties(&[base_address_among(AMPLITUDE_ENDPOINTS)]),
+    profile("ANTHROPIC")
+        .properties(&[published_base_address("https://api.anthropic.com")])
+        .credentials(&[provider_credential("apiKey", "Your Anthropic API key.")
+            .sent_as("x-api-key")]),
+    profile("APOLLO")
+        .properties(&[published_base_address("https://api.apollo.io")])
+        .credentials(&[provider_credential("apiKey", "Your Apollo API key.")
+            .sent_as("x-api-key")]),
     // The experimentation platform, read through the MANAGEMENT key its provider issues and
     // presented as a bearer token, at the address of the region the account's data is served
     // in.
@@ -401,6 +525,155 @@ pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
         .credentials(&[basic_credential(
             "api_key",
             "The API key Avalara AvaTax issues for your account.",
+        )]),
+    // The source-code platform, reached EITHER through the provider's own authorization server
+    // or with the key that provider issues presented under the BASIC scheme, whichever the
+    // caller holds.
+    profile("BITBUCKET")
+        .credentials(&[basic_credential(
+            "api_key",
+            "The API key Bitbucket issues for your workspace.",
+        )])
+        .authorization_urls(BITBUCKET_AUTHORIZATION_URLS)
+        .token_urls(BITBUCKET_TOKEN_URLS),
+    // The financial platform, read with the token its provider issues presented as a bearer
+    // token, in the environment of the product the account was created against.
+    profile("BREX")
+        .properties(&[base_address_among(BREX_ENDPOINTS)])
+        .credentials(&[bearer_credential(
+            "api_token",
+            "The API token Brex issues for your account.",
+        )]),
+    // The scheduling platform served at the one address its provider runs its API on, read with
+    // the personal access token that provider issues: a request addresses the ORGANIZATION whose
+    // events it reads in the query the connector writes.
+    profile("CALENDLY")
+        .properties(&[
+            addressed_by(
+                "organization",
+                "Enter the URI of the Calendly organization this connection reads.",
+                PROPERTY_LOCATION_QUERY_PARAM,
+            )
+            .sent_as("organization"),
+            published_base_address("https://api.calendly.com")
+                .published()
+                .required(),
+        ])
+        .credentials(&[bearer_credential(
+            "personalAccessToken",
+            "The personal access token Calendly issues for your account.",
+        )]),
+    // The payments platform served on the account's OWN subdomain: the subdomain is the one
+    // thing a create has to name, and the address the connector reaches is written over it.
+    profile("CHECKOUT")
+        .properties(&[
+            addressed_by(
+                "SUBDOMAIN",
+                "Enter the subdomain of the Checkout.com account this connection reads.",
+                PROPERTY_LOCATION_PATH,
+            ),
+            // Recorded: the catalog publishes the address this connector reaches, written over
+            // the subdomain a create names, as a value the SERVICE supplies and the caller reads.
+            published_base_address("https://{SUBDOMAIN}.api.checkout.com")
+                .published()
+                .required(),
+        ])
+        .credentials(&[bearer_credential(
+            "apiKey",
+            "The API key Checkout.com issues for your account.",
+        )]),
+    // The work-management platform served at the one address its provider runs its API on: that
+    // provider takes the token it issues in the one header an authorization scheme names, written
+    // into no template at all — the value is sent as the provider issued it.
+    profile("CLICKUP")
+        .properties(&[published_base_address("https://api.clickup.com/api/v2")
+            .published()
+            .required()])
+        .credentials(&[provider_credential(
+            "api_token",
+            "The API token ClickUp issues for your workspace.",
+        )
+        .sent_as(AUTHORIZATION_HEADER)]),
+    // The data-transformation platform, read with the access token its provider issues presented
+    // as a bearer token, at the address of the region the account's data is served in.
+    profile("COALESCE")
+        .properties(&[base_address_among(COALESCE_ENDPOINTS)])
+        .credentials(&[bearer_credential(
+            "accessToken",
+            "The access token Coalesce issues for your account.",
+        )]),
+    // The document platform served at the one address its provider runs its API on, read with
+    // the key that provider issues presented as a bearer token.
+    profile("CODA")
+        .properties(&[published_base_address("https://coda.io/apis/v1")
+            .published()
+            .required()])
+        .credentials(&[bearer_credential(
+            "api_key",
+            "The API key Coda issues for your account.",
+        )]),
+    // The content platform, reached EITHER through the provider's own authorization server or
+    // with the access token that provider issues: a request addresses the SPACE whose content it
+    // reads and the environment of that space through segments of the address.
+    profile("CONTENTFUL")
+        .properties(&[
+            addressed_by(
+                "spaceId",
+                "Enter the id of the Contentful space this connection reads.",
+                PROPERTY_LOCATION_PATH,
+            ),
+            addressed_by(
+                "environment",
+                "Enter the environment of that Contentful space this connection reads.",
+                PROPERTY_LOCATION_PATH,
+            ),
+        ])
+        .credentials(&[bearer_credential(
+            "accessToken",
+            "The access token Contentful issues for your space.",
+        )])
+        .authorization_urls(CONTENTFUL_AUTHORIZATION_URLS),
+    // The CRM whose API takes the key it issues and the ADDRESS of the user it was issued for,
+    // each under a header of the provider's own naming, and states the application the key reads
+    // through on every request the connector makes.
+    profile("COPPER")
+        .properties(&[
+            published_header(
+                "application",
+                "The Copper application this connector reads the account's records through.",
+                "developer_api",
+            )
+            .sent_as("X-PW-Application"),
+            published_base_address("https://api.copper.com/developer_api/v1").required(),
+        ])
+        .credentials(&[
+            provider_credential(
+                "apiKey",
+                "The API key Copper issues for your account.",
+            )
+            .sent_as("X-PW-AccessToken"),
+            provider_credential(
+                "email",
+                "The address of the Copper user that key was issued for.",
+            )
+            .sent_as("X-PW-UserEmail"),
+        ]),
+    // The analytics platform, read with the key its provider issues presented under the scheme
+    // that provider named after the token it issues.
+    profile("DBT").credentials(&[authorization_credential(
+        "api_key",
+        "The API token dbt Cloud issues for your account.",
+        DBT_TOKEN_FORMAT,
+    )]),
+    // The customer-communication platform served at the one address its provider runs its API on,
+    // read with the token that provider issues presented as a bearer token.
+    profile("FRONT")
+        .properties(&[published_base_address("https://api2.frontapp.com")
+            .published()
+            .required()])
+        .credentials(&[bearer_credential(
+            "api_token",
+            "The API token Front issues for your workspace.",
         )]),
     // The publishing platform, whose content API takes the key it issues as a parameter of the
     // QUERY rather than in a header, and whose requests state how many records of a collection
@@ -585,6 +858,14 @@ pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
             "auth_token",
             "The authentication token Sentry issues for your organization.",
         )]),
+    // The fulfilment platform, read with the token its provider issues presented as a bearer
+    // token, in the environment of the product the account was created against.
+    profile("SHIPBOB")
+        .properties(&[base_address_among(SHIPBOB_ENDPOINTS)])
+        .credentials(&[bearer_credential(
+            "api_token",
+            "The API token ShipBob issues for your account.",
+        )]),
     // The project-tracking platform: its API takes the token it issues under a header the
     // provider named after itself, which is the key the descriptor is named by as well.
     profile("SHORTCUT")
@@ -617,8 +898,13 @@ pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
                 "The tier of the Crisp API this connector reads the account's data through.",
                 "plugin",
             )
-            .sent_as("X-Crisp-Tier"),
-            published_base_address("https://api.crisp.chat"),
+            .sent_as("X-Crisp-Tier")
+            // Recorded: the tier is one the SERVICE supplies and a create may leave unstated,
+            // because the connector reads through the tier it publishes when none is stated.
+            .optional(),
+            published_base_address("https://api.crisp.chat")
+                .published()
+                .required(),
         ]),
     // The test-automation platform: its API is called with an account's own user name and
     // password ([`REST_CONNECTORS_TAKING_ACCOUNT_CREDENTIALS`](super::REST_CONNECTORS_TAKING_ACCOUNT_CREDENTIALS)),
@@ -668,6 +954,110 @@ pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
         )
         .supplied_at_connection_creation(),
         published_base_address("https://{SUBDOMAIN}.reamaze.io/api/v1"),
+    ]),
+    // The human-resources platform, called with an account's own user name and password: a
+    // request addresses the COMPANY whose records it reads through a segment of the address, and
+    // the connector states the media type it accepts.
+    profile("BAMBOOHR").properties(&[
+        accepts_json("The media type the BambooHR API answers this connector in.")
+            // Recorded: the media type is one the connector states for itself and a create may
+            // leave unstated, as the catalog publishes it for this connector.
+            .optional(),
+        addressed_by(
+            "SUBDOMAIN",
+            "Enter the subdomain of the BambooHR company this connection reads.",
+            PROPERTY_LOCATION_PATH,
+        )
+        .supplied_at_connection_creation(),
+        published_base_address("https://api.bamboohr.com/api/gateway.php/{SUBDOMAIN}/v1")
+            .published()
+            .required(),
+    ]),
+    // The subscription-billing platform served on the account's own SITE, called with an account's
+    // own credential: the key that provider issues is the user name of the pair and the password
+    // half is one a create may leave unstated, and the address the connector reaches is written
+    // over the subdomain that site is published under.
+    profile("CHARGEBEE")
+        .properties(&[
+            addressed_by(
+                "SUBDOMAIN",
+                "Enter the subdomain of the Chargebee site this connection reads.",
+                PROPERTY_LOCATION_PATH,
+            )
+            .supplied_at_connection_creation(),
+            published_base_address("https://{SUBDOMAIN}.chargebee.com/api/v2")
+                .published()
+                .required(),
+        ])
+        .basic_credentials(&[PropertySpec::restating(PASSWORD_PROPERTY)
+            .credential()
+            .optional()]),
+    // The customer-support platform served on the account's own subdomain, called with an
+    // account's own user name and password.
+    profile("GORGIAS").properties(&[
+        addressed_by(
+            "SUBDOMAIN",
+            "Enter the subdomain of the Gorgias account this connection reads.",
+            PROPERTY_LOCATION_PATH,
+        )
+        .supplied_at_connection_creation(),
+        published_base_address("https://{SUBDOMAIN}.gorgias.com/api")
+            .published()
+            .required(),
+    ]),
+    // The billing platform served on the account's own subdomain, called with an account's own
+    // user name and password.
+    profile("MAXIO").properties(&[
+        addressed_by(
+            "SUBDOMAIN",
+            "Enter the subdomain of the Maxio site this connection reads.",
+            PROPERTY_LOCATION_PATH,
+        )
+        .supplied_at_connection_creation(),
+        published_base_address("https://{SUBDOMAIN}.chargify.com")
+            .published()
+            .required(),
+    ]),
+    // The subscription-management platform served at the one address its provider runs its API
+    // on, called with an account's own user name and password: that provider versions its API by
+    // the media type a request accepts, so the connector states that media type on every request
+    // it makes and a create neither writes nor overrides it.
+    profile("RECURLY").properties(&[
+        published_header(
+            ACCEPT_HEADER,
+            "The media type the Recurly API answers this connector in, which is the version of \
+             that API it reads through.",
+            RECURLY_MEDIA_TYPE,
+        ),
+        published_base_address("https://v3.recurly.com")
+            .published()
+            .required(),
+    ]),
+    // The project-management platform served on the account's own subdomain, called with an
+    // account's own user name and password.
+    profile("TEAMWORK").properties(&[
+        addressed_by(
+            "SUBDOMAIN",
+            "Enter the subdomain of the Teamwork site this connection reads.",
+            PROPERTY_LOCATION_PATH,
+        )
+        .supplied_at_connection_creation(),
+        published_base_address("https://{SUBDOMAIN}.teamwork.com")
+            .published()
+            .required(),
+    ]),
+    // The test-management platform served on the account's own subdomain, called with an
+    // account's own user name and password.
+    profile("TESTRAIL").properties(&[
+        addressed_by(
+            "SUBDOMAIN",
+            "Enter the subdomain of the TestRail instance this connection reads.",
+            PROPERTY_LOCATION_PATH,
+        )
+        .supplied_at_connection_creation(),
+        published_base_address("https://{SUBDOMAIN}.testrail.io")
+            .published()
+            .required(),
     ]),
     // The payroll platform, authorized through the provider's own authorization server: its API
     // states the version the connector reads through and the media type it accepts on every
@@ -867,12 +1257,36 @@ pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
 /// catalog publishes as read over their provider's own AUTHORIZATION SERVER are the ones whose
 /// row records that server's endpoints, so which of these connectors is authorized that way is
 /// read off the rows themselves rather than recorded twice.
+///
+/// EITHER endpoint is enough: a provider that publishes the address its users are sent to for an
+/// authorization code runs that server whether or not the catalog records where the code is
+/// exchanged, so a row recording one address and not the other is still a row of a connector
+/// authorized through the provider.
 pub(super) const fn authorized_through_the_providers_server(connection_type: &str) -> bool {
     let mut row = 0;
     while row < PROVIDER_API_CONNECTORS.len() {
         let profile = &PROVIDER_API_CONNECTORS[row];
         if same_name(profile.connection_type, connection_type) {
-            return !profile.token_urls.is_empty();
+            return !profile.token_urls.is_empty() || !profile.authorization_code_urls.is_empty();
+        }
+        row += 1;
+    }
+    false
+}
+
+/// Whether the row of `connection_type` records a credential the PROVIDER ISSUED: a key its own
+/// catalog publishes, which is what a connection of such a type is reached with instead of — or
+/// beside — an authorization obtained from that provider's own server.
+///
+/// Read off the rows for the same reason the authorization server is: the credentials a row
+/// records are the connector's own published catalog, so which kinds of credential a provider's
+/// API takes follows from them rather than being recorded a second time.
+pub(super) const fn takes_a_key_the_provider_issued(connection_type: &str) -> bool {
+    let mut row = 0;
+    while row < PROVIDER_API_CONNECTORS.len() {
+        let profile = &PROVIDER_API_CONNECTORS[row];
+        if same_name(profile.connection_type, connection_type) {
+            return !profile.credentials.is_empty();
         }
         row += 1;
     }

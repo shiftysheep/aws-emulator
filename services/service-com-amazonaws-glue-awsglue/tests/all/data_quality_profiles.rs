@@ -521,10 +521,11 @@ async fn the_model_result_is_computed_from_the_stored_datapoints() {
 // ---------------------------------------------------------------------------
 
 /// A `ProfileId` no statistics run of this account minted resolves to no profile, so each of
-/// the three operations answers its own modelled miss — the training-status read and the
-/// annotation write, both addressed by the profile itself, naming the profile that is missing,
-/// each in its own recorded sentence; the result read, addressed by a statistic's model result,
-/// with the wording every address it cannot resolve earns.
+/// the three operations answers its own modelled miss, worded for the ADDRESS the request
+/// states: the annotation write and the training-status read NAMING a statistic report the
+/// profile that is missing, each in its own recorded sentence; the training-status read
+/// addressed by the profile alone and the result read, both of which address a model result,
+/// carry the wording every address that resolves to no model result earns.
 ///
 /// The rows span the WELL-FORMED ids such a miss takes: the `dqprofile-` id of the recorded
 /// case, one of another width, and the id of a profile that exists with a character appended.
@@ -559,11 +560,15 @@ async fn a_profile_id_no_run_minted_is_the_modelled_miss() {
     for (case, profile_id) in &absent_ids {
         for (operation, body, expected) in [
             (
+                // Addressed by the profile ALONE, so what the read could not resolve is the
+                // model result itself, which that class's one fixed sentence states.
                 "GetDataQualityModel",
                 json!({ "ProfileId": profile_id }),
-                messages::data_profile_not_found(profile_id),
+                messages::DATA_QUALITY_MODEL_RESULT_NOT_FOUND.to_string(),
             ),
             (
+                // Addressed by a STATISTIC inside the profile, so the profile is the part of
+                // that address the read could not resolve, and the refusal names it.
                 "GetDataQualityModel with a statistic",
                 json!({ "ProfileId": profile_id, "StatisticId": &statistic }),
                 messages::data_profile_not_found(profile_id),
@@ -706,10 +711,13 @@ async fn a_statistic_the_profile_does_not_hold_is_the_modelled_miss() {
     );
 }
 
-/// The training-status read tells the two misses of its address APART: a `ProfileId` no run
-/// minted is the profile itself missing, named in the refusal together with the id that was
-/// looked up, while a statistic the profile holds no datapoint of is the model-result miss,
-/// which echoes nothing of the request.
+/// The training-status read tells the two misses of its address APART, by WHICH part of that
+/// address it could not resolve: a request naming a STATISTIC addresses the model of that
+/// statistic inside the profile, so a `ProfileId` no run minted is the profile itself missing,
+/// named in the refusal together with the id that was looked up; a request naming the profile
+/// ALONE addresses the profile's own model, so what it could not resolve is the model result,
+/// which echoes nothing of the request — the same sentence a statistic the profile holds no
+/// datapoint of earns.
 ///
 /// The rows span the well-formed ids a profile miss takes — the recorded shape of a minted id,
 /// a shorter and a longer one, the bare prefix the grammar admits, and the id of a profile that
@@ -748,13 +756,19 @@ async fn the_training_status_read_names_the_profile_it_cannot_resolve() {
     ];
 
     for (case, profile_id) in &unminted {
-        // Both with and without a statistic: the profile is this read's address either way, so
-        // the statistic the request narrows it by cannot change which miss answers.
-        for (addressing, body) in [
-            ("the profile alone", json!({ "ProfileId": profile_id })),
+        // The address the request states decides WHICH miss answers: the profile alone
+        // addresses the profile's own model, and a statistic beside it addresses the model of
+        // that statistic, which is the address whose missing part is the profile.
+        for (addressing, body, expected) in [
+            (
+                "the profile alone",
+                json!({ "ProfileId": profile_id }),
+                messages::DATA_QUALITY_MODEL_RESULT_NOT_FOUND.to_string(),
+            ),
             (
                 "the profile and a statistic that does exist",
                 json!({ "ProfileId": profile_id, "StatisticId": &statistic }),
+                messages::data_profile_not_found(profile_id),
             ),
         ] {
             let (status, answer) = call(&router, "GetDataQualityModel", &body).await;
@@ -768,16 +782,17 @@ async fn the_training_status_read_names_the_profile_it_cannot_resolve() {
             );
             let message = error_message(&answer);
             assert_eq!(
-                message,
-                messages::data_profile_not_found(profile_id),
-                "case {case} by {addressing}: expected the profile miss, got {answer}"
+                message, expected,
+                "case {case} by {addressing}: expected {expected:?}, got {answer}"
             );
-            // The sentence names the id that was looked up, so a caller learns which of the
-            // ids it sent resolved to nothing.
-            assert!(
+            // The sentence that names the profile names the id that was looked up, so a caller
+            // learns which of the ids it sent resolved to nothing; the model-result sentence
+            // echoes nothing of the request at all.
+            assert_eq!(
                 message.contains(profile_id.as_str()),
-                "case {case} by {addressing}: expected the sentence to name the requested \
-                 profile id, got {message:?}"
+                message == messages::data_profile_not_found(profile_id),
+                "case {case} by {addressing}: only the profile miss names the requested id, \
+                 got {message:?}"
             );
         }
     }

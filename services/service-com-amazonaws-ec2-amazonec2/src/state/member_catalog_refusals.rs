@@ -1083,21 +1083,17 @@ pub fn member_catalog_refusal(
                 unrecognized_dns_record_ip_type_message(value),
             ))
         }
-        // The disk image format a VM EXPORT writes its image in: that surface is VM
-        // Import/Export's, which refuses a value it cannot read as the malformed PARAMETER it is
-        // ([`invalid_vm_import_parameter_message`]). The SENTENCE is generalised from the
-        // recorded `license-type` refusal of that same surface rather than recorded for this
-        // member itself — the template is the one that surface words every unreadable parameter
-        // with, and the member is named in it the way that service names the parameter.
+        // The disk image format a VM EXPORT writes its image in: that surface states the format
+        // it was given is not one it reads and then lists the formats it does read, naming no
+        // value of the request at all ([`super::invalid_disk_image_format_message`]) — the one
+        // sentence every call of this service that reads a disk image format answers, which is
+        // why the value is dropped here.
         DISK_IMAGE_FORMAT_MEMBER
             if is_modelled_catalog(catalog, crate::ops::types::DISK_IMAGE_FORMAT_VALUES) =>
         {
             Some((
                 INVALID_PARAMETER,
-                super::invalid_vm_import_parameter_message(
-                    super::VM_IMPORT_DISK_IMAGE_FORMAT_PARAMETER,
-                    value,
-                ),
+                super::invalid_disk_image_format_message(&super::DISK_IMAGE_FORMATS_AS_WORDED),
             ))
         }
         // The protocol a Reachability Analyzer path is analyzed for: that surface states every

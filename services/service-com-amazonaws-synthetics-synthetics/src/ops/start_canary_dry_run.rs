@@ -233,12 +233,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `CanaryRunConfigInput$MemoryInMB`: "This value must be a multiple of 64."
             return Err(validation(message));
         }
-        if input.visual_reference.is_some() || input.visual_references.is_some() {
-            // Visual monitoring compares the screenshots a run took against a baseline
-            // run's. This emulator runs no canary script and so holds no screenshot to
-            // compare, so the request is refused rather than accepted and dropped.
-            return Err(validation(VISUAL_MONITORING_UNSUPPORTED));
-        }
 
         // The canary's own settled configuration, copied out under the lock: what the dry
         // run overrides is a SNAPSHOT of it, and the work the dry run performs below is done
@@ -258,6 +252,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // right now is not a conflicting operation on the canary's own lifecycle — the
             // dry run would have started nothing and moved nothing.
             refuse_unless_admitted(canary)?;
+            // Only now, with the canary resolved and its lifecycle checked, is a member
+            // naming a capability this emulator does not have refused: visual monitoring
+            // compares the screenshots a run took against a baseline run's, and this emulator
+            // runs no canary script and so holds no screenshot to compare. A limitation of
+            // this emulator is not a rule of Synthetics, so it does not pre-empt the
+            // `ResourceNotFoundException` a request naming a canary that does not exist is
+            // answered with; nothing has been written at this point either way.
+            if input.visual_reference.is_some() || input.visual_references.is_some() {
+                return Err(validation(VISUAL_MONITORING_UNSUPPORTED));
+            }
             (new_uuid(), canary.clone())
         };
 

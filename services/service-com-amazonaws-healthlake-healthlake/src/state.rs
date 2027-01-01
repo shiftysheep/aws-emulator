@@ -79,6 +79,9 @@ pub use export_run::*;
 mod import_run;
 pub use import_run::*;
 
+mod lifecycle_events;
+pub use lifecycle_events::*;
+
 mod profile_transform;
 pub use profile_transform::*;
 
@@ -1421,17 +1424,17 @@ impl ExportJob {
         }
     }
 
-    /// Materialise the transition the clock has ALREADY made due on this job.
+    /// Materialise the transition the clock has ALREADY made due on this job,
+    /// answering the WALL-CLOCK instant it fell due, or `None` when nothing was
+    /// due.
     ///
     /// The transition was owed at `now` whether or not anybody called, so a
     /// reporting operation applying it is the record catching up with the clock
-    /// rather than a read with a side effect.
-    fn settle(&mut self, now: Instant, wall_now: SystemTime) {
-        let Some((next, message, due_at)) =
-            take_due_transition(&mut self.pending, now, wall_now)
-        else {
-            return;
-        };
+    /// rather than a read with a side effect. The answered instant is what the
+    /// state-change event this step owes is stamped with, so the event reports
+    /// when the job moved rather than when somebody looked.
+    fn settle(&mut self, now: Instant, wall_now: SystemTime) -> Option<SystemTime> {
+        let (next, message, due_at) = take_due_transition(&mut self.pending, now, wall_now)?;
         self.status = next;
         // The `Message` is the one the owed status comes with — including none,
         // so a status that explains itself cannot inherit an earlier step's
@@ -1443,6 +1446,7 @@ impl ExportJob {
         if next.is_terminal() && self.ended_at.is_none() {
             self.ended_at = Some(recorded_instant(due_at));
         }
+        Some(due_at)
     }
 }
 
@@ -1531,17 +1535,17 @@ impl ImportJob {
         }
     }
 
-    /// Materialise the transition the clock has ALREADY made due on this job.
+    /// Materialise the transition the clock has ALREADY made due on this job,
+    /// answering the WALL-CLOCK instant it fell due, or `None` when nothing was
+    /// due.
     ///
     /// The transition was owed at `now` whether or not anybody called, so a
     /// reporting operation applying it is the record catching up with the clock
-    /// rather than a read with a side effect.
-    fn settle(&mut self, now: Instant, wall_now: SystemTime) {
-        let Some((next, message, due_at)) =
-            take_due_transition(&mut self.pending, now, wall_now)
-        else {
-            return;
-        };
+    /// rather than a read with a side effect. The answered instant is what the
+    /// state-change event this step owes is stamped with, exactly as for an
+    /// [`ExportJob`].
+    fn settle(&mut self, now: Instant, wall_now: SystemTime) -> Option<SystemTime> {
+        let (next, message, due_at) = take_due_transition(&mut self.pending, now, wall_now)?;
         self.status = next;
         // The `Message` is the one the owed status comes with — including none,
         // so a status that explains itself cannot inherit an earlier step's
@@ -1553,6 +1557,7 @@ impl ImportJob {
         if next.is_terminal() && self.ended_at.is_none() {
             self.ended_at = Some(recorded_instant(due_at));
         }
+        Some(due_at)
     }
 }
 
@@ -2216,6 +2221,23 @@ pub struct ComAmazonawsHealthlakeHealthlakeState {
     /// `ConversationId` so two first turns in the same clock tick still get
     /// distinct ones.
     pub agent_conversations_started: u64,
+    /// The state-change events this store has recorded and not yet published
+    /// onto the account's default EventBridge bus, oldest first. Written only
+    /// through [`Self::queue_service_event`] and drained only by
+    /// [`Self::take_service_events`], so nothing is published twice; bounded by
+    /// [`MAX_PENDING_EVENTS`]. See [`lifecycle_events`].
+    pending_events: VecDeque<ServiceEvent>,
+    /// The generation the single clock pump's claim was last taken under; never
+    /// reused in a run, so a handle left by an earlier claim cannot be mistaken
+    /// for the current one.
+    event_pump_generation: u64,
+    /// The generation of the claim a pump currently holds, `None` when no pump
+    /// is driving this store.
+    event_pump_claim: Option<u64>,
+    /// The task holding [`Self::event_pump_claim`], so a pump that is replaced
+    /// is aborted rather than merely forgotten, and a claim whose task has
+    /// ENDED can be taken over.
+    event_pump_task: Option<(u64, ::tokio::task::JoinHandle<()>)>,
 }
 
 impl ComAmazonawsHealthlakeHealthlakeState {
@@ -2268,7 +2290,8 @@ impl ComAmazonawsHealthlakeHealthlakeState {
         )
     }
 
-    /// Materialise every lifecycle transition the clock has ALREADY made due.
+    /// Materialise every lifecycle transition the clock has ALREADY made due,
+    /// and queue the state-change event each of them owes.
     ///
     /// Called by the operations that report a data store's status as well as by
     /// the ones that change it: the transition was owed at this instant whether
@@ -2277,7 +2300,10 @@ impl ComAmazonawsHealthlakeHealthlakeState {
     /// The walk is bounded by [`MAX_DATASTORES`], so it costs the same whatever
     /// a caller does.
     pub fn settle_lifecycle(&mut self) {
-        let now = Instant::now();
+        let (now, wall_now) = (Instant::now(), SystemTime::now());
+        // Collected first: the walk that settles borrows the registry, and the
+        // queue the events go onto is written after it.
+        let mut moved: Vec<ServiceEvent> = Vec::new();
         for datastore in self.datastores.values_mut() {
             if let Some((due, next)) = datastore.pending {
                 if now >= due {
@@ -2292,8 +2318,19 @@ impl ComAmazonawsHealthlakeHealthlakeState {
                     if next == DatastoreStatus::Deleted {
                         datastore.reap_at = Some(due + DELETED_RETENTION);
                     }
+                    // The event reports WHEN the data store moved: the instant
+                    // the transition fell due, which is `now - due` before the
+                    // wall clock this walk read, never the instant of the call
+                    // that materialised it.
+                    let due_at = wall_now
+                        .checked_sub(now.saturating_duration_since(due))
+                        .unwrap_or(wall_now);
+                    moved.push(datastore.lifecycle_event(due_at));
                 }
             }
+        }
+        for event in moved {
+            self.queue_service_event(event);
         }
         self.reap_expired_records(now);
     }
@@ -2550,8 +2587,20 @@ impl ComAmazonawsHealthlakeHealthlakeState {
     /// so it costs the same whatever a caller does.
     pub fn settle_export_jobs(&mut self) {
         let (now, wall_now) = (Instant::now(), SystemTime::now());
+        // Collected first, for the reason [`Self::settle_lifecycle`] collects:
+        // the walk that settles borrows the job records, and the queue the
+        // events go onto is written after it.
+        let mut moved: Vec<ServiceEvent> = Vec::new();
         for job in self.export_jobs.values_mut() {
-            job.settle(now, wall_now);
+            let Some(due_at) = job.settle(now, wall_now) else {
+                continue;
+            };
+            if let Some(datastore) = self.datastores.get(&job.datastore_id) {
+                moved.push(job.state_change_event(&datastore.arn, due_at));
+            }
+        }
+        for event in moved {
+            self.queue_service_event(event);
         }
     }
 
@@ -2591,8 +2640,18 @@ impl ComAmazonawsHealthlakeHealthlakeState {
     /// count can be refused — so it costs the same whatever a caller does.
     pub fn settle_import_jobs(&mut self) {
         let (now, wall_now) = (Instant::now(), SystemTime::now());
+        // Collected first, for the reason [`Self::settle_export_jobs`] collects.
+        let mut moved: Vec<ServiceEvent> = Vec::new();
         for job in self.import_jobs.values_mut() {
-            job.settle(now, wall_now);
+            let Some(due_at) = job.settle(now, wall_now) else {
+                continue;
+            };
+            if let Some(datastore) = self.datastores.get(&job.datastore_id) {
+                moved.push(job.state_change_event(&datastore.arn, due_at));
+            }
+        }
+        for event in moved {
+            self.queue_service_event(event);
         }
     }
 

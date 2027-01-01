@@ -550,6 +550,17 @@ pub const JOB_ALREADY_TERMINAL_MESSAGE: &str = "Job is already in terminal state
 /// configuration describes.
 pub const READER_CONFIG_INPUT_FORMAT: &str = "ONE_DOC_PER_FILE";
 
+/// The reason code Amazon Comprehend states an `InvalidRequestException` about the
+/// INPUT DATA CONFIGURATION of a request under: its refusals of this class carry the
+/// code ahead of the sentence itself, as the recorded reader-configuration refusal
+/// below shows.
+///
+/// Stated once so every refusal about an input data configuration carries the same
+/// code — a job's ([`input_data_config_refusal`]) and a classifier creation's
+/// (`ops::create_document_classifier`, which reads the member its own configuration
+/// requires) alike.
+pub const INVALID_INPUT_DATA_CONFIG: &str = "INVALID_INPUT_DATA_CONFIG";
+
 /// Why this `InputDataConfig` names a configuration no analysis job accepts, or
 /// `None` for one every `Start*DetectionJob` admits.
 ///
@@ -571,7 +582,7 @@ pub fn input_data_config_refusal(config: &InputDataConfig) -> Option<String> {
         return None;
     }
     Some(format!(
-        "INVALID_INPUT_DATA_CONFIG: Only {READER_CONFIG_INPUT_FORMAT} input format is \
+        "{INVALID_INPUT_DATA_CONFIG}: Only {READER_CONFIG_INPUT_FORMAT} input format is \
          supported with DocumentReaderConfig"
     ))
 }

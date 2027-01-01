@@ -38,7 +38,7 @@ use crate::client_rejections::page_token_refusal;
 use crate::detector_lifecycle::{
     call, call_in, enabled_detector, error_code, new_router, Router, ABSENT_DETECTOR_ID,
 };
-use crate::set_delete_terminality::assert_entity_set_absent;
+use crate::set_delete_terminality::{assert_entity_set_absent, assert_entity_set_reports_deletion};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_INACTIVE,
     ENTITY_SET_TRANSITION_MILLIS, NEXT_TOKEN_MEMBER,
@@ -354,8 +354,9 @@ async fn a_deleted_trusted_entity_set_leaves_the_list_and_reports_its_absence() 
         gone.push(id);
     }
 
-    // Leaving the LIST is leaving the reader too: every id a cycle deleted answers the
-    // service's absence from the instant its delete was served.
+    // Leaving the LIST is not leaving the reader: every id a cycle deleted keeps
+    // reporting its own DELETION until the clock retires the record, and never a set in
+    // service.
     for id in &gone {
         let (status, body) = call(
             &router,
@@ -364,7 +365,11 @@ async fn a_deleted_trusted_entity_set_leaves_the_list_and_reports_its_absence() 
             None,
         )
         .await;
-        assert_entity_set_absent("deleted cycles", status, &body, id);
+        if status == 200 {
+            assert_entity_set_reports_deletion("deleted cycles", status, &body);
+        } else {
+            assert_entity_set_absent("deleted cycles", status, &body, id);
+        }
     }
 }
 

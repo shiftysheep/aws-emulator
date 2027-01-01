@@ -1,0 +1,69 @@
+Issue-Source: trace-sweep-divergence
+Issue-Trace: connect-view-saved-lifecycle-on-own-instance
+Issue-Step: task#4
+Issue-Severity: HIGH
+Issue-Corpus: simparity-wire-aws-v1
+Issue-Corpus-Kind: wire
+Issue-Trace-Ids: connect-view-saved-lifecycle-on-own-instance
+Issue-Shape-Id: com.amazonaws.connect#AmazonConnectService
+Issue-Key: connect|CreateView|4xx->2xx|$.message
+Issue-Key: connect|CreateView|4xx->2xx|$headers.x-amzn-errortype
+Issue-Key: connect|CreateView|4xx->2xx|status
+Issue-Key: connect|CreateView|2xx->4xx|$.View
+Issue-Key: connect|CreateView|2xx->4xx|status
+Issue-Finder-Service: com.amazonaws.connect#AmazonConnectService
+Issue-Trace-Services: com.amazonaws.connect#AmazonConnectService
+Issue-Commit: c8296fb3c5a333fcafe1babb3d621cc3b6b9d44d
+
+# connect CreateView stores a view whose template violates the view schema, so the valid create then collides
+
+> _Note: this issue was identified against the code base at commit `c8296fb3c5a333fcafe1babb3d621cc3b6b9d44d`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+CreateView
+
+## Description
+Two causes in the connect crate's CreateView path: the view template is never validated against the view JSON schema, so a structurally invalid view is accepted and stored (Cause 1), and because it is stored under the requested name the subsequent create of the VALID view with that name is refused 409 instead of succeeding (Cause 2). Cause 2 is the downstream effect of Cause 1, but it is a separate recorded divergence and must be re-replayed on its own. A fixer must close BOTH before submitting.
+
+Cause 1 of 2 - a view Template with an empty Body array is accepted with 200 instead of refused 400.
+AWS: Smithy (services/service-com-amazonaws-connect-amazonconnectservice): CreateView -> PUT /views/{InstanceId}; required members Status (ViewStatus enum), Content (ViewInputContent{Template, Actions}) and Name; modeled client errors AccessDeniedException(403), DuplicateResourceException(409), InvalidParameterException(@httpError 400), InvalidRequestException(@httpError 400), ResourceInUseException(409), ResourceNotFoundException(404), ServiceQuotaExceededException(402), TooManyRequestsException(429). ViewInputContent.Template is documented as 'The view template representing the structure of the view', and AWS validates that template against the view JSON schema on CreateView - including for Status SAVED, not only PUBLISHED. A template whose 'Body' array is empty breaks the schema rule Body.minItems = 1 and is refused HTTP 400 with message 'The view template provided was invalid. Errors: \n' followed by the JSON array of schema violations, e.g. [{"instancePath":"/Body","schemaPath":"#/properties/Body/minItems","keyword":"minItems","params":{"limit":1},"message":"must NOT have fewer than 1 items"}]. Fixed text: 'The view template provided was invalid. Errors: \n' plus the standard JSON-schema violation object keys (instancePath, schemaPath, keyword, params, message); the variable parts are the violations themselves, derived from the submitted Template - one object per broken schema rule. The recording also asserts a shaped x-amzn-errortype header, so a typed 400 must be serialized.
+Emulator: answers HTTP 200 and creates the view. Replay reports status: expected 400, got 200; $.message missing; $headers.x-amzn-errortype missing - i.e. CreateView performs no template-schema validation at all.
+Why: a client gets a success for a view that cannot render. The defect is silent at create time and only surfaces when an agent workspace tries to display the view, or when the view is published; callers that rely on CreateView to validate (form builders, IaC providers that submit a generated template) ship broken views and have no violation list to map back to the offending part of their template.
+Fix: the connect crate's CreateView validation - validate Content.Template against the view schema before storing, and refuse a violating template with a 400 carrying the 'The view template provided was invalid. Errors: ' prefix plus the JSON violation list rendered from the failing schema rules.
+Traces: connect-view-saved-lifecycle-on-own-instance#task#4.
+
+Cause 2 of 2 - the follow-up CreateView of the valid view under the same Name is refused 409 instead of returning 200 with the View.
+AWS: same operation and errors. After the invalid create is refused (Cause 1) nothing is stored, so the next CreateView with the same Name, Status SAVED, a valid Content (Template with a non-empty Body plus Actions) and Tags succeeds with HTTP 200 and returns the View: Id, Arn, Name, Status SAVED, Type CUSTOMER_MANAGED, Description, Tags, CreatedTime, LastModifiedTime, LastModifiedRegion, ViewContentSha256 and a Content whose InputSchema the operation auto-generates (ViewInputContent's documentation states the runtime input schema 'is auto-generated by this operation'). Ids, ARNs and timestamps are per-run values; what is required is that the create SUCCEEDS and returns a populated View.
+Emulator: answers HTTP 409 (DuplicateResourceException) with no View at all, because the invalid view from Cause 1 was stored under that Name and is now treated as a collision. Replay reports status: expected 200, got 409; $.View missing.
+Why: this is the failure mode a client actually hits - the legitimate view can never be created. A caller that (correctly) probes with a template the service should reject finds the name permanently consumed by a phantom view, and every retry of the real create is refused 409; there is no way back other than deleting a view the client does not believe it created.
+Fix: the connect crate's CreateView handler - once Cause 1's validation refuses the invalid template, no record must be written for it, so the name stays free for the valid create; re-run this step to confirm the 200 and the populated View.
+Traces: connect-view-saved-lifecycle-on-own-instance#task#5.
+
+Related but NOT covering these: the 409 wording this handler uses is itself divergent and is filed separately as connect-view-saved-lifecycle-on-own-instance#task#8 in the companion refusal-wording bundle from this same replay; that cause is about the message text of a legitimate collision, not about a collision that should not exist.
+
+## Evidence
+Replay of trace set simparity-wire-aws-v1, service=connect, emulator_up=true. Two net-new divergence clusters, 2 recorded steps of fixture connect-view-saved-lifecycle-on-own-instance:
+
+1) divergence key service=connect|CreateView|status=400->200|keys=$.message,$headers.x-amzn-errortype,status - #task#4, expected 400, actual 200:
+     status: expected 400, got 200
+     $.message: missing (expected 'The view template provided was invalid. Errors: \n[{"instancePath":"/Body","schemaPath":"#/properties/Body/minItems","keyword":"minItems","params":{"limit":1},"message":"must NOT have fewer than 1 items"}]', got None)
+     $headers.x-amzn-errortype: missing (expected '<shaped-not-asserted>', got None)
+   Message anatomy: fixed prefix 'The view template provided was invalid. Errors: \n'; variable part is the JSON array of schema violations derived from the submitted Template (here a single Body/minItems violation).
+
+2) divergence key service=connect|CreateView|status=200->409|keys=$.View,status - #task#5, expected 200, actual 409:
+     status: expected 200, got 409
+     $.View: missing (got None). The recording's View carries Name, Description 'Greeting view saved as a draft', Status SAVED, Type CUSTOMER_MANAGED, Tags, LastModifiedRegion, ViewContentSha256 and a Content whose InputSchema is auto-generated by the operation; Arn/Id/CreatedTime/LastModifiedTime are asserted by shape only.
+
+No cluster in this bundle carries a stub_path or an owned_by.
+
+## Steps to Reproduce
+Cause 1 (connect-view-saved-lifecycle-on-own-instance#task#4):
+1. Boot the emulator; bring up connect.
+2. PUT /views/{InstanceId} (CreateView) with Status SAVED, a Name, and Content.Template whose JSON has an empty "Body": [] array.
+3. Expect 400 with message 'The view template provided was invalid. Errors: ' followed by the JSON schema-violation list naming instancePath '/Body', keyword 'minItems', limit 1, and an x-amzn-errortype header.
+4. Observe 200 and a created view.
+
+Cause 2 (connect-view-saved-lifecycle-on-own-instance#task#5):
+1. After step 2 above, PUT /views/{InstanceId} again with the SAME Name, Status SAVED, a valid Content (Template with one Body element plus Actions) and Tags.
+2. Expect 200 with a populated View (Status SAVED, Type CUSTOMER_MANAGED, auto-generated Content.InputSchema, ViewContentSha256, LastModifiedRegion, Tags).
+3. Observe 409 with no View, because the invalid view from step 2 of Cause 1 occupies the name.

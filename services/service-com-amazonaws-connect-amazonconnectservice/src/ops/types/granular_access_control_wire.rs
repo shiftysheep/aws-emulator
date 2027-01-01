@@ -25,7 +25,11 @@
 //! below declares a constraint), the `@http` chain (baked on only for an operation's input) and
 //! `@jsonName` (each member's wire name IS its Smithy member name).
 
-use super::DataTableAccessControlConfiguration;
+// The module is DECLARED from `src/ops/types_local/mod.rs` — a model update rewrites the
+// `@generated` `types/mod.rs` listing only the modules the generator rendered, which drops a
+// hand-written module's `mod` line — so the shape this one targets is reached by its own path
+// rather than through `super`, which is that declaring module.
+use crate::ops::types::DataTableAccessControlConfiguration;
 
 /// The granular access control configuration of a security profile: which data tables the
 /// profile reaches ([`DataTableAccessControlConfiguration`], the member the model declares) and

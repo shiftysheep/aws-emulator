@@ -83,7 +83,7 @@ enum Scope {
 }
 
 /// A key-policy statement denying `actions` to `principal` on `resource`.
-fn deny_to(principal: &str, actions: Value, resource: &str) -> Value {
+pub(crate) fn deny_to(principal: &str, actions: Value, resource: &str) -> Value {
     json!({
         "Effect": "Deny",
         "Principal": {"AWS": principal},
@@ -96,7 +96,7 @@ fn deny_to(principal: &str, actions: Value, resource: &str) -> Value {
 fn explicit_deny(principal: &str, action: &str, resource: &str) -> String {
     format!(
         "User: {principal} is not authorized to perform: {action} on resource: {resource} \
-         with an explicit deny in a resource-based policy."
+         with an explicit deny in a resource-based policy"
     )
 }
 

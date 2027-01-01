@@ -11,8 +11,8 @@
 //! * a scaling-policy page is capped at TEN whatever page size the request asks for, so a
 //!   target carrying eleven policies answers ten of them plus the token that resumes after the
 //!   tenth;
-//! * a scheduled-action page the caller's own `MaxResults` truncated ENDS the listing: the
-//!   token marks the service's own cap being reached, not the caller's page size.
+//! * a page the caller's own `MaxResults` truncated ENDS the listing, whichever listing it is:
+//!   the token marks the service's own page size being reached, not the caller's page size.
 //!
 //! The rows span each rule rather than one page size: every published bound of the documented
 //! range, one past each of them, and page sizes below, at and above the stored count.
@@ -39,6 +39,14 @@ const POLICY_PAGE_CAP: usize = 10;
 /// How many scheduled actions the page-token rows store: fewer than any cap, so every page
 /// they are read at is one the CALLER's page size truncated.
 const ACTION_COUNT: usize = 4;
+
+/// The dimension the activity rows move: a second capacity property of the same table, so the
+/// activities they record belong to a target of their own.
+const ACTIVITY_DIMENSION: &str = "dynamodb:table:WriteCapacityUnits";
+
+/// How many scaling activities the page-token rows record — fewer than any cap, for the reason
+/// [`ACTION_COUNT`] is.
+const ACTIVITY_COUNT: usize = 4;
 
 /// Put `POLICY_COUNT` step-scaling policies on one target and answer its identity.
 async fn target_with_policies(emulator: &Emulator) -> Value {
@@ -81,6 +89,23 @@ async fn target_with_scheduled_actions(emulator: &Emulator) -> Value {
     target
 }
 
+/// Raise one target's floor `ACTIVITY_COUNT` times — one capacity movement, and so one
+/// scaling activity, each — and answer its identity.
+async fn target_with_activities(emulator: &Emulator) -> Value {
+    let target = emulator.given_target(ACTIVITY_DIMENSION, 1, 20).await;
+    for floor in 2..=(ACTIVITY_COUNT + 1) {
+        let mut request = target.clone();
+        request["MinCapacity"] = json!(floor);
+        let (status, body) = emulator.call("RegisterScalableTarget", request).await;
+        assert_eq!(
+            status, 200,
+            "case \"floor {floor}\": expected RegisterScalableTarget to answer 200, got {status} \
+             {body:?}"
+        );
+    }
+    target
+}
+
 /// The `(items, NextToken)` one listing call answers.
 async fn page(emulator: &Emulator, operation: &str, request: Value, member: &str) -> (Vec<Value>, Option<String>) {
     let (status, body) = emulator.call(operation, request.clone()).await;
@@ -106,17 +131,24 @@ async fn a_scaling_policy_page_is_capped_at_ten_whatever_page_size_is_asked_for(
         "ScalableDimension": target["ScalableDimension"],
     });
 
-    // (case, the `MaxResults` the request names, how many policies the page carries)
-    let rows: &[(&str, Option<i64>, usize)] = &[
-        ("no page size at all", None, POLICY_PAGE_CAP),
-        ("the documented maximum", Some(50), POLICY_PAGE_CAP),
-        ("one past the documented maximum", Some(51), POLICY_PAGE_CAP),
-        ("exactly the stored count", Some(11), POLICY_PAGE_CAP),
-        ("the cap itself", Some(10), POLICY_PAGE_CAP),
-        ("a page size below the cap", Some(3), 3),
-        ("the documented minimum", Some(1), 1),
+    // (case, the `MaxResults` the request names, how many policies the page carries, whether a
+    // `NextToken` resumes it — which only the SERVICE's own page size being reached hands out)
+    let rows: &[(&str, Option<i64>, usize, bool)] = &[
+        ("no page size at all", None, POLICY_PAGE_CAP, true),
+        ("the documented maximum", Some(50), POLICY_PAGE_CAP, true),
+        (
+            "one past the documented maximum",
+            Some(51),
+            POLICY_PAGE_CAP,
+            true,
+        ),
+        ("exactly the stored count", Some(11), POLICY_PAGE_CAP, true),
+        ("the cap itself", Some(10), POLICY_PAGE_CAP, true),
+        ("a page size below the cap", Some(3), 3, false),
+        ("the documented minimum", Some(1), 1, false),
+        ("one below the documented minimum", Some(0), 0, false),
     ];
-    for (case, max_results, expected) in rows {
+    for (case, max_results, expected, resumed) in rows {
         let mut request = listing.clone();
         if let Some(size) = max_results {
             request["MaxResults"] = json!(size);
@@ -127,9 +159,10 @@ async fn a_scaling_policy_page_is_capped_at_ten_whatever_page_size_is_asked_for(
             *expected,
             "case {case:?}: expected {expected} policies on the page, got {policies:?}"
         );
-        assert!(
+        assert_eq!(
             token.is_some(),
-            "case {case:?}: expected a NextToken while policies remain beyond the page"
+            *resumed,
+            "case {case:?}: expected a NextToken: {resumed}, got {token:?}"
         );
     }
 
@@ -169,64 +202,81 @@ async fn a_scaling_policy_page_is_capped_at_ten_whatever_page_size_is_asked_for(
 }
 
 #[tokio::test]
-async fn a_scheduled_action_page_the_caller_truncated_ends_the_listing() {
+async fn a_page_the_caller_truncated_ends_the_listing() {
     let emulator = Emulator::empty();
-    let target = target_with_scheduled_actions(&emulator).await;
-    let listing = json!({
-        "ServiceNamespace": target["ServiceNamespace"],
-        "ResourceId": target["ResourceId"],
-        "ScalableDimension": target["ScalableDimension"],
-    });
+    let actions = target_with_scheduled_actions(&emulator).await;
+    let activities = target_with_activities(&emulator).await;
+    let filter = |target: &Value| {
+        json!({
+            "ServiceNamespace": target["ServiceNamespace"],
+            "ResourceId": target["ResourceId"],
+            "ScalableDimension": target["ScalableDimension"],
+        })
+    };
 
-    // (case, the `MaxResults` the request names, how many actions the page carries)
-    let rows: &[(&str, Option<i64>, usize)] = &[
-        ("no page size at all", None, ACTION_COUNT),
-        ("the documented minimum", Some(1), 1),
-        ("a page size below the stored count", Some(3), 3),
-        ("exactly the stored count", Some(4), ACTION_COUNT),
-        ("the documented maximum", Some(50), ACTION_COUNT),
-        ("one past the documented maximum", Some(51), ACTION_COUNT),
-        ("one below the documented minimum", Some(0), 0),
-    ];
-    for (case, max_results, expected) in rows {
-        let mut request = listing.clone();
-        if let Some(size) = max_results {
-            request["MaxResults"] = json!(size);
-        }
-        let (actions, token) = page(
-            &emulator,
+    // One row per listing whose stored set fits inside the service's own page: the operation,
+    // the member its page carries, the filter that selects that set, and how many items it
+    // holds.
+    let listings: &[(&str, &str, Value, usize)] = &[
+        (
             "DescribeScheduledActions",
-            request,
             "ScheduledActions",
-        )
-        .await;
-        assert_eq!(
-            actions.len(),
-            *expected,
-            "case {case:?}: expected {expected} scheduled actions, got {actions:?}"
-        );
-        assert!(
-            token.is_none(),
-            "case {case:?}: expected no NextToken on a page the caller's own page size cut, \
-             got {token:?}"
-        );
-        let mut names: Vec<String> = actions
-            .iter()
-            .map(|action| {
-                action["ScheduledActionName"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string()
-            })
-            .collect();
-        let served = names.clone();
-        names.sort();
-        names.dedup();
-        assert_eq!(
-            names.len(),
-            served.len(),
-            "case {case:?}: expected each action once on the page, got {served:?}"
-        );
+            filter(&actions),
+            ACTION_COUNT,
+        ),
+        (
+            "DescribeScalingActivities",
+            "ScalingActivities",
+            filter(&activities),
+            ACTIVITY_COUNT,
+        ),
+    ];
+
+    for (operation, member, listing, stored) in listings {
+        // (case, the `MaxResults` the request names) — every published bound of the documented
+        // range, one past each, and page sizes below, at and above the stored count.
+        let rows: &[(&str, Option<i64>)] = &[
+            ("no page size at all", None),
+            ("the documented minimum", Some(1)),
+            ("a page size below the stored count", Some(3)),
+            ("exactly the stored count", Some(*stored as i64)),
+            ("the documented maximum", Some(50)),
+            ("one past the documented maximum", Some(51)),
+            ("one below the documented minimum", Some(0)),
+        ];
+        for (case, max_results) in rows {
+            let case = format!("{operation} at {case}");
+            let mut request = listing.clone();
+            if let Some(size) = max_results {
+                request["MaxResults"] = json!(size);
+            }
+            let (items, token) = page(&emulator, operation, request, member).await;
+            // The page is the smaller of the page size asked for and the stored set.
+            let expected = max_results
+                .map_or(*stored, |size| (size.max(0) as usize).min(*stored));
+            assert_eq!(
+                items.len(),
+                expected,
+                "case {case:?}: expected {expected} items on the page, got {items:?}"
+            );
+            assert!(
+                token.is_none(),
+                "case {case:?}: expected no NextToken on a page the caller's own page size cut, \
+                 got {token:?}"
+            );
+            let mut identities: Vec<String> = items
+                .iter()
+                .map(|item| item.to_string())
+                .collect();
+            let served = identities.clone();
+            identities.sort();
+            identities.dedup();
+            assert_eq!(
+                identities.len(),
+                served.len(),
+                "case {case:?}: expected each item once on the page, got {served:?}"
+            );
+        }
     }
 }
 

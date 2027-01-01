@@ -57,6 +57,19 @@ pub const BULK_OPERATION_FAILURE_REQUEST_CANCELLED: &str = "RequestCancelled";
 pub const BULK_OPERATION_CANCELLED_MESSAGE: &str =
     "The bulk operation was stopped by a CancelBulkOperation request";
 
+/// The `FailureCode` a bulk operation reports when its INPUT defeated the run: "a code that
+/// identifies why the bulk operation failed or was cancelled" (`$FailureCode`), and what
+/// defeated this one is an input object the service could not read at all — the validation
+/// error class, which is the same class the wire reports a request's own invalid input under.
+///
+/// It belongs to a failure at the OBJECT's level and not at a record's: a record the service
+/// could not process is counted by `FailedItemCount` and leaves the run
+/// [`BULK_OPERATION_STATUS_COMPLETED_WITH_ERRORS`] — "the bulk operation finished, but
+/// DynamoDB couldn't process at least one input item" — while an object nothing could be read
+/// out of is a source the run never read, which is
+/// [`BULK_OPERATION_STATUS_FAILED`] with this code beside it.
+pub const BULK_OPERATION_FAILURE_INPUT_VALIDATION: &str = "ValidationException";
+
 /// The resource type a bulk operation's ARN names, which is the one type a member that
 /// addresses a bulk operation accepts ([`new_bulk_operation_arn`] mints it, and
 /// [`check_bulk_operation_arn`] is what admits it).

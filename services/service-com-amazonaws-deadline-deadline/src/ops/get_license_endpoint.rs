@@ -148,8 +148,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The Region this request was signed for, which is the Region the endpoint's own ARN
-        // names and the Region label of the VPC-endpoint DNS name it is reported at
-        // (`crate::state::request_region`, the reading every Region-stamped answer of
+        // names (`crate::state::request_region`, the reading every Region-stamped answer of
         // this service makes). Read before the store's guard is taken, because it is a
         // question about the request rather than about the store.
         let region = crate::state::request_region(ctx.parts());
@@ -181,14 +180,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: endpoint.status.clone(),
             status_message: endpoint.status_message(),
             vpc_id: Some(endpoint.vpc_id.clone()),
-            // The DNS name this endpoint is announced at: the name of the interface VPC
-            // endpoint its licence plane is served through, in the Region this call was
-            // signed for and in a zone this emulator answers for
+            // The DNS name this endpoint is announced at: the address this emulator is
+            // reached at, carrying the port its listener answers on, because the licence
+            // plane of every endpoint of this deployment is served at that one socket
             // (`crate::state::license_endpoint_dns_name`).
             dns_name: Some(crate::state::license_endpoint_dns_name(
                 ctx.endpoint().as_str(),
-                &endpoint.license_endpoint_id,
-                &region,
             )),
             subnet_ids: Some(endpoint.subnet_ids.clone()),
             security_group_ids: Some(endpoint.security_group_ids.clone()),

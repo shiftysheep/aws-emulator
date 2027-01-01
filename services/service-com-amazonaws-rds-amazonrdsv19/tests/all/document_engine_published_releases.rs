@@ -45,17 +45,19 @@ const ENGINE: &str = "docdb";
 ///
 /// Source: the members the document control plane's own report declares
 /// (`smithy_query(query="shape", shape="DBEngineVersion")` against
-/// `services/service-com-amazonaws-docdb-amazonrdsv19/smithy-model`) less the two of them the
+/// `services/service-com-amazonaws-docdb-amazonrdsv19/smithy-model`) less the ONE of them the
 /// door renders for no release of this engine — the engine-wide description, a release of this
-/// engine being described by its version description alone, and the Serverless v2 limits, which
-/// no release of it differs in — and the elements the one door renders on every engine-version
-/// record beside the modelled ones: the line the release belongs to, the release within that
-/// line, whether the door still offers it, and the per-version capability set.
+/// engine being described by its version description alone — and the elements the one door
+/// renders on every engine-version record beside the modelled ones: the line the release
+/// belongs to, the release within that line, whether the door still offers it, and the
+/// per-version capability set. The Serverless v2 limits ARE rendered: the capacity window a
+/// serverless cluster of this engine scales in is the engine's own, published on every release
+/// it carries.
 ///
 /// It is the record ONE door publishes, so it is the same set from both views: the Amazon RDS
 /// view, which an SDK document client reaches because it signs `rds`, adds no member of its own
 /// model to it (`describe_db_engine_versions::record_is_the_document_control_planes`).
-const PUBLISHED_RECORD_ELEMENTS: [&str; 22] = [
+const PUBLISHED_RECORD_ELEMENTS: [&str; 23] = [
     "DBEngineVersionDescription",
     "DBParameterGroupFamily",
     "Engine",
@@ -63,6 +65,7 @@ const PUBLISHED_RECORD_ELEMENTS: [&str; 22] = [
     "ExportableLogTypes",
     "MajorEngineVersion",
     "MinorEngineVersion",
+    "ServerlessV2FeaturesSupport",
     "Status",
     "SupportedCACertificateIdentifiers",
     "SupportsBabelfish",

@@ -233,21 +233,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // in the condition context; a request that passes tags also performs this service's
         // tagging action, so a caller that may import a key but may not tag one is refused and
         // nothing is stored.
+        //
+        // A REFUSAL names the resource the request itself addressed — the key its key material
+        // names as the wrapping key, the certificate authority or the private half of the
+        // agreement ([`addressed_key_resource`]) — rather than the collection the decision was
+        // taken over, which is a pattern and not the subject of the call.
         let tags = input.tags.clone().unwrap_or_default();
-        let resource =
+        let judged =
             crate::service::authorization::every_key_resource(&crate::state::request_region(
                 ctx.parts(),
             ));
-        crate::service::authorization::authorize_tagging(
+        let addressed = addressed_key_resource(&input.key_material);
+        let reported = addressed.unwrap_or(judged.as_str());
+        crate::service::authorization::authorize_tagging_reported_as(
             &*self.engine,
             ctx,
             Self::NAME,
-            &resource,
+            &judged,
+            reported,
             &tags,
         )
         .map_err(ImportKeyErrorModeled::AccessDeniedException)?;
-        crate::service::authorization::authorize_tag_on_create(&*self.engine, ctx, &resource, &tags)
-            .map_err(ImportKeyErrorModeled::AccessDeniedException)?;
+        crate::service::authorization::authorize_tag_on_create_reported_as(
+            &*self.engine,
+            ctx,
+            &judged,
+            reported,
+            &tags,
+        )
+        .map_err(ImportKeyErrorModeled::AccessDeniedException)?;
         // Every modelled constraint on this input has already been refused by the
         // centralized walk: the key material union carrying exactly one mechanism,
         // each mechanism's own required members, the length and pattern of every
@@ -348,6 +362,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
+/// The resource THIS request addressed, as a refusal of this service names it: the
+/// `<type>/<id>` resource portion of the key identifier the request's own key material
+/// carries ([`crate::service::authorization::reported_key_resource`]).
+///
+/// Which member that is, is the mechanism's: the key that unwraps a TR-31 key block or a key
+/// cryptogram is its `WrappingKeyIdentifier`, the trust anchor a certificate is admitted
+/// under is its `CertificateAuthorityPublicKeyIdentifier`, and an ECDH import names the
+/// private half of the agreement as its `PrivateKeyIdentifier`
+/// (`smithy_query(query="shape",shape="ImportKeyMaterial")` and the member shapes it names,
+/// each typed `KeyArnOrKeyAliasType`).
+///
+/// `None` for the two mechanisms whose material names no key of this account at all: a root
+/// certificate public key is the trust anchor itself, and an RSA key cryptogram names the
+/// wrapping key through the import token `GetParametersForImport` handed out rather than by
+/// identifier.
+fn addressed_key_resource(material: &ImportKeyMaterial) -> Option<&str> {
+    let identifier = match material {
+        ImportKeyMaterial::Tr31KeyBlock(request) => Some(&request.wrapping_key_identifier),
+        ImportKeyMaterial::As2805KeyCryptogram(request) => {
+            Some(&request.wrapping_key_identifier)
+        }
+        ImportKeyMaterial::TrustedCertificatePublicKey(request) => {
+            Some(&request.certificate_authority_public_key_identifier)
+        }
+        ImportKeyMaterial::Tr34KeyBlock(request) => {
+            Some(&request.certificate_authority_public_key_identifier)
+        }
+        ImportKeyMaterial::DiffieHellmanTr31KeyBlock(request) => {
+            Some(&request.private_key_identifier)
+        }
+        ImportKeyMaterial::RootCertificatePublicKey(_)
+        | ImportKeyMaterial::KeyCryptogram(_) => None,
+    }?;
+    Some(crate::service::authorization::reported_key_resource(
+        identifier,
+    ))
+}
+
 /// One refused import, as this operation's modelled error.
 ///
 /// An identifier that names no key this store holds is the modelled
@@ -388,4 +440,134 @@ fn internal(why: &str) -> ImportKeyError {
         message: Some(why.to_string()),
     })
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    //! Which resource this operation's refusals NAME. That the refusals themselves are the
+    //! right ones, over this service's wire, is `tests/all/import_key.rs` and the
+    //! `identity_authorization` module of `tests/all/resource_policy.rs`.
+
+    use super::{addressed_key_resource, ImportKeyMaterial};
+    use crate::ops::types::{
+        DiffieHellmanDerivationData, ImportAs2805KeyCryptogram, ImportDiffieHellmanTr31KeyBlock,
+        ImportKeyCryptogram, ImportTr31KeyBlock, ImportTr34KeyBlock, RootCertificatePublicKey,
+        TrustedCertificatePublicKey,
+    };
+
+    /// The Region the identifiers below are built in, which the modelled `KeyArn` pattern
+    /// admits.
+    const REGION: &str = "us-west-2";
+
+    /// A `Tr31WrappedKeyBlock`-shaped value: the modelled member is 56..9984 characters of
+    /// `[0-9a-zA-Z]`, so this is a value a request can carry at all.
+    fn wrapped_block() -> String {
+        format!("D0144D0AB00E0000{}", "FEDCBA9876543210".repeat(8))
+    }
+
+    /// A key ARN of the form the model admits, naming the key `id`.
+    fn key_arn(id: &str) -> String {
+        format!(
+            "arn:aws:payment-cryptography:{REGION}:{}:key/{id}",
+            ::engine::emulator_account_id()
+        )
+    }
+
+    /// RULE, over every mechanism the key-material union declares: the resource a refusal of
+    /// this operation names is the `<type>/<id>` resource portion of the key identifier the
+    /// request's OWN material carries, whichever member of whichever mechanism carries it —
+    /// and nothing for the two mechanisms whose material names no key of the account.
+    #[test]
+    fn the_resource_named_is_the_one_the_requests_material_addresses() {
+        let arn = key_arn("abcdefghij123456");
+        let alias_arn = format!(
+            "arn:aws:payment-cryptography:{REGION}:{}:alias/wrap-1",
+            ::engine::emulator_account_id()
+        );
+        // (case, the material the request carried, the resource a refusal names)
+        let rows: Vec<(&str, ImportKeyMaterial, Option<&str>)> = vec![
+            (
+                "a TR-31 key block under a wrapping key named by ARN",
+                ImportKeyMaterial::Tr31KeyBlock(ImportTr31KeyBlock {
+                    wrapping_key_identifier: arn.clone(),
+                    wrapped_key_block: wrapped_block(),
+                }),
+                Some("key/abcdefghij123456"),
+            ),
+            (
+                "a TR-31 key block under a wrapping key named by alias ARN",
+                ImportKeyMaterial::Tr31KeyBlock(ImportTr31KeyBlock {
+                    wrapping_key_identifier: alias_arn.clone(),
+                    wrapped_key_block: wrapped_block(),
+                }),
+                Some("alias/wrap-1"),
+            ),
+            (
+                "a TR-31 key block under a wrapping key named by bare alias",
+                ImportKeyMaterial::Tr31KeyBlock(ImportTr31KeyBlock {
+                    wrapping_key_identifier: "alias/wrap-1".to_string(),
+                    wrapped_key_block: wrapped_block(),
+                }),
+                Some("alias/wrap-1"),
+            ),
+            (
+                "an AS 2805 key cryptogram under a wrapping key",
+                ImportKeyMaterial::As2805KeyCryptogram(ImportAs2805KeyCryptogram {
+                    wrapping_key_identifier: arn.clone(),
+                    ..ImportAs2805KeyCryptogram::default()
+                }),
+                Some("key/abcdefghij123456"),
+            ),
+            (
+                "a trusted certificate under its certificate authority",
+                ImportKeyMaterial::TrustedCertificatePublicKey(TrustedCertificatePublicKey {
+                    certificate_authority_public_key_identifier: arn.clone(),
+                    ..TrustedCertificatePublicKey::default()
+                }),
+                Some("key/abcdefghij123456"),
+            ),
+            (
+                "a TR-34 key block under its certificate authority",
+                ImportKeyMaterial::Tr34KeyBlock(ImportTr34KeyBlock {
+                    certificate_authority_public_key_identifier: arn.clone(),
+                    ..ImportTr34KeyBlock::default()
+                }),
+                Some("key/abcdefghij123456"),
+            ),
+            (
+                "an ECDH key block under the private half of the agreement",
+                ImportKeyMaterial::DiffieHellmanTr31KeyBlock(ImportDiffieHellmanTr31KeyBlock {
+                    private_key_identifier: arn.clone(),
+                    certificate_authority_public_key_identifier: arn.clone(),
+                    public_key_certificate: String::new(),
+                    derive_key_algorithm: String::new(),
+                    key_derivation_function: String::new(),
+                    key_derivation_hash_algorithm: String::new(),
+                    derivation_data: DiffieHellmanDerivationData::SharedInformation(
+                        "0011".to_string(),
+                    ),
+                    wrapped_key_block: wrapped_block(),
+                }),
+                Some("key/abcdefghij123456"),
+            ),
+            (
+                "a root certificate public key, which names no key of the account",
+                ImportKeyMaterial::RootCertificatePublicKey(RootCertificatePublicKey::default()),
+                None,
+            ),
+            (
+                "an RSA key cryptogram, which names its wrapping key by import token",
+                ImportKeyMaterial::KeyCryptogram(ImportKeyCryptogram::default()),
+                None,
+            ),
+        ];
+        for (case, material, expected) in &rows {
+            let named = addressed_key_resource(material);
+            assert_eq!(
+                named, *expected,
+                "case {case:?}: expected the refusal to name {expected:?}, got {named:?}"
+            );
+        }
+    }
+
 }

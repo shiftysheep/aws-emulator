@@ -7,11 +7,11 @@
 //! scope names a Region publishing none never reached ECR Public there at all, so every
 //! operation is answered with the service-common `UnsupportedCommandException` (HTTP 400)
 //! naming the operation the caller invoked and the Region such a caller is directed to.
-//! Second, the actions AWS performs at the PRIMARY front door alone
+//! Second, the one action AWS performs at the PRIMARY front door alone
 //! (`state::REGION_SCOPED_OPERATIONS`, `state::API_REGION`) — the registry-catalog write that
-//! rebrands the account's single public registry for the whole gallery, and the legs of one
-//! push (open, append, close, manifest) — are refused at the
-//! other published front door too, while every other action is served there. Third, that
+//! rebrands the account's single public registry for the whole gallery — is refused at the
+//! other published front door too, while every other action, every leg of an image push
+//! included, is served there. Third, that
 //! refusal comes BEFORE the registry, the repository, the upload or anything else the request
 //! names is resolved, so the body is the same whether or not what the request names exists,
 //! and nothing is created, read or changed by a call so refused.
@@ -97,17 +97,12 @@ pub(crate) fn served_region_spellings() -> Vec<String> {
 pub(crate) const REGION_SCOPED_OPERATION: &str = "PutRegistryCatalogData";
 
 /// Every action this API performs at the PRIMARY front door alone, named here rather than
-/// read back out of the service: the account-global registry-catalog write, and the four
-/// legs of an image push — the open, the append, the close and the manifest — which are
-/// performed where the push is. Every other action, the layer-availability report included,
-/// is performed at either front door this API publishes.
-pub(crate) const PRIMARY_FRONT_DOOR_ONLY: &[&str] = &[
-    REGION_SCOPED_OPERATION,
-    "InitiateLayerUpload",
-    "UploadLayerPart",
-    "CompleteLayerUpload",
-    "PutImage",
-];
+/// read back out of the service: the account-global registry-catalog write, which rebrands
+/// the account's one public registry for the whole gallery rather than acting on anything
+/// regional. Every other action — the repository lifecycle, the policy and catalog legs, the
+/// authorization token, the reads, and every leg of an image push — is performed at either
+/// front door this API publishes.
+pub(crate) const PRIMARY_FRONT_DOOR_ONLY: &[&str] = &[REGION_SCOPED_OPERATION];
 
 /// Whether `operation` is one of [`PRIMARY_FRONT_DOOR_ONLY`]. A Region name is compared
 /// without ASCII case, and so is the action's own name.
@@ -467,8 +462,8 @@ async fn a_request_that_names_no_region_has_nothing_to_be_refused_for() {
     // asserted here against the check the Region admission calls.
     //
     // (case, the `Authorization` header to send, whether the account-global write is
-    // refused, whether a part upload is refused — the two answer alike at the other published
-    // front door, which performs neither the push nor the account-global write)
+    // refused, whether a part upload is refused — the two answer DIFFERENTLY at the other
+    // published front door, which performs the push but not the account-global write)
     let rows: Vec<(&str, Option<&str>, bool, bool)> = vec![
         ("no Authorization header at all", None, false, false),
         (
@@ -487,7 +482,7 @@ async fn a_request_that_names_no_region_has_nothing_to_be_refused_for() {
                  SignedHeaders=host, Signature=00",
             ),
             true,
-            true,
+            false,
         ),
         (
             "a credential scope for a Region this API publishes no front door in",
@@ -512,10 +507,11 @@ async fn a_request_that_names_no_region_has_nothing_to_be_refused_for() {
         ),
     ];
 
-    // The gate is asserted over two operations, because the rule answers them the same way at
-    // the other published front door and for different reasons: the account-global write,
-    // performed at the primary front door alone, and the layer part upload, a leg of a push,
-    // which is performed there alone too — both against a scope that names no Region at all.
+    // The gate is asserted over two operations, because the rule answers them differently at
+    // the other published front door: the account-global write, performed at the primary
+    // front door alone, and the layer part upload, a leg of a push, which is performed at
+    // either front door — both against a scope that names no Region at all, and against one
+    // that names a Region publishing no front door, where both are refused.
     for (case, authorization, write_refused, upload_refused) in rows {
         let mut builder = http::Request::builder().method("POST").uri("/");
         if let Some(authorization) = authorization {
@@ -1450,24 +1446,26 @@ fn push_legs(repository: &str, upload_id: &str, bytes: &[u8]) -> Vec<(&'static s
 }
 
 /// RULE: ECR Public performs the legs of an image PUSH — the open, the append, the close and
-/// the manifest — at its PRIMARY front door alone, so a caller signed for the other Region
-/// this API publishes an endpoint in is answered `UnsupportedCommandException` naming the
-/// operation it invoked and the Region it is directed to, before the registry, the repository
-/// or the upload it names is resolved; the reads and the repository lifecycle are served at
-/// that front door, and the push the primary front door is serving is left exactly as it
-/// stood.
+/// the manifest — at every Region where it publishes a front door of this API, so a caller
+/// whose credential scope names a published Region is served every leg of its push, and each
+/// leg's own modelled refusals, at the same front door that serves that caller's repository
+/// lifecycle and reads; only a caller whose Region publishes no front door at all is answered
+/// `UnsupportedCommandException`, naming the operation it invoked and the Region it is
+/// directed to, before the registry, the repository or the upload it names is resolved.
 ///
 /// The rows span every leg of the push, crossed with a repository and an upload that really
-/// exist and ones that exist nowhere, in every letter case a Region name can arrive in — and
-/// the control, which keeps the rule from being satisfied by refusing everything there, is
-/// the actions that front door does perform plus the same push completing at the primary one.
+/// exist and ones that exist nowhere, over Regions from several partitions that publish no
+/// front door, in every letter case a Region name can arrive in — and the control, which
+/// keeps the rule from being satisfied by refusing the push everywhere, is one whole push
+/// per spelling of each published Region, opened, fed, closed and published on that one
+/// credential scope.
 #[tokio::test]
-async fn every_leg_of_a_push_is_refused_at_the_other_published_front_door() {
+async fn every_leg_of_a_push_is_performed_at_every_front_door_this_api_publishes() {
     let router = service();
     let repository = "push-region-held";
     let layer = part_bytes(9, 3);
 
-    // The push the primary front door is serving while the rows below are refused.
+    // The push a published front door is serving while the rows below are refused.
     ok(
         &router,
         "CreateRepository",
@@ -1487,11 +1485,8 @@ async fn every_leg_of_a_push_is_refused_at_the_other_published_front_door() {
         .unwrap_or_else(|| panic!("an opened upload carries an uploadId, got {opened}"))
         .to_string();
 
-    for front_door in ENDPOINT_REGIONS
-        .iter()
-        .filter(|region| !region.eq_ignore_ascii_case(API_REGION))
-    {
-        for (spelling, region) in region_spellings(front_door).into_iter().enumerate() {
+    for front_door in UNSERVED_REGIONS {
+        for region in region_spellings(front_door) {
             let region = region.as_str();
             // Each leg against what EXISTS and against what exists nowhere: the answer is the
             // same either way, because the Region decides before anything is resolved.
@@ -1535,32 +1530,11 @@ async fn every_leg_of_a_push_is_refused_at_the_other_published_front_door() {
                     );
                 }
             }
-
-            // The CONTROL at that same front door: the reads and the repository lifecycle ARE
-            // performed there, so the refusals above are about the push and not the Region.
-            for (operation, body) in [
-                ("DescribeRepositories", json!({})),
-                ("DescribeImages", json!({ "repositoryName": repository })),
-                (
-                    "CreateRepository",
-                    json!({
-                        "repositoryName": format!("push-region-made-{spelling}"),
-                    }),
-                ),
-            ] {
-                let case = format!("{operation} signed for {region}");
-                let (status, parsed) = call_signed_for(&router, operation, body, region).await;
-                assert_eq!(
-                    status, 200,
-                    "case {case:?}: expected the action this front door performs to answer \
-                     200, got {status} with {parsed}"
-                );
-            }
         }
     }
 
-    // Nothing above appended to the upload or published an image: the push still completes at
-    // the front door that performs it.
+    // Nothing above appended to the upload or published an image: the push still completes
+    // at the front door it was opened at.
     let last_byte = i64::try_from(layer.len()).expect("a part length fits in a long") - 1;
     let (status, appended) = upload_part_from(
         &router,
@@ -1574,8 +1548,8 @@ async fn every_leg_of_a_push_is_refused_at_the_other_published_front_door() {
     .await;
     assert_eq!(
         status, 200,
-        "case \"the part the refused calls did not append\": expected the append at the \
-         primary front door to be served, got {status} with {appended}"
+        "case \"the part the refused calls did not append\": expected the append at a \
+         published front door to be served, got {status} with {appended}"
     );
     assert_eq!(
         appended["lastByteReceived"].as_i64(),
@@ -1612,4 +1586,203 @@ async fn every_leg_of_a_push_is_refused_at_the_other_published_front_door() {
         "case \"the manifest at the front door that performs it\": expected the pushed image \
          to name this registry, got {pushed}"
     );
+
+    // The CONTROL, which keeps the rule from being satisfied by refusing the push
+    // everywhere: ONE WHOLE PUSH on each spelling of each Region this API publishes a front
+    // door in, opened, fed, closed and published on that one credential scope, with the
+    // legs' own modelled refusals reachable there and the pushed image readable back.
+    for (index, region) in served_region_spellings().into_iter().enumerate() {
+        let region = region.as_str();
+        let repository = format!("push-door-{index}");
+        let bytes = part_bytes(7 + index, index);
+        let case = format!("a push signed for {region}");
+
+        ok_from(
+            &router,
+            region,
+            "CreateRepository",
+            json!({ "repositoryName": repository }),
+            &case,
+        )
+        .await;
+
+        // A part naming an upload this repository never had reaches the UPLOAD's own refusal
+        // here, not a Region one.
+        let unknown_case = format!("{case}, an upload id this repository never had");
+        let (status, parsed) =
+            upload_part_from(&router, region, &repository, UPLOAD_ID, 0, 0, &[7u8]).await;
+        assert_eq!(
+            status, 400,
+            "case {unknown_case:?}: expected the unknown-upload refusal's 400, got {status} \
+             with {parsed}"
+        );
+        let wire_type = parsed["__type"].as_str().unwrap_or_default().to_string();
+        assert!(
+            wire_type.ends_with("UploadNotFoundException"),
+            "case {unknown_case:?}: expected UploadNotFoundException, got {wire_type:?} with \
+             {parsed}"
+        );
+
+        // And a manifest that is not a JSON document at all reaches the model's document
+        // refusal here, naming the member at fault.
+        let manifest_case = format!("{case}, a manifest that is not JSON");
+        let (status, parsed) = call_signed_for(
+            &router,
+            "PutImage",
+            json!({
+                "repositoryName": repository,
+                "imageManifest": "{not-valid-json-at-all",
+                "imageTag": "broken",
+            }),
+            region,
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {manifest_case:?}: expected the document refusal's 400, got {status} with \
+             {parsed}"
+        );
+        let wire_type = parsed["__type"].as_str().unwrap_or_default().to_string();
+        assert!(
+            wire_type.ends_with("InvalidParameterException"),
+            "case {manifest_case:?}: expected InvalidParameterException, got {wire_type:?} \
+             with {parsed}"
+        );
+        let expected =
+            "Invalid parameter at 'ImageManifest' failed to satisfy constraint: 'Invalid JSON \
+             syntax'";
+        let message = parsed["message"].as_str().unwrap_or_default();
+        assert_eq!(
+            message, expected,
+            "case {manifest_case:?}: expected {expected:?}, got {message:?}"
+        );
+
+        // The push itself: the open answers an upload id of the modelled form and a part
+        // size no smaller than the modelled floor.
+        let opened = ok_from(
+            &router,
+            region,
+            "InitiateLayerUpload",
+            json!({ "repositoryName": repository }),
+            &case,
+        )
+        .await;
+        let upload_id = opened["uploadId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: an opened upload carries an uploadId, got {opened}"))
+            .to_string();
+        assert!(
+            is_a_modelled_upload_id(&upload_id),
+            "case {case:?}: expected an uploadId of the modelled form, got {upload_id:?}"
+        );
+        assert!(
+            opened["partSize"].as_i64().is_none_or(|size| size >= 0),
+            "case {case:?}: expected a partSize no smaller than the modelled floor, got \
+             {opened}"
+        );
+
+        let last_byte = i64::try_from(bytes.len()).expect("a part length fits in a long") - 1;
+        let (status, appended) =
+            upload_part_from(&router, region, &repository, &upload_id, 0, last_byte, &bytes).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the append to be served at this front door, got {status} \
+             with {appended}"
+        );
+        assert_eq!(
+            appended["lastByteReceived"].as_i64(),
+            Some(last_byte),
+            "case {case:?}: expected lastByteReceived {last_byte}, got {appended}"
+        );
+
+        let digest = layer_digest(&bytes);
+        let completed = ok_from(
+            &router,
+            region,
+            "CompleteLayerUpload",
+            json!({
+                "repositoryName": repository,
+                "uploadId": upload_id,
+                "layerDigests": [digest.clone()],
+            }),
+            &case,
+        )
+        .await;
+        assert_eq!(
+            completed["layerDigest"].as_str(),
+            Some(digest.as_str()),
+            "case {case:?}: expected the completed layer's own digest, got {completed}"
+        );
+
+        let pushed = ok_from(
+            &router,
+            region,
+            "PutImage",
+            json!({
+                "repositoryName": repository,
+                "imageManifest": push_manifest(&digest, bytes.len()),
+                "imageTag": "v1",
+            }),
+            &case,
+        )
+        .await;
+        let manifest_digest = pushed["image"]["imageId"]["imageDigest"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: a pushed image carries a digest, got {pushed}"))
+            .to_string();
+
+        // Read back through the registry's own reader, on the same credential scope: the
+        // manifest this push published is in the repository it named.
+        let described = ok_from(
+            &router,
+            region,
+            "DescribeImages",
+            json!({ "repositoryName": repository }),
+            &case,
+        )
+        .await;
+        assert_eq!(
+            described["imageDetails"][0]["imageDigest"].as_str(),
+            Some(manifest_digest.as_str()),
+            "case {case:?}: expected the pushed manifest's digest, got {described}"
+        );
+        let tags: Vec<&str> = described["imageDetails"][0]["imageTags"]
+            .as_array()
+            .map(|tags| tags.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        assert!(
+            tags.contains(&"v1"),
+            "case {case:?}: expected the tag the push named, got {tags:?} in {described}"
+        );
+        let report = ok_from(
+            &router,
+            region,
+            "BatchCheckLayerAvailability",
+            json!({ "repositoryName": repository, "layerDigests": [digest] }),
+            &case,
+        )
+        .await;
+        assert_eq!(
+            report["layers"][0]["layerAvailability"].as_str(),
+            Some("AVAILABLE"),
+            "case {case:?}: expected the pushed layer to be AVAILABLE, got {report}"
+        );
+    }
+}
+
+/// Whether `candidate` has the layout the model gives `UploadId`
+/// (`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`,
+/// `smithy_query(query="shape", shape="UploadId")`).
+fn is_a_modelled_upload_id(candidate: &str) -> bool {
+    /// How many hex digits each dash-separated group of an upload id holds.
+    const GROUPS: &[usize] = &[8, 4, 4, 4, 12];
+
+    let groups: Vec<&str> = candidate.split('-').collect();
+    groups.len() == GROUPS.len()
+        && groups
+            .iter()
+            .zip(GROUPS)
+            .all(|(group, length)| {
+                group.len() == *length && group.chars().all(|digit| digit.is_ascii_hexdigit())
+            })
 }

@@ -26,6 +26,12 @@
 //! that layer answers with (`super::without_rejected_enum_values`): the voice a member
 //! takes is not derivable from the model, so a member whose sentence this service is not
 //! known to state is left as the layer states it rather than given an invented one.
+//!
+//! The sentence answers every value the member does not admit, not only a value outside the
+//! declared set: a member the shape REQUIRES that the request carried as nothing at all is a
+//! value that member does not admit either, so it is refused with the same sentence rather
+//! than with the validating layer's absent-member clause ([`words`] is what the layer in front
+//! asks before stating one).
 
 use aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 use smithy_server_runtime::Refused;
@@ -224,16 +230,19 @@ const WORDED: &[Worded] = &[
     },
 ];
 
-/// AppSync's own refusal for the first of `violations` that is a value outside an
-/// enumerated value set at a member this service words itself, for a request that named
-/// `operation`.
+/// AppSync's own refusal for the first of `violations` that is a value a member this service
+/// words itself does not admit, for a request that named `operation`.
 ///
-/// `None` when no violation is such a member's value set, which leaves every other refusal
+/// Two classes are such a value: one outside the member's enumerated value set, and one the
+/// request did not carry at all for a member the shape requires — neither is a value the
+/// member admits, and AppSync states the same sentence for both.
+///
+/// `None` when no violation is such a member's, which leaves every other refusal
 /// — a value set this service words no sentence for among them — to the wordings the rest
 /// of the service states.
 pub(super) fn stated(operation: Option<&str>, violations: &[Violation]) -> Option<Refused> {
     violations.iter().find_map(|violation| {
-        if !matches!(violation.kind, ViolationKind::EnumValue(_)) {
+        if !states_the_sentence(&violation.kind) {
             return None;
         }
         let worded = WORDED
@@ -244,6 +253,29 @@ pub(super) fn stated(operation: Option<&str>, violations: &[Violation]) -> Optio
             message: worded.sentence.to_string(),
         })
     })
+}
+
+/// Whether this service words `violation` itself: the member whose path it names is in the
+/// table above, on the operation the request named, and the class it broke is one this
+/// sentence answers.
+///
+/// What the layer in FRONT of these sentences asks before stating its own clause for a member
+/// the request did not carry (`super::absent_member_refusal`): such a member is refused in
+/// this service's own voice where it has one, so the two layers cannot both answer.
+pub(super) fn words(operation: Option<&str>, violation: &Violation) -> bool {
+    states_the_sentence(&violation.kind)
+        && WORDED
+            .iter()
+            .any(|worded| worded.path == violation.path && worded.covers(operation))
+}
+
+/// Whether a violation of `kind` is one of these sentences': a value outside the member's
+/// enumerated value set, or no value at all where the shape requires one.
+fn states_the_sentence(kind: &ViolationKind) -> bool {
+    matches!(
+        kind,
+        ViolationKind::EnumValue(_) | ViolationKind::MissingRequiredMember
+    )
 }
 
 #[cfg(test)]
@@ -282,15 +314,15 @@ mod tests {
         }
     }
 
-    /// RULE's edge: the table answers for the member's value SET only, and only on the
+    /// RULE's edge: the table answers for the member's own values only, and only on the
     /// operations that word it — another class at the same member, and another operation
     /// where the sentence is one operation's own, are left to the rest of the service.
     #[test]
-    fn only_a_worded_members_value_set_takes_a_sentence() {
+    fn only_a_worded_members_value_takes_a_sentence() {
         let other_class = vec![Violation {
             path: "metricsConfig".to_string(),
-            kind: ViolationKind::MissingRequiredMember,
-            value: None,
+            kind: ViolationKind::MaxLength(8),
+            value: Some("NOT_A_STATE".to_string()),
             sensitive: false,
         }];
         for (case, operation, violations) in [
@@ -325,6 +357,52 @@ mod tests {
                 "case {case:?}: expected no sentence of this table's, got {refused:?}"
             );
         }
+    }
+
+    /// RULE: a member the request carried NO value for, where the shape requires one, is a
+    /// value that member does not admit, so it takes the same sentence — over every worded
+    /// member, and reported as this service's own refusal rather than as the absent-member
+    /// clause of the layer in front.
+    #[test]
+    fn a_worded_member_with_no_value_takes_the_same_sentence() {
+        for worded in WORDED {
+            let operation = worded.operations.first().copied();
+            let absent = Violation {
+                path: worded.path.to_string(),
+                kind: ViolationKind::MissingRequiredMember,
+                value: None,
+                sensitive: false,
+            };
+            let violations = vec![absent.clone()];
+            let refused = stated(operation, &violations);
+            assert_eq!(
+                refused,
+                Some(Refused {
+                    code: super::super::BAD_REQUEST_CODE.to_string(),
+                    message: worded.sentence.to_string(),
+                }),
+                "case {:?} on {operation:?}: expected the member's own sentence for a member \
+                 carried with no value, got {refused:?}",
+                worded.path
+            );
+            assert!(
+                words(operation, &absent),
+                "case {:?} on {operation:?}: the layer in front must leave this member to \
+                 this service's own sentence",
+                worded.path
+            );
+        }
+
+        let elsewhere = Violation {
+            path: "authenticationType".to_string(),
+            kind: ViolationKind::MissingRequiredMember,
+            value: None,
+            sensitive: false,
+        };
+        assert!(
+            !words(Some("CreateGraphqlApi"), &elsewhere),
+            "a member no sentence is stated for stays with the layer in front"
+        );
     }
 
     /// RULE: one member can take two sentences, one per operation, so the table is keyed by

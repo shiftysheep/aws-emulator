@@ -76,10 +76,6 @@ use crate::websocket_transport_data_plane::dial_loopback;
 const FORBIDDEN: u16 = 403;
 const MISSING_TOKEN_MESSAGE: &str = "Missing Authentication Token";
 
-/// The sentence it words a refusal of a credential that WAS presented and did not admit the
-/// call — the class the authorization table below earns, told apart from the one above.
-const FORBIDDEN_MESSAGE: &str = "Forbidden";
-
 /// The status and sentence a handshake this step LET THROUGH earns: see the module docs.
 const LET_THROUGH: u16 = 500;
 const LET_THROUGH_MESSAGE: &str = "Internal server error";
@@ -612,8 +608,9 @@ fn given_principal(
 /// RULE: a credential the `$connect` route's caller presented that AUTHENTICATED is then
 /// AUTHORIZED — `execute-api:Invoke` on that route's own `execute-api` ARN, for the principal
 /// it speaks for — so a principal this account holds whose policies do not reach this route is
-/// refused `403` `{"message":"Forbidden"}`, with nothing the route fronts reached, while one
-/// whose policies do reach it is past this step. Both addressings of the api answer alike.
+/// refused `403` carrying the SENTENCE IAM words that failure in, with nothing the route
+/// fronts reached, while one whose policies do reach it is past this step. Both addressings of
+/// the api answer alike.
 #[tokio::test]
 async fn an_aws_iam_connect_route_authorizes_the_principal_its_credential_speaks_for() {
     /// One row: the identity policy the handshake's principal carries, and the answer the
@@ -625,7 +622,10 @@ async fn an_aws_iam_connect_route_authorizes_the_principal_its_credential_speaks
         /// The statements of its inline policy as a function of the api the row deployed, and
         /// `None` for a principal carrying no policy at all.
         statements: Option<fn(&str) -> Value>,
-        expected: (u16, &'static str),
+        /// Whether the grant REACHES the `$connect` route: a row it reaches is past this step
+        /// ([`LET_THROUGH`]), and one it does not is refused with the IAM sentence
+        /// ([`refusal_sentence`]).
+        reaches_the_route: bool,
     }
     // The rows differ along what the rule generalises over: WHICH resource form the grant names
     // (this route's own ARN, every route of the api through a wildcard, another route of the
@@ -642,7 +642,7 @@ async fn an_aws_iam_connect_route_authorizes_the_principal_its_credential_speaks
                     "Resource": route_arn(api_id, "$connect"),
                 }])
             }),
-            expected: (LET_THROUGH, LET_THROUGH_MESSAGE),
+            reaches_the_route: true,
         },
         Row {
             case: "an Allow naming every route of the api",
@@ -658,7 +658,7 @@ async fn an_aws_iam_connect_route_authorizes_the_principal_its_credential_speaks
                     ),
                 }])
             }),
-            expected: (LET_THROUGH, LET_THROUGH_MESSAGE),
+            reaches_the_route: true,
         },
         Row {
             case: "an Allow naming another route of the same api",
@@ -671,7 +671,7 @@ async fn an_aws_iam_connect_route_authorizes_the_principal_its_credential_speaks
                     "Resource": route_arn(api_id, "$default"),
                 }])
             }),
-            expected: (FORBIDDEN, FORBIDDEN_MESSAGE),
+            reaches_the_route: false,
         },
         Row {
             case: "an Allow of another action of this service on this route",
@@ -684,19 +684,18 @@ async fn an_aws_iam_connect_route_authorizes_the_principal_its_credential_speaks
                     "Resource": route_arn(api_id, "$connect"),
                 }])
             }),
-            expected: (FORBIDDEN, FORBIDDEN_MESSAGE),
+            reaches_the_route: false,
         },
         Row {
             case: "a principal carrying no policy at all",
             user: "connect-allowed-nothing",
             access_key_id: "AKIAEXAMPLECONNECTNON",
             statements: None,
-            expected: (FORBIDDEN, FORBIDDEN_MESSAGE),
+            reaches_the_route: false,
         },
     ];
 
     for row in rows {
-        let (status, sentence) = row.expected;
         let case = row.case;
         let (emulator, engine) = emulator_with_engine();
         let served = deploy(&emulator, case, Connect::Declaring("AWS_IAM")).await;
@@ -707,14 +706,19 @@ async fn an_aws_iam_connect_route_authorizes_the_principal_its_credential_speaks
             row.access_key_id,
             row.statements.map(|statements| statements(&api_id)),
         );
+        let (status, sentence) = if row.reaches_the_route {
+            (LET_THROUGH, LET_THROUGH_MESSAGE.to_string())
+        } else {
+            (FORBIDDEN, refusal_sentence(row.user, &api_id))
+        };
         let credential = presenting(row.access_key_id);
         let fields: &[(&str, &str)] = &[("authorization", credential.as_str())];
 
         // This emulator's SERVICE endpoint, which serves a handshake under a request context.
         let answer = at_the_service_endpoint(&emulator, &served, fields, "").await;
         assert_eq!(
-            (answer.status, message(&answer).as_str()),
-            (status, sentence),
+            (answer.status, message(&answer)),
+            (status, sentence.clone()),
             "case {case:?}: expected the service endpoint to answer {status} {sentence:?}, got {}",
             answer.summary()
         );
@@ -722,12 +726,36 @@ async fn an_aws_iam_connect_route_authorizes_the_principal_its_credential_speaks
         // it was opened with, so one credential decides the same thing at either address.
         let answered = at_the_socket(case, &served, fields, "").await;
         assert_eq!(
-            (answered.status, answered.message().as_deref()),
-            (status, Some(sentence)),
+            (answered.status, answered.message()),
+            (status, Some(sentence.clone())),
             "case {case:?}: expected the announced socket to answer {status} {sentence:?} as the \
              service endpoint does, got {} with body {:?}",
             answered.status,
             answered.body
         );
     }
+}
+
+/// The sentence an `execute-api` endpoint refuses a handshake IAM does not allow to invoke the
+/// `$connect` route with: the principal that signed, the action it asked for, the route's own
+/// `execute-api` ARN as the endpoint REPORTS it — account masked down to the last four digits,
+/// since a refusal does not hand the whole account id to the caller it refused — and the
+/// clause naming which of IAM's rules withheld the grant. No row of the table states a `Deny`,
+/// so every refusal rests on IAM's default deny.
+fn refusal_sentence(user_name: &str, api_id: &str) -> String {
+    format!(
+        "User: arn:aws:iam::{account}:user/{user_name} is not authorized to perform: \
+         {INVOKE_ACTION} on resource: \
+         arn:aws:execute-api:{REGION}:{masked}:{api_id}/{STAGE}/$connect because no \
+         identity-based policy allows the {INVOKE_ACTION} action",
+        account = ::engine::emulator_account_id(),
+        masked = reported_account(),
+    )
+}
+
+/// The account field as a refusal REPORTS it: every digit but the last four replaced by `*`.
+fn reported_account() -> String {
+    let account = ::engine::emulator_account_id();
+    let masked = account.len().saturating_sub(4);
+    format!("{}{}", "*".repeat(masked), &account[masked..])
 }

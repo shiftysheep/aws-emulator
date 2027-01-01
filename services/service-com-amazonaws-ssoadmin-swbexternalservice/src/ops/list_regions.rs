@@ -169,15 +169,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Regions it walks, since a `RegionName` only distinguishes rows within one
         // instance.
         let scope = crate::state::cursor_regions(&input.instance_arn);
-        let after =
-            crate::state::cursor_after(&scope, input.next_token.as_deref()).map_err(|message| {
-                ListRegionsErrorModeled::ValidationException(ValidationException {
-                    message: Some(message.to_string()),
-                    // The model's `ValidationExceptionReason` enum carries only KMS key
-                    // states, none of which a rejected pagination token is.
-                    reason: None,
-                })
-            })?;
 
         let ordered: Vec<(String, RegionMetadata)> = {
             let mut store = state.lock();
@@ -234,6 +225,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             rows.sort_by(|left, right| left.0.cmp(&right.0));
             rows
         };
+
+        // The cursor is read only once the enumeration it belongs to is known to be SERVED:
+        // a `NextToken` is a position WITHIN this enumeration, so the resolution above is
+        // what answers a request whose instance this account holds none of, whatever the
+        // token says, and a caller that re-mints its cursor still learns why it was refused.
+        let after =
+            crate::state::cursor_after(&scope, input.next_token.as_deref()).map_err(|message| {
+                ListRegionsErrorModeled::ValidationException(ValidationException {
+                    message: Some(message.to_string()),
+                    // The model's `ValidationExceptionReason` enum carries only KMS key
+                    // states, none of which a rejected pagination token is.
+                    reason: None,
+                })
+            })?;
 
         let (regions, next_token) =
             crate::state::page(&scope, ordered, after.as_deref(), input.max_results);

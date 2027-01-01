@@ -13,8 +13,8 @@
 use serde_json::{json, Value};
 
 use crate::harness::{
-    call, create_profile, error_code, error_message, field_constraint, emulator, uri_label,
-    APPCONFIG_EXTENSION, CACHE_EXTENSION, PARAMETERS_EXTENSION, SECRETS_EXTENSION,
+    call, create_profile, error_code, error_message, field_constraint, semantic_error, emulator,
+    uri_label, APPCONFIG_EXTENSION, CACHE_EXTENSION, PARAMETERS_EXTENSION, SECRETS_EXTENSION,
 };
 
 /// Every release the seeded catalog publishes, per extension, NEWEST FIRST.
@@ -23,10 +23,11 @@ use crate::harness::{
 /// case asserts against a stated expectation rather than against whatever the service
 /// answered. `aws:secretsmanager` is the row that pins the NUMERIC ordering: `1.10.1` is a
 /// later release than `1.2.0`, which a text comparison gets backwards. `community:localcache`
-/// is the row published in ONE release, and in a `0.x` version at that.
+/// is a row published in ONE release, and in a `0.x` version at that, and
+/// `aws:parameterstore` is published in one release too.
 const HISTORY: &[(&str, &[&str])] = &[
     (APPCONFIG_EXTENSION, &["2.0.0", "1.3.0", "1.0.0"]),
-    (PARAMETERS_EXTENSION, &["2.1.0", "1.0.0"]),
+    (PARAMETERS_EXTENSION, &["1.0.0"]),
     (SECRETS_EXTENSION, &["2.0.0", "1.10.1", "1.2.0", "1.0.0"]),
     (CACHE_EXTENSION, &["0.9.0"]),
 ];
@@ -368,7 +369,8 @@ async fn an_extension_the_catalog_does_not_publish_lists_no_versions() {
 
 /// A continuation token names a position in ONE sequence, so a token this listing did not
 /// issue for THIS extension under THIS selector is refused with the modelled
-/// `ValidationException` naming `nextToken` — never served as some other page.
+/// `ValidationException` whose `semanticError` names the token as CORRUPTED — never served
+/// as some other page.
 #[tokio::test]
 async fn a_next_token_of_another_sequence_is_refused() {
     let router = emulator();
@@ -421,7 +423,7 @@ async fn a_next_token_of_another_sequence_is_refused() {
         ),
         (
             "a version, spelled as the caller sees it".to_string(),
-            "1_2_0".to_string(),
+            "1_10_1".to_string(),
             Vec::new(),
         ),
         (
@@ -479,12 +481,12 @@ async fn a_next_token_of_another_sequence_is_refused() {
             json!("FIELD_VALIDATION_FAILED"),
             "case {case:?}: got {refused}"
         );
-        let (field, constraint) = field_constraint(&refused)
-            .unwrap_or_else(|| panic!("case {case:?}: no fieldConstraint in {refused}"));
-        assert_eq!(field, "nextToken", "case {case:?}: got {refused}");
-        assert!(
-            !constraint.is_empty(),
-            "case {case:?}: the refusal states the requirement, got {refused}"
+        let (problem, item) = semantic_error(&refused)
+            .unwrap_or_else(|| panic!("case {case:?}: no semanticError in {refused}"));
+        assert_eq!(
+            (problem.as_str(), item.as_str()),
+            ("CORRUPTED", "nextToken"),
+            "case {case:?}: got {refused}"
         );
         assert!(
             !refused.to_string().contains(&token),
@@ -562,7 +564,10 @@ async fn a_member_outside_its_modelled_bound_is_refused() {
             case: "a token outside the token alphabet",
             query: "nextToken=not%20a%20token",
             field: "nextToken",
-            constraint: "regexp(^[A-Za-z0-9_-]+$)",
+            // A token is DECODED rather than measured: a character its encoding does not
+            // write is named as that character class, not as the length bound the value may
+            // well satisfy.
+            constraint: "base64Character",
         },
     ] {
         let (status, refused) = call(

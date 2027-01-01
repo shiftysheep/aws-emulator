@@ -299,7 +299,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 domain.home_efs_file_system_creation = home_efs_file_system_creation;
             }
             if let Some(tag_propagation) = input.tag_propagation {
-                domain.tag_propagation = tag_propagation;
+                domain.tag_propagation = Some(tag_propagation);
             }
             // The change IS a change to the domain: SageMaker applies it to the domain's apps
             // and network after answering, so the domain reports `Updating` from here and owes

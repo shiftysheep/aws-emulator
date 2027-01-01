@@ -331,9 +331,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // records the boundary its own request carried — so a role is indistinguishable
         // whichever operation set its boundary.
         //
-        // The boundary is written to the account's OWN record of the role: a name that
-        // resolved only to a role a service keeps provisioned is service-linked, so it
-        // was already refused above and cannot reach here.
+        // The boundary is written to the account's OWN record of the role, which is the
+        // only record of a role there is; a role under the service-linked path was already
+        // refused above and cannot reach here.
         let Some(role) = store.roles.get_mut(&role_key) else {
             return Err(PutRolePermissionsBoundaryErrorModeled::NoSuchEntityException(
                 NoSuchEntityException {

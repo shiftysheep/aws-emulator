@@ -732,6 +732,22 @@ impl Substitution {
             .collect()
     }
 
+    /// A `ManagedLogs`, substituted member by member.
+    ///
+    /// The parametric monitoring configuration and the run's own one target the SAME
+    /// `ManagedLogs` shape, so what a template stores for it is already what a run takes
+    /// and nothing has to be relaxed or required when the run's configuration is assembled
+    /// from it. `encryptionKeyArn` targets `KmsKeyArn`, whose pattern admits a `${name}`
+    /// beside an ARN, so it is substituted; `allowAWSToRetainLogs` targets an enum, which
+    /// admits no reference — the walk over the template's own input refused anything but a
+    /// member of it — so it carries over as stored.
+    fn managed_logs(&mut self, managed: &ManagedLogs) -> ManagedLogs {
+        ManagedLogs {
+            allow_aws_to_retain_logs: managed.allow_aws_to_retain_logs.clone(),
+            encryption_key_arn: self.optional(managed.encryption_key_arn.as_ref()),
+        }
+    }
+
     /// A `JobDriver`, both of the drivers the model declares, substituted member by
     /// member.
     fn job_driver(&mut self, driver: &JobDriver) -> JobDriver {
@@ -790,7 +806,12 @@ impl Substitution {
                         .as_ref()
                         .map(|s3| ParametricS3MonitoringConfiguration {
                             log_uri: self.optional(s3.log_uri.as_ref()),
+                            encryption_key_arn: self.optional(s3.encryption_key_arn.as_ref()),
                         }),
+                    managed_logs: monitoring
+                        .managed_logs
+                        .as_ref()
+                        .map(|managed| self.managed_logs(managed)),
                 },
             ),
         }
@@ -835,15 +856,17 @@ fn run_configuration_overrides(
                             "monitoringConfiguration.s3MonitoringConfiguration.logUri",
                         )
                     })?,
-                    // The parametric shape carries no `encryptionKeyArn`, so a template
-                    // cannot store one and the run has none to report.
-                    encryption_key_arn: None,
+                    // Optional on the parametric shape and on the run's own one, so the
+                    // template's value carries over as stored, or stays absent.
+                    encryption_key_arn: s3.encryption_key_arn,
                 }),
             };
             Some(MonitoringConfiguration {
-                // Neither member exists on the parametric shape a template stores, so a
-                // templated run reports neither.
-                managed_logs: None,
+                // The one member the parametric shape and the run's own one target the
+                // same shape for, so the template's value carries straight over.
+                managed_logs: monitoring.managed_logs,
+                // `containerLogRotationConfiguration` has no parametric counterpart, so a
+                // template cannot store one and a templated run reports none.
                 container_log_rotation_configuration: None,
                 persistent_app_ui: monitoring.persistent_app_ui,
                 cloud_watch_monitoring_configuration,

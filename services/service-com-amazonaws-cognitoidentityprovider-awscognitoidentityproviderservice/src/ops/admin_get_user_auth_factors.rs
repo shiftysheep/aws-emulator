@@ -180,12 +180,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Request metadata only: the pool and the user this reports on are named in
-        // the body, and this operation is authorized by the caller's IAM credentials.
-        let _ = ctx;
+        // Request metadata only but for the Region it names, which decides whether the
+        // pool serves this read there at all: the pool and the user this reports on are
+        // named in the body, and this operation is authorized by the caller's IAM
+        // credentials.
+        let region = crate::state::named_request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_error());
         };
+        let now = ::std::time::SystemTime::now();
 
         // A read: this handler takes the lock to READ and writes nothing, so a later
         // caller sees exactly what it saw.
@@ -193,6 +196,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let pool = guard
             .pool(&input.user_pool_id)
             .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
+        // A Region holding only a SECONDARY replica of the pool does not serve this
+        // read: "the primary replica supports all end user and administrator
+        // operations", while "the secondary replica supports a limited set of end user
+        // and administrator operations. Generally, only administrator operations that
+        // set configurations specific to the replica … are supported"
+        // (`UserPoolReplicaType.Role` in this service's model) — and reporting which
+        // factors a user can authenticate with sets no configuration of the replica. The
+        // Region holding the primary replica serves it, and a Region the pool holds no
+        // replica in resolves no pool of this id at all, which the lookup above answers.
+        // Asked of the pool's Region role, as every other operation of this service that
+        // is served in some of a pool's Regions and not in others asks it
+        // ([`crate::state::UserPool::region_withholds_pool_write`]).
+        if pool.region_withholds_pool_write(region.as_deref(), now) {
+            return Err(operation_not_enabled_in_region());
+        }
         // "The value of this parameter is typically your user's username, but it can
         // be any of their alias attributes" (`Username`), which is the lookup every
         // administrative operation of this service resolves a user by.
@@ -212,6 +230,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
         })
     }
+}
+
+/// This operation's `OperationNotEnabledException` for a request addressed to a
+/// Region that holds only a SECONDARY replica of the pool, where this read is not
+/// served. Its message is the fixed text of this error class
+/// ([`crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE`]): it interpolates
+/// neither the Region nor the pool.
+fn operation_not_enabled_in_region() -> AdminGetUserAuthFactorsError {
+    AdminGetUserAuthFactorsErrorModeled::OperationNotEnabledException(
+        OperationNotEnabledException {
+            message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
+        },
+    )
+    .into()
 }
 
 /// This operation's `ResourceNotFoundException` for an absent user pool.

@@ -32,7 +32,9 @@
 //!   `@pattern` is reported as the expression a value must satisfy rather than as the
 //!   model's anchored string (see `constraint_clause` / `reported_pattern`), and a value
 //!   submitted as an element of a list of constrained strings is reported against the list
-//!   with that element's whole constraint set, an enumerated type's value set is
+//!   with that element's whole constraint set, whose `@pattern` clause quotes the
+//!   expression without the clause a look-around states (`element_constraints`), an
+//!   enumerated type's value set is
 //!   listed in the order the table it is held in is walked, over the order this service's
 //!   own set is built in (`enum_value_sets`), and the clauses of one refusal are stated in
 //!   the order the CONSTRAINT CLASS decides rather than the order the validating walk
@@ -55,7 +57,8 @@
 //! themselves (`already_exists_message` and friends), so every operation words the same
 //! refusal the same way instead of spelling its own — and the modelled constraints the
 //! request boundary cannot enforce (`check_tag_keys` / `check_tag_key_characters` /
-//! `check_tag_key_list` / `bucket_arn_violations` / `non_blank_violations`), so a handler
+//! `check_tag_key_list` / `bucket_arn_violations` / `prefix_violations` /
+//! `non_blank_violations`), so a handler
 //! judging one refuses in the words the boundary would have used, and a handler judging
 //! SEVERAL of them states every violation the request carries in ONE report
 //! (`check_constraints` over those readers), the way the boundary walk accumulates its own.
@@ -173,16 +176,128 @@ fn constraint_requirement(kind: &ViolationKind) -> Option<String> {
         ViolationKind::MaxValue(max) => {
             format!("Member must have value less than or equal to {max}")
         }
-        ViolationKind::Pattern(pattern) => format!(
-            "Member must satisfy regular expression pattern: {}",
-            reported_pattern(pattern)
-        ),
+        ViolationKind::Pattern(pattern) => pattern_requirement(&reported_pattern(pattern)),
         ViolationKind::EnumValue(allowed) => {
             format!("Member must satisfy enum value set: [{}]", allowed.join(", "))
         }
         ViolationKind::UniqueItems => "Member must have unique values".to_string(),
         _ => return None,
     })
+}
+
+/// The requirement clause one `@pattern` states, over the expression a refusal QUOTES for
+/// it — which is not quite the expression the model spells ([`reported_pattern`]) and not
+/// quite the one an element constraint set quotes ([`element_constraints`]). One sentence
+/// for the whole family, so the expression is the only part that differs between them.
+fn pattern_requirement(expression: &str) -> String {
+    format!("Member must satisfy regular expression pattern: {expression}")
+}
+
+/// Every requirement of an element constraint SET, worded as the clause about a named member
+/// of the same shape is — except for the expression a `@pattern` clause quotes, which drops
+/// the LOOK-AROUND the model spells it with.
+///
+/// A set states what the list ADMITS as a whole rather than the one clause an element failed,
+/// and a look-around is a clause about one part of the value — the namespace a key may not
+/// open with, the blankness a value may not be — so the set states the expression's own
+/// character description and leaves the look-around's clause out of it. The clause about a
+/// NAMED member keeps the look-around, because there the expression describes the single
+/// value that was rejected ([`reported_pattern`]). Which values are REFUSED is not decided
+/// here either way: the set is wording, and the look-around's clause is still enforced.
+fn element_constraints(kinds: &[ViolationKind]) -> Vec<String> {
+    kinds
+        .iter()
+        .filter_map(|kind| match kind {
+            ViolationKind::Pattern(pattern) => Some(pattern_requirement(&without_look_around(
+                &reported_pattern(pattern),
+            ))),
+            kind => constraint_requirement(kind),
+        })
+        .collect()
+}
+
+/// `expression` with every look-around group it carries removed, and nothing else changed —
+/// the rest of the expression is quoted exactly as it stands, anchors included.
+///
+/// A `(` that is escaped or inside a character class opens no group, and a group that is
+/// never closed is left alone: an expression this function cannot read is quoted as it
+/// stands rather than half-rewritten.
+fn without_look_around(expression: &str) -> String {
+    let mut kept = String::with_capacity(expression.len());
+    let mut rest = expression;
+    while let Some(start) = look_around_opener(rest) {
+        let Some(end) = group_end(&rest[start..]) else {
+            break;
+        };
+        kept.push_str(&rest[..start]);
+        rest = &rest[start + end..];
+    }
+    kept.push_str(rest);
+    kept
+}
+
+/// Where `expression`'s first look-around group opens — `(?=`, `(?!`, `(?<=` or `(?<!` —
+/// skipping a `(` that is escaped or inside a character class.
+fn look_around_opener(expression: &str) -> Option<usize> {
+    scan(expression, |index, character, in_class| {
+        (character == '(' && !in_class && opens_look_around(&expression[index..])).then_some(index)
+    })
+}
+
+/// Whether `expression` opens with a look-around group.
+fn opens_look_around(expression: &str) -> bool {
+    ["(?=", "(?!", "(?<=", "(?<!"]
+        .iter()
+        .any(|opener| expression.starts_with(opener))
+}
+
+/// How far past the `(` that opens `expression` its matching `)` sits, or `None` when the
+/// group is never closed. Nested groups are counted, and a `)` that is escaped or inside a
+/// character class closes nothing.
+fn group_end(expression: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    scan(expression, |index, character, in_class| {
+        if in_class {
+            return None;
+        }
+        match character {
+            '(' => {
+                depth += 1;
+                None
+            }
+            ')' => {
+                depth = depth.saturating_sub(1);
+                (depth == 0).then_some(index + character.len_utf8())
+            }
+            _ => None,
+        }
+    })
+}
+
+/// Walk `expression` as a regular expression is read — honouring escapes and character
+/// classes — and answer the first thing `found` reports for a character outside an escape.
+fn scan<T>(expression: &str, mut found: impl FnMut(usize, char, bool) -> Option<T>) -> Option<T> {
+    let mut in_class = false;
+    let mut escaped = false;
+    for (index, character) in expression.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match character {
+            '\\' => {
+                escaped = true;
+                continue;
+            }
+            '[' if !in_class => in_class = true,
+            ']' if in_class => in_class = false,
+            _ => {}
+        }
+        if let Some(answer) = found(index, character, in_class) {
+            return Some(answer);
+        }
+    }
+    None
 }
 
 /// The clause for a value submitted as an element of a list of constrained strings: the
@@ -227,8 +342,8 @@ fn element_clause(member: &str, constraints: &[String]) -> String {
 ///
 /// Every form describes exactly the values the constraint admits. A clause about an
 /// ELEMENT of a list states the element shape's whole constraint SET rather than the one
-/// clause that failed, and the expression is quoted there the same way
-/// ([`constraint_requirement`] words every clause of such a set).
+/// clause that failed, and quotes the expression this function reports LESS the clause a
+/// look-around states ([`element_constraints`]).
 fn reported_pattern(pattern: &str) -> String {
     let anchored_start = pattern.starts_with('^');
     let anchored_end = without_end_anchor(pattern).is_some();
@@ -308,30 +423,7 @@ fn without_end_anchor(pattern: &str) -> Option<&str> {
 /// `(` that is escaped or inside a character class is a literal parenthesis and opens no
 /// group.
 fn carries_look_around(expression: &str) -> bool {
-    let mut in_class = false;
-    let mut escaped = false;
-    for (index, character) in expression.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match character {
-            '\\' => escaped = true,
-            '[' if !in_class => in_class = true,
-            ']' if in_class => in_class = false,
-            '(' if !in_class => {
-                let group = &expression[index..];
-                if ["(?=", "(?!", "(?<=", "(?<!"]
-                    .iter()
-                    .any(|opener| group.starts_with(opener))
-                {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
+    look_around_opener(expression).is_some()
 }
 
 /// The branches of `expression`'s top-level alternation — the `|`s that are not inside a
@@ -441,14 +533,24 @@ where
 // ---------------------------------------------------------------------------------
 // The modelled constraints the request boundary cannot enforce
 //
-// The boundary's constraint walk compiles a `@pattern` with the linear-time `regex` crate
-// and reads a pattern it cannot compile as satisfied — so a value constrained by an
-// expression that engine refuses reaches a handler UNCHECKED. Three of this model's
-// expressions are such: two written with a LOOK-AHEAD (which a linear-time engine has no
-// form for) and one whose BOUNDED repetition over a character class the engine declines to
-// expand. A handler judges such a value itself, by the clause the engine cannot decide and
-// the same walk for the rest of the expression, and words the refusal with the renderer
-// above so it is the sentence the boundary would have stated for the same violation.
+// A `@pattern` admits a value only when the WHOLE value matches the expression, and in that
+// match a dot reaches no line terminator. The boundary's constraint walk decides one
+// otherwise, in two ways, and a value it admits for either reason reaches a handler
+// UNCHECKED:
+//
+// * it compiles the expression with the linear-time `regex` crate and reads one that engine
+//   cannot compile as satisfied. Three of this model's expressions are such: two written
+//   with a LOOK-AHEAD (which a linear-time engine has no form for) and one whose BOUNDED
+//   repetition over a character class the engine declines to expand.
+// * it decides the compiled expression by SEARCH rather than by whole-value match, so an
+//   expression left unanchored is satisfied by a value that matches it anywhere. The
+//   unanchored run of any character every custom Amazon S3 object-key prefix is constrained
+//   by is such: searched for, it is satisfied by every value, including one carrying a line
+//   terminator no dot reaches.
+//
+// A handler judges such a value itself, by the clause the engine cannot decide and the same
+// walk for the rest of the expression, and words the refusal with the renderer above so it
+// is the sentence the boundary would have stated for the same violation.
 // ---------------------------------------------------------------------------------
 
 /// The `@pattern` of `TagKey`, the shape every member that takes a tag key targets
@@ -712,18 +814,17 @@ pub(crate) fn check_tag_key_list(keys: &[String]) -> Result<(), String> {
 
 /// Every constraint the elements of a list of tag keys carry, in the order a refusal
 /// lists them: `TagKey`'s `@length(1..128)` and its `@pattern`
-/// (`smithy_query(query="shape", shape="TagKey")`). Each clause is worded exactly as the
-/// clause about a named member is, so the expression the set quotes is the one the model
-/// spells, look-ahead included.
+/// (`smithy_query(query="shape", shape="TagKey")`). Each clause is worded as an element
+/// constraint set words it ([`element_constraints`]), so the expression the set quotes is
+/// the character description of the modelled one with the clause its look-ahead states
+/// left out — the namespace that clause excludes is still enforced
+/// ([`admits_tag_key`]), it is simply no part of what the set says the list admits.
 fn tag_key_constraints() -> Vec<String> {
-    [
+    element_constraints(&[
         ViolationKind::MaxLength(TAG_KEY_MAX_LENGTH),
         ViolationKind::MinLength(TAG_KEY_MIN_LENGTH),
         ViolationKind::Pattern(TAG_KEY_PATTERN.to_string()),
-    ]
-    .iter()
-    .filter_map(constraint_requirement)
-    .collect()
+    ])
 }
 
 /// `TagKey`'s modelled `@length` bounds (`smithy_query(query="shape", shape="TagKey")`),
@@ -835,6 +936,52 @@ where
     I: IntoIterator<Item = (String, &'a str)>,
 {
     unadmitted_values(bucket_arns, BUCKET_ARN_PATTERN, admits_bucket_arn)
+}
+
+/// The `@pattern` of the shapes every custom Amazon S3 object-key prefix targets — `Prefix`
+/// and `ErrorOutputPrefix` (`smithy_query(query="shape", shape="Prefix,ErrorOutputPrefix")`).
+/// Held as the model spells it, because that expression is what a refusal reports.
+///
+/// It is an unanchored run of any character, which is the form the boundary's walk decides by
+/// SEARCH and therefore reads as satisfied by every value.
+const PREFIX_PATTERN: &str = ANY_CHARACTER_RUN;
+
+/// Whether [`PREFIX_PATTERN`] admits `prefix`: the WHOLE value is a run of any character,
+/// which is a run no line terminator belongs to.
+///
+/// A dot stands for any character of ONE line, so a value carrying a line terminator is not a
+/// run of them however long the run is — the expression is a whole-value match, and no part
+/// of this one reaches past the first terminator. The test needs no pattern engine at all:
+/// the expression constrains nothing else about the value.
+fn admits_prefix(prefix: &str) -> bool {
+    !prefix.chars().any(is_line_terminator)
+}
+
+/// Whether `character` ends a line, and so is a character no dot of an expression reaches:
+/// the line feed, the carriage return, the next-line control and the Unicode line and
+/// paragraph separators.
+fn is_line_terminator(character: char) -> bool {
+    matches!(
+        character,
+        '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
+/// Every custom Amazon S3 object-key prefix of a request that [`PREFIX_PATTERN`] does not
+/// admit, as the violation the boundary would have reported for it, each named at the dotted
+/// path it was submitted at.
+///
+/// Beside [`bucket_arn_violations`] for the same reason and in the same shape: these are
+/// modelled constraints the request boundary could not apply, not rules of this service's
+/// own, so one refusal states every violating value in the words that walk would have used.
+/// The handler states them, with every other constraint it judges itself, through
+/// [`check_constraints`] — and before any rule of the SERVICE's own is read, exactly as the
+/// boundary would have.
+pub(crate) fn prefix_violations<'a, I>(prefixes: I) -> Vec<Violation>
+where
+    I: IntoIterator<Item = (String, &'a str)>,
+{
+    unadmitted_values(prefixes, PREFIX_PATTERN, admits_prefix)
 }
 
 /// The `@pattern` of the shapes that admit any value EXCEPT a blank one — `HttpEndpointName`
@@ -1792,5 +1939,105 @@ mod tests {
             "case \"the served surface\": expected the {SERVED_OPERATIONS} operations this crate \
              has a handler for, got {served}"
         );
+    }
+
+    /// RULE: the expression an element constraint SET quotes is the reported expression less
+    /// the clause a look-around states, and nothing else of it moves — the anchors, the
+    /// character class and every other group stay exactly as the expression spells them.
+    ///
+    /// The rows span the forms this model and its neighbours spell: a look-ahead at the very
+    /// front behind an anchor, one about the value itself, one in the middle of an
+    /// expression, a look-BEHIND, several in one expression, a `(` that opens no group
+    /// because it is escaped or inside a character class, and an expression carrying none at
+    /// all — which comes back untouched.
+    #[test]
+    fn an_element_set_quotes_the_expression_without_its_look_around() {
+        for (case, expression, expected) in [
+            (
+                "a look-ahead behind the start anchor",
+                r"^(?!aws:)[\p{L}\p{Z}\p{N}_.:\/=+\-@%]*$",
+                r"^[\p{L}\p{Z}\p{N}_.:\/=+\-@%]*$",
+            ),
+            ("a look-ahead about the value itself", r"^(?!\s*$).+$", r"^.+$"),
+            (
+                "a look-ahead in the middle of an expression",
+                r"^arn:(?=aws)[a-z]+$",
+                r"^arn:[a-z]+$",
+            ),
+            (
+                "a look-behind",
+                r"^[A-Za-z0-9-]{1,63}(?<!-)\.$",
+                r"^[A-Za-z0-9-]{1,63}\.$",
+            ),
+            (
+                "two look-arounds in one expression",
+                r"^(?!-)[A-Za-z0-9-]+(?<!-)$",
+                r"^[A-Za-z0-9-]+$",
+            ),
+            (
+                "a nested group inside the look-ahead",
+                r"^(?!(a|b)c)[a-z]+$",
+                r"^[a-z]+$",
+            ),
+            (
+                "an escaped parenthesis, which opens no group",
+                r"^\(\?!x\)[a-z]+$",
+                r"^\(\?!x\)[a-z]+$",
+            ),
+            (
+                "a parenthesis inside a character class, which opens no group either",
+                r"^[(?!a-z]+$",
+                r"^[(?!a-z]+$",
+            ),
+            (
+                "an expression carrying no look-around at all",
+                r"^[a-zA-Z0-9_.-]+$",
+                r"^[a-zA-Z0-9_.-]+$",
+            ),
+            ("a run of any character", ".*", ".*"),
+        ] {
+            let actual = without_look_around(expression);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: a `@pattern` whose whole expression is a run of any character admits exactly the
+    /// values that carry no line terminator — the match is over the WHOLE value, and a dot
+    /// reaches no character that ends a line, wherever in the value it sits.
+    ///
+    /// The rows span the terminators (`\n`, `\r`, the next-line control and the Unicode line
+    /// and paragraph separators), where one sits, and the white space and Unicode a dot DOES
+    /// reach.
+    #[test]
+    fn a_run_of_any_character_admits_no_line_terminator() {
+        for (case, value, admitted) in [
+            ("the empty value", "", true),
+            ("plain text", "backup/records/", true),
+            ("a tab, which ends no line", "backup/\trecords/", true),
+            ("a vertical tab, which ends no line either", "a\u{000B}b", true),
+            ("text in another script", "生データ/", true),
+            ("a line feed in the middle", "backup/\nrecords/", false),
+            ("a line feed opening the value", "\nbackup/", false),
+            ("a line feed closing the value", "backup/\n", false),
+            ("a carriage return", "backup/\rrecords/", false),
+            ("the next-line control", "backup/\u{0085}records/", false),
+            ("the Unicode line separator", "backup/\u{2028}records/", false),
+            (
+                "the Unicode paragraph separator",
+                "backup/\u{2029}records/",
+                false,
+            ),
+            ("nothing but a terminator", "\n", false),
+        ] {
+            assert_eq!(
+                admits_prefix(value),
+                admitted,
+                "case {case:?}: expected {value:?} to be {}, it was not",
+                if admitted { "admitted" } else { "refused" }
+            );
+        }
     }
 }

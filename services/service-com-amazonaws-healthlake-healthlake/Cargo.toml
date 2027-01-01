@@ -44,6 +44,11 @@ aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", 
 # profile mapping from (`src/state/sample_data.rs`): the columns and the values the
 # mapping is inferred from come from a real CSV reader, not from matching on text.
 csv = "1.4"
+# Publishes this service's data store and FHIR job state changes onto the account's
+# default EventBridge bus (`src/state/lifecycle_events.rs`), over the in-process
+# callback into this same emulator: no network client feature is enabled, because the
+# transport is the emulator's own.
+aws-sdk-eventbridge = { version = "1", default-features = false }
 # Reads the mapping config a data transformation profile's content is written in
 # (`src/state/profile_transform.rs`): a YAML document, and — since YAML 1.2 is a
 # superset of JSON — the JSON rule files this service itself computes for a profile.
@@ -84,6 +89,11 @@ aws-smithy-eventstream = "0.60"
 # IAM's OWN `CreateRole` — so the trust policy the start resolves is the record IAM
 # really holds. DEV-ONLY: the shipped crate asks IAM over the in-process callback.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The lifecycle-event tests mount EventBridge beside this service on ONE engine, exactly
+# as the assembled router mounts them, so an event this service publishes is matched and
+# logged by that service's OWN `PutEvents`. DEV-ONLY: the shipped crate reaches
+# EventBridge over the in-process callback and names no other service's crate.
+service-com-amazonaws-eventbridge-awsevents = { workspace = true }
 
 [lints]
 workspace = true

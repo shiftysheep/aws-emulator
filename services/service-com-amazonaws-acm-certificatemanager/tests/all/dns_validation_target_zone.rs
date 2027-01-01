@@ -361,9 +361,9 @@ async fn an_acme_prevalidation_publishes_its_target_in_the_validation_zone() {
 
 /// RULE, read through the operation a client polls for the state of its validations: the
 /// target a client publishes is ONE target in the zone this service answers challenges
-/// from, whether the client reads it off the challenge of the configuration ACM is validating
-/// the name under or off the certificate's own detail — the challenge never names a target of
-/// its own, and a configuration that has only been requested names no target at all.
+/// from, whether the client reads it off the challenge of either configuration the summary
+/// reports or off the certificate's own detail — the challenge never names a target of
+/// its own.
 #[tokio::test]
 async fn a_listed_challenge_carries_the_same_target_as_the_detail() {
     let (router, engine) = router_with_engine();
@@ -444,10 +444,9 @@ async fn a_listed_challenge_carries_the_same_target_as_the_detail() {
     }
 }
 
-/// Assert one summary's DNS challenge arm is named, and — for a configuration that is
-/// `in_effect` — that the target it carries is the very one the certificate's detail reports,
-/// never a second target of its own. A configuration that has only been REQUESTED reports that
-/// arm with no record at all, which is what the `in_effect` false rows assert.
+/// Assert one summary's DNS challenge arm is named, and that the target it carries is the very
+/// one the certificate's detail reports, never a second target of its own — on the configuration
+/// in effect once there is one, and on the asked-for one from the first read.
 fn assert_listed_challenge(domain: &str, summary: &Value, target: &str, in_effect: bool) {
     let member = if in_effect {
         "ActiveValidationConfiguration"
@@ -460,14 +459,6 @@ fn assert_listed_challenge(domain: &str, summary: &Value, target: &str, in_effec
         "case {domain}: the listed challenge names DNS validation under {member}, got {summary}"
     );
     let listed = challenge["ResourceRecord"]["Value"].as_str();
-    if !in_effect {
-        assert_eq!(
-            listed, None,
-            "case {domain}: the configuration has only been requested, so its arm reports no \
-             record, got {summary}"
-        );
-        return;
-    }
     assert_eq!(
         listed,
         Some(target),

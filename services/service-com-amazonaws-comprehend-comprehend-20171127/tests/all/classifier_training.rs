@@ -553,6 +553,9 @@ async fn a_training_the_emulator_cannot_carry_out_ends_in_error_with_the_reason(
             "native documents whose text extraction is Amazon Textract's work",
             "native-documents",
             json!({
+                // A native document model names the labelled CSV beside the documents it
+                // labels, so this configuration is the one such a create carries.
+                "S3Uri": format!("s3://{BUCKET}/labels.csv"),
                 "Documents": { "S3Uri": format!("s3://{BUCKET}/natives/") },
             }),
             &["Textract", "no classifier was trained"],

@@ -617,6 +617,20 @@ async fn a_software_token_setup_session_of_a_deleted_user_reports_the_user_that_
         .unwrap_or_else(|| panic!("case {case:?}: the association carries its session: {associated}"))
         .to_string();
 
+    // A second sign-in of the same user, whose own `MFA_SETUP` session nothing has
+    // used: the first one was consumed by the association it authorized, which hands
+    // the setup forward on a session of its own.
+    let spare_sign_in_session = challenge_session(
+        &emulator,
+        Surface::SelfService,
+        &fixture,
+        ENROLLED_USERNAME,
+        GOOD_PASSWORD,
+        "MFA_SETUP",
+        case,
+    )
+    .await;
+
     ok(
         &emulator,
         "AdminDeleteUser",
@@ -650,7 +664,7 @@ async fn a_software_token_setup_session_of_a_deleted_user_reports_the_user_that_
     let (status, payload) = dispatch(
         &emulator,
         "AssociateSoftwareToken",
-        &json!({ "Session": &sign_in_session }),
+        &json!({ "Session": &spare_sign_in_session }),
         false,
     )
     .await;

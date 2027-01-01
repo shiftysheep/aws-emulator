@@ -6,6 +6,9 @@
 //! instance's record on the group, records that the agent pinged back, and answers with
 //! the orchestration decision stored for that group: `shouldProfile` is the group's
 //! `agentOrchestrationConfig.profilingEnabled`.
+//! The caller is decided FIRST, against the resource-based policy of the group the request
+//! addresses (`crate::service::authorization`): a principal no document in force authorizes
+//! for that group is refused and nothing is recorded.
 //!
 //! ## Shape of an operation
 //!
@@ -198,12 +201,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ConfigureAgentErrorModeled::InternalServerException(InternalServerException {
                 message: "the profiling-group store is unavailable".to_string(),
             })
         })?;
+
+        // WHO may orchestrate this group's agents is decided first, against the policy of the
+        // group the request addresses: the same action group that grants an agent its posting
+        // permission grants this one, and a group's policy is a document about THAT group, so
+        // a principal no document in force authorizes for it is refused before anything is
+        // read or recorded (`crate::service::authorization`).
+        if let Some(refused) =
+            crate::service::authorization::refused::<_, ConfigureAgentErrorModeled>(
+                &*self.engine,
+                ctx,
+                Self::NAME,
+                &input.profiling_group_name,
+            )
+        {
+            return Err(refused);
+        }
 
         let mut guard = state.lock();
         let group = guard

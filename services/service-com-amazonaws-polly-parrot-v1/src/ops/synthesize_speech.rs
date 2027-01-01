@@ -209,6 +209,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::service::authorization as authz;
+
 // The synthesiser's parts. Each declaration carries an explicit `#[path]`: `ops/mod.rs`
 // reaches this file through `include!`, so a bare `mod x;` here resolves against
 // `src/ops/` rather than against this file's own directory — the same reason the
@@ -1080,6 +1082,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // THE AUTHORIZATION GATE, taken before the request is judged and before any state is
+        // read or any audio is rendered. Synthesis APPLIES the lexicons the request names, so
+        // the action is authorized once per named lexicon (and on the resource-less form when
+        // it names none): a request naming a lexicon the caller may not use is refused
+        // whichever other lexicons it names beside it.
+        authz::authorize_each_lexicon(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            input.lexicon_names.as_deref().unwrap_or_default(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::access_denied)?;
         let output_format = input.output_format.as_str();
         // The accepted domain of `LanguageCode` is the service's own and is wider than
         // the model's enum, so the member is judged here rather than by the boundary walk

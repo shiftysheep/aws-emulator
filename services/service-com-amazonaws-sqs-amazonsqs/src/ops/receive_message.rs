@@ -609,6 +609,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let visibility_timeout = input
                     .visibility_timeout
                     .map_or_else(|| queue.integer(sqs::VISIBILITY_TIMEOUT), i64::from);
+                // The parameters this call ASKED FOR, as it supplied them: what a retry under
+                // an attempt id has to reproduce for the call to be "the same action"
+                // ([`sqs::receive_attempt_retry_refused`]).
+                let asked_for = sqs::ReceiveParameters {
+                    max_messages: input.max_number_of_messages,
+                    visibility_timeout: input.visibility_timeout,
+                };
                 let wait = sqs::seconds(input.wait_time_seconds.map_or_else(
                     || queue.integer(sqs::RECEIVE_MESSAGE_WAIT_TIME_SECONDS),
                     i64::from,
@@ -643,6 +650,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .cloned()
                         .map(|attempt| (given, attempt))
                 }) {
+                    // The retry replays the batch only while it is still the receive's own:
+                    // the same action, and the batch still held by the hold that receive
+                    // took. Past either, the token names a receive this call is not a retry
+                    // of — a value for the receive request's deduplication id that no longer
+                    // acts on anything — which is what this refusal states, in the template
+                    // Amazon SQS answers a refused parameter with.
+                    if sqs::receive_attempt_retry_refused(&attempt, asked_for, now) {
+                        return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                            sqs::invalid_parameter_message(
+                                attempt_id,
+                                sqs::RECEIVE_REQUEST_DEDUPLICATION_ID_PARAMETER,
+                                &sqs::receive_attempt_id_invalid_reason(),
+                            ),
+                        ));
+                    }
                     // The retry is served only "if none of the messages have been
                     // modified (deleted or had their visibility changes)". The refusal
                     // carries the sender fault Amazon SQS answers a refused parameter
@@ -692,6 +714,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         attempt_id.clone(),
                         sqs::ReceiveAttempt {
                             served_at: attempt.served_at,
+                            // The retry reproduced them, which is what let it be served.
+                            asked_for,
                             delivered: attempt
                                 .delivered
                                 .iter()
@@ -751,6 +775,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     queue.record_receive_attempt(
                         attempt_id,
                         sqs::ReceiveAttempt {
+                            asked_for,
                             delivered: minted
                                 .into_iter()
                                 .map(|(_, handed)| handed)

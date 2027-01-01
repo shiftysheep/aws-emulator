@@ -13,12 +13,19 @@
 //! secret's ARN is what the transaction is the transaction of.
 //!
 //! What the rows span: which operation quotes the id (all four that take one), which of the
-//! logins opened the transaction and which presented it, and whether the cluster's own
-//! managed secret is the opener or the stranger. Beside them, the two neighbours of the
-//! class: a secret that is not a login at all is still the SECRET refusal (that leg is
+//! logins opened the transaction and which presented it. Beside them, the two neighbours of
+//! the class: a secret that is not a login at all is still the SECRET refusal (that leg is
 //! decided first), and an id this cluster holds no record for is still answered for a
 //! transaction that is not running, because nothing is known about the login of a
 //! transaction nobody holds.
+//!
+//! Every cluster here is created with a master password of its OWN REQUEST's choosing
+//! (`Cloud::create_cluster_with_a_supplied_password`), which is what lets several logins of
+//! its user reach it: no AWS API answers a password a request supplied, so nothing the Data
+//! API can ask holds that login's credential and the password a call presents is
+//! authenticated against nothing. On a cluster whose credential the control plane DOES
+//! publish, only that one login is authenticated at all
+//! (`crate::call_preconditions::credentials_that_are_not_the_clusters_are_refused_by_the_database`).
 
 use serde_json::{json, Value};
 
@@ -136,23 +143,25 @@ async fn selected_ids(cloud: &Cloud, body: Value, case: &str) -> Vec<i64> {
 #[tokio::test]
 async fn a_transaction_belongs_to_the_login_that_opened_it() {
     let cloud = Cloud::new();
-    let (cluster, managed) = cloud
-        .create_cluster_running("login-scoped-transactions", POSTGRESQL, true)
+    let cluster = cloud
+        .create_cluster_with_a_supplied_password("login-scoped-transactions", POSTGRESQL)
         .await;
-    // Two more credentials of the cluster's own master user, each in a secret of its own
-    // and each a DIFFERENT login from the managed secret's, whose password the control
-    // plane keeps.
-    let own = cloud.create_secret("scoped-login-one", MASTER_USER).await;
+    // Three credentials of the cluster's own master user, each in a secret of its own: two
+    // carrying one password and the third another, so they are TWO logins.
+    let first = cloud
+        .create_secret("scoped-login-one", MASTER_USER)
+        .await;
+    let own = cloud.create_secret("scoped-login-two", MASTER_USER).await;
     let another = cloud
         .create_secret_holding(
-            "scoped-login-two",
+            "scoped-login-three",
             &json!({"username": MASTER_USER, "password": "An0ther-Pw!"}).to_string(),
         )
         .await;
     cloud
         .run(json!({
             "resourceArn": cluster,
-            "secretArn": managed,
+            "secretArn": first,
             "database": DATABASE,
             "sql": "CREATE TABLE entries (id BIGINT PRIMARY KEY)",
         }))
@@ -162,19 +171,19 @@ async fn a_transaction_belongs_to_the_login_that_opened_it() {
     // the transaction writes — so what the refused calls did NOT do is visible afterwards.
     let pairings = [
         (
-            "the cluster's managed login opened it, a login of its own presented it",
-            &managed,
-            &own,
+            "one login opened it, another password of the same user presented it",
+            &first,
+            &another,
             1_i64,
         ),
         (
-            "a login of its own opened it, the cluster's managed login presented it",
+            "that other password opened it, the first login presented it",
+            &another,
             &own,
-            &managed,
             2,
         ),
         (
-            "one login opened it, another password of the same user presented it",
+            "one login opened it and another presented it, both in secrets of their own",
             &own,
             &another,
             3,
@@ -258,7 +267,7 @@ async fn a_transaction_belongs_to_the_login_that_opened_it() {
         &cloud,
         json!({
             "resourceArn": cluster,
-            "secretArn": managed,
+            "secretArn": first,
             "database": DATABASE,
             "sql": "SELECT id FROM entries ORDER BY id",
         }),
@@ -279,8 +288,8 @@ async fn a_transaction_belongs_to_the_login_that_opened_it() {
 #[tokio::test]
 async fn the_same_credentials_in_another_secret_are_the_same_transaction() {
     let cloud = Cloud::new();
-    let (cluster, managed) = cloud
-        .create_cluster_running("login-scoped-by-credentials", POSTGRESQL, true)
+    let cluster = cloud
+        .create_cluster_with_a_supplied_password("login-scoped-by-credentials", POSTGRESQL)
         .await;
     // Two secrets, one login: the same user name and the same password in both.
     let held = json!({"username": MASTER_USER, "password": SHARED_PASSWORD}).to_string();
@@ -293,7 +302,7 @@ async fn the_same_credentials_in_another_secret_are_the_same_transaction() {
     cloud
         .run(json!({
             "resourceArn": cluster,
-            "secretArn": managed,
+            "secretArn": opener,
             "database": DATABASE,
             "sql": "CREATE TABLE entries (id BIGINT PRIMARY KEY)",
         }))
@@ -335,7 +344,7 @@ async fn the_same_credentials_in_another_secret_are_the_same_transaction() {
         &cloud,
         json!({
             "resourceArn": cluster,
-            "secretArn": managed,
+            "secretArn": opener,
             "database": DATABASE,
             "sql": "SELECT id FROM entries ORDER BY id",
         }),
@@ -357,10 +366,11 @@ async fn the_same_credentials_in_another_secret_are_the_same_transaction() {
 #[tokio::test]
 async fn the_secret_refusal_and_the_unknown_id_keep_their_own_classes() {
     let cloud = Cloud::new();
-    let (cluster, managed) = cloud
-        .create_cluster_running("login-scope-neighbours", POSTGRESQL, true)
+    let cluster = cloud
+        .create_cluster_with_a_supplied_password("login-scope-neighbours", POSTGRESQL)
         .await;
-    let transaction = opened_with(&cloud, &cluster, &managed, "the open transaction").await;
+    let own = cloud.create_secret("scope-opener", MASTER_USER).await;
+    let transaction = opened_with(&cloud, &cluster, &own, "the open transaction").await;
 
     // A secret that is not a database login: refused as the SECRET it is, not as a
     // transaction of another login, whichever shape of that fault it carries.
@@ -416,7 +426,7 @@ async fn the_secret_refusal_and_the_unknown_id_keep_their_own_classes() {
             "/CommitTransaction",
             json!({
                 "resourceArn": cluster,
-                "secretArn": managed,
+                "secretArn": own,
                 "transactionId": transaction,
             }),
         )

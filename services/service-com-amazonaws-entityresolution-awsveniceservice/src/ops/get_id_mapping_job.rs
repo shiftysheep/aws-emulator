@@ -207,26 +207,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .to_string();
         let mut store = state.lock();
 
-        // The job is addressed by (workflowName, jobId), so a workflow that does not
-        // exist is reported as the missing WORKFLOW rather than as a missing job.
-        if !store.id_mapping_workflows.contains_key(&workflow_name) {
-            return Err(GetIdMappingJobErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(
-                        crate::state::messages::GET_ID_MAPPING_JOB_WORKFLOW_NOT_FOUND.to_string(),
-                    ),
-                },
-            )
-            .into());
-        }
-
+        // The resource this reader addresses is the JOB, named by the (workflowName,
+        // jobId) pair, so a pair the store holds no job for is reported as the missing
+        // JOB — naming the job id that was asked for — whether the workflow holds other
+        // jobs, holds none, or does not exist at all. The workflow label beside the id is
+        // not a second resource this reader reports on: a caller polling a job id has to
+        // be able to tell "this job does not exist" from a refusal about anything else.
         let job = store
             .id_mapping_job_mut(&workflow_name, &input.job_id, now)
             .ok_or_else(|| {
                 GetIdMappingJobErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                    message: Some(
-                        crate::state::messages::GET_ID_MAPPING_JOB_NOT_FOUND.to_string(),
-                    ),
+                    message: Some(crate::state::messages::get_id_mapping_job_not_found(
+                        &input.job_id,
+                    )),
                 })
             })?;
 

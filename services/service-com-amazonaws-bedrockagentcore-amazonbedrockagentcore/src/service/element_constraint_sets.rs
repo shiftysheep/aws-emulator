@@ -48,15 +48,19 @@ static MODEL_JSON: smithy_model_embed::CompressedModel =
 
 /// The shape graph of [`MODEL_JSON`], which every element path is read against. Built once:
 /// the model is a compile-time constant, so the answer cannot change while the process runs.
-static MODELLED_PATHS: LazyLock<ModelledPaths> =
+///
+/// `pub(super)` because the sibling layer that resolves the RESOURCE a payments call
+/// addresses reads that member's own declared requirements off the same graph
+/// ([`super::addressed_payment_manager`]): one reading of this service's model, not two.
+pub(super) static MODELLED_PATHS: LazyLock<ModelledPaths> =
     LazyLock::new(|| ModelledPaths::from_model(MODEL_JSON.as_str()));
 
 /// The Smithy traits an element shape's constraint set is read from.
-const LENGTH_TRAIT: &str = "smithy.api#length";
+pub(super) const LENGTH_TRAIT: &str = "smithy.api#length";
 /// See [`LENGTH_TRAIT`].
 const RANGE_TRAIT: &str = "smithy.api#range";
 /// See [`LENGTH_TRAIT`].
-const PATTERN_TRAIT: &str = "smithy.api#pattern";
+pub(super) const PATTERN_TRAIT: &str = "smithy.api#pattern";
 
 /// The smallest length a Smithy `@length` can bound, which a declaration stating only a
 /// maximum states as its minimum.

@@ -262,11 +262,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // — asked HERE, with the other faults of the REQUEST and ahead of every lookup,
         // because an entry no expression could write or resolve is a fault of the request
         // alone: it is settled by reading the entry, and names nothing of the table the
-        // request addressed. Every rule that needs the criteria's own LANGUAGES read — an
-        // expression that does not parse, an attribute name of no characters, a token neither
-        // table defines — is asked once the SOURCE TABLE has been found and found to have a
-        // point in time to export from, because that table and that precondition are what the
-        // operation exports ([`crate::state::StatedExportFilter::of`] below).
+        // request addressed. The SIZE of the attribute names the VALUES its criteria compare
+        // against carry is settled once the SOURCE TABLE has been found and before that table's
+        // recovery is consulted ([`crate::state::check_export_filter_value_name_sizes`]), and
+        // every rule that needs the criteria's own LANGUAGES read — an expression that does not
+        // parse, an attribute name of no characters, a token neither table defines — once that
+        // table has been found and found to have a point in time to export from, because that
+        // table and that precondition are what the operation exports
+        // ([`crate::state::StatedExportFilter::of`] below).
         crate::state::check_export_filter_entry_lengths(input.filter_specification.as_ref())
             .map_err(bad_request)?;
         // WHO this request speaks for, resolved before this service's store is locked: a
@@ -314,6 +317,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(export_conflict());
                 }
             }
+            // The SIZE of the attribute names the VALUES this export's criteria compare
+            // against carry — the keys of a map one of them holds, which name members of the
+            // value itself ([`crate::state::check_export_filter_value_name_sizes`]). Asked
+            // HERE: once the SOURCE TABLE this export addresses has been found, because that
+            // table is what the operation exports, and BEFORE that table's RECOVERY is
+            // consulted, because a name past the bound the model declares on an attribute name
+            // is settled by reading the name alone and names nothing of the table's continuous
+            // backups — so it is refused whatever the table's recovery state is, while the
+            // recovery state answers a request whose names are ones an attribute could be held
+            // at. Everything else those values are held to — a name of no bytes among it — is
+            // a rule about what stands AT the name and is asked with the criteria's own
+            // languages, once that precondition is met.
+            crate::state::check_export_filter_value_name_sizes(input.filter_specification.as_ref())
+                .map_err(bad_request)?;
             // "The table must have point in time recovery enabled, and you can export data
             // from any time within the point in time recovery window" (this operation's
             // doc): a table whose recovery is off has no such window, so there is no point
@@ -339,8 +356,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // criteria would have been refused for. A table without continuous backups has no
             // point in time to export at all, so that precondition is settled ahead of
             // everything the criteria's own languages say. What the ENTRIES of its substitution
-            // map may be is settled before the lookup, above, being a fault of the request
-            // alone.
+            // map may be is settled before the lookup, above, and how long the attribute names
+            // its values carry may be just above the recovery check, both being faults of the
+            // request alone.
             let criteria =
                 crate::state::StatedExportFilter::of(input.filter_specification.as_ref())
                     .map_err(bad_request)?;

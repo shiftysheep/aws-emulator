@@ -7,10 +7,13 @@
 //! The rules pinned here, each over a TABLE of inputs rather than one example:
 //!
 //! 1. A `ReceiveMessage` on a FIFO queue carrying a `ReceiveRequestAttemptId` is
-//!    idempotent for as long as that token lasts: a retry under the same token hands the
+//!    idempotent for as long as that token lasts: a retry of the SAME action, while the
+//!    batch is still held by the receive it retries, hands the
 //!    identical messages and receipt handles back, counts as no further delivery and
 //!    resets the visibility timeout; past the token's window the receive is a fresh one.
-//! 2. The retry is refused once the batch it named has been modified.
+//! 2. The retry is refused once the batch it named has been modified, once the hold the
+//!    receive took has lapsed, and when the call asks for other receive parameters than the
+//!    receive it claims to retry.
 //! 3. The token is bounded the way its own documentation bounds it on the queue type it
 //!    applies to, and a standard queue — which keeps no receive attempts — ignores the
 //!    member and serves a receive carrying one as if it carried none.
@@ -22,7 +25,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_sqs_amazonsqs::state::{
@@ -184,14 +187,56 @@ fn rewind_deduplication(engine: &Arc<engine::InMemoryEngine>, name: &str, by: Du
     }
 }
 
+/// The same, for the hold the receive of the queue called `name` took on its messages: both
+/// the instant each stored message is hidden until and the instant the batch a receive
+/// attempt remembers was hidden until, moved together so the two still agree.
+///
+/// A visibility timeout is a documented duration measured in seconds at the shortest, so a
+/// test stands at a later instant of it by moving the hold into the past rather than by
+/// waiting the hold out.
+fn rewind_visibility(engine: &Arc<engine::InMemoryEngine>, name: &str, by: Duration) {
+    let store = state::service_state(&**engine).expect("this service's store");
+    let mut store = store.lock();
+    let queue = store
+        .queue_mut(REGION, name)
+        .unwrap_or_else(|| panic!("case rewind: no queue called {name}"));
+    let moved_back = |instant: SystemTime| {
+        instant
+            .checked_sub(by)
+            .expect("an instant inside SystemTime")
+    };
+    for message in &mut queue.messages {
+        message.invisible_until = message.invisible_until.map(moved_back);
+    }
+    for attempt in queue.receive_attempts.values_mut() {
+        for delivered in &mut attempt.delivered {
+            delivered.invisible_until = moved_back(delivered.invisible_until);
+        }
+    }
+}
+
+/// The instant the one message the queue called `name` holds is hidden until, as the store
+/// holds it.
+fn held_until(engine: &Arc<engine::InMemoryEngine>, name: &str) -> Option<SystemTime> {
+    let store = state::service_state(&**engine).expect("this service's store");
+    let store = store.lock();
+    let queue = store
+        .queue(REGION, name)
+        .unwrap_or_else(|| panic!("case the hold: no queue called {name}"));
+    queue
+        .messages
+        .front()
+        .and_then(|message| message.invisible_until)
+}
+
 /// "It is possible to retry the same action with an identical ReceiveRequestAttemptId to
 /// retrieve the same set of messages, even if their visibility timeout has not yet
 /// expired ... subsequent calls with the same ReceiveRequestAttemptId return the same
-/// messages and receipt handles."
+/// messages and receipt handles." — and a retry is "the same action", so a call asking for
+/// a different `MaxNumberOfMessages` under that token is not one and is refused.
 ///
 /// The rows span the shapes a batch can have — how many messages, how many message
-/// groups, and a retry asking for a different number of messages than the receive it
-/// retries.
+/// groups — and whether the retry asks for the same batch size as the receive it retries.
 #[tokio::test]
 async fn a_retry_under_the_same_attempt_id_hands_the_identical_batch_back() {
     let ten_groups: Vec<(String, String)> = (0..10)
@@ -218,13 +263,13 @@ async fn a_retry_under_the_same_attempt_id_hands_the_identical_batch_back() {
             10,
         ),
         (
-            "a retry asking for fewer messages than the batch holds",
+            "a retry asking for fewer messages than the receive it retries",
             &[("alpha", "a1"), ("beta", "b1"), ("gamma", "c1")],
             3,
             1,
         ),
         (
-            "a retry asking for more messages than the batch holds",
+            "a retry asking for more messages than the receive it retries",
             &[("alpha", "a1"), ("beta", "b1")],
             2,
             10,
@@ -250,12 +295,32 @@ async fn a_retry_under_the_same_attempt_id_hands_the_identical_batch_back() {
             "case {case}: the first receive must hand something over"
         );
 
-        let replay = handed_over(&receive_ok(&router, &url, Some("r1"), *retry_max, None).await);
-        assert_eq!(
-            replay, first,
-            "case {case}: the retry must hand the identical batch back, got {replay:?} after \
-             {first:?}"
-        );
+        let (status, answer) = receive(&router, &url, Some("r1"), *retry_max, None).await;
+        if max == retry_max {
+            assert_eq!(
+                status, 200,
+                "case {case}: the retry of the same action must be served, got {status} with \
+                 {answer}"
+            );
+            assert_eq!(
+                handed_over(&messages(&answer)),
+                first,
+                "case {case}: the retry must hand the identical batch back, got {answer} after \
+                 {first:?}"
+            );
+        } else {
+            assert_eq!(
+                (status, error_code(&answer).as_str()),
+                (400, "InvalidParameterValue"),
+                "case {case}: a retry asking for a different batch size is not the same \
+                 action, got {status} with {answer}"
+            );
+            assert_eq!(
+                answer["message"].as_str(),
+                Some(attempt_id_invalid_message("r1").as_str()),
+                "case {case}: expected the attempt-id refusal, got {answer}"
+            );
+        }
 
         // The batch is in flight, so a receive that is NOT that retry gets nothing: the
         // replay is the token's doing, not a second delivery.
@@ -268,41 +333,59 @@ async fn a_retry_under_the_same_attempt_id_hands_the_identical_batch_back() {
     }
 }
 
-/// "If a retry occurs within the deduplication interval, it resets the visibility
-/// timeout" — so a batch whose timeout has already lapsed is hidden again by the retry,
-/// for the retry's own visibility timeout.
+/// How Amazon SQS refuses a `ReceiveRequestAttemptId` that names a receive the call is not a
+/// retry of, spelled out here rather than imported so this suite pins the wording.
+fn attempt_id_invalid_message(attempt_id: &str) -> String {
+    format!(
+        "Value {attempt_id} for parameter receiveRequestDeduplicationId is invalid. Reason: \
+         receiveRequestDeduplicationId is invalid."
+    )
+}
+
+/// "If a retry occurs within the deduplication interval, it resets the visibility timeout" —
+/// so a retry served while the batch is still held hides it again for its own timeout,
+/// counted from the retry.
 #[tokio::test]
 async fn a_retry_resets_the_visibility_timeout_of_the_batch() {
-    let router = emulator();
+    let (router, engine) = emulator_over_engine();
     let name = "visibility-reset.fifo";
     let url = create_ok(&router, name, &fifo(&[])).await;
     let message_id = send_one(&router, &url, "alpha", "a1", "token").await;
 
-    // One second is the shortest visibility timeout a test can let lapse; the attribute
-    // accepts "an integer from 0 to 43,200".
-    let first = handed_over(&receive_ok(&router, &url, Some("r1"), 1, Some(1)).await);
+    // A hold long enough that the row can stand well inside it: the attribute accepts "an
+    // integer from 0 to 43,200".
+    const HELD_FOR: i64 = 600;
+    let first = handed_over(&receive_ok(&router, &url, Some("r1"), 1, Some(HELD_FOR)).await);
     assert_eq!(
         first.len(),
         1,
         "case first receive: expected the one message, got {first:?}"
     );
-    tokio::time::sleep(Duration::from_millis(1_200)).await;
-    assert_eq!(
-        attribute_count(&router, &url, "ApproximateNumberOfMessages").await,
-        1,
-        "case after the timeout lapsed: the message must be visible again"
-    );
+    let taken_until = held_until(&engine, name)
+        .unwrap_or_else(|| panic!("case first receive: the message must be held"));
 
-    let replay = handed_over(&receive_ok(&router, &url, Some("r1"), 1, Some(30)).await);
+    // Stand halfway through the hold: the batch is still this receive's, so the token still
+    // replays it.
+    let elapsed = Duration::from_secs(300);
+    rewind_visibility(&engine, name, elapsed);
+
+    let replay = handed_over(&receive_ok(&router, &url, Some("r1"), 1, Some(HELD_FOR)).await);
     assert_eq!(
         replay, first,
-        "case retry after the timeout lapsed: expected the same batch, got {replay:?} after \
+        "case the retry inside the hold: expected the same batch, got {replay:?} after \
          {first:?}"
     );
     assert_eq!(
         replay[0].0, message_id,
-        "case retry: expected the message that was sent, got {}",
+        "case the retry: expected the message that was sent, got {}",
         replay[0].0
+    );
+    let held_again = held_until(&engine, name)
+        .unwrap_or_else(|| panic!("case the retry: the message must be held again"));
+    assert!(
+        held_again > taken_until,
+        "case the retry: the hold must run again from the retry, got {held_again:?} after \
+         {taken_until:?}"
     );
     assert_eq!(
         attribute_count(&router, &url, "ApproximateNumberOfMessagesNotVisible").await,
@@ -314,6 +397,47 @@ async fn a_retry_resets_the_visibility_timeout_of_the_batch() {
         plain.is_empty(),
         "case after the retry: the message is in flight again, so a plain receive gets nothing, \
          got {plain:?}"
+    );
+}
+
+/// A retry is served only while the batch is still the receive's own: once the hold that
+/// receive took has lapsed, the messages are the queue's to hand over again and the token
+/// names a receive this call is not a retry of.
+#[tokio::test]
+async fn a_retry_past_the_hold_the_receive_took_is_refused() {
+    let (router, engine) = emulator_over_engine();
+    let name = "visibility-lapsed.fifo";
+    let url = create_ok(&router, name, &fifo(&[])).await;
+    send_one(&router, &url, "alpha", "a1", "token").await;
+
+    const HELD_FOR: i64 = 60;
+    let first = handed_over(&receive_ok(&router, &url, Some("r1"), 1, Some(HELD_FOR)).await);
+    assert_eq!(
+        first.len(),
+        1,
+        "case first receive: expected the one message, got {first:?}"
+    );
+
+    // Stand past the hold: the message is visible again, so the delivery the token names is
+    // over.
+    rewind_visibility(&engine, name, Duration::from_secs(120));
+    assert_eq!(
+        attribute_count(&router, &url, "ApproximateNumberOfMessages").await,
+        1,
+        "case after the hold lapsed: the message must be visible again"
+    );
+
+    let (status, answer) = receive(&router, &url, Some("r1"), 1, Some(HELD_FOR)).await;
+    assert_eq!(
+        (status, error_code(&answer).as_str()),
+        (400, "InvalidParameterValue"),
+        "case the retry past the hold: expected a 400 InvalidParameterValue, got {status} \
+         with {answer}"
+    );
+    assert_eq!(
+        answer["message"].as_str(),
+        Some(attempt_id_invalid_message("r1").as_str()),
+        "case the retry past the hold: expected the attempt-id refusal, got {answer}"
     );
 }
 
@@ -400,15 +524,16 @@ async fn an_attempt_id_replays_only_inside_its_window() {
     let url = create_ok(&router, name, &fifo(&[])).await;
     let message_id = send_one(&router, &url, "alpha", "a1", "token").await;
 
-    // A zero visibility timeout leaves the message visible, so what the token replays is
-    // not merely what nothing else could take.
-    let first = handed_over(&receive_ok(&router, &url, Some("r1"), 1, Some(0)).await);
+    // A hold that outlasts the token's own window, so what ENDS the replay is the window
+    // and not the delivery the receive took.
+    const HELD_FOR: i64 = 1_800;
+    let first = handed_over(&receive_ok(&router, &url, Some("r1"), 1, Some(HELD_FOR)).await);
     assert_eq!(
         first.len(),
         1,
         "case first receive: expected the one message, got {first:?}"
     );
-    let replay = handed_over(&receive_ok(&router, &url, Some("r1"), 1, Some(0)).await);
+    let replay = handed_over(&receive_ok(&router, &url, Some("r1"), 1, Some(HELD_FOR)).await);
     assert_eq!(
         replay, first,
         "case inside the window: expected the same batch and handle, got {replay:?} after \
@@ -422,13 +547,13 @@ async fn an_attempt_id_replays_only_inside_its_window() {
         replay[0].3
     );
 
-    rewind_receive_attempts(
-        &engine,
-        name,
-        RECEIVE_REQUEST_ATTEMPT_INTERVAL + Duration::from_secs(1),
-    );
+    // Past the window, and past the hold the receive took with it: the token names nothing
+    // the queue remembers, and the message is the queue's to hand over again.
+    let past_the_window = RECEIVE_REQUEST_ATTEMPT_INTERVAL + Duration::from_secs(1);
+    rewind_receive_attempts(&engine, name, past_the_window);
+    rewind_visibility(&engine, name, Duration::from_secs(2 * HELD_FOR as u64));
 
-    let fresh = handed_over(&receive_ok(&router, &url, Some("r1"), 1, Some(0)).await);
+    let fresh = handed_over(&receive_ok(&router, &url, Some("r1"), 1, Some(HELD_FOR)).await);
     assert_eq!(
         fresh.len(),
         1,

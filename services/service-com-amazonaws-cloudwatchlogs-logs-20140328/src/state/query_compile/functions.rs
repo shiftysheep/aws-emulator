@@ -46,7 +46,7 @@ use crate::state::insights::expression::{
 /// * datetime functions, including the `bin` a `by` clause buckets time with;
 /// * IP-address functions;
 /// * the general functions `ispresent`, `coalesce`, `jsonParse`, `jsonStringify` and `unmask`.
-const NAMED_FUNCTIONS: [&str; 57] = [
+const NAMED_FUNCTIONS: [&str; 59] = [
     // Aggregation.
     "avg",
     "average",
@@ -62,6 +62,8 @@ const NAMED_FUNCTIONS: [&str; 57] = [
     "percentile",
     "stddev",
     "sum",
+    "topk",
+    "values",
     "variance",
     // Non-aggregation `stats` functions.
     "earliest",
@@ -855,35 +857,41 @@ const INDEX_FILTER_FIELD_MESSAGE: &str =
     "FilterIndex compilation Failed : FilterIndex operation does not support a function \
      expression as an operand";
 
-/// Refuse a `sort` command whose key CALLS a function.
+/// Refuse a `sort` or `dedup` command whose key CALLS a function.
 ///
-/// That command orders the records by the FIELDS it names, so a key of the order is a reference
-/// to a field: the grammar reads the name and then the next key or the order to sort it in, and a
-/// bracket opening a call's operands is none of those — so the parse STOPS at that bracket, which
-/// is the symbol the compiler reports and where it sits ([`super::stopped_at`]). `query` is the
-/// whole query the compiler read, which is the text that place is a place in.
+/// Those commands take the FIELDS they name — `sort` orders the records by them and `dedup` keeps
+/// the first record of each distinct combination of them — so a key of either is a reference to a
+/// field: the grammar reads the name and then the next key, the order to sort it in, or the end of
+/// the command, and a bracket opening a call's operands is none of those — so the parse STOPS at
+/// that bracket, which is the symbol the compiler reports and where it sits
+/// ([`super::stopped_at`]). `query` is the whole query the compiler read, which is the text that
+/// place is a place in.
 ///
 /// Whether the field a key names is one the records carry is a question about the log events
 /// rather than about the query string, so it is not asked here.
-pub(super) fn sort_key_call(
+pub(super) fn field_key_call(
     query: &str,
+    command: &str,
     arguments: &str,
     arguments_offset: usize,
 ) -> Result<(), QueryCompileFailure> {
-    let masked: Vec<char> = masked_literals(super::SORT, arguments).chars().collect();
+    let masked: Vec<char> = masked_literals(command, arguments).chars().collect();
     let Some(call) = calls(&masked).into_iter().next() else {
         return Ok(());
     };
     Err(super::stopped_at(
         query,
-        SORT_KEY_FIELD_MESSAGE.to_string(),
+        field_key_message(command),
         arguments_offset + call.at + call.name.chars().count(),
     ))
 }
 
-/// What the compile error states for a `sort` command whose key is a call. Fixed text — it names
-/// nothing of the query, the symbol the parse stopped on being stated beside it.
-const SORT_KEY_FIELD_MESSAGE: &str = "The sort command orders by the fields it names.";
+/// What the compile error states for such a command. It names the COMMAND the query wrote — its
+/// one variable part — and nothing else of the query, the symbol the parse stopped on being stated
+/// beside it.
+fn field_key_message(command: &str) -> String {
+    format!("The {command} command takes the fields it names, not a value computed per record.")
+}
 
 /// The failure a stage that writes a function's NAME where the brackets its operands go in never
 /// open is refused with — `None` for a stage whose function names are all written as calls.
@@ -961,7 +969,7 @@ pub(super) fn uncalled_function_failure(
 /// Source: the CloudWatch Logs Insights query syntax `StartQuery` refers to, which writes each of
 /// these as part of a command's own grammar — so a word standing after a name is an OPERAND only
 /// when it is none of them.
-const CLAUSE_WORDS: [&str; 12] = [
+pub(super) const CLAUSE_WORDS: [&str; 12] = [
     super::AS, "by", "into", "output", "asc", "desc", "any", "like", "in", "and", "or", "not",
 ];
 
@@ -1321,6 +1329,73 @@ pub(super) fn aggregate_call_failure(
     })
 }
 
+/// The failure a `stats` command that both RANKS a field's values and groups its records is
+/// refused with — `None` for a command that does one or neither.
+///
+/// The aggregate that answers a field's most frequent values RANKS the values of the field it is
+/// computed over, which groups the records by that field; a `by` clause groups them again, so a
+/// command writing both asks for one grouping and another, which is not an aggregation the
+/// language compiles. Such a query PARSES — the aggregate is the call it is written as and the
+/// clause is the clause it is written as — so the diagnostic names the FUNCTION the query may not
+/// write there and the span that call occupies, the way this service's diagnostics about a
+/// function name state one ([`UNKNOWN_FUNCTION_PREFIX`]).
+///
+/// `arguments_offset` is where the command's arguments start in the query, so the span is the
+/// offending call's own place in it.
+pub(super) fn grouped_ranking_failure(
+    command: &str,
+    arguments: &str,
+    arguments_offset: usize,
+) -> Option<QueryCompileFailure> {
+    let characters: Vec<char> = masked_literals(command, arguments).chars().collect();
+    let ranking = calls(&characters).into_iter().find(|call| {
+        AggregateFunction::parse(&call.name.to_lowercase())
+            .is_some_and(AggregateFunction::is_top_ranked)
+    })?;
+    if !groups_its_records(&characters) {
+        return None;
+    }
+    let (start_char_offset, end_char_offset) =
+        (arguments_offset + ranking.at, arguments_offset + ranking.end);
+    let rule = format!("{GROUPED_RANKING_PREFIX}{}", ranking.name);
+    Some(QueryCompileFailure {
+        refusal: Some(format!(
+            "{rule} ([{start_char_offset},{}])",
+            end_char_offset.saturating_sub(1)
+        )),
+        message: rule,
+        start_char_offset,
+        end_char_offset,
+    })
+}
+
+/// The text such a refusal opens with, the offending function's name following it: WHICH rule the
+/// call broke, stated once for the class. Fixed text — the only variable parts are the name the
+/// call used and the span that call occupies.
+const GROUPED_RANKING_PREFIX: &str = "Unsupported function with a by clause: ";
+
+/// Whether a `stats` command's arguments carry the clause that GROUPS its records: the keyword
+/// that opens it ([`GROUPING_CLAUSE_KEYWORD`]), written as a word of its own outside every call's
+/// brackets — a word inside a call's arguments belongs to that call.
+fn groups_its_records(characters: &[char]) -> bool {
+    words(characters).into_iter().any(|word| {
+        word.text.eq_ignore_ascii_case(GROUPING_CLAUSE_KEYWORD)
+            && bracket_depth_at(characters, word.at) == 0
+    })
+}
+
+/// How many brackets stand OPEN before `at`, counting from the start of the arguments: the depth
+/// the text at that offset sits at, which is zero for text the command itself wrote.
+fn bracket_depth_at(characters: &[char], at: usize) -> usize {
+    characters[..at.min(characters.len())]
+        .iter()
+        .fold(0usize, |depth, character| match character {
+            '(' | '[' => depth.saturating_add(1),
+            ')' | ']' => depth.saturating_sub(1),
+            _ => depth,
+        })
+}
+
 /// The PERIOD a call was given — its LAST argument, as the query wrote it — or `None` for a
 /// call to a function that takes none and for one that was given no argument at all (which the
 /// argument count above judges).
@@ -1353,11 +1428,11 @@ fn period_argument(characters: &[char], call: &Call) -> Option<Argument> {
 /// Whether `text` is written as a PERIOD: a number AND, written against it, the unit that
 /// number counts.
 ///
-/// A span of time is "a number and a unit" — the form the query syntax writes every period in
+/// A period is "a number and a unit" — the form the query syntax writes every period in
 /// (`bin(5m)`, `datefloor(@timestamp, 1h)`) — so a bare number names no span: which unit it
 /// counts is exactly what it does not say. The unit is part of the same word as the number, so
 /// text that separates the two writes no period either. The units are the ones one reading of a
-/// period admits ([`crate::state::insights::expression::duration_ms`]), so a period the compiler
+/// period admits ([`crate::state::insights::expression::period`]), so a period the compiler
 /// accepts is one the run buckets by.
 fn is_written_as_a_period(text: &str) -> bool {
     let trimmed = text.trim();
@@ -1365,7 +1440,7 @@ fn is_written_as_a_period(text: &str) -> bool {
         trimmed.trim_start_matches(|character: char| character.is_ascii_digit() || character == '.');
     !unit.is_empty()
         && !unit.starts_with(|character: char| character.is_whitespace())
-        && crate::state::insights::expression::duration_ms(trimmed).is_some()
+        && crate::state::insights::expression::period(trimmed).is_some()
 }
 
 /// The functions that truncate a timestamp to a PERIOD, lowercased the way a call's name is
@@ -1380,9 +1455,9 @@ const TRUNCATION_FUNCTIONS: [&str; 2] = ["datefloor", "dateceil"];
 /// minute, sixty minutes an hour, twenty-four hours a day and seven days a week. The greatest a
 /// unit counts is therefore the count the next unit stands for ([`PERIOD_UNIT_CAPS`]), and a
 /// number past it names a span that unit does not count — a duration the next unit up expresses.
-/// Weeks are the largest unit a period is written in
-/// ([`crate::state::insights::expression::duration_ms`]), so a count of them is bounded by the
-/// span a period may name and by nothing smaller.
+/// Weeks are the largest unit a period is written in a FIXED span of
+/// ([`crate::state::insights::expression::period`]), so a count of them is bounded by the span a
+/// period may name and by nothing smaller.
 fn period_past_its_unit_cap(text: &str) -> Option<PeriodOverItsCap> {
     let trimmed = text.trim();
     let digits: String = trimmed
@@ -1452,7 +1527,7 @@ fn period_in_the_unit_that_counts_it(count: f64, at: usize) -> Option<String> {
 
 /// The greatest count each unit of a period counts, with the spellings that unit is written in and
 /// the unit that count stands for one of — the same spellings one reading of a period admits
-/// ([`crate::state::insights::expression::duration_ms`]), so a period the compiler accepts is one
+/// ([`crate::state::insights::expression::period`]), so a period the compiler accepts is one
 /// the run buckets by, and the larger unit is the one a span past the cap is written in.
 const PERIOD_UNIT_CAPS: [(&[&str], u32, &str); 5] = [
     (&["ms"], 1_000, "s"),
@@ -1612,7 +1687,7 @@ impl Arity {
 ///
 /// A GROUPING function buckets an instant by a span of time, written with the span alone
 /// (`bin(5m)`) or with the field the span is taken over beside it.
-const FUNCTION_ARITIES: [(&str, usize, Option<usize>); 58] = [
+const FUNCTION_ARITIES: [(&str, usize, Option<usize>); 60] = [
     // Aggregation.
     ("count", 0, Some(1)),
     ("count_distinct", 1, Some(1)),
@@ -1629,6 +1704,11 @@ const FUNCTION_ARITIES: [(&str, usize, Option<usize>); 58] = [
     ("variance", 1, Some(1)),
     ("pct", 2, Some(2)),
     ("percentile", 2, Some(2)),
+    // The aggregates that answer a LIST of the group's values: the values themselves over the
+    // one field they are collected from, and the most frequent of them over that field and how
+    // many of them the call answers.
+    ("values", 1, Some(1)),
+    ("topk", 1, Some(2)),
     // Grouping.
     ("bin", 1, Some(2)),
     ("span", 1, Some(2)),
@@ -1701,7 +1781,7 @@ fn function_arity(name: &str) -> Option<Arity> {
 /// `parse` or `filter` command matches with, which is read where that command's own check
 /// reads it ([`super::regex_literal`]). Blanking keeps every offset, so a failure found after
 /// one still points at the query's own characters.
-fn masked_literals(command: &str, arguments: &str) -> String {
+pub(super) fn masked_literals(command: &str, arguments: &str) -> String {
     let mut masked: Vec<char> = arguments.chars().collect();
     let mut index = 0usize;
     while index < masked.len() {

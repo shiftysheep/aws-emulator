@@ -47,6 +47,12 @@
 //! and is refused by that operation's own validation, exactly as a client calling it directly
 //! would be.
 //!
+//! Two of these collections are stated one way and taken the other: a rule's `SubstitutionMap`
+//! and a dataset's `PathOptions$Parameters` are MAPS keyed by names of the caller's own on the
+//! owning API, while the declaring types state them as LISTS of entries naming the key in one
+//! member and carrying the value in another, so each reaches the call as the map that member is
+//! ([`ENTRY_LISTS`]).
+//!
 //! A job's `Type` is the one property that is not a member of any call: it selects WHICH create
 //! the declaration maps onto (`CreateProfileJob` for `PROFILE`, `CreateRecipeJob` for `RECIPE`)
 //! and therefore which members that call takes.
@@ -523,11 +529,132 @@ fn modelled_as(member: &str) -> ModelledScalar {
         // `MaxCapacity`, `MaxRetries` and `Timeout` on every job write, `Size` on a
         // `JobSample` and on a project's `Sample`, and `MaxFiles` on a dataset's `FilesLimit`.
         "MaxCapacity" | "MaxRetries" | "Timeout" | "Size" | "MaxFiles" => ModelledScalar::Number,
-        // `HeaderRow` on `CsvOptions`, `MultiLine` on `JsonOptions`, `Disabled` on a `Rule`.
-        "HeaderRow" | "MultiLine" | "Disabled" => ModelledScalar::Boolean,
+        // `HeaderRow` on `CsvOptions`, `MultiLine` on `JsonOptions`, `Disabled` on a `Rule`,
+        // `CreateColumn` on a `DatasetParameter`.
+        "HeaderRow" | "MultiLine" | "Disabled" | "CreateColumn" => ModelledScalar::Boolean,
         TAGS_MEMBER | "Parameters" | "SubstitutionMap" => ModelledScalar::TextThroughout,
         _ => ModelledScalar::AsWritten,
     }
+}
+
+/// One member the owning API takes as a MAP keyed by names of the CALLER's own, which the
+/// declaring type publishes as a LIST of entries naming that key in one member and carrying its
+/// value in another.
+struct EntryList {
+    /// The member's name, which is the same on both sides.
+    member: &'static str,
+    /// The entry member naming the map's KEY.
+    key: &'static str,
+    /// The entry member carrying the map's VALUE.
+    value: &'static str,
+    /// Whether that value is TEXT: the value of one of these maps is either a string the entry
+    /// states as a scalar or the structure the entry nests under [`EntryList::value`].
+    value_is_text: bool,
+}
+
+/// Every member of this family stated one way and taken the other
+/// (`smithy_query(query="shape",shape="Rule,ValuesMap,PathOptions,PathParametersMap",\
+/// model_path="services/service-com-amazonaws-databrew-awsgluedatabrew/smithy-model/\
+/// com-amazonaws-databrew-awsgluedatabrew.json")`):
+///
+/// * a rule's `SubstitutionMap` is `map<ValueReference, ConditionValue>`, which
+///   `AWS::DataBrew::Ruleset` states as entries naming the reference and the value it stands
+///   for;
+/// * a dataset's `PathOptions$Parameters` is `map<PathParameterName, DatasetParameter>`, which
+///   `AWS::DataBrew::Dataset` states as entries naming the parameter and nesting its
+///   definition.
+const ENTRY_LISTS: &[EntryList] = &[
+    EntryList {
+        member: "SubstitutionMap",
+        key: "ValueReference",
+        value: "Value",
+        value_is_text: true,
+    },
+    EntryList {
+        member: "Parameters",
+        key: "PathParameterName",
+        value: "DatasetParameter",
+        value_is_text: false,
+    },
+];
+
+/// The entry list `member` is stated as, or `None` for a member stated as what it is taken as.
+fn entry_list_of(member: &str) -> Option<&'static EntryList> {
+    ENTRY_LISTS.iter().find(|held| held.member == member)
+}
+
+/// How deep [`modelled_member`] walks a declared document — the bound the scalar reading keeps
+/// for the same reason: the nesting is the REQUESTER's, and a walk bounded only by its input
+/// exhausts the native stack. These declarations nest a handful of levels at most.
+const MAX_DECLARED_NESTING: usize = 32;
+
+/// One declared value as the member `member` of the owning call: every collection the type
+/// states as a LIST of entries where that API takes a MAP read as that map, at whatever depth it
+/// stands, and every scalar read as the type the API models it as
+/// ([`modelled_declaration`]).
+fn modelled_member(member: &str, value: &Value, depth: usize) -> Value {
+    if depth >= MAX_DECLARED_NESTING {
+        return value.clone();
+    }
+    // The LIST spelling of a map member. A declaration that already states that member as the
+    // map it is travels through the reading below instead, so either spelling reaches the call
+    // in the one shape the member has.
+    if let (Some(entry_list), Some(entries)) = (entry_list_of(member), value.as_array()) {
+        return Value::Object(entries_as_map(entry_list, entries, depth));
+    }
+    match (modelled_as(member), value) {
+        // A member the API types as a collection keyed by names of the caller's own is read as
+        // the whole subtree it is: nothing inside it is a member name, so none of it is one of
+        // these lists either.
+        (ModelledScalar::TextThroughout | ModelledScalar::NumberThroughout, _) => {
+            modelled_declaration(member, value, &modelled_as)
+        }
+        (_, Value::Object(members)) => Value::Object(
+            members
+                .iter()
+                .map(|(name, held)| (name.clone(), modelled_member(name, held, depth + 1)))
+                .collect(),
+        ),
+        // A list's entries are values of the member the list belongs to, so each is read under
+        // that same member name.
+        (_, Value::Array(entries)) => Value::Array(
+            entries
+                .iter()
+                .map(|entry| modelled_member(member, entry, depth + 1))
+                .collect(),
+        ),
+        (_, scalar) => modelled_declaration(member, scalar, &modelled_as),
+    }
+}
+
+/// The entries of one such list as the MAP member they are taken as: one key per entry, named
+/// by the entry's own key member and valued by what it carries.
+///
+/// An entry naming no key names no key of that map and contributes nothing — nothing here judges
+/// a declared value, so the result is what the owning operation's own validation is given to
+/// judge (a rule whose check expression then references a value nothing provides is refused by
+/// that service, in its own words). A key stated twice is ONE key, the member being a map, and
+/// keeps the later value.
+fn entries_as_map(entry_list: &EntryList, entries: &[Value], depth: usize) -> Map<String, Value> {
+    let mut mapped = Map::new();
+    for entry in entries {
+        let Some(key) = entry.get(entry_list.key).and_then(scalar_text) else {
+            continue;
+        };
+        if key.is_empty() {
+            continue;
+        }
+        let Some(value) = entry.get(entry_list.value) else {
+            continue;
+        };
+        let value = if entry_list.value_is_text {
+            Value::String(attribute_text(value))
+        } else {
+            modelled_member(entry_list.value, value, depth + 1)
+        };
+        mapped.insert(key, value);
+    }
+    mapped
 }
 
 /// The members `pairs` names, read out of a declared property document as the owning API types
@@ -543,10 +670,7 @@ fn request_members(declared: &Value, pairs: &[(&str, &str)]) -> Map<String, Valu
     };
     for (property, member) in pairs {
         if let Some(value) = properties.get(*property) {
-            request.insert(
-                (*member).to_string(),
-                modelled_declaration(member, value, &modelled_as),
-            );
+            request.insert((*member).to_string(), modelled_member(member, value, 0));
         }
     }
     request
@@ -839,12 +963,14 @@ mod tests {
     /// RULE: a declaration reaches the owning create as that call's own members — the same
     /// names on both sides but for the job's `ProfileConfiguration`/`Configuration` and
     /// `Recipe`/`RecipeReference` — with every member the API models as a number or a boolean
-    /// read as that type, the two caller-keyed maps left as text, and NOTHING sent for a
-    /// property the declaration leaves out.
+    /// read as that type, the two caller-keyed maps left as text, every collection the type
+    /// states as a LIST of entries where the API takes a MAP read as that map, and NOTHING sent
+    /// for a property the declaration leaves out.
     ///
     /// The rows differ along what the rule generalises over: which of the six resources the
-    /// declaration is, which optional properties it states, and whether a numeric member is
-    /// written as a JSON number or as the text a template spells it with.
+    /// declaration is, which optional properties it states, whether a numeric member is
+    /// written as a JSON number or as the text a template spells it with, and whether a map
+    /// member is stated as the entry list the type publishes or as the map itself.
     #[test]
     fn a_declaration_reaches_the_create_as_its_own_members() {
         // (the case, the shape, the declared properties, the member document it travels as)
@@ -982,6 +1108,87 @@ mod tests {
                         "Disabled": false,
                     }],
                     "TargetArn": "arn:aws:databrew:us-east-1:000000000000:dataset/turbines",
+                }),
+            ),
+            (
+                "a rule whose substitution values are stated as entries",
+                Shape::Ruleset,
+                ::serde_json::json!({
+                    "Name": "checks",
+                    "TargetArn": "arn:aws:databrew:us-east-1:000000000000:dataset/turbines",
+                    "Rules": [{
+                        "Name": "few duplicates",
+                        "CheckExpression": "AGG(DUPLICATE_ROWS_COUNT) < :val",
+                        "SubstitutionMap": [
+                            { "ValueReference": ":val", "Value": "100" },
+                            { "ValueReference": ":col", "Value": "`turbine`" },
+                            // An entry naming no reference names no key of that map.
+                            { "Value": "9" },
+                        ],
+                    }],
+                }),
+                ::serde_json::json!({
+                    "Rules": [{
+                        "Name": "few duplicates",
+                        "CheckExpression": "AGG(DUPLICATE_ROWS_COUNT) < :val",
+                        "SubstitutionMap": { ":val": "100", ":col": "`turbine`" },
+                    }],
+                    "TargetArn": "arn:aws:databrew:us-east-1:000000000000:dataset/turbines",
+                }),
+            ),
+            (
+                "a rule already stating its substitution values as that map",
+                Shape::Ruleset,
+                ::serde_json::json!({
+                    "Name": "checks",
+                    "TargetArn": "arn:aws:databrew:us-east-1:000000000000:dataset/turbines",
+                    "Rules": [{
+                        "Name": "few duplicates",
+                        "CheckExpression": "AGG(DUPLICATE_ROWS_COUNT) < :val",
+                        "SubstitutionMap": { ":val": 100 },
+                    }],
+                }),
+                ::serde_json::json!({
+                    "Rules": [{
+                        "Name": "few duplicates",
+                        "CheckExpression": "AGG(DUPLICATE_ROWS_COUNT) < :val",
+                        "SubstitutionMap": { ":val": "100" },
+                    }],
+                    "TargetArn": "arn:aws:databrew:us-east-1:000000000000:dataset/turbines",
+                }),
+            ),
+            (
+                "a dataset whose path parameters are stated as entries",
+                Shape::Dataset,
+                ::serde_json::json!({
+                    "Name": "turbines",
+                    "Input": { "S3InputDefinition": { "Bucket": "b", "Key": "drops/" } },
+                    "PathOptions": {
+                        "FilesLimit": { "MaxFiles": "3" },
+                        "Parameters": [{
+                            "PathParameterName": "day",
+                            "DatasetParameter": {
+                                "Name": "day",
+                                "Type": "Datetime",
+                                "CreateColumn": "true",
+                                "DatetimeOptions": { "Format": "yyyy-MM-dd" },
+                            },
+                        }],
+                    },
+                }),
+                ::serde_json::json!({
+                    "Input": { "S3InputDefinition": { "Bucket": "b", "Key": "drops/" } },
+                    "PathOptions": {
+                        "FilesLimit": { "MaxFiles": 3 },
+                        "Parameters": {
+                            "day": {
+                                "Name": "day",
+                                "Type": "Datetime",
+                                "CreateColumn": true,
+                                "DatetimeOptions": { "Format": "yyyy-MM-dd" },
+                            },
+                        },
+                    },
                 }),
             ),
             (

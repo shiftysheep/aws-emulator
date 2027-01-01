@@ -168,16 +168,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(crate::state::state_unavailable)?;
-        let mut state = state.lock();
+        let region = crate::state::request_region(ctx);
 
-        // `IdempotencyToken` is `@idempotencyToken`: "If multiple requests differ only
-        // by the idempotency token, the same response is returned for each repeated
-        // request" — so a token already spent on THIS request replays the product it
-        // created, together with the artifact that create minted, rather than minting a
-        // second product, while the same token spent on other parameters asks for a
-        // different product and is refused as a bad parameter
-        // (`crate::state::TOKEN_PARAMETER_MISMATCH`). A token whose product has since been
-        // deleted is no longer a replay and falls through to a fresh create.
+        // The parameters a spent `IdempotencyToken` is weighed against ([`spent_token`]):
+        // "if multiple requests differ only by the idempotency token, the same response is
+        // returned for each repeated request", so every member of the request goes into the
+        // fingerprint the token is remembered with.
         let artifact = input.provisioning_artifact_parameters.as_ref();
         let connection = input
             .source_connection
@@ -265,27 +261,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.accept_language.as_deref().unwrap_or_default(),
             ),
         ]);
-        match state.replayed_product(&input.idempotency_token, &fingerprint) {
-            crate::state::TokenedCreate::Replayed(product) => {
-                return Ok(CreateProductOutput {
-                    product_view_detail: Some(product.detail(std::time::SystemTime::now())),
-                    provisioning_artifact_detail: product
-                        .provisioning_artifacts
-                        .values()
-                        .next()
-                        .map(crate::state::ProvisioningArtifact::detail),
-                    tags: Some(product.tag_list()),
-                })
-            }
-            crate::state::TokenedCreate::Mismatched => {
-                return Err(CreateProductErrorModeled::InvalidParametersException(
-                    InvalidParametersException {
-                        message: Some(crate::state::TOKEN_PARAMETER_MISMATCH.to_string()),
-                    },
-                )
-                .into())
-            }
-            crate::state::TokenedCreate::Fresh => {}
+        // The store is read for the spent token and released again: this operation RESOLVES
+        // the template its version names, which is a call into another service, and no store
+        // lock is held across an await. The same reading is made again under the lock that
+        // stores the product ([`spent_token`]), so a token spent while the template was being
+        // read still replays rather than minting a second product.
+        if let Some(spent) = spent_token(&state.lock(), &input.idempotency_token, &fingerprint) {
+            return spent;
         }
 
         // A product's first version comes either from `ProvisioningArtifactParameters`
@@ -317,11 +299,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the recording, beside the source key) is answered HTTP 200 with the product and
         // its first version — so the documented "Keys accepted: [ LoadTemplateFromURL,
         // ImportFromPhysicalId ]" says where the source is NAMED, not which entries the map
-        // may hold. What the named source points at is resolved where a launch reads the
-        // template (`crate::state::template_source`, which reads the URL first and the
-        // physical id for a version that names one instead), so the map the request carried
-        // is stored as it arrived and a source this service cannot fetch is reported by the
-        // operation that reads it.
+        // may hold. The map the request carried is therefore stored as it arrived, and WHICH
+        // entry names the source is read where the template is
+        // (`crate::state::template_source`, which reads the URL first and the physical id for
+        // a version that names one instead).
+
+        // A product is created FROM its template: "the user or role that performs this
+        // operation must have the cloudformation:GetTemplate IAM policy permission", so the
+        // template the version names is resolved where it is staged before the product is
+        // stored, and a source addressing an object this account's object store will not hand
+        // over describes no version at all — the request is refused for the parameter that
+        // carried it, with nothing created, rather than leaving a client holding a product
+        // whose version has no template (`crate::state::refused_artifact_template`).
+        if let Some(properties) = input
+            .provisioning_artifact_parameters
+            .as_ref()
+            .filter(|_| has_artifact_info)
+        {
+            if let Some(refusal) = crate::state::refused_artifact_template(
+                &*self.engine,
+                ctx,
+                &region,
+                properties,
+                &input.product_type,
+            )
+            .await
+            {
+                return Err(CreateProductErrorModeled::InvalidParametersException(
+                    InvalidParametersException {
+                        message: Some(refusal),
+                    },
+                )
+                .into());
+            }
+        }
 
         // Only the artifact the request DESCRIBES is created here. A Repo product's
         // first artifact is whatever a sync fetches from the connected repository, and
@@ -344,6 +355,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The account's product quota. Refused before anything is stored, so a caller
         // cannot grow the store past it by repeating the call.
+        let mut state = state.lock();
+        // ...and the token is read once more under this lock, the one the product is stored
+        // under: the reading above was made before the template was resolved.
+        if let Some(spent) = spent_token(&state, &input.idempotency_token, &fingerprint) {
+            return spent;
+        }
         if state.products.len() >= crate::state::MAX_PRODUCTS {
             return Err(CreateProductErrorModeled::LimitExceededException(
                 LimitExceededException {
@@ -361,11 +378,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // AWS addresses Service Catalog resources under the `catalog` ARN namespace: the
         // IAM service-authorization reference gives a product as
         // `arn:${Partition}:catalog:${Region}:${Account}:product/${ProductId}`.
-        let arn = ::emulator_server::emulator_arn(
-            "catalog",
-            &crate::state::request_region(ctx),
-            &format!("product/{id}"),
-        );
+        let arn = ::emulator_server::emulator_arn("catalog", &region, &format!("product/{id}"));
         let created_time = std::time::SystemTime::now();
 
         let mut provisioning_artifacts = std::collections::BTreeMap::new();
@@ -462,6 +475,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             provisioning_artifact_detail,
             tags: Some(tag_list),
         })
+    }
+}
+
+/// What a request carrying an already SPENT `token` is answered, or `None` for a token this
+/// create is free to spend.
+///
+/// `IdempotencyToken` is `@idempotencyToken`: "if multiple requests differ only by the
+/// idempotency token, the same response is returned for each repeated request" — so a token
+/// already spent on THIS request replays the product it created, together with the artifact
+/// that create minted, while the same token spent on other parameters asks for a different
+/// product and is refused as a bad parameter (`crate::state::TOKEN_PARAMETER_MISMATCH`). A
+/// token whose product has since been deleted is no longer a replay and falls through to a
+/// fresh create.
+///
+/// The reading lives here, once, because this handler makes it TWICE — before the template the
+/// version names is resolved, and again under the lock the product is stored under — so a
+/// token spent while that read was in flight replays rather than minting a second product.
+fn spent_token(
+    state: &crate::state::ComAmazonawsServicecatalogAws242servicecatalogserviceState,
+    token: &str,
+    fingerprint: &str,
+) -> Option<Result<CreateProductOutput, CreateProductError>> {
+    match state.replayed_product(token, fingerprint) {
+        crate::state::TokenedCreate::Replayed(product) => Some(Ok(CreateProductOutput {
+            product_view_detail: Some(product.detail(std::time::SystemTime::now())),
+            provisioning_artifact_detail: product
+                .provisioning_artifacts
+                .values()
+                .next()
+                .map(crate::state::ProvisioningArtifact::detail),
+            tags: Some(product.tag_list()),
+        })),
+        crate::state::TokenedCreate::Mismatched => Some(Err(
+            CreateProductErrorModeled::InvalidParametersException(InvalidParametersException {
+                message: Some(crate::state::TOKEN_PARAMETER_MISMATCH.to_string()),
+            })
+            .into(),
+        )),
+        crate::state::TokenedCreate::Fresh => None,
     }
 }
 

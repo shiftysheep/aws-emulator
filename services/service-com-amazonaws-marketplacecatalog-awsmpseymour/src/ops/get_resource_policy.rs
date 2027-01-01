@@ -186,9 +186,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // what no attached policy grants and that no `PutResourcePolicy` can
         // store.
         let policy = store
-            .resource_policies
-            .get(&policy_key)
-            .cloned()
+            .resource_policy_document(&policy_key)
             .unwrap_or_else(|| crate::state::EMPTY_RESOURCE_POLICY.to_string());
 
         Ok(GetResourcePolicyOutput {

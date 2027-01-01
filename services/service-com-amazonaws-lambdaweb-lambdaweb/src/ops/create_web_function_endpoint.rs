@@ -641,7 +641,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             endpoint_name: endpoint.endpoint_name.clone(),
             description: endpoint.description.clone(),
             endpoint_type: endpoint.endpoint_type.clone(),
-            domain_name: endpoint.domain_name.clone(),
+            domain_name: endpoint.domain_name(),
             auth_type: endpoint.auth_type.clone(),
             auto_deployment_mode: endpoint.auto_deployment_mode.clone(),
             revision_weights: endpoint.revision_weights.clone(),

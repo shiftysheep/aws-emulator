@@ -107,9 +107,11 @@
 //! bound (`crate::state::entity_contents_over_ceiling`, the ceiling rule
 //! `CreateEntity` applies to the record it writes).
 //!
-//! The call answers the non-terminal `UPDATING` and the CLOCK settles the
-//! entity back in `ACTIVE` once [`crate::state::ENTITY_SETTLE_SPAN`] has
-//! elapsed; `updateDateTime` is the instant of the call that made the change.
+//! The call answers the non-terminal `UPDATING` — "the current state of the
+//! entity update" — while the change itself lands inside the call, so the
+//! entity a later read reports is `ACTIVE`
+//! (`crate::state::Entity::record_update`); `updateDateTime` is the instant of
+//! the call that made the change.
 //!
 //! Two modelled errors are deliberately unreachable: authorization is not
 //! emulated (`AccessDeniedException`) and no rate state is kept
@@ -278,6 +280,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             entity_id = %input.entity_id,
             "serving a request"
         );
+        // The KEYS of the maps this request carries are held to the sets their key
+        // shapes declare BEFORE any rule of this handler runs, because they are
+        // constraints of the MODEL: the boundary's walk reports every other one but
+        // reads a map's key as a path segment rather than as a constrained leaf
+        // (`crate::service::requested_map_keys`), so this is where a key outside its
+        // set is refused — and no patch is applied under a name the service could not
+        // have minted.
+        if let Some(message) = crate::service::requested_map_keys::requested_map_key_violation(
+            &input,
+            <Self as smithy_server_runtime::Operation>::INPUT_SCHEMA,
+        ) {
+            return Err(validation(message));
+        }
         // The Region this request is signed for picks the store it acts on: an
         // entity created through another Region's endpoint is not in it, so
         // this call cannot update it.
@@ -388,13 +403,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The change has landed on the copy, so its `updateDateTime` moves to
-        // this call's instant and the entity reports the non-terminal state an
-        // update in flight is in; the clock, not a caller, settles it back in
-        // `ACTIVE`.
-        updated.begin_update(now);
+        // this call's instant and the entity stays settled: every later read
+        // reports it `ACTIVE`, the state recorded traffic reads an entity back
+        // in as soon as its update has returned.
+        updated.record_update(now);
         let output = UpdateEntityOutput {
             update_date_time: crate::state::timestamp(updated.update_date_time),
-            state: updated.state_at(now).to_string(),
+            // "The current state of the entity update" — the state of the
+            // update this call just accepted, which is the non-terminal
+            // `UPDATING`, and not the state of the entity a read reports.
+            state: crate::state::STATE_UPDATING.to_string(),
         };
 
         // Commit LAST: the record is re-borrowed mutably here — the lookups

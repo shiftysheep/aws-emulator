@@ -107,6 +107,8 @@
 //! all, the same way an under-sampled percentile window is not: the alarm keeps the state it
 //! has rather than being moved by a threshold nothing computed.
 
+use std::collections::HashSet;
+
 use ::serde_json::{Map, Value};
 
 use super::alarm_actions::AlarmNotification;
@@ -115,7 +117,7 @@ use super::{
     dimension_set, to_timestamp, weighted_percentile, AlarmStateSnapshot, BasicStatistics,
     ComAmazonawsCloudwatchGraniteserviceversion20100801State as State, MetricKey, StoredDatum,
     ALARM_STATE_ALARM, ALARM_STATE_INSUFFICIENT_DATA, ALARM_STATE_OK, ALARM_TYPE_METRIC,
-    HISTORY_DATA_VERSION, MAX_STATE_REASON_DATA_LEN, STATISTIC_MEMBER,
+    EXTENDED_STATISTIC_MEMBER, HISTORY_DATA_VERSION, MAX_STATE_REASON_DATA_LEN, STATISTIC_MEMBER,
 };
 use crate::ops::types::{
     AlarmHistoryItem, MetricAlarm, MetricDataQuery, STATISTIC_VALUES,
@@ -2441,7 +2443,14 @@ impl State {
         // datapoint filled, newest first. A slot stands for the period the treatment decided
         // FOR, so a record can name it by that period's own instant exactly as it names a
         // period a datapoint really came from.
-        let filled: Vec<usize> = evaluated.iter().map(|slot| slot.period).collect();
+        //
+        // The periods a datapoint already filled are held as a SET and looked up, rather than
+        // scanned for each period of the look-back, so filling the holes costs one lookup per
+        // period instead of one pass over the window: the look-back an alarm declares is bounded
+        // ([`MAX_EVALUATED_PERIODS`], applied by [`evaluated_periods`], the one reader of
+        // `EvaluationPeriods`), and inside that bound the fill stays linear in the periods it
+        // fills.
+        let filled: HashSet<usize> = evaluated.iter().map(|slot| slot.period).collect();
         let mut unfilled = (0..evaluation_periods).filter(|period| !filled.contains(period));
         for _ in evaluated.len()..evaluation_periods.saturating_sub(withheld) {
             let Some(period) = unfilled.next() else {
@@ -2911,6 +2920,23 @@ impl AlarmStatistic<'_> {
             Self::Basic(name) | Self::Percentile(name, _) => name,
         }
     }
+
+    /// The member a JSON document of this service states this statistic under: the lower camel
+    /// case of the MODELLED member that kind of statistic is declared on.
+    ///
+    /// The model declares the two kinds on two members — "The statistic for the metric specified
+    /// in `MetricName`, other than percentile." (`MetricAlarm$Statistic`, whose values are the
+    /// five the `Statistic` enum names) and "The percentile statistic for the metric associated
+    /// with the alarm." (`MetricAlarm$ExtendedStatistic`) — so a document names a basic
+    /// statistic under [`STATISTIC_MEMBER`] and a percentile under
+    /// [`EXTENDED_STATISTIC_MEMBER`], and a reader recovers which KIND of statistic folded the
+    /// series from the member it is stated on, exactly as it does off the alarm itself.
+    fn document_member(&self) -> &'static str {
+        match self {
+            Self::Basic(_) => STATISTIC_MEMBER,
+            Self::Percentile(..) => EXTENDED_STATISTIC_MEMBER,
+        }
+    }
 }
 
 /// The `EvaluateLowSampleCountPercentile` value under which a percentile alarm's state is NOT
@@ -3336,15 +3362,13 @@ fn justifying_periods(evaluated: &[Evaluated], verdict: Option<Verdict>) -> Vec<
 /// windows than the bound holds. Every instant inside it is written in the form a document of
 /// this service stamps an instant with ([`super::document_instant`]).
 ///
-/// The statistic is the one the graded series was FOLDED by, reported in the single slot this
-/// document keeps for it ([`STATISTIC_MEMBER`]) and spelled as the alarm spelled it, whichever of
-/// the two modelled members configured it: "you must specify either Statistic or ExtendedStatistic
-/// but not both" (`smithy_query(query="doc",shape="PutMetricAlarmInput",member="Statistic")`), so
-/// at most one statistic ever folded the series and what this record reports is the fold that was
-/// PERFORMED rather than the request member it was configured from — while a series a query array
-/// computed, which no single statistic describes, contributes no statistic member at all. The
-/// alarm-history SNAPSHOT of a configuration is a different document, and states its statistic
-/// under its own member ([`super::EXTENDED_STATISTIC_MEMBER`]).
+/// The statistic is the one the graded series was FOLDED by, spelled as the alarm spelled it and
+/// stated under the member the model declares that KIND of statistic on
+/// ([`AlarmStatistic::document_member`]) — one of the basic five under `statistic`, a percentile
+/// under `extendedStatistic`. "you must specify either Statistic or ExtendedStatistic but not
+/// both" (`smithy_query(query="doc",shape="PutMetricAlarmInput",member="Statistic")`), so at most
+/// one statistic ever folded the series and exactly one of the two members is ever stated, while
+/// a series a query array computed, which no single statistic describes, contributes neither.
 ///
 /// The UNIT the graded series was read under is part of the record too — "The unit of the metric
 /// associated with the alarm." (`MetricAlarm$Unit`) is what selects which datapoints of the
@@ -3382,10 +3406,12 @@ fn state_reason_data(
     // series over: together they say which span of the series the state was decided over. Both
     // are written in the form this service's JSON documents stamp an instant with
     // ([`super::document_instant`]). The query instant is at or after the END of the newest
-    // period the document reports for every alarm with an ALIGNED window, which grades only
-    // periods that have closed; for a rolling range it falls INSIDE the newest period reported,
-    // that range having advanced with the evaluation
-    // ([`EvaluationGrid::newest_graded_period`]).
+    // period the document reports, whichever window the alarm grades on: neither grid grades a
+    // period the clock is still inside ([`EvaluationGrid::newest_graded_period`]), so the newest
+    // period an evaluation reports had closed when that evaluation queried the series. What a
+    // rolling range buys is that its end advances a storage granule at a time instead of waiting
+    // for the next boundary of the alarm's own period — not that it reaches into the period being
+    // published into.
     if let Some(at) = super::document_instant(now_secs) {
         document.insert("queryDate".to_string(), Value::from(at));
     }
@@ -3402,12 +3428,14 @@ fn state_reason_data(
     if let Some(unit) = unit {
         document.insert("unit".to_string(), Value::from(unit));
     }
-    // The statistic the windows were folded by, in the one slot this document keeps for it: a
-    // record reports the fold that was PERFORMED, and at most one statistic ever folded the
-    // series, so a percentile is named there exactly as one of the basic five is.
+    // The statistic the windows were folded by, under the member the model declares that kind of
+    // statistic on ([`AlarmStatistic::document_member`]): a record reports the fold that was
+    // PERFORMED, and at most one statistic ever folded the series, so exactly one of the two
+    // members is stated — a percentile under `extendedStatistic`, one of the basic five under
+    // `statistic`.
     if let Some(statistic) = statistic {
         document.insert(
-            STATISTIC_MEMBER.to_string(),
+            statistic.document_member().to_string(),
             Value::from(statistic.name()),
         );
     }
@@ -3483,9 +3511,95 @@ mod live_feed_tests;
 #[cfg(test)]
 mod tests {
     use super::{
-        justifying_periods, Datapoint, Evaluated, State, Verdict, FORCED_STATE_SECS,
+        justifying_periods, AlarmStatistic, Datapoint, Evaluated, State, Verdict,
+        EXTENDED_STATISTIC_MEMBER, FORCED_STATE_SECS, STATISTIC_MEMBER,
     };
     use crate::ops::types::MetricAlarm;
+
+    /// WHICH member a decision record states an alarm's statistic under, and under what name,
+    /// over the kinds of statistic an alarm may fold its windows by.
+    ///
+    /// The rule: the member the MODEL declares that kind of statistic on — one of the five names
+    /// `MetricAlarm$Statistic` declares under `statistic`, a percentile
+    /// (`MetricAlarm$ExtendedStatistic`) under `extendedStatistic` — spelled as the alarm spelled
+    /// it, and the other member stated not at all; an alarm no single statistic folds states
+    /// neither.
+    ///
+    /// The rows differ along what the rule generalises over: which modelled member the alarm
+    /// carries its statistic on, which of the five basic names it is, where in the percentile
+    /// range "between p0.0 and p100"
+    /// (`smithy_query(query="doc",shape="MetricAlarm",member="ExtendedStatistic")`) the
+    /// percentile sits, whether that percentile is fractional, and an alarm that names no
+    /// statistic at all.
+    #[test]
+    fn a_record_states_the_statistic_under_the_member_its_kind_is_declared_on() {
+        let basic = |case, statistic| Stated {
+            case,
+            statistic: Some(statistic),
+            extended: None,
+            states: Some((STATISTIC_MEMBER, statistic)),
+        };
+        let percentile = |case, statistic| Stated {
+            case,
+            statistic: None,
+            extended: Some(statistic),
+            states: Some((EXTENDED_STATISTIC_MEMBER, statistic)),
+        };
+        let cases = vec![
+            basic("the sample count of the window", "SampleCount"),
+            basic("the mean of the window", "Average"),
+            basic("the sum of the window", "Sum"),
+            basic("the smallest value in the window", "Minimum"),
+            basic("the largest value in the window", "Maximum"),
+            percentile("the lower bound of the percentile range", "p0.0"),
+            percentile("the median of the window", "p50"),
+            percentile("the percentile the report cited", "p90"),
+            percentile("a fractional percentile near the upper bound", "p99.9"),
+            percentile("the upper bound of the percentile range", "p100"),
+            Stated {
+                case: "an alarm that names no statistic",
+                statistic: None,
+                extended: None,
+                states: None,
+            },
+        ];
+
+        for Stated {
+            case,
+            statistic,
+            extended,
+            states,
+        } in &cases
+        {
+            let alarm = MetricAlarm {
+                statistic: statistic.map(str::to_string),
+                extended_statistic: extended.map(str::to_string),
+                ..MetricAlarm::default()
+            };
+            let folded = AlarmStatistic::of(&alarm);
+            let stated = folded
+                .as_ref()
+                .map(|folded| (folded.document_member(), folded.name()));
+            assert_eq!(
+                stated, *states,
+                "case {case:?}: expected the record to state {states:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// One row of the table above: an alarm's two statistic members, and the member and name a
+    /// decision record of it states.
+    struct Stated {
+        /// What this row is about, named by its assertion.
+        case: &'static str,
+        /// The value the alarm carries on `MetricAlarm$Statistic`.
+        statistic: Option<&'static str>,
+        /// The value it carries on `MetricAlarm$ExtendedStatistic`.
+        extended: Option<&'static str>,
+        /// The member the record states the statistic under, and the name it states there;
+        /// `None` for an alarm no statistic folds.
+        states: Option<(&'static str, &'static str)>,
+    }
 
     /// One slot of a graded window: the period it stands for, what was measured over it (and
     /// `None` for a period a missing-data arm stood in for) and how it reads against the

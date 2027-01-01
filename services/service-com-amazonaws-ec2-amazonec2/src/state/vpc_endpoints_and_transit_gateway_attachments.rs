@@ -333,8 +333,9 @@ pub const SUBNET_IDS_LABEL: &str = "Subnet IDs";
 /// How that sentence names the SECURITY GROUPS — see [`SUBNET_IDS_LABEL`].
 pub const SECURITY_GROUP_IDS_LABEL: &str = "Security Group IDs";
 
-/// How that sentence names the ROUTE TABLES — see [`SUBNET_IDS_LABEL`].
-pub const ROUTE_TABLE_IDS_LABEL: &str = "Route Table IDs";
+/// How EC2's refusal of ROUTE TABLES names them: the member in sentence case, which is NOT the
+/// capitalisation the subnet and security-group sentences carry.
+pub const ROUTE_TABLE_IDS_LABEL: &str = "Route table IDs";
 
 /// The sentence EC2 refuses a VPC endpoint request that carries a member the endpoint TYPE it
 /// asks for cannot honour with: fixed text around the member, named as that sentence names it,
@@ -383,12 +384,66 @@ pub fn security_group_ids_unsupported_for_endpoint_type<E>() -> Scaffolded<E> {
     )
 }
 
-/// Refuse `RouteTableIds` for a VPC endpoint type that is not reached through a route
-/// ([`unsupported_endpoint_member`]).
+/// Refuse `RouteTableIds` for a VPC endpoint type that is not reached through a route: HTTP 400
+/// [`INVALID_PARAMETER`] with the sentence
+/// [`route_table_ids_unsupported_for_endpoint_type_message`] words for that member.
 pub fn route_table_ids_unsupported_for_endpoint_type<E>() -> Scaffolded<E> {
-    unsupported_endpoint_member(
-        ROUTE_TABLE_IDS_LABEL,
-        &ROUTE_TABLE_BEARING_VPC_ENDPOINT_TYPES,
+    Scaffolded::service_error(
+        INVALID_PARAMETER,
+        400,
+        route_table_ids_unsupported_for_endpoint_type_message(),
+    )
+}
+
+/// How EC2 refuses a request that gives ROUTE TABLES to an endpoint type not reached through a
+/// route: `Route table IDs are only supported for Gateway type VPC Endpoint.`
+///
+/// The route-table member's own sentence, not a rendering of the one the subnet and
+/// security-group members carry ([`unsupported_endpoint_member_message`]): EC2 names the member
+/// in sentence case here and closes on the endpoint in the SINGULAR, where that sentence names
+/// the member in title case and closes in the plural. Fixed text apart from the types that DO
+/// accept the member, which come from the model ([`ROUTE_TABLE_BEARING_VPC_ENDPOINT_TYPES`]), so
+/// an endpoint type the model renames is stated under its own name; nothing of the request is
+/// echoed.
+pub fn route_table_ids_unsupported_for_endpoint_type_message() -> String {
+    format!(
+        "{ROUTE_TABLE_IDS_LABEL} are only supported for {} type VPC Endpoint.",
+        ROUTE_TABLE_BEARING_VPC_ENDPOINT_TYPES.join(" and "),
+    )
+}
+
+/// How EC2 states a resource a request names that is not in the VPC the request is about:
+/// `<resource-id> is not in <vpc-id>`.
+///
+/// Fixed text — the one clause `is not in` between the two ids — with the resource the request
+/// named and the VPC it is held against as its only variable parts, each bounded by the one echo
+/// every refusal of this crate quotes a request value through. The sentence states neither what
+/// kind of resource it is nor which network it IS in: a caller learns which of the ids it sent
+/// does not belong to the other, which is what it has to correct.
+///
+/// The ONE wording of that class, for every pair this service holds to one network: a route
+/// table a VPC endpoint would reach its service through, and the network ACL a subnet would be
+/// governed by.
+pub fn resource_not_in_vpc_message(resource_id: &str, vpc_id: &str) -> String {
+    format!(
+        "{resource} is not in {vpc}",
+        resource = echoed_resource_id(resource_id),
+        vpc = echoed_resource_id(vpc_id),
+    )
+}
+
+/// Refuse a request naming a resource of another VPC: HTTP 400 [`INVALID_PARAMETER`] — EC2's
+/// code for a member whose value cannot be honoured given what the rest of the request asks for
+/// — with [`resource_not_in_vpc_message`].
+///
+/// The ONE place that refusal is coded and worded, so the CREATE of a VPC endpoint, the modify
+/// that would add a table to one and the move of a subnet onto a network ACL cannot answer the
+/// same rule three ways.
+pub fn resource_not_in_vpc<E>(resource_id: &str, vpc_id: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_PARAMETER,
+        400,
+        resource_not_in_vpc_message(resource_id, vpc_id),
     )
 }
 

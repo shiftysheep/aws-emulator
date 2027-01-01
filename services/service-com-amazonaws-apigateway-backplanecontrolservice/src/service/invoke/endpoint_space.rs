@@ -33,6 +33,19 @@
 //! a client that resolves nothing else was handed. The addressings that name no endpoint — a
 //! bare stage path, a custom domain name — carry no api id at all, so nothing of them is read
 //! here.
+//!
+//! # The other address of this plane: an interface VPC endpoint's own name
+//!
+//! An INTERFACE VPC ENDPOINT to the Region's `execute-api` service is an address of this plane
+//! too, and one that names NO api: the endpoint's own DNS names are the endpoint's, and the api
+//! travels in the [`super::API_ID_HEADER`] ([`super::resolve`]'s VPC-endpoint host-style
+//! addressing). So a request that arrived there naming no api of this account — carrying no
+//! header at all, or one naming an id nothing holds — resolved to nothing, and that is an
+//! endpoint that serves nothing for the request rather than an address this emulator cannot
+//! place: it earns the very same [`super::FORBIDDEN`] refusal above. That is what
+//! [`addresses_an_interface_endpoint_of_this_plane`] claims, and it is claimed only while the
+//! ACCOUNT really holds such an endpoint IN SERVICE — a host naming an endpoint the account does
+//! not have answers for nothing and is left exactly as it was.
 
 use super::{
     addresses_connections, api_id_of_host, endpoint_of_host, split_execute_api_prefix, Addressed,
@@ -65,4 +78,48 @@ fn endpoint_api_id<'r>(addressed: &Addressed<'r>) -> Option<&'r str> {
     split_execute_api_prefix(addressed.path)
         .map(|(api_id, _invoke_path)| api_id)
         .or_else(|| addressed.host.and_then(api_id_of_host))
+}
+
+/// Whether `addressed` arrived on the own DNS name of an interface VPC ENDPOINT this account
+/// holds IN SERVICE to the service this plane serves — the claim stated in the module docs.
+///
+/// Three facts, each read where it is owned and none of them copied here: the host names an
+/// endpoint at all ([`endpoint_of_host`], the one reading of an endpoint's own name); the account
+/// holds that endpoint and it is in service, which is Amazon EC2's record; and the endpoint
+/// SERVICE it reaches is the one this plane serves
+/// ([`super::private_delivery::reaches_this_plane`], off `VpcEndpoint$ServiceName` and never off
+/// a name the endpoint happens to report). An endpoint to some other service answers for that
+/// service, and a host naming an endpoint this account does not have answers for nothing at all:
+/// neither is claimed, so the address is left exactly as it was.
+///
+/// The `@connections` path space is ApiGatewayManagementApi's on every host, so nothing is
+/// claimed there, exactly as [`endpoint_api_id`] reads nothing there.
+///
+/// LOCK ORDER: only Amazon EC2's store is taken, and the caller holds no guard of this service's
+/// while it is ([`super::claims`]).
+pub(super) fn addresses_an_interface_endpoint_of_this_plane<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    addressed: &Addressed<'_>,
+) -> bool {
+    if addresses_connections(addressed.path) {
+        return false;
+    }
+    let Some(vpc_endpoint_id) = addressed.host.and_then(endpoint_of_host) else {
+        return false;
+    };
+    let Some(state) = ::service_com_amazonaws_ec2_amazonec2::state::service_state(engine) else {
+        return false;
+    };
+    let store = state.lock();
+    store
+        .vpc_endpoints
+        .get(vpc_endpoint_id)
+        .is_some_and(|endpoint| {
+            endpoint.state.as_deref()
+                == Some(::service_com_amazonaws_ec2_amazonec2::state::VPC_ENDPOINT_STATE_AVAILABLE)
+                && endpoint
+                    .service_name
+                    .as_deref()
+                    .is_some_and(super::private_delivery::reaches_this_plane)
+        })
 }

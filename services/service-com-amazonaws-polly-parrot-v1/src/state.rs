@@ -64,10 +64,11 @@ pub use custom_voices::{
     VOICE_ORIGIN_CUSTOMER, VOICE_STATUS_ACTIVE, VOICE_STATUS_FAILED, VOICE_STATUS_PENDING,
 };
 pub use resource_tags::{
-    addressed_resource, malformed_resource_arn, reported_tags, tag_keys_are_settable,
-    tags_after_adding, AddressedResource, UnaddressableResourceArn, MALFORMED_RESOURCE_ARN,
-    MAX_TAGS_PER_RESOURCE, RESERVED_TAG_KEY_PREFIX, RESOURCE_ARN_MEMBER, RESOURCE_TYPE_LEXICON,
-    RESOURCE_TYPE_VOICE, TAGGED_RESOURCE_TYPES,
+    addressed_resource, addressed_resource_of_type, malformed_resource_arn, reported_tags,
+    tag_keys_are_settable, tags_after_adding, AddressedResource, UnaddressableResourceArn,
+    ARN_VENDOR, MALFORMED_RESOURCE_ARN, MAX_TAGS_PER_RESOURCE, RESERVED_TAG_KEY_PREFIX,
+    RESOURCE_ARN_MEMBER, RESOURCE_TYPE_LEXICON, RESOURCE_TYPE_VOICE, TAGGABLE_RESOURCE_TYPES,
+    TAGGED_RESOURCE_TYPES,
 };
 
 /// WHERE a task's output is announced: the address this emulator serves that object at.

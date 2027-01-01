@@ -488,6 +488,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // "The names or Amazon Resource Names (ARNs) of the Change Calendar type documents
+        // you want to gate your associations under" (`CalendarNames`): a gate IS a calendar
+        // document, so an entry naming no Change Calendar of this endpoint asks for a gate
+        // nothing could ever be read from — the association would report itself gated while
+        // no calendar exists. Each entry the CALL names is resolved
+        // ([`crate::state::ComAmazonawsSsmAmazonssmState::calendar_naming_no_document`]),
+        // before the version this call appends is minted, so such an update burns no version:
+        // the association keeps the version, and the gates, it already had. The refusal
+        // travels on the validation channel, carrying the calendar read's own miss inside it
+        // ([`crate::state::change_calendar::calendar_document_absent_message`]).
+        if let Some(named) = input.calendar_names.as_deref() {
+            // The gate list is read on the clock path once per run, so its length is bounded
+            // at the write ([`crate::state::change_calendar::calendar_list_rejection`]).
+            if let Some(why) = crate::state::change_calendar::calendar_list_rejection(named) {
+                return Err(crate::scaffolded::Scaffolded::validation(why));
+            }
+            if let Some(absent) = store.calendar_naming_no_document(named, &region, now) {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::change_calendar::calendar_document_absent_message(&absent),
+                ));
+            }
+        }
+
         // "The document version you want update for the association": each names one of the
         // versions the document holds, and a number it does not hold names none. A call that
         // names none applies the document's default version.

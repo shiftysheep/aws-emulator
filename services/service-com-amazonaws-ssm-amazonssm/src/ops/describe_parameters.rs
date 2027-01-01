@@ -72,7 +72,14 @@
 //! by the walk instead of being stepped over.
 //! It is opaque, and carries that position behind an authenticator only this store can
 //! produce ([`crate::state::parameter_pagination`]), so a token this read did not ISSUE —
-//! including one a hierarchy read issued — is the modelled `InvalidNextToken`.
+//! including one a hierarchy read issued — is the modelled `InvalidNextToken`. The cursor
+//! carries the IDENTITY of the query it was minted under as well — the filters that narrow
+//! the listing and whether it reports shared parameters
+//! ([`crate::state::parameter_pagination::query_identity`]) — so a token re-sent under other
+//! conditions is refused for the condition
+//! ([`crate::state::parameter_pagination::INCONSISTENT_QUERY_CONDITION`]) rather than
+//! answered with a page stitched from two queries. A refusal consumes nothing: the position
+//! travels inside the token, so the token still finishes its own walk.
 //!
 //! ## Shape of an operation
 //!
@@ -248,7 +255,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::parameter_pagination::{
-            already_served, page_cursor, page_token, PagedRead,
+            already_served, next_token_refusal_message, page_cursor, page_token, query_identity,
+            PagedRead,
         };
         use crate::state::{
             canonical_name, describe_parameter_matches,
@@ -258,7 +266,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             is_describe_parameters_filter_key,
             legacy_parameters_filter_option, parameter_path, request_region, tag_filter_key,
             DESCRIBE_PARAMETERS_FILTER_KEYS, FILTER_KEY_PATH, LEGACY_PARAMETERS_FILTER_KEYS,
-            MAX_DESCRIBE_PARAMETERS_FILTERS, UNISSUED_NEXT_TOKEN,
+            MAX_DESCRIBE_PARAMETERS_FILTERS,
         };
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
@@ -411,18 +419,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(crate::scaffolded::Scaffolded::validation)?;
 
         // The token is this read's own continuation token, which carries the name of the
-        // LAST parameter the previous page served behind an authenticator only this store
-        // can produce ([`crate::state::parameter_pagination`]) — so a value this read did
-        // not issue names no position at all, however exactly it is shaped like one.
+        // LAST parameter the previous page served, beside the identity of the query that
+        // page was served under, behind an authenticator only this store can produce
+        // ([`crate::state::parameter_pagination`]) — so a value this read did not issue
+        // names no position at all, however exactly it is shaped like one, and a token
+        // minted under other query conditions is refused rather than resumed into this
+        // listing.
+        //
+        // WHICH query this page walks: the filters that narrow it, whichever member spelled
+        // them, and whether it reports the account's own parameters or the ones shared with
+        // it — every member that plans the walk, so the same request names the same query
+        // and any change of those conditions names another.
+        let mut conditions: Vec<String> = vec![input.shared.unwrap_or(false).to_string()];
+        for (key, option, values) in &filters {
+            conditions.push((*key).to_string());
+            conditions.push((*option).to_string());
+            conditions.extend(values.iter().cloned());
+        }
+        let query = query_identity(conditions.iter().map(String::as_str));
         let page_key = state.lock().page_token_key();
         let resume_after = match input.next_token.as_deref() {
             None | Some("") => None,
-            Some(token) => match page_cursor(&page_key, PagedRead::Metadata, token) {
-                Some(cursor) => Some(cursor),
-                None => {
+            Some(token) => match page_cursor(&page_key, PagedRead::Metadata, &query, token) {
+                Ok(cursor) => Some(cursor),
+                Err(refusal) => {
                     return Err(DescribeParametersErrorModeled::InvalidNextToken(
                         InvalidNextToken {
-                            message: UNISSUED_NEXT_TOKEN,
+                            message: next_token_refusal_message(
+                                PagedRead::Metadata,
+                                refusal,
+                                token,
+                            ),
                         },
                     )
                     .into())
@@ -516,7 +543,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         "a full page of a parameter describe served at least one parameter"
                     );
                     next_token =
-                        cut.map(|cut| page_token(&page_key, PagedRead::Metadata, cut));
+                        cut.map(|cut| page_token(&page_key, PagedRead::Metadata, &query, cut));
                     break;
                 }
                 parameters.push(version.to_parameter_metadata(record, now));

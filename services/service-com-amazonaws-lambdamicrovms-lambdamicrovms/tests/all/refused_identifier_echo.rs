@@ -277,9 +277,9 @@ async fn a_length_clause_carries_no_elision_marker() {
 type MicrovmSurface = (&'static str, &'static str, fn(&str) -> String);
 
 /// RULE: a value the member ADMITS is no length refusal at all — it passes the validating
-/// walk and reaches the lookup, and a value the service cannot read as a MicroVM address is
-/// answered the 404 that names the fixed `<invalid-microvm-id>` token rather than any value
-/// the request carried, at every length the member admits
+/// walk and reaches the lookup, at every length the member admits, and the 404 it is answered
+/// names the value as sent while it reads as a handle of this API and the fixed
+/// `<invalid-microvm-id>` token once it does not
 /// (`microvm_not_found_identifier_forms` spans the identifier FORMS of that same rule).
 #[tokio::test]
 async fn an_admitted_identifier_reaches_the_lookup_rather_than_a_length_refusal() {
@@ -304,11 +304,17 @@ async fn an_admitted_identifier_reaches_the_lookup_rather_than_a_length_refusal(
 
     // Lengths span the member's whole admitted range, the maximum included. None of these
     // fillers carries the kind prefix a `microvmId` of this API is written with, so each is a
-    // value this API could hold no MicroVM under however long it is: the lookup is reached —
-    // the answer is the modelled 404 rather than a constraint clause — and the sentence names
-    // the fixed token rather than the caller's value.
+    // value this API could hold no MicroVM under: the lookup is reached — the answer is the
+    // modelled 404 rather than a constraint clause — whatever the length. Which ADDRESS that
+    // sentence names is the other half of the rule: a value inside the width and alphabet a
+    // handle of this API is written in is named as sent, and one outside it is named by the
+    // fixed token (`microvm_not_found_identifier_forms` spans those forms).
     for length in [1, 32, 150, 255, 256] {
         let value = value_of(length);
+        let reads_as_a_handle = length <= 64
+            && value
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'));
         for (operation, method, uri) in &rows {
             let case = format!("{operation} with {length} characters");
             let (status, body) = call(&router, method, &uri(as_uri_value(&value)), None).await;
@@ -321,10 +327,14 @@ async fn an_admitted_identifier_reaches_the_lookup_rather_than_a_length_refusal(
                 Some("ResourceNotFoundException"),
                 "case {case:?}: expected ResourceNotFoundException, got {body}"
             );
-            let expected = "MicroVM not found: <invalid-microvm-id>";
+            let expected = if reads_as_a_handle {
+                format!("MicroVM not found: {value}")
+            } else {
+                "MicroVM not found: <invalid-microvm-id>".to_string()
+            };
             assert_eq!(
                 body["message"].as_str(),
-                Some(expected),
+                Some(expected.as_str()),
                 "case {case:?}: expected {expected:?}, got {:?}",
                 body["message"]
             );

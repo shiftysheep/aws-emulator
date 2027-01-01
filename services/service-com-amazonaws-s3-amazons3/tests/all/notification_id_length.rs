@@ -4,19 +4,17 @@
 //! configuration carries.
 //!
 //! The rule under test: **a configuration's `Id` is "an optional unique identifier for
-//! configurations in a notification configuration" that the API allows at most
-//! [`MAX_NOTIFICATION_ID_CHARS`] CHARACTERS; an identifier past that is refused as the ARGUMENT
-//! it is — HTTP 400 `InvalidArgument`, the fixed sentence stating that published limit, and the
-//! `<ArgumentName>` / `<ArgumentValue>` pair naming the member `Id` and echoing the identifier
-//! exactly as the document spelled it — and not as a document that failed to validate against
-//! the published schema, which names nothing and tells the caller nothing to shorten. An
-//! identifier within the limit is stored and read back.**
+//! configurations in a notification configuration" whose length the published schema bounds at
+//! [`MAX_NOTIFICATION_ID_CHARS`] CHARACTERS; a container carrying a longer identifier is one
+//! that does not validate against that schema, so it is refused as the DOCUMENT it is — HTTP
+//! 400 `MalformedXML` with that code's own fixed sentence, naming no argument — and not as an
+//! argument the API could not use. An identifier within the limit is stored and read back.**
 //!
 //! Where the limit comes from: `NotificationId` carries no `@length` in the model
 //! (`smithy_query(query="shape",shape="NotificationId",
 //! model_path="services/service-com-amazonaws-s3-amazons3/smithy-model/com-amazonaws-s3-amazons3.json")`),
-//! so the API is what enforces it, and the sentence states the published figure rather than how
-//! long the identifier actually was.
+//! so the published XML schema is what bounds it, which is why a longer one is a document that
+//! does not validate rather than a value the API refuses by name.
 //!
 //! The rows differ along what the rule generalises over: which DESTINATION the configuration
 //! publishes to, how far past the limit the identifier sits (the limit itself, one past it and
@@ -34,16 +32,12 @@ use super::bucket_lifecycle::{router, Answer};
 use super::notification_document_vocabulary::{bucket_on, put, read, Destination, XMLNS};
 
 /// The refusal an identifier past the limit earns: the code, the status it is rendered with,
-/// and the field its document names. Spelled here rather than imported, so a wording regression
+/// and the sentence that code states. Spelled here rather than imported, so a wording regression
 /// fails this suite.
-const INVALID_ARGUMENT: &str = "InvalidArgument";
-const INVALID_ARGUMENT_STATUS: u16 = 400;
-const ID_ARGUMENT: &str = "Id";
-
-/// The fixed sentence S3 states that limit in.
-fn too_long_message() -> String {
-    format!("ID length exceeded allowed limit of {MAX_NOTIFICATION_ID_CHARS}")
-}
+const MALFORMED_XML: &str = "MalformedXML";
+const MALFORMED_XML_STATUS: u16 = 400;
+const MALFORMED_XML_MESSAGE: &str =
+    "The XML you provided was not well-formed or did not validate against our published schema";
 
 /// The body of `answer`, for an assertion that failed.
 fn body_of(answer: &Answer) -> String {
@@ -120,10 +114,10 @@ fn refusal_rows() -> Vec<(String, Destination, Vec<String>, String)> {
 }
 
 #[tokio::test]
-async fn an_identifier_past_the_published_limit_is_refused_as_that_argument() {
+async fn an_identifier_past_the_published_limit_is_refused_as_a_malformed_document() {
     let router = router();
 
-    for (index, (case, destination, ids, named)) in refusal_rows().into_iter().enumerate() {
+    for (index, (case, destination, ids, _named)) in refusal_rows().into_iter().enumerate() {
         let bucket = format!("notification-id-length-{index}");
         bucket_on(&router, &bucket).await;
 
@@ -131,36 +125,29 @@ async fn an_identifier_past_the_published_limit_is_refused_as_that_argument() {
         let answer = put(&router, &bucket, &payload(destination, &spelled)).await;
         assert_eq!(
             answer.status,
-            INVALID_ARGUMENT_STATUS,
-            "case {case:?}: expected HTTP {INVALID_ARGUMENT_STATUS}, got {} with body {:?}",
+            MALFORMED_XML_STATUS,
+            "case {case:?}: expected HTTP {MALFORMED_XML_STATUS}, got {} with body {:?}",
             answer.status,
             body_of(&answer)
         );
         assert_eq!(
             answer.error_code(),
-            INVALID_ARGUMENT,
-            "case {case:?}: expected the code {INVALID_ARGUMENT}, got {:?} with body {:?}",
+            MALFORMED_XML,
+            "case {case:?}: expected the code {MALFORMED_XML}, got {:?} with body {:?}",
             answer.error_code(),
             body_of(&answer)
         );
         assert_eq!(
             answer.error_message(),
-            too_long_message(),
-            "case {case:?}: expected the sentence stating the published limit, got {:?}",
+            MALFORMED_XML_MESSAGE,
+            "case {case:?}: expected the sentence that code states, got {:?}",
             answer.error_message()
         );
         assert_eq!(
-            answer.element("ArgumentName").as_deref(),
-            Some(ID_ARGUMENT),
-            "case {case:?}: expected the refusal to name the argument {ID_ARGUMENT:?}, got body \
-             {:?}",
+            answer.element("ArgumentName"),
+            None,
+            "case {case:?}: a document that does not validate names no argument, got body {:?}",
             body_of(&answer)
-        );
-        assert_eq!(
-            answer.element("ArgumentValue").as_deref(),
-            Some(named.as_str()),
-            "case {case:?}: expected the refusal to echo the identifier as sent, got {:?}",
-            answer.element("ArgumentValue")
         );
 
         // Nothing of the refused container reached the bucket: a bucket with no notification

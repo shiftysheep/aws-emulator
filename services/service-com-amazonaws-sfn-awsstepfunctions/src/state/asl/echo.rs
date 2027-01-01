@@ -29,6 +29,13 @@
 //! too, even though the document the walk builds around it was not: the digits each of
 //! its numbers was written with are remembered on their own and put back wherever a
 //! reported document carries that value ([`ParsedNumbers`]).
+//!
+//! A document the walk BUILT is written by [`json_text`], this module's own encoder
+//! rather than this process's JSON writer: the figures in it are written in the form the
+//! service writes a number in ([`super::number_text`]), which is not what a `serde_json`
+//! re-encoding spells for a double outside the plain decimal band. That is also what
+//! decides whether a GIVEN document is remembered at all — text this encoder would answer
+//! byte for byte is not held, because writing the value answers those same bytes.
 
 use super::*;
 
@@ -120,7 +127,7 @@ impl Supplied {
         let canonical = value.to_string();
         self.poisoned.remove(&canonical);
         let held = self.texts.remove(&canonical).is_some();
-        if canonical == text || (!held && self.texts.len() >= MAX_SUPPLIED_DOCUMENTS) {
+        if json_text(&value) == text || (!held && self.texts.len() >= MAX_SUPPLIED_DOCUMENTS) {
             return;
         }
         self.texts.insert(canonical, text.to_string());
@@ -243,7 +250,7 @@ impl Supplied {
             return;
         };
         let canonical = value.to_string();
-        if canonical == reported || self.poisoned.contains(&canonical) {
+        if json_text(&value) == reported || self.poisoned.contains(&canonical) {
             return;
         }
         match self.texts.get(&canonical) {
@@ -263,14 +270,16 @@ impl Supplied {
     /// `value` as this service REPORTS it: the bytes it was GIVEN in where this walk
     /// was given it, and the encoding the walk produced it in otherwise.
     ///
-    /// A document the walk BUILT around a number it parsed out of text carries that
-    /// number's own digits ([`with_parsed_literals`]): the value was given to the walk as
-    /// text too, even though the document around it was not.
+    /// A document the walk BUILT is written as this service writes one ([`json_text`]):
+    /// the figures in it in the form the service writes a number in
+    /// ([`super::number_text`]), and a number the walk parsed out of text with that
+    /// number's own digits ([`ParsedNumbers`]) — the value was given to the walk as text
+    /// too, even though the document around it was not.
     pub(super) fn echo(&self, value: &Value) -> String {
         let canonical = value.to_string();
         match self.texts.get(&canonical) {
             Some(reported) => reported.clone(),
-            None => with_parsed_literals(value, canonical),
+            None => json_text(value),
         }
     }
 }
@@ -486,32 +495,30 @@ fn remembered_literals(text: &str, depth: usize, parsed: &mut ParsedNumbers) {
     }
 }
 
-/// `value` written with the digits the numbers under it were parsed from, where this walk
-/// parsed any out of text; `canonical` is the encoding the walk produced it in, which is
-/// what a walk that parsed none reports.
-fn with_parsed_literals(value: &Value, canonical: String) -> String {
-    PARSED.with(|parsed| {
-        let parsed = parsed.borrow();
-        match parsed.literals.is_empty() {
-            true => canonical,
-            false => written_with_literals(value, &parsed),
-        }
-    })
+/// `value` as this service WRITES a document: its members in the order the value carries
+/// them, every figure in the form the service writes a number in
+/// ([`super::number_text`]), and a number this walk parsed out of text with the digits it
+/// was written with ([`ParsedNumbers`]).
+///
+/// The ONE encoder of a document this service puts out, so a document a caller READS and
+/// one an intrinsic function writes into a string ([`super::apply_intrinsic`]'s
+/// `States.JsonToString`) are written the same way.
+pub(super) fn json_text(value: &Value) -> String {
+    PARSED.with(|parsed| written_with_literals(value, &parsed.borrow()))
 }
 
-/// `value` encoded exactly as `serde_json` encodes it, except that a number whose digits
-/// this walk remembers is written with those digits ([`ParsedNumbers`]).
+/// [`json_text`], carrying the numbers this walk parsed out of text.
 ///
 /// The walk is the document's own, and a document reaching it was parsed by the
 /// maintained JSON reader, so its nesting is bounded by that reader's own recursion
 /// limit.
 fn written_with_literals(value: &Value, parsed: &ParsedNumbers) -> String {
     match value {
-        Value::Number(_) => {
+        Value::Number(number) => {
             let canonical = value.to_string();
             match parsed.literals.get(&canonical) {
                 Some(literal) => literal.clone(),
-                None => canonical,
+                None => number_text(number),
             }
         }
         Value::Array(items) => {

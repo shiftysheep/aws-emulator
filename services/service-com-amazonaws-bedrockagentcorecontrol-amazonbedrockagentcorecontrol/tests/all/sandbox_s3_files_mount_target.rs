@@ -176,9 +176,10 @@ impl Emulator {
 
     /// An access point of `file_system`, created through S3 Files' own front door.
     ///
-    /// The create names the token it is idempotent under: S3 Files refuses a create that
-    /// names none ("ClientToken is required."), so this setup states its own.
-    async fn given_access_point(&self, file_system: &FileSystem) -> String {
+    /// The create names the token it is created under: S3 Files refuses a create that names
+    /// none ("ClientToken is required.") and refuses a second create carrying a token it has
+    /// already consumed, so every access point this setup asks for states a token of its own.
+    async fn given_access_point(&self, file_system: &FileSystem, token: &str) -> String {
         let created = self
             .call(
                 "s3files",
@@ -186,7 +187,7 @@ impl Emulator {
                 "/access-points",
                 Some(&json!({
                     "fileSystemId": file_system.id,
-                    "clientToken": "sandbox-s3-files-access-point",
+                    "clientToken": token,
                 })),
             )
             .await;
@@ -302,12 +303,20 @@ async fn a_sandbox_mounts_only_a_file_system_that_has_a_mount_target() {
     emulator.given_mount_target(&mountable).await;
 
     let unmountable_points = [
-        emulator.given_access_point(&unmountable).await,
-        emulator.given_access_point(&unmountable).await,
+        emulator
+            .given_access_point(&unmountable, "sandbox-unmountable-point-0")
+            .await,
+        emulator
+            .given_access_point(&unmountable, "sandbox-unmountable-point-1")
+            .await,
     ];
     let mountable_points = [
-        emulator.given_access_point(&mountable).await,
-        emulator.given_access_point(&mountable).await,
+        emulator
+            .given_access_point(&mountable, "sandbox-mountable-point-0")
+            .await,
+        emulator
+            .given_access_point(&mountable, "sandbox-mountable-point-1")
+            .await,
     ];
 
     // A file system ARN of the form the member takes, which S3 Files holds nothing for.

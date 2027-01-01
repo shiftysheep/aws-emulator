@@ -1497,16 +1497,31 @@ impl ComAmazonawsLicensemanagerAwslicensemanagerState {
     /// * no key may be a system tag ([`is_system_tag_key`]): the reserved namespace
     ///   describes what the platform set, so a caller cannot write into it.
     pub fn merge_tags(&mut self, arn: &str, tags: &[Tag]) -> Result<(), String> {
+        self.merge_tags_from(arn, tags, TagKeyOrigin::Caller)
+    }
+
+    /// [`Self::merge_tags`] for a request whose tag keys came from a stated
+    /// [`TagKeyOrigin`]: the reserved namespace is closed to a CALLER and open to the
+    /// in-process path a provisioning service's own request arrives on, exactly as
+    /// [`tag_list_rejection_from`] reads it. Every other bound is the same whoever
+    /// asked.
+    pub fn merge_tags_from(
+        &mut self,
+        arn: &str,
+        tags: &[Tag],
+        origin: TagKeyOrigin,
+    ) -> Result<(), String> {
         if let Some(why) = text_rejection("ResourceArn", Some(arn)) {
             return Err(why);
         }
         if !self.is_taggable(arn) {
             return Err(invalid_resource_arn_message(arn));
         }
-        if tags
-            .iter()
-            .filter_map(|tag| tag.key.as_deref())
-            .any(is_system_tag_key)
+        if origin == TagKeyOrigin::Caller
+            && tags
+                .iter()
+                .filter_map(|tag| tag.key.as_deref())
+                .any(is_system_tag_key)
         {
             return Err(SYSTEM_TAG_MESSAGE.to_string());
         }
@@ -1641,6 +1656,9 @@ pub struct LicenseInput<'a> {
     pub consumption_configuration: &'a ConsumptionConfiguration,
     pub license_metadata: Option<&'a [Metadata]>,
     pub tags: Option<&'a [Tag]>,
+    /// Who named the tag keys this request carries ([`TagKeyOrigin`]), which is what
+    /// decides whether one in the reserved namespace may be stored.
+    pub tag_origin: TagKeyOrigin,
 }
 
 /// Why the license body `input` carries is unacceptable, or `None` when every member
@@ -1681,7 +1699,11 @@ pub fn license_input_rejection(input: &LicenseInput<'_>) -> Option<String> {
                     )
                 })
         })
-        .or_else(|| input.tags.and_then(tag_list_rejection))
+        .or_else(|| {
+            input
+                .tags
+                .and_then(|tags| tag_list_rejection_from(tags, input.tag_origin))
+        })
 }
 
 /// Why a caller-supplied Region is unacceptable, or `None` when it is a Region
@@ -2413,6 +2435,7 @@ pub fn configuration_input_rejection(
     license_rules: Option<&[String]>,
     product_information_list: Option<&[ProductInformation]>,
     tags: Option<&[Tag]>,
+    tag_origin: TagKeyOrigin,
 ) -> Option<String> {
     text_rejection("Name", name)
         .or_else(|| text_rejection("Description", description))
@@ -2443,7 +2466,7 @@ pub fn configuration_input_rejection(
                 .iter()
                 .find_map(product_information_rejection)
         })
-        .or_else(|| tags.and_then(tag_list_rejection))
+        .or_else(|| tags.and_then(|tags| tag_list_rejection_from(tags, tag_origin)))
 }
 
 /// The resource types a `ProductInformation` entry can describe.
@@ -2631,11 +2654,23 @@ fn product_information_rejection(product_information: &ProductInformation) -> Op
     })
 }
 
-/// Why a `TagList` is unacceptable, or `None` when it fits the store.
+/// Why a `TagList` is unacceptable, or `None` when every tag in it fits the store.
 ///
 /// Shared by `CreateLicenseConfiguration` and `TagResource`: both store the same
 /// list against the same ARN-keyed map.
 pub fn tag_list_rejection(tags: &[Tag]) -> Option<String> {
+    tag_list_rejection_from(tags, TagKeyOrigin::Caller)
+}
+
+/// [`tag_list_rejection`] for a request whose tag keys came from a stated
+/// [`TagKeyOrigin`].
+///
+/// The reserved namespace is closed to a CALLER and open to the in-process path a
+/// provisioning service's own request arrives on: the records such a service keeps
+/// about a resource it created are namespaced there, and they are set from inside the
+/// platform rather than by anyone's API call. Every other bound is the same whoever
+/// asked.
+pub fn tag_list_rejection_from(tags: &[Tag], origin: TagKeyOrigin) -> Option<String> {
     list_rejection("Tags", tags.len(), MAX_TAGS)
         .or_else(|| {
             tags.iter().find_map(|tag| {
@@ -2644,11 +2679,53 @@ pub fn tag_list_rejection(tags: &[Tag]) -> Option<String> {
             })
         })
         .or_else(|| {
-            tags.iter()
-                .filter_map(|tag| tag.key.as_deref())
-                .any(is_system_tag_key)
-                .then(|| SYSTEM_TAG_MESSAGE.to_string())
+            (origin == TagKeyOrigin::Caller
+                && tags
+                    .iter()
+                    .filter_map(|tag| tag.key.as_deref())
+                    .any(is_system_tag_key))
+            .then(|| SYSTEM_TAG_MESSAGE.to_string())
         })
+}
+
+/// Who named the tag keys one request carries, which is what decides whether a key in
+/// the namespace [`SYSTEM_TAG_KEY_PREFIX`] reserves may be stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagKeyOrigin {
+    /// A request a CLIENT made. "Don't use the `aws:` prefix in tag keys, because it
+    /// is reserved for Amazon Web Services use" binds exactly this request, so a key
+    /// in that namespace is refused — which is what [`SYSTEM_TAG_MESSAGE`] says.
+    Caller,
+    /// A request another emulated service made in-process while provisioning a
+    /// resource on a caller's behalf — the path the tags Amazon Web Services applies
+    /// from inside itself arrive on. A key in the reserved namespace travels on it,
+    /// which is how the records a provisioning service keeps about a resource it
+    /// created reach that resource's tag set.
+    Service,
+}
+
+/// Where the tag keys this request names came from.
+///
+/// The two are told apart by where the request CAME FROM and by nothing in it: the
+/// framework stamps a request a handler sent through its in-process callback with that
+/// chain's depth, and a request that arrived from a client carries none. The stamp is
+/// a typed request extension of this process, so nothing a client can send — on any
+/// socket, signed with any credential — sets it.
+///
+/// The allowance is on the PATH, not on which key is named: this service cannot tell
+/// which service is calling, so one that takes tags from its own caller and forwards
+/// them has to drop the reserved ones itself.
+#[must_use]
+pub fn tag_key_origin(parts: &::http::request::Parts) -> TagKeyOrigin {
+    let stamped = parts
+        .extensions
+        .get::<::smithy_server_runtime::CallbackRecursionDepth>()
+        .is_some_and(|depth| depth.0 > 0);
+    if stamped {
+        TagKeyOrigin::Service
+    } else {
+        TagKeyOrigin::Caller
+    }
 }
 
 /// The key prefix the system tags of a resource are namespaced under. A tag key

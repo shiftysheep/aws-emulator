@@ -5,13 +5,16 @@
 //! [`crate::state`], under the detector that owns it. An id outside the alphabet the
 //! member is constrained to is refused with the constraint-violation template
 //! ([`crate::scaffolded::entity_set_id_constraint_rejection`]); an id of the right form
-//! that names no set the detector holds — one no create minted, one minted under
-//! another detector and one a `DeleteThreatEntitySet` has taken away — is refused with
+//! that names no set at all — one no create minted, one minted under
+//! another detector and one whose deleted record the clock has retired — is refused with
 //! the family's own absence wording in the missing-resource class
-//! ([`crate::state::entity_set_not_found`]).
+//! ([`crate::state::entity_set_not_found`]). A set whose `DeleteThreatEntitySet` has
+//! been accepted is still REPORTED while its record is kept: this read answers it with
+//! `DELETE_PENDING` and then the terminal `DELETED`.
 //! It is a
 //! REPORTING operation: the only write it makes is materialising what the CLOCK
-//! already owed — the status change a transition was due
+//! already owed — the status change a transition was due, and the removal of a record
+//! whose deletion the clock has by now ended
 //! ([`crate::state::settle_entity_sets`]) — which was due at that instant
 //! whether or not anybody called, so a read never changes what a later reader sees.
 //!
@@ -207,9 +210,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // due at that instant whether or not anybody called, so this shows no caller a
         // store a later reader would not have seen.
         detector.settle_threat_entity_sets(now);
-        // An id the detector holds no set for is one absence however it came to name
+        // An id the detector holds no record for is one absence however it came to name
         // nothing: a value no create minted, one minted under another detector, and one
-        // whose set a delete has taken away.
+        // whose deleted record the clock has retired. A set whose delete has been
+        // ACCEPTED still has a record, and this read reports that deletion.
         let Some(set) = detector.threat_entity_sets.get(&input.threat_entity_set_id) else {
             // The one refusal BOTH entity-set families word an id that resolves to
             // nothing with ([`crate::state::entity_set_not_found`]) — which names

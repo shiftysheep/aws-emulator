@@ -472,11 +472,15 @@ pub fn compiled_query(
     end_time_secs: i64,
     query_string: &str,
 ) -> String {
-    let selects_its_own = query_string.split('|').any(|stage| {
-        stage.split_whitespace().next().is_some_and(|command| {
+    // The selection OPENS the pipeline — it selects what the whole pipeline reads from — so it is
+    // the FIRST stage that decides whether the query selects its own log groups.
+    let selects_its_own = query_string
+        .split('|')
+        .next()
+        .and_then(|stage| stage.split_whitespace().next())
+        .is_some_and(|command| {
             command.eq_ignore_ascii_case("source") || command.eq_ignore_ascii_case("search")
-        })
-    });
+        });
     if selects_its_own {
         return query_string.to_string();
     }
@@ -854,4 +858,65 @@ pub async fn group_with_stream(
         &serde_json::json!({"logGroupName": group, "logStreamName": stream}),
     )
     .await;
+}
+
+/// How long [`completed_rows`] waits for a started query to finish — generous room for a
+/// loaded host, since what is waited for is the status the query reports and never this
+/// bound.
+pub const QUERY_COMPLETION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How often that status is looked at again.
+pub const QUERY_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// Start the query `request` states, wait until it reports a finished status, and answer its
+/// rows as field/value maps in the order the result carries them.
+///
+/// The wait is on the CONDITION the query reaches, looked at again until it holds or
+/// [`QUERY_COMPLETION_DEADLINE`] passes, so nothing a suite asserts depends on how fast the
+/// host runs.
+pub async fn completed_rows(
+    logs: &Logs,
+    case: &str,
+    request: &Value,
+) -> Vec<std::collections::BTreeMap<String, String>> {
+    let started = logs.ok("StartQuery", request).await;
+    let id = started["queryId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: a start answers a queryId, got {started}"))
+        .to_string();
+    let deadline = std::time::Instant::now() + QUERY_COMPLETION_DEADLINE;
+    loop {
+        let answer = logs
+            .ok("GetQueryResults", &serde_json::json!({"queryId": id}))
+            .await;
+        if answer["status"].as_str() == Some("Complete") {
+            return result_rows(case, &answer);
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: the query never completed, last answer {answer}"
+        );
+        tokio::time::sleep(QUERY_POLL_INTERVAL).await;
+    }
+}
+
+/// The rows of a `GetQueryResults` answer, each as the field/value pairs it carries.
+pub fn result_rows(case: &str, answer: &Value) -> Vec<std::collections::BTreeMap<String, String>> {
+    answer["results"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: results are a list, got {answer}"))
+        .iter()
+        .map(|row| {
+            row.as_array()
+                .unwrap_or_else(|| panic!("case {case:?}: a row is a list, got {row}"))
+                .iter()
+                .map(|field| {
+                    (
+                        field["field"].as_str().unwrap_or_default().to_string(),
+                        field["value"].as_str().unwrap_or_default().to_string(),
+                    )
+                })
+                .collect()
+        })
+        .collect()
 }

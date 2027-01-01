@@ -679,7 +679,7 @@ fn refusals() -> Vec<Refusal> {
             code: "InvalidParameterValue",
             says: document_rule(
                 "InstanceFcaPolicyDocument",
-                "dimensions data-processing is not valid for network resource type ec2",
+                "Invalid dimension for EC2: 'data-processing'. Allowed: [data-transfer]",
             ),
         },
         Refusal {

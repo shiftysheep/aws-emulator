@@ -183,16 +183,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &resource,
                 &format!("role {}", input.role_name),
             )?;
-            // The account holds no record of its own under that name. A role name AWS
-            // PUBLISHES for a service still names a role: a service-linked role is
-            // predefined and controlled by the service rather than by the account, and
-            // the service keeps it provisioned for an account that uses the service — so
-            // this read reports THAT role instead of claiming nothing by that name
-            // exists. Unless the account has asked for that service-linked role to be
-            // DELETED, which is what `provisioned_role` reads: a role the account gave up
-            // is gone, and nothing reports one under its name again until one is created.
+            // The account holds no record under that name, so no role answers it. A role
+            // name AWS PUBLISHES for a service names a role only once that service has
+            // provisioned it (`CreateServiceLinkedRole`): a service-linked role is
+            // "predefined by the service", but it does not exist in an account until the
+            // service creates it there, which is why this read is the probe a client uses
+            // to tell whether that has happened yet.
             held.cloned()
-                .or_else(|| store.provisioned_role(&input.role_name))
         };
         if let Some(role) = stored {
             return Ok(GetRoleOutput {
@@ -200,8 +197,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         }
 
-        // Neither the account nor any service holds a role under that name, so it
-        // refers to no entity at all.
+        // The account holds no role under that name, so it refers to no entity at all.
         Err(
             GetRoleErrorModeled::NoSuchEntityException(NoSuchEntityException {
                 message: Some(format!(

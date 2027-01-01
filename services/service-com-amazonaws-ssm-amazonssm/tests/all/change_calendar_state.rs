@@ -33,15 +33,15 @@ use crate::parameter_store::{call, error_code, error_message, router, ACCOUNT, R
 
 /// The `X-CALENDAR-TYPE` of a calendar that is OPEN outside its events, so each event is a
 /// closed period (`crate::state::change_calendar`).
-const DEFAULT_OPEN: &str = "DEFAULT_OPEN";
+pub(crate) const DEFAULT_OPEN: &str = "DEFAULT_OPEN";
 
 /// The `X-CALENDAR-TYPE` of a calendar that is CLOSED outside its events, so each event is
 /// an open period.
-const DEFAULT_CLOSED: &str = "DEFAULT_CLOSED";
+pub(crate) const DEFAULT_CLOSED: &str = "DEFAULT_CLOSED";
 
 /// One iCalendar entry: the calendar-level properties a Change Calendar document carries,
 /// around the events it holds.
-fn calendar(calendar_type: &str, events: &[String]) -> String {
+pub(crate) fn calendar(calendar_type: &str, events: &[String]) -> String {
     let mut content = String::from(
         "BEGIN:VCALENDAR\r\nPRODID:-//emulator//change calendar//EN\r\nVERSION:2.0\r\n",
     );
@@ -87,7 +87,12 @@ fn nested_calendar(levels: usize) -> String {
 ///
 /// A Change Calendar entry is free text rather than a document tree, so it is persisted in
 /// the `TEXT` format.
-async fn create_calendar(router: &MultiServiceRouter, case: &str, name: &str, content: &str) {
+pub(crate) async fn create_calendar(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    content: &str,
+) {
     let (status, response) = call(
         router,
         "CreateDocument",

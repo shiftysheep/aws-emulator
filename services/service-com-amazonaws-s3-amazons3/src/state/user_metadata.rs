@@ -11,28 +11,28 @@
 //! `smithy_query(query="operation",operation="PutObject,GetObject,HeadObject")`).
 //!
 //! The model declares no charset, no encoding and no canonical form on `Metadata`, on its value
-//! shape `MetadataValue` or on any member that carries it, so WHICH text a pair states is the
-//! caller's own. What a header field can CARRY is another matter: a field value is a byte string
-//! that declares no charset — "words of \*TEXT MAY contain characters from character sets other
-//! than ISO-8859-1 only when encoded" (RFC 2616, *Message Headers*) — so a client that wants text
-//! outside US-ASCII carried as plain ASCII states it as an RFC 2047 ENCODED WORD
-//! (`=?<charset>?<encoding>?<text>?=`, in the `B` or the `Q` encoding). WHICH of those spellings a
-//! pair carries is the client's own choice, and nothing here reads it: the pair is an OPAQUE value
-//! as far as the store is concerned.
+//! shape `MetadataValue` or on any member that carries it. What a header field can CARRY is another
+//! matter: a field value is a byte string that declares no charset — "words of \*TEXT MAY contain
+//! characters from character sets other than ISO-8859-1 only when encoded" (RFC 2616, *Message
+//! Headers*) — so a client that wants text outside US-ASCII carried as plain ASCII states it as an
+//! RFC 2047 ENCODED WORD (`=?<charset>?<encoding>?<text>?=`, in the `B` or the `Q` encoding).
 //!
-//! RULE: a user-metadata value is reported EXACTLY as the object holds it, byte for byte
-//! ([`reported_metadata_value`]) — plain text, a base64 blob, a digest over the metadata, an RFC
-//! 2047 encoded word in any charset and encoding, and text that merely resembles one all come back
-//! as they were written, because the value is a sequence of bytes the service stores and echoes
-//! rather than text it interprets. The ONE thing a read cannot replay is a value a RESPONSE header
-//! field cannot carry — a byte outside the visible US-ASCII such a field value admits, which only a
-//! write sending raw bytes can store ([`carried_as_itself`] says why such a byte cannot leave this
-//! process) — and such a value is stated as the `Q` word of the same text
-//! ([`canonical_encoded_word`]) rather than being dropped.
+//! RULE: a pair whose value arrives as an encoded word states the TEXT that word spells, so the
+//! word is DECODED before the object stores it ([`stored_user_metadata`]) — the encoding is how the
+//! text travelled, not part of it. Two writes of one text therefore store one value whichever
+//! spelling each chose: its `B` word, its `Q` word, either in any charset a reading recovers. A
+//! value that is no encoded word is text the client meant literally and is stored byte for byte —
+//! plain text, a base64 blob, a digest over the metadata, and text that merely resembles a word
+//! alike.
 //!
-//! What a write STORES is the value as it arrived, whichever spelling that is, so nothing rewrites
-//! what the object holds and what a read cannot carry is decided in ONE place, on the way out. A pair
-//! carrying a byte outside the visible US-ASCII a text copy of a header value admits
+//! A read states the value the object holds ([`reported_metadata_value`]). The ONE thing it cannot
+//! replay is a value a RESPONSE header field cannot carry — a byte outside the visible US-ASCII
+//! such a field value admits, which is exactly what the decoded text of a word carries
+//! ([`carried_as_itself`] says why such a byte cannot leave this process) — and such a value is
+//! stated as the `Q` word of that text ([`canonical_encoded_word`]) rather than being dropped, so
+//! the two spellings a client may have written come back as that one word.
+//!
+//! A pair carrying a byte outside the visible US-ASCII a text copy of a header value admits
 //! (`http::HeaderValue::to_str`) reaches no deserialized `Metadata` map at all, and is stored as
 //! the text its bytes spell rather than being dropped ([`stored_user_metadata`]).
 
@@ -68,7 +68,7 @@ const Q_SPACE: &str = "_";
 pub const METADATA_HEADER_PREFIX: &str = "x-amz-meta-";
 
 /// The user-defined metadata a write STORES, given the pairs its `x-amz-meta-` headers
-/// carried: every value exactly as it arrived.
+/// carried: the TEXT each value states ([`stored_metadata_text`]).
 ///
 /// The names are kept exactly as the request sent them, and the order is the map's own, which
 /// is what makes two writes of the same pairs store the same metadata.
@@ -77,9 +77,10 @@ pub const METADATA_HEADER_PREFIX: &str = "x-amz-meta-";
 /// ARRIVED, which is what fills in the pairs that map could not carry: a pair carrying a byte
 /// outside the visible US-ASCII a text copy of a header value admits reaches no `Metadata` map
 /// at all, and a write reading its pairs from that map alone would store nothing for it, so
-/// such a pair is stored as the text its bytes spell ([`field_text`]). A pair the map DOES
+/// such a pair is stored from the field's own octets ([`field_text`]). A pair the map DOES
 /// carry is the one kept: that is the value this write's own deserialization settled on, which
-/// is the header's own text.
+/// is the header's own text, and its octets are the field's own, because a text copy of a field
+/// holds only bytes that stand for themselves.
 pub fn stored_user_metadata(
     metadata: Option<&HashMap<String, String>>,
     parts: &::http::request::Parts,
@@ -87,7 +88,7 @@ pub fn stored_user_metadata(
     let mut stored: BTreeMap<String, String> = metadata
         .into_iter()
         .flatten()
-        .map(|(name, value)| (name.clone(), value.clone()))
+        .map(|(name, value)| (name.clone(), stored_metadata_value(value)))
         .collect();
     for (name, value) in parts.headers.iter() {
         let Some(pair) = name.as_str().strip_prefix(METADATA_HEADER_PREFIX) else {
@@ -95,9 +96,69 @@ pub fn stored_user_metadata(
         };
         stored
             .entry(pair.to_string())
-            .or_insert_with(|| field_text(value.as_bytes()));
+            .or_insert_with(|| stored_metadata_text(value.as_bytes()));
     }
     stored
+}
+
+/// The text a pair whose value arrived as TEXT states: the text an encoded word spells
+/// ([`decoded_words`]), or that text itself where it carries no word.
+///
+/// What a pair the write's own binding deserialized is read by, and what a pair a BROWSER FORM
+/// submitted is read by through it: such a value is already text, so its own characters are what
+/// it states where no word is in it — unlike a field read from the request's own octets
+/// ([`stored_metadata_text`]), whose bytes a reading has to settle first.
+fn stored_metadata_value(value: &str) -> String {
+    decoded_words(value.as_bytes()).unwrap_or_else(|| value.to_string())
+}
+
+/// The text a pair whose field carried `value` STATES, which is what the object holds: the text an
+/// encoded word spells ([`decoded_words`]), or the octets the field carried as the text they
+/// spell ([`field_text`]).
+pub fn stored_metadata_text(value: &[u8]) -> String {
+    decoded_words(value).unwrap_or_else(|| field_text(value))
+}
+
+/// The text the RFC 2047 encoded words in `value` spell, or `None` for a value carrying none this
+/// grammar admits — which is what leaves the value to be read as the text it already states.
+///
+/// A value that arrives as an encoded word states the text that word spells, so the word is
+/// DECODED: the charset and the encoding say how the text was carried over a field that
+/// admits only ASCII, which makes them part of the transfer rather than of the value — "an
+/// 'encoded-word' may be used … to replace a 'word' entity within a 'phrase'", and a reader of
+/// such a field "must parse and decode" it (RFC 2047, *MIME Part Three: Message Header
+/// Extensions*). Two clients stating one text therefore store one value however each spelled it:
+/// its `B` word, its `Q` word, either in any charset a reading recovers.
+///
+/// The decoding is the message-header format's own implementation (the `rfc2047-decoder` crate),
+/// so the grammar is read by the crate that publishes it rather than a second time here: both
+/// encodings, the charset labels, and a word among surrounding clear text alike. A word LONGER
+/// than the 75 characters RFC 2047 bounds one at is decoded all the same: that bound is there so
+/// a MAIL header can be folded across lines at the whitespace between words, and an HTTP field
+/// value may not be folded at all (RFC 9110 deprecates obs-fold, and HTTP/2 cannot express it),
+/// so a client with a long value has no second word to put the rest in. What bounds the text is
+/// the metadata ceiling the write is judged against ([`super::MAX_OBJECT_METADATA_BYTES`]).
+///
+/// `None` for a value with no word in it at all, and for one whose word that grammar does not
+/// admit — a field too many, whitespace inside the encoded text — which is text the client meant
+/// literally, so it is stored as it stands rather than guessed at. A word whose charset LABEL
+/// names no registered reading is still a word the grammar admits, and its encoded bytes are read
+/// as the text they spell.
+fn decoded_words(value: &[u8]) -> Option<String> {
+    // A value holding no opening mark holds no word, and almost every pair holds none: the
+    // format's own reader is asked only about a value that could carry one.
+    if !value.windows(ENCODED_WORD_OPEN.len()).any(|window| {
+        window == ENCODED_WORD_OPEN.as_bytes()
+    }) {
+        return None;
+    }
+    ::rfc2047_decoder::Decoder {
+        // The word-length bound belongs to a mail header, not to this field (see above), so a
+        // word past it is decoded rather than left as it stands.
+        too_long_encoded_word: ::rfc2047_decoder::RecoverStrategy::Decode,
+    }
+    .decode(value)
+    .ok()
 }
 
 /// `value`'s bytes as the text they spell: the ISO-8859-1 characters each byte names, the charset
@@ -179,20 +240,21 @@ pub fn reported_user_metadata(metadata: &BTreeMap<String, String>) -> HashMap<St
         .collect()
 }
 
-/// One stored metadata value as a read states it: the value the object holds, byte for byte.
+/// One stored metadata value as a read states it: the TEXT the object holds, in the one spelling a
+/// response field value can carry it in.
 ///
-/// User metadata is an OPAQUE byte channel — the model declares no charset, no encoding and no
-/// canonical form on it — so what a read reports is what the write stored and nothing else: plain
-/// text, a base64 blob, a digest a client compares against the bytes it sent, and an RFC 2047
-/// encoded word in any charset and encoding alike. Nothing here decodes a value or re-spells one:
-/// a value whose encoded text is itself an encoding of other text would lose a layer of it, and the
-/// bytes that came back would differ from the bytes written.
+/// What a read reports is the text the write stored and nothing else: plain text, a base64 blob and
+/// a digest a client compares against the bytes it sent all come back as they stand. Nothing here
+/// decodes a value — the word a write arrived as was already read for its text on the way in
+/// ([`stored_metadata_text`]), so a value whose decoded text is ITSELF an encoding of other text
+/// keeps that inner layer.
 ///
-/// The ONE exception is a value a RESPONSE field value cannot hold — a byte outside the visible
-/// US-ASCII, which only a write sending its value as raw bytes can store, or a control character —
-/// which is reported as the RFC 2047 encoded word of the text it holds
-/// ([`canonical_encoded_word`]), the one ASCII form a field value can state such text in, rather
-/// than being dropped.
+/// The ONE value not carried as it stands is one a RESPONSE field value cannot hold — a byte
+/// outside the visible US-ASCII, which is what the text of a word outside US-ASCII carries and what
+/// a write sending raw bytes stores, or a control character — which is reported as the RFC 2047
+/// encoded word of the text it holds ([`canonical_encoded_word`]), the one ASCII form a field value
+/// can state such text in, rather than being dropped. That is also why every spelling a client may
+/// have written one text in comes back as that ONE word.
 ///
 /// That word is ONE, however long the text: the word-length bound of RFC 2047 is there so a MAIL
 /// header can be folded across lines at the whitespace between words, and an HTTP field value may
@@ -260,29 +322,68 @@ mod tests {
 
     use super::*;
 
-    /// RULE: a metadata value is stored as the write sent it, whichever spelling that is — and
-    /// a read replays that very value, so the two halves agree on one spelling.
+    /// RULE: a value that arrives as an RFC 2047 encoded word states the TEXT that word spells,
+    /// so the object holds that text; every other value is held as the octets the field carried.
     ///
-    /// The rows differ along what the rule generalises over: the spelling of a value whose text
-    /// is outside US-ASCII (both RFC 2047 encodings of one text, a lower-cased charset and
-    /// encoding), a word's own marks in ordinary text, a base64 blob, text carrying a space or
-    /// a tab, and the empty value.
+    /// The rows differ along what the rule generalises over: the ENCODING one text is spelled in
+    /// (both of RFC 2047's), the case of the charset and encoding labels, the charset itself, the
+    /// scripts the text is written in, a word among clear text — beside the values that are no
+    /// word at all: a word's own marks in ordinary text, a base64 blob, text carrying a space or
+    /// a tab, a word the grammar does not admit, and the empty value.
     #[test]
-    fn a_metadata_value_is_stored_as_it_arrived() {
+    fn a_metadata_value_states_the_text_its_spelling_carries() {
         let rows = [
-            ("the Q encoding of text outside US-ASCII", "=?UTF-8?Q?caf=C3=A9?="),
-            ("the B encoding of that same text", "=?UTF-8?B?Y2Fmw6k=?="),
-            ("a lower-cased charset and encoding", "=?utf-8?q?caf=C3=A9?="),
-            ("a word whose text carries a space", "=?UTF-8?Q?caf=C3=A9_au_lait?="),
-            ("a B word of text in two scripts", "=?UTF-8?B?Y2Fmw6kg5pel5pys6Kqe?="),
-            ("ordinary text", "a plain value"),
-            ("ordinary text carrying one of a word's marks", "why?="),
-            ("a base64 blob a client compares with what it wrote", "Y2Fmw6k="),
-            ("text carrying the characters a Q word reserves", "a=b?c_d e"),
-            ("text carrying a tab", "left\tright"),
-            ("the empty value", ""),
+            ("the Q encoding of text outside US-ASCII", "=?UTF-8?Q?caf=C3=A9?=", "café"),
+            ("the B encoding of that same text", "=?UTF-8?B?Y2Fmw6k=?=", "café"),
+            ("a lower-cased charset and encoding", "=?utf-8?q?caf=C3=A9?=", "café"),
+            (
+                "the Q word of the same text's ISO-8859-1 bytes",
+                "=?ISO-8859-1?Q?caf=E9?=",
+                "café",
+            ),
+            (
+                "a word whose text carries a space",
+                "=?UTF-8?Q?caf=C3=A9_au_lait?=",
+                "café au lait",
+            ),
+            (
+                "a B word of text in two scripts",
+                "=?UTF-8?B?Y2Fmw6kg5pel5pys6Kqe?=",
+                "café 日本語",
+            ),
+            ("a word whose own text is US-ASCII", "=?UTF-8?Q?plain_note?=", "plain note"),
+            ("ordinary text", "a plain value", "a plain value"),
+            ("ordinary text carrying one of a word's marks", "why?=", "why?="),
+            (
+                "a base64 blob a client compares with what it wrote",
+                "Y2Fmw6k=",
+                "Y2Fmw6k=",
+            ),
+            (
+                "text carrying the characters a Q word reserves",
+                "a=b?c_d e",
+                "a=b?c_d e",
+            ),
+            ("text carrying a tab", "left\tright", "left\tright"),
+            (
+                "a word with whitespace inside it, which the grammar admits none of",
+                "=?UTF-8?Q?caf =C3=A9?=",
+                "=?UTF-8?Q?caf =C3=A9?=",
+            ),
+            (
+                "a word whose charset label names no registered reading, whose bytes are read \
+                 as the text they spell",
+                "=?x-private?B?Y2Fm?=",
+                "caf",
+            ),
+            (
+                "a word among clear text, which states that text too",
+                "note: =?UTF-8?Q?caf=C3=A9?= here",
+                "note: café here",
+            ),
+            ("the empty value", "", ""),
         ];
-        for (case, sent) in rows {
+        for (case, sent, expected) in rows {
             let stored = stored_user_metadata(
                 Some(&HashMap::from([("note".to_string(), sent.to_string())])),
                 &write_parts(&[]),
@@ -290,15 +391,15 @@ mod tests {
             let held = stored.get("note").map(String::as_str);
             assert_eq!(
                 held,
-                Some(sent),
-                "case {case:?}: expected the object to hold {sent:?}, got {held:?}"
+                Some(expected),
+                "case {case:?}: expected the object to hold {expected:?}, got {held:?}"
             );
         }
     }
 
-    /// Every pair of a write is stored under the name it arrived with, with its value as sent —
-    /// including the pair whose value no text copy of the request could carry, which the
-    /// request's own headers are what state.
+    /// Every pair of a write is stored under the name it arrived with, holding the text its
+    /// value states — including the pair whose value no text copy of the request could carry,
+    /// which the request's own headers are what state.
     #[test]
     fn every_pair_of_a_write_is_stored() {
         let q_word = "=?UTF-8?Q?caf=C3=A9?=";
@@ -318,8 +419,8 @@ mod tests {
         ]);
         let stored = stored_user_metadata(Some(&carried), &sent);
         for (case, name, expected) in [
-            ("the Q spelling is kept", "q-spelling", q_word),
-            ("the B spelling is kept", "b-spelling", b_word),
+            ("the Q spelling states its text", "q-spelling", "café"),
+            ("the B spelling states the same text", "b-spelling", "café"),
             ("ordinary text is stored as sent", "plain", "value"),
             ("bytes outside US-ASCII state the text they spell", "bytes", "café"),
         ] {
@@ -434,57 +535,64 @@ mod tests {
             .0
     }
 
-    /// RULE, over the SPELLINGS a client may choose for one text: a read reports the value the
-    /// object holds, so EVERY spelling comes back as itself — the `B` and the `Q` word of one
-    /// text stay two distinct values, because the pair is an opaque byte channel and nothing
-    /// decodes it.
+    /// RULE, over the SPELLINGS a client may choose for one text: every spelling states that one
+    /// text, so a write stores one value whichever it chose and a read states that one value —
+    /// the `B` word and the `Q` word of one text are ONE value, not two.
     ///
     /// The rows differ along the TEXT: one script, two scripts, text carrying a space, text
-    /// carrying the characters a `Q` word reserves, text that is US-ASCII, and the empty text —
-    /// and each row is written in four spellings built from the text itself rather than pasted.
+    /// carrying the characters a `Q` word reserves, and text that is US-ASCII — and each row is
+    /// written in four spellings built from the text itself rather than pasted.
     #[test]
-    fn every_spelling_of_one_text_is_reported_as_the_client_wrote_it() {
+    fn every_spelling_of_one_text_stores_and_reports_one_value() {
         let texts = [
             ("one script", "café"),
             ("two scripts", "café crème 日本語"),
             ("text carrying a space", "café au lait"),
             ("text carrying the characters a Q word reserves", "a=b?c_d é"),
             ("text that is US-ASCII", "plain note"),
-            ("the empty text", ""),
         ];
         for (case, text) in texts {
-            for (spelling, stored) in [
+            for (spelling, sent) in [
                 ("a B word over UTF-8", b_word(CANONICAL_CHARSET, text)),
                 ("a B word over a lower-cased charset", b_word("utf-8", text)),
                 ("a Q word", q_word(CANONICAL_CHARSET, text)),
                 ("a Q word over a lower-cased charset", q_word("utf-8", text)),
             ] {
-                let reported = reported_metadata_value(&stored);
+                let held = stored_metadata_text(sent.as_bytes());
                 assert_eq!(
-                    reported, stored,
-                    "case {case:?} ({spelling}): expected the stored {stored:?} back, got \
-                     {reported:?}"
+                    held, text,
+                    "case {case:?} ({spelling}): expected the object to hold {text:?}, got \
+                     {held:?}"
                 );
-                // And reporting a reported value changes nothing: the echo is idempotent, so a
-                // client that writes back what it read keeps one value.
-                let again = reported_metadata_value(&reported);
+                // And what a read states for it is one value for every spelling: the text
+                // itself where a response field can carry it, and the `Q` word of that text
+                // where it cannot.
+                let reported = reported_metadata_value(&held);
+                let owed = reported_metadata_value(text);
                 assert_eq!(
-                    again, stored,
-                    "case {case:?} ({spelling}): reporting it again must leave it alone, got \
-                     {again:?}"
+                    reported, owed,
+                    "case {case:?} ({spelling}): expected {owed:?}, got {reported:?}"
+                );
+                // And the value a client reads back is one it can write back: storing it again
+                // holds the same text, so the round trip has a fixed point.
+                let again = stored_metadata_text(reported.as_bytes());
+                assert_eq!(
+                    again, text,
+                    "case {case:?} ({spelling}): writing the reported value back must hold \
+                     {text:?}, got {again:?}"
                 );
             }
         }
     }
 
-    /// RULE: a word whose ENCODED BYTES are themselves an encoding of other text keeps every
-    /// layer, because nothing decodes the value at all.
+    /// RULE: decoding removes the ONE layer the transfer added — the word itself — so a word
+    /// whose text is ITSELF an encoding of other text keeps that inner layer, and the value a
+    /// client compares with what it wrote is still there.
     ///
-    /// The rows differ along how many layers of encoding the value carries and in which of the
-    /// two RFC 2047 encodings, each built from the text itself: a value that was decoded and
-    /// re-stated would come back with one layer collapsed.
+    /// The rows differ along the text the inner layer encodes and the outer encoding, each built
+    /// from the text itself: a value decoded twice would come back with a layer collapsed.
     #[test]
-    fn a_doubly_encoded_word_keeps_every_layer() {
+    fn a_doubly_encoded_word_keeps_its_inner_layer() {
         for (case, text) in [
             ("one script", "café"),
             ("two scripts", "café 日本語"),
@@ -494,15 +602,15 @@ mod tests {
             // UTF-8 again: the DOUBLE encoding a client that re-encodes an already-encoded
             // value sends.
             let doubled: String = text.bytes().map(char::from).collect();
-            for (spelling, stored) in [
+            for (spelling, sent) in [
                 ("a Q word of the doubled text", q_word(CANONICAL_CHARSET, &doubled)),
                 ("a B word of the doubled text", b_word(CANONICAL_CHARSET, &doubled)),
             ] {
-                let reported = reported_metadata_value(&stored);
+                let held = stored_metadata_text(sent.as_bytes());
                 assert_eq!(
-                    reported, stored,
-                    "case {case:?} ({spelling}): the bytes written must come back unchanged, \
-                     got {reported:?}"
+                    held, doubled,
+                    "case {case:?} ({spelling}): expected the inner layer {doubled:?} to be what \
+                     the object holds, got {held:?}"
                 );
             }
         }

@@ -164,6 +164,35 @@ pub fn identity_refusal_for_action<Eng: Send + Sync + 'static>(
     ))
 }
 
+/// The IAM PRINCIPAL this request speaks for, as the catalog records the creator of a
+/// resource it registers (`Table$CreatedBy`, "the person or entity who created the table").
+///
+/// The identity behind the credential, resolved exactly as the authorization gate above
+/// resolves it, narrowed to the IAM ENTITY it belongs to: the ARN the account holds a role
+/// under for an assumed-role session — the form an entity is named by everywhere a
+/// permission is held on it, and the one that outlives the session the create was made in —
+/// and the user's own ARN for a long-term key. A request this account holds no IAM entity
+/// for (the account's own published credential among them) speaks for the one long-term
+/// identity this emulator publishes ([`request_principal`]).
+///
+/// Server-derived throughout: nothing of the recorded creator comes out of the request body,
+/// and an access key id is never rendered into an IAM ARN.
+pub fn creating_principal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+) -> String {
+    let caller = caller(engine, ctx);
+    caller
+        .principals
+        .iter()
+        .find(|principal| {
+            ::service_common::iam_role::role_name(principal).is_some()
+                || ::service_common::iam_role::user_name(principal).is_some()
+        })
+        .cloned()
+        .unwrap_or_else(request_principal)
+}
+
 /// Whether the documents in force on `caller` refuse `action` on `resource`, and the clause
 /// that says which of IAM's rules withheld it.
 ///

@@ -194,10 +194,10 @@ async fn delete_resource_set_removes_the_set_and_everything_it_held() {
                 record.resources
             );
             assert!(
-                store.tags_by_arn.contains_key(&arn),
-                "case {:?}: the created set must be in the ARN-keyed tag index, got {:?}",
-                case.name,
-                store.tags_by_arn.keys().collect::<Vec<_>>()
+                store.tags_for_arn(&arn).is_some(),
+                "case {:?}: the created set's ARN must resolve to the record carrying its tags, \
+                 got none for {arn:?}",
+                case.name
             );
         });
 
@@ -229,10 +229,10 @@ async fn delete_resource_set_removes_the_set_and_everything_it_held() {
                 store.resource_sets.keys().collect::<Vec<_>>()
             );
             assert!(
-                !store.tags_by_arn.contains_key(&arn),
+                store.tags_for_arn(&arn).is_none(),
                 "case {:?}: the deleted set's tags must not outlive it, got {:?}",
                 case.name,
-                store.tags_by_arn.keys().collect::<Vec<_>>()
+                store.tags_for_arn(&arn)
             );
         });
 
@@ -320,11 +320,10 @@ async fn deleting_one_resource_set_leaves_the_others_intact() {
                  {stored:?}",
                 table[deleted_row].name
             );
-            let mut indexed: Vec<String> = store.tags_by_arn.keys().cloned().collect();
-            indexed.sort();
+            let held = store.tags_for_arn(target_arn);
             assert!(
-                !indexed.contains(target_arn),
-                "case {:?}: the deleted set's ARN must leave the tag index, got {indexed:?}",
+                held.is_none(),
+                "case {:?}: the deleted set's ARN must carry no tags any more, got {held:?}",
                 table[deleted_row].name
             );
         });

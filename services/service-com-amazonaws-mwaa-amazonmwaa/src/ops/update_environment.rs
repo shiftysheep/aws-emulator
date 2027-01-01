@@ -289,8 +289,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // gate on it: an unknown name is a 404 whatever else the request carries, and the
         // references resolved below say nothing about an environment that does not exist.
         // The guard is released before those calls, because each of them is a call into
-        // another service of this same emulator.
-        {
+        // another service of this same emulator — so the members of the STORED
+        // configuration those calls are about are read out under it.
+        let stored_references = {
             let mut store = state.lock();
             store.settle(now);
             let stored = store
@@ -305,7 +306,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &stored.status,
                 )));
             }
-        }
+            StoredReferences {
+                execution_role_arn: stored.spec.execution_role_arn.clone(),
+                source_bucket_arn: stored.spec.source_bucket_arn.clone(),
+                dag_s3_path: stored.spec.dag_s3_path.clone(),
+            }
+        };
 
         // An S3 object's version has to travel with its path IN THIS REQUEST, so the
         // pairing is judged on the request's own members rather than on the merge below.
@@ -321,22 +327,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(validation)?;
 
         // The members this patch REPLACES that point at a resource of another service — the
-        // execution role, the DAG source bucket and the security groups — are resolved
-        // against the services that own them before the record is left pointing at them, and
-        // a reference one of those services answers is unusable is refused rather than
-        // stored ([`crate::state::configuration_dependencies`]). A member the patch does not
-        // carry names nothing new, so nothing is resolved for it. Asked with NO store guard
-        // held.
+        // execution role, the DAG location, the subnets and the security groups — are
+        // resolved against the services that own them before the record is left pointing at
+        // them, and a reference one of those services answers is unusable is refused rather
+        // than stored ([`crate::state::configuration_dependencies`]). A member the patch does
+        // not carry names nothing new, so nothing is resolved for it. Asked with NO store
+        // guard held.
+        //
+        // The DAG location is the exception that proves that rule: `SourceBucketArn`,
+        // `DagS3Path` and `ExecutionRoleArn` name ONE location and the role that reads it, so
+        // a patch moving any of the three asks the question afresh — and it asks it about the
+        // location the record would then carry, which is the members the patch carries over
+        // the ones already stored.
+        let dag_location = (input.source_bucket_arn.is_some()
+            || input.dag_s3_path.is_some()
+            || input.execution_role_arn.is_some())
+        .then(|| {
+            crate::state::configuration_dependencies::DagLocation {
+                source_bucket_arn: input
+                    .source_bucket_arn
+                    .as_deref()
+                    .unwrap_or(&stored_references.source_bucket_arn),
+                dag_s3_path: input
+                    .dag_s3_path
+                    .as_deref()
+                    .unwrap_or(&stored_references.dag_s3_path),
+                execution_role_arn: Some(
+                    input
+                        .execution_role_arn
+                        .as_deref()
+                        .unwrap_or(&stored_references.execution_role_arn),
+                ),
+            }
+        });
         if let Some(unmet) = crate::state::configuration_dependencies::unmet_dependency(
             ctx,
             &region,
             crate::state::configuration_dependencies::RequestedDependencies {
                 execution_role_arn: input.execution_role_arn.as_deref(),
+                // An update's `UpdateNetworkConfigurationInput` carries SECURITY GROUPS only:
+                // the model declares no `SubnetIds` on it, so a patch never repoints the
+                // environment's subnets and there is nothing to resolve for them.
+                subnet_ids: None,
                 security_group_ids: input
                     .network_configuration
                     .as_ref()
                     .map(|requested| requested.security_group_ids.as_slice()),
-                source_bucket_arn: input.source_bucket_arn.as_deref(),
+                dag_location,
             },
         )
         .await
@@ -496,6 +533,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             arn: Some(stored.arn.clone()),
         })
     }
+}
+
+/// The members of the STORED configuration this update's reference resolution is about,
+/// copied out from under the store guard.
+///
+/// A patch states only what it MOVES, so the location question is asked about the members the
+/// patch carries over the ones the record already holds — and the guard is released before
+/// any of those calls is made, so the stored halves travel as owned values.
+#[derive(Debug)]
+struct StoredReferences {
+    /// `ExecutionRoleArn`, the role the environment runs as today.
+    execution_role_arn: String,
+    /// `SourceBucketArn`, the bucket the environment loads its DAG code from today.
+    source_bucket_arn: String,
+    /// `DagS3Path`, the folder in that bucket.
+    dag_s3_path: String,
 }
 
 /// Refuse the request with this operation's own modelled `ValidationException` (HTTP

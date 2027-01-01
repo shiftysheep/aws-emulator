@@ -1580,3 +1580,175 @@ async fn a_client_token_reused_with_another_requester_comment_conflicts() {
     }
 }
 
+/// The two values of `Operation`, from
+/// `smithy_query(query="shape", shape="Operation")` — the two operations that
+/// record a configuration request, and so the two that decide whether one may be
+/// recorded.
+const CONFIGURATION_OPERATIONS: [&str; 2] = ["PutMpaConfiguration", "DeleteMpaConfiguration"];
+
+/// A body for `operation`, asking for `team_arn` when it is the put — the member
+/// a removal has no equivalent of.
+fn configuration_body(operation: &str, team_arn: &str) -> Value {
+    if operation == CONFIGURATION_OPERATIONS[0] {
+        configuration_request(team_arn)
+    } else {
+        json!({})
+    }
+}
+
+/// Drive `operation`, one of [`CONFIGURATION_OPERATIONS`], with `request`.
+async fn call_configuration_operation(
+    router: &MultiServiceRouter,
+    operation: &str,
+    request: Value,
+) -> Answer {
+    if operation == CONFIGURATION_OPERATIONS[0] {
+        put_mpa_configuration(router, request).await
+    } else {
+        delete_mpa_configuration(router, request).await
+    }
+}
+
+/// Whether a configuration request may be recorded is ONE decision, so both
+/// operations answer every case of it the same way and in the same order,
+/// whichever of them recorded the request already held: a retry carrying that
+/// token replays the stored answer, the SAME token carrying different parameters
+/// is the reused-token conflict even though a request is pending, and a call
+/// carrying no token at all is the pending-request conflict, which names the
+/// operation that started the pending request.
+#[tokio::test]
+async fn both_configuration_operations_decide_admission_through_one_rule() {
+    let token = "11111111-2222-3333-4444-555555555555";
+    let comment = "changing the approval configuration";
+
+    for starter in CONFIGURATION_OPERATIONS {
+        let case = format!("a request started by {starter}");
+        let router = emulator();
+        // A removal has something to remove only once a team is in effect; a put
+        // starts from an account with none, which is what makes the team each
+        // row asks for a different one from the team associated.
+        let associated = (starter == CONFIGURATION_OPERATIONS[1]).then_some(APPROVAL_TEAMS[2]);
+        if let Some(team) = associated {
+            with_approval_team(&router, &case, team).await;
+        }
+
+        let started = call_configuration_operation(
+            &router,
+            starter,
+            with_token_and_comment(
+                configuration_body(starter, APPROVAL_TEAMS[0]),
+                token,
+                Some(comment),
+            ),
+        )
+        .await;
+        assert_eq!(
+            started.status, 202,
+            "case {case:?}: the first request must answer 202, got {} with {:?}",
+            started.status, started.body
+        );
+
+        // The retry of that very request replays its answer, whole.
+        let retried = call_configuration_operation(
+            &router,
+            starter,
+            with_token_and_comment(
+                configuration_body(starter, APPROVAL_TEAMS[0]),
+                token,
+                Some(comment),
+            ),
+        )
+        .await;
+        assert_eq!(
+            (retried.status, &retried.body),
+            (started.status, &started.body),
+            "case {case:?}: a retry must replay the original answer, got {} with {:?}",
+            retried.status,
+            retried.body
+        );
+
+        for follower in CONFIGURATION_OPERATIONS {
+            // The token carried with different parameters is refused as the
+            // reused token it is — which is also what tells the order apart: a
+            // request IS pending, and the token decides first.
+            let reused = call_configuration_operation(
+                &router,
+                follower,
+                with_token_and_comment(
+                    configuration_body(follower, APPROVAL_TEAMS[1]),
+                    token,
+                    Some("a completely different reason"),
+                ),
+            )
+            .await;
+            assert_eq!(
+                (reused.status, reused.error_code()),
+                (409, "ConflictException"),
+                "case {case:?} followed by {follower}: a reused token must be HTTP 409 \
+                 ConflictException, got {} with {:?}",
+                reused.status,
+                reused.body
+            );
+            assert!(
+                reused.message().contains("ClientToken") && !reused.message().contains("pending"),
+                "case {case:?} followed by {follower}: the reused token must be refused before \
+                 the pending request, got {:?}",
+                reused.message()
+            );
+
+            // With no token there is nothing to recognise a retry by, so the
+            // pending request is what refuses the call — naming the operation
+            // that started it.
+            let pending = call_configuration_operation(
+                &router,
+                follower,
+                configuration_body(follower, APPROVAL_TEAMS[1]),
+            )
+            .await;
+            assert_eq!(
+                (pending.status, pending.error_code()),
+                (409, "ConflictException"),
+                "case {case:?} followed by {follower}: a second request must be HTTP 409 \
+                 ConflictException, got {} with {:?}",
+                pending.status,
+                pending.body
+            );
+            assert!(
+                pending.message().contains(starter),
+                "case {case:?} followed by {follower}: the refusal must name the operation that \
+                 started the pending request, got {:?}",
+                pending.message()
+            );
+        }
+
+        // Replayed or refused, none of those calls started a session or replaced
+        // the one request the account holds, and the configuration in effect is
+        // still the one the starting call found.
+        let reported = get_mpa_configuration(&router).await;
+        let request = &reported.body["ConfigurationRequest"];
+        assert_eq!(
+            (
+                request["Operation"].as_str(),
+                request["CurrentTeamSessionArn"].as_str(),
+                request["NewTeamSessionArn"].as_str(),
+            ),
+            (
+                Some(starter),
+                started.body["CurrentTeamSessionArn"]
+                    .as_str()
+                    .or_else(|| started.body["MpaSessionArn"].as_str()),
+                started.body["NewTeamSessionArn"].as_str(),
+            ),
+            "case {case:?}: the account must still carry exactly the request the first call \
+             recorded, got {:?}",
+            reported.body
+        );
+        assert_eq!(
+            reported.body["MpaApprovalTeamArn"].as_str(),
+            associated,
+            "case {case:?}: a pending request changes no configuration, got {:?}",
+            reported.body
+        );
+    }
+}
+

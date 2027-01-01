@@ -18,7 +18,7 @@
 //! `InvalidParameterException` (both HTTP 400, `smithy_query(query="operation",
 //! operation="CreateCapacityProvider")`). No provider is created by any of them. A member that
 //! STATES a value which is no instance profile at all is the other half of that rule, refused as
-//! the bad parameter it is and naming the member.
+//! a request Amazon ECS will not serve with the sentence it states for that mix-up.
 //!
 //! The rows span what the rule generalises over: WHICH identity is unstated (the
 //! configuration's own role, the launch template's profile), HOW it is unstated (the member
@@ -220,16 +220,20 @@ async fn a_provider_that_states_no_identity_is_refused_and_creates_nothing() {
 }
 
 /// The sentence a launch template whose `ec2InstanceProfileArn` STATES a value that is no
-/// instance profile earns: the member at fault, under the name the API publishes for it, and
-/// nothing of the request's own value — a different condition, and a different class, from the
-/// member being left unstated ([`PROFILE_REQUIRED`]).
-const PROFILE_PARAMETER_INVALID: &str = "Invalid parameter: ec2InstanceProfileArn";
+/// instance profile earns: the whole sentence is fixed text, and the ARN it prints is the FORM an
+/// instance profile ARN has rather than anything of the request's own value — a different
+/// condition from the member being left unstated ([`PROFILE_REQUIRED`]), worded for the mix-up it
+/// is.
+const PROFILE_ARN_INVALID: &str = "The specified instance profile role arn is invalid. Expected: \
+                                   arn:partition:iam::account-id:instance-profile/profile-name. \
+                                   Specify a valid role arn and try again.";
 
 /// RULE: `InstanceLaunchTemplate$ec2InstanceProfileArn` is "the Amazon Resource Name (ARN) of
 /// the instance profile that Amazon ECS applies to Amazon ECS Managed Instances" — an Amazon EC2
 /// instance runs as an instance PROFILE, never as a role directly ("an instance profile can
 /// contain only one role"), so a value naming any other IAM resource names nothing Amazon ECS
-/// could apply to an instance and is refused as the bad parameter it is, naming the member.
+/// could apply to an instance and is refused with the one sentence Amazon ECS states for that
+/// mix-up, which prints the form such an ARN has.
 ///
 /// The rows differ along WHAT the value names: the role a caller mistypes for a profile, a
 /// user, the whole account's root, another service's resource, a bare name that is no ARN at
@@ -295,8 +299,8 @@ async fn a_launch_template_profile_that_names_no_instance_profile_is_refused() {
             let (code, reported) = refusal(&router, "CreateCapacityProvider", request, case).await;
             assert_eq!(
                 (code.as_str(), reported.as_str()),
-                (INVALID_PARAMETER_EXCEPTION, PROFILE_PARAMETER_INVALID),
-                "case {case:?}: expected the member to be named as the bad parameter, got \
+                (CLIENT_EXCEPTION, PROFILE_ARN_INVALID),
+                "case {case:?}: expected the sentence Amazon ECS states for the mix-up, got \
                  {code:?} with {reported:?}"
             );
             // Nothing was created: a refused create leaves no provider behind.
@@ -344,7 +348,7 @@ async fn a_launch_template_profile_that_names_no_instance_profile_is_refused() {
     .await;
     assert_eq!(
         (code.as_str(), reported.as_str()),
-        (INVALID_PARAMETER_EXCEPTION, PROFILE_PARAMETER_INVALID),
+        (CLIENT_EXCEPTION, PROFILE_ARN_INVALID),
         "case {case:?}: expected the update to be held to the same rule, got {code:?} with \
          {reported:?}"
     );

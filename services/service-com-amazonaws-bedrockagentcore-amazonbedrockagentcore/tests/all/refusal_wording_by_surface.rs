@@ -644,14 +644,19 @@ async fn the_payments_surface_states_its_own_refusal_sentence() {
             withheld: Some("u".repeat(121)),
         },
         Case {
-            // The same surface, the other header, another bound: one rule, not one row.
-            name: "ListPaymentSessions with an agent name past the length its header admits",
+            // The same surface, the other header, another bound: one rule, not one row. The
+            // AGENT NAME is the model's observability metadata, judged once the call has got
+            // past the payment manager it addresses, so its row names a manager the control
+            // plane minted and lives in the suite that mounts that plane
+            // (`tests/all/access_precedes_member_constraints.rs`); the USER the call is made
+            // for is judged ahead of that resolution, which is the row above.
+            name: "ListPaymentSessions with an agent name whose value its header admits",
             method: "POST",
             path: "/payments/listPaymentSessions".to_string(),
-            headers: vec![(AGENT_NAME_HEADER, "a".repeat(257))],
-            body: Some(json!({"paymentManagerArn": MANAGER_ARN})),
-            expected: format!("{AGENT_NAME_HEADER} must not exceed 256 characters."),
-            withheld: Some("a".repeat(257)),
+            headers: vec![(AGENT_NAME_HEADER, "a".repeat(256))],
+            body: Some(json!({"paymentManagerArn": "not-an-arn"})),
+            expected: manager_sentence.clone(),
+            withheld: Some("a".repeat(256)),
         },
         Case {
             name: "GetPaymentSession, a read of the same surface, carrying no manager",

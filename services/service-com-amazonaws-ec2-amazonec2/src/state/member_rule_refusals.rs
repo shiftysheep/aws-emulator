@@ -197,6 +197,23 @@ const FLEX_COST_ALLOCATION_PREFIXES_TYPE_PATH: &str = "cidrRangeSpecifications.p
 const FLEX_COST_ALLOCATION_PREFIXES_PATH: &str = "cidrRangeSpecifications.prefixes";
 const FLEX_COST_ALLOCATION_CIDR_RANGE_PATH: &str = "cidrRange";
 
+/// Whether `path` names a member INSIDE one of those documents, at any depth — the reporting
+/// granularity of a policy, a dimension of it, a CIDR mapping of it.
+///
+/// A policy document is the RECORD the call would write: the policy's own document, stored as the
+/// request stated it and reported back by every reader of that policy. So a value of one is a value
+/// of the record rather than a member of the request itself, however the request nests it — which is
+/// what decides whether the value is read before the `DryRun` probe is answered
+/// (`crate::service::dry_run`) — and the document member it arrived under is what a refusal of it
+/// names ([`flex_cost_allocation_document_rule_message`]).
+pub fn is_flex_cost_allocation_document_member(path: &str) -> bool {
+    path.split_once('.').is_some_and(|(document, _)| {
+        FLEX_COST_ALLOCATION_DOCUMENT_MEMBERS
+            .iter()
+            .any(|(pathed, _)| *pathed == document)
+    })
+}
+
 /// The path inside the document with a list ELEMENT's position taken out, so a member carried
 /// inside a list is read as the member it is: `dimensions.2.member` is `dimensions`'s element,
 /// and `cidrRangeSpecifications.prefixes.7.member.cidrRange` is a mapping's range.
@@ -488,8 +505,7 @@ mod tests {
                 "data-storage",
                 Some(
                     "Value for parameter 'InstanceFcaPolicyDocument' is not valid. Reason: \
-                     dimensions data-storage is not valid for network resource type ec2. Valid \
-                     values are data-transfer",
+                     Invalid dimension for EC2: 'data-storage'. Allowed: [data-transfer]",
                 ),
             ),
             (

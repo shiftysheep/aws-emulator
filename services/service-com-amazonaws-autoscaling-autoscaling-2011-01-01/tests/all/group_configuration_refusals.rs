@@ -165,6 +165,21 @@ async fn create(
     query(router, "CreateAutoScalingGroup", &borrowed(&params)).await
 }
 
+/// The whole sentence a refusal of a placement value the Region does not have states, for a
+/// value the request carried on `member`.
+///
+/// The two spellings are refused with DIFFERENT sentences: a zone NAME is reported after the
+/// launch-source sentence this service opens a placement refusal with, and a zone ID is
+/// reported as an id and names no launch source at all. Written out here rather than taken
+/// from the implementation's own builder — a test that re-used that literal would assert
+/// nothing.
+fn unknown_zone_message(member: &str, value: &str) -> String {
+    if member.starts_with("AvailabilityZoneIds") {
+        return format!("The availability zone ID [{value}] is not legal");
+    }
+    format!("You must use a valid fully-formed launch template. Invalid availability zone: [{value}]")
+}
+
 /// RULE: a group is placed only in Availability Zones its Region has, and a request naming
 /// any other is refused with the zone it named — leaving no group.
 #[tokio::test]
@@ -251,10 +266,7 @@ async fn a_group_is_placed_only_in_zones_the_region_has() {
         );
         assert_eq!(
             message(&body),
-            format!(
-                "You must use a valid fully-formed launch template. Invalid availability zone: \
-                 [{value}]"
-            ),
+            unknown_zone_message(member, value),
             "case {case:?}: expected AWS's sentence naming the zone the request sent"
         );
         assert!(
@@ -265,7 +277,8 @@ async fn a_group_is_placed_only_in_zones_the_region_has() {
 }
 
 /// RULE: an update is taken against the same zone rule, by either spelling — the zone's name
-/// or its id — and a refused update leaves the group in the zones it had.
+/// or its id — each refused with the sentence for the member the value arrived on, and a
+/// refused update leaves the group in the zones it had.
 #[tokio::test]
 async fn an_update_cannot_move_a_group_into_a_zone_the_region_does_not_have() {
     let zones = zones_of_the_region();
@@ -344,10 +357,7 @@ async fn an_update_cannot_move_a_group_into_a_zone_the_region_does_not_have() {
         );
         assert_eq!(
             message(&body),
-            format!(
-                "You must use a valid fully-formed launch template. Invalid availability zone: \
-                 [{value}]"
-            ),
+            unknown_zone_message(member, value),
             "case {case:?}: expected AWS's sentence naming the zone the request sent"
         );
         let (_, described) = query(

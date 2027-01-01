@@ -82,7 +82,12 @@ generator renders `shared_types.rs` from the model and nothing else:
 - the rendered `GranularAccessControlConfiguration`, which shadows the one
   `src/ops/types/granular_access_control_wire.rs` declares for the member the service reports
   and the snapshot does not declare. Drop the rendered declaration as above, or the crate
-  carries two types of that name.
+  carries two types of that name. That module's `mod` line lives in
+  `src/ops/types_local/mod.rs` beside the one above, for the same reason: a refresh rewrites
+  the `@generated` `types/mod.rs` from the model and drops a hand-written module's
+  declaration from it. Because it is declared from there, the module reaches the modelled
+  shape it targets by its own path (`crate::ops::types::DataTableAccessControlConfiguration`)
+  rather than through `super`, which is that declaring module.
 - `skip_validation = ["Queues", "RoutingProfiles"]` on the rendered `Filters`. Those two
   members' `@length` is judged by the v1 metric handlers, which state the limit in Amazon
   Connect's own sentence (`src/state/metric_requests.rs`); rendered without it, the request

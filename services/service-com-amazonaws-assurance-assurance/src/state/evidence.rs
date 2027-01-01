@@ -50,6 +50,21 @@ pub const STATUS_VALID: &str = "VALID";
 /// linking analysis ran, and the terminal status of such a version.
 pub const STATUS_VALID_AUTO_ANALYZED: &str = "VALID_AUTO_ANALYZED";
 
+/// The status of a version whose malware scan has not answered yet.
+///
+/// `EvidenceStatus$SCANNING`: "Evidence stored but awaiting malware scan result — blocked from
+/// download/assess/classify." No document this service stores is in it — an upload is verified as
+/// it is added — so it is named here as one of the two values an ASSESSMENT passes over
+/// ([`EvidenceVersion::is_assessable`]).
+pub const STATUS_SCANNING: &str = "SCANNING";
+
+/// The status of a version malware was found in.
+///
+/// `EvidenceStatus$QUARANTINED`: "Malware detected ... permanently blocked from
+/// download/assess/classify", the other value an assessment passes over
+/// ([`EvidenceVersion::is_assessable`]).
+pub const STATUS_QUARANTINED: &str = "QUARANTINED";
+
 /// The purpose evidence a request named none for is added under.
 ///
 /// `PutEvidenceInput$purpose`: "If you omit this parameter, a new version keeps the purpose
@@ -212,6 +227,17 @@ impl EvidenceVersion {
     /// `GetEvidenceOutput$lastAutoAnalysisStartedAt` reports as absent.
     pub fn is_analysed(&self) -> bool {
         self.link_mode == LINK_MODE_AUTO && self.content.is_some()
+    }
+
+    /// Whether an assessment evaluates this version at all.
+    ///
+    /// `EvidenceStatus` divides its values by exactly this question
+    /// (`smithy_query(query="shape",shape="EvidenceStatus")`): a version that is being scanned
+    /// ([`STATUS_SCANNING`]) is "blocked from download/assess/classify" until the scan answers, and
+    /// one malware was found in ([`STATUS_QUARANTINED`]) is "permanently blocked" from the same —
+    /// every other value is "assessable", including the ones that only rule out automatic linking.
+    pub fn is_assessable(&self) -> bool {
+        self.status != STATUS_SCANNING && self.status != STATUS_QUARANTINED
     }
 }
 

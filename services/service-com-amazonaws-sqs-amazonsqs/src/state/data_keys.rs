@@ -291,12 +291,7 @@ fn generate_data_key<Eng: Send + Sync + 'static>(
             .and_then(|plaintext| kms_store::seal(resolved, &plaintext, Some(&context)))
         else {
             return Err(KeyRefusal::InvalidKeyUsage(relayed(
-                &format!(
-                    "{} cannot be used to generate a data key; its KeyUsage must be {} and \
-                     its key spec a symmetric encryption spec.",
-                    key.key_arn,
-                    kms_store::KEY_USAGE_ENCRYPT_DECRYPT
-                ),
+                crate::state::encryption::ASYMMETRIC_DATA_KEY_MESSAGE,
                 "InvalidKeyUsageException",
             )));
         };

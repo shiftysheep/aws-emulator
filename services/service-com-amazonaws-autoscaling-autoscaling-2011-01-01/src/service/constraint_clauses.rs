@@ -22,8 +22,9 @@
 //!   instead (`<list>.<position>.member`), naming only the constraint that happened to fail.
 //!   That holds at WHATEVER depth the list member sits: a list inside one of the structures a
 //!   body nests is the same clause at that list's own member path
-//!   ([`nested_element_set`], which reads the set off the structure declaring it, since the
-//!   path the clause is stated at names no member of the input itself).
+//!   ([`crate::service::element_constraint_sets`], which resolves that path against this
+//!   model's own shape graph, since the path the clause is stated at names no member of the
+//!   input itself).
 //! * a `@pattern` requirement prints the expression's BODY, without the `^`/`$` PAIR a
 //!   whole-value pattern wraps it in ([`unanchored`]) — a reader copies the printed
 //!   expression into their own validator, where an anchored one behaves differently. The
@@ -47,9 +48,10 @@
 //! thing. This model's string shapes carry exactly such an expression: the printable range of
 //! XML, whose planes above the Basic Multilingual Plane are written as a UTF-16
 //! surrogate-pair range. Those violations are collected here beside the walk's own
-//! ([`service_common::unapplied_patterns`], which reads which members carry one off the
-//! operation's input schema and evaluates the model's own expression text) and stated as ONE
-//! refusal with them.
+//! ([`service_common::unapplied_patterns`], which reads which members carry one off the BUILT
+//! value — the schema a codec writes each leaf against is that member's own, so a member of a
+//! structure the body nests is reached however deep it sits — and evaluates the model's own
+//! expression text) and stated as ONE refusal with them.
 //!
 //! None of that is this service's own invention: each rendering lives in `service_common`
 //! ([`service_common::validation_message`]), shared with every other emulated service whose
@@ -82,8 +84,8 @@
 //!
 //! [`refused`] is the same wording minus what only the request can answer, for the refusal
 //! that reaches `Service::override_refusal` without having come through this wrapper: it
-//! states no collection and reads no element set, so such a clause names the member and the
-//! requirement, which is the fail-safe direction.
+//! states no collection, so such a clause names the member, the element set and the
+//! requirement without quoting the collection, which is the fail-safe direction.
 //!
 //! # Which operations are served through it
 //!
@@ -105,22 +107,46 @@ use std::sync::Arc;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::Schema;
-use aws_smithy_schema_server::constraints::path;
-use service_common::unapplied_patterns::{
-    stated_together, unapplied_violations_under, NestedBodyShapes,
-};
+use service_common::unapplied_patterns::{stated_together, unapplied_violations_everywhere};
 use service_common::validation::{
-    element_member_path, list_of_element, refusing_violations_with_mapped_echoes_over, unanchored,
-    SubmittedEcho,
+    element_member_path, refusing_violations_with_mapped_echoes_over,
+    unanchored_unless_published_as_declared, SubmittedEcho,
 };
-use service_common::validation_message::{
-    aws_validation_refusal_over_elements_stating_quoting_withholding_violations,
-    element_constraint_set, element_set_requirement, requirement,
-};
+use service_common::validation_message::aws_validation_refusal_over_elements_stating_quoting_withholding_violations;
 use smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refusal,
     Refused, ServerHttpProtocol, Service, Violation, ViolationKind,
 };
+
+/// The expressions this service publishes EXACTLY as its model declares them, anchors
+/// included, keyed by the expression itself.
+///
+/// A clause quotes the expression the service PUBLISHES for the member's shape — the `Pattern`
+/// its API reference documents — and this API publishes both forms: the character class every
+/// string shape of the model declares is published as the class alone, while the machine-image
+/// identifier is published with the whole-value pair around it. Which form a shape takes
+/// cannot be read off the text, because the model spells both `^…$`, so it is reference data
+/// about the shape; keyed by the EXPRESSION, since what is published belongs to the shape and
+/// so holds for every member targeting it, in any operation and inside the constraint set
+/// stated at a collection of them
+/// ([`unanchored_unless_published_as_declared`]).
+///
+/// `ImageId` is the one: the image an override launches from targets it
+/// (`smithy_query(query="shape",shape="ImageId")`), and the recorded refusal of a value outside
+/// it quotes the expression with its anchors.
+pub(crate) const PUBLISHED_AS_DECLARED: &[&str] = &[r"^ami-[a-z0-9]{1,17}$"];
+
+/// `regex` as a clause of this service QUOTES it: the expression's body, without the whole-
+/// value pair the model wraps it in, and the model's own text for an expression this service
+/// publishes as declared ([`PUBLISHED_AS_DECLARED`]).
+///
+/// The ONE rendering for this crate, so the clause stated at a member and the one nested in a
+/// collection's constraint set ([`crate::service::element_constraint_sets`]) cannot quote one
+/// expression two ways. The CHECK is always the model's expression as written; only the
+/// rendering is decided here.
+pub(crate) fn quoted_expression(regex: &str) -> String {
+    unanchored_unless_published_as_declared(regex, PUBLISHED_AS_DECLARED)
+}
 
 /// The member path the framework's walk reports a constraint broken by an Auto Scaling
 /// group's name at — the request member the name arrives on, in the spelling the walk uses.
@@ -182,12 +208,13 @@ fn at_stated_path(operation: &str, violation: Violation) -> Violation {
 /// seam that holds none.
 ///
 /// `input_schemas` are the operation input shapes a grouped clause's element set is read off
-/// (empty where the operation is not known, which states no set and so groups nothing), and
-/// `quoted_collection` is asked for the list a grouped clause quotes by the member path it is
-/// stated at (`None` stating no value at all). A collection held inside one of the structures
-/// a body NESTS is named by its own member in that structure rather than by the path the
-/// clause is stated at, so its set is stated here ([`nested_element_set`]). Everything else —
-/// the envelope, the member paths, the requirement sentences and the grouping itself — is
+/// where the model's own shape graph does not answer for it (empty where the operation is not
+/// known), and `quoted_collection` is asked for the list a grouped clause quotes by the member
+/// path it is stated at (`None` stating no value at all). The element set itself is read off
+/// this model's shape graph by the member path the clause is stated at
+/// ([`crate::service::element_constraint_sets`]), which answers at whatever depth the
+/// collection sits. Everything else — the envelope, the member paths, the requirement
+/// sentences and the grouping itself — is
 /// [`aws_validation_refusal_over_elements_quoting`]'s.
 fn stated(
     violations: &[Violation],
@@ -201,10 +228,10 @@ fn stated(
     let refused = aws_validation_refusal_over_elements_stating_quoting_withholding_violations(
         &published,
         input_schemas,
-        unanchored,
+        quoted_expression,
         quoted_collection,
         super::quoted_values::withholds_unquotable_value,
-        nested_element_set,
+        super::element_constraint_sets::element_set,
     )?;
     Some(Refused {
         // The message travels with the code this service answers EVERY problem with a
@@ -218,10 +245,10 @@ fn stated(
 /// clauses above, minus what only the request and the operation it was read for can answer.
 ///
 /// A refusal reaching that seam was raised by the walk BEHIND this wrapper, so neither is in
-/// reach: the clause of a collection over its own `@length` states no value, a constraint one
-/// of a list's elements broke keeps the member path the walk reported it at, and so does the
-/// group name of a callback. The `@pattern` rendering and the published value set need
-/// neither and are applied.
+/// reach: the clause of a collection over its own `@length` states no value, the collection a
+/// grouped clause would quote is not in hand, and so is the group name of a callback. The
+/// element set, the `@pattern` rendering and the published value set need neither and are
+/// applied.
 pub(crate) fn refused(violations: &[Violation]) -> Option<Refused> {
     stated(violations, &[], &|_| None)
 }
@@ -273,71 +300,7 @@ fn collecting_over<O: Operation>(
 ///
 /// Held as a function pointer for the same reason [`Collect`] is: the body behind it is the
 /// same work for every operation.
-type CollectUnapplied =
-    fn(&dyn ServerHttpProtocol, &RtRequest, NestedBodyShapes) -> Vec<Violation>;
-
-/// The structures a request body of this model carries BELOW an input's own members, each
-/// named by the member path it sits at.
-///
-/// A member schema carries its member's name and type rather than its target shape's members,
-/// so the members INSIDE such a structure are out of reach of a walk over the input schema
-/// alone: they are reached by naming the shape itself
-/// ([`service_common::unapplied_patterns::unapplied_violations_under`]), and the expressions
-/// the model declares for them then reach a request exactly as a top-level member's do.
-///
-/// `Filter` is the one: the reads that narrow their results carry their criteria as a LIST of
-/// that structure (`smithy_query(query="shape",shape="Filter")` — `Name` targets `XmlString`
-/// and `Values` a list of it, both carrying the character class every string member of this
-/// model declares). Every other string member of this service's inputs sits at the top level
-/// of its body or in a collection of scalars on one, so nothing else is named here.
-const NESTED_BODY_SHAPES: NestedBodyShapes = &[("Filters", &crate::ops::types::Filter::SCHEMA)];
-
-/// The member of a nested structure the collection path `collection` names, for the structure
-/// carried on `carried_on` — and `None` for a path naming anything else.
-///
-/// A grouped clause is stated at the COLLECTION member, so the path reaching one of these is
-/// the member the structure is carried on, the collection step the walk took into ONE of those
-/// structures, and then the collection's own member inside it. The step is read back through
-/// the shared reading of an element's path ([`list_of_element`]), so this layer spells no
-/// segment of its own.
-fn inside_the_nested_structure<'p>(collection: &'p str, carried_on: &str) -> Option<&'p str> {
-    let (reached_through, inside) = collection.rsplit_once('.')?;
-    (list_of_element(reached_through)? == carried_on).then_some(inside)
-}
-
-/// The requirement a grouped clause states for a collection held inside one of the structures
-/// a request body NESTS ([`NESTED_BODY_SHAPES`]) — the element shape's whole declared set,
-/// nested the way every grouped clause nests one — and `None` for every other member path.
-///
-/// Stated here because a member schema carries its member's name and type rather than its
-/// target shape's members: the set of a collection inside such a structure is declared on the
-/// STRUCTURE's own member and so cannot be looked up by the path the clause is stated at, which
-/// is the only lookup the shared grouping can make
-/// ([`aws_validation_refusal_over_elements_stating_quoting_withholding_violations`]). The set,
-/// every requirement sentence in it and the nesting itself stay the shared ones
-/// ([`element_constraint_set`], [`requirement`], [`element_set_requirement`]), so a clause about
-/// a nested collection reads exactly like one about a collection on the input itself — same
-/// member path, same wrapper, same `@pattern` rendering ([`unanchored`]).
-fn nested_element_set(collection: &str) -> Option<String> {
-    let (shape, member) = NESTED_BODY_SHAPES.iter().find_map(|(carried_on, shape)| {
-        inside_the_nested_structure(collection, &path::member(carried_on))
-            .map(|member| (*shape, member))
-    })?;
-    let declared = element_constraint_set(&[shape], member)?;
-    let requirements: Vec<String> = declared
-        .into_iter()
-        .map(|kind| match kind {
-            // The CHECK ran the model's expression as written; only the rendering of it is
-            // this service's choice, and it is the one every other clause of this service
-            // prints an expression with.
-            ViolationKind::Pattern(pattern) => {
-                requirement(ViolationKind::Pattern(unanchored(&pattern)))
-            }
-            other => requirement(other),
-        })
-        .collect();
-    Some(element_set_requirement(&requirements))
-}
+type CollectUnapplied = fn(&dyn ServerHttpProtocol, &RtRequest) -> Vec<Violation>;
 
 /// What one operation this layer serves contributes to stating its own refusals: its
 /// modelled name, its input schema and the two walks bound to that schema.
@@ -359,7 +322,7 @@ impl ServedOperation {
             name: O::NAME,
             input_schema: O::INPUT_SCHEMA,
             collect: collecting_over::<O>,
-            unapplied: unapplied_violations_under::<O>,
+            unapplied: unapplied_violations_everywhere::<O>,
         }
     }
 }
@@ -371,13 +334,13 @@ impl ServedOperation {
 /// The violations and the lists come from one walk over one built input
 /// ([`collecting_over`]), so the request's body is read once here
 /// however many clauses the refusal states — and the expressions that walk DECLARES and
-/// cannot APPLY are collected beside them ([`unapplied_violations_under`], over the input's
-/// own members and the members of the structures a body nests ([`NESTED_BODY_SHAPES`])), so a
-/// member's modelled character class is a fact of the REQUEST here rather than something a
-/// handler meets as a state miss. The two sets are stated as ONE refusal
-/// ([`stated_together`], which places each clause where its member is declared), so a request
-/// breaking an expression this layer applies and a bound the walk applies is one counted
-/// refusal.
+/// cannot APPLY are collected beside them ([`unapplied_violations_everywhere`], over every
+/// position of the built value that declares one, so a member of a structure the body nests is
+/// reached however deep it sits), so a member's modelled character class is a fact of the
+/// REQUEST here rather than something a handler meets as a state miss. The two sets are stated
+/// as ONE refusal ([`stated_together`], which places each clause where its member is
+/// declared), so a request breaking an expression this layer applies and a bound the walk
+/// applies is one counted refusal.
 fn refusal(svc: &dyn Service, req: &RtRequest, served: &ServedOperation) -> Option<RtResponse> {
     // The codec this request is SERVED in: this service's own where it replaces the
     // model-derived one (see the module docs), so this walk and the one behind it read one
@@ -386,7 +349,7 @@ fn refusal(svc: &dyn Service, req: &RtRequest, served: &ServedOperation) -> Opti
         .override_protocol()
         .unwrap_or_else(|| svc.definition().protocol());
     let (refusing, lists) = (served.collect)(protocol, req);
-    let unapplied = (served.unapplied)(protocol, req, NESTED_BODY_SHAPES);
+    let unapplied = (served.unapplied)(protocol, req);
     if refusing.is_empty() && unapplied.is_empty() {
         return None;
     }
@@ -601,7 +564,8 @@ pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingT
 
 #[cfg(test)]
 mod tests {
-    use super::{at_stated_path, nested_element_set, refused, stated, table};
+    use super::{at_stated_path, refused, stated, table};
+    use crate::service::element_constraint_sets::element_set;
     use service_common::validation::element_member_path;
     use smithy_server_runtime::{Operation, Violation, ViolationKind};
     use std::sync::Arc;
@@ -627,9 +591,9 @@ mod tests {
     /// else states no such requirement.
     ///
     /// The rows differ along what the rule generalises over: which element of the nesting
-    /// collection the structure sat in, and which member of the path is named — the structure's
-    /// own scalar member, a member it does not declare at all, and a list member of the input
-    /// itself (whose set the shared grouping reads off the input schema instead).
+    /// collection the structure sat in, which member of the path is named — the structure's
+    /// own scalar member, a member it does not declare at all — and a list member of the input
+    /// itself, which the same reading answers for.
     #[test]
     fn a_constraint_of_a_nested_lists_elements_is_stated_at_that_list_member() {
         let nested = format!(
@@ -665,13 +629,21 @@ mod tests {
                 None,
             ),
             (
+                // `LifecycleHookNames$member` targets `AsciiStringMaxLen255`: `@length(1, 255)`
+                // and the name expression
+                // (`smithy_query(query="shape",shape="LifecycleHookNames")`).
                 "a list member of the input itself",
                 "lifecycleHookNames",
-                None,
+                Some(format!(
+                    "Member must satisfy constraint: [Member must have length less than or \
+                     equal to 255, Member must have length greater than or equal to 1, Member \
+                     must satisfy regular expression pattern: {}]",
+                    printed(r"^[A-Za-z0-9\-_\/]+$")
+                )),
             ),
         ];
         for (case, collection, expected) in rows {
-            let stated = nested_element_set(collection);
+            let stated = element_set(collection);
             assert_eq!(
                 stated, expected,
                 "case {case:?}: expected the requirement {expected:?}, got {stated:?}"

@@ -617,13 +617,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             return Err(
                 StartRunErrorModeled::ValidationException(ValidationException {
-                    message: format!(
-                        "parameters names [{undefined}], which the workflow's parameterTemplate \
-                         does not define"
-                    ),
+                    message: crate::state::unexpected_parameters_message(&undefined),
                 })
                 .into(),
             );
+        }
+        // The other half of the same rule: a template entry the workflow did not declare
+        // optional is a value the run cannot be carried out without, so a run that leaves one
+        // out is refused rather than started and left to fail later. Checked against the
+        // RESOLVED document for the same reason the undefined names are. A run whose parameters
+        // are in a FILE carries no document to check — the real service reads that file only
+        // after `StartRun` answers, and this emulator serves no object store to read it from —
+        // so nothing is claimed about what it supplies.
+        if parameters_uri.is_none() {
+            if let Some(missing) = crate::state::missing_parameters(
+                &workflow.parameter_template,
+                parameters.as_ref(),
+            ) {
+                crate::state::audit(
+                    Self::NAME,
+                    ctx,
+                    crate::state::AuditOutcome::ValidationRefused,
+                    Some(&workflow_id),
+                );
+                return Err(
+                    StartRunErrorModeled::ValidationException(ValidationException {
+                        message: crate::state::missing_parameters_message(&missing),
+                    })
+                    .into(),
+                );
+            }
         }
         // `storageCapacity` and `storageType` are the workflow's defaults for runs that
         // use it, overridable at run time. One precedence order for every inherited

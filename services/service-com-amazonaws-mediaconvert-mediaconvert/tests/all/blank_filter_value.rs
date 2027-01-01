@@ -308,60 +308,42 @@ async fn a_filter_value_that_carries_characters_narrows_verbatim() {
 
     // The `queue` filter, which both paged readers take: a name, that name padded (a
     // different name, which only the padded queue holds), and a padded form no queue holds.
-    // `ListJobs` matches the name, so a value no queue holds keeps no job; `SearchJobs`
-    // resolves a queue REFERENCE, so such a value is refused instead (`None` below — the
-    // rule `tests/all/request_parameter_refusals.rs` owns).
-    for (label, query, listed, searched) in [
-        ("a plain name", "queue=queue-a", &alpha, Some(&alpha)),
-        (
-            "a padded name a queue holds",
-            "queue=%20padded%20",
-            &padded,
-            Some(&padded),
-        ),
-        ("a padded name no queue holds", "queue=%20queue-a", &none, None),
-        ("one character no queue is named", "queue=.", &none, None),
+    // Both readers take the value as a queue REFERENCE and resolve it against the account's
+    // queues, so a value no queue holds is refused rather than narrowed (`None` below — the
+    // rule `tests/all/list_jobs_queue_filter.rs` owns), never a 400 about the value's own
+    // shape.
+    for (label, query, resolved) in [
+        ("a plain name", "queue=queue-a", Some(&alpha)),
+        ("a padded name a queue holds", "queue=%20padded%20", Some(&padded)),
+        ("a padded name no queue holds", "queue=%20queue-a", None),
+        ("one character no queue is named", "queue=.", None),
     ] {
-        let case = format!("/2017-08-29/jobs with {label}");
-        let reply = emulator
-            .send("GET", &format!("/2017-08-29/jobs?{query}"), None)
-            .await;
-        assert_eq!(
-            reply.status, 200,
-            "case {case:?}: expected HTTP 200, got {} with body {}",
-            reply.status, reply.body
-        );
-        let reported: BTreeSet<String> = job_ids(&reply).into_iter().collect();
-        assert_eq!(
-            &reported, listed,
-            "case {case:?}: expected {listed:?}, got {reported:?} from body {}",
-            reply.body
-        );
-
-        let case = format!("/2017-08-29/search with {label}");
-        let reply = emulator
-            .send("GET", &format!("/2017-08-29/search?{query}"), None)
-            .await;
-        match searched {
-            Some(expected) => {
-                assert_eq!(
-                    reply.status, 200,
-                    "case {case:?}: expected HTTP 200, got {} with body {}",
+        for path in ["/2017-08-29/jobs", "/2017-08-29/search"] {
+            let case = format!("{path} with {label}");
+            let reply = emulator
+                .send("GET", &format!("{path}?{query}"), None)
+                .await;
+            match resolved {
+                Some(expected) => {
+                    assert_eq!(
+                        reply.status, 200,
+                        "case {case:?}: expected HTTP 200, got {} with body {}",
+                        reply.status, reply.body
+                    );
+                    let reported: BTreeSet<String> = job_ids(&reply).into_iter().collect();
+                    assert_eq!(
+                        &reported, expected,
+                        "case {case:?}: expected {expected:?}, got {reported:?} from body {}",
+                        reply.body
+                    );
+                }
+                None => assert_eq!(
+                    reply.status, 404,
+                    "case {case:?}: a queue reference resolving to nothing must be refused, \
+                     expected HTTP 404, got {} with body {}",
                     reply.status, reply.body
-                );
-                let reported: BTreeSet<String> = job_ids(&reply).into_iter().collect();
-                assert_eq!(
-                    &reported, expected,
-                    "case {case:?}: expected {expected:?}, got {reported:?} from body {}",
-                    reply.body
-                );
+                ),
             }
-            None => assert_eq!(
-                reply.status, 404,
-                "case {case:?}: a queue reference resolving to nothing must be refused, \
-                 expected HTTP 404, got {} with body {}",
-                reply.status, reply.body
-            ),
         }
     }
 

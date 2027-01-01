@@ -443,9 +443,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The members this create stores that point at a resource of another service — the
-        // execution role, the DAG source bucket and the security groups — are resolved
-        // against the services that own them before anything is written, and a reference one
-        // of those services answers is unusable is refused rather than stored
+        // execution role, the DAG source bucket, the subnets and the security groups — are
+        // resolved against the services that own them before anything is written, and a
+        // reference one of those services answers is unusable is refused rather than stored
         // ([`crate::state::configuration_dependencies`]). Asked with NO store guard held,
         // because each of them is a call into another service of this same emulator.
         if let Some(unmet) = crate::state::configuration_dependencies::unmet_dependency(
@@ -453,8 +453,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &region,
             crate::state::configuration_dependencies::RequestedDependencies {
                 execution_role_arn: Some(spec.execution_role_arn.as_str()),
+                subnet_ids: Some(spec.network_configuration.subnet_ids.as_slice()),
                 security_group_ids: Some(spec.network_configuration.security_group_ids.as_slice()),
-                source_bucket_arn: Some(spec.source_bucket_arn.as_str()),
+                // The DAG location this create would have the environment load its code
+                // from, read as the execution role it would run as: the two members name
+                // ONE location, and whether it can be read is one question.
+                dag_location: Some(crate::state::configuration_dependencies::DagLocation {
+                    source_bucket_arn: spec.source_bucket_arn.as_str(),
+                    dag_s3_path: spec.dag_s3_path.as_str(),
+                    execution_role_arn: Some(spec.execution_role_arn.as_str()),
+                }),
             },
         )
         .await

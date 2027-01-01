@@ -21,6 +21,11 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+# The tree's ONE recording of a served API call as a management event of the account
+# (`audited_operation`, `management_events`, `on_behalf_of_calls`): every control-plane call
+# this service serves is written into the shared event-history log CloudTrail's
+# `LookupEvents` reads, so the recording is the shared wrapper's rather than per handler.
+service-common = { path = "../common" }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

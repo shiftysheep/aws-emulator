@@ -371,7 +371,9 @@ async fn a_named_members_constraint_is_the_modelled_validation_exception() {
             uri: "/extensions?nextToken=not%20a%20token".to_string(),
             body: None,
             field: "nextToken",
-            constraint: r"regexp(^[A-Za-z0-9_-]+$)".to_string(),
+            // A token is DECODED rather than measured, so a character its encoding does not
+            // write is named as that character class.
+            constraint: "base64Character".to_string(),
             // A token tells the caller nothing it does not already hold, so the refusal
             // names the member and the requirement and echoes no value.
             value: None,

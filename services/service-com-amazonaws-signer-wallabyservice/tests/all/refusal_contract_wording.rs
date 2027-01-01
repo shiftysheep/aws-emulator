@@ -856,10 +856,8 @@ async fn a_tagging_arn_that_does_not_parse_is_refused_without_echoing_it() {
         ),
         ("an ARN with fields missing", "arn:aws:signer".to_string()),
         (
-            "an ARN naming no region",
-            format!("arn:aws:signer::{ACCOUNT_ID}:/signing-profiles/Tagging_Profile"),
-        ),
-        (
+            // The region field the ARN format leaves omissible is NOT one of these:
+            // such an ARN parses and names a profile this endpoint holds none of.
             "an ARN naming no account",
             format!("arn:aws:signer:{REGION}::/signing-profiles/Tagging_Profile"),
         ),

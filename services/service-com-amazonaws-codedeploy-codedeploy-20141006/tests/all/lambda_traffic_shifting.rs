@@ -156,15 +156,24 @@ pub(crate) async fn function_with_alias(
         .await;
     wait_until_active(emulator, name).await;
     for version in 1..=versions {
+        // Each version past the first follows a change to the FUNCTION: "Lambda doesn't
+        // publish a version if the function's configuration and code haven't changed since
+        // the last version", and what that rule compares is the function's own code and
+        // configuration — a description the publish request states is not a change to it.
+        if version > 1 {
+            emulator
+                .lambda_describe_function(
+                    "UpdateFunctionConfiguration",
+                    name,
+                    &format!("version {version}"),
+                )
+                .await;
+        }
         emulator
             .lambda_ok(
                 "PublishVersion",
                 "POST",
                 &format!("/2015-03-31/functions/{name}/versions"),
-                // A description per version: "Lambda doesn't publish a version if
-                // the function's configuration and code haven't changed since the
-                // last version", and the description is part of that
-                // configuration, so each call publishes its own version.
                 json!({"Description": format!("version {version}")}),
                 201,
             )

@@ -16,11 +16,11 @@
 //! * The `ClientId` of the operations that publish a HYPHEN-admitting class for it is
 //!   decided by that published class (`published_constraint_grammar.rs` holds the rule
 //!   itself): a hyphen-bearing app client id is answered by the client lookup each of them
-//!   performs, and a value outside the published class is refused for its form with the
+//!   performs — the self-service password reset included, which resolves it together with the
+//!   username — and a value outside the published class is refused for its form with the
 //!   clause quoting that class. An operation with no such publication — a read of one app
-//!   client — holds the member to the MODELLED class,
-//!   and refuses a hyphen-bearing value quoting that one; so does the self-service password
-//!   reset, which advertises the wider class in a clause without admitting what it admits.
+//!   client — holds the member to the MODELLED class, and refuses a hyphen-bearing value
+//!   quoting that one.
 //!
 //! The rows differ along what the rules generalise over: the OPERATION (an app client's
 //! read, update and delete, its two secret operations, the branding create and the branding
@@ -75,7 +75,7 @@ const POOL_ID_PATTERN: &str = r"[\w-]+_[0-9a-zA-Z]+";
 /// The same for an app client id (`ClientIdType`, `^[\w+]+$`).
 const CLIENT_ID_PATTERN: &str = r"[\w+]+";
 
-/// And the hyphen-admitting class this API ADVERTISES for that member on the operations that
+/// And the hyphen-admitting class this API PUBLISHES for that member on the operations that
 /// resolve an app client, the self-service password reset among them.
 const CLIENT_ID_CLASS_PUBLISHED: &str = r"[\w+-]+";
 
@@ -103,10 +103,10 @@ fn pool_ids_out_of_bounds() -> Vec<String> {
     ]
 }
 
-/// `ClientId` values the class this API ADVERTISES for that member admits and the modelled
-/// `^[\w+]+$` refuses, so a lookup is what each of them fails on the operations that resolve
-/// an app client, and the modelled class is what refuses them on the self-service reset: one
-/// hyphen, several, and a hyphen at the declared length maximum of 128.
+/// `ClientId` values the class this API PUBLISHES for that member admits and the modelled
+/// `^[\w+]+$` refuses, so a lookup is what each of them fails on every operation that resolves
+/// an app client, the self-service reset included: one hyphen, several, and a hyphen at the
+/// declared length maximum of 128.
 fn client_ids_the_published_class_admits() -> Vec<String> {
     vec![
         "1h57kf5cpq17m0-EXAMPLE".to_string(),
@@ -334,25 +334,21 @@ async fn a_client_id_the_published_class_admits_fails_the_app_client_lookup() {
             });
         }
         rows.push(Row {
-            // The self-service reset advertises the same hyphen-admitting class in its
-            // clauses, but holds its own `ClientId` to the MODELLED class: each of these
-            // values is refused for its form, with the clause quoting the class that refused
-            // it.
+            // The self-service reset publishes the same hyphen-admitting class and is decided
+            // by it too: each of these values reaches the lookup of the username and the
+            // client id TOGETHER, which resolves nothing and words that pair's failure with
+            // one fixed sentence, naming neither half of it.
             case: format!("ForgotPassword on the client id {asked_client:?}"),
             operation: "ForgotPassword",
             body: json!({ "ClientId": &asked_client, "Username": "alice" }),
-            class: INVALID_PARAMETER,
-            expected: format!(
-                "1 validation error detected: Value '{asked_client}' at 'clientId' failed to \
-                 satisfy constraint: Member must satisfy regular expression pattern: \
-                 {CLIENT_ID_PATTERN}"
-            ),
+            class: NOT_FOUND,
+            expected: PAIR_NOT_FOUND.to_string(),
         });
     }
-    // The reset's other side: a client id the MODELLED class admits reaches the lookup of the
-    // username and the client id together, and one outside the advertised class is
-    // refused with the clause quoting that class instead — so the rows above are about the
-    // characters of the value rather than about the route.
+    // The reset's other side: a client id the MODELLED class admits as well reaches the same
+    // lookup, and one outside the published class is refused with the clause quoting that
+    // class instead — so the rows above are about the characters of the value rather than
+    // about the route.
     rows.push(Row {
         case: "ForgotPassword on a client id both classes admit".to_string(),
         operation: "ForgotPassword",
@@ -361,7 +357,7 @@ async fn a_client_id_the_published_class_admits_fails_the_app_client_lookup() {
         expected: PAIR_NOT_FOUND.to_string(),
     });
     rows.push(Row {
-        case: "ForgotPassword on a client id outside the advertised class".to_string(),
+        case: "ForgotPassword on a client id outside the published class".to_string(),
         operation: "ForgotPassword",
         body: json!({ "ClientId": "client id", "Username": "alice" }),
         class: INVALID_PARAMETER,

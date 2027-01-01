@@ -49,12 +49,22 @@
 //! belong to the envelope rather than to any modelled error shape, and one of them is the
 //! operation being served, which only this layer knows. Routing, status, `__type` and
 //! `message` all stay with the framework.
+//!
+//! The generated entry itself is wrapped once more, INNERMOST: every modelled operation is
+//! served behind the shared audit recorder ([`management_events`]), so each call this service
+//! serves is recorded as a management event of `mediaconvert.amazonaws.com` in the account's
+//! event history — the log CloudTrail's `LookupEvents` reads. Identity, the protocol and every
+//! framework error renderer stay the generated entry's; the one thing that wrapper answers
+//! differently is the routing table, which is what every layer above it resolves an operation
+//! from.
 
 pub mod error_envelope;
 pub mod invalid_parameter;
+pub mod management_events;
 
+use management_events::AuditedDefinition;
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
@@ -64,7 +74,11 @@ use std::sync::Arc;
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated entry, routing through this service's AUDITED operations: every call it
+    /// serves is a management event of `mediaconvert.amazonaws.com`, recorded in the account's
+    /// event history where CloudTrail's `LookupEvents` reads it (see [`management_events`]).
+    /// Identity, the protocol and every framework error renderer stay the generated entry's.
+    entry: AuditedDefinition<crate::ServiceDefinition<Eng>>,
     /// The envelope wrapper every routable request is served through. Held in a field,
     /// built once, because `override_operation` hands back a reference to it.
     envelope: ::service_common::restated_refusal::RestatedRefusalOperation,
@@ -75,8 +89,14 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
+        // Every modelled operation of this service, constructed from the same shared engine and
+        // served behind the audit recorder, so no request reaches a handler by a path that
+        // records nothing (see [`management_events::audited_table`]). The AUDIT leg sits
+        // INNERMOST, so the routing table the envelope wrapper resolves an operation from is
+        // the audited one.
+        let audited = management_events::audited_table(&engine);
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            entry: AuditedDefinition::new(crate::ServiceDefinition::new(engine), audited),
             envelope: error_envelope::ENVELOPE_OPERATION,
         }
     }

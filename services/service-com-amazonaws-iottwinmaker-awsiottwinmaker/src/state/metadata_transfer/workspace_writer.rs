@@ -423,10 +423,8 @@ fn write_entity(
         update_date_time: now,
         // An entity's create completes inside the call that asks for it, and so
         // does the write of a transferred one: there is no provisioning window
-        // to emulate, so the record lands in the terminal ACTIVE state and owes
-        // no transition.
+        // to emulate, so the record lands in the terminal ACTIVE state.
         state: STATE_ACTIVE.to_string(),
-        settles_at: now,
         // Where the entity came from; see [`write_component_type`].
         sync_source: sync_source.map(str::to_string),
     };

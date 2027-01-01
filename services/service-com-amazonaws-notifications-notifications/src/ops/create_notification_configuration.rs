@@ -159,6 +159,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
 
+        // The tag map a request SETS is judged before anything is created: a key AWS's
+        // reserved namespace claims, or one outside the length its key rule admits, refuses
+        // the whole request ([`crate::state::added_tags`]). Asked of the request alone,
+        // ahead of the store, so a refused create persists no configuration at all.
+        if let Some(tags) = &input.tags {
+            if let Some(refused) = crate::state::added_tags::refusal(tags) {
+                return Err(refused);
+            }
+        }
+
         // The store is the only place a configuration exists; without it there is
         // nothing to create in, which is a server fault, not a client error.
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {

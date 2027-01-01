@@ -147,6 +147,13 @@ mod text_builtins;
 /// And the built-in that makes the session WAIT, with the deadline that bounds a wait.
 mod sleep_builtin;
 
+/// The CONFIGURATION PARAMETERS one session has SET, which its own later statements read back
+/// and read the clock in.
+mod session_settings;
+
+/// The FIELD a statement takes out of a date and time (`EXTRACT`/`date_part`).
+mod instant_fields;
+
 /// The SESSIONS this front door is serving right now, which is what the server's own view of
 /// its activity reports.
 pub mod sessions;
@@ -1559,7 +1566,12 @@ impl Cluster {
         sql: &str,
         parameters: &[SqlParameter],
     ) -> Result<StatementOutcome, SqlError> {
-        let outcome = self.database_mut(name)?.run_within(budget, sql, parameters)?;
+        let database = self.database_mut(name)?;
+        // A call that quotes no `transactionId` is its OWN session, which ends when the call is
+        // answered: it starts at the server's own configuration parameters rather than at the
+        // ones a previous call's statement set ([`session_settings`]).
+        database.opens_a_session();
+        let outcome = database.run_within(budget, sql, parameters)?;
         if outcome.changed_it() {
             self.note_consistent_point();
         }
@@ -1577,9 +1589,10 @@ impl Cluster {
         sql: &str,
         parameter_sets: &[Vec<SqlParameter>],
     ) -> Result<Vec<StatementOutcome>, SqlError> {
-        let outcomes = self
-            .database_mut(name)?
-            .run_batch_within(budget, sql, parameter_sets)?;
+        let database = self.database_mut(name)?;
+        // One call, one session, exactly as [`Self::run_committed`] states it.
+        database.opens_a_session();
+        let outcomes = database.run_batch_within(budget, sql, parameter_sets)?;
         if outcomes.iter().any(StatementOutcome::changed_it) {
             self.note_consistent_point();
         }
@@ -1765,6 +1778,26 @@ const BYTEA_HEX_PREFIX: &[u8] = br"\x";
 /// The name both of this API's engines document for the function that repeats a string:
 /// `repeat(string, count)`.
 const REPEAT_FUNCTION: &str = "repeat";
+
+/// A value of an ARRAY type as this data plane HOLDS one: the document of the elements the
+/// braced input format names, which is the form the engine's own array constructor builds.
+///
+/// "The external text representation of an array value consists of items that are interpreted
+/// according to the I/O conversion rules for the array's element type", so each item is read
+/// as a value of `element` ([`postgres::array_document`]). A value that is no array literal at
+/// all is held as it stands, there being no array in it to hold.
+fn array_input(value: ValueRef<'_>, element: &str) -> SqlValue {
+    let text = match value {
+        ValueRef::Null => return SqlValue::Null,
+        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+        ValueRef::Integer(number) => return SqlValue::Integer(number),
+        ValueRef::Real(number) => return SqlValue::Real(number),
+    };
+    match postgres::array_document(&text, element) {
+        Some(document) => SqlValue::Text(document),
+        None => SqlValue::Text(text),
+    }
+}
 
 /// A value of an ARRAY type written out as TEXT: the array OUTPUT FORMAT the database
 /// documents, read off the JSON document this data plane holds an array as.
@@ -2033,6 +2066,11 @@ pub struct Database {
     /// wait can outlive the budget of the request that asked for it
     /// ([`sleep_builtin::StatementDeadline`], set and cleared by [`Self::run_within`]).
     deadline: sleep_builtin::StatementDeadline,
+    /// The CONFIGURATION PARAMETERS the session running statements against this database has
+    /// SET ([`session_settings`]): what `current_setting()` answers and what the clock
+    /// readings that are the session's local time are read in. Shared with this connection's
+    /// own functions, so a `SET` of one statement is in force for the next.
+    session: session_settings::SessionSettings,
     /// The unique rules of this database whose check a declaration DEFERRED to the commit of
     /// the transaction they are written in ([`postgres::DeferredUnique`]).
     ///
@@ -2278,6 +2316,20 @@ impl Database {
         )
         .map_err(SqlError::unavailable)?;
 
+        // And the READER of the array INPUT format, the counterpart of the writer above: a
+        // value of an array type written in the braced format PostgreSQL documents is the
+        // same array an array constructor builds, so it is held the way the engine builds one
+        // — the document of its elements — rather than as the text it was written with (see
+        // `postgres::array_input_reader`).
+        conn.create_scalar_function(
+            postgres::array_input_reader(),
+            2,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8
+                | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+            |context| Ok(array_input(context.get_raw(0), &context.get::<String>(1)?)),
+        )
+        .map_err(SqlError::unavailable)?;
+
         // And `repeat(string, count)`, which both of the engines this API serves document
         // and the engine behind this data plane does not have: a statement that calls it
         // is a statement the DATABASE runs, so it is computed here rather than refused as
@@ -2306,7 +2358,8 @@ impl Database {
         // refused there as the engine refuses a function it does not have — worded for the
         // caller by [`Self::in_the_engines_words`].
         let deadline = sleep_builtin::StatementDeadline::default();
-        dialect_builtins::register_engine_builtins(&conn, engine, name, &deadline)
+        let session = session_settings::SessionSettings::default();
+        dialect_builtins::register_engine_builtins(&conn, engine, name, &deadline, &session)
             .map_err(SqlError::unavailable)?;
 
         // Default deny on every SQL action, installed LAST so the settings above
@@ -2326,6 +2379,7 @@ impl Database {
             changed: Arc::new(Mutex::new(Vec::new())),
             created: Arc::new(Mutex::new(HashSet::new())),
             deadline,
+            session,
             deferred_uniques: Vec::new(),
             defers_until_commit: false,
         })
@@ -2346,7 +2400,7 @@ impl Database {
         }
         self.engine = engine;
         if let Err(error) =
-            dialect_builtins::register_engine_builtins(&self.conn, engine, &self.name, &self.deadline)
+            dialect_builtins::register_engine_builtins(&self.conn, engine, &self.name, &self.deadline, &self.session)
         {
             // Only reachable if the engine refuses to define a function at all, which leaves
             // the previous family's definitions in place; the statement's own answer is then
@@ -2369,6 +2423,13 @@ impl Database {
         self.user = user.to_string();
     }
 
+    /// Begin a NEW session on this database's connection: the configuration parameters a
+    /// previous call's statement set are not in force for a call of its own
+    /// ([`session_settings`]).
+    pub fn opens_a_session(&mut self) {
+        self.session.opened_afresh();
+    }
+
     /// Record the VERSION of its engine the cluster holding this database publishes, and
     /// give its connection the `version()` that answers it.
     ///
@@ -2382,7 +2443,7 @@ impl Database {
         }
         self.engine_version = version.to_string();
         if let Err(error) =
-            dialect_builtins::register_engine_version(&self.conn, self.engine, version)
+            dialect_builtins::register_engine_version(&self.conn, self.engine, version, &self.session)
         {
             // Only reachable if the engine refuses to define a function at all, which leaves
             // the previous definition in place; reported for the same reason
@@ -2530,6 +2591,10 @@ impl Database {
         let mut copy = Self::open(&self.name, self.engine, None)?;
         // The copy answers for the same session the database it was taken from does.
         copy.serves_login(&self.user);
+        // ... and CONTINUES that session: a transaction's statements run in the session its
+        // `BeginTransaction` opened, so a parameter one of them set is in force for the next
+        // ([`session_settings`]).
+        copy.session.carry_over(self.session.held());
         // And for the same engine version, which is what a client on the transaction reads.
         copy.publishes_engine_version(&self.engine_version);
         // And the engine reports every row it writes into that copy, which is what the rows
@@ -2974,6 +3039,14 @@ impl Database {
             };
             postgres::plan(sql, &catalog)?
         };
+        // A statement about the SESSION rather than about rows is applied by the session: the
+        // engine behind this data plane has no such statement, and what it changes is what this
+        // connection's own functions answer ([`session_settings`]). It changes no row and
+        // returns no result set, which is what the server reports for it.
+        if let Some((parameter, value)) = &plan.session_setting {
+            self.session.set(parameter, value)?;
+            return Ok(StatementOutcome::nothing());
+        }
         // An error the DATABASE raised reaches the caller in the words of the engine the
         // CLUSTER runs, with that engine's error code and SQLSTATE — never in the words of
         // whichever engine ran the statement here. Worded with the statement in hand,

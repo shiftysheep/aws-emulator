@@ -310,6 +310,10 @@ pub mod rds_event_categories;
 /// The event source types the one `rds` front door accepts, and the sentence it refuses a
 /// `SourceType` outside them with — one set for the three service views it serves.
 pub mod rds_event_source_types;
+/// Whether a cluster-snapshot copy of the one `rds` front door may encrypt a source that is
+/// not encrypted, and the sentence it refuses one that would with — one rule for the views
+/// of that door which serve the copy.
+pub mod rds_cluster_snapshot_copy_encryption;
 /// The Route 53 hosted zone a Region's database endpoints live in, per Region and per the
 /// DNS domain the control plane that owns the engine publishes them under — one table of
 /// published ids, and one mint for a pair none is cited for, for both front doors that
@@ -515,6 +519,10 @@ pub mod code_signing_signature;
 /// for every service whose operations require a usable Connect instance, so two of them
 /// cannot disagree about a request they both refuse.
 pub mod connect_instance_registry;
+/// Which CORE NETWORKS the account holds, asked of the service that OWNS them by every
+/// service that merely takes a core network's ARN as an input — so a reference is resolved
+/// against the owner's live store rather than against a second copy of it.
+pub mod core_networks;
 /// The DB SESSION ACTIVITY the engines this emulator runs have had — one sample per unit of
 /// work a session did, written by the database DATA plane as each statement finishes and read
 /// by the services that report on database load, which measure none of it themselves and
@@ -1216,6 +1224,10 @@ pub mod query_boolean_values;
 /// reader resolves the modelled name alone and reads a collection the request did carry as
 /// empty.
 pub mod query_collection_element_names;
+/// The TEXT of an enumerated member of an `awsQuery` request read as the value of its set it
+/// names in any letter case — for the front door that admits it there — where the framework's
+/// own validator holds that text to the model's spelling and refuses every other.
+pub mod query_enum_member_case;
 pub mod query_error_envelope;
 /// The error DOCUMENT an api that migrated off the AWS Query protocol answers a refused call
 /// in the legacy query form with: that envelope's error half, carried as JSON — written once
@@ -1939,11 +1951,90 @@ pub fn query_parameter<'q>(query: &'q str, name: &str) -> Option<&'q str> {
 /// issues; nothing new should inline the rule again.
 #[must_use]
 pub fn bound_query_parameter(query: &str, member: &str) -> Option<String> {
-    query.split('&').find_map(|pair| {
-        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        (smithy_server_runtime::percent_decode(name) == member)
-            .then(|| smithy_server_runtime::percent_decode(value))
-    })
+    query
+        .split('&')
+        .find_map(|pair| query_pair_value(pair, member))
+}
+
+/// EVERY value a raw query string binds to the member named `member`, in the order the pairs
+/// are written, read exactly as [`bound_query_parameter`] reads the first of them.
+///
+/// The reader for a query-bound LIST member, which `@httpQuery` binds as one pair per element
+/// (`?tagKeys=Env&tagKeys=Team`): a layer that reads such a member off the REQUEST LINE needs
+/// all of them, and reading them pair by pair somewhere else is how one layer comes to disagree
+/// with the deserializer about what a request named. Empty for a query that binds the member
+/// nowhere, and an EMPTY STRING for each pair bound with no value — a bare key included — which
+/// is what the deserializer binds for either.
+#[must_use]
+pub fn bound_query_parameters(query: &str, member: &str) -> Vec<String> {
+    query
+        .split('&')
+        .filter_map(|pair| query_pair_value(pair, member))
+        .collect()
+}
+
+/// The value ONE `name=value` pair of a query string binds to the member named `member`, or
+/// `None` when it binds another member.
+///
+/// The one place the pair is taken apart and its halves decoded, so every reader of a
+/// query-bound member above — and a layer that has to judge pairs one at a time — compares the
+/// NAME decoded and reports the VALUE decoded, as the protocol's own query deserializer does.
+/// A pair written as a bare name binds the empty value, exactly as a pair with an empty value
+/// does.
+#[must_use]
+pub fn query_pair_value(pair: &str, member: &str) -> Option<String> {
+    let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+    (smithy_server_runtime::percent_decode(name) == member)
+        .then(|| smithy_server_runtime::percent_decode(value))
+}
+
+/// `req` with the query pairs `keep` rejects DROPPED, or `None` when it rejects none — in
+/// which case the request is to be served exactly as it arrived.
+///
+/// The one rebuild of a request whose query string a pre-dispatch layer has to narrow: a
+/// layer that reads a query-bound member for itself, or that holds a parameter naming no
+/// value to be no parameter at all, serves the request on without that pair, and the rest of
+/// the request has to survive the rewrite unchanged — the method, the path, the body, the
+/// headers and every pair `keep` admits, in the order they were written. Two layers rebuilding
+/// a request each their own way is how they come to disagree about what survives, so the
+/// rebuild lives here beside the readers of a query-bound member.
+///
+/// `keep` is asked once per non-empty `name=value` pair, as written; judge it with
+/// [`query_pair_value`], so the pair is read the way the deserializer binds one. `None` also
+/// for a request whose method or URI cannot be set on the rebuilt request, which leaves the
+/// original to be served.
+#[must_use]
+pub fn request_with_kept_query_pairs(
+    req: &::aws_smithy_runtime_api::http::Request,
+    keep: impl Fn(&str) -> bool,
+) -> Option<::aws_smithy_runtime_api::http::Request> {
+    let query = req.uri().split('?').nth(1).unwrap_or("");
+    let pairs: Vec<&str> = query.split('&').filter(|pair| !pair.is_empty()).collect();
+    let kept: Vec<&str> = pairs
+        .iter()
+        .copied()
+        .filter(|pair| keep(pair))
+        .collect();
+    if kept.len() == pairs.len() {
+        return None;
+    }
+    let path = req.uri().split('?').next().unwrap_or("");
+    let uri = if kept.is_empty() {
+        path.to_string()
+    } else {
+        format!("{path}?{}", kept.join("&"))
+    };
+    let mut narrowed = ::aws_smithy_runtime_api::http::Request::new(
+        ::aws_smithy_types::body::SdkBody::from(req.body().bytes().unwrap_or_default().to_vec()),
+    );
+    narrowed.set_method(req.method()).ok()?;
+    narrowed.set_uri(uri).ok()?;
+    for (name, value) in req.headers().iter() {
+        narrowed
+            .headers_mut()
+            .insert(name.to_string(), value.to_string());
+    }
+    Some(narrowed)
 }
 
 /// The claim rule for a service whose signing name is SHARED and whose peers' modelled
@@ -3106,6 +3197,140 @@ mod tests {
                 "case {case:?}: reading channelArn out of {query:?} expected {expected:?}, \
                  got {actual:?}"
             );
+        }
+    }
+
+    /// Every value a query binds to a LIST member is read the same way, in the order the
+    /// pairs are written: `@httpQuery` binds one pair per element, so a reader of such a
+    /// member sees each of them, each decoded, and sees none for a query that binds the
+    /// member nowhere.
+    #[test]
+    fn every_value_bound_to_a_list_member_is_read_in_order() {
+        // (case, query string, the values bound to `tagKeys`)
+        let rows: [(&str, &str, Vec<&str>); 9] = [
+            ("one element", "tagKeys=Env", vec!["Env"]),
+            (
+                "several elements, in the order written",
+                "tagKeys=Env&tagKeys=Team&tagKeys=Owner",
+                vec!["Env", "Team", "Owner"],
+            ),
+            (
+                "elements among other parameters",
+                "other=x&tagKeys=Env&next=y&tagKeys=Team",
+                vec!["Env", "Team"],
+            ),
+            (
+                "escaped values, as an SDK writes them",
+                "tagKeys=project%2Fsub%3A1&tagKeys=two%20words",
+                vec!["project/sub:1", "two words"],
+            ),
+            (
+                "an escaped name, which binds the same member",
+                "tagKey%73=Env",
+                vec!["Env"],
+            ),
+            ("an element bound with no value", "tagKeys=", vec![""]),
+            ("an element bound as a bare key", "tagKeys", vec![""]),
+            (
+                "an empty binding beside a named one",
+                "tagKeys=&tagKeys=Env",
+                vec!["", "Env"],
+            ),
+            ("no parameter of that name", "other=Env", vec![]),
+        ];
+
+        for (case, query, expected) in rows {
+            let actual = bound_query_parameters(query, "tagKeys");
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: reading tagKeys out of {query:?} expected {expected:?}, got \
+                 {actual:?}"
+            );
+        }
+    }
+
+    /// A pre-dispatch layer that narrows a request's query string keeps every other part of
+    /// the request as it arrived, and a layer that drops nothing gets the request it was
+    /// handed. The rows span what the rule generalises over: where the dropped pair sits,
+    /// how many are dropped, whether any survive, and whether the request carries a query at
+    /// all.
+    #[test]
+    fn narrowing_a_query_keeps_every_other_part_of_the_request() {
+        /// A request carrying `query`, a body and a header of its own.
+        fn request(query: &str) -> ::aws_smithy_runtime_api::http::Request {
+            let uri = if query.is_empty() {
+                "/tags/arn%3Aaws%3Ax".to_string()
+            } else {
+                format!("/tags/arn%3Aaws%3Ax?{query}")
+            };
+            let mut req = ::aws_smithy_runtime_api::http::Request::new(
+                ::aws_smithy_types::body::SdkBody::from("the body"),
+            );
+            req.set_method("DELETE").expect("a valid method");
+            req.set_uri(uri).expect("a valid uri");
+            req.headers_mut().insert("x-amz-date", "20260101T000000Z");
+            req
+        }
+
+        // (case, query, the query the narrowed request carries, or `None` for "nothing
+        // dropped")
+        let rows: [(&str, &str, Option<&str>); 7] = [
+            ("nothing to drop", "tagKeys=Env", None),
+            ("no query at all", "", None),
+            ("the only pair", "tagKeys=", Some("")),
+            ("the first pair", "tagKeys=&tagKeys=Env", Some("tagKeys=Env")),
+            ("the last pair", "tagKeys=Env&tagKeys=", Some("tagKeys=Env")),
+            (
+                "a pair between others",
+                "other=1&tagKeys=&next=2",
+                Some("other=1&next=2"),
+            ),
+            ("every pair", "tagKeys=&tagKeys=", Some("")),
+        ];
+
+        for (case, query, expected) in rows {
+            let req = request(query);
+            // Drop exactly the pairs that bind the member with no value.
+            let narrowed = request_with_kept_query_pairs(&req, |pair| {
+                query_pair_value(pair, "tagKeys").as_deref() != Some("")
+            });
+            match expected {
+                None => assert!(
+                    narrowed.is_none(),
+                    "case {case:?}: expected the request to be served as it arrived"
+                ),
+                Some(expected) => {
+                    let narrowed = narrowed
+                        .unwrap_or_else(|| panic!("case {case:?}: expected a narrowed request"));
+                    assert_eq!(
+                        narrowed.uri().split('?').nth(1).unwrap_or(""),
+                        expected,
+                        "case {case:?}: unexpected query {:?}",
+                        narrowed.uri()
+                    );
+                    assert_eq!(
+                        narrowed.uri().split('?').next(),
+                        Some("/tags/arn%3Aaws%3Ax"),
+                        "case {case:?}: the path must not move, got {:?}",
+                        narrowed.uri()
+                    );
+                    assert_eq!(
+                        narrowed.method(),
+                        "DELETE",
+                        "case {case:?}: the method must survive"
+                    );
+                    assert_eq!(
+                        narrowed.body().bytes(),
+                        Some(&b"the body"[..]),
+                        "case {case:?}: the body must survive"
+                    );
+                    assert_eq!(
+                        narrowed.headers().get("x-amz-date"),
+                        Some("20260101T000000Z"),
+                        "case {case:?}: every header must survive"
+                    );
+                }
+            }
         }
     }
 

@@ -28,7 +28,11 @@
 //! spelling it already holds — the ARN this service mints its own subscriptions with, which
 //! is the key its store is ordered by — asks for that spelling through [`respelt_with`], so
 //! the question "which resource does this value name?" is still answered here and in one
-//! place ([`super::subscription_key`]).
+//! place ([`super::subscription_key`]). A caller that asks what the resource FIELD of an
+//! entry says — which type it names and what the segments under that type are, the question
+//! the syntax gate and the kind classification ask — reads it through [`resource_field`],
+//! the same reading narrowed to that field, so no gate of this crate reads the raw text of a
+//! field whose separator this module folds.
 
 use std::borrow::Cow;
 
@@ -50,35 +54,57 @@ pub fn identity(value: &str) -> Cow<'_, str> {
 /// this for one that has to meet a spelling it already holds (the keys of a store whose
 /// entries were minted with the other separator).
 ///
-/// Only the FIRST separator is rewritten, because only it stands between the type and the
-/// id: everything after it belongs to the id and is left exactly as the caller wrote it (a
-/// web ACL's `<scope>/webacl/<name>/<id>` keeps all three of its slashes, and a resource
-/// field that carries a colon inside its id keeps it). A resource field with no separator
-/// at all names a resource whose id IS the field, so there is nothing to rewrite, and one
-/// already written with `separator` is borrowed rather than rebuilt.
+/// Only the first separator of the resource field is rewritten and the rest of the ARN is
+/// kept exactly as the caller wrote it ([`respelt_resource`]).
 pub fn respelt_with(value: &str, separator: char) -> Cow<'_, str> {
     let Some(arn) = ::service_common::arn::parse(value) else {
         return Cow::Borrowed(value);
     };
+    match respelt_resource(arn.resource, separator) {
+        // Nothing to rewrite: the value is already its own spelling.
+        Cow::Borrowed(_) => Cow::Borrowed(value),
+        Cow::Owned(resource) => Cow::Owned(format!(
+            "arn:{}:{}:{}:{}:{resource}",
+            arn.partition, arn.vendor, arn.region, arn.account
+        )),
+    }
+}
+
+/// The RESOURCE FIELD of the ARN `value`, read in the one spelling [`identity`] writes it
+/// in, and `None` when `value` is no resource ARN at all.
+///
+/// The same reading as [`identity`], for a caller that asks what the field says rather than
+/// which whole ARN it is: whether the type is one it knows, and what the segments under that
+/// type are. Reading the field here is what keeps the classification a resource is PLACED by
+/// — which kind of resource an entry names — on the reading the set rules compare entries
+/// with, so one value can never be a resource of some kind to one half of this crate and of
+/// none to the other.
+pub fn resource_field(value: &str) -> Option<Cow<'_, str>> {
+    ::service_common::arn::parse(value).map(|arn| respelt_resource(arn.resource, CANONICAL_SEPARATOR))
+}
+
+/// `resource`, an ARN's resource field, with the separator between its resource type and
+/// its id written as `separator`.
+///
+/// Only the FIRST separator is rewritten, because only it stands between the type and the
+/// id: everything after it belongs to the id and is left exactly as the caller wrote it (a
+/// web ACL's `<scope>/webacl/<name>/<id>` keeps all three of its slashes, and an id that
+/// carries a colon keeps it). A field with no separator at all names a resource whose id IS
+/// the field, so there is nothing to rewrite, and one already written with `separator` is
+/// borrowed rather than rebuilt.
+fn respelt_resource(resource: &str, separator: char) -> Cow<'_, str> {
     // The first separator of EITHER form ends the resource type; everything past it is the
     // id, whatever it carries.
-    let Some(boundary) = arn.resource.find([':', CANONICAL_SEPARATOR]) else {
-        return Cow::Borrowed(value);
+    let Some(boundary) = resource.find([':', CANONICAL_SEPARATOR]) else {
+        return Cow::Borrowed(resource);
     };
-    let (resource_type, rest) = arn.resource.split_at(boundary);
+    let (resource_type, rest) = resource.split_at(boundary);
     let mut id = rest.chars();
     if id.next() == Some(separator) {
-        // Already written with this separator: the value is its own spelling.
-        return Cow::Borrowed(value);
+        // Already written with this separator.
+        return Cow::Borrowed(resource);
     }
-    Cow::Owned(format!(
-        "arn:{}:{}:{}:{}:{resource_type}{separator}{}",
-        arn.partition,
-        arn.vendor,
-        arn.region,
-        arn.account,
-        id.as_str()
-    ))
+    Cow::Owned(format!("{resource_type}{separator}{}", id.as_str()))
 }
 
 /// Whether `left` and `right` name the same resource.
@@ -273,6 +299,77 @@ mod tests {
                 actual,
                 "case {case:?}: an identity is its own identity, got {:?}",
                 identity(&actual)
+            );
+        }
+    }
+
+    /// RULE: the resource FIELD an entry is read with is the field its identity carries —
+    /// the separator between the resource type and the id folded — so every gate that places
+    /// an entry by what its field says places it the same way under either spelling, and a
+    /// value that is no ARN carries no field at all.
+    ///
+    /// The rows differ along the vendor and resource type, the separator the entry is
+    /// written with, how many segments the id carries, whether the field carries a separator
+    /// at all, and whether the entry is an ARN.
+    #[test]
+    fn a_resource_field_is_read_in_the_identity_spelling() {
+        // (case, the entry, the resource field it is read with)
+        let rows: &[(&str, &str, Option<&str>)] = &[
+            (
+                "a distribution in the minted spelling",
+                "arn:aws:cloudfront::000000000000:distribution/E1EXAMPLE",
+                Some("distribution/E1EXAMPLE"),
+            ),
+            (
+                "a distribution in the colon spelling",
+                "arn:aws:cloudfront::000000000000:distribution:E1EXAMPLE",
+                Some("distribution/E1EXAMPLE"),
+            ),
+            (
+                "a web ACL in the minted spelling",
+                "arn:aws:wafv2:us-east-1:000000000000:global/webacl/acl/1111",
+                Some("global/webacl/acl/1111"),
+            ),
+            (
+                "a web ACL in the colon spelling",
+                "arn:aws:wafv2:us-east-1:000000000000:global:webacl/acl/1111",
+                Some("global/webacl/acl/1111"),
+            ),
+            (
+                "a hosted zone in the colon spelling",
+                "arn:aws:route53:::hostedzone:Z1D633PJN98FT9",
+                Some("hostedzone/Z1D633PJN98FT9"),
+            ),
+            (
+                "an id that itself carries a colon",
+                "arn:aws:route53:::hostedzone:Z1D633PJN98FT9:extra",
+                Some("hostedzone/Z1D633PJN98FT9:extra"),
+            ),
+            (
+                "a resource field carrying no separator at all",
+                "arn:aws:s3:::example-bucket",
+                Some("example-bucket"),
+            ),
+            (
+                "a value that is no ARN at all",
+                "global:webacl/acl/1111",
+                None,
+            ),
+        ];
+
+        for (case, entry, expected) in rows {
+            let actual = resource_field(entry);
+            assert_eq!(
+                actual.as_deref(),
+                *expected,
+                "case {case:?}: expected the field {expected:?}, got {actual:?}"
+            );
+            let of_identity = resource_field(&identity(entry)).map(Cow::into_owned);
+            assert_eq!(
+                of_identity.as_deref(),
+                *expected,
+                "case {case:?}: the field of an entry is the field of its identity, got \
+                 {of_identity:?}"
             );
         }
     }

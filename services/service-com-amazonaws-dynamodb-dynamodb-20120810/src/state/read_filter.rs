@@ -173,7 +173,11 @@ impl<'a> ReadFilter<'a> {
     pub fn attributes(&self) -> BTreeSet<String> {
         match self {
             Self::Unfiltered => BTreeSet::new(),
-            Self::Expression(condition) => condition.attribute_reads().into_keys().collect(),
+            Self::Expression(condition) => condition
+                .attribute_references()
+                .into_iter()
+                .map(|reference| reference.attribute)
+                .collect(),
             Self::Legacy { conditions, .. } => conditions.keys().cloned().collect(),
         }
     }

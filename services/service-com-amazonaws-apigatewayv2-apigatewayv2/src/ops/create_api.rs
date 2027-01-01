@@ -333,17 +333,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // none of them is a member of the modelled api, so nothing is echoed back). A
         // refusal here would reject a request the service answers 201 to.
         //
-        // `ApiKeySelectionExpression` and `DisableSchemaValidation` are not gated either:
-        // the modelled `Api` shape reports both members for an api of EITHER protocol
-        // (and this service, like API Gateway, answers an HTTP api's CreateApi with the
-        // default `ApiKeySelectionExpression`), so a value a caller supplies for one is a
-        // value the resource reports back whatever its protocol.
+        // `ApiKeySelectionExpression` is not gated by protocol HERE: the modelled `Api`
+        // shape reports the member for an api of EITHER protocol, and this service, like API
+        // Gateway, answers an HTTP api's CreateApi with the default expression — so a value a
+        // caller supplies on a create is a value the resource reports back whatever its
+        // protocol. What that api may be left SELECTING BY is gated below, and a PATCH that
+        // changes the member on an api that selects no key at all is refused
+        // (`crate::ops::update_api`).
         if let Err(message) = crate::state::validate_cors_protocol(
             &input.protocol_type,
             input.cors_configuration.is_some(),
         ) {
             return Err(bad_request(&message));
         }
+        // `DisableSchemaValidation` asks the api to "avoid validating models when creating a
+        // deployment" and is documented "Supported only for WebSocket APIs": an api of another
+        // protocol holds no models to validate a deployment against, so what the member asks
+        // for there is work those APIs do not do at all, and API Gateway says so rather than
+        // storing a switch for a facility that is absent
+        // (`crate::state::protocol_restriction`, which owns that sentence). Turning the
+        // behaviour OFF asks for nothing — `false` is what such an api does anyway — so only a
+        // request that asks for it is refused.
+        //
+        // And the expression the api would select its api keys by names one of the two places
+        // the gateway looks for one (`crate::state::api_key_selection_expression`), so an api
+        // is never left reporting a key source no call could be metered by. Both are weighed
+        // BEFORE anything is minted, so a refused create leaves no api behind.
+        crate::state::validate_protocol_restricted_members(
+            &input.protocol_type,
+            &[
+                crate::state::ProtocolRestrictedMember::websocket_only_capability(
+                    "DisableSchemaValidation",
+                    crate::state::SCHEMA_VALIDATION_CAPABILITY,
+                    input.disable_schema_validation == Some(true),
+                ),
+            ],
+        )
+        .map_err(|message| bad_request(&message))?;
+        crate::state::api_key_selection_expression::validate_api_key_selection_expression(
+            &input.protocol_type,
+            input.api_key_selection_expression.as_deref(),
+        )
+        .map_err(|message| bad_request(&message))?;
+        // And the credentials quick create would invoke the integration with name an IAM ROLE,
+        // whatever this api's protocol does with them
+        // (`crate::state::quick_create_credentials`, which says why the documented
+        // caller pass-through form is admitted only where an integration that performs it is
+        // built): a malformed name is refused where it is written rather than discovered at
+        // invoke time.
+        crate::state::validate_quick_create_credentials(
+            &input.protocol_type,
+            input.credentials_arn.as_deref(),
+        )
+        .map_err(|message| bad_request(&message))?;
         // `RouteKey` only names the route quick create mints, so a request that carries it
         // without a `Target` asks for a route of no integration — the precondition API
         // Gateway states in the request's own terms ("Target is a required property in

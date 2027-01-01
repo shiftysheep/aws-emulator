@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteIngressPoint
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteIngressPoint`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteIngressPoint::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: removes the ingress endpoint this service holds under the `IngressPointId` the
+//! request names — closing the SMTP socket it received mail on (`crate::state::ingress_plane`),
+//! so the address it published answers nothing once it is gone — and drops any `ClientToken`
+//! recorded for the create that minted it, so a retry carrying that token is never answered with
+//! an id nothing resolves. An id this service holds no endpoint under is refused with the modelled
+//! `ResourceNotFoundException`, in the sentence this service states that class in
+//! (`crate::state::ingress_point_not_found_message`).
 //!
 //! ## Shape of an operation
 //!
@@ -137,18 +135,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteIngressPoint` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteIngressPointErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable in this emulator: the service is always mounted on the shared
+            // `InMemoryEngine`. Answered with the modelled `ValidationException` rather than a
+            // 501, which would claim the operation is unwritten.
+            return Err(DeleteIngressPointErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::STORE_UNAVAILABLE.to_string()),
+                    reason: None,
+                },
+            )
+            .into());
+        };
+
+        let mut store = state.lock();
+
+        // The endpoint has to exist for there to be anything to delete: the modelled
+        // `ResourceNotFoundException` ("Occurs when a requested resource is not found") is what
+        // says the named one does not.
+        let Some(record) = store.ingress_points.remove(&input.ingress_point_id) else {
+            return Err(DeleteIngressPointErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::ingress_point_not_found_message(
+                        &input.ingress_point_id,
+                    )),
+                },
+            )
+            .into());
+        };
+
+        // The endpoint is gone at once: the model documents no deletion window for an ingress
+        // endpoint — unlike `DeleteArchive`, whose documentation states the 30 days an archive
+        // waits (`crate::state::PENDING_DELETION_WINDOW_MILLIS`) — so there is no later instant
+        // for the clock to owe a removal at.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteIngressPoint"))
+        // Dropping the plane CLOSES the port the endpoint received mail on and severs every
+        // connection on it, so the address this endpoint published stops answering with the
+        // endpoint itself rather than outliving it.
+        store.ingress_planes.remove(&record.ingress_point_id);
+
+        // A `ClientToken` recorded for this create names an endpoint that no longer exists, so it
+        // is dropped with it: a later retry carrying that token must not be answered with the id
+        // of an endpoint nothing can resolve.
+        store
+            .ingress_point_idempotency
+            .retain(|_, create| create.resource_id != record.ingress_point_id);
+
+        ::tracing::info!(
+            ingress_point_id = %record.ingress_point_id,
+            "deleted an ingress endpoint: the SMTP socket it received mail on is closed, so the \
+             address it published answers nothing"
+        );
+
+        Ok(DeleteIngressPointOutput {})
     }
 }

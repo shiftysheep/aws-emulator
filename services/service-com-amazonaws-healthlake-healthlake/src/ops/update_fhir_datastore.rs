@@ -165,7 +165,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // The store lock is taken and dropped inside `apply`, so the publication below
+        // reaches EventBridge with no lock of this service held.
+        let output = self.apply(input)?;
+        crate::state::publish_service_events(ctx, &self.engine).await;
+        Ok(output)
+    }
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateFHIRDatastore<Eng> {
+    /// Apply the configuration change and record it, answering what this operation
+    /// reports.
+    fn apply(
+        &self,
+        input: UpdateFHIRDatastoreInput,
+    ) -> Result<UpdateFHIRDatastoreOutput, UpdateFHIRDatastoreError> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(UpdateFHIRDatastoreErrorModeled::InternalServerException(
                 InternalServerException {
@@ -249,8 +263,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::DatastoreStatus::Active,
         ));
 
-        Ok(UpdateFHIRDatastoreOutput {
+        let output = UpdateFHIRDatastoreOutput {
             datastore_properties: datastore.properties(now),
-        })
+        };
+        // The transient status this call answers with is published as the data
+        // store entering it, and the settled one the clock still owes is
+        // published by the pump `publish_service_events` starts.
+        let id = output.datastore_properties.datastore_id.clone();
+        store.queue_datastore_event(&id, now);
+        Ok(output)
     }
 }

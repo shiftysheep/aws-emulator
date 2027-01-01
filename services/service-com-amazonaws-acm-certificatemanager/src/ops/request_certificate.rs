@@ -13,8 +13,11 @@
 //!
 //! A request naming a `RootHierarchyType` asks for an Amazon N2 certificate: the
 //! record carries that hierarchy and the `CertificateUsage` profile such a certificate
-//! has, and the parameters such a request may combine are the ones the two members are
-//! documented under ([`crate::state::amazon_n2_request_refusal`]).
+//! has — one of the profiles the member admits
+//! ([`crate::state::CERTIFICATE_USAGE_VALUE_SET`], wider than the set this model declares)
+//! and that the named hierarchy is issued under — and the parameters such a request may
+//! combine are the ones the two members are documented under
+//! ([`crate::state::amazon_n2_request_refusal`]).
 //!
 //! A PUBLIC request is issued under the key algorithms an ACM certificate request is
 //! documented as supporting, the rest of the member's values being for imported
@@ -23,7 +26,10 @@
 //! A request naming a `CertificateAuthorityArn` is issued by THAT authority: ACM mints the
 //! certificate's key pair, has the private CA sign a certificate for it
 //! ([`crate::state::issue_through_private_ca`]) and owes the request what the CA answered
-//! — the issuance, or the failure the `FailureReason` of its refusal names.
+//! — the issuance, or the failure the `FailureReason` of its refusal names. A value that
+//! addresses no authority at all, whatever the member's own constraints allow
+//! ([`crate::state::names_a_private_certificate_authority`]), is refused before any
+//! certificate exists.
 //!
 //! `PENDING_VALIDATION` is not a status the certificate is stuck in: the call records
 //! the outcome the clock owes it ([`crate::state::PendingValidation`]) and the instant
@@ -325,11 +331,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(RequestCertificateErrorModeled::AccessDeniedException)?;
         // The key algorithm asked for is held to the set this SERVICE accepts
-        // ([`key_algorithm`]), which is wider than the one this model declares: the member
-        // is validated here rather than by the framework's walk, and a value outside the
-        // set is refused before any certificate exists — nothing is minted, stored or
+        // ([`requested_key_algorithm`]), which is wider than the one this model declares: the
+        // member is validated here rather than by the framework's walk, and a value outside
+        // the set is refused before any certificate exists — nothing is minted, stored or
         // listed for it.
         requested_key_algorithm(input.key_algorithm.as_deref())?;
+        // The Extended Key Usage profile asked for is held to the set the member ADMITS the
+        // same way ([`requested_usage_profile`]), which is also wider than the one this model
+        // declares, and ahead of the rules about which root hierarchy each profile is valid
+        // for: a value that is no profile at all is refused for THAT, not for the pairing it
+        // arrived in.
+        requested_usage_profile(input.certificate_usage.as_deref())?;
         // Unreachable in the assembled emulator (the engine is the shared store), and
         // this operation models no server fault, so the wrapper's refusal is the one
         // honest answer left.
@@ -399,6 +411,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
             },
         )?;
+
+        // The value a request names an issuing authority with has to BE one of that
+        // service's resource names: the member's modelled `@pattern` admits any text in the
+        // Region position and any resource section at all, so a value inside the modelled
+        // constraints can still address no private certificate authority
+        // ([`crate::state::names_a_private_certificate_authority`]). Nothing can be issued
+        // for such a request — there is no authority for it to be a request TO — so it is
+        // refused before any certificate exists, under the error this operation models for
+        // an ARN that refers to no resource, carrying the ARN the request named.
+        if let Some(certificate_authority_arn) = input.certificate_authority_arn.as_deref() {
+            if !crate::state::names_a_private_certificate_authority(certificate_authority_arn) {
+                return Err(RequestCertificateErrorModeled::InvalidArnException(
+                    InvalidArnException {
+                        message: Some(crate::state::invalid_arn_message(
+                            certificate_authority_arn,
+                        )),
+                    },
+                )
+                .into());
+            }
+        }
 
         // "The Amazon Resource Name (ARN) of the private certificate authority (CA) that
         // will be used to issue the certificate"
@@ -773,31 +806,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// ([`crate::service::lower_camel`]).
 const KEY_ALGORITHM_MEMBER: &str = "KeyAlgorithm";
 
-/// Hold a requested `KeyAlgorithm` to the set this SERVICE accepts
-/// ([`crate::state::KEY_ALGORITHM_VALUE_SET`]), which is wider than the one this model
-/// declares.
+/// The input member an Extended Key Usage profile arrives on, as the model spells it
+/// (`RequestCertificateRequest$CertificateUsage`).
+const CERTIFICATE_USAGE_MEMBER: &str = "CertificateUsage";
+
+/// Hold the value `requested` on `member` to `accepted`, the set this SERVICE accepts for
+/// that member, which is wider than the one this model declares.
 ///
-/// A value outside it is refused by the one builder every value-set refusal of this
-/// surface is built by ([`crate::service::enum_value_refusal`]), so the position that
-/// failed, the envelope and the whole accepted set read the same whichever seam judged the
-/// value — and nothing of the value that arrived there is echoed back. This operation
-/// models no client-input error of its own, so the refusal is the wrapper's 400
-/// `ValidationException`, which is the status and the code ACM answers it with.
+/// The one seam for a member whose enum the model is behind the wire on
+/// ([`crate::state::KEY_ALGORITHM_VALUE_SET`],
+/// [`crate::state::CERTIFICATE_USAGE_VALUE_SET`]): a value outside the set is refused by the
+/// one builder every value-set refusal of this surface is built by
+/// ([`crate::service::enum_value_refusal`]), so the position that failed, the envelope and
+/// the whole accepted set read the same whichever seam judged the value — and nothing of the
+/// value that arrived there is echoed back. This operation models no client-input error of
+/// its own, so the refusal is the wrapper's 400 `ValidationException`, which is the status
+/// and the code ACM answers it with.
 ///
-/// A request naming NO algorithm asks for the documented default, which is inside the set
-/// by construction and is resolved where the certificate is built.
-fn requested_key_algorithm(requested: Option<&str>) -> Result<(), RequestCertificateError> {
+/// A request naming NO value asks for the documented default, which is inside the set by
+/// construction and is resolved where the certificate is built.
+fn in_service_value_set(
+    member: &str,
+    requested: Option<&str>,
+    accepted: &[&str],
+) -> Result<(), RequestCertificateError> {
     match requested {
-        Some(value) if !crate::state::names_key_algorithm(value) => {
-            Err(crate::scaffolded::Scaffolded::validation(
-                crate::service::enum_value_refusal(
-                    &crate::service::lower_camel(KEY_ALGORITHM_MEMBER),
-                    &crate::state::KEY_ALGORITHM_VALUE_SET,
-                ),
-            ))
-        }
+        Some(value) if !accepted.contains(&value) => Err(crate::scaffolded::Scaffolded::validation(
+            crate::service::enum_value_refusal(&crate::service::lower_camel(member), accepted),
+        )),
         _ => Ok(()),
     }
+}
+
+/// Hold a requested `KeyAlgorithm` to the set this SERVICE accepts
+/// ([`crate::state::KEY_ALGORITHM_VALUE_SET`]), which is wider than the one this model
+/// declares ([`in_service_value_set`]).
+fn requested_key_algorithm(requested: Option<&str>) -> Result<(), RequestCertificateError> {
+    in_service_value_set(
+        KEY_ALGORITHM_MEMBER,
+        requested,
+        &crate::state::KEY_ALGORITHM_VALUE_SET,
+    )
+}
+
+/// Hold a requested `CertificateUsage` to the set this SERVICE accepts
+/// ([`crate::state::CERTIFICATE_USAGE_VALUE_SET`]), which is wider than the one this model
+/// declares ([`in_service_value_set`]).
+///
+/// Which root hierarchy a profile inside that set may be paired with is a separate rule, read
+/// after the value itself ([`crate::state::amazon_n2_request_refusal`]).
+fn requested_usage_profile(requested: Option<&str>) -> Result<(), RequestCertificateError> {
+    in_service_value_set(
+        CERTIFICATE_USAGE_MEMBER,
+        requested,
+        &crate::state::CERTIFICATE_USAGE_VALUE_SET,
+    )
 }
 
 /// How the validation of the certificate this request creates will resolve, as the

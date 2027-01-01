@@ -162,17 +162,17 @@ async fn a_fargate_registration_is_refused_for_capacity_fargate_lacks() {
         (
             "an IPC namespace shared with the host",
             json!({ "ipcMode": "host" }),
-            Some("Tasks using the Fargate launch type do not support ipcMode."),
+            Some("Fargate compatible task definitions do not support ipcMode"),
         ),
         (
             "an IPC namespace shared within the task",
             json!({ "ipcMode": "task" }),
-            Some("Tasks using the Fargate launch type do not support ipcMode."),
+            Some("Fargate compatible task definitions do not support ipcMode"),
         ),
         (
             "an IPC namespace private to each container",
             json!({ "ipcMode": "none" }),
-            Some("Tasks using the Fargate launch type do not support ipcMode."),
+            Some("Fargate compatible task definitions do not support ipcMode"),
         ),
         (
             "a process namespace shared with the host",

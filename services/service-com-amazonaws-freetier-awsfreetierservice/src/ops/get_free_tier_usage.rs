@@ -175,7 +175,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request's own encoding a second time.
         let filter = match input.filter.as_ref() {
             None => None,
-            Some(filter) => Some(check_expression(filter, FILTER_MEMBER, 0)?),
+            Some(filter) => Some(check_expression(filter, FILTER_MEMBER)?),
         };
 
         let store = state.lock();
@@ -216,12 +216,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The list a `nextToken` from this operation belongs to, so a token issued by
 /// `ListAccountActivities` is not accepted here.
 const PAGE_KIND: &str = "freeTierUsages";
-
-/// How deeply a `filter` may nest `And`/`Or`/`Not` before the emulator refuses
-/// it. A guard against an expression deep enough to exhaust the stack; AWS
-/// publishes no limit, so this is a chosen bound well above any filter a client
-/// writes.
-const MAX_FILTER_DEPTH: usize = 16;
 
 /// The root operators of an `Expression`, by the names the model gives its
 /// members (`Or`, `And`, `Not`, `Dimensions`). A filter sets exactly one of
@@ -335,20 +329,6 @@ fn numbers_compare_by_magnitude() -> String {
 const NUMERIC_VALUES_ONLY: &str = "Every value compared against a dimension whose values are \
      numbers must be a number";
 
-/// What the service states when an `Expression` nests deeper than this service
-/// evaluates ([`MAX_FILTER_DEPTH`]).
-///
-/// Fixed as [`ONE_ROOT_OPERATOR`] is — one sentence for the whole condition, with
-/// nothing taken from the request: how deep the expression nested, which
-/// operators nested it and where the level that broke the bound sat are all the
-/// input. The BOUND itself is stated, because it is this service's own and a
-/// caller cannot read it anywhere else, exactly as a clause for a bound this
-/// service enforces on top of the model's states its ceiling
-/// (`crate::service::validation`'s rule 7).
-fn deeper_than_the_depth_bound() -> String {
-    format!("An expression must not nest more than {MAX_FILTER_DEPTH} levels")
-}
-
 /// The two `MatchOption` values this operation words a refusal about, read off
 /// the module that states the whole value set and how each of its options
 /// compares ([`crate::state::DimensionValue::matches`]), so neither the option
@@ -437,15 +417,28 @@ struct CheckedComparison<'a> {
 /// Checking is separate from evaluating ([`matches_expression`]) because
 /// whether a filter is well formed depends on the filter alone: the answer must
 /// not vary with how many records the account happens to hold.
+///
+/// HOW DEEPLY a filter nests is not one of the conditions checked here. The
+/// model nests `Expression` into itself without bound (`Not` targets
+/// `Expression`, `Or`/`And` a list of them), declares no depth trait and
+/// documents nested expressions as the way to state an advanced filter, so there
+/// is no depth this service may refuse a caller for. The recursion that
+/// request-chosen nesting drives belongs to the layer that READS the request —
+/// the protocol deserializer that builds this tree, and the constraint walk over
+/// what it built, both of which run before this function is reached — and it is
+/// bounded there, in the one place it can be: that reader counts the shapes it
+/// descends into and refuses a deeper body as one it cannot read
+/// (`vendor/smithy-schema-server/src/json.rs`'s depth guard), before any
+/// `Expression` exists to check. Every tree handed to this function therefore
+/// nests within that bound already, so walking it recursively here, and
+/// evaluating it recursively afterwards, needs no second bound to stay off the
+/// stack's edge — and a bound of this operation's own could only refuse, after
+/// the whole tree was built and walked twice, a filter the service is perfectly
+/// able to evaluate.
 fn check_expression<'a>(
     filter: &'a Expression,
     path: &str,
-    depth: usize,
 ) -> Result<CheckedExpression<'a>, GetFreeTierUsageError> {
-    if depth > MAX_FILTER_DEPTH {
-        return Err(validation(deeper_than_the_depth_bound()));
-    }
-
     // The roots this expression sets, in the order the model declares the
     // members.
     let mut roots: Vec<Root<'_>> = Vec::new();
@@ -467,16 +460,11 @@ fn check_expression<'a>(
     };
 
     Ok(match *root {
-        Root::Or(branches) => {
-            CheckedExpression::Any(check_branches(ROOT_OR, branches, path, depth)?)
-        }
-        Root::And(branches) => {
-            CheckedExpression::All(check_branches(ROOT_AND, branches, path, depth)?)
-        }
+        Root::Or(branches) => CheckedExpression::Any(check_branches(ROOT_OR, branches, path)?),
+        Root::And(branches) => CheckedExpression::All(check_branches(ROOT_AND, branches, path)?),
         Root::Not(inner) => CheckedExpression::Negated(Box::new(check_expression(
             inner,
             &member_path(path, ROOT_NOT),
-            depth + 1,
         )?)),
         Root::Dimensions(dimensions) => CheckedExpression::Dimension(check_dimension(
             dimensions,
@@ -493,7 +481,6 @@ fn check_branches<'a>(
     name: &'static str,
     branches: &'a [Expression],
     path: &str,
-    depth: usize,
 ) -> Result<Vec<CheckedExpression<'a>>, GetFreeTierUsageError> {
     if branches.is_empty() {
         return Err(validation(ONE_EXPRESSION_PER_OPERATOR));
@@ -501,9 +488,7 @@ fn check_branches<'a>(
     branches
         .iter()
         .enumerate()
-        .map(|(index, inner)| {
-            check_expression(inner, &branch_path(path, name, index + 1), depth + 1)
-        })
+        .map(|(index, inner)| check_expression(inner, &branch_path(path, name, index + 1)))
         .collect()
 }
 

@@ -9,11 +9,13 @@
 //! chain and the decimalisation the card data computation already uses):
 //!
 //! 1. **the card's own master key** — the issuer master key diversified by the card's
-//!    account number and sequence number, by the option the request names: EMV Option
-//!    A takes the trailing sixteen digits of the account number and sequence number as
-//!    the diversification value, Option B hashes them with SHA-1 and decimalises the
-//!    hash to sixteen digits, and both then encrypt that value, and that value with
-//!    every bit inverted, to make the two halves of a double-length key;
+//!    account number and sequence number, by the option the request names, which is the
+//!    option that account number's LENGTH selects: EMV Option A takes the trailing
+//!    sixteen digits of the account number and sequence number as the diversification
+//!    value, for an account number those sixteen digits hold, Option B hashes them with
+//!    SHA-1 and decimalises the hash to sixteen digits, for an account number longer than
+//!    the value, and both then encrypt that value, and that value with every bit
+//!    inverted, to make the two halves of a double-length key;
 //! 2. **the session key** — the card's master key diversified by the transaction's own
 //!    data: the common session key derivation, which encrypts the diversification
 //!    value with one marker byte set two ways, over the transaction counter alone and,
@@ -58,6 +60,14 @@ const EMV_OPTION_B: &str = "EMV_OPTION_B";
 /// How many digits a master key derivation's diversification value carries: eight
 /// bytes of two digits each.
 const DIVERSIFICATION_DIGITS: usize = 16;
+
+/// How many digits of account number the option that takes them DIRECTLY is defined for:
+/// the sixteen the diversification value carries. An account number longer than the value
+/// it is taken into is what the option that HASHES those digits is for, so each option is
+/// defined on its own side of this length and a request pairing a mode with the other
+/// side's account number is refused rather than derived from a value that drops the
+/// account number's leading digits.
+const DERIVATION_ACCOUNT_NUMBER_DIGITS: usize = DIVERSIFICATION_DIGITS;
 
 /// How many bytes each derivation here produces: a double-length Triple DES key, the
 /// key both the card master key and the session key are.
@@ -444,9 +454,11 @@ fn card_master_key(
 /// The sixteen digits the card's master key is diversified by.
 ///
 /// Option A takes the trailing sixteen digits of the account number followed by the
-/// sequence number, padded on the left with zeros when there are fewer; Option B hashes
-/// those digits with SHA-1 — padded on the right with a zero digit to a whole number of
-/// bytes first — and decimalises the hash to sixteen digits.
+/// sequence number, padded on the left with zeros when there are fewer, and is the option
+/// for an account number those sixteen digits hold; Option B hashes those digits with
+/// SHA-1 — padded on the right with a zero digit to a whole number of bytes first — and
+/// decimalises the hash to sixteen digits, and is the option for an account number longer
+/// than the value ([`DERIVATION_ACCOUNT_NUMBER_DIGITS`]).
 ///
 /// Both read DECIMAL digits: the modelled `PrimaryAccountNumber` and
 /// `PanSequenceNumber` are each `@pattern ^[0-9]+$`, and that is checked here rather
@@ -461,7 +473,19 @@ fn diversification_digits(
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(not_decimal());
     }
+    let account_number_digits = primary_account_number.chars().count();
     match mode {
+        // WHICH option derives the card's master key is decided by the account number's
+        // length: the diversification value carries sixteen digits, so taking the account
+        // number's own digits is the option for an account number that value holds, and
+        // hashing them is the option for one it does not. A mode paired with the other
+        // one's account number derives no key, and says so naming the mode asked for.
+        EMV_OPTION_A if account_number_digits > DERIVATION_ACCOUNT_NUMBER_DIGITS => {
+            Err(invalid_account_number_length(mode))
+        }
+        EMV_OPTION_B if account_number_digits <= DERIVATION_ACCOUNT_NUMBER_DIGITS => {
+            Err(invalid_account_number_length(mode))
+        }
         EMV_OPTION_A => {
             // Decimal digits are one ASCII byte each, which the check above establishes,
             // so the trailing sixteen of them are the trailing sixteen bytes.
@@ -488,6 +512,15 @@ fn not_decimal() -> CryptogramRefusal {
     CryptogramRefusal::Invalid(
         "PrimaryAccountNumber and PanSequenceNumber must be decimal digits.".to_string(),
     )
+}
+
+/// The refusal of an account number the major key derivation mode `mode` names is not
+/// defined for: the one sentence AWS states for that pair, with the mode token taken from
+/// the request and nothing of the account number in it.
+fn invalid_account_number_length(mode: &str) -> CryptogramRefusal {
+    CryptogramRefusal::Invalid(format!(
+        "PAN length is invalid for EMV major key derivation mode {mode}."
+    ))
 }
 
 /// The value a session key is diversified by, one derivation block long: the
@@ -655,7 +688,8 @@ mod tests {
     /// digits for an account number of any length.
     #[test]
     fn the_diversification_value_is_sixteen_digits_of_the_card() {
-        // (case, PAN, PSN, the Option A value)
+        // (case, PAN, PSN, the Option A value) — each account number one the option that
+        // takes its digits directly is defined for.
         let rows: &[(&str, &str, &str, &str)] = &[
             (
                 "a sixteen-digit account number",
@@ -670,10 +704,10 @@ mod tests {
                 "0041111111111100",
             ),
             (
-                "the longest modelled account number",
-                "4111111111111111999",
+                "another sequence number of the same card",
+                "4111111111111111",
                 "02",
-                "1111111111199902",
+                "1111111111111102",
             ),
         ];
         for (case, pan, psn, expected) in rows {
@@ -683,17 +717,68 @@ mod tests {
                 option_a, *expected,
                 "case {case:?}: expected the Option A value {expected}, got {option_a}"
             );
-            let option_b = diversification_digits(EMV_OPTION_B, pan, psn)
+        }
+        // And the hashing option, over the account numbers it is defined for: sixteen
+        // decimal digits that are none of the card's own, whatever its length.
+        for pan in ["41111111111111111", "4111111111111111999"] {
+            let option_b = diversification_digits(EMV_OPTION_B, pan, "01")
                 .expect("Option B has a diversification value");
             assert!(
                 option_b.len() == DIVERSIFICATION_DIGITS
                     && option_b.bytes().all(|byte| byte.is_ascii_digit()),
-                "case {case:?}: expected sixteen decimal digits from Option B, got {option_b}"
+                "case {pan}: expected sixteen decimal digits from Option B, got {option_b}"
             );
-            assert_ne!(
-                option_a, option_b,
-                "case {case:?}: Option B hashes the digits Option A takes directly"
+            assert!(
+                !format!("{pan}01").contains(&option_b),
+                "case {pan}: Option B hashes the digits rather than taking them, \
+                 got {option_b}"
             );
+        }
+    }
+
+    /// RULE: the account number's LENGTH selects the option that derives the card's
+    /// master key — the option that takes the account number's own digits is defined for
+    /// an account number the sixteen-digit diversification value holds, and the option
+    /// that hashes them for a longer one; the other pairing derives no key and says so
+    /// naming the mode the request asked for.
+    #[test]
+    fn each_option_derives_a_key_for_the_account_number_length_it_is_defined_for() {
+        // Every length the modelled `PrimaryAccountNumberType` admits (12..19), which is
+        // both published bounds, the length the diversification value sets and the one
+        // past it.
+        for digits in 12..=19 {
+            let pan: String = (0..digits)
+                .map(|index| char::from_digit((index as u32 + 1) % 10, 10).expect("a digit"))
+                .collect();
+            let within = digits <= DERIVATION_ACCOUNT_NUMBER_DIGITS;
+            for (mode, defined) in [(EMV_OPTION_A, within), (EMV_OPTION_B, !within)] {
+                let derived = diversification_digits(mode, &pan, "01");
+                if defined {
+                    let value = derived.unwrap_or_else(|refusal| {
+                        panic!("case {mode}/{digits} digits: expected a value, got {refusal:?}")
+                    });
+                    assert_eq!(
+                        value.len(),
+                        DIVERSIFICATION_DIGITS,
+                        "case {mode}/{digits} digits: expected a sixteen-digit value, \
+                         got {value}"
+                    );
+                } else {
+                    let message = match &derived {
+                        Err(CryptogramRefusal::Invalid(message)) => message.clone(),
+                        other => panic!(
+                            "case {mode}/{digits} digits: an account number of a length this \
+                             option is not defined for must be refused, got {other:?}"
+                        ),
+                    };
+                    assert_eq!(
+                        message,
+                        format!("PAN length is invalid for EMV major key derivation mode {mode}."),
+                        "case {mode}/{digits} digits: expected the mode's own refusal, \
+                         got {message}"
+                    );
+                }
+            }
         }
     }
 

@@ -300,9 +300,9 @@ async fn the_catalogue_spans_branches_versions_and_lifecycle_states() {
         arns(&all)
     );
 
-    // A branch has a single recommended platform version, and that is the one a
-    // listing names for it — so each branch reports exactly one summary, and it
-    // is the branch's newest release.
+    // A branch has a single recommended platform version, and a listing names
+    // exactly that one — so each branch reports one summary, and it is the
+    // recommended one.
     let mut branches: Vec<&str> = all
         .iter()
         .map(|summary| summary.branch_name.as_str())
@@ -503,9 +503,8 @@ async fn a_filter_term_selects_by_the_attribute_its_type_names() {
         // model documents the filter VALUE for this attribute in lower case
         // (`PlatformFilter$Values`: "PlatformLifecycleState: recommended") while
         // the state is REPORTED capitalized, so both spellings name the one
-        // state. A branch has a single recommended platform version and that is
-        // the one a listing names for it, so the term selects the managed
-        // catalogue entire and only a custom version is left out.
+        // state. A listing names the version each branch RECOMMENDS, so the term
+        // holds for every row it serves and its complement selects none.
         FilterCase {
             case: "PlatformLifecycleState Recommended, operator defaulted",
             params: &[

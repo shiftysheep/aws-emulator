@@ -62,29 +62,77 @@ use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse}
 use aws_smithy_types::body::SdkBody;
 use serde_json::{Map, Value};
 
-/// Every exception shape this service's model declares — the error codes a MediaConvert
-/// error body can name.
+/// Every exception shape this service's model declares, with the HTTP status the model gives
+/// it — the error codes a MediaConvert error body can name, and the `httpStatus` the envelope
+/// of each one reports.
 ///
 /// Source: the `errors` list every operation in this service carries, e.g.
 /// `smithy_query(query="operation",operation="GetJob",model_path="services/service-com-amazonaws-mediaconvert-mediaconvert/smithy-model/com-amazonaws-mediaconvert-mediaconvert.json")`
 /// — `BadRequestException` (400), `ConflictException` (409), `ForbiddenException` (403),
 /// `InternalServerErrorException` (500), `NotFoundException` (404),
 /// `ServiceQuotaExceededException` (402), `TooManyRequestsException` (429), the same seven
-/// on every operation.
+/// on every operation, each with that `httpError`.
 ///
 /// The envelope accompanies one of THESE. A code the framework synthesises for a signal
 /// MediaConvert has no error for — the scaffold's `NotImplemented` (501), answered for an
 /// operation nobody has written yet — is not a MediaConvert exception, so its body is left
 /// exactly as the framework wrote it rather than dressed up as one.
-const MODELLED_EXCEPTIONS: [&str; 7] = [
-    "BadRequestException",
-    "ConflictException",
-    "ForbiddenException",
-    "InternalServerErrorException",
-    "NotFoundException",
-    "ServiceQuotaExceededException",
-    "TooManyRequestsException",
+const MODELLED_EXCEPTIONS: [(&str, u16); 7] = [
+    ("BadRequestException", 400),
+    ("ConflictException", 409),
+    ("ForbiddenException", 403),
+    ("InternalServerErrorException", 500),
+    ("NotFoundException", 404),
+    ("ServiceQuotaExceededException", 402),
+    ("TooManyRequestsException", 429),
 ];
+
+/// Whether `code` names one of this service's own modelled exceptions.
+fn is_modelled_exception(code: &str) -> bool {
+    MODELLED_EXCEPTIONS.iter().any(|(shape, _)| *shape == code)
+}
+
+/// The HTTP status this service's model declares for the exception `code`, or `None` for a
+/// code the model declares nowhere.
+fn modelled_status(code: &str) -> Option<u16> {
+    MODELLED_EXCEPTIONS
+        .iter()
+        .find(|(shape, _)| *shape == code)
+        .map(|(_, status)| *status)
+}
+
+/// One refusal as the AUDIT record of the call reports what that call ANSWERED: the envelope
+/// members a client reads a failure of this service out of, under the same names.
+///
+/// Here rather than in the recorder because the names are this module's: the document the
+/// caller is answered in and the document event history reports for that answer are one
+/// statement of one refusal, so neither can name a member the other does not. The status is
+/// the model's own for the fault shape ([`MODELLED_EXCEPTIONS`]), which is the status the
+/// framework answered the caller with, and the operation is the one being served.
+///
+/// `None` for a code this service's model declares nowhere — the scaffold's `NotImplemented`,
+/// which is no call of this API at all and is recorded nowhere either.
+///
+/// Every member of the envelope the record can state is stated: the one it cannot is
+/// `requestId`, which names the response and is only known once that response exists — the
+/// record names the same request in its own `requestID`, so a reader joins the two there.
+pub(super) fn recorded_refusal(operation: &str, code: &str, message: &str) -> Option<Value> {
+    let status = modelled_status(code)?;
+    let mut document = Map::new();
+    document.insert("errorType".to_string(), Value::from(code));
+    document.insert("httpStatus".to_string(), Value::from(status));
+    document.insert("message".to_string(), Value::from(message));
+    document.insert("operation".to_string(), Value::from(operation));
+    document.insert(
+        "accountId".to_string(),
+        Value::from(::engine::emulator_account_id()),
+    );
+    document.insert(
+        "settingsValidationErrorsJsonBlob".to_string(),
+        Value::from(NO_SETTINGS_VALIDATION_ERRORS),
+    );
+    Some(Value::Object(document))
+}
 
 /// `settingsValidationErrorsJsonBlob` for a failure that is not a settings-validation
 /// failure.
@@ -187,7 +235,7 @@ fn with_envelope_members(
     let mut document: Value = serde_json::from_slice(body).ok()?;
     let object = document.as_object_mut()?;
     let code = error_code(object, header_code)?;
-    if !MODELLED_EXCEPTIONS.contains(&code.as_str()) {
+    if !is_modelled_exception(&code) {
         return None;
     }
     if complete_envelope(object, status, &code, operation, reported_request_id) == 0 {
@@ -275,9 +323,11 @@ fn new_request_id() -> String {
 ///
 /// The resolution is the shared wrapper's
 /// ([`::service_common::restated_refusal::routes`]), so the claim and the delegation
-/// target are the one rule.
-pub fn routes<Eng: Send + Sync + 'static>(
-    entry: &crate::ServiceDefinition<Eng>,
+/// target are the one rule. The definition is taken ERASED, because the table this service
+/// routes from is its generated one wrapped in the audit recorder
+/// ([`super::management_events`]) and the resolution reads nothing but the trait.
+pub fn routes(
+    entry: &dyn ::smithy_server_runtime::ErasedServiceDefinition,
     req: &RtRequest,
 ) -> bool {
     ::service_common::restated_refusal::routes(entry, req)

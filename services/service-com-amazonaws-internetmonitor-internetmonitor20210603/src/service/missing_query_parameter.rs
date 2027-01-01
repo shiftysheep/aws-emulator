@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The request this service answers BEFORE its routing table can name an operation: one
-//! whose method and path address an operation of this API but which omits a parameter that
-//! operation requires in the QUERY STRING.
+//! The request this service answers BEFORE any handler of it runs: one whose method and path
+//! address an operation of this API but which names no value for a parameter that operation
+//! requires in the QUERY STRING.
 //!
 //! RULE: a request whose method and path are the ones an operation of this service binds IS
-//! that operation's request. A parameter that operation requires in the query string and
-//! the request does not carry is a statement about the REQUEST, so it is refused with HTTP
-//! 400 — under `BadRequestException`, the 400 the tagging operations model — naming every
-//! absent parameter by the name the request would carry it under, and never with a report
-//! that the operation is not implemented.
+//! that operation's request, and a parameter it carries with NO VALUE names nothing — an empty
+//! query value supplies no value at all. A parameter that operation requires in the query
+//! string and the request names no value for is a statement about the REQUEST, so it is
+//! refused with HTTP 400 — under `BadRequestException`, the 400 the tagging operations model
+//! — naming every such parameter by the name the request would carry it under, and never with
+//! a report that the operation is not implemented. An occurrence that names nothing is
+//! dropped from the request this service serves, so a parameter carrying an empty value beside
+//! a real one names exactly the real one.
 //!
-//! WHY it has to be answered here: every `@required` `@httpQuery` member is part of the
-//! ROUTE the framework matches, so a candidate route whose required query binding the
+//! WHY it has to be answered ahead of the walk: every `@required` `@httpQuery` member is part
+//! of the ROUTE the framework matches, so a candidate route whose required query binding the
 //! request does not carry is not selected at all (`route_lookup`,
 //! `vendor/smithy-schema-server/src/rest_xml.rs`, which this model's `restJson1` protocol
 //! routes through). That rule exists to tell several operations apart on ONE method + URI
@@ -23,7 +26,13 @@
 //! what a bad request earns and which an SDK does not retry. That tail is the framework's,
 //! so the seam this service has for such a request is
 //! [`smithy_server_runtime::Service::override_routing_error`], which is where this module is
-//! asked.
+//! asked for a request carrying the parameter NOWHERE.
+//!
+//! That lookup reads a required binding by NAME alone, so a request naming the parameter with
+//! an empty value does resolve its route and reaches the operation — where the boundary walk
+//! would report the empty value as a constrained member rather than as the parameter it is.
+//! So the same refusal is asked ahead of that walk too, through [`MissingQueryParameterOperation`],
+//! and both entry points state it through the one function below.
 //!
 //! NOTHING about a route is written down here, and neither is which of its parameters are
 //! required. Which requests an operation addresses is read off that operation's own
@@ -45,7 +54,7 @@
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use ::aws_smithy_schema::Schema;
 use ::aws_smithy_schema_server::ProtocolError;
-use ::smithy_server_runtime::{Refused, Service};
+use ::smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Refused, Service};
 
 /// The operations of this service whose model binds a `@required` member to the QUERY
 /// STRING, as their generated input schemas.
@@ -104,24 +113,24 @@ fn query_parameters(schema: &Schema) -> Vec<&str> {
         .collect()
 }
 
-/// Whether `req` carries `parameter` in its query string, by name: the framework's route
-/// lookup reads a required binding by name alone, so a parameter present with no value at
-/// all is carried.
+/// Whether `req` names a value for `parameter` in its query string: an occurrence carrying no
+/// value names nothing, so a request whose only occurrence is empty carries the parameter
+/// nowhere.
+///
+/// Read through the shared reader of a query-bound member
+/// (`::service_common::bound_query_parameters`), so this layer and the deserializer cannot
+/// disagree about which member a request bound or what it bound to it.
 fn carries(req: &RtRequest, parameter: &str) -> bool {
-    let Some(query) = req.uri().split('?').nth(1) else {
-        return false;
-    };
-    query
-        .split('&')
-        .filter(|pair| !pair.is_empty())
-        .any(|pair| pair.split('=').next() == Some(parameter))
+    ::service_common::bound_query_parameters(req.uri().split('?').nth(1).unwrap_or(""), parameter)
+        .iter()
+        .any(|value| !value.is_empty())
 }
 
-/// Every query parameter the route `schema` publishes that `req` does not carry — the ones
-/// the framework's own lookup is withholding this request's route for, since every
-/// query-bound member of such a route is `@required` ([`ROUTES_WITH_REQUIRED_QUERY`]). In
-/// the order the model declares the members they are bound to, and empty for a request that
-/// carries all of them.
+/// Every query parameter the route `schema` publishes that `req` names no value for — the ones
+/// the framework's own lookup is withholding this request's route for, or naming with an empty
+/// value it supplies nothing by, since every query-bound member of such a route is `@required`
+/// ([`ROUTES_WITH_REQUIRED_QUERY`]). In the order the model declares the members they are
+/// bound to, and empty for a request that names a value for all of them.
 fn absent_required_parameters<'schema>(
     schema: &'schema Schema,
     req: &RtRequest,
@@ -157,6 +166,79 @@ pub fn refusal_response(svc: &dyn Service, req: &RtRequest) -> Option<RtResponse
             req,
         ),
     ))
+}
+
+/// `req` with every occurrence of a required query parameter that names NO value dropped, or
+/// `None` when it carries none of those — in which case the request is served exactly as it
+/// arrived.
+///
+/// The rebuild is the shared one (`::service_common::request_with_kept_query_pairs`), so the
+/// method, the path, the body, the headers and every other query parameter are the request's
+/// own and this layer cannot disagree with another about what survives a narrowed query. A
+/// request left naming no value at all for a required parameter never reaches here:
+/// [`refusal_response`] answers it ahead of this rewrite.
+fn without_valueless_occurrences(req: &RtRequest, schema: &Schema) -> Option<RtRequest> {
+    let required = query_parameters(schema);
+    ::service_common::request_with_kept_query_pairs(req, |pair| {
+        !required.iter().any(|parameter| {
+            ::service_common::query_pair_value(pair, parameter).as_deref() == Some("")
+        })
+    })
+}
+
+/// Serves a request through the service's envelope — so the framework still owns the whole
+/// deserialize → validate → handle → serialize sequence — unless it names no value for a
+/// parameter the operation it addresses requires in the query string, in which case it is
+/// refused as the incomplete request it is before that operation runs. An occurrence naming
+/// nothing is dropped from the request it serves, so the framework binds exactly the values
+/// the request named.
+pub struct MissingQueryParameterOperation {
+    /// The wrapper this one delegates to, held in a field because
+    /// [`ErasedOperation::run`] borrows the operation it runs for the whole call.
+    envelope: super::removed_tag_keys::RemovedTagKeysOperation,
+}
+
+impl MissingQueryParameterOperation {
+    /// The wrapper, built once by the wrapper that delegates to it.
+    pub fn new() -> Self {
+        Self {
+            envelope: super::removed_tag_keys::RemovedTagKeysOperation::new(),
+        }
+    }
+}
+
+impl Default for MissingQueryParameterOperation {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ErasedOperation for MissingQueryParameterOperation {
+    fn run<'r>(
+        &'r self,
+        svc: &'r dyn Service,
+        req: &'r RtRequest,
+        ctx: &'r OperationContext<'r>,
+    ) -> BoxFuture<'r, RtResponse> {
+        Box::pin(async move {
+            // `refusal_response` already states the exception in `code`, as every other
+            // failure of this service does.
+            if let Some(refused) = refusal_response(svc, req) {
+                return refused;
+            }
+            match addressed(req).and_then(|schema| without_valueless_occurrences(req, schema)) {
+                Some(read) => self.envelope.run(svc, &read, ctx).await,
+                None => self.envelope.run(svc, req, ctx).await,
+            }
+        })
+    }
+
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        // `None` is "defer to the modelled operation the routing key names", which is the
+        // operation the envelope this wrapper delegates to serves, so its model-declared
+        // schemes decide and this wrapper cannot weaken them.
+        None
+    }
 }
 
 #[cfg(test)]
@@ -238,5 +320,92 @@ mod tests {
             vec!["tagKeys"],
             "expected the modelled query binding of UntagResource, got {actual:?}"
         );
+    }
+
+    /// RULE: a required parameter carries a value only where an occurrence names a non-empty
+    /// one; an occurrence naming nothing is dropped from the request this service serves, so
+    /// what the framework binds is exactly the values the request named.
+    ///
+    /// The rows span what the rule generalises over: how the parameter is written (with a
+    /// value, with an empty value, as the bare name), how many times it occurs, where an
+    /// empty occurrence sits among the others, and what other parameters travel beside it.
+    #[test]
+    fn a_parameter_naming_no_value_carries_nothing_and_is_dropped() {
+        let arn = "arn%3Aaws%3Ainternetmonitor%3Aus-east-1%3A000000000000%3Amonitor%2Fprobe";
+        // (case, query, whether the parameter is carried, the query the served request
+        // carries, or `None` for "served as it arrived")
+        for (case, query, carried, served) in [
+            ("one named key", "tagKeys=Env", true, None),
+            ("two named keys", "tagKeys=Env&tagKeys=Team", true, None),
+            ("no query string at all", "", false, None),
+            ("another parameter instead", "tags=Env", false, None),
+            ("an empty value", "tagKeys=", false, Some("")),
+            ("the bare name", "tagKeys", false, Some("")),
+            ("two empty values", "tagKeys=&tagKeys=", false, Some("")),
+            (
+                "an empty value before a named one",
+                "tagKeys=&tagKeys=Env",
+                true,
+                Some("tagKeys=Env"),
+            ),
+            (
+                "an empty value after a named one",
+                "tagKeys=Env&tagKeys=",
+                true,
+                Some("tagKeys=Env"),
+            ),
+            (
+                "an empty value beside another parameter",
+                "tagKeys=&other=1",
+                false,
+                Some("other=1"),
+            ),
+            (
+                "another parameter's empty value, which is not required",
+                "tagKeys=Env&other=",
+                true,
+                None,
+            ),
+        ] {
+            let uri = if query.is_empty() {
+                format!("/tags/{arn}")
+            } else {
+                format!("/tags/{arn}?{query}")
+            };
+            let req = request("DELETE", &uri);
+            let schema = crate::ops::types::UNTAG_RESOURCE_INPUT_SCHEMA;
+            let actual = carries(&req, "tagKeys");
+            assert_eq!(
+                actual, carried,
+                "case {case:?}: expected carried={carried}, got {actual}"
+            );
+            assert_eq!(
+                absent_required_parameters(schema, &req).is_empty(),
+                carried,
+                "case {case:?}: the absent parameters must follow what the request named"
+            );
+            match (served, without_valueless_occurrences(&req, schema)) {
+                (None, rewritten) => assert!(
+                    rewritten.is_none(),
+                    "case {case:?}: expected the request to be served as it arrived"
+                ),
+                (Some(expected), rewritten) => {
+                    let read = rewritten
+                        .unwrap_or_else(|| panic!("case {case:?}: expected a rewritten request"));
+                    assert_eq!(
+                        read.uri().split('?').nth(1).unwrap_or(""),
+                        expected,
+                        "case {case:?}: unexpected query {:?}",
+                        read.uri()
+                    );
+                    assert_eq!(
+                        read.uri().split('?').next(),
+                        Some(format!("/tags/{arn}").as_str()),
+                        "case {case:?}: the path must not move, got {:?}",
+                        read.uri()
+                    );
+                }
+            }
+        }
     }
 }

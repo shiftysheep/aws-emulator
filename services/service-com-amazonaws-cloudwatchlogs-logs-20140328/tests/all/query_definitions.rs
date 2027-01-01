@@ -164,6 +164,16 @@ fn round_trip_rows() -> Vec<Row> {
             query_string: "SELECT @message FROM `/aws/lambda/alpha` LIMIT 1",
             language: Some("SQL"),
             log_groups: None,
+            // No parameters: "query parameters are supported only for Logs Insights QL queries"
+            // (`PutQueryDefinition$parameters`), so a definition at this language carries none —
+            // the row below covers several of them at the language that does.
+            parameters: None,
+        },
+        Row {
+            name: "latency/parameters",
+            query_string: "fields @message | filter latency > {{floor}} | limit 5",
+            language: Some("CWLI"),
+            log_groups: None,
             parameters: Some(&[
                 Param {
                     name: "floor",

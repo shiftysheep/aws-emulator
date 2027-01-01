@@ -251,38 +251,73 @@ async fn a_separator_closing_an_unreadable_stage_is_the_symbol_the_parse_stopped
     }
 }
 
-/// The same rule for a query string that selects its OWN log groups, which the service compiles
-/// alone: the parse is inside an unreadable stage from the very first word, so the first
-/// separator it reaches is the symbol it stopped on.
+/// The command that selects the log groups a query reads OPENS the pipeline, so a request that
+/// names no log-group member and whose query string opens with anything else selects them
+/// NOWHERE: the string is read as the query definition snippet it would have to be and refused at
+/// its first symbol, before the pipeline that would read those groups is compiled at all.
 #[tokio::test]
-async fn an_unreadable_opening_stage_stops_the_parse_at_its_own_separator() {
+async fn a_query_opening_with_no_selection_names_its_log_groups_nowhere() {
     let logs = Logs::new();
     const GROUP: &str = "/unreadable/own-sources";
     logs.ok("CreateLogGroup", &json!({"logGroupName": GROUP}))
         .await;
     let window = window();
 
-    let rows = [
-        Row {
-            // "bogus thing " is twelve characters, and the stage after the separator is no
-            // command either, so the separator the parse stopped on is that one.
-            case: "two unreadable stages in front of the selecting command",
-            query_string: "bogus thing | also bogus | SOURCE logGroups(namePrefix: [\"/unreadable/\"])",
-            symbol: "|",
-            at: 12,
-        },
-        Row {
-            case: "one unreadable stage in front of the selecting command",
-            query_string: "bogus thing | SOURCE logGroups(namePrefix: [\"/unreadable/\"])",
-            symbol: "bogus",
-            at: 0,
-        },
+    // (case, the query string, the first symbol of it) — each selects log groups in a stage the
+    // selection may not stand in, so none of them selects its own.
+    let rows: [(&str, &str, &str); 3] = [
+        (
+            "two unreadable stages in front of the selecting command",
+            "bogus thing | also bogus | SOURCE logGroups(namePrefix: [\"/unreadable/\"])",
+            "bogus",
+        ),
+        (
+            "one unreadable stage in front of the selecting command",
+            "bogus thing | SOURCE logGroups(namePrefix: [\"/unreadable/\"])",
+            "bogus",
+        ),
+        (
+            "a command the language defines in front of it",
+            "fields @message | SOURCE logGroups(namePrefix: [\"/unreadable/\"])",
+            "fields",
+        ),
     ];
-    for row in &rows {
-        // No member names the log groups: the query string names them itself, so the service
-        // compiles the submitted text alone.
-        assert_row(&logs, &[], window, row).await;
+    for (case, query_string, symbol) in rows {
+        // No member names the log groups, so the query string is the one place they could be
+        // selected.
+        let (status, body) = start(&logs, &[], window, query_string).await;
+        assert_eq!(
+            status, REFUSAL_STATUS,
+            "case {case}: expected HTTP {REFUSAL_STATUS}, got {status} with {body}"
+        );
+        assert_eq!(
+            crate::harness::error_code(&body),
+            MALFORMED_QUERY,
+            "case {case}: expected {MALFORMED_QUERY}, got {body}"
+        );
+        assert_eq!(
+            diagnostic(case, &body),
+            format!(
+                "Invalid syntax while using query definition snippets: unexpected symbol found \
+                 {symbol} at line 1 and position 0"
+            ),
+            "case {case}: expected the snippet diagnostic for {query_string:?}, got {body}"
+        );
+        assert!(
+            body.get("queryId").is_none(),
+            "case {case}: a refused query mints no queryId, got {body}"
+        );
     }
+
+    // A query that DOES open with the selection selects its own log groups, so it is compiled:
+    // the parse then stops inside its pipeline, at the opening word of the stage it cannot read.
+    let row = Row {
+        case: "an unreadable stage after the selecting command",
+        query_string: "SOURCE logGroups(namePrefix: [\"/unreadable/\"]) | bogus thing",
+        symbol: "bogus",
+        at: 49,
+    };
+    assert_row(&logs, &[], window, &row).await;
 }
 
 /// What the rule does NOT change: a separator the parse crosses out of a readable command, the
@@ -319,11 +354,13 @@ async fn a_separator_crossed_out_of_a_readable_command_names_the_stage_it_opens(
         },
         Row {
             // The other way a stage is left unreadable: the command owed an operand, and the
-            // separator opening the next stage stands where that operand was owed.
+            // separator opening the next stage stands where that operand was owed — the parse
+            // reads past that separator, takes the word it opens as the operand, and stops at
+            // the symbol after it.
             case: "a separator where an operand was owed",
             query_string: "fields |sort @timestamp",
-            symbol: "|",
-            at: 7,
+            symbol: "@",
+            at: 13,
         },
         Row {
             case: "the query ran out where an operand was owed",

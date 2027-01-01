@@ -442,6 +442,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // them.
             quic_cid_encryption: None,
             load_balancer_arns: Vec::new(),
+            // And nothing serves any zone of it either, for the same reason
+            // ([`crate::state::TargetGroupRecord::serving_zones`]).
+            serving_zones: Vec::new(),
             attributes: std::collections::HashMap::new(),
             tags: tag_map(input.tags.as_deref()),
             targets: std::collections::BTreeMap::new(),

@@ -18,7 +18,8 @@
 //! The CONFIGURATION the request carries is read first, because it is a property of the
 //! REQUEST rather than of anything the endpoint holds: the role notifications are published
 //! with (`InvalidRole`, which a value that is no IAM role ARN, a role whose trust policy does
-//! not admit this service, and a notification block carrying no role at all are refused with)
+//! not admit this service, a role this account's IAM holds nothing under on a send that asks
+//! for notifications, and a notification block carrying no role at all are refused with)
 //! and the notification block itself (`InvalidNotificationConfig`, which a block asking for
 //! notifications without naming the topic to publish them to is refused with). So a send
 //! whose configuration cannot be served is refused for that configuration whatever state the
@@ -469,10 +470,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // whatever the rest of the configuration names. Asked of IAM through the tree's one
         // reading of a caller-supplied role
         // (`::service_common::iam_role::held_role_is_unassumable`), so the refusal is grounded
-        // in what IAM ANSWERED about a role it HOLDS — a role this account's IAM holds nothing
-        // under is routinely provisioned out of band and is not refused — and made with no
-        // guard of this store held, before a command is minted.
+        // in what IAM ANSWERED about a role it HOLDS, and made with no guard of this store
+        // held, before a command is minted.
+        //
+        // A send that ASKS FOR NOTIFICATIONS is held to more than that: the role has to
+        // EXIST. "The ARN of the … service role to use to publish … notifications"
+        // (`SendCommandRequest$ServiceRoleArn`) is who the publishing is done as, so a value
+        // naming no role of this account configures a delivery contract nothing could ever
+        // honour — the command would run and no notification would ever arrive. A send
+        // carrying NO notification configuration names a role nothing of it publishes by, and
+        // a service role is routinely provisioned out of band, so that one is not resolved at
+        // all. Both refusals are the same class and the same sentence as the untrusting role's
+        // ([`crate::state::command_notifications::SERVICE_ROLE_IS_NOT_VALID`]): what the
+        // caller is told is that the member does not name a role this service can publish by.
+        //
+        // RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, units
+        // `ssm.send-command-notification-role-that-does-not-exist-rejected` and
+        // `ssm.send-command-without-notifications-keeps-an-unchecked-service-role`): a send
+        // whose notification configuration names a role that does not exist is answered 400
+        // `InvalidRole` beside that sentence with no command recorded.
         if let Some(role) = non_empty(input.service_role_arn.as_deref()) {
+            let invalid_role = || {
+                SendCommandErrorModeled::InvalidRole(InvalidRole {
+                    message: Some(
+                        crate::state::command_notifications::SERVICE_ROLE_IS_NOT_VALID.to_string(),
+                    ),
+                })
+            };
+            if input
+                .notification_config
+                .as_ref()
+                .is_some_and(crate::state::command_notifications::configures_notifications)
+                && ::service_common::iam_role::role_is_absent(ctx, &signed_for, role).await
+            {
+                return Err(invalid_role().into());
+            }
             if ::service_common::iam_role::held_role_is_unassumable(
                 ctx,
                 &signed_for,
@@ -481,12 +513,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .await
             {
-                return Err(SendCommandErrorModeled::InvalidRole(InvalidRole {
-                    message: Some(
-                        crate::state::command_notifications::SERVICE_ROLE_IS_NOT_VALID.to_string(),
-                    ),
-                })
-                .into());
+                return Err(invalid_role().into());
             }
         }
         // "The name of the CloudWatch Logs log group where you want to send command output"

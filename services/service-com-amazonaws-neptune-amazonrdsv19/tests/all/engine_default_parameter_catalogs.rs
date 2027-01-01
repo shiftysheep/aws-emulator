@@ -31,6 +31,12 @@ use crate::db_cluster_lifecycle::{Neptune, Reply};
 /// The `<Code>` a request this service refuses outside its modelled errors carries.
 const VALIDATION_CODE: &str = "ValidationException";
 
+/// The `<Code>` a page size outside the window its member publishes carries: the Query API's
+/// own client error for a member VALUE outside the domain that member accepts. The sentence
+/// that code carries is asserted over every report of this front door in
+/// [`crate::page_size_refusal_sentence`].
+const PAGE_SIZE_CODE: &str = "InvalidParameterValue";
+
 /// `Parameter$Source` every row of an engine-default report carries: the value the engine's own
 /// build settles, as opposed to one a caller set.
 const ENGINE_DEFAULT: &str = "engine-default";
@@ -344,7 +350,7 @@ async fn the_marker_walks_each_level_one_published_page_at_a_time() {
                 .await;
             assert_eq!(
                 (refused.status, refused.error_code().as_str()),
-                (400, VALIDATION_CODE),
+                (400, PAGE_SIZE_CODE),
                 "case {:?}/{case:?}: a MaxRecords outside the documented range is refused, got \
                  {} with {}",
                 level.label,

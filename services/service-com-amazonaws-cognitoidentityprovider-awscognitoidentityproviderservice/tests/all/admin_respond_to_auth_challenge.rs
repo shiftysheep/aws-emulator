@@ -517,8 +517,9 @@ async fn a_new_password_response_completes_the_sign_in_and_is_read_back() {
 }
 
 /// An attribute whose stored value this challenge response cannot change keeps
-/// it: `sub` is the pool's own id for the user (`Mutable=false`), and a required
-/// attribute that already holds a value is not modified here.
+/// it: `sub` is the pool's own id for the user (`Mutable=false`). A MUTABLE
+/// attribute takes the value the response carries, whether or not the pool
+/// declares it required and whether or not the user already had one.
 #[tokio::test]
 async fn an_unchangeable_attribute_keeps_its_stored_value() {
     let engine = engine();
@@ -570,9 +571,9 @@ async fn an_unchangeable_attribute_keeps_its_stored_value() {
     for (case, name, expected) in [
         ("the pool's own id for the user", "sub", stored_sub.as_str()),
         (
-            "a required attribute that already has a value",
+            "a required, mutable attribute that already has a value",
             "email",
-            "grace@example.com",
+            "someone-else@example.com",
         ),
         ("a writable attribute with no value yet", "given_name", "Grace"),
     ] {
@@ -594,8 +595,6 @@ enum SessionSource {
     Stored,
     /// A token this emulator never handed out.
     Unknown,
-    /// A session started on ANOTHER app client of the same pool.
-    OtherClient,
     /// A session started in ANOTHER user pool.
     OtherPool,
 }
@@ -659,21 +658,15 @@ async fn a_response_that_does_not_satisfy_the_challenge_is_refused_and_writes_no
             ..CORRECT
         },
         Refused {
-            // A `Session` this service DID issue, presented under an app client
-            // it was not issued for, is bound to a sign-in this request is not
-            // part of: a session that is not this request's, which is a
-            // different fact from a value nothing issued at all.
-            case: "a Session started on another app client",
-            session: SessionSource::OtherClient,
-            status: 400,
-            code: "NotAuthorizedException",
-            ..CORRECT
-        },
-        Refused {
+            // A `Session` this service DID issue in ANOTHER pool names a user the pool
+            // behind this app client does not hold, which is the user that cannot be
+            // found there — a different fact from a value nothing issued at all. A
+            // session of another app client of the SAME pool is this request's:
+            // the session identifies the user and the pool, not one app client.
             case: "a Session started in another user pool",
             session: SessionSource::OtherPool,
             status: 400,
-            code: "NotAuthorizedException",
+            code: "UserNotFoundException",
             ..CORRECT
         },
         Refused {
@@ -791,26 +784,6 @@ async fn a_response_that_does_not_satisfy_the_challenge_is_refused_and_writes_no
             SessionSource::Omitted => None,
             SessionSource::Stored => Some(stored_session.clone()),
             SessionSource::Unknown => Some(UNKNOWN_SESSION.to_string()),
-            SessionSource::OtherClient => {
-                let client = ok(
-                    &router,
-                    "CreateUserPoolClient",
-                    &json!({
-                        "UserPoolId": fixture.user_pool_id,
-                        "ClientName": "other-client",
-                        "ExplicitAuthFlows": ["ALLOW_ADMIN_USER_PASSWORD_AUTH"],
-                    }),
-                )
-                .await;
-                let other = Fixture {
-                    user_pool_id: fixture.user_pool_id.clone(),
-                    client_id: client["UserPoolClient"]["ClientId"]
-                        .as_str()
-                        .expect("a minted client id")
-                        .to_string(),
-                };
-                Some(challenge_session(&router, &other, "alice").await)
-            }
             SessionSource::OtherPool => {
                 let other = pool_with_client(&router, "other-pool", false, None).await;
                 create_user(&router, &other.user_pool_id, "alice").await;

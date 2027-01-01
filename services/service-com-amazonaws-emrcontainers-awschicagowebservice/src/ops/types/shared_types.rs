@@ -55,6 +55,7 @@ pub struct ParametricMonitoringConfiguration {
     pub persistent_app_ui: Option<String>,
     pub cloud_watch_monitoring_configuration: Option<ParametricCloudWatchMonitoringConfiguration>,
     pub s3_monitoring_configuration: Option<ParametricS3MonitoringConfiguration>,
+    pub managed_logs: Option<ManagedLogs>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.emrcontainers#ParametricCloudWatchMonitoringConfiguration")]
@@ -68,6 +69,14 @@ pub struct ParametricCloudWatchMonitoringConfiguration {
 #[derive(Debug, Clone, Default)]
 pub struct ParametricS3MonitoringConfiguration {
     pub log_uri: Option<String>,
+    pub encryption_key_arn: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.emrcontainers#ManagedLogs")]
+#[derive(Debug, Clone, Default)]
+pub struct ManagedLogs {
+    pub allow_aws_to_retain_logs: Option<String>,
+    pub encryption_key_arn: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.emrcontainers#JobDriver")]
@@ -120,13 +129,6 @@ pub struct MonitoringConfiguration {
     pub cloud_watch_monitoring_configuration: Option<CloudWatchMonitoringConfiguration>,
     pub s3_monitoring_configuration: Option<S3MonitoringConfiguration>,
     pub container_log_rotation_configuration: Option<ContainerLogRotationConfiguration>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.emrcontainers#ManagedLogs")]
-#[derive(Debug, Clone, Default)]
-pub struct ManagedLogs {
-    pub allow_aws_to_retain_logs: Option<String>,
-    pub encryption_key_arn: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.emrcontainers#CloudWatchMonitoringConfiguration")]
@@ -250,9 +252,28 @@ pub struct SchedulerConfiguration {
     pub max_concurrent_job_runs: Option<i32>,
 }
 
-// `JobRun` is declared in `dated_shared_types` instead: it carries
-// `@timestampFormat("date-time")` members, which the derive below cannot put onto the
-// wire in their modelled form. See that module's own note.
+#[smithy_macros::smithy(shape = "com.amazonaws.emrcontainers#JobRun")]
+#[derive(Debug, Clone, Default)]
+pub struct JobRun {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub virtual_cluster_id: Option<String>,
+    pub arn: Option<String>,
+    pub state: Option<String>,
+    pub client_token: Option<String>,
+    pub execution_role_arn: Option<String>,
+    pub release_label: Option<String>,
+    pub configuration_overrides: Option<ConfigurationOverrides>,
+    pub job_driver: Option<JobDriver>,
+    pub created_at: Option<::aws_smithy_types::DateTime>,
+    pub created_by: Option<String>,
+    pub finished_at: Option<::aws_smithy_types::DateTime>,
+    pub state_details: Option<String>,
+    pub failure_reason: Option<String>,
+    pub tags: Option<std::collections::HashMap<String, String>>,
+    pub retry_policy_configuration: Option<RetryPolicyConfiguration>,
+    pub retry_policy_execution: Option<RetryPolicyExecution>,
+}
 
 #[smithy_macros::smithy(shape = "com.amazonaws.emrcontainers#RetryPolicyConfiguration")]
 #[derive(Debug, Clone, Default)]
@@ -266,11 +287,43 @@ pub struct RetryPolicyExecution {
     pub current_attempt_count: i32,
 }
 
-// `JobTemplate` is declared in `dated_shared_types` instead, on the same terms as
-// `JobRun` above.
+#[smithy_macros::smithy(shape = "com.amazonaws.emrcontainers#JobTemplate")]
+#[derive(Debug, Clone, Default)]
+pub struct JobTemplate {
+    pub name: Option<String>,
+    pub id: Option<String>,
+    pub arn: Option<String>,
+    pub created_at: Option<::aws_smithy_types::DateTime>,
+    pub created_by: Option<String>,
+    pub tags: Option<std::collections::HashMap<String, String>>,
+    pub job_template_data: JobTemplateData,
+    pub kms_key_arn: Option<String>,
+    pub decryption_error: Option<String>,
+}
 
-// `Endpoint` is declared in `dated_shared_types` instead, on the same terms as `JobRun`
-// above.
+#[smithy_macros::smithy(shape = "com.amazonaws.emrcontainers#Endpoint")]
+#[derive(Debug, Clone, Default)]
+pub struct Endpoint {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub arn: Option<String>,
+    pub virtual_cluster_id: Option<String>,
+    pub r#type: Option<String>,
+    pub state: Option<String>,
+    pub release_label: Option<String>,
+    pub execution_role_arn: Option<String>,
+    pub certificate_arn: Option<String>,
+    pub certificate_authority: Option<Certificate>,
+    pub configuration_overrides: Option<ConfigurationOverrides>,
+    pub server_url: Option<String>,
+    pub auth_proxy_url: Option<String>,
+    pub created_at: Option<::aws_smithy_types::DateTime>,
+    pub security_group: Option<String>,
+    pub subnet_ids: Option<Vec<String>>,
+    pub state_details: Option<String>,
+    pub failure_reason: Option<String>,
+    pub tags: Option<std::collections::HashMap<String, String>>,
+}
 
 #[smithy_macros::smithy(shape = "com.amazonaws.emrcontainers#Certificate")]
 #[derive(Debug, Clone, Default)]
@@ -279,11 +332,35 @@ pub struct Certificate {
     pub certificate_data: Option<String>,
 }
 
-// `SecurityConfiguration` is declared in `dated_shared_types` instead, on the same terms
-// as `JobRun` above.
+#[smithy_macros::smithy(shape = "com.amazonaws.emrcontainers#SecurityConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct SecurityConfiguration {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub arn: Option<String>,
+    pub created_at: Option<::aws_smithy_types::DateTime>,
+    pub created_by: Option<String>,
+    pub security_configuration_data: Option<SecurityConfigurationData>,
+    pub tags: Option<std::collections::HashMap<String, String>>,
+}
 
-// `VirtualCluster` is declared in `dated_shared_types` instead, on the same terms as
-// `JobRun` above.
+#[smithy_macros::smithy(shape = "com.amazonaws.emrcontainers#VirtualCluster")]
+#[derive(Debug, Clone, Default)]
+pub struct VirtualCluster {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub arn: Option<String>,
+    pub state: Option<String>,
+    pub container_provider: Option<ContainerProvider>,
+    pub created_at: Option<::aws_smithy_types::DateTime>,
+    pub tags: Option<std::collections::HashMap<String, String>>,
+    pub security_configuration_id: Option<String>,
+    pub session_enabled: Option<bool>,
+    pub scheduler_configuration: Option<SchedulerConfiguration>,
+    pub scheduler_status: Option<SchedulerStatus>,
+    pub state_details: Option<String>,
+    pub failure_reason: Option<String>,
+}
 
 #[smithy_macros::smithy(shape = "com.amazonaws.emrcontainers#SchedulerStatus")]
 #[derive(Debug, Clone, Default)]

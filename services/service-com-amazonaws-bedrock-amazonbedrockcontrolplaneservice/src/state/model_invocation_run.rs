@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The WORK a batch inference job performs: the records it reads out of its input object,
+//! The WORK a batch inference job performs: the records it reads out of its input files,
 //! the model invocation it performs over each one, and the result records it writes under
 //! its output prefix.
 //!
@@ -11,16 +11,24 @@
 //! says "this job has begun. You can start viewing the results in the output S3
 //! location", and `Completed` says "view the output files in the output S3 location"
 //! (`smithy_query(query="shape",shape="ModelInvocationJobSummary")`, member `status`). So
-//! a job this emulator reports as having begun has read every record of the object its
+//! a job this emulator reports as having begun has read every record of the input its
 //! `inputDataConfig` names, has invoked the model on each record's `modelInput`, has
 //! written one result record per input record under the prefix its `outputDataConfig`
 //! names — with the job's own manifest beside them ([`manifest`]) — and reports record
 //! counts that account for them.
 //!
+//! WHAT the input is: an `s3Uri` naming an OBJECT is that one `.jsonl` file, and one naming
+//! a FOLDER ([`folder_address`]) is every `.jsonl` object stored under exactly that key
+//! prefix, each read with its own result file written beside the others. The prefix is
+//! matched the way the object store matches it, over the bytes the submission spelled: an
+//! Amazon S3 key is an opaque byte string, so a folder differing from another only in letter
+//! case is a different folder holding different objects.
+//!
 //! WHERE the records come from and go: this emulator's OWN Amazon S3, over the in-process
 //! callback every cross-service call of an emulated service uses ([`s3_client`] — no
 //! socket, no outbound request, no host resolution). The caller's `s3Uri` reaches it only
-//! as the bucket and key of a `GetObject` and a `PutObject`, never as a host or a URL.
+//! as the bucket and key of a `ListObjectsV2`, a `GetObject` and a `PutObject`, never as a
+//! host or a URL.
 //!
 //! WHAT performs the inference: the Amazon Bedrock Runtime emulator's own invocation
 //! path, read through that service's state module — the very functions its `InvokeModel`
@@ -44,7 +52,7 @@ use service_com_amazonaws_bedrockruntime_amazonbedrockfrontendservice::state as 
 
 use crate::ops::types::{ModelInvocationJobInputDataConfig, ModelInvocationJobOutputDataConfig};
 
-/// The most records the input object of one job may hold before the job is failed for the
+/// The most records the input of one job may hold before the job is failed for the
 /// number of records it carries.
 ///
 /// The emulator's own ceiling rather than a published quota, for the reason
@@ -89,6 +97,22 @@ pub const MAX_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
 /// handful of jobs.
 pub const MAX_RUNS_PER_REQUEST: usize = 4;
 
+/// The most input FILES one job reads out of an input folder before it is failed for the
+/// number of files it carries.
+///
+/// The emulator's own ceiling rather than a published quota, for the reason
+/// [`MAX_INPUT_RECORDS`] is one and standing where the same documented validation criterion
+/// puts it ("your files fulfill the requirements for file size and number of records"):
+/// every file under the named folder is read into this process and invoked over, so an
+/// input folder past the ceiling fails the job rather than being processed in part.
+pub const MAX_INPUT_FILES: usize = 100;
+
+/// The suffix an input file of a batch inference job carries: "your files are .jsonl files"
+/// (`smithy_query(query="doc",shape="ModelInvocationJobSummary",member="status")`), so an
+/// object stored under a job's input folder is one of its input files when its key ends in
+/// this — matched byte for byte, the way the object store matches a key.
+const INPUT_SUFFIX: &str = ".jsonl";
+
 /// The suffix the output object of an input object carries: a batch inference job writes
 /// its results beside the name of the input file it read, under a folder named for the job.
 const OUTPUT_SUFFIX: &str = ".out";
@@ -111,6 +135,13 @@ const RECORD_ID: &str = "recordId";
 /// How many characters a minted `recordId` carries, as the documented input format spells
 /// one: an 11-character alphanumeric string.
 const RECORD_ID_LENGTH: usize = 11;
+
+/// The `errorCode` the result record of a refused record carries: the HTTP status the
+/// SYNCHRONOUS invocation of that same `modelInput` is refused with, since what refused it is
+/// the inference plane's own reading of the body ([`runtime::validate_invoke_request`],
+/// [`converse_output`]) — a request the model will not take, which that plane answers with
+/// the client-error status.
+const RECORD_ERROR_CODE: i64 = 400;
 
 /// The Amazon S3 error codes in which S3 reports that what a request named is NOT THERE: a
 /// bucket it does not hold (`NoSuchBucket`), a key that bucket does not hold (`NoSuchKey`),
@@ -217,6 +248,41 @@ pub fn prefix_address(uri: &str) -> Option<(String, String)> {
     (!bucket.is_empty()).then(|| (bucket.to_string(), prefix.trim_matches('/').to_string()))
 }
 
+/// The bucket and the key prefix an `S3Uri` that names a FOLDER of input files addresses, or
+/// `None` for a URI naming anything else.
+///
+/// An input location ending in the key separator is a FOLDER: the member's own `@pattern`
+/// (`smithy_query(query="shape",shape="ModelInvocationJobS3InputDataConfig")`) admits a
+/// trailing separator on every form it accepts, and a job pointed at one runs over the input
+/// files stored under it rather than over an object of that name.
+///
+/// The prefix is carried BYTE FOR BYTE as the submission spelled it — no case folding, no
+/// normalisation, no trimming beyond the separator the form itself ends in — because an
+/// Amazon S3 key is an opaque byte string: two folders differing only in letter case are two
+/// different folders, holding two different sets of objects.
+#[must_use]
+pub fn folder_address(uri: &str) -> Option<(String, String)> {
+    let rest = uri.strip_prefix("s3://")?;
+    let (bucket, prefix) = rest.split_once('/')?;
+    let names_folder = prefix.is_empty() || prefix.ends_with('/');
+    (!bucket.is_empty() && names_folder).then(|| (bucket.to_string(), prefix.to_string()))
+}
+
+/// The name the result records of the input object `key` are stored under, relative to the
+/// folder the job writes into: the key with the input `prefix` the submission named taken off
+/// it.
+///
+/// A job reading one object writes its results under that object's own name, and a job
+/// reading a folder writes one output object per input object, under the path that names it
+/// inside the folder — so two input objects of one job never write to one key, however deep
+/// the folder's keys go.
+fn output_name(prefix: &str, key: &str) -> String {
+    key.strip_prefix(prefix)
+        .unwrap_or(key)
+        .trim_start_matches('/')
+        .to_string()
+}
+
 /// One record of a job's input object: what the model is invoked with, and the caller's own
 /// identifier for it where the record carried one.
 #[derive(Debug, Clone)]
@@ -228,12 +294,32 @@ pub struct InputRecord {
     pub model_input: Value,
 }
 
+/// One input FILE of a job: the object its records were read from, and the records it held.
+#[derive(Debug, Clone)]
+pub struct InputFile {
+    /// The key of the object the records were read from, byte for byte as the object store
+    /// holds it.
+    pub key: String,
+    /// The name this file's result records are stored under, inside the folder the job
+    /// writes into ([`output_name`]).
+    pub output_name: String,
+    /// The records the file held, in the order it listed them.
+    pub records: Vec<InputRecord>,
+}
+
+/// How many records a job's whole input holds, over every file of it: its
+/// `totalRecordCount`.
+#[must_use]
+pub fn record_count(files: &[InputFile]) -> i64 {
+    i64::try_from(files.iter().map(|file| file.records.len()).sum::<usize>()).unwrap_or(i64::MAX)
+}
+
 /// What asking the object store about a job's input established.
 #[derive(Debug)]
 pub enum InputVerdict {
-    /// The store served the input object and every record in it is a JSON object in the
-    /// documented form.
-    Records(Vec<InputRecord>),
+    /// The store served the job's input files and every record in them is a JSON object in
+    /// the documented form.
+    Records(Vec<InputFile>),
     /// The store ITSELF said the input cannot be processed: it holds nothing at that
     /// address, or what it holds is not a .jsonl file of records in that form. The sentence
     /// is the one the job reports as its `message`.
@@ -242,57 +328,251 @@ pub enum InputVerdict {
     Unknown,
 }
 
-/// Read the records of the object `uri` names out of this emulator's own Amazon S3 and
+/// Read the records of the input `uri` names out of this emulator's own Amazon S3 and
 /// report what that established.
 ///
-/// This is the `Validating` step, performed over the object the submission pointed at: the
-/// criteria the status documents are that the file is readable by the job, that "each
-/// individual record is a JSON object in the correct format" and that the file "fulfills
-/// the requirements for file size and number of records" ([`MAX_INPUT_RECORDS`]). A record
-/// is in that form when it is a JSON object carrying `modelInput`; "validation doesn't
-/// check if the `modelInput` value matches the request body for the model", so what the
-/// member HOLDS is not judged here — a record the model cannot be invoked with is an error
-/// RECORD of the run, not a failure of validation.
+/// This is the `Validating` step, performed over the input the submission pointed at: the
+/// criteria the status documents are that the files are readable by the job, that "each
+/// individual record is a JSON object in the correct format" and that they "fulfill the
+/// requirements for file size and number of records" ([`MAX_INPUT_RECORDS`]). A record is in
+/// that form when it is a JSON object carrying `modelInput`; "validation doesn't check if the
+/// `modelInput` value matches the request body for the model", so what the member HOLDS is
+/// not judged here — a record the model cannot be invoked with is an error RECORD of the run,
+/// not a failure of validation.
+///
+/// WHAT the input is follows from the form of the URI: one naming a folder
+/// ([`folder_address`]) is read as the `.jsonl` objects stored under exactly that key prefix,
+/// and one naming an object as that object alone. Nothing here folds, lowercases or otherwise
+/// normalises a key or a prefix: the matching is the object store's own, over the bytes the
+/// submission spelled.
 pub async fn read_input_records(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     uri: &str,
 ) -> InputVerdict {
+    let client = s3_client(ctx.callback(), region);
+    if let Some((bucket, prefix)) = folder_address(uri) {
+        return read_input_folder(&client, uri, &bucket, &prefix).await;
+    }
     let Some((bucket, key)) = object_address(uri) else {
-        // A URI of the S3 scheme that addresses no object of it names no input file for
-        // any store to answer about: the job has nothing to read.
+        // A URI of the S3 scheme that addresses no object and no folder of it names no input
+        // file for any store to answer about: the job has nothing to read.
         return InputVerdict::Rejected(format!(
             "The input location {uri} does not name a .jsonl object. Point \
              inputDataConfig.s3InputDataConfig.s3Uri at the input file and submit the job \
              again."
         ));
     };
-    let answer = s3_client(ctx.callback(), region)
-        .get_object()
-        .bucket(&bucket)
-        .key(&key)
-        .send()
-        .await;
+    let text = match read_object_text(&client, uri, &bucket, &key, MAX_INPUT_BYTES).await {
+        ObjectText::Text(text) => text,
+        ObjectText::Rejected(message) => return InputVerdict::Rejected(message),
+        ObjectText::Unknown => return InputVerdict::Unknown,
+    };
+    let records = match parse_records(uri, uri, &text, MAX_INPUT_RECORDS) {
+        Ok(records) => records,
+        Err(message) => return InputVerdict::Rejected(message),
+    };
+    if records.is_empty() {
+        return InputVerdict::Rejected(no_records_message(uri));
+    }
+    let parent = key.rsplit_once('/').map_or("", |(parent, _)| parent);
+    InputVerdict::Records(vec![InputFile {
+        output_name: output_name(parent, &key),
+        key,
+        records,
+    }])
+}
+
+/// Read the records of every input file stored under the folder `prefix` names and report
+/// what that established.
+///
+/// The job runs over the `.jsonl` objects under EXACTLY that key prefix
+/// ([`list_input_objects`]), in the order the store lists them, and over no other object: a
+/// folder whose key differs from another's only in letter case is a different folder, so the
+/// records of a sibling of that kind belong to no run of this one.
+///
+/// The ceilings are the job's, not each file's: the records of every file count towards
+/// [`MAX_INPUT_RECORDS`] and their bytes towards [`MAX_INPUT_BYTES`], so what one submission
+/// can make one read do is bounded however many files it points at.
+async fn read_input_folder(
+    client: &::aws_sdk_s3::Client,
+    uri: &str,
+    bucket: &str,
+    prefix: &str,
+) -> InputVerdict {
+    let keys = match list_input_objects(client, bucket, prefix).await {
+        Ok(keys) => keys,
+        Err(FolderRefusal::Absent) => return InputVerdict::Rejected(unreadable_message(uri)),
+        Err(FolderRefusal::TooManyFiles) => {
+            return InputVerdict::Rejected(format!(
+                "The input data at {uri} holds more than the {MAX_INPUT_FILES} {INPUT_SUFFIX} \
+                 objects a batch inference job reads. Split the input and submit the job again."
+            ))
+        }
+        Err(FolderRefusal::Unknown) => return InputVerdict::Unknown,
+    };
+    if keys.is_empty() {
+        // The store answered the listing and holds no input file under that prefix, so there
+        // is nothing for this job to read — the same verdict as an object it does not hold.
+        return InputVerdict::Rejected(unreadable_message(uri));
+    }
+    let mut files: Vec<InputFile> = Vec::new();
+    let mut records_read = 0usize;
+    let mut bytes_left = MAX_INPUT_BYTES;
+    for key in keys {
+        let text = match read_object_text(client, uri, bucket, &key, bytes_left).await {
+            ObjectText::Text(text) => text,
+            ObjectText::Rejected(message) => return InputVerdict::Rejected(message),
+            ObjectText::Unknown => return InputVerdict::Unknown,
+        };
+        bytes_left -= i64::try_from(text.len()).unwrap_or(i64::MAX).min(bytes_left);
+        // A record-level refusal names the OBJECT it was read from, which is where a caller
+        // has to go and correct it; the job-level ceilings name the input the job was given.
+        let location = format!("s3://{bucket}/{key}");
+        let records = match parse_records(
+            &location,
+            uri,
+            &text,
+            MAX_INPUT_RECORDS.saturating_sub(records_read),
+        ) {
+            Ok(records) => records,
+            Err(message) => return InputVerdict::Rejected(message),
+        };
+        records_read = records_read.saturating_add(records.len());
+        files.push(InputFile {
+            output_name: output_name(prefix, &key),
+            key,
+            records,
+        });
+    }
+    if records_read == 0 {
+        return InputVerdict::Rejected(no_records_message(uri));
+    }
+    InputVerdict::Records(files)
+}
+
+/// Why the input files under a folder could not be taken as the job's input.
+#[derive(Debug, Clone, Copy)]
+enum FolderRefusal {
+    /// The store ITSELF answered that it holds nothing at that address.
+    Absent,
+    /// It holds more input files under that prefix than one job reads
+    /// ([`MAX_INPUT_FILES`]).
+    TooManyFiles,
+    /// Nothing answered the listing at all, so nothing is known about the input.
+    Unknown,
+}
+
+/// The input files stored under EXACTLY `prefix` of `bucket`, in the order the object store
+/// lists them.
+///
+/// The prefix reaches the store as the submission spelled it and the MATCHING is the store's
+/// own — `ListObjectsV2` answers the keys that begin with the `Prefix` byte for byte — so a
+/// folder differing from another only in letter case is a different folder and contributes
+/// none of its objects. The listing is walked to its end through the continuation token the
+/// store answers with, so a job reads every file of its folder and not just the first page of
+/// them.
+///
+/// Only `.jsonl` objects are input files ([`INPUT_SUFFIX`]): the folder markers a console
+/// creates and the result objects a job writes are stored under the same prefixes and are no
+/// input to run over.
+async fn list_input_objects(
+    client: &::aws_sdk_s3::Client,
+    bucket: &str,
+    prefix: &str,
+) -> Result<Vec<String>, FolderRefusal> {
+    let mut keys: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let mut request = client.list_objects_v2().bucket(bucket);
+        if !prefix.is_empty() {
+            request = request.prefix(prefix);
+        }
+        if let Some(token) = token.as_deref() {
+            request = request.continuation_token(token);
+        }
+        let answered = match request.send().await {
+            Ok(answered) => answered,
+            Err(error) => {
+                if names_nothing(&error) {
+                    // S3 says it holds no such bucket: the verdict is grounded.
+                    return Err(FolderRefusal::Absent);
+                }
+                // Any other answer is not S3 reporting an absent location, so it establishes
+                // nothing about the input — and it is worth a warning, because an emulator
+                // with no object store mounted to ask is one where a job reads no records at
+                // all. The caller's own values are rendered in their escaped `Debug` form, so
+                // a prefix carrying a newline cannot forge a log line.
+                ::tracing::warn!(
+                    bucket = ?bucket,
+                    prefix = ?prefix,
+                    detail = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                    "the batch inference input folder could not be listed in this emulator's \
+                     Amazon S3"
+                );
+                return Err(FolderRefusal::Unknown);
+            }
+        };
+        let page = answered.contents();
+        if page.is_empty() {
+            break;
+        }
+        for key in page.iter().filter_map(::aws_sdk_s3::types::Object::key) {
+            if !key.ends_with(INPUT_SUFFIX) {
+                continue;
+            }
+            if keys.len() == MAX_INPUT_FILES {
+                return Err(FolderRefusal::TooManyFiles);
+            }
+            keys.push(key.to_string());
+        }
+        token = answered.next_continuation_token().map(str::to_string);
+        if token.is_none() {
+            break;
+        }
+    }
+    Ok(keys)
+}
+
+/// What reading ONE input object established.
+#[derive(Debug)]
+enum ObjectText {
+    /// The store served the object and its bytes are a .jsonl file's text.
+    Text(String),
+    /// The store ITSELF said the object cannot be read, or what it holds is no .jsonl file.
+    Rejected(String),
+    /// Nothing is known: no object store answered the read.
+    Unknown,
+}
+
+/// Read the text of the object `bucket`/`key` holds, buffering at most `max_bytes` of it.
+///
+/// Every sentence a refusal reports names `uri`, the input the SUBMISSION gave, because that
+/// is the value a caller can correct — the object may be one of many the job's folder holds.
+async fn read_object_text(
+    client: &::aws_sdk_s3::Client,
+    uri: &str,
+    bucket: &str,
+    key: &str,
+    max_bytes: i64,
+) -> ObjectText {
+    let answer = client.get_object().bucket(bucket).key(key).send().await;
     let object = match answer {
         Ok(object) => {
             // The size of the file, bounded BEFORE its bytes are collected: what the store
             // reports for the object is what reading it would allocate.
             if object
                 .content_length()
-                .is_some_and(|length| length > MAX_INPUT_BYTES)
+                .is_some_and(|length| length > max_bytes)
             {
-                return InputVerdict::Rejected(oversized_message(uri));
+                return ObjectText::Rejected(oversized_message(uri));
             }
             object
         }
         Err(error) => {
             if names_nothing(&error) {
                 // S3 says it holds nothing there: the verdict is grounded.
-                return InputVerdict::Rejected(format!(
-                    "The input data at {uri} could not be read. Make sure that the object \
-                     exists and that the service role has access to it, then submit the job \
-                     again."
-                ));
+                return ObjectText::Rejected(unreadable_message(uri));
             }
             // Any other answer is not S3 reporting an absent object, so it establishes
             // nothing about the input — and it is worth a warning, because an emulator with
@@ -305,14 +585,14 @@ pub async fn read_input_records(
                 detail = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
                 "the batch inference input could not be read from this emulator's Amazon S3"
             );
-            return InputVerdict::Unknown;
+            return ObjectText::Unknown;
         }
     };
     let bytes = match object.body.collect().await {
         Ok(body) => {
             let bytes = body.into_bytes();
-            if i64::try_from(bytes.len()).unwrap_or(i64::MAX) > MAX_INPUT_BYTES {
-                return InputVerdict::Rejected(oversized_message(uri));
+            if i64::try_from(bytes.len()).unwrap_or(i64::MAX) > max_bytes {
+                return ObjectText::Rejected(oversized_message(uri));
             }
             bytes
         }
@@ -323,19 +603,37 @@ pub async fn read_input_records(
                 detail = %error,
                 "the batch inference input could not be read from this emulator's Amazon S3"
             );
-            return InputVerdict::Unknown;
+            return ObjectText::Unknown;
         }
     };
-    let Ok(text) = ::std::str::from_utf8(&bytes) else {
-        return InputVerdict::Rejected(format!(
+    match ::std::str::from_utf8(&bytes) {
+        Ok(text) => ObjectText::Text(text.to_string()),
+        Err(_) => ObjectText::Rejected(format!(
             "The input data at {uri} is not a .jsonl file: it is not UTF-8 text. Each record \
              must be a JSON object on its own line."
-        ));
-    };
-    parse_input_records(uri, text)
+        )),
+    }
 }
 
-/// Why a job whose input file is larger than this emulator reads could not be run: the
+/// Why a job whose input the object store holds nothing of could not be run: the sentence
+/// Amazon Bedrock reports for an input it cannot read.
+fn unreadable_message(uri: &str) -> String {
+    format!(
+        "The input data at {uri} could not be read. Make sure that the object exists and that \
+         the service role has access to it, then submit the job again."
+    )
+}
+
+/// Why a job whose input holds no record at all could not be run: a batch inference job runs
+/// over the records of its input files, and this input holds none.
+fn no_records_message(uri: &str) -> String {
+    format!(
+        "The input data at {uri} holds no records. A batch inference job runs over the records \
+         of a .jsonl input file."
+    )
+}
+
+/// Why a job whose input is larger than this emulator reads could not be run: the
 /// documented validation criterion it breaks, naming the ceiling it stands at.
 fn oversized_message(uri: &str) -> String {
     format!(
@@ -358,9 +656,18 @@ fn oversized_output_message(output_uri: &str) -> String {
 /// One record per non-blank line, in the order the file lists them, because that is the
 /// documented input format: "each individual record is a JSON object" on its own line. A
 /// line that is not such an object, and a record that binds no `modelInput`, is the
-/// validation criterion the status documents failing — reported against the line it was
-/// read on, so a caller can find it.
-fn parse_input_records(uri: &str, text: &str) -> InputVerdict {
+/// validation criterion the status documents failing — reported against `location`, the
+/// object it was read on, and the line it was read on, so a caller can find it.
+///
+/// `budget` is how many more records the JOB's input may hold ([`MAX_INPUT_RECORDS`] over
+/// every file of it), and an input past it is reported against `input_uri`, the input the
+/// submission gave, because the ceiling is the job's rather than the file's.
+fn parse_records(
+    location: &str,
+    input_uri: &str,
+    text: &str,
+    budget: usize,
+) -> Result<Vec<InputRecord>, String> {
     let mut records: Vec<InputRecord> = Vec::new();
     for (index, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
@@ -368,22 +675,22 @@ fn parse_input_records(uri: &str, text: &str) -> InputVerdict {
         }
         let line_number = index + 1;
         let Ok(Value::Object(record)) = serde_json::from_str::<Value>(line) else {
-            return InputVerdict::Rejected(format!(
-                "Record {line_number} of the input data at {uri} is not a JSON object. Each \
+            return Err(format!(
+                "Record {line_number} of the input data at {location} is not a JSON object. Each \
                  individual record of a .jsonl input file must be a JSON object in the \
                  correct format."
             ));
         };
         let Some(model_input) = record.get(MODEL_INPUT).cloned() else {
-            return InputVerdict::Rejected(format!(
-                "Record {line_number} of the input data at {uri} carries no {MODEL_INPUT} \
+            return Err(format!(
+                "Record {line_number} of the input data at {location} carries no {MODEL_INPUT} \
                  member. Each individual record of a .jsonl input file must be a JSON object \
                  in the correct format."
             ));
         };
-        if records.len() == MAX_INPUT_RECORDS {
-            return InputVerdict::Rejected(format!(
-                "The input data at {uri} holds more than the {MAX_INPUT_RECORDS} records a \
+        if records.len() == budget {
+            return Err(format!(
+                "The input data at {input_uri} holds more than the {MAX_INPUT_RECORDS} records a \
                  batch inference job accepts. Split the input and submit the job again."
             ));
         }
@@ -395,13 +702,7 @@ fn parse_input_records(uri: &str, text: &str) -> InputVerdict {
             model_input,
         });
     }
-    if records.is_empty() {
-        return InputVerdict::Rejected(format!(
-            "The input data at {uri} holds no records. A batch inference job runs over the \
-             records of a .jsonl input file."
-        ));
-    }
-    InputVerdict::Records(records)
+    Ok(records)
 }
 
 /// The run one job still owes: everything the work step reads, collected while this
@@ -442,10 +743,8 @@ pub enum RunOutcome {
     Ran {
         /// `successRecordCount`: the records the model answered for.
         success: i64,
-        /// `errorRecordCount`: the records the model could not be invoked for.
+        /// `errorRecordCount`: the records the model would not be invoked for.
         error: i64,
-        /// The sentence a job whose every record failed reports as its `message`.
-        message: Option<String>,
     },
     /// The input the store served cannot be processed, so the job fails with this sentence.
     Failed(String),
@@ -470,8 +769,8 @@ pub async fn run_batch_inference<Eng: Send + Sync + 'static>(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     due: &DueRun,
 ) -> RunOutcome {
-    let records = match read_input_records(ctx, &due.region, &due.input_uri).await {
-        InputVerdict::Records(records) => records,
+    let files = match read_input_records(ctx, &due.region, &due.input_uri).await {
+        InputVerdict::Records(files) => files,
         InputVerdict::Rejected(message) => return RunOutcome::Failed(message),
         InputVerdict::Unknown => return RunOutcome::Deferred,
     };
@@ -505,93 +804,114 @@ pub async fn run_batch_inference<Eng: Send + Sync + 'static>(
     let mut error = 0i64;
     let mut input_tokens = 0i64;
     let mut output_tokens = 0i64;
-    let mut first_error: Option<String> = None;
-    let mut lines = String::new();
-    for (index, record) in records.iter().enumerate() {
-        let record_id = record
-            .record_id
-            .clone()
-            .unwrap_or_else(|| minted_record_id(due.job_id(), index));
-        let served = match due.invocation_type {
-            crate::state::MODEL_INVOCATION_TYPE_CONVERSE => {
-                converse_output(&model, &record.model_input)
-            }
-            _ => match model.embedding.as_ref() {
-                // A text-embedding model: the record's `modelInput` is an embedding request
-                // of that provider, and what it is invoked with is the inference plane's own
-                // embedding stage — the very one its `InvokeModel` answers from — so a
-                // record of this job and a synchronous call carrying the same body are
-                // served alike. The identifier the provider's envelope reports is minted by
-                // that plane, per record, exactly as a synchronous call's is.
-                Some(spec) => {
-                    let request_id = runtime_state
-                        .lock()
-                        .mint_embedding_id(&due.model_id, i64::try_from(index).unwrap_or_default());
-                    embedding_output(spec, &model, &record.model_input, &request_id)
+    // The results of every input file, each under the key that file's output object lives
+    // at, and how many bytes of them the run has accumulated: one input file makes one
+    // output file, so a job reading a folder writes one per object it read.
+    let mut results: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut result_bytes = 0usize;
+    // The record's position in the job's whole input, which is what a minted `recordId` and
+    // the identifier the inference plane mints per record are derived from, so no two
+    // records of one job share either however many files the input holds.
+    let mut position = 0usize;
+    for file in &files {
+        let mut lines = String::new();
+        for record in &file.records {
+            let record_id = record
+                .record_id
+                .clone()
+                .unwrap_or_else(|| minted_record_id(due.job_id(), position));
+            let index = i64::try_from(position).unwrap_or_default();
+            position += 1;
+            let served = match due.invocation_type {
+                crate::state::MODEL_INVOCATION_TYPE_CONVERSE => {
+                    converse_output(&model, &record.model_input)
                 }
-                None => invoke_model_output(&model, &record.model_input),
-            },
-        };
-        let line = match served {
-            Ok(served) => {
-                success += 1;
-                // The tokens this record's own invocation counted, which the job's manifest
-                // reports the sum of ([`manifest`]).
-                input_tokens = input_tokens.saturating_add(i64::from(served.input_tokens));
-                output_tokens = output_tokens.saturating_add(i64::from(served.output_tokens));
-                json!({
-                    RECORD_ID: record_id,
-                    MODEL_INPUT: record.model_input,
-                    "modelOutput": served.output,
-                })
-            }
-            Err(message) => {
-                error += 1;
-                if first_error.is_none() {
-                    first_error = Some(message.clone());
+                _ => match model.embedding.as_ref() {
+                    // A text-embedding model: the record's `modelInput` is an embedding
+                    // request of that provider, and what it is invoked with is the inference
+                    // plane's own embedding stage — the very one its `InvokeModel` answers
+                    // from — so a record of this job and a synchronous call carrying the same
+                    // body are served alike. The identifier the provider's envelope reports
+                    // is minted by that plane, per record, exactly as a synchronous call's
+                    // is.
+                    Some(spec) => {
+                        let request_id = runtime_state
+                            .lock()
+                            .mint_embedding_id(&due.model_id, index);
+                        embedding_output(spec, &model, &record.model_input, &request_id)
+                    }
+                    None => invoke_model_output(&model, &record.model_input),
+                },
+            };
+            let line = match served {
+                Ok(served) => {
+                    success += 1;
+                    // The tokens this record's own invocation counted, which the job's
+                    // manifest reports the sum of ([`manifest`]).
+                    input_tokens = input_tokens.saturating_add(i64::from(served.input_tokens));
+                    output_tokens = output_tokens.saturating_add(i64::from(served.output_tokens));
+                    json!({
+                        RECORD_ID: record_id,
+                        MODEL_INPUT: record.model_input,
+                        "modelOutput": served.output,
+                    })
                 }
-                json!({
-                    RECORD_ID: record_id,
-                    MODEL_INPUT: record.model_input,
-                    "error": {"errorMessage": message},
-                })
+                Err(message) => {
+                    error += 1;
+                    // A record the model would not take is reported as the error record it
+                    // is: no `modelOutput`, and an `error` stating what refused it — the
+                    // status the synchronous invocation of that same body answers with
+                    // ([`RECORD_ERROR_CODE`]), that plane's own sentence, and that neither
+                    // retrying the record nor the job's own timeout is what is at issue,
+                    // since the body is one the model will not take whenever it is sent.
+                    json!({
+                        RECORD_ID: record_id,
+                        MODEL_INPUT: record.model_input,
+                        "error": {
+                            "errorCode": RECORD_ERROR_CODE,
+                            "errorMessage": message,
+                            "retryable": false,
+                            "expired": false,
+                        },
+                    })
+                }
+            };
+            lines.push_str(&line.to_string());
+            lines.push('\n');
+            // The results one job accumulates are bounded, like its input: a record's own
+            // `modelInput` decides how much the invoked model answers for it (a vector per
+            // text of an embedding record, say), so the records of a job multiply into an
+            // output far larger than the input that asked for it. A run past the ceiling is
+            // FAILED on what it could not store rather than carried on with, which is the
+            // documented validation criterion for a job whose files do not fulfil the size
+            // requirements.
+            if result_bytes.saturating_add(lines.len()) > MAX_OUTPUT_BYTES {
+                return RunOutcome::Failed(oversized_output_message(&due.output_uri));
             }
-        };
-        lines.push_str(&line.to_string());
-        lines.push('\n');
-        // The results one job accumulates are bounded, like its input: a record's own
-        // `modelInput` decides how much the invoked model answers for it (a vector per text
-        // of an embedding record, say), so the records of a job multiply into an output far
-        // larger than the input that asked for it. A run past the ceiling is FAILED on what
-        // it could not store rather than carried on with, which is the documented validation
-        // criterion for a job whose files do not fulfil the size requirements.
-        if lines.len() > MAX_OUTPUT_BYTES {
-            return RunOutcome::Failed(oversized_output_message(&due.output_uri));
+            // The records of one job are the caller's own count, and invoking the model over
+            // each of them is CPU-bound work: the loop yields between records, so a run stays
+            // cancellable and does not hold the async worker for the whole input.
+            ::tokio::task::yield_now().await;
         }
-        // The records of one job are the caller's own count, and invoking the model over
-        // each of them is CPU-bound work: the loop yields between records, so a run stays
-        // cancellable and does not hold the async worker for the whole input.
-        ::tokio::task::yield_now().await;
+        result_bytes = result_bytes.saturating_add(lines.len());
+        results.push((
+            output_key(&prefix, due.job_id(), &file.output_name),
+            lines.into_bytes(),
+        ));
     }
 
     // WHERE the results go: a folder named for the job under the prefix the submission
     // named, holding one output file per input file it read, named for that file, and the
     // job's own manifest beside them.
-    let total = i64::try_from(records.len()).unwrap_or(i64::MAX);
+    let total = record_count(&files);
     let client = s3_client(ctx.callback(), &due.region);
-    let written = [
-        (
-            output_key(&prefix, due.job_id(), &due.input_uri),
-            lines.into_bytes(),
-        ),
-        (
-            manifest_key(&prefix, due.job_id()),
-            manifest(total, success, error, input_tokens, output_tokens)
-                .to_string()
-                .into_bytes(),
-        ),
-    ];
-    for (key, body) in written {
+    results.push((
+        manifest_key(&prefix, due.job_id()),
+        manifest(total, success, error, input_tokens, output_tokens)
+            .to_string()
+            .into_bytes(),
+    ));
+    for (key, body) in results {
         if let Err(failure) = client
             .put_object()
             .bucket(&bucket)
@@ -629,14 +949,7 @@ pub async fn run_batch_inference<Eng: Send + Sync + 'static>(
             "the batch inference results were stored"
         );
     }
-    RunOutcome::Ran {
-        success,
-        error,
-        // "If the batch inference job failed, this field contains a message describing why
-        // the job failed": a job no record of which could be invoked failed, and what it
-        // failed on is what the first of them answered.
-        message: (success == 0).then(|| first_error.unwrap_or_default()),
-    }
+    RunOutcome::Ran { success, error }
 }
 
 /// The job-level MANIFEST a finished batch inference job writes beside its output files:
@@ -676,18 +989,14 @@ fn manifest_key(prefix: &str, job_id: &str) -> String {
     }
 }
 
-/// The key the output file of the input object `input_uri` is stored under: the prefix the
-/// submission named, then the job's own id, then the input file's name with [`OUTPUT_SUFFIX`].
-fn output_key(prefix: &str, job_id: &str, input_uri: &str) -> String {
-    let input_name = input_uri
-        .trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .unwrap_or("input.jsonl");
+/// The key the output file of one input file is stored under: the prefix the submission
+/// named, then the job's own id, then that file's own name inside the job's input
+/// ([`output_name`]) with [`OUTPUT_SUFFIX`].
+fn output_key(prefix: &str, job_id: &str, output_name: &str) -> String {
     if prefix.is_empty() {
-        format!("{job_id}/{input_name}{OUTPUT_SUFFIX}")
+        format!("{job_id}/{output_name}{OUTPUT_SUFFIX}")
     } else {
-        format!("{prefix}/{job_id}/{input_name}{OUTPUT_SUFFIX}")
+        format!("{prefix}/{job_id}/{output_name}{OUTPUT_SUFFIX}")
     }
 }
 
@@ -897,62 +1206,95 @@ mod tests {
 
     use super::*;
 
-    /// One row of the address table: the URI, the object address it names and the location
-    /// address it names.
+    /// One row of the address table: the URI, the object address it names, the location
+    /// address it names and the input FOLDER it names.
     type AddressRow = (
         &'static str,
         &'static str,
         Option<(&'static str, &'static str)>,
         Option<(&'static str, &'static str)>,
+        Option<(&'static str, &'static str)>,
     );
 
     /// RULE: an `S3Uri` is read as the bucket and key it names — an object address needs a
-    /// non-empty key under the bucket, while a location may be the bucket alone — over the
-    /// forms the member's own `@pattern` admits.
+    /// non-empty key under the bucket, a location may be the bucket alone, and a URI whose
+    /// key part ends in the separator names a FOLDER whose prefix is carried byte for byte —
+    /// over the forms the member's own `@pattern` admits.
     #[test]
     fn an_s3_uri_is_read_as_the_bucket_and_key_it_names() {
-        // (case, uri, object address, prefix address)
-        let rows: [AddressRow; 7] = [
+        // (case, uri, object address, prefix address, folder address)
+        let rows: [AddressRow; 11] = [
             (
                 "a key at the bucket root",
                 "s3://example-batch/input.jsonl",
                 Some(("example-batch", "input.jsonl")),
                 Some(("example-batch", "input.jsonl")),
+                None,
             ),
             (
                 "a nested key",
                 "s3://example-batch/jobs/2026/input.jsonl",
                 Some(("example-batch", "jobs/2026/input.jsonl")),
                 Some(("example-batch", "jobs/2026/input.jsonl")),
+                None,
             ),
             (
                 "a prefix with a trailing separator",
                 "s3://example-batch/output/",
                 Some(("example-batch", "output")),
                 Some(("example-batch", "output")),
+                Some(("example-batch", "output/")),
+            ),
+            // The case the member's own `@pattern` admits upper-case letters for: the
+            // prefix reaches the object store exactly as it was spelled, and a folder
+            // differing only in letter case is a different folder.
+            (
+                "a folder whose key carries upper-case characters",
+                "s3://example-batch/Harvest/",
+                Some(("example-batch", "Harvest")),
+                Some(("example-batch", "Harvest")),
+                Some(("example-batch", "Harvest/")),
+            ),
+            (
+                "the same folder spelled in lower case",
+                "s3://example-batch/harvest/",
+                Some(("example-batch", "harvest")),
+                Some(("example-batch", "harvest")),
+                Some(("example-batch", "harvest/")),
+            ),
+            (
+                "a nested folder",
+                "s3://example-batch/jobs/2026.Q1/",
+                Some(("example-batch", "jobs/2026.Q1")),
+                Some(("example-batch", "jobs/2026.Q1")),
+                Some(("example-batch", "jobs/2026.Q1/")),
             ),
             (
                 "the bucket alone",
                 "s3://example-batch",
                 None,
                 Some(("example-batch", "")),
+                None,
             ),
             (
                 "the bucket with a trailing separator",
                 "s3://example-batch/",
                 None,
                 Some(("example-batch", "")),
+                Some(("example-batch", "")),
             ),
-            ("no bucket at all", "s3://", None, None),
+            ("no bucket at all", "s3://", None, None, None),
+            ("no bucket, with a separator", "s3:///input.jsonl", None, None, None),
             (
                 "another scheme",
                 "https://example-batch.s3.amazonaws.com/input.jsonl",
                 None,
                 None,
+                None,
             ),
         ];
 
-        for (case, uri, object, prefix) in rows {
+        for (case, uri, object, prefix, folder) in rows {
             let actual = object_address(uri);
             let expected =
                 object.map(|(bucket, key)| (bucket.to_string(), key.to_string()));
@@ -967,6 +1309,56 @@ mod tests {
                 actual, expected,
                 "case {case:?}: prefix address of {uri:?} expected {expected:?}, got {actual:?}"
             );
+            let actual = folder_address(uri);
+            let expected =
+                folder.map(|(bucket, key)| (bucket.to_string(), key.to_string()));
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: folder address of {uri:?} expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: the name an input file's results are stored under is the file's own key with
+    /// the input prefix the submission named taken off it, so each object of an input folder
+    /// writes its own output file.
+    #[test]
+    fn an_input_files_output_is_named_for_the_file_inside_the_input() {
+        // (case, input prefix, input key, expected output name)
+        let rows: [(&str, &str, &str, &str); 6] = [
+            ("one object at the bucket root", "", "input.jsonl", "input.jsonl"),
+            ("one object under a prefix", "in", "in/records.jsonl", "records.jsonl"),
+            (
+                "a file of a folder",
+                "Harvest/",
+                "Harvest/batch.jsonl",
+                "batch.jsonl",
+            ),
+            (
+                "a file of the folder next to it, differing only in case",
+                "harvest/",
+                "harvest/batch.jsonl",
+                "batch.jsonl",
+            ),
+            (
+                "a file nested inside a folder keeps the path that names it there",
+                "Harvest/",
+                "Harvest/2026/batch.jsonl",
+                "2026/batch.jsonl",
+            ),
+            (
+                "every object of the bucket root",
+                "",
+                "nested/batch.jsonl",
+                "nested/batch.jsonl",
+            ),
+        ];
+        for (case, prefix, key, expected) in rows {
+            let actual = output_name(prefix, key);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
         }
     }
 
@@ -975,50 +1367,52 @@ mod tests {
     /// job's own manifest is stored in that same folder.
     #[test]
     fn the_output_object_is_named_for_the_job_and_its_input_file() {
-        // (case, prefix, input uri, expected key)
+        // (case, prefix, output name, expected key)
         let rows: [(&str, &str, &str, &str); 4] = [
             (
                 "a prefix",
                 "output",
-                "s3://example-batch/input.jsonl",
+                "input.jsonl",
                 "output/abcdefghijkl/input.jsonl.out",
             ),
             (
                 "a nested prefix",
                 "output/runs",
-                "s3://example-batch/in/records.jsonl",
+                "records.jsonl",
                 "output/runs/abcdefghijkl/records.jsonl.out",
             ),
             (
                 "the bucket root",
                 "",
-                "s3://example-batch/input.jsonl",
+                "input.jsonl",
                 "abcdefghijkl/input.jsonl.out",
             ),
             (
-                "an input key that is one segment deep with a trailing separator",
+                "a file nested inside the job's input folder",
                 "out",
-                "s3://example-batch/input.jsonl/",
-                "out/abcdefghijkl/input.jsonl.out",
+                "2026/input.jsonl",
+                "out/abcdefghijkl/2026/input.jsonl.out",
             ),
         ];
 
-        for (case, prefix, input_uri, expected) in rows {
-            let actual = output_key(prefix, "abcdefghijkl", input_uri);
+        for (case, prefix, name, expected) in rows {
+            let actual = output_key(prefix, "abcdefghijkl", name);
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
             );
-            // The manifest goes in the SAME folder as the output file, under its own name,
-            // so a reader that found one finds the other.
+            // The manifest goes in the job's OWN folder, which is the folder the output
+            // files live in, so a reader that found one finds the other.
             let manifest = manifest_key(prefix, "abcdefghijkl");
-            let folder = expected
-                .rsplit_once('/')
-                .map_or(String::new(), |(folder, _)| format!("{folder}/"));
+            let folder = if prefix.is_empty() {
+                "abcdefghijkl/".to_string()
+            } else {
+                format!("{prefix}/abcdefghijkl/")
+            };
             assert_eq!(
                 manifest,
                 format!("{folder}{MANIFEST_FILE}"),
-                "case {case:?}: expected the manifest beside the output file, got {manifest:?}"
+                "case {case:?}: expected the manifest in the job's own folder, got {manifest:?}"
             );
         }
     }
@@ -1056,14 +1450,17 @@ mod tests {
     /// carrying `modelInput`, and the job is failed over the first line that is not.
     #[test]
     fn validation_accepts_the_documented_record_form_and_fails_every_other() {
-        let records = match parse_input_records(
-            "s3://example-batch/input.jsonl",
+        let location = "s3://example-batch/input.jsonl";
+        let records = parse_records(
+            location,
+            location,
             "{\"recordId\":\"RECORD00001\",\"modelInput\":{\"prompt\":\"one\"}}\n\n\
              {\"modelInput\":{\"prompt\":\"two\"}}\n",
-        ) {
-            InputVerdict::Records(records) => records,
-            other => panic!("two well-formed records must be accepted, got {other:?}"),
-        };
+            MAX_INPUT_RECORDS,
+        )
+        .unwrap_or_else(|message| {
+            panic!("two well-formed records must be accepted, got {message:?}")
+        });
         assert_eq!(
             records.len(),
             2,
@@ -1082,8 +1479,17 @@ mod tests {
             records[1].record_id
         );
 
+        // A file holding no record at all holds none: whether that fails the JOB is decided
+        // over its whole input, which may be a folder of files.
+        let empty = parse_records(location, location, "\n   \n", MAX_INPUT_RECORDS);
+        assert_eq!(
+            empty.as_deref().map(<[InputRecord]>::len),
+            Ok(0),
+            "a file of blank lines holds no record, got {empty:?}"
+        );
+
         // (case, the file's text)
-        let rejected: [(&str, &str); 4] = [
+        let rejected: [(&str, &str); 3] = [
             ("a line that is not JSON", "not json at all\n"),
             (
                 "a line that is a JSON value rather than an object",
@@ -1093,15 +1499,26 @@ mod tests {
                 "a record that binds no modelInput",
                 "{\"recordId\":\"RECORD00001\"}\n",
             ),
-            ("a file with no records", "\n   \n"),
         ];
         for (case, text) in rejected {
-            let verdict = parse_input_records("s3://example-batch/input.jsonl", text);
+            let verdict = parse_records(location, location, text, MAX_INPUT_RECORDS);
             assert!(
-                matches!(verdict, InputVerdict::Rejected(_)),
+                verdict.is_err(),
                 "case {case:?}: expected the job to be failed over its input, got {verdict:?}"
             );
         }
+
+        // The ceiling is the JOB's, over however many files its input holds: a budget
+        // already spent by earlier files admits no further record.
+        let one_more = "{\"modelInput\":{\"prompt\":\"one\"}}\n";
+        assert!(
+            parse_records(location, location, one_more, 0).is_err(),
+            "a record past the job's own record ceiling must fail the job"
+        );
+        assert!(
+            parse_records(location, location, one_more, 1).is_ok(),
+            "a record inside the job's own record ceiling is read"
+        );
     }
 
     /// RULE: a minted `recordId` is the 11-character alphanumeric string the documented

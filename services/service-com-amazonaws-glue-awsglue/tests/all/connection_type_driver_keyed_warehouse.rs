@@ -417,8 +417,9 @@ const STORED_CREDENTIAL_ROWS: &[StoredCredentialRow] = &[
         required: true,
     },
     StoredCredentialRow {
-        case: "a product reached with the bearer token its own connector defines the key of",
-        connection_type: "AIRSHIP",
+        case: "a product reached with the personal access token its own connector defines the \
+               key of",
+        connection_type: "ASANA",
         required: false,
     },
     StoredCredentialRow {

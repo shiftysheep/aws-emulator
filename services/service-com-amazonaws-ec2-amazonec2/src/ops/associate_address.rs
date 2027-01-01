@@ -174,7 +174,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             internal_error, invalid_address_not_found, invalid_network_interface_id_malformed,
             invalid_network_interface_id_not_found, is_ipv4_address,
-            network_interface_id_is_well_formed, require_instance_record_worded,
+            multiple_interfaces_attached_to_instance, network_interface_id_is_well_formed,
+            require_instance_record_worded,
             require_known_address, require_service_state, resource_already_associated,
             ElasticIpAssociationSpec,
         };
@@ -269,13 +270,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         "associated with an Elastic IP address",
                     ));
                 }
-                // "The instance must have exactly one attached network interface"
-                // (`$InstanceId`) — the primary one its launch created — so that is the
-                // interface the address binds to. An instance this store holds no interface
-                // for names none: the association is still the address's own, and no id a
-                // reader could not resolve is stored.
-                let network_interface_id = store
-                    .primary_network_interface_of_instance(instance_id)
+                // "The instance must have EXACTLY ONE attached network interface"
+                // (`$InstanceId`): an instance id names the interface the address binds to
+                // only while the instance has a single one. An instance holding SEVERAL leaves
+                // the choice undefined, so the request is refused and the caller is told to
+                // name the interface instead ([`multiple_interfaces_attached_to_instance`]) —
+                // asked before anything is read back or written, so a refused request changes
+                // nothing. The set is the one reading of what an instance holds
+                // ([`crate::state::ComAmazonawsEc2Amazonec2State::attached_network_interfaces_of_instance`]),
+                // whose FIRST entry is the primary interface the single-interface case binds
+                // to. An instance this store holds no interface for names none: the
+                // association is still the address's own, and no id a reader could not resolve
+                // is stored.
+                let held_interfaces = store.attached_network_interfaces_of_instance(instance_id);
+                if held_interfaces.len() > 1 {
+                    return Err(multiple_interfaces_attached_to_instance(instance_id));
+                }
+                let network_interface_id = held_interfaces
+                    .first()
                     .and_then(|interface| interface.network_interface_id.clone());
                 let held = match network_interface_id.as_deref() {
                     Some(network_interface_id) => {

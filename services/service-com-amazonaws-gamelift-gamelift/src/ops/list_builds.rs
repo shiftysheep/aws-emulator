@@ -161,8 +161,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        // The build files a caller uploaded to a build's storage location are what makes it
+        // `READY`, and they live in another service's store — so the uploads are observed
+        // before the guard is taken, and the changes they owe are materialised by the tick
+        // below ([`crate::state::build_uploads`]).
+        let now = ::std::time::SystemTime::now();
+        crate::state::settle_build_uploads(&*self.engine, now);
         let mut state = state.lock();
-        state.tick(::std::time::SystemTime::now());
+        state.tick(now);
 
         // "Retrieves build resources for all builds associated with the Amazon Web Services
         // account in use." The listing is per ACCOUNT, not per Region: this store holds the

@@ -165,9 +165,10 @@
 //! really addressed, and the refusal names it — a grant written about the table does not cover
 //! an index of it, and one written about an index does not cover the table.
 //!
-//! The TABLE's own document is read for the table's ARN whichever source the call names: a
-//! resource-based policy is attached to the table, so its statements name the table, and what
-//! it says covers the table together with the indexes that project it.
+//! The TABLE's own document is read for that SAME ARN: it is attached to the table, but a
+//! statement's `Resource` names the ARNs it covers, so what it says about the table's own ARN
+//! decides a call on the table and what it says about an index's ARN decides a call through
+//! that index — a document that names one of them does not reach the other.
 
 use ::service_com_amazonaws_organizations_awsorganizationsv20161128::state as organizations_store;
 use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
@@ -1656,6 +1657,51 @@ pub fn performed_for_caller_denial(
     })
 }
 
+/// The `AccessDeniedException` message a POLICY-MANAGEMENT call on one resource earns when
+/// the policies in force do not permit it, or `None` when they do.
+///
+/// `attached` is the document IN FORCE on the addressed resource at the instant of the call
+/// ([`super::ResourcePolicySlot::visible`]), and `resource` that resource's own ARN — a
+/// table's, or the ARN of the stream it publishes to, since a stream carries a document of
+/// its own.
+///
+/// A resource-based policy decides the calls that MANAGE it, not only the calls that read and
+/// write the resource: `dynamodb:PutResourcePolicy`, `dynamodb:GetResourcePolicy` and
+/// `dynamodb:DeleteResourcePolicy` are actions a statement names like any other, which is what
+/// makes a self-lockout the caller confirmed ([`super::locks_the_caller_out`]) something the
+/// service holds it to afterwards: the document a caller attached with that confirmation
+/// refuses its own next policy call.
+///
+/// What the document is read for is what it denies in EVERY request context — a matching
+/// `Deny` carrying no `Condition` ([`super::AttachedPolicy::denies_unconditionally`]), the
+/// same reading the confirmation gate is decided by, so the two cannot disagree about which
+/// documents take the caller's policy access away. A policy-management call carries none of a
+/// data-plane call's own context — it addresses no partition, names no attribute and asks for
+/// no selection — so a statement that selects on one of those keys is left to the calls it was
+/// written about. Everything else is [`identity_only_denial`]'s decision: the caller's own
+/// documents and the scope its credential was minted with.
+pub fn policy_management_denial(
+    caller: &Caller,
+    attached: Option<&AttachedPolicy>,
+    action: &str,
+    resource: &str,
+) -> Option<String> {
+    // An explicit deny wins over every grant, including the account's own credential, and is
+    // decided against every spelling the caller may be named by — its account's included, since
+    // a statement denying the account denies each of its principals.
+    if attached.is_some_and(|policy| {
+        policy.denies_unconditionally(&caller.denied_spellings(), action, resource)
+    }) {
+        return Some(not_authorized(
+            &caller.arn,
+            action,
+            resource,
+            iam::RESOURCE_POLICY_EXPLICIT_DENY,
+        ));
+    }
+    identity_only_denial(caller, action, resource)
+}
+
 /// The `AccessDeniedException` message a CONTROL-PLANE call on one table earns when the
 /// policies in force do not permit it, or `None` when they do.
 ///
@@ -1790,9 +1836,15 @@ pub fn addressed_resource(table: &Table, index: Option<&str>) -> String {
 /// index earns when the policies in force do not permit it, or `None` when they do.
 ///
 /// `index` is the index the request names, when it names one: the request then acts on that
-/// index's own ARN ([`addressed_resource`]), which is what the caller's documents and its
-/// credential's scope are read for and what the refusal names. The TABLE's own document is
-/// read for the table's ARN whichever source the request names (see the module docs).
+/// index's own ARN ([`addressed_resource`]), which is the ARN every document in force is read
+/// for — the table's own resource-based policy included.
+///
+/// A statement's `Resource` names the ARNs it covers, and an index's ARN is not the table's:
+/// "specify the resource to which the policy applies" is an exact statement about what a
+/// document decides, so a `Deny` written over the table's ARN alone leaves a read THROUGH one
+/// of its indexes to the documents that DO name that index, and a grant written over an index
+/// covers no read of the table itself. One ARN, derived once ([`addressed_resource`]), decides
+/// the call and is what the refusal names.
 ///
 /// Every other part of the decision is [`denial_keys`]'s, which is this with no index named.
 pub fn denial_indexed(
@@ -1803,12 +1855,39 @@ pub fn denial_indexed(
     now: SystemTime,
     keys: &RequestKeys,
 ) -> Option<String> {
-    let resource = addressed_resource(table, index);
-    // "PutResourcePolicy is an asynchronous operation" and "the policy application is
-    // eventually consistent" (the `PutResourcePolicy` doc): what decides this request is
-    // the revision in force at this instant, which inside the span of the newest write is
-    // the one the resource carried before it ([`super::ResourcePolicySlot::visible`]).
-    let policy = table.resource_policy.visible(now);
+    resource_policy_denial(
+        caller,
+        table,
+        // "PutResourcePolicy is an asynchronous operation" and "the policy application is
+        // eventually consistent" (the `PutResourcePolicy` doc): what decides this request is
+        // the revision in force at this instant, which inside the span of the newest write is
+        // the one the resource carried before it ([`super::ResourcePolicySlot::visible`]).
+        table.resource_policy.visible(now),
+        action,
+        &addressed_resource(table, index),
+        keys,
+    )
+}
+
+/// The decision every call on ONE resource of a table is judged by: the document `attached` to
+/// the addressed resource, the caller's identity-based documents and the scope its credential
+/// was minted with, over `action` on `resource`.
+///
+/// The ladder behind [`denial_indexed`] — a call on the table or on one of its indexes, with
+/// the table's own document in force — kept apart from the resource it is read for, so the
+/// same statement decides a call the same way whichever resource of the table it addressed.
+///
+/// `keys` are the condition keys the request itself answers for ([`RequestKeys`]), supplied so
+/// a CONDITIONED statement is decided on the request rather than left undecided; the tags the
+/// addressed TABLE holds are published beside them ([`resource_tag_context`]).
+fn resource_policy_denial(
+    caller: &Caller,
+    table: &Table,
+    attached: Option<&AttachedPolicy>,
+    action: &str,
+    resource: &str,
+    keys: &RequestKeys,
+) -> Option<String> {
     let mut context = condition_context(caller, keys);
     // The tags the ADDRESSED TABLE holds, which is what a statement scoping a caller to the
     // tables carrying one tag is decided against ([`resource_tag_context`]).
@@ -1822,7 +1901,7 @@ pub fn denial_indexed(
     // is decided against every spelling the caller may be named by, its account's
     // included, and over this request's own condition keys, so a statement whose
     // `Condition` this request does not satisfy refuses nothing.
-    if let Some(policy) = policy {
+    if let Some(policy) = attached {
         let denied = caller.denied_spellings();
         // The spellings THIS document decides the caller by: it holds an identity principal
         // by that identity's unique id, so an ARN it holds by one of the caller's own ids
@@ -1830,37 +1909,37 @@ pub fn denial_indexed(
         // another id names the identity that id belongs to rather than this caller
         // ([`super::AttachedPolicy::spellings_decided`]).
         let named = policy.spellings_decided(&denied, &caller.unique_ids);
-        let denying = iam::Request::new(action, &table.arn, &named)
+        let denying = iam::Request::new(action, resource, &named)
             .with_context(&context)
             .with_published_keys(&published);
         if policy.decision(&denying) == Decision::Denied {
             return Some(not_authorized(
                 &caller.arn,
                 action,
-                &resource,
-                "with an explicit deny in a resource-based policy",
+                resource,
+                iam::RESOURCE_POLICY_EXPLICIT_DENY,
             ));
         }
     }
     // The caller's own documents and the scope its credential was minted with are read for
     // the resource the request ADDRESSED, which for an index-qualified call is that index's
     // own ARN.
-    let granting = iam::Request::new(action, &resource, &caller.principals)
+    let granting = iam::Request::new(action, resource, &caller.principals)
         .with_context(&context)
         .with_published_keys(&published);
 
     // What the CALLER may do at all, in IAM's order — the half of the decision every call
-    // of this service is judged by ([`identity_denial`]), handed the one grant a TABLE's
-    // own policy can make: an `Allow` that names this principal directly, which is a
-    // permission of its own ("the resource-based policy and the identity-based policy are
+    // of this service is judged by ([`identity_denial`]), handed the one grant the addressed
+    // resource's own policy can make: an `Allow` that names this principal directly, which is
+    // a permission of its own ("the resource-based policy and the identity-based policy are
     // evaluated together, and access is granted if either allows it"). Read only where the
     // identity-based documents did not already grant the call.
-    identity_denial(caller, action, &resource, &granting, || {
-        policy.is_some_and(|policy| {
+    identity_denial(caller, action, resource, &granting, || {
+        attached.is_some_and(|policy| {
             // Read by the same holding the deny above was: the document's principals name
             // the identities their unique ids belong to.
             let named = policy.spellings_decided(&caller.principals, &caller.unique_ids);
-            let granting = iam::Request::new(action, &table.arn, &named)
+            let granting = iam::Request::new(action, resource, &named)
                 .with_context(&context)
                 .with_published_keys(&published);
             policy.decision(&granting) == Decision::Allowed

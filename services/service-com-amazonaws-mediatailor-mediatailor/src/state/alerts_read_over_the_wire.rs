@@ -69,17 +69,16 @@ const NOT_FOUND_CODE: &str = "NotFoundException";
 const RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource was not found";
 const CHANNEL_NOT_FOUND_MESSAGE: &str = "The specified channel doesn't exist.";
 
-/// The sentence a playback-configuration route answers a miss with, around the
-/// `Name` the request addressed.
+/// The sentence the ARN-addressed alerts read answers a playback-configuration
+/// ARN that holds none with: the one the configuration's own WRITE paths word a
+/// miss with, around the `Name` the ARN carries.
 fn playback_configuration_not_found_message(name: &str) -> String {
     format!("PlaybackConfiguration {name} not found")
 }
 
-/// The sentence a source-location route answers a miss with, around the
-/// `SourceLocationName` the request addressed.
-fn source_location_not_found_message(name: &str) -> String {
-    format!("SourceLocation {name} not found")
-}
+/// The sentence a source-location route answers a miss with: it names no
+/// identifier at all.
+const SOURCE_LOCATION_NOT_FOUND_MESSAGE: &str = "The specified source-location doesn't exist.";
 
 /// The refusal this service answers a request value its model cannot constrain
 /// with: `BadRequestException`, HTTP 400 — the one client error the MediaTailor
@@ -676,9 +675,10 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
             "case {token:?}: expected the refusal to answer {BAD_REQUEST_CODE}, got {:?}",
             refused.error_code
         );
-        assert!(
-            refused.message().contains("NextToken"),
-            "case {token:?}: expected the refusal to name the member, got {:?}",
+        assert_eq!(
+            refused.message(),
+            crate::state::INVALID_PAGE_TOKEN_MESSAGE,
+            "case {token:?}: expected the invalid-token sentence, got {:?}",
             refused.message()
         );
     }
@@ -734,7 +734,7 @@ async fn an_arn_that_addresses_no_resource_is_refused_as_not_found() {
         (
             "a source location name never created",
             format!("arn:aws:mediatailor:{REGION}:{ACCOUNT}:sourceLocation/absent"),
-            source_location_not_found_message("absent"),
+            SOURCE_LOCATION_NOT_FOUND_MESSAGE.to_string(),
         ),
         (
             "another service's ARN",

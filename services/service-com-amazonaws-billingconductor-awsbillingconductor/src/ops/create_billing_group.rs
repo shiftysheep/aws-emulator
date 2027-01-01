@@ -417,10 +417,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // Nothing in this slice deletes a pricing plan and a group is deleted only
-        // when the caller asks, so both stores are bounded by an explicit maximum
-        // and a create past it is refused rather than served by evicting a resource
-        // a later caller must still be able to read.
+        // The store is bounded by an explicit maximum and a create past it is refused
+        // rather than served by evicting a group a later caller must still be able to
+        // read; a caller at the cap makes room with `DeleteBillingGroup`.
         if state.billing_groups.len() >= crate::state::MAX_BILLING_GROUPS {
             return Err(CreateBillingGroupErrorModeled::ServiceLimitExceededException(
                 ServiceLimitExceededException {

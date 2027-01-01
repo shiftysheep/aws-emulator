@@ -19,7 +19,8 @@
 //!    a name the index does not project, and which is what it takes to retrieve the vector
 //!    attribute the index finds the item by;
 //! 3. a `SearchConditionExpression` filters the scored items by the index's search schema
-//!    attributes, each PINNED by `=`, and may reference no others;
+//!    attributes, the `HASH` one named in one top-level equality and the `INLINE_FILTER`
+//!    ones read by any comparison of the filter language, and may reference no others;
 //! 4. a request that addresses no searchable index is refused: a table that is not serving
 //!    items with `ResourceNotFoundException`, and an `IndexName` the table has no index to
 //!    search for — one it declares no vector index for, and one whose index has not
@@ -460,11 +461,11 @@ async fn a_search_condition_filters_by_the_index_search_schema() {
     }
 
     // Rows differ along the schema element the condition pins and the way it spells the
-    // equality (both ways round), and along how many of the schema's elements it reads:
-    // the `HASH` element alone, and the `HASH` element with the `INLINE_FILTER` one beside
-    // it. Every row pins the `HASH` element, because the index partitions by it, and every
-    // row reads its elements by equality — the only way a search condition may read them.
-    let cases: [(Value, Value, &[&str]); 6] = [
+    // equality (both ways round), along how many of the schema's elements it reads — the
+    // `HASH` element alone, and the `HASH` element with the `INLINE_FILTER` one beside it —
+    // and along the comparator it filters the inline element with. Every row names the
+    // `HASH` element in one top-level equality, because the index partitions by it.
+    let cases: [(Value, Value, &[&str]); 9] = [
         (
             json!("tenant = :t"),
             json!({":t": {"S": "t1"}}),
@@ -489,6 +490,23 @@ async fn a_search_condition_filters_by_the_index_search_schema() {
             json!("tenant = :t AND :p = price"),
             json!({":t": {"S": "t1"}, ":p": {"N": "50"}}),
             &["t1-dear"],
+        ),
+        // The INLINE_FILTER element takes the filter language's other comparators too.
+        (
+            json!("tenant = :t AND price > :p"),
+            json!({":t": {"S": "t1"}, ":p": {"N": "15"}}),
+            &["t1-dear"],
+        ),
+        (
+            json!("tenant = :t AND price BETWEEN :low AND :high"),
+            json!({":t": {"S": "t1"}, ":low": {"N": "0"}, ":high": {"N": "10"}}),
+            &["t1-cheap"],
+        ),
+        // ...and the functions the filter language carries read it too.
+        (
+            json!("tenant = :t AND attribute_exists(price)"),
+            json!({":t": {"S": "t1"}}),
+            &["t1-cheap", "t1-dear"],
         ),
         // A condition nothing satisfies answers an empty result set, not an error.
         (
@@ -517,12 +535,11 @@ async fn a_search_condition_filters_by_the_index_search_schema() {
 
     // The other half of the rule: a condition that reads the schema the wrong way is
     // refused rather than filtered. Rows differ along HOW it is wrong — a `HASH` element
-    // left unpinned (no condition at all, and a condition that only filters), a schema
-    // element read by a comparison, a range, a function, a negation or a path into it, in
-    // each ROLE the schema can give it, and an attribute the schema does not name at all.
-    // A comparator the condition may not use earns one sentence whichever role the element
-    // has: the refusal is about the comparator.
-    let refusals: [(Value, Value, &str); 10] = [
+    // the condition does not name (no condition at all, and a condition that only filters),
+    // a `HASH` element named by a comparison, a range, a function or a negation rather than
+    // by one top-level equality, an `INLINE_FILTER` element ORDERED although the table does
+    // not declare it a number, and an attribute the schema does not name at all.
+    let refusals: [(Value, Value, &str); 8] = [
         (
             Value::Null,
             Value::Null,
@@ -536,40 +553,36 @@ async fn a_search_condition_filters_by_the_index_search_schema() {
         (
             json!("tenant < :t"),
             json!({":t": {"S": "t2"}}),
-            "Invalid comparator used in SearchConditionExpression",
+            "must use = on the HASH attribute, not inside OR or NOT; HASH attribute: tenant",
         ),
         (
             json!("tenant BETWEEN :low AND :high"),
             json!({":low": {"S": "t0"}, ":high": {"S": "t9"}}),
-            "Invalid comparator used in SearchConditionExpression",
+            "must use = on the HASH attribute, not inside OR or NOT; HASH attribute: tenant",
         ),
         (
             json!("attribute_exists(tenant)"),
             Value::Null,
-            "Invalid comparator used in SearchConditionExpression",
+            "must use = on the HASH attribute, not inside OR or NOT; HASH attribute: tenant",
         ),
         (
             json!("begins_with(tenant, :t)"),
             json!({":t": {"S": "t"}}),
-            "Invalid comparator used in SearchConditionExpression",
+            "must use = on the HASH attribute, not inside OR or NOT; HASH attribute: tenant",
         ),
         (
             json!("NOT tenant <> :t"),
             json!({":t": {"S": "t1"}}),
-            "Invalid comparator used in SearchConditionExpression",
+            "must use = on the HASH attribute, not inside OR or NOT; HASH attribute: tenant",
         ),
-        // The INLINE_FILTER element is held to the same one operator, and refused with the
-        // same sentence.
-        (
-            json!("tenant = :t AND price > :p"),
-            json!({":t": {"S": "t1"}, ":p": {"N": "15"}}),
-            "Invalid comparator used in SearchConditionExpression",
-        ),
-        (
-            json!("tenant = :t AND price BETWEEN :low AND :high"),
-            json!({":t": {"S": "t1"}, ":low": {"N": "0"}, ":high": {"N": "10"}}),
-            "Invalid comparator used in SearchConditionExpression",
-        ),
+        // An INLINE_FILTER element is ordered only where the table declares it a number:
+        // `tenant` is the index's partition attribute and declared a string, so a condition
+        // that orders the string inline filter of another index is refused for the operand
+        // type that operator does not take ([`vector_search_inline_filters`] holds that rule
+        // over every ordering comparator).
+        // An INLINE_FILTER element is ordered only where the table declares it a number:
+        // `price` is one, and the rule over every ordering comparator and both declared
+        // types is held in `vector_search_inline_filters`.
         (
             json!("tenant = :t AND note = :n"),
             json!({":t": {"S": "t1"}, ":n": {"S": "x"}}),

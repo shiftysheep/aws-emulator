@@ -675,7 +675,17 @@ impl ComAmazonawsSsmAmazonssmState {
         // ([`super::associations::AssociationRecord::runs_when_applied`]).
         if record.runs_when_applied() {
             let nodes = self.association_run_nodes(&record);
-            record.start_run(nodes, now);
+            // "An OPEN calendar indicates that actions are allowed to proceed": the gate is
+            // read at the instant State Manager comes to dispatch the run, so a create made
+            // inside a change freeze records the execution it did not perform
+            // ([`super::change_calendar`]).
+            let gated = self.calendars_closed_at(
+                &first.calendar_names,
+                region,
+                now,
+                now,
+            );
+            record.start_run_gated(nodes, now, gated);
         }
         let description = record.to_association_description(&first, now);
         self.insert_association(record);

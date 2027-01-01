@@ -13,7 +13,8 @@
 //! A key written with a character the class leaves out is refused, on EVERY member that
 //! takes a key, with HTTP 400 `ValidationException` naming the member it was submitted at
 //! and the constraint: its own dotted path for a named member, the LIST member and the
-//! whole constraint set its elements carry for an element of a list of keys.
+//! whole constraint set its elements carry for an element of a list of keys — a set that
+//! quotes the expression without the clause its look-ahead states.
 //!
 //! The reserved namespace is answered by WHAT the request asks to do with the key, because
 //! the things it can ask differ in AWS:
@@ -50,12 +51,18 @@ use crate::delivery_stream_lifecycle::{
 };
 use crate::delivery_stream_tags::{create_tagged, list_tags, listed, owned};
 
-/// `TagKey`'s `@pattern` as a constraint clause quotes it, wherever that clause stands: the
-/// expression the model spells, look-ahead and anchors included (see the
-/// `reserved_prefix_pattern_report` suite for the rule, and `refusal_messages` for the
-/// patterns whose anchoring IS normalised away, including the look-ahead one whose end
-/// anchor stands behind a run of any character).
+/// `TagKey`'s `@pattern` as a clause about a NAMED member quotes it: the expression the
+/// model spells, look-ahead and anchors included (see the `reserved_prefix_pattern_report`
+/// suite for the rule, and `refusal_messages` for the patterns whose anchoring IS normalised
+/// away, including the look-ahead one whose end anchor stands behind a run of any
+/// character).
 const REPORTED_TAG_KEY_PATTERN: &str = r"^(?!aws:)[\p{L}\p{Z}\p{N}_.:\/=+\-@%]*$";
+
+/// The same expression as the constraint SET of a list's ELEMENT quotes it: the clause the
+/// look-ahead states is no part of what the set says the list admits, so the set quotes the
+/// expression's character description alone (`reserved_prefix_pattern_report` owns that
+/// rule). Which keys are REFUSED is the same either way.
+const ELEMENT_SET_TAG_KEY_PATTERN: &str = r"^[\p{L}\p{Z}\p{N}_.:\/=+\-@%]*$";
 
 /// The requirement clause `TagKey`'s pattern states, worded by the suite
 /// that owns this service's `@pattern` clause (`crate::refusal_messages::must_match`), so
@@ -79,7 +86,7 @@ pub(crate) fn pattern_refusal(member: &str) -> String {
 /// The message a refusal of a tag key submitted as an ELEMENT of `member` states: the
 /// list member, and the whole constraint set its elements carry (`TagKey` is
 /// `@length(1..128)` as well as patterned), because an element has no member name of its
-/// own to report one constraint at.
+/// own to report one constraint at — with the expression quoted as such a set quotes it.
 ///
 /// `pub(crate)` beside [`pattern_refusal`], for the same reason.
 pub(crate) fn element_refusal(member: &str) -> String {
@@ -87,7 +94,7 @@ pub(crate) fn element_refusal(member: &str) -> String {
         "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
          Member must satisfy constraint: [Member must have length less than or equal to \
          128, Member must have length greater than or equal to 1, {}]",
-        must_match_tag_key_pattern()
+        crate::refusal_messages::must_match(ELEMENT_SET_TAG_KEY_PATTERN)
     )
 }
 

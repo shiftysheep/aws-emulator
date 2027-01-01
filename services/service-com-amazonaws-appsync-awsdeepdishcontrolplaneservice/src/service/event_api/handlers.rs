@@ -238,6 +238,17 @@ fn evaluate_in(
     if let Err(error) = install_runtime_globals(ctx) {
         return HandlerRun::Failed(error);
     }
+    // The runtime's own `JSON.parse`, which answers text that is not a JSON document rather
+    // than raising over it
+    // (`crate::ops::evaluate_code::appsync_js::JSON_PARSE_SOURCE`) — one runtime, so a handler
+    // reads the same parse a resolver does. Installed before any of the handler's own code is
+    // compiled, like the globals beside it.
+    if let Err(caught) = ctx
+        .eval::<Value<'_>, _>(crate::ops::evaluate_code::appsync_js::JSON_PARSE_SOURCE)
+        .catch(ctx)
+    {
+        return HandlerRun::Failed(format!("the handler JSON did not install: {caught}"));
+    }
     // The runtime's own value-to-text conversion, which the code the read of it made hands every
     // interpolated value to ([`crate::state::INTERPOLATION_SOURCE`]), installed before any of the
     // handler's own code is compiled like the globals beside it.

@@ -672,7 +672,7 @@ fn refusal_rows() -> Vec<RefusalRow> {
                 p("DiskContainer.Format", "OVA"),
                 p("DiskContainer.Url", "s3://disk-images/appliance.ova"),
             ],
-            "InvalidParameterValue",
+            "InvalidParameter",
         ),
         (
             "VHDX, the other format only a whole-machine import takes",
@@ -680,7 +680,7 @@ fn refusal_rows() -> Vec<RefusalRow> {
                 p("DiskContainer.Format", "VHDX"),
                 p("DiskContainer.Url", "s3://disk-images/appliance.vhdx"),
             ],
-            "InvalidParameterValue",
+            "InvalidParameter",
         ),
         (
             "a format of no VM disk image at all",
@@ -688,7 +688,7 @@ fn refusal_rows() -> Vec<RefusalRow> {
                 p("DiskContainer.Format", "qcow2"),
                 p("DiskContainer.Url", "s3://disk-images/appliance.qcow2"),
             ],
-            "InvalidParameterValue",
+            "InvalidParameter",
         ),
         (
             "a KMS key without encryption",
@@ -860,7 +860,7 @@ async fn a_dry_run_import_reports_what_would_have_happened_and_writes_nothing() 
                 p("DryRun", "true"),
             ],
             400,
-            "InvalidParameterValue",
+            "InvalidParameter",
         ),
         (
             "a request that would have been refused for naming no disk",

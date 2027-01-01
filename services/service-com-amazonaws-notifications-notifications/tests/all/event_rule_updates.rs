@@ -16,11 +16,11 @@
 //! set widens, narrows, moves to a disjoint set or only changes order, whether a
 //! Region is named twice, whether the pattern is a real pattern or the empty
 //! string, and whether the request asks for anything the rule does not already
-//! say. The catalogs the rows draw from are the model's own constraints
-//! (`Region`'s `@length(2..25)` and `@pattern`, `EventRuleEventPattern`'s
-//! `@length(0..4096)`) and this service's own modelled value set
-//! (`EVENT_RULE_STATUS_VALUES`) and bound (`MAX_REGIONS_PER_EVENT_RULE`), so a
-//! model change moves the test with it.
+//! say. The catalogs the rows draw from are the one catalog of Regions that exist
+//! (`state::REGION_CATALOG`), the model's own constraints
+//! (`EventRuleEventPattern`'s `@length(0..4096)`) and this service's own modelled
+//! value set (`EVENT_RULE_STATUS_VALUES`) and bound
+//! (`MAX_REGIONS_PER_EVENT_RULE`), so a model change moves the test with it.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -30,7 +30,7 @@ use service_com_amazonaws_notifications_notifications::ops::types::EVENT_RULE_ST
 use service_com_amazonaws_notifications_notifications::state::{
     EVENT_RULE_REASON_ACTIVE, EVENT_RULE_REASON_UPDATING, EVENT_RULE_RESOURCE_LABEL,
     EVENT_RULE_STATUS_ACTIVE, EVENT_RULE_STATUS_UPDATING, EVENT_RULE_TRANSITION_SPAN,
-    MAX_REGIONS_PER_EVENT_RULE,
+    MAX_REGIONS_PER_EVENT_RULE, REGION_CATALOG,
 };
 
 // The HTTP harness this suite drives the service through, shared with every
@@ -46,19 +46,21 @@ use crate::harness::{
 const PAST_THE_TRANSITION: Duration =
     EVENT_RULE_TRANSITION_SPAN.saturating_add(Duration::from_millis(400));
 
-/// Regions the rows draw from. Catalog source: the `Region` shape the model
-/// declares for the members of `Regions` — `@length(2..25)` and
-/// `@pattern("^([a-z]{1,4})-([a-z]{1,15}-)+([0-9])$")` — so the rows differ in
+/// Regions the rows draw from. Catalog source: `state::REGION_CATALOG`, the one
+/// catalog of Regions that EXIST a `regions` entry is held to — every one of them
+/// also satisfying the `Region` shape the model declares for the members of
+/// `Regions` (`@length(2..25)`,
+/// `@pattern("^([a-z]{1,4})-([a-z]{1,15}-)+([0-9])$")`) — so the rows differ in
 /// prefix length, middle-segment length, segment count and total length, and
 /// include Regions no issue cited.
 const COMMONPLACE_REGION: &str = "us-east-1";
 const SECOND_REGION: &str = "eu-west-1";
 const LONGER_MIDDLE_SEGMENT: &str = "ap-southeast-2";
 const FOUR_SEGMENTS: &str = "us-gov-east-1";
-/// The shortest Region the pattern and the `@length` floor admit.
-const SHORTEST_REGION: &str = "a-b-1";
-/// The longest Region the `@length(..25)` ceiling admits, at 25 characters.
-const LONGEST_REGION: &str = "abcd-efghijklmnop-opqrs-1";
+/// The shortest Region code the catalog holds, at 9 characters.
+const SHORTEST_REGION: &str = "sa-east-1";
+/// The longest Region code the catalog holds, at 15 characters.
+const LONGEST_REGION: &str = "us-isof-south-1";
 /// A Region the rule is never created with, so an update naming it always moves
 /// the rule to a Region it did not cover.
 const UNUSED_REGION: &str = "ca-central-1";
@@ -85,18 +87,25 @@ fn base_regions() -> Vec<String> {
     vec![COMMONPLACE_REGION.to_string(), SECOND_REGION.to_string()]
 }
 
-/// `count` distinct Regions, every one satisfying the modelled `Region` pattern
-/// `^([a-z]{1,4})-([a-z]{1,15}-)+([0-9])$` and both of its `@length` bounds: a
-/// two-letter prefix walked through the alphabet, so the only thing that differs
-/// between the bound rows is HOW MANY Regions the list names.
+/// `count` Regions drawn from `state::REGION_CATALOG`, cycling once the catalog
+/// is exhausted: every entry is a Region that EXISTS, so the only thing that
+/// differs between the bound rows is HOW MANY Regions the list names.
 fn many_regions(count: usize) -> Vec<String> {
     (0..count)
-        .map(|index| {
-            let first = (b'a' + (index / 26) as u8) as char;
-            let second = (b'a' + (index % 26) as u8) as char;
-            format!("{first}{second}-region-1")
-        })
+        .map(|index| REGION_CATALOG[index % REGION_CATALOG.len()].to_string())
         .collect()
+}
+
+/// `regions` without repeats, in the order they were first named — the Regions a
+/// rule covers out of the list a request asked for.
+fn distinct(regions: &[String]) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::with_capacity(regions.len());
+    for region in regions {
+        if !seen.contains(region) {
+            seen.push(region.clone());
+        }
+    }
+    seen
 }
 
 /// One row of the update table.
@@ -147,7 +156,7 @@ fn cases() -> Vec<UpdateCase> {
             changes_the_rule: true,
         },
         UpdateCase {
-            case: "a disjoint Region set, at both bounds the Region constraints admit",
+            case: "a disjoint Region set, at the shortest and longest codes the catalog holds",
             regions: Some(vec![
                 SHORTEST_REGION.to_string(),
                 LONGEST_REGION.to_string(),
@@ -572,14 +581,18 @@ async fn an_update_is_served_at_the_region_bound_and_refused_past_it() {
 
         let (_, fetched) = get_event_rule(&emulator, &arn).await;
         if expected_status == 200 {
+            // The Regions the rule now covers: the ones the update named, each
+            // once, since a list past the catalog's size names a Region twice
+            // and the status map is keyed by Region.
+            let covered = distinct(&regions);
             assert_eq!(
                 fetched["regions"],
-                json!(regions),
+                json!(covered),
                 "case {label:?}: a served update covers every Region it named, got {fetched:?}"
             );
             assert_eq!(
                 status_map(label, &fetched).len(),
-                count,
+                covered.len(),
                 "case {label:?}: one status summary per Region, got {fetched:?}"
             );
         } else {
@@ -599,4 +612,97 @@ async fn an_update_is_served_at_the_region_bound_and_refused_past_it() {
             );
         }
     }
+}
+
+/// RULE: a Region that satisfies the modelled `Region` shape but names no Region at all
+/// cannot send events to an EventRule, so an update naming one is refused with the modelled
+/// `ValidationException` (HTTP 400) — `reason` `fieldValidationFailed`, a `fieldList` entry
+/// naming `regions` and carrying the offending codes, and a message naming those codes and
+/// the partition — before the rule it names is resolved, and the stored rule is left exactly
+/// as it was.
+#[tokio::test]
+async fn an_update_naming_a_region_outside_the_partition_is_refused() {
+    let emulator = Emulator::new();
+    let (_, arn) = create_base_rule(&emulator).await;
+
+    // Rows differ in HOW a code fails to name a Region, and in how many of them offend among
+    // Regions the catalog does hold. Catalog source: `state::REGION_CATALOG`, which holds
+    // none of the offending codes.
+    let rows: &[(&str, &[&str], &[&str])] = &[
+        (
+            "a plausible index no Region carries",
+            &["us-east-9"],
+            &["us-east-9"],
+        ),
+        (
+            "a geography no Region uses",
+            &["zz-nowhere-1"],
+            &["zz-nowhere-1"],
+        ),
+        (
+            "one offending code among Regions the catalog holds",
+            &[COMMONPLACE_REGION, "zz-nowhere-1"],
+            &["zz-nowhere-1"],
+        ),
+        (
+            "two offending codes",
+            &["us-east-9", "abcd-efghijklmnopqrs-tu-1"],
+            &["us-east-9", "abcd-efghijklmnopqrs-tu-1"],
+        ),
+    ];
+
+    for (case, regions, offending) in rows {
+        let asked_for: Vec<String> = regions.iter().map(|region| (*region).to_string()).collect();
+        let (status, refused) = update_event_rule(&emulator, &arn, Some(&asked_for), None).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the modelled 400, got {status} {refused:?}"
+        );
+        assert!(
+            error_code(&refused).contains("ValidationException"),
+            "case {case:?}: that refusal is a ValidationException, got {refused:?}"
+        );
+        let listed = offending.join(", ");
+        let expected = format!("Regions '[{listed}]' are not supported in the aws partition");
+        assert_eq!(
+            refused["message"].as_str(),
+            Some(expected.as_str()),
+            "case {case:?}: expected {expected:?}, got {refused:?}"
+        );
+        assert_eq!(
+            refused["reason"].as_str(),
+            Some("fieldValidationFailed"),
+            "case {case:?}: the refusal states the reason, got {refused:?}"
+        );
+        assert_eq!(
+            refused["fieldList"][0]["name"].as_str(),
+            Some("regions"),
+            "case {case:?}: the fieldList names the member, got {refused:?}"
+        );
+        let (_, fetched) = get_event_rule(&emulator, &arn).await;
+        assert_eq!(
+            fetched["regions"],
+            json!(base_regions()),
+            "case {case:?}: a refused update leaves the rule as it was, got {fetched:?}"
+        );
+    }
+
+    // The same refusal for a rule arn nothing is stored under: the Region is a fact of the
+    // request, decided ahead of the lookup.
+    let (status, refused) = update_event_rule(
+        &emulator,
+        UNMINTED_EVENT_RULE_ARN,
+        Some(&["us-east-9".to_string()]),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "an offending Region is refused whether or not the rule exists, got {status} {refused:?}"
+    );
+    assert_eq!(
+        refused["message"].as_str(),
+        Some("Regions '[us-east-9]' are not supported in the aws partition"),
+        "that refusal names the Regions rather than the missing rule, got {refused:?}"
+    );
 }

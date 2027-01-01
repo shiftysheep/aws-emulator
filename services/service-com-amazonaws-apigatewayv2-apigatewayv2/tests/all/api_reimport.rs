@@ -633,12 +633,14 @@ async fn a_refused_reimport_leaves_the_api_exactly_as_it_was() {
     assert_eq!(status, 201, "CreateApi must answer 201, got {status} {socket}");
     let socket_id = as_str(&socket, "apiId");
 
-    // A definition whose operation declares no integration: the import warns about it, and
-    // `FailOnWarnings` turns that warning into a refusal.
+    // A definition whose operation declares a method no route key may carry: the import warns
+    // about it, and `FailOnWarnings` turns that warning into a refusal. (An operation
+    // declaring no integration is NOT such a case: it imports a route with no target and
+    // warns about nothing — `api_import_ignored_properties` owns that rule.)
     let warns = json!({
         "openapi": "3.0.1",
         "info": { "title": "no-integration", "version": "1.0" },
-        "paths": { "/items": { "get": { "summary": "list the items" } } }
+        "paths": { "/items": { "trace": { "summary": "trace the items" } } }
     })
     .to_string();
 

@@ -246,6 +246,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The policy this update addresses is the one in the region the request
         // was signed for: an id belonging to another region names no policy here.
         let region = crate::state::request_region(ctx.parts());
+
+        // And, as at create, the one question about this request another service
+        // owns the answer to: the SSM document a schedule's script set names its
+        // hook is run through (`Script$ExecutionHandler`). Systems Manager is
+        // asked for it HERE, before the store is taken, because the answer comes
+        // from a hop out of this handler and the store is not held across one; the
+        // answer is only ACTED on further down, in the place this rule belongs in
+        // — after every rule about the request's own members and before the first
+        // write — so a refused update leaves the stored policy exactly as it was
+        // and the order the refusals are answered in is the order at create.
+        let execution_handler_refusal = crate::state::execution_handler_document_violation(
+            ctx.callback(),
+            &region,
+            input.policy_details.as_ref(),
+        )
+        .await;
+
         let mut store = state.lock();
         let Some(policy) = store.policy_mut(&region, &input.policy_id) else {
             return Err(
@@ -529,6 +546,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
         .violation()
         {
+            return Err(
+                UpdateLifecyclePolicyErrorModeled::InvalidRequestException(refusal).into(),
+            );
+        }
+
+        // And the answer Systems Manager gave above about the document the script
+        // set of a schedule names: a policy whose hook names no document of this
+        // account, names one of another document type than a snapshot hook is run
+        // as, or one declaring no allowed values for the parameter the stages are
+        // passed in, is refused here — before the first write, so the stored
+        // policy keeps the configuration it had rather than one whose hook could
+        // never run.
+        if let Some(refusal) = execution_handler_refusal {
             return Err(
                 UpdateLifecyclePolicyErrorModeled::InvalidRequestException(refusal).into(),
             );

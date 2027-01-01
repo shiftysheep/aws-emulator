@@ -203,6 +203,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         else {
             return Err(provider_not_found(&provider_arn));
         };
+        // "The grant type you name must be one the provider allows… Requesting a grant the
+        // provider does not allow is rejected." Completing a consent session obtains a token
+        // under the consent grant, and the grants a provider allows are what its owning plane
+        // holds RIGHT NOW — a list an update can replace between the start call and this one —
+        // so the grant is checked against the record resolved for this request, as every other
+        // call that obtains a token from a provider checks it. Nothing is written: the session
+        // keeps whatever it held and stays waiting to be bound.
+        if !provider.allows_grant(CONSENT_GRANT) {
+            return Err(validation_exception(
+                crate::state::grant_type_not_allowed_message(
+                    CONSENT_GRANT,
+                    &provider.allowed_grant_types,
+                ),
+                crate::state::GRANT_TYPE_NOT_ALLOWED,
+            ));
+        }
         // Obtained through the store's one mint-expiry-and-hold sequence, so the token this
         // binding vends cannot differ from the one a token request for the same session would
         // mint: it expires after the provider's own cached lifetime, it carries the claims of
@@ -305,6 +321,18 @@ fn session_state_conflict(
         resource_id: Some(session_uri.to_string()),
         resource_type: None,
         reason: crate::state::SESSION_STATE_CONFLICT.to_string(),
+    })
+    .into()
+}
+
+/// A request this operation will not act on, as the modelled 400: the model declares its own
+/// `ValidationException` with a `reason` a client branches on, so a rule the model states but
+/// cannot express as a constraint is refused in that shape rather than through the scaffold
+/// channel.
+fn validation_exception(message: String, reason: &str) -> CompleteOAuthSessionBindingError {
+    CompleteOAuthSessionBindingErrorModeled::ValidationException(ValidationException {
+        message,
+        reason: reason.to_string(),
     })
     .into()
 }

@@ -47,18 +47,70 @@ const ALLOTTED_ID_FIRST_BLOCK: u64 = 0x2c_f1a7 << ALLOTTED_ID_MIXED_BITS;
 /// The ONE statement of the allotment, read by the mint that spends it
 /// ([`ComAmazonawsEc2Amazonec2State::mint_allotted_long_id`]) and by the reader that bounds
 /// what the mint can have spent ([`ComAmazonawsEc2Amazonec2State::allotted_long_identifier_reach`]),
-/// so the two cannot drift apart. The position inside the block is the ordinal MIXED by the
-/// store's shared bijection ([`spread_counter`]), so nothing is read off a clock or a random
-/// source: the same sequence of calls allots the same identifiers. The arithmetic is written
-/// saturating, so a run longer than the space holds answers the top of it rather than wrapping
-/// onto an identifier already allotted.
+/// so the two cannot drift apart. The layout itself is the one every allotted identifier of
+/// this crate takes ([`allotted_identifier`]): nothing is read off a clock or a random source,
+/// so the same sequence of calls allots the same identifiers, and the arithmetic is saturating,
+/// so a run longer than the space holds answers the top of it rather than wrapping onto an
+/// identifier already allotted.
 fn allotted_long_identifier(ordinal: u64) -> u64 {
-    let block = ordinal.saturating_mul(1 << ALLOTTED_ID_MIXED_BITS);
-    let mixed = spread_counter(ordinal) & ((1 << ALLOTTED_ID_MIXED_BITS) - 1);
-    ALLOTTED_ID_FIRST_BLOCK
-        .saturating_add(block)
+    allotted_identifier(ALLOTTED_ID_FIRST_BLOCK, ALLOTTED_ID_MIXED_BITS, ordinal)
+}
+
+/// The identifier the `ordinal`th allotment of an identifier run carries: `first_block`, plus
+/// `ordinal` whole blocks of `mixed_bits` bits each, plus a MIXED position inside that block.
+///
+/// The ONE statement of how this crate ALLOTS an identifier it prints into a fixed-width
+/// hexadecimal field — the long resource-id form ([`allotted_long_identifier`]) and every other
+/// such field this service hands a caller (a reservation id, a private hosted zone id, a
+/// Scheduled Instance's node group, the Dedicated Host offering catalog's ids) — each run
+/// naming the block it starts at and how wide its blocks are. An identifier is allotted and not
+/// COUNTED because a count written out into a field wider than the count prints as a run of
+/// `0`s with the count at its end: digits a reader can count with, derive the neighbouring id
+/// from or guess the next of, and, in a field at least as wide as an account id, a leading run
+/// of zeros that a caller rewriting account numbers out of a response would rewrite the id
+/// along with.
+///
+/// The identifier still CLIMBS once per allotment — each one sits a whole block above the one
+/// before it — so no two allotments of a run can land on one identifier and allotment order is
+/// still identifier order, which is the order the describes of these resources report and page
+/// over. Inside the block the position is the ordinal MIXED by the store's shared bijection
+/// ([`spread_counter`]) with the block's own leading bit set, so every identifier carries
+/// significant digits from that bit down and nothing is read off a clock or a random source:
+/// the same sequence of calls allots the same identifiers. The arithmetic is written
+/// saturating, so a run longer than its space holds answers the top of it rather than wrapping
+/// onto an identifier already allotted.
+///
+/// `mixed_bits` is at least one and leaves room above itself in the field the caller prints
+/// into, the way each run's own constants below are written.
+pub fn allotted_identifier(first_block: u64, mixed_bits: u32, ordinal: u64) -> u64 {
+    let block = 1_u64 << mixed_bits;
+    let leading = block >> 1;
+    let mixed = leading | (spread_counter(ordinal) & leading.saturating_sub(1));
+    first_block
+        .saturating_add(ordinal.saturating_mul(block))
         .saturating_add(mixed)
 }
+
+/// How many of a private hosted zone identifier's low bits are MIXED
+/// ([`ComAmazonawsEc2Amazonec2State::mint_hosted_zone_id`]): twenty-eight, seven of the thirteen
+/// hexadecimal digits such an id prints.
+///
+/// Wide enough that the digits of one zone id say nothing about the next, and narrow enough that
+/// the block above them — the part that climbs once per mint — leaves room for orders of
+/// magnitude more zones than this store's record ceilings admit.
+const HOSTED_ZONE_ID_MIXED_BITS: u32 = 28;
+
+/// The block an account's FIRST private hosted zone id sits in
+/// ([`ComAmazonawsEc2Amazonec2State::mint_hosted_zone_id`]), which is the part of that identifier
+/// above [`HOSTED_ZONE_ID_MIXED_BITS`] — the part that climbs once per mint.
+///
+/// High enough in the thirteen-digit space that a zone id reads as an opaque identifier from its
+/// leading digit down, and far enough below the top of that space that the whole run this mint
+/// can climb stays inside it.
+const FIRST_HOSTED_ZONE_ID_BLOCK: u64 = 0x1a_7c3d << HOSTED_ZONE_ID_MIXED_BITS;
+
+/// How many hexadecimal digits a private hosted zone id carries after its leading `Z`.
+const HOSTED_ZONE_ID_DIGITS: usize = 13;
 
 impl ComAmazonawsEc2Amazonec2State {
     /// Mint the id of the next resource `prefix` names: `prefix`, a hyphen and
@@ -154,6 +206,26 @@ impl ComAmazonawsEc2Amazonec2State {
         identifier <= u128::from(self.allotted_long_identifier_reach())
     }
 
+    /// Whether `identifier` lies INSIDE the run this store's long resource-id mint allots from:
+    /// at or above the block its first allotment sits in, and at or below the top of the run it
+    /// has reached ([`Self::allotted_long_identifier_was_issued`]).
+    ///
+    /// The same question that reader asks with the run's FLOOR added. A value BELOW the run —
+    /// the `0…01` and `0…0f` shapes a hand-written probe reaches for — is one no allotment of
+    /// this mint produced, exactly as a value above the run is: the mint starts high in the
+    /// space and climbs, so the identifiers it can have spent are the ones between. Asked by the
+    /// id readers whose own recorded refusals tell a value the service never issued from a
+    /// resource that is absent in BOTH directions
+    /// ([`ComAmazonawsEc2Amazonec2State::image_identifier_was_never_allotted`]); the readers
+    /// that ask only about the ceiling keep
+    /// [`Self::allotted_long_identifier_was_issued`], which is the conservative direction for a
+    /// kind with no such recording.
+    #[must_use]
+    pub fn allotted_long_identifier_is_in_the_run(&self, identifier: u128) -> bool {
+        identifier >= u128::from(ALLOTTED_ID_FIRST_BLOCK)
+            && self.allotted_long_identifier_was_issued(identifier)
+    }
+
     /// Whether `identifier` is one this store's long resource-id mint ALLOTTED to a resource
     /// — the question "did this service spend this identifier" rather than "could it have".
     ///
@@ -218,15 +290,23 @@ impl ComAmazonawsEc2Amazonec2State {
         format!("{prefix}-{mixed}")
     }
 
-    /// Mint the next hosted zone id a DNS entry names, e.g. `Z0000000000001`.
+    /// Mint the next hosted zone id a DNS entry names, e.g. `Z1A7C3D8F2A0B4`.
     ///
     /// A hosted zone id is an opaque identifier beginning with `Z` (`DnsEntry$HostedZoneId`
-    /// — "The ID of the private hosted zone"), so it takes that form over the store's own
-    /// monotonic counter, the source [`Self::next_id`] draws on: unique within a run, the
-    /// same across runs, and never read off a clock or a random source.
+    /// — "The ID of the private hosted zone"), so it takes that form over an identifier
+    /// ALLOTTED out of the thirteen-digit space ([`allotted_identifier`], the layout every
+    /// allotted identifier of this crate takes) rather than out of the store's own counter
+    /// written as a number: unique within a run, the same across runs, never read off a clock
+    /// or a random source, and carrying no run of `0`s a reader could count with or mistake
+    /// for another value.
     pub fn mint_hosted_zone_id(&mut self) -> String {
         self.id_counter = self.id_counter.saturating_add(1);
-        format!("Z{:013X}", self.id_counter)
+        let identifier = allotted_identifier(
+            FIRST_HOSTED_ZONE_ID_BLOCK,
+            HOSTED_ZONE_ID_MIXED_BITS,
+            self.id_counter,
+        );
+        format!("Z{identifier:0width$X}", width = HOSTED_ZONE_ID_DIGITS)
     }
 
     /// Mint an Amazon-provided IPv6 CIDR block with the `/56` prefix length
@@ -2649,7 +2729,9 @@ impl SecurityGroupRuleAtom {
     ///
     /// For ICMP the port range is a type and a code rather than ports — "this is the ICMP
     /// type" (`IpPermission$FromPort`) and "this is the ICMP code" (`$ToPort`) — and a rule
-    /// on a protocol that carries no port range is described without one.
+    /// on a protocol that carries no port range is described without one. A protocol the model
+    /// gives no name for ("or number (see Protocol Numbers)", `$IpProtocol`) is described by its
+    /// number under the label `protocol:`, where a named one is described by the name alone.
     pub fn descriptor(&self) -> String {
         let peer = match &self.source {
             SecurityGroupRuleSource::Ipv4(cidr) | SecurityGroupRuleSource::Ipv6(cidr) => cidr,
@@ -2657,10 +2739,14 @@ impl SecurityGroupRuleAtom {
             SecurityGroupRuleSource::ReferencedGroup(named) => named,
         };
         // "To specify all protocols, use -1" (`$IpProtocol`): the rule is on every protocol,
-        // which is what it is described as. A protocol NAME is the word for the protocol and
-        // a protocol NUMBER is the number itself.
+        // which is what it is described as. A protocol NAME is the word for the protocol,
+        // upper-cased; a protocol the model gives no name for is described by its NUMBER,
+        // labelled `protocol:` — the label is what tells a reader that the token is a protocol
+        // number and not one of the rule's other numbers.
         let protocol = if self.ip_protocol == ALL_IP_PROTOCOLS {
             "ALL".to_string()
+        } else if self.ip_protocol.parse::<i32>().is_ok() {
+            format!("protocol: {}", self.ip_protocol)
         } else {
             self.ip_protocol.to_ascii_uppercase()
         };

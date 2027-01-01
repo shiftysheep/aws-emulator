@@ -131,7 +131,7 @@ use crate::state::{
     MAX_RESOURCE_IDS, OWNER_SELF, associated_public_ssm_parameter_names,
     aws_account_id_is_well_formed,
     decode_page_token, dry_run_operation, encode_page_token, filter_value_matches,
-    image_id_is_well_formed, image_is_deprecated, image_is_visible, invalid_ami_id_malformed,
+    image_id_decodes_as_one, image_is_deprecated, image_is_visible, invalid_ami_id_malformed,
     invalid_ami_id_not_found, invalid_pagination_token_for, invalid_parameter_value,
     invalid_user_id_malformed, require_service_state,
 };
@@ -314,14 +314,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The image IDs" (`DescribeImagesRequest$ImageIds`): an id that is not an image
         // id at all is malformed, a well-formed one this account DEREGISTERED selects no
         // image, and a well-formed one the account can see no image for and never had does
-        // not exist — none of the three is an absent row. A LONG-form id whose identifier
-        // names another of this service's resources is in the FIRST class, not the last:
-        // EC2's long id form is an identifier the service decodes before it looks anything up,
-        // so a value that decodes to something which is no AMI is no AMI id
-        // (`image_id_identifies_another_resource`) — the same answer this operation already
-        // gives a value in another resource's printed prefix.
+        // not exist — none of the three is an absent row. A LONG-form id EC2's own decode
+        // cannot resolve is in the FIRST class, not the last: EC2's long id form is an
+        // identifier the service decodes before it looks anything up, so a value whose
+        // identifier no mint of this service could have allotted names no AMI it could ever
+        // have held, and a value that decodes to something which is no AMI is no AMI id — the
+        // first of those is this operation's own reading of an AMI id
+        // (`image_id_decodes_as_one`, the strict one its recorded refusal of a hand-written
+        // long-form id carries) and the second the clause beside it. The retired SHORT form
+        // carries no identifier to decode, so a short-form id naming nothing is still reported
+        // absent.
         for image_id in requested_ids {
-            if !image_id_is_well_formed(image_id)
+            if !image_id_decodes_as_one(&store, image_id)
                 || store.image_id_identifies_another_resource(image_id)
             {
                 return Err(invalid_ami_id_malformed(image_id));
@@ -467,13 +471,21 @@ fn owner_matches(image: &Image, term: &str, account: &str) -> bool {
     image.owner_id.as_deref() == Some(term)
 }
 
-/// May the user `term` names launch `image`?
+/// May the user `term` names launch `image` through an EXPLICIT launch permission?
 ///
-/// "all (public AMIs)" selects the images with public launch permissions. For an account —
-/// `self` being the calling one — it is the owner's own implicit permission or an explicit
-/// grant `ModifyImageAttribute` recorded for that account, read through the crate's one answer
-/// to that question (`ComAmazonawsEc2Amazonec2State::image_is_launchable_by`), so the
+/// "Scopes the images by users with explicit launch permissions. […] If you specify `self` or
+/// your own Amazon Web Services account ID, AMIs shared with your account are returned"
+/// (`DescribeImagesRequest$ExecutableUsers`): "all (public AMIs)" selects the images with public
+/// launch permissions, and an ACCOUNT — `self` being the calling one — selects the images that
+/// account holds a grant `ModifyImageAttribute` recorded for, read through the crate's one
+/// reading of that question (`ComAmazonawsEc2Amazonec2State::image_is_shared_with`), so this
 /// narrowing and the launch permissions `DescribeImageAttribute` reports cannot disagree.
+///
+/// The OWNER's implicit permission is NOT one of them: an owner may launch its own AMI
+/// (`ComAmazonawsEc2Amazonec2State::image_is_launchable_by`, the reading a launch takes), but an
+/// own image nothing was granted on carries no explicit permission for this scope to select it
+/// by — it appears once a grant for the account exists and is gone again once that grant is
+/// removed.
 fn executable_by_matches(
     store: &ComAmazonawsEc2Amazonec2State,
     image: &Image,
@@ -484,7 +496,7 @@ fn executable_by_matches(
         return image.public.unwrap_or(false);
     }
     let user = if term == OWNER_SELF { account } else { term };
-    store.image_is_launchable_by(image, user)
+    store.image_is_shared_with(image, user)
 }
 
 /// The filter names this operation documents, from `DescribeImagesRequest$Filters`:

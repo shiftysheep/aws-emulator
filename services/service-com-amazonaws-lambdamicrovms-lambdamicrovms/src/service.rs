@@ -62,6 +62,10 @@
 /// and whichever layer rendered it.
 pub mod error_type_locator;
 
+/// The modelled constraints a MAP member's KEY shape declares, which the request boundary
+/// never reaches, applied by the operations whose inputs carry one of those maps.
+pub mod map_key_constraints;
+
 /// How this service STATES a constraint refusal whose clause is about a COLLECTION: where an
 /// element's broken constraint is reported, and which value that clause quotes.
 pub mod stated_refusals;

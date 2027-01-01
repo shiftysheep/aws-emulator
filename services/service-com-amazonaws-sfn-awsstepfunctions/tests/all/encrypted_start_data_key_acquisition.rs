@@ -191,14 +191,14 @@ fn rows() -> Vec<Row> {
             trust: |_machine| trust(None),
             role_policy: data_key_policy,
             key_statements: |_role| vec![deny_mint("*")],
-            expected: Expected::KeyRefused("with an explicit deny in a resource-based policy."),
+            expected: Expected::KeyRefused("with an explicit deny in a resource-based policy"),
         },
         Row {
             case: "a key policy denying the execution role the mint",
             trust: |_machine| trust(None),
             role_policy: data_key_policy,
             key_statements: |role| vec![deny_mint(role)],
-            expected: Expected::KeyRefused("with an explicit deny in a resource-based policy."),
+            expected: Expected::KeyRefused("with an explicit deny in a resource-based policy"),
         },
         Row {
             // The key policy delegates to the account, so the document the role is

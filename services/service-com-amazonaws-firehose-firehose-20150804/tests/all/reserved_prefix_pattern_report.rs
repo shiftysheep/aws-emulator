@@ -3,12 +3,13 @@
 //! The EXPRESSION a constraint report quotes for a member whose `@pattern` opens with a
 //! negative look-ahead, over the `awsJson1_1` wire.
 //!
-//! The rule under test: a clause about a member whose `@pattern` opens with a negative
+//! The rule under test: a clause about a NAMED member whose `@pattern` opens with a negative
 //! look-ahead quotes the expression the model spells for it, look-around and anchors
 //! included — a look-around is positioned by the anchor it stands behind, so an expression
-//! without it describes another language than the constraint enforces. That holds wherever
-//! the clause stands: about a NAMED member, and inside the constraint SET a list's ELEMENT
-//! is stated by.
+//! without it describes another language than the constraint enforces. The constraint SET a
+//! list's ELEMENT is stated by says what the list ADMITS rather than which clause one value
+//! failed, so there the expression is quoted WITHOUT the look-around's clause: the namespace
+//! it excludes is still enforced, it is simply no part of what the set states.
 //!
 //! `TagKey` (`smithy_query(query="shape", shape="TagKey")`:
 //! `^(?!aws:)[\p{L}\p{Z}\p{N}_.:\/=+\-@%]*$`) is the one shape of this service whose
@@ -34,9 +35,13 @@ use crate::delivery_stream_tags::{create_tagged, owned};
 // both suites state one constraint in one sentence.
 use crate::refusal_messages::must_match;
 
-/// `TagKey`'s expression as a clause quotes it, wherever that clause stands: the model's
-/// own text.
+/// `TagKey`'s expression as a clause about a NAMED member quotes it: the model's own text.
 const SPELLED: &str = r"^(?!aws:)[\p{L}\p{Z}\p{N}_.:\/=+\-@%]*$";
+
+/// The same expression as the constraint SET of a list's ELEMENT quotes it: the look-ahead's
+/// clause left out, and the rest of the expression — anchors included — as the model spells
+/// it.
+const IN_AN_ELEMENT_SET: &str = r"^[\p{L}\p{Z}\p{N}_.:\/=+\-@%]*$";
 
 /// A tag key the constraint does not admit, one way per row.
 struct KeyCase {
@@ -94,22 +99,22 @@ struct Request {
 }
 
 #[tokio::test]
-async fn every_clause_quotes_the_expression_the_model_spells(
-) {
+async fn every_clause_quotes_the_expression_its_kind_of_clause_states() {
     let emulator = Emulator::new();
     create_tagged(&emulator, "quoted-pattern", &owned(&[("env", "prod")])).await;
 
     for case_row in keys_outside_the_constraint() {
         let key = case_row.key.as_str();
         // Every member that takes a tag key, as a list ELEMENT and as a NAMED member: the
-        // quoted expression is the SHAPE's, so neither the member nor the kind of clause
-        // changes which expression is quoted.
+        // quoted expression is the SHAPE's, so the member it was submitted at does not
+        // change which expression is quoted — only whether the clause is a set about what
+        // the list admits does.
         let mut requests: Vec<Request> = vec![
             Request {
                 operation: "UntagDeliveryStream",
                 body: json!({ "DeliveryStreamName": "quoted-pattern", "TagKeys": [key] }),
                 quotes_the_expression: true,
-                quoted_as: SPELLED,
+                quoted_as: IN_AN_ELEMENT_SET,
             },
             Request {
                 operation: "TagDeliveryStream",
@@ -152,27 +157,28 @@ async fn every_clause_quotes_the_expression_the_model_spells(
 }
 
 /// RULE, as the WHOLE sentence a client reads: the constraint set a list element is stated
-/// by quotes the modelled expression, look-ahead included — so the language the refusal
-/// advertises is the one the operation enforces, and a key the quoted expression admits is
-/// never refused by it.
+/// by quotes the modelled expression WITHOUT the clause its look-ahead states — the set
+/// describes the characters the list's elements may be written with, and the namespace the
+/// look-ahead excludes is enforced rather than advertised there.
 ///
 /// The rows differ along the way the element breaks the element shape's constraints: a
 /// character the class leaves out, the reserved prefix the look-ahead excludes, and a length
 /// past the bound — every one of which is stated by the same set.
 #[tokio::test]
-async fn the_element_set_sentence_quotes_the_modelled_expression() {
+async fn the_element_set_sentence_states_the_character_description() {
     let emulator = Emulator::new();
     create_tagged(&emulator, "element-set-sentence", &owned(&[("env", "prod")])).await;
 
     // The sentence as AWS words it for this refusal class, spelled out here in full rather
     // than built from the code under test: the count, the list member the element was
-    // submitted at, and `TagKey`'s whole constraint set — its `@length` bounds and the
-    // `@pattern` the model spells (`smithy_query(query="shape", shape="TagKey")`).
+    // submitted at, and `TagKey`'s whole constraint set — its `@length` bounds
+    // (`smithy_query(query="shape", shape="TagKey")`) and the character description of its
+    // `@pattern`, the look-ahead's clause left out.
     let expected = "1 validation error detected: Value at 'tagKeys' failed to satisfy \
                     constraint: Member must satisfy constraint: [Member must have length \
                     less than or equal to 128, Member must have length greater than or \
                     equal to 1, Member must satisfy regular expression pattern: \
-                    ^(?!aws:)[\\p{L}\\p{Z}\\p{N}_.:\\/=+\\-@%]*$]";
+                    ^[\\p{L}\\p{Z}\\p{N}_.:\\/=+\\-@%]*$]";
 
     for (case, key) in [
         ("a character the class leaves out", "bad*key".to_string()),

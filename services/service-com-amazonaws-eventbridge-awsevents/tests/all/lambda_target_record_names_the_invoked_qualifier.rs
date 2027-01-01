@@ -254,18 +254,66 @@ async fn function_arn(emulator: &Emulator, case: &str, name: &str) -> String {
         .to_string()
 }
 
+/// `UpdateFunctionConfiguration` describing `name`, and the wait for the update it makes to
+/// settle — which is what gives a following `PublishVersion` a snapshot of its own to freeze.
+///
+/// "Lambda doesn't publish a version if the function's configuration and code haven't changed
+/// since the last version", and what that rule compares is the FUNCTION's own code and
+/// configuration: a description the publish REQUEST states overrides only the description of a
+/// version that call publishes. "During this time, you can't modify the function", so the
+/// settle is waited for on the function's own report rather than slept through.
+async fn describe_function(emulator: &Emulator, case: &str, name: &str, description: &str) {
+    /// How long the wait may take before it gives up — generous, because only the CONDITION
+    /// matters.
+    const SETTLE_DEADLINE: Duration = Duration::from_secs(120);
+
+    let uri = format!("{FUNCTIONS_URI}/{name}/configuration");
+    let giving_up = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let (status, _headers, reported) = emulator.lambda("GET", &uri, &[]).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 reading the configuration of {name:?}, got \
+             {status} ({reported})"
+        );
+        if reported["State"].as_str() == Some("Active")
+            && reported["LastUpdateStatus"].as_str() != Some("InProgress")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < giving_up,
+            "case {case:?}: AWS Lambda never reported {name:?} modifiable, last ({reported})"
+        );
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+    let (status, _headers, described) = emulator
+        .lambda(
+            "PUT",
+            &uri,
+            &serde_json::to_vec(&json!({ "Description": description }))
+                .expect("the update body serializes"),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from UpdateFunctionConfiguration, got {status} \
+         ({described})"
+    );
+}
+
 /// `PublishVersion` on `name`, answering the version it published.
 ///
-/// Each call states its own description, because "Lambda doesn't publish a version if the
-/// function's configuration and code haven't changed since the last version": a second publish
-/// of an unchanged function would answer the version already held.
-async fn publish_version(emulator: &Emulator, case: &str, name: &str, description: &str) -> String {
+/// The description a version carries is put on the FUNCTION first ([`describe_function`]),
+/// because "Lambda doesn't publish a version if the function's configuration and code haven't
+/// changed since the last version": a second publish of an unchanged function answers the
+/// version already held, whatever the request's own description says.
+async fn publish_version(emulator: &Emulator, case: &str, name: &str) -> String {
     let (status, _headers, published) = emulator
         .lambda(
             "POST",
             &format!("{FUNCTIONS_URI}/{name}/versions"),
-            &serde_json::to_vec(&json!({ "Description": description }))
-                .expect("the publish body serializes"),
+            &[],
         )
         .await;
     assert_eq!(
@@ -497,13 +545,9 @@ async fn an_eventbridge_lambda_targets_destination_record_names_the_invoked_qual
         // Every row publishes at least one version, so the unqualified row pins that the record
         // names the UNPUBLISHED version rather than the newest published one.
         for version in 1..=row.addressed.published_versions() {
-            let published = publish_version(
-                &emulator,
-                case,
-                &function_name,
-                &format!("revision {version}"),
-            )
-            .await;
+            describe_function(&emulator, case, &function_name, &format!("revision {version}"))
+                .await;
+            let published = publish_version(&emulator, case, &function_name).await;
             assert_eq!(
                 published,
                 version.to_string(),

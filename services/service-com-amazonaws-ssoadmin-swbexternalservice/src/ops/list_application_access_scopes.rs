@@ -207,15 +207,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // nothing and is refused rather than silently resuming somewhere else, which
         // would end a caller's enumeration early.
         let scope = crate::state::cursor_access_scopes(&input.application_arn);
-        let after =
-            crate::state::cursor_after(&scope, input.next_token.as_deref()).map_err(|message| {
-                ListApplicationAccessScopesErrorModeled::ValidationException(ValidationException {
-                    message: Some(message.to_string()),
-                    // The model's `ValidationExceptionReason` enum carries only KMS key
-                    // states, none of which this refusal is.
-                    reason: None,
-                })
-            })?;
 
         let ordered: Vec<(String, ScopeDetails)> = {
             let region = crate::state::request_region(ctx.parts());
@@ -254,6 +245,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The limit passed is already bounded at `MAX_ACCESS_SCOPES_PER_PAGE` by the
         // refusal above, and clamped again here, so the page cannot exceed the ten
         // entries `Scopes` admits even if that refusal were ever removed.
+        // The cursor is read only once the enumeration it belongs to is known to be SERVED:
+        // a `NextToken` is a position WITHIN this enumeration, so the resolution above is
+        // what answers a request whose application is absent, whatever the token says, and a
+        // caller that re-mints its cursor still learns why it was refused.
+        let after =
+            crate::state::cursor_after(&scope, input.next_token.as_deref()).map_err(|message| {
+                ListApplicationAccessScopesErrorModeled::ValidationException(ValidationException {
+                    message: Some(message.to_string()),
+                    // The model's `ValidationExceptionReason` enum carries only KMS key
+                    // states, none of which this refusal is.
+                    reason: None,
+                })
+            })?;
+
         let (scopes, next_token) = crate::state::page(
             &scope,
             ordered,

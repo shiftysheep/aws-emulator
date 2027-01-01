@@ -25,12 +25,9 @@ use crate::places_catalog::{
     PRICING_BUCKET_HEADER, VALIDATION_EXCEPTION,
 };
 
-/// The pricing tier Suggest's responses are charged in: the type-ahead operation
-/// is priced on its own, apart from the tier the catalog-search operations share.
-const PRICING_BUCKET_LABEL: &str = "Label";
-
-/// The tier the catalog-search operations are charged in, which Suggest is NOT:
-/// the header differs between operations exactly where their pricing does.
+/// The pricing tier Suggest's responses are charged in: the core tier every query
+/// answered from the core fields alone falls in, catalog search and type-ahead
+/// alike.
 const PRICING_BUCKET_CORE: &str = "Core";
 
 /// Suggest's route (`POST /v2/suggest`, this crate's `OPERATIONS.md`).
@@ -1053,8 +1050,8 @@ async fn suggest_changes_nothing_a_later_caller_sees() {
 
 /// Every success carries the `@required` `PricingBucket`, and `IntendedUse` models
 /// only `SingleUse` ("currently, Suggest does not support storage of results"), so
-/// every call is charged in the same tier: Suggest's OWN tier, which is not the one
-/// the catalog-search operations report.
+/// every call is charged in the same tier: the core tier every query answered from
+/// the core fields alone falls in.
 #[tokio::test]
 async fn suggest_reports_the_pricing_bucket_every_response_requires() {
     let emulator = Emulator::new();
@@ -1074,14 +1071,9 @@ async fn suggest_reports_the_pricing_bucket_every_response_requires() {
         // (`@httpHeader(x-amz-geo-pricing-bucket)`), not to the body.
         assert_eq!(
             call.header(PRICING_BUCKET_HEADER),
-            PRICING_BUCKET_LABEL,
-            "case {case}: expected Suggest's own pricing tier, got {:?}",
-            call.header(PRICING_BUCKET_HEADER)
-        );
-        assert_ne!(
-            call.header(PRICING_BUCKET_HEADER),
             PRICING_BUCKET_CORE,
-            "case {case}: Suggest is not charged in the catalog-search tier"
+            "case {case}: expected the core pricing tier, got {:?}",
+            call.header(PRICING_BUCKET_HEADER)
         );
     }
 }

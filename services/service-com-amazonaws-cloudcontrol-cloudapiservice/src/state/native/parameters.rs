@@ -368,6 +368,8 @@ fn accepted_name(identifier: &str) -> Result<&str, NativeRefusal> {
         Some(
             ssm::NameRejection::Pattern(why)
             | ssm::NameRejection::Malformed(why)
+            | ssm::NameRejection::Reserved(why)
+            | ssm::NameRejection::Denied(why)
             | ssm::NameRejection::Depth(why),
         ) => Err(NativeRefusal::Rejected(why)),
         None => Ok(name),

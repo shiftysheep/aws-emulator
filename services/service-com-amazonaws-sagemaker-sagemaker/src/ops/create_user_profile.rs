@@ -302,10 +302,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 name: input.user_profile_name,
                 single_sign_on_user_identifier: input.single_sign_on_user_identifier,
                 single_sign_on_user_value: input.single_sign_on_user_value,
-                // The settings the create carried, stored exactly as they arrived and absent
-                // where the request named none ([`crate::state::stored_user_profile_settings`]),
-                // so a reader reports what the profile was given rather than a collection
-                // nobody asked for.
+                // The settings the create carried, with the member SageMaker resolves for a
+                // profile filled in and the collection absent where the request named none
+                // ([`crate::state::stored_user_profile_settings`]), so a reader reports what
+                // the profile carries rather than a collection nobody asked for.
                 user_settings: crate::state::stored_user_profile_settings(input.user_settings),
                 home_efs_file_system_uid,
                 tags: input.tags.unwrap_or_default(),

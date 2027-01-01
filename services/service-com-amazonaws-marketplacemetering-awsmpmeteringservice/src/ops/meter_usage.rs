@@ -375,12 +375,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let mut state = state.lock();
 
-        // The buyer's credentials sign this call, so the usage is metered against the
-        // caller's own account: the one canonical account this emulator vends. The buyer is
-        // therefore named by its account id alone, which is the pair every decision about
-        // whose usage this is — entitlement and the ledger alike — is taken over.
-        let customer = ::engine::emulator_account_id().to_string();
-        let caller = crate::state::CustomerIdentity::new(None, Some(&customer));
+        // WHO this call meters for, and the customer form that names that buyer, are the
+        // service's one reading of a signed metering call
+        // ([`crate::service::signing_buyer`]): the identity it answers is the pair every
+        // decision about whose usage this is — entitlement and the ledger alike — is taken
+        // over.
+        let buyer = crate::service::signing_buyer::SigningBuyer::of_this_call();
+        let caller = buyer.identity();
         let quantity = reported.value;
         let allocations = input.usage_allocations.clone().unwrap_or_default();
 
@@ -529,10 +530,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             metering_record_id: metering_record_id.clone(),
             product_code: input.product_code.clone(),
             license_arn: None,
-            // The caller signs as the buyer, so the record names it by the only form a
-            // signed call carries: its AWS account id.
-            customer_identifier: String::new(),
-            customer_aws_account_id: Some(customer.clone()),
+            // The record names the buyer this call metered for by the forms that identity
+            // carries, so the ledger cannot name a buyer the entitlement verdict above was
+            // not taken over.
+            customer_identifier: caller.customer_identifier.to_string(),
+            customer_aws_account_id: crate::state::stored_member(caller.customer_aws_account_id),
             dimension: input.usage_dimension.clone(),
             quantity,
             timestamp_secs,

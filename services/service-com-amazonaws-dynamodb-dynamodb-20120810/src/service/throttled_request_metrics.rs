@@ -90,8 +90,13 @@ pub(super) const THROUGHPUT_REFUSALS: [&str; 3] = [
 /// own slot ([`crate::ops::types::BATCH_STATEMENT_ERROR_CODE_ENUM_VALUES`]).
 const THROTTLED_SLOT_CODE: &str = "ProvisionedThroughputExceeded";
 
-/// The member a refusal names the resources that experienced the throttling event in.
-const THROTTLING_REASONS_MEMBER: &str = "ThrottlingReasons";
+/// The member a refusal names the resources that experienced the throttling event in, as each
+/// of the two modelled throughput errors spells it: `ProvisionedThroughputExceededException`
+/// declares `ThrottlingReasons` and `ThrottlingException` declares `throttlingReasons`
+/// (`smithy_query(query="shape",
+/// shape="com.amazonaws.dynamodb#ThrottlingException,com.amazonaws.dynamodb#ProvisionedThroughputExceededException")`),
+/// so a reader of either body looks under both.
+const THROTTLING_REASONS_MEMBERS: [&str; 2] = ["ThrottlingReasons", "throttlingReasons"];
 
 /// The member of one such reason that carries the resource's ARN.
 const RESOURCE_MEMBER: &str = "resource";
@@ -197,10 +202,10 @@ fn refused_tables(answered: &Value, req: &RtRequest, region: &str) -> Vec<String
         return Vec::new();
     }
     let mut tables: Vec<String> = Vec::new();
-    for reason in answered
-        .get(THROTTLING_REASONS_MEMBER)
-        .and_then(Value::as_array)
-        .into_iter()
+    for reason in THROTTLING_REASONS_MEMBERS
+        .iter()
+        .filter_map(|member| answered.get(member))
+        .filter_map(Value::as_array)
         .flatten()
     {
         let Some(resource) = reason.get(RESOURCE_MEMBER).and_then(Value::as_str) else {

@@ -73,6 +73,22 @@
 //! refusals its handlers state. A name a request RESOLVES is graded nowhere; see "A name
 //! this service resolves rather than grades".
 //!
+//! # Which findings a refusal of SEVERAL values states, and in which order
+//!
+//! A request can break more than one rule, and the refusal states one clause per finding
+//! inside one pair of brackets. Three rules decide which clauses and in what order, all of them
+//! recorded behaviour and all of them applied in [`front_door_refusal`]:
+//!
+//! - a value the body states at one of its TOP-LEVEL members that the request got wrong HIDES
+//!   every finding about a value nested inside one of the body's structures ([`nested_value`]),
+//!   including the choice a union-valued member is: the refusal states the top-level findings
+//!   alone. A request whose values are all nested is reported by every one of their findings;
+//! - the findings are stated VALUE BY VALUE, the values in the order of the class each broke
+//!   ([`value_order`], the choices first) and the findings about one value in theirs
+//!   ([`finding_order`]);
+//! - the one finding stated apart from the others about its value is the `@length` MINIMUM a
+//!   top-level value is under, which comes after every other clause ([`minimum_stated_last`]).
+//!
 //! The resource-tagging layer in FRONT of the three ARN-addressed tagging operations owns
 //! what a TAG may contain, and refuses a tag whose content breaks a published tag rule with
 //! its own code — [`TAG_RULE_REFUSAL_CODE`], which no operation of this model declares,
@@ -82,7 +98,8 @@
 //! request-validation report that layer passes on, as the prose that report is, while a rule
 //! the model states nowhere is the documented
 //! sentence itself — see `crate::state::ADDED_TAGS_MEMBER` and `crate::state::tag_refusal`
-//! for both.
+//! for both. What such a report ECHOES is the value of the MEMBER — every tag the request
+//! carried, in key order, whichever entry broke the rule ([`submitted_tags`]).
 //!
 //! # A value its member's expression does not account for
 //!
@@ -257,22 +274,41 @@ fn member_of(violation: &Violation) -> &str {
 /// the modelled wording. A violation one step inside it (a map VALUE, whose path segment
 /// is the entry's key, or a list ELEMENT) is a tag whose content breaks the published
 /// `TagKey`/`TagValue` bound, which is the layer's refusal to word.
-fn tag_content_clause(violation: &Violation) -> Option<String> {
+///
+/// `carried` is every tag the request sent, which is what the report echoes for a refused
+/// MAP value — the value of the MEMBER, not only the entry that broke the rule, the same
+/// echo `crate::ops::create_pipe` states for the rules it enforces itself. Empty where the
+/// request cannot be re-read, which leaves the one entry the violation carries as the whole
+/// echo.
+fn tag_content_clause(
+    violation: &Violation,
+    carried: &std::collections::BTreeMap<String, String>,
+) -> Option<String> {
     let (member, inside) = violation.path.split_once('.')?;
     let value = violation.value.as_deref().unwrap_or_default();
     match member {
         // `tags.<key>`: the VALUE sent for that key is outside `TagValue`'s bound. The
         // key is the rest of the path, which it contributes whole (a key may carry a
-        // dot of its own). A [`Refusal`] carries only the value that broke the rule, so
-        // the entry it broke is the whole of the member's value this can echo. The member the
+        // dot of its own). The member the
         // report names is the one the tagging layer validates the tags a write INSTALLS at,
         // whichever write carried them — the same member its refusal of a KEY names, so one
         // request's key and value are reported at one member.
-        "tags" => Some(crate::state::tag_refusal(
-            crate::state::ADDED_TAGS_MEMBER,
-            crate::state::TagViolation::ValueLength,
-            &crate::state::echoed_tags(std::iter::once((inside, value))),
-        )),
+        "tags" => {
+            let shown = if carried.is_empty() {
+                crate::state::echoed_tags(std::iter::once((inside, value)))
+            } else {
+                crate::state::echoed_tags(
+                    carried
+                        .iter()
+                        .map(|(key, value)| (key.as_str(), value.as_str())),
+                )
+            };
+            Some(crate::state::tag_refusal(
+                crate::state::ADDED_TAGS_MEMBER,
+                crate::state::TagViolation::ValueLength,
+                &shown,
+            ))
+        }
         // `tagKeys.<position>.member`: that key is outside `TagKey`'s bound.
         "tagKeys" => Some(crate::state::tag_key_refusal(
             crate::state::REMOVED_TAG_KEYS_MEMBER,
@@ -280,6 +316,25 @@ fn tag_content_clause(violation: &Violation) -> Option<String> {
         )),
         _ => None,
     }
+}
+
+/// Every tag the request sent, by key — the value of the tags member as a validation report
+/// echoes it, read back from the request's own leaves so a long or `@sensitive` value is the
+/// one the caller submitted rather than the walk's elision of it.
+///
+/// By KEY, which is the order `crate::ops::create_pipe` echoes the same member in, so one
+/// request's tags are echoed one way whichever layer refuses them.
+fn submitted_tags<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> std::collections::BTreeMap<String, String> {
+    service_common::validation::submitted_request_leaves::<O>(protocol, req)
+        .into_iter()
+        .filter_map(|(path, value)| {
+            let (member, key) = path.split_once('.')?;
+            (member == TAG_CONTENT_MEMBERS[0]).then(|| (key.to_string(), value))
+        })
+        .collect()
 }
 
 /// The `com-amazonaws-pipes-pipes` emulated service: the generated [`ServiceDefinition`] plus
@@ -526,18 +581,20 @@ where
                     // tag's is — as it records the violation. This reading of the request is
                     // what still holds it.
                     let refused = stated.or_else(|| {
-                        tag_rule_refusal(&violations).map(|stated| {
-                            svc.definition().refusal_response(
-                                ::aws_smithy_schema_server::ProtocolError::Invalid(
-                                    violations
-                                        .iter()
-                                        .map(|(violation, _)| violation.clone())
-                                        .collect(),
-                                ),
-                                Some(stated),
-                                req,
-                            )
-                        })
+                        tag_rule_refusal(&violations, &submitted_tags::<O>(protocol, req)).map(
+                            |stated| {
+                                svc.definition().refusal_response(
+                                    ::aws_smithy_schema_server::ProtocolError::Invalid(
+                                        violations
+                                            .iter()
+                                            .map(|(violation, _)| violation.clone())
+                                            .collect(),
+                                    ),
+                                    Some(stated),
+                                    req,
+                                )
+                            },
+                        )
                     });
                     match refused {
                         Some(response) => AtTheDoor::Refused(response),
@@ -678,7 +735,10 @@ fn unapplied_form(violation: &Violation) -> bool {
 /// one) as it records the violation, so the restoration
 /// ([`service_common::validation_message::quoting_the_whole_submitted_value`], which puts
 /// back exactly what that walk would have stored) is what lets the clause state it.
-fn tag_rule_refusal(refused: &[(Violation, SubmittedEcho)]) -> Option<Refused> {
+fn tag_rule_refusal(
+    refused: &[(Violation, SubmittedEcho)],
+    carried: &std::collections::BTreeMap<String, String>,
+) -> Option<Refused> {
     if refused.is_empty()
         || !refused
             .iter()
@@ -700,7 +760,7 @@ fn tag_rule_refusal(refused: &[(Violation, SubmittedEcho)]) -> Option<Refused> {
             } else {
                 violation.clone()
             };
-            tag_content_clause(&stated)
+            tag_content_clause(&stated, carried)
         })
         .next()?;
     Some(Refused {
@@ -749,6 +809,17 @@ fn front_door_refusal(
         .map(|(violation, _)| member_of(violation))
         .collect();
 
+    // A value the body states at its TOP LEVEL that the request got wrong HIDES every finding
+    // about a value nested inside one of the body's structures: the refusal states the
+    // top-level findings alone. Recorded behaviour, from the refusal of a request carrying
+    // both a top-level member outside its expression and a value inside the parameter
+    // structures outside its own — which states the top-level finding and nothing else — and
+    // from the refusals of requests whose findings are all nested, which state every one of
+    // them. See [`nested_value`] for which positions that covers.
+    let hides_nested = refused
+        .iter()
+        .any(|(violation, _)| !nested_value(&violation.path) && binds_to_body(input_schema, &violation.path));
+
     // The body schema states one finding per constraint a value breaks, and lists the
     // findings of one refusal VALUE BY VALUE: every finding about one value together, in
     // their class order ([`finding_order`] — the minimum it is under, then the expression it
@@ -757,27 +828,46 @@ fn front_door_refusal(
     // past a length maximum, then one outside its expression, then one under a length
     // minimum). Two values that order ranks alike are stated in the order the validating walk
     // takes them: the members of one object by NAME and a collection's entries by index
-    // ([`walked_before`]).
+    // ([`walked_before`]). The one finding stated apart from the others about its value is the
+    // minimum a TOP-LEVEL value is under ([`minimum_stated_last`]).
     //
     // Placed as each value is met rather than by sorting the violations: this file is linked
     // into a binary at its reach limit, and a sort over them is a copy of the sort machinery.
     //
     // (the class the value's first finding is of, its path, the clauses about it)
     let mut stated: Vec<(usize, String, Vec<String>)> = Vec::new();
+    // The clauses stated after every other one, whatever value they are about.
+    let mut last: Vec<String> = Vec::new();
     let mut walked: Vec<&str> = Vec::new();
     for (met, _) in refused {
         let at = met.path.as_str();
-        if walked.contains(&at) {
+        if walked.contains(&at) || (hides_nested && nested_value(at)) {
             continue;
         }
         walked.push(at);
-        let broke = refused
-            .iter()
-            .filter(|(violation, _)| violation.path == at)
-            .min_by_key(|(violation, _)| finding_order(&violation.kind))
-            .map_or(LAST_VALUE_CLASS, |(violation, _)| {
-                value_order(&violation.kind)
-            });
+        // Whether the value at this path is ALSO outside the expression its member declares,
+        // which is what decides where a value under its minimum is ranked
+        // ([`value_order`]).
+        let outside_its_expression = refused.iter().any(|(violation, _)| {
+            violation.path == at && matches!(violation.kind, ViolationKind::Pattern(_))
+        });
+        let stated_last = refused.iter().any(|(violation, _)| {
+            violation.path == at && minimum_stated_last(input_schema, violation)
+        });
+        let broke = if stated_last {
+            // The value is ranked by the MINIMUM it is under — with the values that broke a
+            // bound, where a value whose only fault is being under one is ranked — even
+            // though the clause about that minimum is stated last.
+            UNDER_A_BOUND
+        } else {
+            refused
+                .iter()
+                .filter(|(violation, _)| violation.path == at)
+                .min_by_key(|(violation, _)| finding_order(&violation.kind))
+                .map_or(LAST_VALUE_CLASS, |(violation, _)| {
+                    value_order(&violation.kind, outside_its_expression)
+                })
+        };
         let mut about: Vec<String> = Vec::new();
         for class in 0..=LAST_FINDING_CLASS {
             for (violation, echo) in refused {
@@ -789,20 +879,30 @@ fn front_door_refusal(
                 if moot {
                     continue;
                 }
-                about.push(clause(input_schema, violation, echo)?);
+                let stated_clause = clause(input_schema, violation, echo)?;
+                if minimum_stated_last(input_schema, violation) {
+                    last.push(stated_clause);
+                } else {
+                    about.push(stated_clause);
+                }
             }
         }
         place(&mut stated, broke, at.to_string(), about);
     }
     // The CHOICES beside them: a value at a UNION-valued member that is none of the
-    // alternatives the model declares for it is reported by the clause for that class, ranked
-    // with a value outside its numeric range and placed, like every other value, at its own
-    // position. Such a value is judged from the document the caller sent, because the
+    // alternatives the model declares for it is reported by the clause for that class, which is
+    // stated AHEAD of every finding about a value ([`CHOICE_VALUE_CLASS`]) — a verdict about the
+    // shape the request takes precedes every verdict about a value in it, wherever in the body
+    // each of them sits. Such a value is judged from the document the caller sent, because the
     // constraint walk reaches nothing inside a union, so it can be the ONLY thing wrong with a
-    // request: a refusal carrying just this clause is still a refusal.
-    for (at, about) in union_alternatives::unmatched_alternatives(submitted_document(req).as_ref())
-    {
-        place(&mut stated, CHOICE_VALUE_CLASS, at, vec![about]);
+    // request: a refusal carrying just this clause is still a refusal. Every union of this
+    // model sits inside a parameter structure, so a top-level finding hides this one too.
+    if !hides_nested {
+        for (at, about) in
+            union_alternatives::unmatched_alternatives(submitted_document(req).as_ref())
+        {
+            place(&mut stated, CHOICE_VALUE_CLASS, at, vec![about]);
+        }
     }
     let mut clauses: Vec<String> = Vec::new();
     for (_, _, about) in stated {
@@ -810,6 +910,12 @@ fn front_door_refusal(
             if !clauses.contains(&clause) {
                 clauses.push(clause);
             }
+        }
+    }
+    // The clauses the validator states after every other one. See [`minimum_stated_last`].
+    for clause in last {
+        if !clauses.contains(&clause) {
+            clauses.push(clause);
         }
     }
     if clauses.is_empty() {
@@ -842,32 +948,86 @@ fn place(stated: &mut Vec<(usize, String, Vec<String>)>, broke: usize, at: Strin
 
 /// Where the findings about ONE value sit among the findings about the OTHER values a refusal
 /// is about: the class of that value's FIRST finding decides ([`finding_order`] says which of
-/// its findings that is) — a value outside its numeric `@range` or past its `@length` MAXIMUM
-/// first, then one outside its `@pattern`, then one under its `@length` minimum.
+/// its findings that is) — a value outside its numeric `@range`, past its `@length` MAXIMUM or
+/// outside the set its type ENUMERATES, or merely under its `@length` MINIMUM first, then one
+/// outside its `@pattern`, then one that is under its minimum AND outside that expression.
 ///
 /// Recorded behaviour, from the refusals of requests two of whose values broke different
 /// classes: a list entry past its maximum is stated before a path outside its expression, a
-/// number under its range's minimum is stated before a name outside its expression, and an
-/// EMPTY list entry — whose first finding is the minimum it is under — is stated AFTER that
-/// same path. It is the reverse of the order the findings about ONE value take, which is why a
-/// value is ranked by its first finding rather than by all of them. The two bounds of a numeric
-/// range rank alike, there being no recorded refusal that states one beside the other.
-fn value_order(kind: &ViolationKind) -> usize {
+/// number under its range's minimum is stated before a name outside its expression, a value
+/// outside its enumerated set is stated before an identifier outside its expression, and an
+/// EMPTY list entry — under the minimum its member declares and outside that member's
+/// expression both — is stated AFTER that same path, while a value whose ONLY fault is being
+/// under a minimum its member declares, its member declaring no expression to be outside of, is
+/// stated with the values that broke a bound — before a value past a `@length` maximum its own
+/// member declares, where the walk reaches it first. So `outside_its_expression` is what splits
+/// the two readings of a value under its minimum; it is the reverse of the order the findings
+/// about ONE value take, which is why a value is ranked by its first finding rather than by all
+/// of them. The two bounds of a numeric range rank alike, and a value outside an enumerated set
+/// ranks with them, there being no recorded refusal that states one of those three beside
+/// another.
+fn value_order(kind: &ViolationKind, outside_its_expression: bool) -> usize {
     match kind {
-        ViolationKind::MaxLength(_) | ViolationKind::MinValue(_) | ViolationKind::MaxValue(_) => 0,
-        ViolationKind::Pattern(_) => 1,
-        ViolationKind::MinLength(_) => 2,
+        ViolationKind::MaxLength(_)
+        | ViolationKind::MinValue(_)
+        | ViolationKind::MaxValue(_)
+        | ViolationKind::EnumValue(_) => UNDER_A_BOUND,
+        ViolationKind::MinLength(_) if !outside_its_expression => UNDER_A_BOUND,
+        ViolationKind::Pattern(_) => UNDER_A_BOUND + 1,
+        ViolationKind::MinLength(_) => UNDER_A_BOUND + 2,
         _ => LAST_VALUE_CLASS,
     }
 }
 
+/// Where a value that broke a BOUND — a length maximum, either end of a numeric range, the set
+/// its type enumerates, or a length minimum it is under with nothing else wrong with it — sits:
+/// after the choices and before the values that are merely outside their expression.
+const UNDER_A_BOUND: usize = CHOICE_VALUE_CLASS + 1;
+
 /// The last class [`value_order`] states, which every class it does not name shares.
-const LAST_VALUE_CLASS: usize = 3;
+const LAST_VALUE_CLASS: usize = UNDER_A_BOUND + 3;
 
 /// Where a value that is none of the alternatives its union declares sits among the other
-/// values: with a value outside its numeric range, which is the class the refusal of a request
-/// breaking both states it beside.
+/// values: FIRST, ahead of every value the validator judged against a constraint on the value
+/// itself.
+///
+/// A union is judged as a CHOICE — which of the alternatives the instance IS — so that verdict
+/// is about the shape the request takes at that position rather than about a value inside it,
+/// and the validator states what it decided about the shape before what it decided about any
+/// value: a request whose union value is none of its alternatives and whose number is under its
+/// `@range` minimum is refused with the choice stated first, though the number sits at a path
+/// the walk reaches earlier. So a choice outranks every class [`value_order`] states, wherever
+/// in the body the value carrying it sits; two choices keep the walk's own order between them.
 const CHOICE_VALUE_CLASS: usize = 0;
+
+/// Whether the value at `path` sits INSIDE one of the body's structures or collections rather
+/// than at a member of the body itself: the walk spells a path from the input's own members
+/// down, so a value one of those members carries directly has a path of ONE segment and every
+/// value below it has more.
+fn nested_value(path: &str) -> bool {
+    path.contains('.')
+}
+
+/// Whether this finding is the one the validator states AFTER every other finding of the
+/// refusal, wherever the value it is about is ranked: the `@length` MINIMUM a value at a member
+/// the body states at its TOP LEVEL is under.
+///
+/// Recorded behaviour, from the refusal of a request whose top-level member carried an empty
+/// value beside another member's value outside its expression: both expressions are stated
+/// first, the empty value's before the other's — so the empty value is ranked by the minimum it
+/// is under, with the values that broke a bound ([`UNDER_A_BOUND`]) — and the minimum itself is
+/// stated last of the three, apart from the other finding about its own value. A value nested
+/// inside a structure or a collection keeps both of its findings together, in their class order
+/// ([`finding_order`]), which is what [`value_order`] ranks it by.
+///
+/// A member outside the body is not this rule's: an empty value there never became a parameter
+/// at all and is reported as the member alone, which is the front door's other reading of a
+/// minimum (see [`front_door_refusal`]).
+fn minimum_stated_last(input_schema: &::aws_smithy_schema::Schema, violation: &Violation) -> bool {
+    matches!(violation.kind, ViolationKind::MinLength(_))
+        && !nested_value(&violation.path)
+        && binds_to_body(input_schema, &violation.path)
+}
 
 /// The document the caller SENT, for a request whose body is JSON text, read with its members
 /// in the order that text declares them.
@@ -1111,7 +1271,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         {
             return None;
         }
-        let clauses: Vec<String> = violations.iter().filter_map(tag_content_clause).collect();
+        // The tags the request carried are not reachable from a [`Refusal`], which is handed
+        // the violations alone: the one entry each violation carries is the whole echo here,
+        // and [`FrontDoor`] — which can re-read the request — is what states the member's
+        // whole value.
+        let carried = std::collections::BTreeMap::new();
+        let clauses: Vec<String> = violations
+            .iter()
+            .filter_map(|violation| tag_content_clause(violation, &carried))
+            .collect();
         // One refused tag at a time: the layer states the first tag rule the request
         // broke, as the handlers do, so the two cannot be told apart by how many
         // clauses they carry.

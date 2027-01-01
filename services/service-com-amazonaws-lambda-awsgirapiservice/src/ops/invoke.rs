@@ -682,21 +682,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // `ModeNotSupportedException` is "the Lambda function doesn't support the invocation
-        // mode requested. For example, calling Invoke with InvocationType=RequestResponse on a
-        // function configured for asynchronous-only invocation": a DURABLE version whose
-        // execution may run longer than any single invocation of a function may is exactly
-        // such a configuration — its work spans invocations, so no response of this call could
-        // carry the result the synchronous mode asks for. It is refused here, before anything
-        // runs, is started or is metered, rather than answered with the result of one run
-        // (see [`crate::state::durable_invocation_mode_refusal`]).
+        // `ExecutionTimeout` "applies to the entire durable execution, not individual function
+        // invocations", and the SYNCHRONOUS path serves an execution configured to run no
+        // longer than the thirty-minute cap: a version configured above it is refused as the
+        // parameter value that rules the mode out, before anything runs, is started or is
+        // metered, rather than answered with the result of one run — and the refusal starts no
+        // execution (see [`crate::state::durable_invocation_mode_refusal`]).
         if let Some(message) = crate::state::durable_invocation_mode_refusal(
             resolved_config.durable_config.as_ref(),
             &invocation_type,
-            &record.versioned_arn(&executed_version),
         ) {
-            return Err(InvokeErrorModeled::ModeNotSupportedException(
-                ModeNotSupportedException {
+            return Err(InvokeErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
                     r#type: None,
                     message: Some(message),
                 },

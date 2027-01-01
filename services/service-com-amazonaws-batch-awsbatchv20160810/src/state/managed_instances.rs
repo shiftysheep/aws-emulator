@@ -213,6 +213,15 @@ pub struct InstanceLaunch {
     pub tags: Vec<(String, String)>,
 }
 
+/// WHERE one machine of an environment is placed, and what it runs as: the subnet, the
+/// security groups and the instance profile a launch carries, read from whichever
+/// configuration OWNS the environment's capacity ([`launch_placement`]).
+struct LaunchPlacement {
+    subnet_id: Option<String>,
+    security_group_ids: Vec<String>,
+    instance_profile: Option<String>,
+}
+
 /// What ONE compute environment still owes Amazon EC2 for its capacity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstanceCall {
@@ -357,12 +366,42 @@ impl ComputeEnvironment {
     /// Whether this environment's capacity is machines this service LAUNCHES into an Amazon ECS
     /// cluster: a managed environment of an Amazon EC2 compute type
     /// ([`Self::provisions_instances`]) that Batch orchestrates with Amazon ECS and already
-    /// holds a cluster for, and that is not on its way out.
+    /// holds a cluster for, that is not on its way out, and whose capacity has a NETWORK to be
+    /// launched into ([`Self::states_a_launch_network`]).
     fn launches_instances(&self) -> bool {
         self.provisions_instances()
             && self.orchestrated_with_ecs()
             && self.ecs_cluster_name.is_some()
             && self.status != STATUS_DELETING
+            && self.states_a_launch_network()
+    }
+
+    /// Whether the configuration that owns this environment's capacity names a subnet its
+    /// machines are launched into.
+    ///
+    /// Where AWS Batch manages the machines itself the member is required of the create, so an
+    /// environment that reached the store states them. The capacity the Amazon ECS Managed
+    /// Instances provider owns is named by the provider instead ([`launch_placement`]), and an
+    /// environment holding no provider at all — one created with nothing but its compute type
+    /// and `maxvCpus` — names nowhere for a machine to come up, so none is launched for it.
+    fn states_a_launch_network(&self) -> bool {
+        let Some(resources) = self.compute_resources.as_ref() else {
+            return false;
+        };
+        if resources.r#type != CR_TYPE_ECS_MANAGED_INSTANCES {
+            return true;
+        }
+        resources
+            .managed_instances_provider
+            .as_ref()
+            .is_some_and(|provider| {
+                provider
+                    .instance_launch_template
+                    .network_configuration
+                    .subnets
+                    .iter()
+                    .any(|subnet| !subnet.trim().is_empty())
+            })
     }
 
     /// The vCPUs this environment is holding capacity for right now: what it has scaled out to
@@ -424,7 +463,12 @@ impl ComputeEnvironment {
     /// nothing it states names a type Amazon EC2 publishes.
     fn instance_launch(&self, vcpus: i32) -> Option<InstanceLaunch> {
         let resources = self.compute_resources.as_ref()?;
-        let stated = resources.instance_types.clone().unwrap_or_default();
+        let stated = match eligible_instance_types(resources) {
+            EligibleInstanceTypes::Offered(stated) => stated,
+            // The capacity is constrained to types that do not exist, so there is nothing to
+            // launch it as.
+            EligibleInstanceTypes::SatisfiedByNothing => return None,
+        };
         let (instance_type, vcpus_per_instance, memory_mib_per_instance) =
             matched_instance_type(&stated, vcpus)?;
         let count = Self::machines_for(vcpus, vcpus_per_instance);
@@ -435,6 +479,7 @@ impl ComputeEnvironment {
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
         tags.sort();
+        let placement = launch_placement(resources);
         Some(InstanceLaunch {
             image_id: launch_image_id(resources, &instance_type),
             instance_type,
@@ -442,29 +487,16 @@ impl ComputeEnvironment {
             memory_mib_per_instance,
             count,
             // "The VPC subnets where the compute resources are launched"
-            // (`ComputeResource$subnets`): one machine is placed in one of them, the first the
-            // environment states.
-            subnet_id: resources
-                .subnets
-                .iter()
-                .flatten()
-                .find(|subnet| !subnet.is_empty())
-                .cloned(),
-            security_group_ids: resources
-                .security_group_ids
-                .clone()
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|group| !group.is_empty())
-                .collect(),
+            // (`ComputeResource$subnets`), and for capacity the Managed Instances provider owns
+            // the subnets ITS launch template names: one machine is placed in one of them, the
+            // first the environment states ([`launch_placement`]).
+            subnet_id: placement.subnet_id,
+            security_group_ids: placement.security_group_ids,
             key_name: resources
                 .ec2_key_pair
                 .clone()
                 .filter(|pair| !pair.is_empty()),
-            instance_profile: resources
-                .instance_role
-                .clone()
-                .filter(|role| !role.is_empty()),
+            instance_profile: placement.instance_profile,
             launch_template: resources.launch_template.as_ref().map(|template| {
                 LaunchTemplateReference {
                     launch_template_id: template
@@ -482,6 +514,181 @@ impl ComputeEnvironment {
             tags,
         })
     }
+}
+
+/// WHERE the machines of an environment stating `resources` are placed, and WHAT they run as.
+///
+/// Two sources, one per kind of capacity. Where AWS Batch manages the machines itself they are
+/// the compute resources' own members — `ComputeResource$subnets` ("the VPC subnets where the
+/// compute resources are launched"), `securityGroupIds` and `instanceRole` ("the Amazon ECS
+/// instance profile applied to Amazon EC2 instances in a compute environment"). Where the
+/// Amazon ECS Managed Instances provider owns them they are ITS launch template's:
+/// `ManagedInstancesNetworkConfiguration` is "the network configuration for the managed
+/// instances … the VPC subnets and security groups where instances are launched" and
+/// `InstanceLaunchTemplate$ec2InstanceProfileArn` is "the Amazon Resource Name (ARN) of the
+/// Amazon EC2 instance profile for the managed instances"
+/// (`smithy_query(query="shape", shape="InstanceLaunchTemplate,ManagedInstancesNetworkConfiguration")`),
+/// which is why such an environment states no `subnets` of its own at all
+/// ([`compute_resource_subnets_detail`]).
+fn launch_placement(resources: &ComputeResource) -> LaunchPlacement {
+    let stated = |value: &str| (!value.trim().is_empty()).then(|| value.to_string());
+    if resources.r#type == CR_TYPE_ECS_MANAGED_INSTANCES {
+        if let Some(provider) = resources.managed_instances_provider.as_ref() {
+            let template = &provider.instance_launch_template;
+            return LaunchPlacement {
+                subnet_id: template
+                    .network_configuration
+                    .subnets
+                    .iter()
+                    .find(|subnet| !subnet.trim().is_empty())
+                    .cloned(),
+                security_group_ids: template
+                    .network_configuration
+                    .security_groups
+                    .iter()
+                    .filter(|group| !group.trim().is_empty())
+                    .cloned()
+                    .collect(),
+                instance_profile: stated(&template.ec2_instance_profile_arn),
+            };
+        }
+    }
+    LaunchPlacement {
+        subnet_id: resources
+            .subnets
+            .iter()
+            .flatten()
+            .find(|subnet| !subnet.trim().is_empty())
+            .cloned(),
+        security_group_ids: resources
+            .security_group_ids
+            .iter()
+            .flatten()
+            .filter(|group| !group.trim().is_empty())
+            .cloned()
+            .collect(),
+        instance_profile: resources
+            .instance_role
+            .as_deref()
+            .and_then(stated),
+    }
+}
+
+/// How long ONE `allowedInstanceTypes` entry may be before this service stops reading it.
+///
+/// This emulator's OWN bound, the companion of [`MAX_MATCHED_INSTANCE_TYPE_ENTRIES`]: the entry
+/// is a caller-filled pattern matched against every type Amazon EC2's catalog publishes, so what
+/// one request may make a later reconciliation cost is bounded by the entry's LENGTH as well as
+/// by how many entries it states. Far above the longest instance-type name any catalog publishes
+/// (`dl2q.24xlarge` and its kind), so no entry naming a type, a family or a wildcard over one
+/// reaches it.
+const MAX_ALLOWED_INSTANCE_TYPE_PATTERN_BYTES: usize = 64;
+
+/// What the instance types an environment stating `resources` may be launched as come to, as
+/// [`matched_instance_type`] reads them.
+enum EligibleInstanceTypes {
+    /// The entries to match a demand over: what the environment or its provider offers.
+    Offered(Vec<String>),
+    /// The capacity is CONSTRAINED to types that do not exist: the provider stated
+    /// `allowedInstanceTypes` and no published type satisfies any entry of it, so there is
+    /// nothing the capacity may be launched as and nothing is launched.
+    SatisfiedByNothing,
+}
+
+/// The instance types an environment stating `resources` may be launched as.
+///
+/// `ComputeResource$instanceTypes` is what an environment whose machines AWS Batch manages
+/// offers. Where the Amazon ECS Managed Instances provider owns the capacity the member belongs
+/// to the provider instead: `InstanceLaunchTemplate$instanceRequirements` is "the instance type
+/// requirements for the capacity provider. Use this to constrain which Amazon EC2 instance types
+/// Amazon ECS can launch. If not specified, all available instance types are eligible"
+/// (`smithy_query(query="shape", shape="InstanceLaunchTemplate")`). So:
+///
+/// * a provider that states no requirements, or requirements naming no `allowedInstanceTypes`,
+///   constrains nothing and offers the same unconstrained set AWS Batch itself chooses a size
+///   from for a demand ([`BUNDLE_X86_64`], the bundle `optimal` is "semantically equivalent
+///   to");
+/// * a provider that states them offers the published types its entries name, with an entry
+///   carrying a wild card expanded over Amazon EC2's own catalog ([`types_matching_pattern`]);
+/// * and a provider whose entries name nothing the catalog publishes has constrained its
+///   capacity to types that do not exist, which is NOT the unconstrained set: nothing satisfies
+///   it, so nothing is launched ([`EligibleInstanceTypes::SatisfiedByNothing`]).
+fn eligible_instance_types(resources: &ComputeResource) -> EligibleInstanceTypes {
+    let stated: Vec<String> = resources
+        .instance_types
+        .iter()
+        .flatten()
+        .filter(|entry| !entry.trim().is_empty())
+        .cloned()
+        .collect();
+    if !stated.is_empty() || resources.r#type != CR_TYPE_ECS_MANAGED_INSTANCES {
+        return EligibleInstanceTypes::Offered(stated);
+    }
+    let constrained: Vec<&String> = resources
+        .managed_instances_provider
+        .as_ref()
+        .and_then(|provider| {
+            provider
+                .instance_launch_template
+                .instance_requirements
+                .as_ref()
+        })
+        .and_then(|requirements| requirements.allowed_instance_types.as_ref())
+        .into_iter()
+        .flatten()
+        .filter(|entry| !entry.trim().is_empty())
+        .take(MAX_MATCHED_INSTANCE_TYPE_ENTRIES)
+        .collect();
+    if constrained.is_empty() {
+        return EligibleInstanceTypes::Offered(vec![BUNDLE_X86_64.to_string()]);
+    }
+    let mut allowed: Vec<String> = Vec::new();
+    for entry in constrained {
+        let entry = entry.trim();
+        // A pattern longer than any name the catalog publishes matches none of them, so it is
+        // not read at all ([`MAX_ALLOWED_INSTANCE_TYPE_PATTERN_BYTES`]).
+        if entry.len() > MAX_ALLOWED_INSTANCE_TYPE_PATTERN_BYTES {
+            continue;
+        }
+        if allowed.len() >= MAX_INSTANCE_TYPE_CANDIDATES {
+            break;
+        }
+        allowed.extend(types_matching_pattern(entry));
+    }
+    if allowed.is_empty() {
+        return EligibleInstanceTypes::SatisfiedByNothing;
+    }
+    EligibleInstanceTypes::Offered(allowed)
+}
+
+/// The instance types Amazon EC2's own catalog publishes that `pattern` names: the type itself
+/// where the entry names one, and every published type it matches where the entry carries a wild
+/// card.
+///
+/// The catalog is read from the service that owns it, so what is answered are types that really
+/// exist and are named as that catalog names them. The match is the tree's ONE wildcard walk
+/// ([`::service_common::iam_authorization::wildcard_match`], case-sensitive as an instance type
+/// is written), the same one the sibling `allowedInstanceTypes` member is matched through, so
+/// `*` (any run of characters) and `?` (any one character) mean here what they mean there.
+///
+/// What one expansion costs is bounded by constants, not by the request: the catalog is the
+/// modelled `InstanceType` enum, whose length this emulator fixes; one entry's pattern is at
+/// most [`MAX_ALLOWED_INSTANCE_TYPE_PATTERN_BYTES`] long and the walk's cost is the product of
+/// the two lengths; the types answered are capped at [`MAX_INSTANCE_TYPE_CANDIDATES`]; and the
+/// entries expanded at all are capped at [`MAX_MATCHED_INSTANCE_TYPE_ENTRIES`]
+/// ([`eligible_instance_types`]).
+fn types_matching_pattern(pattern: &str) -> Vec<String> {
+    if !pattern.contains(['*', '?']) {
+        return vec![pattern.to_string()];
+    }
+    ::service_com_amazonaws_ec2_amazonec2::state::offered_instance_types()
+        .iter()
+        .filter(|offered| {
+            ::service_common::iam_authorization::wildcard_match(pattern, offered, true)
+        })
+        .take(MAX_INSTANCE_TYPE_CANDIDATES)
+        .map(|offered| (*offered).to_string())
+        .collect()
 }
 
 /// The image the machines of an environment stating `resources` boot, for a machine of
@@ -1115,6 +1322,136 @@ pub(super) fn ec2_client(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: what an Amazon ECS Managed Instances provider's `allowedInstanceTypes` leaves
+    /// eligible — the published types its entries name, the unconstrained set where it states
+    /// none, and NOTHING where its entries name nothing the catalog publishes.
+    #[test]
+    fn the_providers_allowed_types_decide_what_the_capacity_may_be_launched_as() {
+        use crate::ops::types::{
+            InstanceLaunchTemplate, InstanceRequirementsRequest, ManagedInstancesProvider,
+            ManagedInstancesNetworkConfiguration,
+        };
+        /// The compute resources of a Managed Instances environment whose provider allows
+        /// `allowed`, and `None` for one stating no `instanceRequirements` at all.
+        fn resources(allowed: Option<&[&str]>) -> ComputeResource {
+            let mut template = InstanceLaunchTemplate {
+                ec2_instance_profile_arn: "arn:aws:iam::000000000000:instance-profile/p"
+                    .to_string(),
+                network_configuration: ManagedInstancesNetworkConfiguration {
+                    subnets: vec!["subnet-0".to_string()],
+                    security_groups: vec!["sg-0".to_string()],
+                },
+                ..InstanceLaunchTemplate::default()
+            };
+            if let Some(allowed) = allowed {
+                template.instance_requirements = Some(InstanceRequirementsRequest {
+                    allowed_instance_types: Some(
+                        allowed.iter().map(|entry| (*entry).to_string()).collect(),
+                    ),
+                });
+            }
+            ComputeResource {
+                r#type: CR_TYPE_ECS_MANAGED_INSTANCES.to_string(),
+                maxv_cpus: 16,
+                managed_instances_provider: Some(ManagedInstancesProvider {
+                    infrastructure_role_arn: "arn:aws:iam::000000000000:role/r".to_string(),
+                    instance_launch_template: template,
+                    ..ManagedInstancesProvider::default()
+                }),
+                ..ComputeResource::default()
+            }
+        }
+
+        /// One row: what the provider allows, and the types that leaves eligible — `None` for a
+        /// constraint no published type satisfies.
+        struct Row {
+            case: &'static str,
+            allowed: Option<&'static [&'static str]>,
+            eligible: Option<&'static [&'static str]>,
+        }
+
+        // Rows differ along the FORM of the entries: none at all, a named size, a wild card over
+        // a family, a wild card opening the name, the one-character wild card the sibling member
+        // documents, and entries no published type satisfies.
+        let rows: &[Row] = &[
+            Row {
+                case: "a provider stating no requirements",
+                allowed: None,
+                eligible: Some(&[BUNDLE_X86_64]),
+            },
+            Row {
+                case: "a provider stating requirements with no entries",
+                allowed: Some(&[]),
+                eligible: Some(&[BUNDLE_X86_64]),
+            },
+            Row {
+                case: "one named size",
+                allowed: Some(&["c5.large"]),
+                eligible: Some(&["c5.large"]),
+            },
+            Row {
+                case: "two named sizes",
+                allowed: Some(&["c5.large", "m5.xlarge"]),
+                eligible: Some(&["c5.large", "m5.xlarge"]),
+            },
+            Row {
+                case: "a wild card over one family's sizes",
+                allowed: Some(&["c5.m*"]),
+                eligible: Some(&["c5.metal"]),
+            },
+            Row {
+                case: "a wild card that opens the name",
+                allowed: Some(&["*6g.metal"]),
+                eligible: Some(&["c6g.metal", "m6g.metal", "r6g.metal"]),
+            },
+            Row {
+                // One character, so a family whose name is longer than one character past the
+                // letter (`c5a`, `c6i`) is NOT eligible under it.
+                case: "the one-character wild card",
+                allowed: Some(&["c?.metal"]),
+                eligible: Some(&["c5.metal"]),
+            },
+            Row {
+                case: "an entry no published type satisfies",
+                allowed: Some(&["zz9.*"]),
+                eligible: None,
+            },
+        ];
+        for Row {
+            case,
+            allowed,
+            eligible: expected,
+        } in rows
+        {
+            let eligible = eligible_instance_types(&resources(*allowed));
+            match (&eligible, expected) {
+                (EligibleInstanceTypes::Offered(offered), Some(expected)) => {
+                    assert_eq!(
+                        offered, expected,
+                        "case {case}: expected {expected:?}, got {offered:?}"
+                    );
+                }
+                (EligibleInstanceTypes::SatisfiedByNothing, None) => {}
+                (EligibleInstanceTypes::Offered(offered), None) => panic!(
+                    "case {case}: expected a constraint nothing satisfies, got {offered:?}"
+                ),
+                (EligibleInstanceTypes::SatisfiedByNothing, Some(expected)) => {
+                    panic!("case {case}: expected {expected:?}, got nothing eligible")
+                }
+            }
+        }
+
+        // And one more, whose entry is longer than any name the catalog publishes, so it is not
+        // read at all and nothing is left eligible ([`MAX_ALLOWED_INSTANCE_TYPE_PATTERN_BYTES`]).
+        let overlong = "z".repeat(MAX_ALLOWED_INSTANCE_TYPE_PATTERN_BYTES + 1);
+        let eligible = eligible_instance_types(&resources(Some(&[overlong.as_str()])));
+        assert!(
+            matches!(eligible, EligibleInstanceTypes::SatisfiedByNothing),
+            "case an entry longer than any published name: expected a constraint nothing \
+             satisfies"
+        );
+    }
 
     /// RULE: the type an environment launches is the one its `instanceTypes` offers that
     /// matches the capacity it is holding — a stated SIZE as it stands, and the smallest size

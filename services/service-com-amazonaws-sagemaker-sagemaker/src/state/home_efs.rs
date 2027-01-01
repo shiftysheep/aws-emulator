@@ -278,7 +278,7 @@ mod tests {
             // decides the identities below.
             home_efs_file_system_id: None,
             home_efs_uids_allocated: 0,
-            tag_propagation: DEFAULT_TAG_PROPAGATION.to_string(),
+            tag_propagation: None,
             status: DOMAIN_STATUS_IN_SERVICE.to_string(),
             failure_reason: None,
             creation_failure_reason: None,

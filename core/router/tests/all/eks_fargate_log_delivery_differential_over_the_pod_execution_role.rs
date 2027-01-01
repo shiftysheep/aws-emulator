@@ -302,6 +302,11 @@ fn logs(
 /// The events of [`GROUP`] that carry the term `term`, as the stream each one is in and the
 /// message it holds — the read a client proving a delivery makes: `FilterLogEvents` over the
 /// whole group, narrowed by one unstructured filter pattern.
+///
+/// The term is spelled as a `"…"` string, which is the form the filter-and-pattern syntax
+/// gives a term carrying anything but its word characters: a BARE term is one word of the
+/// message, while a quoted one is the text it spells — and a marker carries the `-` of a
+/// dashed identifier.
 fn filtered(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
@@ -311,7 +316,7 @@ fn filtered(
         router,
         runtime,
         "FilterLogEvents",
-        &json!({ "logGroupName": GROUP, "filterPattern": term }),
+        &json!({ "logGroupName": GROUP, "filterPattern": format!("\"{term}\"") }),
     );
     assert_eq!(
         answered.status, 200,

@@ -47,6 +47,7 @@ use smithy_server_runtime::{
     http, BoxFuture, DeserializableStruct, ErasedOperation, Operation, OperationContext,
     PreDispatchProtocol, Refusal, Refused, ServerHttpProtocol, Service, Violation, ViolationKind,
 };
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::ops::types::{ValidationException, ValidationExceptionField};
@@ -85,6 +86,9 @@ const PRE_DISPATCH: PreDispatchProtocol<'static> = PreDispatchProtocol::Json {
     content_type: MODELED_CONTENT_TYPE,
     errortype_header: false,
 };
+
+/// What the envelope opens with when ONE member of the request was refused.
+const ONE_VIOLATION: &str = "1 validation error detected: ";
 
 /// The operations of this service's TAGGING plane, whose refusals announce the
 /// version the model declares rather than the one
@@ -133,22 +137,30 @@ struct Stated {
     /// The member was absent from the request, so there is no submitted value
     /// for the clause to stand in for.
     absent: bool,
+    /// The value that was rejected, for a clause an operation words WITH it
+    /// ([`pattern_violation`]); `None` for every violation the boundary walk
+    /// reports, whose clause names the member and the constraint alone.
+    value: Option<String>,
 }
 
 impl Stated {
-    /// The clause the message envelope carries: the member path and the
-    /// violated constraint, and NOTHING of the value that was rejected.
+    /// The clause the message envelope carries: the member path, the violated
+    /// constraint, and the value that was rejected only for a clause a HANDLER
+    /// words with it.
     ///
     /// An absent member has no submitted value at all, so it is reported as the
     /// null it was: that is a fact of the request's shape, not a rendering of a
-    /// value the caller sent. Every other violation names the member only —
-    /// several of this service's constrained members are `@sensitive`
-    /// (`BillingViewName`, `BillingViewDescription`), and none of them belongs
-    /// in a 400 body.
+    /// value the caller sent. Every violation the boundary walk reports names
+    /// the member only — several of this service's constrained members are
+    /// `@sensitive` (`BillingViewName`, `BillingViewDescription`), and none of
+    /// them belongs in a 400 body; a clause an operation words for a member of
+    /// its own states the value where that operation's own refusal reads that
+    /// way (see [`pattern_violation`]).
     fn clause(&self) -> String {
-        let subject = match self.absent {
-            true => "Value null",
-            false => "Value",
+        let subject = match (self.absent, &self.value) {
+            (true, _) => Cow::Borrowed("Value null"),
+            (false, Some(value)) => Cow::Owned(format!("Value '{value}'")),
+            (false, None) => Cow::Borrowed("Value"),
         };
         format!(
             "{subject} at '{}' failed to satisfy constraint: {}",
@@ -160,10 +172,10 @@ impl Stated {
     /// and why.
     ///
     /// The entry's `message` states the value's PLACE rather than the value —
-    /// this service never echoes submitted input back (see [`Stated::clause`]),
-    /// so the place carries [`crate::state::REDACTED_VALUE`] — and the member it
-    /// belongs to is the entry's own `name`, which is why the sentence does not
-    /// repeat the member path the way the envelope's clause does.
+    /// this service's `fieldList` echoes no submitted input, so the place
+    /// carries [`crate::state::REDACTED_VALUE`] — and the member it belongs to
+    /// is the entry's own `name`, which is why the sentence does not repeat the
+    /// member path the way the envelope's clause does.
     fn field(&self) -> ValidationExceptionField {
         let subject = match self.absent {
             // An absent member has no submitted value to stand in for.
@@ -200,15 +212,20 @@ fn stated_violations(violations: &[Violation]) -> Option<Vec<Stated>> {
         // service could not word.
         let own = constraint_requirement(violation)?;
         let entry = match element_constraint_sets::stated_element_set(&violation.path) {
+            // A violation reported at one ELEMENT of a collection is stated at
+            // the collection member, whose value is the collection rather than
+            // the element the walk rejected, so no element's value is quoted.
             Some((name, requirement)) => Stated {
                 name,
                 requirement,
                 absent: false,
+                value: None,
             },
             None => Stated {
                 name: violation.path.clone(),
                 requirement: own,
                 absent: matches!(violation.kind, ViolationKind::MissingRequiredMember),
+                value: None,
             },
         };
         if !stated
@@ -263,10 +280,7 @@ fn constraint_requirement(violation: &Violation) -> Option<String> {
         // must satisfy, not the anchoring the model uses to make the match
         // total, so a client that re-validates locally with the pattern it read
         // out of the message uses the one AWS documents.
-        ViolationKind::Pattern(pattern) => format!(
-            "Member must satisfy regular expression pattern: {}",
-            unanchored(pattern)
-        ),
+        ViolationKind::Pattern(pattern) => pattern_requirement(pattern),
         ViolationKind::EnumValue(allowed) => {
             format!(
                 "Member must satisfy enum value set: [{}]",
@@ -297,6 +311,82 @@ fn unanchored(pattern: &str) -> &str {
     }
 }
 
+/// What a clause states for a member held to a modelled `@pattern`: the
+/// expression the value had to satisfy, as this service quotes it.
+///
+/// One place, so an expression is quoted alike whether the boundary walk
+/// reported the violation ([`constraint_requirement`]) or an operation applied
+/// the expression itself ([`pattern_violation`]).
+fn pattern_requirement(pattern: &str) -> String {
+    format!(
+        "Member must satisfy regular expression pattern: {}",
+        stated_pattern(unanchored(pattern))
+    )
+}
+
+/// An expression as a clause QUOTES it: as the model SPELLS it, which for an
+/// expression carrying a character a source string cannot hold literally is the
+/// escape sequence the model writes it with.
+///
+/// A model declares an expression as source TEXT, and a control character inside
+/// one travels there as an escape (`\n`, `\t`) rather than as the character
+/// itself. A clause states that spelling: a raw newline or tab interpolated into
+/// a message would break the sentence into lines a client cannot read back as one
+/// expression, and the escapes are what the published expression looks like. An
+/// expression needing none is quoted exactly as the model declares it, so the
+/// expressions this service's other members carry — whose backslashes are regex
+/// escapes of their own — are untouched.
+fn stated_pattern(pattern: &str) -> Cow<'_, str> {
+    if !pattern.contains(char::is_control) {
+        return Cow::Borrowed(pattern);
+    }
+    let mut spelled = String::with_capacity(pattern.len());
+    for character in pattern.chars() {
+        match character {
+            '\n' => spelled.push_str("\\n"),
+            '\t' => spelled.push_str("\\t"),
+            '\r' => spelled.push_str("\\r"),
+            '"' => spelled.push_str("\\\""),
+            '\\' => spelled.push_str("\\\\"),
+            other => spelled.push(other),
+        }
+    }
+    Cow::Owned(spelled)
+}
+
+/// The whole modeled `ValidationException` (HTTP 400) for a value outside the
+/// `@pattern` its member declares, for an OPERATION that applies that expression
+/// itself.
+///
+/// Smithy `@pattern` semantics are a FIND — the expression has to match
+/// somewhere in the value — so the walk in front of an operation admits every
+/// value for an expression that can match no characters at all, while this
+/// service holds the member's value to the expression end to end. An operation
+/// whose member carries such an expression applies it in its own handler and
+/// refuses with this: the same envelope, clause and `fieldList` entry every
+/// other constraint of this service is refused with, so one defect is never
+/// reported in two dialects.
+///
+/// The clause STATES the value it rejected, which is what the refusals an
+/// operation words for its own member read like: the member is not `@sensitive`,
+/// and the character a caller has to change is in the value rather than in
+/// anything else the clause names. The `fieldList` entry beside it keeps this
+/// service's one form ([`Stated::field`]).
+pub(crate) fn pattern_violation(member: &str, value: &str, pattern: &str) -> ValidationException {
+    let stated = Stated {
+        name: member.to_string(),
+        requirement: pattern_requirement(pattern),
+        absent: false,
+        value: Some(value.to_string()),
+    };
+    ValidationException {
+        // One member was refused, so the envelope counts one violation.
+        message: format!("{ONE_VIOLATION}{}", stated.clause()),
+        reason: crate::state::VALIDATION_REASON_FIELD.to_string(),
+        field_list: Some(vec![stated.field()]),
+    }
+}
+
 /// The `ValidationException` message for a refusal: the AWS envelope
 /// (`N validation error(s) detected: `) over one clause per STATED violation —
 /// so the count it opens with is the number of members the request got wrong,
@@ -313,7 +403,7 @@ fn envelope(stated: &[Stated]) -> Option<String> {
     let clauses: Vec<String> = stated.iter().map(Stated::clause).collect();
     match clauses.len() {
         0 => None,
-        1 => Some(format!("1 validation error detected: {}", clauses[0])),
+        1 => Some(format!("{ONE_VIOLATION}{}", clauses[0])),
         n => Some(format!(
             "{n} validation errors detected: {}",
             clauses.join("; ")

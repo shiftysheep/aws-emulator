@@ -41,15 +41,19 @@
 //! account is refused `AccessDeniedException` (HTTP 403) before the store is
 //! read, since no resolution of this account's state could reach it.
 //!
-//! A started job is reported in the non-terminal status AWS answers with and
-//! the clock owes it the terminal one
-//! ([`crate::state::RESTORE_JOB_SETTLE_AFTER`]). The restore ITSELF is
-//! performed by this call: the protected resource is re-created in the service
-//! that owns it ([`crate::state::perform_restore`]), and the job reports as
+//! A started job is stored in the non-terminal status AWS answers with, and the
+//! terminal one falls due when the restore's own work ends
+//! ([`crate::state::RESTORE_JOB_SETTLE_AFTER`] bounds the wait a restore still
+//! working owes). The restore ITSELF is performed by this call, before it
+//! answers: the protected resource is re-created in the service that owns it
+//! ([`crate::state::perform_restore`]), and the job reports as
 //! `CreatedResourceArn` the ARN that service answered with — so a resource no
 //! service holds is never reported as created, and a restore of a type this
 //! emulator cannot perform ends in the modelled failure status carrying the
-//! reason. Every status the job MOVES INTO after this call is published onto the
+//! reason. The resource that work created is READY in the service that holds it
+//! at the same instant ([`crate::state::settle_restored_resource`]), so a client
+//! that reads the finished job and then the resource finds one it can use. Every
+//! status the job MOVES INTO after this call is published onto the
 //! account's default EventBridge bus as a `Restore Job State Change`
 //! ([`crate::state::RESTORE_JOB_STATE_CHANGE`]), the same way a backup job's and
 //! a copy job's moves are, so a client watching the bus needs to make no further
@@ -303,12 +307,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // none — and it is recorded on the stored job, so every read of that
                 // job reports what the restore came to.
                 //
-                // Started as its OWN task, the way this service's clock pump is
-                // started: `StartRestoreJob` "recovers the saved resource" without
-                // waiting for the recovery to finish, so the call answers with the
-                // job's id and the restore runs on. With no async runtime to spawn
-                // onto there is none to run on, and the restore is performed before
-                // this call answers instead.
+                // Performed BEFORE this call answers, rather than handed to a task
+                // nobody waits for: the resource a restore creates is what every read
+                // downstream of the job resolves — its `CreatedResourceArn`, the
+                // resource's own lifecycle phase in the service that holds it, its
+                // configuration and its tags — so a start that answered before that
+                // resource existed would leave a client polling a job whose
+                // completion, and a resource whose phase, had not even begun. The
+                // work itself is bounded and makes no wait of its own
+                // ([`Restoring::perform`]), and the status the job reports is still the
+                // clock's to materialise (`crate::state::settle_restore_job`): what the
+                // finished work settles is WHEN the terminal status falls due, which is
+                // the instant the resource was created.
                 let restoring = Restoring {
                     state: ::engine::ServiceState::clone(&state),
                     restore_job_id: restore_job_id.clone(),
@@ -323,12 +333,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     copy_source_tags: input.copy_source_tags_to_restored_resource,
                     contents,
                 };
-                match ::tokio::runtime::Handle::try_current() {
-                    Ok(runtime) => {
-                        runtime.spawn(restoring.perform());
-                    }
-                    Err(_) => restoring.perform().await,
-                }
+                restoring.perform(&*self.engine).await;
                 restore_job_id
             }
         };
@@ -553,8 +558,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartRestoreJob<E
     }
 }
 
-/// One restore waiting to be performed: everything it needs, owned, so it can
-/// run as a task of its own rather than inside the request that asked for it.
+/// One restore waiting to be performed: everything it needs, owned, so performing it
+/// borrows nothing from the request that asked for it.
 struct Restoring {
     state: ::engine::ServiceState<crate::state::ComAmazonawsBackupCryocontrollerusermanagerState>,
     restore_job_id: String,
@@ -591,9 +596,12 @@ impl Restoring {
     /// itself takes, plus one per run of captured items written back, which the
     /// capture's own budget caps ([`crate::state::MAX_CAPTURED_CONTENT_BYTES`]) —
     /// with retries and timeouts disabled, and then returns: there is no wait and
-    /// no work sized by the REQUEST, and one task is started per stored restore
-    /// job, which [`crate::state::MAX_RESTORE_JOBS`] caps.
-    async fn perform(self) {
+    /// no work sized by the REQUEST, and one restore is performed per accepted
+    /// start, which [`crate::state::MAX_RESTORE_JOBS`] caps.
+    async fn perform<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+        self,
+        engine: &Eng,
+    ) {
         let outcome = crate::state::perform_restore(
             &self.callback,
             crate::state::RestoreRequest {
@@ -640,6 +648,20 @@ impl Restoring {
             // that move; a restore that created the resource moved nothing yet, and
             // records none (`crate::state::events`).
             store.record_job_state_changes();
+        }
+        // AND THE RESOURCE IT CREATED IS READY: a restore reports the resource it created
+        // only once it has finished making it, so the provisioning phase the owning service
+        // owes a plain create is over for that resource at this same instant — the one the
+        // job's terminal status falls due at (`crate::state::settle_restored_resource`).
+        // Taken with this store's lock released, so the two stores are never held together.
+        let created_resource_arn = self
+            .state
+            .lock()
+            .stored_restore_job(&self.restore_job_id)
+            .ok()
+            .and_then(|job| job.created_resource_arn.clone());
+        if let Some(created_resource_arn) = created_resource_arn {
+            crate::state::settle_restored_resource(engine, &created_resource_arn, now);
         }
         // With the lock released, so none is held across the publication's await.
         crate::state::publish_queued(&self.callback, &self.state).await;

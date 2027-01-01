@@ -210,16 +210,17 @@ fn media_processing_stopped(connect: &Connect, instance_id: &str, contact_id: &s
 /// members name and reports the TYPE of what it could not resolve, whatever the length or form
 /// of the identifier the request carried — so a `ContactId` past its modelled bound is a 404,
 /// not a 400 quoting the 257 characters back. Which name that type carries follows WHICH of the
-/// two nested resources failed to resolve: the containing instance is resolved first, so a value
-/// naming no instance this account holds is reported as the MEMBER it arrived in, and only
-/// inside an instance that resolved is the contact judged — its own MEMBER for a value outside
-/// the form this service mints, and the KIND of resource for a contact of that form the instance
-/// does not hold.
+/// two nested resources failed to resolve: the containing instance is ADDRESSED first, by its
+/// identifier — which addresses the instance of that id as given — or by its own ARN, a fully
+/// qualified name that addresses an instance only where this account holds the one it names, so
+/// only an ARN naming no held instance is reported as the MEMBER it arrived in; the contact the
+/// request addressed is then judged — its own MEMBER for a value outside the form this service
+/// mints, and the KIND of resource for a contact of that form the lookup does not find.
 ///
 /// The rows span what the rule generalises over: the contact that EXISTS, an identifier of the
 /// minted form that names none, both ends of the modelled `@length` bound (1 and 256
 /// characters), one past it and far past it, a name that is not an identifier, and an instance
-/// this account does not hold.
+/// this account does not hold, addressed by identifier and by ARN.
 #[tokio::test]
 async fn the_contact_lookup_decides_the_refusal_rather_than_the_modelled_bound() {
     let connect = Connect::new();
@@ -289,10 +290,11 @@ async fn the_contact_lookup_decides_the_refusal_rather_than_the_modelled_bound()
             CONTACT_RESOURCE_TYPE,
         ),
         (
-            "a contact of a value naming no instance this service could have minted",
+            "a contact of a value naming no instance this service could have minted, read as the\
+             identifier it arrived as",
             "not-an-instance".to_string(),
             contact_id.clone(),
-            INSTANCE_ID_MEMBER_TYPE,
+            CONTACT_RESOURCE_TYPE,
         ),
         (
             "a contact of an instance addressed by the ARN of one the account does not hold",
@@ -301,10 +303,10 @@ async fn the_contact_lookup_decides_the_refusal_rather_than_the_modelled_bound()
             INSTANCE_ID_MEMBER_TYPE,
         ),
         (
-            "a contact of the instance addressed by its own ARN",
+            "a contact this instance does not hold, the instance addressed by its own ARN",
             format!("arn:aws:connect:us-east-1:000000000000:instance/{instance_id}"),
             ABSENT_ID.to_string(),
-            INSTANCE_ID_MEMBER_TYPE,
+            CONTACT_RESOURCE_TYPE,
         ),
         (
             "257 characters, one past the modelled maximum",

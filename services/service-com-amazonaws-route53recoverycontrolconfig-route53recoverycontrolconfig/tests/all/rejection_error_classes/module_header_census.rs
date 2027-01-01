@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The counts this crate's module headers state for the lists under them.
+//! The claims this crate's module headers make about what lies under them.
 //!
 //! A header paragraph that OPENS with a number and introduces a bulleted list is a CENSUS
 //! of that list: the number it states is the number of items listed under it. That census
@@ -8,10 +8,21 @@
 //! suite claims to own, which values a store derives — so a number that disagrees with its
 //! own list leaves a maintainer adding or removing an item with nothing to check against.
 //!
-//! The rule is about every module header of the crate, not about any one of them, so the
-//! first test below reads them all: `src/`, its `ops/`, `service/` and `state/` modules,
-//! and every suite under `tests/all/`. The second holds the reader itself to a table of
-//! the header shapes those files do not all exhibit.
+//! A header also tells a reader WHICH suites of its file cover a group of rules, and the
+//! only durable way to say that is to NAME them: a paragraph that places them instead — by
+//! an ordinal, or by where in the file they sit — is falsified as soon as another suite is
+//! appended, and a reader who trusts it to find or to extend that group lands on another
+//! one. A name stays true wherever the suite moves.
+//!
+//! Both rules are about every module header of the crate rather than about any one of them,
+//! so `every_counted_census_in_a_module_header_counts_its_list` and
+//! `no_module_header_places_a_group_of_suites_in_its_file` read them all: `src/`, its
+//! `ops/`, `service/` and `state/` modules, and every suite under `tests/all/`.
+//! `the_census_reader_spans_the_shapes_a_header_takes` and
+//! `the_placement_reader_spans_the_shapes_a_header_takes` hold the two readers themselves to
+//! a table of the header shapes those files do not all exhibit, and
+//! `every_suite_name_a_suite_header_states_is_a_function_of_that_module` holds the naming
+//! the second rule asks for to the functions that exist.
 //!
 //! The same rule is read over another service's own headers in
 //! `services/service-com-amazonaws-mpa-awsfluffycoreservice/tests/all/rule_census_counts.rs`.
@@ -429,4 +440,349 @@ fn the_census_reader_spans_the_shapes_a_header_takes() {
             case.expected
         );
     }
+}
+
+/// The nouns a header uses for the things a file's `#[test]` functions are: a claim is only
+/// a placement of suites when it is about one of these.
+const SUITE_NOUNS: &[&str] = &["suite", "suites", "test", "tests"];
+
+/// The words that place a suite when they stand IN FRONT of the noun — "the last four
+/// suites", "the third suite", "the first test" — whether the ordinal counts from either
+/// end of the file.
+const PLACED_BEFORE: &[&str] = &[
+    "first", "last", "final", "closing", "opening", "next", "preceding", "second", "third",
+    "fourth", "fifth", "sixth",
+];
+
+/// The words that place a suite when they stand just AFTER the noun — "the suite below",
+/// "the suites above".
+const PLACED_AFTER: &[&str] = &["below", "above"];
+
+/// The phrases that place a suite when they follow the noun as several words — "the suite at
+/// the end", "the suites that close the file".
+const PLACED_AFTER_PHRASES: &[&str] = &[
+    "at the end",
+    "that closes the file",
+    "that close the file",
+    "that opens the file",
+    "that open the file",
+];
+
+/// How far either side of the noun a placement is read from. A qualifier belongs to the noun
+/// phrase it places, so it sits within a few words of the noun: "declare it below, keeping
+/// the list sorted" says nothing about where a suite is, even though a suite is named
+/// earlier in the sentence.
+const PLACEMENT_WINDOW: usize = 3;
+
+/// How far after the noun a multi-word placement is read from, one word more than a single
+/// one so "at the end" still counts when an adjective comes first.
+const PLACEMENT_PHRASE_WINDOW: usize = 5;
+
+/// A placement claim: a module header locating a suite by where it sits in its file.
+#[derive(Debug)]
+struct Placement {
+    /// The 1-based line the noun sits on.
+    line: usize,
+    /// The words around it, so a failure says which sentence to rewrite.
+    context: String,
+    /// The wording that placed it, so a failure says what to replace.
+    wording: String,
+}
+
+/// The words of a documentation line, lowercased and stripped of the punctuation and markup
+/// around them, so `suites:` and `` `below` `` read as `suites` and `below`. An identifier
+/// keeps its own underscores, so a suite NAMED in a header is one word and never the noun.
+fn words(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .map(|word| {
+            word.trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '/')
+                .to_ascii_lowercase()
+        })
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// The wording that places the suite noun at `noun`, or `None` when nothing around it does.
+fn placing_wording(sequence: &[(usize, String)], noun: usize) -> Option<String> {
+    let word_at = |index: usize| sequence[index].1.as_str();
+    let start = noun.saturating_sub(PLACEMENT_WINDOW);
+    for index in start..noun {
+        if PLACED_BEFORE.contains(&word_at(index)) {
+            return Some(format!("{} … {}", word_at(index), word_at(noun)));
+        }
+    }
+    let end = (noun + 1 + PLACEMENT_WINDOW).min(sequence.len());
+    for index in noun + 1..end {
+        if PLACED_AFTER.contains(&word_at(index)) {
+            return Some(format!("{} … {}", word_at(noun), word_at(index)));
+        }
+    }
+    let phrase_end = (noun + 1 + PLACEMENT_PHRASE_WINDOW).min(sequence.len());
+    let after = sequence[noun + 1..phrase_end]
+        .iter()
+        .map(|(_, word)| word.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    PLACED_AFTER_PHRASES
+        .iter()
+        .find(|phrase| after.contains(**phrase))
+        .map(|phrase| format!("{} … {phrase}", word_at(noun)))
+}
+
+/// Every placement claim in `source`, in the order they appear.
+///
+/// A claim is read over a whole block of module documentation rather than over one line, so
+/// a sentence wrapped across two `//!` lines reads the same as one written on a single line.
+fn placements(source: &str) -> Vec<Placement> {
+    let mut found = Vec::new();
+    for block in doc_blocks(source) {
+        let mut sequence: Vec<(usize, String)> = Vec::new();
+        for line in &block {
+            for word in words(&line.text) {
+                sequence.push((line.number, word));
+            }
+        }
+        for noun in 0..sequence.len() {
+            if !SUITE_NOUNS.contains(&sequence[noun].1.as_str()) {
+                continue;
+            }
+            if let Some(wording) = placing_wording(&sequence, noun) {
+                let from = noun.saturating_sub(PLACEMENT_WINDOW + 1);
+                let to = (noun + PLACEMENT_PHRASE_WINDOW + 1).min(sequence.len());
+                found.push(Placement {
+                    line: sequence[noun].0,
+                    context: sequence[from..to]
+                        .iter()
+                        .map(|(_, word)| word.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    wording,
+                });
+            }
+        }
+    }
+    found
+}
+
+/// No module header of this crate locates a suite by where it sits in its file.
+///
+/// The rows are the crate's own headers — every module under `src/` and every suite under
+/// `tests/all/` — so a header that places a group of suites instead of naming it is held to
+/// this the moment it lands.
+#[test]
+fn no_module_header_places_a_group_of_suites_in_its_file() {
+    // Files whose headers talk about this crate's suites. A scan that reads none of them
+    // read nothing, and the assertion below would hold vacuously.
+    const SUITE_HEADER_FILES: &[&str] = &[
+        "tests/all/cluster_endpoint_addressing.rs",
+        "tests/all/recovery_control_lifecycle.rs",
+        "tests/all/rejection_error_classes/module_header_census.rs",
+    ];
+
+    let mut read_with_a_header: Vec<String> = Vec::new();
+    let mut placed: Vec<String> = Vec::new();
+    for file in crate_rust_files() {
+        let source = fs::read_to_string(&file)
+            .unwrap_or_else(|error| panic!("reading {}: {error}", file.display()));
+        let relative = crate_relative(&file);
+        if !doc_blocks(&source).is_empty() {
+            read_with_a_header.push(relative.clone());
+        }
+        for placement in placements(&source) {
+            placed.push(format!(
+                "{relative}:{} places a suite by where it sits ({:?}) in {:?}",
+                placement.line, placement.wording, placement.context
+            ));
+        }
+    }
+    assert!(
+        placed.is_empty(),
+        "case every module header of this crate: expected every group of suites to be NAMED, \
+         got {placed:?}"
+    );
+    for wanted in SUITE_HEADER_FILES {
+        assert!(
+            read_with_a_header.iter().any(|read| read == wanted),
+            "case {wanted}: expected the scan to read this file's header, it read \
+             {read_with_a_header:?}"
+        );
+    }
+}
+
+/// What the reader above makes of each shape a header takes, over shapes this crate's own
+/// files do not all exhibit: an ordinal in front of the noun counting from either end, a
+/// qualifier just after it, a placement wrapped across two lines, both nouns, a suite named
+/// rather than placed, a counted group, a qualifier too far from the noun to place it, a
+/// placing word about something that is not a suite, and an item doc comment.
+#[test]
+fn the_placement_reader_spans_the_shapes_a_header_takes() {
+    struct Case {
+        label: &'static str,
+        source: &'static [&'static str],
+        /// The number of placements the reader is to find.
+        expected: usize,
+    }
+
+    let cases = [
+        Case {
+            label: "an ordinal counting from the end of the file",
+            source: &[
+                "//! The last four suites are about what FOLLOWS a routing control: the health",
+                "//! checks the operation reports.",
+            ],
+            expected: 1,
+        },
+        Case {
+            label: "an ordinal counting from the start of the file",
+            source: &["//! The third suite crosses that order with idempotency."],
+            expected: 1,
+        },
+        Case {
+            label: "a qualifier just after the noun",
+            source: &["//! The second rule, the one the ORDER suite below states: a cluster"],
+            expected: 1,
+        },
+        Case {
+            label: "a placement wrapped across two lines",
+            source: &[
+                "//! The suite at",
+                "//! the end is about the one projection every list operation pages through.",
+            ],
+            expected: 1,
+        },
+        Case {
+            label: "the other noun for a suite",
+            source: &["//! The rule is about every header, so the first test below reads them all."],
+            expected: 1,
+        },
+        Case {
+            label: "a group that closes the file",
+            source: &["//! The two suites that close the file are both about idempotency."],
+            expected: 1,
+        },
+        Case {
+            label: "a suite named rather than placed",
+            source: &[
+                "//! What FOLLOWS a routing control is covered by",
+                "//! `associated_health_checks_are_the_route53_checks_that_follow_the_control`",
+                "//! and `the_reported_ids_follow_route53s_own_store`.",
+            ],
+            expected: 0,
+        },
+        Case {
+            label: "a counted group, which places nothing",
+            source: &[
+                "//! Two suites here cover the members the endpoint puts on the wire BESIDE the",
+                "//! ones the public model declares.",
+            ],
+            expected: 0,
+        },
+        Case {
+            label: "a qualifier too far from the noun to place it",
+            source: &[
+                "//! Put a new suite at `tests/all/<name>.rs` and declare it below, keeping the",
+                "//! list sorted.",
+            ],
+            expected: 0,
+        },
+        Case {
+            label: "a noun that is not a suite",
+            source: &[
+                "//! The tables below span the classes each rule generalises over: every value",
+                "//! the model declares plus the omitted case.",
+            ],
+            expected: 0,
+        },
+        Case {
+            label: "a placing word about the code rather than a suite",
+            source: &[
+                "//! The one thing about the wiring above that a wire test cannot see: that the",
+                "//! router reaches this service at all.",
+            ],
+            expected: 0,
+        },
+        Case {
+            label: "an item doc comment is not a module header",
+            source: &["/// The last four suites are about what FOLLOWS a routing control."],
+            expected: 0,
+        },
+    ];
+
+    for case in cases {
+        let source = case.source.join("\n");
+        let found = placements(&source);
+        assert_eq!(
+            found.len(),
+            case.expected,
+            "case {}: expected {} placement(s), got {found:?}",
+            case.label,
+            case.expected
+        );
+    }
+}
+
+/// Every suite name a suite header states is a function of the module it documents.
+///
+/// The naming the placement rule asks for is only durable while the names resolve, so each
+/// backticked identifier a header under `tests/` carries — lower snake case, two underscores
+/// or more, which is what a suite or a helper of this crate is called — must be defined in
+/// the very file whose header states it. Headers under `src/` are left out: they backtick
+/// the framework seams and the operation modules a handler lives in, which are not functions
+/// of their own file.
+#[test]
+fn every_suite_name_a_suite_header_states_is_a_function_of_that_module() {
+    // The suite headers naming their suites today, so the scan below is not vacuous.
+    const NAMING_FILES: &[&str] = &[
+        "tests/all/cluster_endpoint_addressing.rs",
+        "tests/all/recovery_control_lifecycle.rs",
+        "tests/all/rejection_error_classes/module_header_census.rs",
+    ];
+
+    let mut reached: Vec<String> = Vec::new();
+    for file in crate_rust_files() {
+        let relative = crate_relative(&file);
+        if !relative.starts_with("tests") {
+            continue;
+        }
+        let source = fs::read_to_string(&file)
+            .unwrap_or_else(|error| panic!("reading {}: {error}", file.display()));
+        for block in doc_blocks(&source) {
+            for line in &block {
+                for name in backticked_identifiers(&line.text) {
+                    reached.push(relative.clone());
+                    let case = format!("{relative}:{}", line.number);
+                    assert!(
+                        source.contains(&format!("fn {name}(")),
+                        "case {case}: the header names `{name}`, which is no function of \
+                         this module"
+                    );
+                }
+            }
+        }
+    }
+    for wanted in NAMING_FILES {
+        assert!(
+            reached.iter().any(|read| read == wanted),
+            "case {wanted}: expected the scan to read the suite names this header states, \
+             it read names in {reached:?}"
+        );
+    }
+}
+
+/// The backticked identifiers of a documentation line that could name a suite: lower snake
+/// case with two underscores or more, which no type, member or path spelled in these headers
+/// is.
+fn backticked_identifiers(text: &str) -> Vec<String> {
+    text.split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|span| {
+            span.matches('_').count() >= 2
+                && span.starts_with(|c: char| c.is_ascii_lowercase())
+                && span
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        })
+        .map(str::to_string)
+        .collect()
 }

@@ -20,17 +20,13 @@
 //!
 //! # What a run of this emulator's data source imports
 //!
-//! A run reads the source the data source's configuration names — a Glue catalog, a
-//! Redshift cluster or workgroup, a SageMaker domain — and imports the technical metadata
-//! it finds there into the project's inventory. A data source stored here names that
-//! source by the environment and connection identifiers the create carried, and this
-//! store holds no resource behind either ([`super::DataSource::environment_id`]), so
-//! there is no source catalog for a run to read: a run of this emulator adds no asset to
-//! the domain's inventory, which is what its asset statistics COUNT — every one of them is
-//! zero, and the domain's own asset reads agree. Nothing here makes a run fail either, so
-//! no stored run carries an `errorMessage`. What IS real is the run itself: it is
-//! persisted, it is reported by `GetDataSourceRun`, and the data source it ran reports it
-//! as its last run.
+//! A run reads the source the data source's configuration names and imports the technical
+//! metadata it finds there into the project's inventory: which source that is, what the run
+//! reads from it and the inventory assets and ACTIVITIES the import leaves behind are
+//! [`super::data_source_imports`]. What a run reports about that import — its
+//! `runStatisticsForAssets`, its `errorMessage` and the terminal status it lands in — is
+//! read off the activity it recorded, so no report of a run can describe an import the run
+//! did not perform.
 
 use super::{date_time, Domain};
 
@@ -40,11 +36,45 @@ use super::{date_time, Domain};
 ///
 /// `REQUESTED` is the status a run is accepted in, `RUNNING` the one it imports in, and
 /// `SUCCESS` the one it lands in. `FAILED` and `PARTIALLY_SUCCEEDED` report an import that
-/// went wrong for some or all of what the run read; nothing in this emulator makes a run
-/// fail, so no stored run is ever in either and neither is named here.
+/// went wrong for all or for some of what the run read — a source the run could not read at
+/// all, and a data asset it could not import ([`super::data_source_imports`]).
 pub const DATA_SOURCE_RUN_STATUS_REQUESTED: &str = "REQUESTED";
 pub const DATA_SOURCE_RUN_STATUS_RUNNING: &str = "RUNNING";
 pub const DATA_SOURCE_RUN_STATUS_SUCCESS: &str = "SUCCESS";
+pub const DATA_SOURCE_RUN_STATUS_PARTIALLY_SUCCEEDED: &str = "PARTIALLY_SUCCEEDED";
+pub const DATA_SOURCE_RUN_STATUS_FAILED: &str = "FAILED";
+
+/// The `DataAssetActivityStatus` members this emulator records for one data asset of a run
+/// (model enum `com.amazonaws.datazone#DataAssetActivityStatus`,
+/// `crate::ops::types::DATA_ASSET_ACTIVITY_STATUS_VALUES`).
+///
+/// `SUCCEEDED_CREATED` is what a data asset the run imported for the first time records,
+/// `UNCHANGED` what one the inventory already holds the asset for records, and `FAILED`
+/// what one the run could not import records. The members this emulator records no activity
+/// in are `SUCCEEDED_UPDATED` and `PUBLISHING_FAILED` — nothing here revises an imported
+/// asset or publishes one as part of a run — and the three `SKIPPED_` members, which report
+/// a data asset the service declined to read at all.
+pub const DATA_ASSET_ACTIVITY_STATUS_SUCCEEDED_CREATED: &str = "SUCCEEDED_CREATED";
+pub const DATA_ASSET_ACTIVITY_STATUS_UNCHANGED: &str = "UNCHANGED";
+pub const DATA_ASSET_ACTIVITY_STATUS_FAILED: &str = "FAILED";
+pub const DATA_ASSET_ACTIVITY_STATUS_SUCCEEDED_UPDATED: &str = "SUCCEEDED_UPDATED";
+
+/// The `DataAssetActivityStatus` members that report a data asset the service did not
+/// import, which is what a run's `skipped` statistic COUNTS.
+pub const DATA_ASSET_ACTIVITY_STATUSES_SKIPPED: &[&str] = &[
+    "SKIPPED_ALREADY_IMPORTED",
+    "SKIPPED_ARCHIVED",
+    "SKIPPED_NO_ACCESS",
+];
+
+/// The `DataSourceErrorType` members this emulator reports a failed import with (model enum
+/// `com.amazonaws.datazone#DataSourceErrorType`).
+///
+/// A source the run cannot READ is the NOT FOUND one — the system holding the source
+/// answered that it holds no such database — and a data asset that did not fit this store's
+/// bound is the QUOTA one.
+pub const DATA_SOURCE_ERROR_TYPE_RESOURCE_NOT_FOUND: &str = "RESOURCE_NOT_FOUND_EXCEPTION";
+pub const DATA_SOURCE_ERROR_TYPE_SERVICE_QUOTA_EXCEEDED: &str = "SERVICE_QUOTA_EXCEEDED_EXCEPTION";
 
 /// The `DataSourceRunType` of a run a CALLER asked for (model enum
 /// `com.amazonaws.datazone#DataSourceRunType`: PRIORITIZED | SCHEDULED).
@@ -110,6 +140,22 @@ pub struct DataSourceRun {
     /// The `@idempotencyToken` the request that started this run carried, so a replay of
     /// that request answers with this run instead of starting a second one.
     pub client_token: Option<String>,
+    /// The DataZone user that STARTED this run, as the `createdBy` of every asset the run
+    /// imports: a run creates an asset on behalf of the caller that asked for the run.
+    pub started_by: String,
+    /// What the run READ from its source, recorded by the call that started it
+    /// ([`super::read_data_source_source`]): the source as it stood when the run began,
+    /// which is what the import materialises.
+    pub source_read: super::SourceRead,
+    /// What this run did with each data asset it read, in the order it read them: the
+    /// records `ListDataSourceRunActivities` reports. Written when the run's import is
+    /// materialised ([`super::ComAmazonawsDatazoneDatazoneState::record_data_source_run_imports`]),
+    /// so a run that has not finished importing has none.
+    pub activities: Vec<DataSourceRunActivity>,
+    /// How the run went WRONG, as the modelled `errorMessage`: the error the system holding
+    /// the source answered with, for a run that could not read its source at all. `None`
+    /// for every run that read one.
+    pub error_message: Option<crate::ops::types::DataSourceErrorMessage>,
 }
 
 impl DataSourceRun {
@@ -156,22 +202,37 @@ impl DataSourceRun {
     /// What this run imported, as the modelled `RunStatisticsForAssets`: "The asset
     /// statistics from the data source run" (smithy_query shape="RunStatisticsForAssets").
     ///
-    /// Every count is the real number of assets this run put in that state in the domain's
-    /// inventory, and a run of this emulator reads no source catalog (see this module's
-    /// own documentation), so a run that has stopped added, updated, left unchanged,
-    /// skipped and failed on nothing. Reported only for a run that HAS stopped: until then
-    /// the counts are not final, so there is nothing settled to report.
+    /// Every count is the real number of data assets this run put in that state, counted
+    /// off the activities the import recorded ([`super::data_source_imports`]), so the
+    /// statistics and the activities a listing reports cannot disagree. Reported only for a
+    /// run that HAS stopped: until then the counts are not final, so there is nothing
+    /// settled to report.
+    ///
+    /// `skipped` is reported only for a run that SKIPPED a data asset: the service's own
+    /// answer for a run that skipped none carries the other four counts and no `skipped` at
+    /// all (RECORDED behaviour), which is why the member is left absent rather than
+    /// reported as zero.
     #[must_use]
     pub fn run_statistics_for_assets(&self) -> Option<crate::ops::types::RunStatisticsForAssets> {
         if !self.terminal() {
             return None;
         }
+        let counting = |statuses: &[&str]| {
+            i32::try_from(
+                self.activities
+                    .iter()
+                    .filter(|activity| statuses.contains(&activity.data_asset_status.as_str()))
+                    .count(),
+            )
+            .unwrap_or(i32::MAX)
+        };
+        let skipped = counting(DATA_ASSET_ACTIVITY_STATUSES_SKIPPED);
         Some(crate::ops::types::RunStatisticsForAssets {
-            added: Some(0),
-            updated: Some(0),
-            unchanged: Some(0),
-            skipped: Some(0),
-            failed: Some(0),
+            added: Some(counting(&[DATA_ASSET_ACTIVITY_STATUS_SUCCEEDED_CREATED])),
+            updated: Some(counting(&[DATA_ASSET_ACTIVITY_STATUS_SUCCEEDED_UPDATED])),
+            unchanged: Some(counting(&[DATA_ASSET_ACTIVITY_STATUS_UNCHANGED])),
+            skipped: (skipped > 0).then_some(skipped),
+            failed: Some(counting(&[DATA_ASSET_ACTIVITY_STATUS_FAILED])),
         })
     }
 
@@ -183,16 +244,117 @@ impl DataSourceRun {
         self.run_statistics_for_assets()
             .and_then(|statistics| statistics.added)
     }
+
+    /// This run as the modelled `DataSourceRunSummary` a listing of the runs of one data
+    /// source reports it with.
+    ///
+    /// Every member is read off the stored record — the same values `GetDataSourceRun`
+    /// reports — so a listing and a read cannot describe one run differently.
+    /// `lineageSummary` reports the lineage an import posted, and nothing in this emulator
+    /// imports lineage for a run, so there is none to report.
+    #[must_use]
+    pub fn summary(&self) -> crate::ops::types::DataSourceRunSummary {
+        crate::ops::types::DataSourceRunSummary {
+            id: self.id.clone(),
+            data_source_id: self.data_source_id.clone(),
+            r#type: self.run_type.clone(),
+            status: self.status.clone(),
+            project_id: self.project_id.clone(),
+            run_statistics_for_assets: self.run_statistics_for_assets(),
+            error_message: self.error_message.clone(),
+            created_at: self.created_at(),
+            updated_at: self.updated_at(),
+            started_at: self.started_at(),
+            stopped_at: self.stopped_at(),
+            lineage_summary: None,
+        }
+    }
 }
 
-/// The run `StartDataSourceRun` records: accepted, and with its first status change
-/// already due at `due_ms`.
+/// One stored ACTIVITY of a data source run: what the run did with ONE data asset of the
+/// source the data source names.
+///
+/// "The activity details of the data source run" (smithy_query
+/// shape="DataSourceRunActivity"): a run reports one activity per data asset it read, and
+/// the activity records which asset that was (the `database` it lives in and its
+/// `technicalName`), what the run did with it (`dataAssetStatus`) and the inventory asset
+/// that came of it (`dataAssetId`). The records are held on the run itself, so the
+/// activities a read reports are the ones the run that imported them wrote.
+#[derive(Debug, Clone)]
+pub struct DataSourceRunActivity {
+    /// The run this activity belongs to.
+    pub data_source_run_id: String,
+    /// The project the run's data source publishes into, copied off the run.
+    pub project_id: String,
+    /// "The database included in the data source run activity" (smithy_query
+    /// shape="DataSourceRunActivity" member="database"): the database of the source
+    /// catalog the data asset was read from.
+    pub database: String,
+    /// "The technical name included in the data source run activity": the name the data
+    /// asset carries in that source.
+    pub technical_name: String,
+    /// "The technical description included in the data source run activity", for a source
+    /// that carries one.
+    pub technical_description: Option<String>,
+    /// The inventory asset this activity produced, for an activity that produced or found
+    /// one.
+    pub data_asset_id: Option<String>,
+    /// One of the `DataAssetActivityStatus` members
+    /// (`crate::ops::types::DATA_ASSET_ACTIVITY_STATUS_VALUES`).
+    pub data_asset_status: String,
+    /// How this ONE asset's import went wrong, for an activity that failed.
+    pub error_message: Option<crate::ops::types::DataSourceErrorMessage>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+impl DataSourceRunActivity {
+    /// This activity as the modelled `DataSourceRunActivity` every read reports it with.
+    ///
+    /// Every member is read off the stored record, so two reads of one run cannot describe
+    /// the same activity differently. `lineageSummary` reports the lineage event the
+    /// import posted for the asset, and nothing in this emulator imports lineage for a run
+    /// (this module's own documentation), so there is none to report.
+    #[must_use]
+    pub fn view(&self) -> crate::ops::types::DataSourceRunActivity {
+        crate::ops::types::DataSourceRunActivity {
+            database: self.database.clone(),
+            data_source_run_id: self.data_source_run_id.clone(),
+            technical_name: self.technical_name.clone(),
+            data_asset_status: self.data_asset_status.clone(),
+            project_id: self.project_id.clone(),
+            data_asset_id: self.data_asset_id.clone(),
+            technical_description: self.technical_description.clone(),
+            error_message: self.error_message.clone(),
+            lineage_summary: None,
+            created_at: date_time(self.created_at_ms),
+            updated_at: date_time(self.updated_at_ms),
+        }
+    }
+
+    /// The ordering key a listing of a run's activities uses: the database the asset was
+    /// read from, then its technical name within it.
+    ///
+    /// A run reads each data asset of a source once, so the pair is unique within one run
+    /// and the key is a TOTAL order — a page's token (which carries this key) resumes after
+    /// exactly one activity. The separator is a NUL, which no `Name` this service stores
+    /// admits, so the key cannot be ambiguous between the two parts.
+    #[must_use]
+    pub fn order_key(&self) -> String {
+        super::name_sort_key(&self.database, &self.technical_name)
+    }
+}
+
+/// The run `StartDataSourceRun` records: accepted, with the source it READ as that call
+/// found it, and with its first status change already due at `due_ms`.
 ///
 /// The one place a run is created, so no later path can shape the record differently.
 #[must_use]
 pub fn accepted_data_source_run(
     id: String,
     data_source: &super::DataSource,
+    started_by: String,
+    source_read: super::SourceRead,
     client_token: Option<String>,
     now: i64,
     due_ms: i64,
@@ -214,35 +376,41 @@ pub fn accepted_data_source_run(
         started_at_ms: None,
         stopped_at_ms: None,
         client_token,
+        started_by,
+        source_read,
+        // A requested run has imported nothing yet, so it has no activity to report and
+        // nothing has gone wrong with it.
+        activities: Vec::new(),
+        error_message: None,
     }
 }
 
 /// Move every data source run of `domain` to the status the clock already owes it at
-/// `now`: a requested run starts importing, and an importing one succeeds.
+/// `now`: a requested run starts importing.
 ///
 /// Writes exactly what was already owed at this instant whether or not anybody called,
-/// which is what lets a reporting operation reach it. A run several spans behind catches
-/// up in one pass, one status at a time, so the run a late reader sees is the run a
-/// punctual one would have seen.
+/// which is what lets a reporting operation reach it. The step OUT of `RUNNING` is the
+/// run's IMPORT, which creates assets and therefore needs an id from the store itself, so
+/// it is materialised by
+/// [`super::ComAmazonawsDatazoneDatazoneState::record_data_source_run_imports`] in a pass
+/// of its own right after this one — a run several spans behind therefore still catches up
+/// within one settle.
 pub fn settle_data_source_runs(domain: &mut Domain, now: i64) {
     for run in domain.data_source_runs.values_mut() {
-        while let Some(due_at) = run.status_due_ms.filter(|due| *due <= now) {
-            match run.status.as_str() {
-                DATA_SOURCE_RUN_STATUS_REQUESTED => {
-                    run.status = DATA_SOURCE_RUN_STATUS_RUNNING.to_string();
-                    run.status_due_ms = Some(due_at + DATA_SOURCE_RUN_SETTLE_MS);
-                    run.started_at_ms = Some(due_at);
-                    run.last_updated_at_ms = due_at;
-                }
-                DATA_SOURCE_RUN_STATUS_RUNNING => {
-                    run.status = DATA_SOURCE_RUN_STATUS_SUCCESS.to_string();
-                    run.status_due_ms = None;
-                    run.stopped_at_ms = Some(due_at);
-                    run.last_updated_at_ms = due_at;
-                }
-                // No terminal status owes the clock anything.
-                _ => run.status_due_ms = None,
+        let Some(due_at) = run.status_due_ms.filter(|due| *due <= now) else {
+            continue;
+        };
+        match run.status.as_str() {
+            DATA_SOURCE_RUN_STATUS_REQUESTED => {
+                run.status = DATA_SOURCE_RUN_STATUS_RUNNING.to_string();
+                run.status_due_ms = Some(due_at + DATA_SOURCE_RUN_SETTLE_MS);
+                run.started_at_ms = Some(due_at);
+                run.last_updated_at_ms = due_at;
             }
+            // An importing run leaves `RUNNING` through its import; no terminal status
+            // owes the clock anything.
+            DATA_SOURCE_RUN_STATUS_RUNNING => {}
+            _ => run.status_due_ms = None,
         }
     }
 }

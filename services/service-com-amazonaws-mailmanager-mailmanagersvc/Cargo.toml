@@ -41,9 +41,15 @@ aws-sdk-kms = { version = "1", default-features = false }
 # an ingress endpoint is read with — its header block, its MIME parts and the textual body an
 # archived copy reports (`crate::state::received_message`).
 mailparse = "0.16"
+# Carries this service's own Smithy model into the build as one DEFLATE stream, which
+# `crate::service::element_constraint_sets` reads the constraints a collection's ELEMENT shape
+# declares out of at whatever depth that collection sits.
+smithy-model-embed = { path = "../smithy-model-embed" }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
+# Writes that DEFLATE stream out of the model this crate is generated from.
+smithy-model-embed = { path = "../smithy-model-embed" }
 
 [dev-dependencies]
 # Declares tests/all/main.rs's suite modules, one per tests/all/<name>.rs.

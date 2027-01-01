@@ -842,24 +842,26 @@ async fn an_enum_value_outside_the_modeled_set_is_refused() {
     }
 
     // Refused: one value outside each set, on every operation that takes it. The
-    // fourth element is the clause the refusal must carry. Most of these are
+    // fourth element is the finding the refusal must carry. Most of these are
     // refused by the BOUNDARY constraint validator before the handler runs (the
-    // modeled enum members, and `FailurePolicy`'s `@range(min: 0)`); the map KEY
-    // case is the one the handler itself refuses, because the validating walk does
-    // not descend into a map's keys. Either way the caller sees one status, one
-    // code and one phrasing, which is what this table pins.
+    // modeled enum members, and `FailurePolicy`'s `@range(min: 0)`), which states
+    // what it found as its own bracketed report (`crate::service::schema_findings`,
+    // pinned whole in `refusal_messages`); the map KEY case is the one the handler
+    // itself refuses, because the validating walk does not descend into a map's
+    // keys. Either way the caller sees one status, one code and one phrasing, which
+    // is what this table pins.
     let refusals: Vec<(&str, &str, Value, Option<&str>)> = vec![
         (
             "CreateApp assessmentSchedule",
             "/create-app",
             json!({"name": "enum-bad-sched", "assessmentSchedule": "Hourly"}),
-            Some("Value 'Hourly' at 'assessmentSchedule' failed to satisfy constraint"),
+            Some(r#"instance value ("Hourly") not found in enum"#),
         ),
         (
             "CreateApp permissionModel.type",
             "/create-app",
             json!({"name": "enum-bad-perm", "permissionModel": {"type": "Anonymous"}}),
-            Some("Value 'Anonymous' at 'permissionModel.type' failed to satisfy constraint"),
+            Some(r#"instance value ("Anonymous") not found in enum"#),
         ),
         (
             "CreateApp eventSubscriptions eventType",
@@ -868,7 +870,7 @@ async fn an_enum_value_outside_the_modeled_set_is_refused() {
                 "name": "enum-bad-event",
                 "eventSubscriptions": [{"name": "sub", "eventType": "Whatever"}],
             }),
-            Some("Value 'Whatever' at 'eventSubscriptions.1.member.eventType' failed to satisfy constraint"),
+            Some(r#"instance value ("Whatever") not found in enum"#),
         ),
         (
             "CreateResiliencyPolicy tier",
@@ -878,7 +880,7 @@ async fn an_enum_value_outside_the_modeled_set_is_refused() {
                 "tier": "Platinum",
                 "policy": required_objectives(1),
             }),
-            Some("Value 'Platinum' at 'tier' failed to satisfy constraint"),
+            Some(r#"instance value ("Platinum") not found in enum"#),
         ),
         (
             "CreateResiliencyPolicy dataLocationConstraint",
@@ -889,7 +891,7 @@ async fn an_enum_value_outside_the_modeled_set_is_refused() {
                 "dataLocationConstraint": "SameRack",
                 "policy": required_objectives(1),
             }),
-            Some("Value 'SameRack' at 'dataLocationConstraint' failed to satisfy constraint"),
+            Some(r#"instance value ("SameRack") not found in enum"#),
         ),
         (
             "CreateResiliencyPolicy policy key",
@@ -915,7 +917,7 @@ async fn an_enum_value_outside_the_modeled_set_is_refused() {
                 "tier": "Critical",
                 "policy": {"AZ": {"rtoInSecs": -1, "rpoInSecs": 1}},
             }),
-            Some("Value '-1' at 'policy.AZ.member.rtoInSecs' failed to satisfy constraint"),
+            Some("numeric instance is lower than the required minimum (minimum: 0, found: -1)"),
         ),
     ];
     let mut dump: Vec<String> = Vec::new();
@@ -933,7 +935,7 @@ async fn an_enum_value_outside_the_modeled_set_is_refused() {
     }
     assert!(
         dump.is_empty(),
-        "refusals did not name the member and constraint:\n{}",
+        "refusals did not state the finding for the rule they broke:\n{}",
         dump.join("\n")
     );
 

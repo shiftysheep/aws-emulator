@@ -164,13 +164,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // there is a quota of two regular expression patterns within a single filter
         // pattern." A pattern no metric filter could be configured with is not one this
         // operation can report a verdict on, so it is held to the same quota, by the same
-        // counter and the same sentence, that `PutMetricFilter` holds a put's pattern to.
-        let pattern_regexes = crate::state::filter_pattern_regex_count(&input.filter_pattern);
-        if pattern_regexes > crate::state::MAX_REGEX_PATTERNS_PER_FILTER_PATTERN {
-            return Err(invalid(
-                crate::state::filter_pattern_regex_quota_message(),
-            ));
-        }
+        // counter and the same sentence, that `PutMetricFilter` holds a put's pattern to —
+        // which the pattern reading above already does for every member that reads a pattern
+        // ([`crate::state::filter_pattern::FilterPattern::parse`]).
 
         // "The log event messages to test." A message larger than the largest log event
         // CloudWatch Logs holds is no log event message, so the sample is held to the same

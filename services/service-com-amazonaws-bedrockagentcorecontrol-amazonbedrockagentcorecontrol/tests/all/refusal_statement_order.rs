@@ -10,13 +10,13 @@
 //! `src/service/validation.rs` (rules 1 and 7) and both are properties of this ENDPOINT
 //! rather than of any one operation, so the rows span several families and several types:
 //!
-//! 1. A MEMBER'S BROKEN RULES are stated with the `@length` BOUND that member's value broke
-//!    first — its floor, then its ceiling — then the `@pattern` the value had to match, then
-//!    every other requirement, whatever order the
-//!    validating walk ran the checks in. A bound is the one rule that measures the value the
-//!    expression is then read over, so a value under
-//!    its floor is stated as too short and then as outside the expression, and a value past
-//!    its ceiling as too long and then as outside it. The rows span
+//! 1. A MEMBER'S BROKEN RULES are stated with the `@length` FLOOR that member's value broke
+//!    first, then the `@pattern` the value had to match, then every other requirement — the
+//!    `@length` CEILING included — whatever order the
+//!    validating walk ran the checks in. The floor is the one rule a value can fail by
+//!    carrying too little for the expression to be read as a measure of it, so a value under
+//!    its floor is stated as too short and then as outside the expression, while a value past
+//!    its ceiling is stated as outside the expression and then as too long. The rows span
 //!    four families, both halves of the window, a member bound to a path label, to a query
 //!    string and to the body, a value whose characters the expression admits and one whose
 //!    characters it does not, and a member broken by one rule alone: the order is the
@@ -276,15 +276,16 @@ fn rate_limit_update_body() -> Value {
     })
 }
 
-/// RULE 1: the clauses about ONE member are stated with the `@length` BOUND that member's
-/// value broke ahead of the `@pattern` the same value broke, and every other requirement
-/// behind the expression, across four resource families, a family
+/// RULE 1: the clauses about ONE member are stated with the `@length` FLOOR that member's
+/// value broke ahead of the `@pattern` the same value broke, and every other requirement —
+/// the `@length` CEILING included — behind the expression, across four resource families, a
+/// family
 /// that quotes the
 /// submitted value and one that does not, a member bound to a path label, to the query
 /// string and to the body, both halves of the `@length` window, and a member broken by one
 /// rule alone.
 #[tokio::test]
-async fn a_members_broken_rules_are_stated_bounds_then_expression_then_the_rest() {
+async fn a_members_broken_rules_are_stated_floor_then_expression_then_the_rest() {
     // One id past `GatewayRateLimitId`'s ceiling: every character is one the expression
     // admits, so the expression rejects it only because its own quantifier bounds the value
     // to the same ceiling — which is why the two clauses are about one value.
@@ -314,8 +315,8 @@ async fn a_members_broken_rules_are_stated_bounds_then_expression_then_the_rest(
             submitted: over_long_id.clone(),
             echo: Echo::Submitted,
             requirements: vec![
-                max_length(RATE_LIMIT_ID_MAX),
                 pattern(RATE_LIMIT_ID_PATTERN),
+                max_length(RATE_LIMIT_ID_MAX),
             ],
         },
         OrderRow {
@@ -327,8 +328,8 @@ async fn a_members_broken_rules_are_stated_bounds_then_expression_then_the_rest(
             submitted: over_long_id.clone(),
             echo: Echo::Submitted,
             requirements: vec![
-                max_length(RATE_LIMIT_ID_MAX),
                 pattern(RATE_LIMIT_ID_PATTERN),
+                max_length(RATE_LIMIT_ID_MAX),
             ],
         },
         OrderRow {
@@ -340,8 +341,8 @@ async fn a_members_broken_rules_are_stated_bounds_then_expression_then_the_rest(
             submitted: over_long_id.clone(),
             echo: Echo::Submitted,
             requirements: vec![
-                max_length(RATE_LIMIT_ID_MAX),
                 pattern(RATE_LIMIT_ID_PATTERN),
+                max_length(RATE_LIMIT_ID_MAX),
             ],
         },
         OrderRow {
@@ -353,13 +354,13 @@ async fn a_members_broken_rules_are_stated_bounds_then_expression_then_the_rest(
             submitted: far_past_id.clone(),
             echo: Echo::Submitted,
             requirements: vec![
-                max_length(RATE_LIMIT_ID_MAX),
                 pattern(RATE_LIMIT_ID_PATTERN),
+                max_length(RATE_LIMIT_ID_MAX),
             ],
         },
         OrderRow {
             // The other half of the window: the FLOOR, which this order states ahead of the
-            // expression exactly as it states the ceiling above it.
+            // expression, where the ceiling above it is stated behind the expression.
             case: "DeleteGatewayRateLimit, an id below its floor the expression also rejects",
             method: "DELETE",
             uri: format!("/gateways/{VALID_GATEWAY_ID}/rate-limits/{short_id}"),
@@ -393,7 +394,7 @@ async fn a_members_broken_rules_are_stated_bounds_then_expression_then_the_rest(
             member: "branchName",
             submitted: over_long_branch.clone(),
             echo: Echo::Suppressed,
-            requirements: vec![max_length(BRANCH_NAME_MAX), pattern(BRANCH_NAME_PATTERN)],
+            requirements: vec![pattern(BRANCH_NAME_PATTERN), max_length(BRANCH_NAME_MAX)],
         },
         OrderRow {
             case: "GetConfigurationBundle, a branch past its ceiling that also starts wrong",
@@ -405,7 +406,7 @@ async fn a_members_broken_rules_are_stated_bounds_then_expression_then_the_rest(
             member: "branchName",
             submitted: digit_led_branch.clone(),
             echo: Echo::Suppressed,
-            requirements: vec![max_length(BRANCH_NAME_MAX), pattern(BRANCH_NAME_PATTERN)],
+            requirements: vec![pattern(BRANCH_NAME_PATTERN), max_length(BRANCH_NAME_MAX)],
         },
         OrderRow {
             case: "GetConfigurationBundle, an empty branch, below its floor and outside it",
@@ -427,7 +428,7 @@ async fn a_members_broken_rules_are_stated_bounds_then_expression_then_the_rest(
             member: "ruleId",
             submitted: OVER_LONG_RULE_ID.to_string(),
             echo: Echo::Submitted,
-            requirements: vec![max_length(RULE_ID_LENGTH), pattern(RULE_ID_PATTERN)],
+            requirements: vec![pattern(RULE_ID_PATTERN), max_length(RULE_ID_LENGTH)],
         },
         OrderRow {
             case: "DeleteGatewayRule, the same rule id on the delete route",
@@ -437,7 +438,7 @@ async fn a_members_broken_rules_are_stated_bounds_then_expression_then_the_rest(
             member: "ruleId",
             submitted: OVER_LONG_RULE_ID.to_string(),
             echo: Echo::Submitted,
-            requirements: vec![max_length(RULE_ID_LENGTH), pattern(RULE_ID_PATTERN)],
+            requirements: vec![pattern(RULE_ID_PATTERN), max_length(RULE_ID_LENGTH)],
         },
         OrderRow {
             case: "UpdateGatewayRule, the same rule id with a body the model accepts",
@@ -447,7 +448,7 @@ async fn a_members_broken_rules_are_stated_bounds_then_expression_then_the_rest(
             member: "ruleId",
             submitted: OVER_LONG_RULE_ID.to_string(),
             echo: Echo::Submitted,
-            requirements: vec![max_length(RULE_ID_LENGTH), pattern(RULE_ID_PATTERN)],
+            requirements: vec![pattern(RULE_ID_PATTERN), max_length(RULE_ID_LENGTH)],
         },
         OrderRow {
             // The floor of that same single-length window, one character short.
@@ -471,8 +472,8 @@ async fn a_members_broken_rules_are_stated_bounds_then_expression_then_the_rest(
             submitted: unnumbered_version.to_string(),
             echo: Echo::Submitted,
             requirements: vec![
-                max_length(RUNTIME_VERSION_MAX),
                 pattern(RUNTIME_VERSION_PATTERN),
+                max_length(RUNTIME_VERSION_MAX),
             ],
         },
         OrderRow {
@@ -485,8 +486,8 @@ async fn a_members_broken_rules_are_stated_bounds_then_expression_then_the_rest(
             submitted: over_long_version.clone(),
             echo: Echo::Submitted,
             requirements: vec![
-                max_length(RUNTIME_VERSION_MAX),
                 pattern(RUNTIME_VERSION_PATTERN),
+                max_length(RUNTIME_VERSION_MAX),
             ],
         },
         OrderRow {
@@ -503,8 +504,8 @@ async fn a_members_broken_rules_are_stated_bounds_then_expression_then_the_rest(
             submitted: over_long_manager_name.clone(),
             echo: Echo::Submitted,
             requirements: vec![
-                max_length(MANAGER_NAME_MAX),
                 pattern(MANAGER_NAME_PATTERN),
+                max_length(MANAGER_NAME_MAX),
             ],
         },
         OrderRow {
@@ -563,14 +564,14 @@ fn requirements_at(message: &str, member: &str) -> Vec<String> {
 }
 
 /// RULE 1 over ONE refusal that carries both halves of the window at once: the member past
-/// its `@length` ceiling states the ceiling first and the expression behind it, while the
+/// its `@length` ceiling states the expression first and the ceiling behind it, while the
 /// member under its `@length` floor states the floor first and the expression behind it.
 ///
 /// Both members are of one request, refused by one walk, so neither order can be a property
 /// of the request, the operation, the constraint classes or the order the walk ran them in —
 /// it is the place of each requirement among one member's clauses.
 #[tokio::test]
-async fn one_refusal_states_each_length_bound_ahead_of_the_expression() {
+async fn one_refusal_states_each_length_bound_at_its_own_place_around_the_expression() {
     // One character past `PaymentManagerName`'s ceiling, every character admitted: the
     // expression rejects it only because its own quantifier bounds the value to that ceiling.
     let over_long_name = format!("p{}", "x".repeat(MANAGER_NAME_MAX));
@@ -592,11 +593,11 @@ async fn one_refusal_states_each_length_bound_ahead_of_the_expression() {
 
     let rows: [(&str, &str, Vec<String>); 2] = [
         (
-            "the member past its ceiling: the ceiling, then the expression",
+            "the member past its ceiling: the expression, then the ceiling",
             "name",
             vec![
-                max_length(MANAGER_NAME_MAX),
                 pattern(MANAGER_NAME_PATTERN),
+                max_length(MANAGER_NAME_MAX),
             ],
         ),
         (

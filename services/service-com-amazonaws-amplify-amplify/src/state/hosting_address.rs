@@ -13,25 +13,23 @@
 //! certificate configuration, so the member carries a DNS NAME — a bare, port-free host name,
 //! which is the only kind of value any of those three accepts.
 //!
-//! What this service announces is therefore a host a client of THIS emulator can reach: the
-//! HOST of the endpoint this emulator answered the create at, port-free
-//! ([`announced_default_domain`], over the
-//! workspace's one reading of the address a plane served at this emulator's front door
-//! announces). A name in a zone AWS itself serves resolves nowhere near the machine this
-//! emulator runs on — a client handed one leaves the emulated environment altogether — and a
-//! name under a zone of this emulator's own invention resolves no better: a client configured
-//! with one local endpoint resolves THAT endpoint and nothing else. The names a client composes
-//! by prefixing a branch's label to the announced value are PUBLISHED into the register the
-//! resolvers of this emulator answer out of ([`super::published_names`]), so the host a client
-//! composed from the two members
+//! What this service announces is therefore a DNS NAME led by the APP'S OWN ID: the app's id,
+//! then the label Amplify writes its apps' hosting under, then the zone this emulator may
+//! announce a name of its own in ([`announced_default_domain`], over the workspace's one reading
+//! of that zone). A name in a zone AWS itself serves resolves nowhere near the machine this
+//! emulator runs on — a client handed one leaves the emulated environment altogether — so the
+//! zone is read off the endpoint this emulator is SERVED at and never off a host a request
+//! stated. The names a client composes by prefixing a branch's label to the announced value are
+//! PUBLISHED into the register the resolvers of this emulator answer out of
+//! ([`super::published_names`]), so the host a client composed from the two members
 //! resolves — to the addresses this emulator PUBLISHES for that app's hosting, which are the
 //! addresses of the app's own hosting edge and so carry the class a hosting edge is published at
 //! ([`super::hosting_edge_address`]) — and a label under the app's domain that names no branch
 //! is answered as the name that does not exist it is.
 //!
 //! The ADDRESS such a name resolves to carries no port, and this emulator answers on the port
-//! the core bound, so what a name cannot carry (which port, WHICH app, and which of its
-//! branches) is carried in the PATH this plane ALSO serves a site under ([`hosted_site_path`]),
+//! the core bound, so what a name cannot carry (which port this emulator answers on) is carried
+//! in the PATH this plane ALSO serves a site under ([`hosted_site_path`]),
 //! exactly as the shared data-plane reading states for a plane served on the emulator's own
 //! endpoint: the complete address of one branch's site is the emulator's own endpoint, the
 //! reserved data-plane marker, the app's id and the branch's label, every part of it reported
@@ -60,63 +58,82 @@
 //! the PATH is the second addressing of the same site, and the one a client configured with this
 //! emulator's endpoint alone uses.
 
+use ::service_common::data_plane_addressing as addressing;
+
 /// The label every app's hosting domain is written under, ahead of the zone this emulator
 /// announces its names in: the label Amplify publishes its apps' sites under
 /// (`<appId>.amplifyapp.com`, the form recorded behaviour reports for `App$defaultDomain`).
 pub const HOSTING_DOMAIN_LABEL: &str = "amplifyapp";
 
-/// The domain an app's hosting is ANNOUNCED under: the HOST this emulator answered the create
-/// at, port-free.
+/// The domain an app's hosting is ANNOUNCED under: the app's own id, the label Amplify writes
+/// its apps' hosting under, and the zone this emulator may announce a name of its own in —
+/// `<appId>.amplifyapp.<zone>`.
 ///
 /// `App$defaultDomain` is "the default domain for the Amplify app" and a client composes a
 /// branch's site address by prefixing the branch's label to it, so the value is a bare HOST and
 /// nothing else — no scheme, no port and no path — because `<displayName>.<defaultDomain>` has
 /// to come out a host a client can ask a resolver about.
 ///
-/// WHICH host is decided by what a client of this emulator can REACH: the host of the emulator's
-/// own endpoint this very request arrived on, where it names the interface this emulator's
-/// listeners are bound on, else the host this process is served at
-/// ([`served_emulator_authority`], the workspace's one reading of the address a plane served at
-/// this emulator's front door announces for a value it PERSISTS, read as a host alone
-/// ([`::service_common::data_plane_addressing::host_only`])). A name in a zone AWS serves would
-/// resolve at AWS's own hosting edge instead, and a name under a zone this emulator invented for
-/// itself resolves nowhere on the machine it runs on, so neither is ever announced; the names a
+/// The first label is the APP's: every branch URL and every hosting reference a client composes
+/// carries the app's id, so a client validating that a composed name belongs to the app can read
+/// the id back off the name it holds. The app's id is written as ONE DNS label
+/// ([`addressing::dns_label`], which also bounds a label's length), so nothing in it can move the
+/// announced name into an authority somebody else chose.
+///
+/// The ZONE is this emulator's own ([`announced_zone`]) rather than the one Amplify publishes its
+/// apps under: a name in a zone AWS serves resolves at AWS's own hosting edge instead, so a client
+/// handed one leaves the emulated environment carrying the credentials it holds. The names a
 /// client composes on this one are published into the register the resolvers of this emulator
 /// answer out of ([`super::published_names`]), so a client that resolves names through this
 /// emulator is answered the addresses this emulator publishes for that app's hosting
-/// ([`super::hosting_edge_address::hosting_edge_addresses`]).
+/// ([`super::hosting_edge_address::hosting_edge_addresses`]), and a request addressed at the
+/// composed host is served the branch's site by the hosting edge (`crate::service`).
 ///
-/// What a host cannot carry — WHICH port this emulator answers on, WHICH app, and which of its
+/// What a host cannot carry — WHICH port this emulator answers on, and which of the app's
 /// branches — is carried in the PATH this plane also serves every site under
 /// ([`hosted_site_path`]), which is the addressing a client configured with one local endpoint
-/// uses. So the app's id is no part of this value, which is why this takes none: a host of this
-/// emulator's is the same host for every app it serves, and the branch label a client prefixes
-/// to it is resolved against the records of the app that holds a branch under that label
-/// (`crate::state::ComAmazonawsAmplifyAmplifyState::hosted_branch_at`).
+/// uses.
 ///
 /// Composed ONCE, by the create, and persisted as the app's `defaultDomain`, so every later
 /// read of that app reports the same string whatever it is addressed at.
-pub fn announced_default_domain(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
-    ::service_common::data_plane_addressing::host_only(&served_emulator_authority(ctx)).to_string()
+pub fn announced_default_domain(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    app_id: &str,
+) -> String {
+    hosting_domain_of(app_id, &announced_zone(ctx))
 }
 
-/// The `host[:port]` this emulator ANSWERED this caller at, for a value it PERSISTS and hands
-/// to later callers: the emulator's own endpoint a client configured with one local address
-/// reached, taken where that host names the interface this emulator's listeners are bound on,
-/// else the address this process is served at — the workspace's one reading of the address a
-/// plane served at this emulator's FRONT DOOR announces for a stored value
-/// ([`::service_common::data_plane_addressing::announced_bound_emulator_authority`]).
-///
-/// The DOMAIN an app's hosting is announced under is read off it; the ADDRESSES the names under
-/// that domain resolve to are the app's own hosting edge's
-/// ([`super::hosting_edge_address::hosting_edge_addresses`]), which is a property of the app
-/// rather than of where this emulator answered its create.
-fn served_emulator_authority(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
-    let served = ctx.endpoint();
-    ::service_common::data_plane_addressing::announced_bound_emulator_authority(
-        ctx.parts(),
-        served.as_str(),
+/// The hosting domain of the app `app_id` under `zone`: `<appId>.amplifyapp.<zone>`, the one
+/// spelling [`announced_default_domain`] publishes and the tests of this crate compose.
+pub fn hosting_domain_of(app_id: &str, zone: &str) -> String {
+    format!(
+        "{app}.{HOSTING_DOMAIN_LABEL}.{zone}",
+        app = addressing::dns_label(app_id)
     )
+}
+
+/// The DNS ZONE this emulator may announce a name of its own in, for the emulator serving `ctx`.
+///
+/// The workspace's one reading of that question ([`addressing::announced_zone_of_authority`]),
+/// applied to the address this emulator is SERVED at
+/// ([`::smithy_server_runtime::OperationContext::endpoint`], "the base URL a later request
+/// addresses… Callers send normally signed requests to it"): the zone RFC 6761 reserves for the
+/// loopback interface — the interface the core binds its listeners on — for an emulator served at
+/// an address, the served name itself for one an operator serves under a name of its own, and
+/// never a zone AWS publishes its own endpoints in.
+///
+/// Read off the SERVED base and not off the host a request STATED, because the zone a name of
+/// this emulator's own sits in is the operator's: a caller-written host would otherwise put the
+/// name this service publishes in a zone that caller chose, and a client that resolved it would
+/// leave this emulator for whatever answers there. An emulator served on no endpoint of its own
+/// has no address to read a zone off and binds every listener it opens on the loopback interface,
+/// so the zone a resolver answers with that interface is the one such an app's domain sits in
+/// ([`addressing::LOOPBACK_ZONE`]).
+pub fn announced_zone(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
+    match addressing::served_endpoint_authority(ctx.endpoint().as_str()) {
+        Some(authority) => addressing::announced_zone_of_authority(&authority),
+        None => addressing::LOOPBACK_ZONE.to_string(),
+    }
 }
 
 /// The segment that names THIS plane under the reserved data-plane marker, ahead of the
@@ -274,14 +291,112 @@ pub fn addressed_hosted_site(path: &str) -> Option<(HostedSiteAddress<'_>, &str)
 mod tests {
     use super::*;
 
+    /// RULE: an app's hosting domain is a DNS name led by the app's own id — the id, the label
+    /// Amplify writes its apps' hosting under, then the zone this emulator announces in — and
+    /// never an address literal.
+    ///
+    /// The rows span what the composition generalises over: the id forms an app id takes (the
+    /// minted `d` plus base-36 digits, and the shortest and longest the member's
+    /// `length 1..20, pattern ^d[a-z0-9]+$` admits — `smithy_query(query="shape",shape="App")`)
+    /// crossed with the zones this emulator announces in (the zone RFC 6761 reserves for the
+    /// loopback interface, and a name an operator serves this emulator under).
+    #[test]
+    fn an_apps_hosting_domain_is_a_dns_name_led_by_its_own_id() {
+        // (case, the app id, the zone, the domain)
+        let rows: &[(&str, &str, &str, &str)] = &[
+            (
+                "a minted id in the loopback zone",
+                "d3adsjnhox5ufr",
+                "localhost",
+                "d3adsjnhox5ufr.amplifyapp.localhost",
+            ),
+            (
+                "another minted id",
+                "d1kq7m2zb9c4xe",
+                "localhost",
+                "d1kq7m2zb9c4xe.amplifyapp.localhost",
+            ),
+            (
+                "the shortest id the model admits",
+                "d1",
+                "localhost",
+                "d1.amplifyapp.localhost",
+            ),
+            (
+                "the longest id the model admits",
+                "d123456789abcdefghi",
+                "localhost",
+                "d123456789abcdefghi.amplifyapp.localhost",
+            ),
+            (
+                "a name an operator serves this emulator under",
+                "d3adsjnhox5ufr",
+                "emulator.test",
+                "d3adsjnhox5ufr.amplifyapp.emulator.test",
+            ),
+        ];
+        for (case, app_id, zone, want) in rows {
+            let domain = hosting_domain_of(app_id, zone);
+            assert_eq!(
+                domain, *want,
+                "case {case:?}: expected {want:?}, got {domain:?}"
+            );
+            let labels: Vec<&str> = domain.split('.').collect();
+            assert_eq!(
+                labels.first().copied().unwrap_or_default(),
+                *app_id,
+                "case {case:?}: the app's own id leads the domain, got {domain:?}"
+            );
+            assert!(
+                labels.len() >= 3,
+                "case {case:?}: a hosting domain is a multi-label name, got {domain:?}"
+            );
+            assert!(
+                labels.contains(&HOSTING_DOMAIN_LABEL),
+                "case {case:?}: expected the hosting label among {domain:?}"
+            );
+            // A name a client resolves and dials, not an address literal and in no zone AWS
+            // publishes its own endpoints in.
+            assert!(
+                addressing::is_announceable_host(&domain),
+                "case {case:?}: {domain:?} must be a host a client can resolve and dial"
+            );
+            assert!(
+                domain.parse::<::std::net::IpAddr>().is_err(),
+                "case {case:?}: a domain is a name rather than an address, got {domain:?}"
+            );
+            assert!(
+                !addressing::addresses_an_aws_endpoint(&domain),
+                "case {case:?}: {domain:?} must name no endpoint of AWS's own"
+            );
+            assert!(
+                labels.iter().all(|label| !label.is_empty()
+                    && label.len() <= addressing::MAX_DNS_LABEL_LENGTH),
+                "case {case:?}: every label of {domain:?} must be one a DNS name may carry"
+            );
+            // A branch's label prefixed to it still comes out a host, which is the whole point
+            // of the member carrying a name and not an authority.
+            let composed = hosted_branch_host("main", &domain);
+            assert_eq!(
+                composed,
+                format!("main.{want}"),
+                "case {case:?}: expected the composed branch host, got {composed:?}"
+            );
+            assert!(
+                addressing::is_announceable_host(&composed),
+                "case {case:?}: {composed:?} must be a host a client can resolve and dial"
+            );
+        }
+    }
+
     #[test]
     fn a_branchs_host_and_an_addressed_host_read_the_same() {
         // The rows span the ways the same host is written: the app's domain dialled
-        // plainly, with a port, rooted, in mixed case and carrying userinfo — over both the
-        // endpoint address an app announces and a domain written as a DNS name.
+        // plainly, with a port, rooted, in mixed case and carrying userinfo — over both a
+        // domain in the zone this emulator announces in and one in the zone Amplify publishes.
         let cases: &[(&str, &str, &str, &str)] = &[
-            ("the app's own domain", "main", "127.0.0.1:44285", "main.127.0.0.1:44285"),
-            ("that domain dialled on another port", "main", "127.0.0.1:44285", "main.127.0.0.1:9297"),
+            ("the app's own domain", "main", "d1example.amplifyapp.localhost", "main.d1example.amplifyapp.localhost"),
+            ("that domain dialled on a port", "main", "d1example.amplifyapp.localhost", "main.d1example.amplifyapp.localhost:9297"),
             ("a DNS domain", "main", "d1example.amplifyapp.com", "main.d1example.amplifyapp.com"),
             ("the same domain dialled with a port", "main", "d1example.amplifyapp.com", "main.d1example.amplifyapp.com:44285"),
             ("a display name in mixed case", "Main-Two", "d1example.amplifyapp.com", "MAIN-TWO.d1example.amplifyapp.com"),
@@ -319,13 +434,13 @@ mod tests {
             );
         }
 
-        // And the same, for the endpoint address an app really announces: a request
-        // addressed to the endpoint ITSELF names no branch, so it is no site's address.
-        let branch = hosted_branch_host("main", "127.0.0.1:44285");
+        // And the same, for a domain in the zone this emulator really announces in: a request
+        // addressed to the DOMAIN itself names no branch, so it is no site's address.
+        let branch = hosted_branch_host("main", "d1example.amplifyapp.localhost");
         for (case, addressed) in [
-            ("the endpoint itself", "127.0.0.1:44285"),
-            ("another branch of it", "other.127.0.0.1:44285"),
-            ("a label sharing a prefix", "mainline.127.0.0.1:44285"),
+            ("the domain itself", "d1example.amplifyapp.localhost"),
+            ("another branch of it", "other.d1example.amplifyapp.localhost"),
+            ("a label sharing a prefix", "mainline.d1example.amplifyapp.localhost"),
         ] {
             assert_ne!(
                 branch,

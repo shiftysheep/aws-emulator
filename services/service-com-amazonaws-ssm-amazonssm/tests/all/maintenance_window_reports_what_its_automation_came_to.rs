@@ -10,7 +10,9 @@
 //! invocation, the task execution holding it and the window execution are terminal only once
 //! that execution has reached a terminal `AutomationExecutionStatus`, and each of them reports
 //! what it came to: a run is `SUCCESS` only where every one of those executions completed, and
-//! reports the failure of one that did not, with the sentence Automation failed it with.
+//! reports the failure of one that did not, with the sentence Automation failed it with — while
+//! the TASK execution between them states the window task's own verdict over the invocations it
+//! dispatched, the error count its `MaxErrors` bounds having been exceeded.
 //!
 //! The rows differ along what the started executions came to and which priority group the one
 //! that failed stands in; the suite drives the failure through the runbook itself — a step
@@ -243,7 +245,7 @@ async fn a_run_reports_what_the_automation_its_tasks_started_came_to() {
                 continue;
             }
             // A failure is EXPLAINED by the sentence the service that performed the work
-            // answered, and the level above states the same one.
+            // answered, which the INVOCATION states.
             let details = invocation["StatusDetails"].as_str().unwrap_or_default();
             let failure = execution["FailureMessage"].as_str().unwrap_or_default();
             assert!(
@@ -251,11 +253,14 @@ async fn a_run_reports_what_the_automation_its_tasks_started_came_to() {
                 "case {case:?}: the invocation explains its failure with the sentence Automation \
                  failed the execution with, got {details:?} against {failure:?}"
             );
+            // The TASK above it states its OWN verdict: a window task keeps the error count
+            // its `MaxErrors` bounds, and what failed the task is that budget being exceeded
+            // rather than whatever the service performing one invocation answered.
             assert_eq!(
                 identity["StatusDetails"].as_str(),
-                Some(details),
-                "case {case:?}: the task execution states what explained its invocation's \
-                 failure, got {identity}"
+                Some("The maximum error count was exceeded."),
+                "case {case:?}: the task execution states the window task's own verdict, got \
+                 {identity}"
             );
             assert!(
                 !settled["StatusDetails"]

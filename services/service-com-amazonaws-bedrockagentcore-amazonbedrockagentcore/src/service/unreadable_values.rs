@@ -8,9 +8,10 @@
 //! * a value whose JSON class the modelled type of its member cannot hold — a number where
 //!   the model declares a string, a quoted literal where it declares an integer — never
 //!   becomes a value at all. Nothing was converted, so no member was read and no rule the
-//!   model declares was reached: the refusal states the two facts the caller has to reconcile,
-//!   the CLASS of JSON value it sent and the modelled type that value could not become, and
-//!   carries them in the CAPITALIZED [`MESSAGE_MEMBER`] this condition is reported under;
+//!   model declares was reached: the refusal is the deserialization layer's own
+//!   [`SERIALIZATION_EXCEPTION`], and it states the two facts the caller has to reconcile,
+//!   the CLASS of JSON value it sent and the modelled type that value could not become,
+//!   carried in the CAPITALIZED [`MESSAGE_MEMBER`] this condition is reported under;
 //! * a value that WAS read and then broke a rule the model declares (an absent `@required`
 //!   member, a `@length` / `@range` / `@pattern` / enum break) is a CONSTRAINT refusal, worded
 //!   in [`super::validation`]'s envelope under the member the model spells `message`.
@@ -53,14 +54,18 @@ use ::smithy_server_runtime::{
 };
 
 /// The wire error code (`x-amzn-errortype`) a value nothing could be read from is refused
-/// under, and the status it carries: the same `ValidationException` (HTTP 400) every refusal of
-/// this service's input carries, which is what this service's recording of such a refusal
-/// answers — only the SENTENCE and the member carrying it tell the two conditions apart.
-const VALIDATION_EXCEPTION: &str = "ValidationException";
+/// under, and the status it carries: the DESERIALIZATION layer's own `SerializationException`
+/// (HTTP 400), which no model declares, rather than the modelled `ValidationException` a value
+/// that WAS read and then broke a declared rule carries. RECORDED: this service answers that
+/// code for such a request, which is also the code the rest of this workspace's request layers
+/// answer the same sentence under — so a client tells a request whose FORM it has to fix from
+/// one whose VALUE it has to fix by the error shape as well as by the member carrying the
+/// sentence.
+const SERIALIZATION_EXCEPTION: &str = "SerializationException";
 
-/// See [`VALIDATION_EXCEPTION`]: the caller sent something this API cannot read, which is a
+/// See [`SERIALIZATION_EXCEPTION`]: the caller sent something this API cannot read, which is a
 /// fault in the request.
-const VALIDATION_EXCEPTION_STATUS: u16 = 400;
+const SERIALIZATION_EXCEPTION_STATUS: u16 = 400;
 
 /// The member this refusal carries its sentence in.
 ///
@@ -187,7 +192,11 @@ const INPUT_SHAPE_SUFFIXES: [&str; 2] = ["Request", "Input"];
 /// names written here, so every operation this service serves is reachable by the name its
 /// routing key carries — the ones whose handlers are still scaffolded included — and the only
 /// thing stated per operation is its schema.
-fn input_schema(operation: &str) -> Option<&'static Schema> {
+///
+/// `pub(super)` because the sibling request layer that decides a request ahead of the
+/// constraint walk resolves an operation's input the same way
+/// ([`super::addressed_payment_manager`]): one table of this service's inputs, not two.
+pub(super) fn input_schema(operation: &str) -> Option<&'static Schema> {
     INPUT_SCHEMAS.iter().copied().find(|input| {
         let shape = input.shape_id().shape_name();
         INPUT_SHAPE_SUFFIXES
@@ -294,7 +303,7 @@ const INPUT_SCHEMAS: &[&Schema] = &[
 /// sentence under the capitalized key this condition is reported under.
 static COERCION_MESSAGE: Schema = Schema::new_member(
     ShapeId::from_static(
-        "smithy.framework#UnreadableValue$Message",
+        "smithy.framework#SerializationException$Message",
         "smithy.framework",
         MESSAGE_MEMBER,
     ),
@@ -312,9 +321,9 @@ static COERCION_MESSAGE: Schema = Schema::new_member(
 /// not this id.
 static COERCION_SCHEMA: Schema = Schema::new_struct(
     ShapeId::from_static(
-        "smithy.framework#UnreadableValue",
+        "smithy.framework#SerializationException",
         "smithy.framework",
-        "UnreadableValue",
+        SERIALIZATION_EXCEPTION,
     ),
     ShapeType::Structure,
     &[&COERCION_MESSAGE],
@@ -377,8 +386,8 @@ impl ErasedOperation for UnreadableValues {
                     message: message.clone(),
                 },
                 &COERCION_SCHEMA,
-                VALIDATION_EXCEPTION,
-                VALIDATION_EXCEPTION_STATUS,
+                SERIALIZATION_EXCEPTION,
+                SERIALIZATION_EXCEPTION_STATUS,
             )
             // The protocol writes one string member into its own envelope, so this cannot
             // fail; a codec that somehow could not is answered in the envelope the framework

@@ -62,7 +62,15 @@ pub struct Setting {
 // and the snapshot is kept as shipped. See `smithy-model/LOCAL-ADDITIONS.md`.
 pub use super::task_definition_report_types::TaskDefinition;
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ecs#ContainerDefinition")]
+// `skip_validation = ["versionConsistency"]`: RECORDED behaviour of `RegisterTaskDefinition` is
+// that `versionConsistency` names the image resolution it asks for in ANY case — a registration
+// naming a published value upper-cased is served — so the member is read where the registration
+// reads it (`crate::state::container_version_consistency_violation`, resolved to one spelling by
+// `crate::state::stored_version_consistency`) rather than judged at the dispatch boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ecs#ContainerDefinition",
+    skip_validation = ["versionConsistency"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ContainerDefinition {
     pub name: Option<String>,
@@ -115,7 +123,16 @@ pub struct RepositoryCredentials {
     pub credentials_parameter: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ecs#PortMapping")]
+// `skip_validation = ["protocol"]`: `PortMapping$protocol` names the transport the mapping is
+// made over — "Valid values are tcp and udp (case-sensitive). The default is tcp" — and RECORDED
+// behaviour of `RegisterTaskDefinition` is that a value naming neither transport is STORED AS THAT
+// DEFAULT rather than refused, exactly as a mapping that named no protocol at all is. The member
+// is therefore resolved where the stored mapping is rendered
+// (`crate::state::stored_port_protocol`) instead of being judged at the dispatch boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ecs#PortMapping",
+    skip_validation = ["protocol"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct PortMapping {
     pub container_port: Option<i32>,
@@ -366,7 +383,16 @@ pub struct TaskDefinitionPlacementConstraint {
     pub expression: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ecs#RuntimePlatform")]
+// `skip_validation = ["cpuArchitecture", "operatingSystemFamily"]`: RECORDED behaviour of
+// `RegisterTaskDefinition` is that a `runtimePlatform` member naming a platform outside its own
+// enum is SERVED — the revision is stored with the platform the request declared — rather than
+// refused, so the member is not judged at the dispatch boundary. What a stored revision names
+// here is the request's own value, read as such wherever this crate weighs a platform
+// (`crate::state::requested_cpu_architecture`, `crate::state::requested_os_family`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ecs#RuntimePlatform",
+    skip_validation = ["cpuArchitecture", "operatingSystemFamily"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct RuntimePlatform {
     pub cpu_architecture: Option<String>,

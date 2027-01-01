@@ -438,6 +438,7 @@ pub fn columns_for(kind: &str) -> &'static [Column] {
         "PersistentVolumeClaim" => PERSISTENT_VOLUME_CLAIM_COLUMNS,
         "PersistentVolume" => PERSISTENT_VOLUME_COLUMNS,
         "StorageClass" => STORAGE_CLASS_COLUMNS,
+        "CustomResourceDefinition" => CUSTOM_RESOURCE_DEFINITION_COLUMNS,
         "Deployment" => DEPLOYMENT_COLUMNS,
         "ReplicaSet" => REPLICA_SET_COLUMNS,
         "DaemonSet" => DAEMON_SET_COLUMNS,
@@ -616,6 +617,10 @@ fn cells_for(kind: &str, object: &Value, now: SystemTime) -> Vec<Value> {
             json!(container_images(object)),
             json!(selector(object, &["spec", "selector", "matchLabels"])),
         ],
+        "CustomResourceDefinition" => vec![
+            name,
+            json!(text(object, &["metadata", "creationTimestamp"])),
+        ],
         _ => vec![name, age(object, now)],
     }
 }
@@ -624,6 +629,13 @@ fn cells_for(kind: &str, object: &Value, now: SystemTime) -> Vec<Value> {
 const FALLBACK_COLUMNS: &[Column] = &[
     Column::shown("Name", "string"),
     Column::shown("Age", "string"),
+];
+
+/// A CustomResourceDefinition is printed by its name and the instant it was created,
+/// which is what the apiextensions printer prints for one.
+const CUSTOM_RESOURCE_DEFINITION_COLUMNS: &[Column] = &[
+    Column::shown("Name", "string"),
+    Column::shown("Created At", "date"),
 ];
 
 const NODE_COLUMNS: &[Column] = &[

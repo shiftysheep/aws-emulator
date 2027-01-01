@@ -3,9 +3,9 @@
 //! How a monitor addressed BY ARN is reported missing.
 //!
 //! THE RULE UNDER TEST: a monitor this store holds none of is reported the ONE way this
-//! service words that condition, whichever operation had to resolve the monitor — the
-//! sentence `Monitor [<arn>] doesn't exist`, closed by the envelope of the call that decided
-//! it, over the ARN that names the monitor the request addressed. An operation that resolves
+//! service words that condition on the operations that READ one — the sentence
+//! `Monitor [<arn>] doesn't exist`, and nothing after it — over the ARN that names the monitor
+//! the request addressed. An operation that resolves
 //! the monitor by NAME names it by the ARN this service mints for that name (its own partition
 //! and account, the Region the request was signed for, the `monitor` resource type); the one
 //! that resolves it BY ARN names it by that ARN, which for an ARN of the form this service
@@ -30,7 +30,8 @@
 use serde_json::json;
 
 use crate::harness::{
-    answered_call, client_token, extra_region, Answer, Emulator, ACCOUNT_ID, REGION, SIGNING_NAME,
+    assert_no_client_envelope, client_token, extra_region, Answer, Emulator, ACCOUNT_ID, REGION,
+    SIGNING_NAME,
 };
 use crate::scope_monitor_lifecycle::query_encoded;
 
@@ -49,8 +50,8 @@ fn minted_monitor_arn(region: &str, name: &str) -> String {
 }
 
 /// Assert `answer` reports the monitor `reported_arn` names as missing: the status and class
-/// the model declares for the condition, the one sentence over that ARN, and the envelope of
-/// the call that decided it closing it.
+/// the model declares for the condition, and the one sentence over that ARN as the whole of
+/// its message.
 fn assert_missing_monitor(case: &str, answer: &Answer, reported_arn: &str) {
     assert_eq!(
         answer.status, 404,
@@ -64,14 +65,14 @@ fn assert_missing_monitor(case: &str, answer: &Answer, reported_arn: &str) {
         answer.class(),
         answer.body
     );
-    let sentence = format!("Monitor [{reported_arn}] doesn't exist");
-    let expected = format!("{sentence}{}", answered_call(404, &answer.request_id));
+    let expected = format!("Monitor [{reported_arn}] doesn't exist");
     assert_eq!(
         answer.text("message"),
         expected,
         "case {case:?}: expected {expected:?}, got {:?}",
         answer.text("message")
     );
+    assert_no_client_envelope(case, &answer.body.to_string());
 }
 
 /// One row: the `monitorArn` the request carries, and — when that ARN is the one this service
@@ -234,11 +235,7 @@ async fn a_monitor_addressed_by_arn_is_reported_missing_the_one_way() {
             let by_name = emulator.get_monitor(name).await;
             assert_eq!(
                 by_name.text("message"),
-                format!(
-                    "Monitor [{}] doesn't exist{}",
-                    row.monitor_arn,
-                    answered_call(404, &by_name.request_id)
-                ),
+                format!("Monitor [{}] doesn't exist", row.monitor_arn),
                 "case {:?}: the condition reads one way whichever operation reported it, got \
                  {:?} from the name and {:?} from the ARN",
                 row.case,

@@ -663,9 +663,11 @@ async fn an_id_naming_no_host_of_the_account_is_reported_per_id() {
             vec![(
                 unresolvable.to_string(),
                 UNRESOLVABLE_HOST_ID_CODE.to_string(),
-                // The wording a batch item answers an unresolvable Dedicated Host id with,
-                // naming the ONE id the item is about.
-                format!("Invalid id: \"{unresolvable}\"")
+                // The wording EC2 reports an unresolvable Dedicated Host id with, written out
+                // here rather than read off the service, over the ONE id this item is about —
+                // the same sentence a refusal of a whole request lists every id it could not
+                // resolve in.
+                format!("The specified Dedicated host IDs ['{unresolvable}'] are not valid.")
             )],
             "case {unresolvable:?}: expected the id reported unsuccessful, got {body}"
         );

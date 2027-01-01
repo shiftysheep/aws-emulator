@@ -16,7 +16,10 @@
 //! (`service_common::unapplied_patterns::modelled_pattern_admits`), under the step budget and
 //! the compile readings that module states, and the clause the violation earns is the
 //! framework's own constraint report, worded by `super::refusal_wording` exactly as a clause
-//! about an expression the boundary DID apply.
+//! about an expression the boundary DID apply — quoting, as every other `@pattern` clause of
+//! this service does, the expression the service PUBLISHES for the shape the value was checked
+//! against, which is the text the check itself reads
+//! ([`APPLIED_COST_CATEGORY_LABEL_PATTERN`]).
 //!
 //! [`violations_in`] is that judgement, run for every modelled operation through
 //! `super::stated_refusal` and over the request's own LEAVES rather than over a list of
@@ -33,23 +36,26 @@ use service_common::validation::SubmittedEcho;
 /// `shape="CostCategoryValue"`, which declare the same expression beside `@length(1, 50)`).
 ///
 /// The look-ahead and look-behind are what the boundary's engine cannot compile, which is why
-/// this expression and no other of this model is evaluated here. The clause a refusal states
-/// quotes this same text, as the expression the model declares for the member
-/// (`super::refusal_wording` publishes no other form of it).
-const COST_CATEGORY_LABEL_PATTERN: &str = r"^(?! )[\p{L}\p{N}\p{Z}-_]*(?<! )$";
+/// this expression and no other of this model is evaluated here. It is what a VIOLATION
+/// reports, as the expression the model declares for the member; the clause a refusal states
+/// quotes the expression this service PUBLISHES for those shapes
+/// ([`APPLIED_COST_CATEGORY_LABEL_PATTERN`]), the same rendering every other `@pattern` clause
+/// of this service takes (`super::refusal_wording`).
+pub(super) const COST_CATEGORY_LABEL_PATTERN: &str = r"^(?! )[\p{L}\p{N}\p{Z}-_]*(?<! )$";
 
-/// The same expression as the validator in front of this service READS it, which is what a
-/// label is held to here.
+/// The class a label is held to here: the one this service PUBLISHES for those shapes
+/// (`super::refusal_wording::PUBLISHED_COST_CATEGORY_LABEL_PATTERN`), which is the model's own
+/// with `:` inside it.
 ///
-/// The model writes a hyphen beside a shorthand class (`\p{Z}-_`). The engines of this tree
-/// reject that as a range boundary, and the fleet's shared reading of such a hyphen is a
-/// LITERAL one; this service's validator instead reads the hyphen as the START of a range
-/// closed by `_`, which is what its recorded refusals show — a label holding `:` (inside
-/// `\u{2D}`…`\u{5F}`) is admitted and one holding `!` (below it) is refused, and no reading of
-/// the hyphen as a literal admits either. Only the EVALUATION uses this text: the clause a
-/// refusal states quotes [`COST_CATEGORY_LABEL_PATTERN`], the expression the model declares.
+/// A refusal of this service quotes the class it ENFORCES, so the check and the clause read
+/// the same text: a character the published class names is one no request is refused for, and
+/// a character outside it is refused wherever a label carries it. The hyphen the class writes
+/// beside a shorthand class (`\p{Z}-_`) is read as the LITERAL the validator in front of this
+/// service reads it as — the fleet's shared reading of such a hyphen
+/// (`service_common::unapplied_patterns`) — so the admitted set is exactly the one the
+/// published class names: letters, numbers, separators, `-`, `_` and `:`.
 const APPLIED_COST_CATEGORY_LABEL_PATTERN: &str =
-    r"^(?! )[\p{L}\p{N}\p{Z}\x{2D}-\x{5F}]*(?<! )$";
+    super::refusal_wording::PUBLISHED_COST_CATEGORY_LABEL_PATTERN;
 
 /// Whether `path` names a member that targets one of the cost category label shapes.
 ///
@@ -90,9 +96,10 @@ fn is_a_position(segment: &str) -> bool {
     !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-/// Every cost category label `leaves` carried that the shape's own expression does not admit,
-/// as the violation that refuses it: the framework's `@pattern` violation at the position the
-/// label arrived at, quoting the expression the model declares for it.
+/// Every cost category label `leaves` carried that the class those shapes are held to does not
+/// admit, as the violation that refuses it: the framework's `@pattern` violation at the
+/// position the label arrived at, reporting the expression the model declares for it, which
+/// `super::refusal_wording` states in the form this service publishes.
 ///
 /// `leaves` is the request's own string leaves paired with the member path the validating walk
 /// reports a violation at (`service_common::validation::submitted_request_leaves`), so a label
@@ -182,13 +189,13 @@ mod tests {
             ("the value of the first rule", "rules.1.member.value"),
             ("the value of a later rule", "rules.7.member.value"),
         ];
-        // A value with a leading space, one with a trailing space, and one holding a
-        // character the applied class does not admit — the three ways this expression is
-        // broken.
-        let refused = [" spend", "spend ", "probe!key"];
+        // A value with a leading space, one with a trailing space, and ones holding a
+        // character the applied class does not admit, from either side of the characters it
+        // does — the three ways this expression is broken.
+        let refused = [" spend", "spend ", "probe!key", "probe.key", "probe@key"];
         // A plain label, one holding each other character the applied class admits (a letter,
-        // a number, a separator, and the range the model's hyphen opens), and the longest and
-        // shortest the `@length` permits.
+        // a number, a separator, and each of the three punctuation characters the published
+        // class names), and the longest and shortest the `@length` permits.
         let admitted = ["spend", "Team spend-1_x", "probe key:1", "a", &"x".repeat(50)];
         for (label, path) in positions {
             for value in refused {
@@ -219,6 +226,44 @@ mod tests {
                      {found:?}"
                 );
             }
+        }
+    }
+
+    /// RULE: the characters a label may hold are the ones the class this service publishes for
+    /// those shapes names, and no others.
+    ///
+    /// The catalog is that published class read character by character
+    /// (`super::refusal_wording::PUBLISHED_COST_CATEGORY_LABEL_PATTERN`): its three punctuation
+    /// characters are admitted inside a label, and each punctuation character it does NOT name
+    /// — including the ones that neighbour them in code point order — is refused.
+    #[test]
+    fn a_label_holds_only_the_characters_the_published_class_names() {
+        let admitted = ['-', '_', ':'];
+        let refused = ['!', '"', '.', '/', ',', '+', ';', '<', '=', '>', '?', '@', '[', '^'];
+        for character in admitted {
+            let value = format!("probe{character}key");
+            let found = violations_in(
+                &[("name".to_string(), value.clone())],
+                service_common::validation::MAX_VIOLATIONS,
+            );
+            assert!(
+                found.is_empty(),
+                "case {character:?}: the published class names it, so {value:?} must be \
+                 admitted, got {found:?}"
+            );
+        }
+        for character in refused {
+            let value = format!("probe{character}key");
+            let found = violations_in(
+                &[("name".to_string(), value.clone())],
+                service_common::validation::MAX_VIOLATIONS,
+            );
+            assert_eq!(
+                found.len(),
+                1,
+                "case {character:?}: the published class does not name it, so {value:?} must be \
+                 refused, got {found:?}"
+            );
         }
     }
 

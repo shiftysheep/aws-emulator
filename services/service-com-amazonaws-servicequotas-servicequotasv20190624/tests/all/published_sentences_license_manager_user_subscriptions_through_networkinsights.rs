@@ -31,12 +31,12 @@
 //! which is where `src/state/quota_rows/<code>.rs` takes each row from. Where the recorded
 //! listing is known to carry a sentence under a code but not what that sentence says, the row
 //! publishes the sentence of its own CLASS as the service words that class (memorydb
-//! `L-48695EA8`, network-security-manager `L-8D39D572` and `L-948719E3`, and the mgn rows,
+//! `L-48695EA8`, network-security-manager `L-8D39D572` and `L-948719E3`, the medical-imaging
+//! measured planes `L-09BF036A` and `L-A880A4C2`, and the mgn rows,
 //! which this service words as their own `QuotaName`); such a sentence is pinned here only
 //! because replaying the recorded listing of that code reports the row as matching, so it is
-//! the published text and not merely this catalog's choice. A row marked
-//! `RowSentence::Unpublished` is one whose text neither a source nor its service's class
-//! wording yields, so nothing about its text is pinned.
+//! the published text and not merely this catalog's choice. Every row of these ten catalogs
+//! is documented that way, so each one pinned here carries a sentence.
 //! `smithy_query(query="shape", shape="ServiceQuota")` for the modelled members:
 //! `Description` is `QuotaDescription` (`@length` 0..350) and `Adjustable` is a boolean with
 //! `@default false`.
@@ -122,7 +122,7 @@ fn rows() -> Vec<PublishedRow> {
             "medical-imaging",
             "L-685AAB3A",
             "Maximum number of files in a DICOM import job",
-            10_000.0,
+            5000.0,
         )
         .describe(
             "The maximum number of files in a DICOM import job in the current AWS Region",
@@ -135,17 +135,56 @@ fn rows() -> Vec<PublishedRow> {
             1024.0,
         )
         .unit("Megabytes")
-        .fixed(),
+        .fixed()
+        .describe(
+            "The maximum uncompressed size (in MB) of the ImageSetMetadata of the source and \
+             destination image sets in a CopyImageSet request, for image sets stored in the \
+             older (non-instance-store) format. The request fails if either is larger.",
+        ),
         published_row(
             "medical-imaging",
             "L-2020885D",
             "Maximum concurrent DeleteImageSet requests per data store",
             100.0,
+        )
+        .describe(
+            "The maximum concurrent DeleteImageSet requests per data store in the current AWS \
+             Region",
+        ),
+        // The two measured planes this service publishes with NO sentence of their own: the
+        // payload one `UpdateImageSetMetadata` request may carry and the total file size of one
+        // DICOM import job, each measured in the unit its own name states.
+        published_row(
+            "medical-imaging",
+            "L-A880A4C2",
+            "Maximum payload size limit (in KB) accepted by UpdateImageSetMetadata",
+            30.0,
+        )
+        .unit("Kilobytes")
+        .fixed()
+        .describe(
+            "The maximum payload size limit (in KB) accepted by UpdateImageSetMetadata in the \
+             current AWS Region",
+        ),
+        published_row(
+            "medical-imaging",
+            "L-09BF036A",
+            "Maximum size (in GB) of all files in a DICOM import job",
+            10.0,
+        )
+        .unit("Gigabytes")
+        .fixed()
+        .describe(
+            "The maximum size (in GB) of all files in a DICOM import job in the current AWS \
+             Region",
         ),
         // memorydb — the per-Region and per-user-group planes, each documented with what it
         // counts named in the sentence.
-        published_row("memorydb", "L-7BC2A09E", "Nodes per Region (MemoryDB)", 300.0)
-            .describe("The maximum number of nodes across all MemoryDB clusters in a Region."),
+        published_row("memorydb", "L-7BC2A09E", "Nodes per Region (MemoryDB)", 300.0).describe(
+            "The maximum number of nodes across all MemoryDB clusters in a Region. This quota \
+             applies to both your reserved and non-reserved nodes within the given Region. You \
+             can have up to 300 reserved nodes and 300 non-reserved nodes in the same Region.",
+        ),
         published_row(
             "memorydb",
             "L-9DDCFD10",
@@ -185,7 +224,8 @@ fn rows() -> Vec<PublishedRow> {
             "L-A1C3C09E",
             "Nodes per cluster (Cluster mode enabled) (MemoryDB)",
             90.0,
-        ),
+        )
+        .describe("The maximum number of nodes in an individual MemoryDB cluster."),
         published_row(
             "memorydb",
             "L-63EE95F8",
@@ -585,11 +625,9 @@ fn the_pinned_table_spans_the_class() {
     );
     assert!(
         rows.iter()
-            .any(|row| matches!(row.sentence, RowSentence::Published(_)))
-            && rows
-                .iter()
-                .any(|row| matches!(row.sentence, RowSentence::Unpublished)),
-        "expected the table to span both a documented row and one that publishes no sentence"
+            .all(|row| matches!(row.sentence, RowSentence::Published(_))),
+        "expected every pinned row of these catalogs to be documented, because each row's \
+         sentence is either stated by a source or yielded by its service's class wording"
     );
 
     let sentences: Vec<usize> = rows
@@ -605,7 +643,10 @@ fn the_pinned_table_spans_the_class() {
 
     let units: BTreeSet<&str> = rows.iter().map(|row| row.unit).collect();
     assert!(
-        units.len() == 3 && units.contains("Gigabytes") && units.contains("Megabytes"),
+        units.len() == 4
+            && units.contains("Gigabytes")
+            && units.contains("Megabytes")
+            && units.contains("Kilobytes"),
         "expected the measured rows beside the unitless counts, got {units:?}"
     );
 

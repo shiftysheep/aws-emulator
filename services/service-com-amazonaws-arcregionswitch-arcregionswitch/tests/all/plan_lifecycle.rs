@@ -1044,10 +1044,10 @@ async fn an_execution_starts_pending_and_the_clock_settles_it_into_the_failure_s
     );
 }
 
-/// `stepStates` are the steps of the workflow the action runs, none of them started, and
-/// they page on `maxResults`/`nextToken` without losing or repeating a step.
+/// `stepStates` are the steps of the workflow the action runs, none of them started, and a
+/// read reports every one of them whatever `maxResults` asks for, with no `nextToken`.
 #[tokio::test]
-async fn get_plan_execution_pages_the_step_states_of_the_workflow_it_runs() {
+async fn get_plan_execution_reports_the_step_states_of_the_workflow_it_runs() {
     for step_count in [1usize, 3, 7] {
         for page_size in [None, Some(1usize), Some(2), Some(100)] {
             let case = format!("{step_count} steps, maxResults {page_size:?}");
@@ -1088,80 +1088,46 @@ async fn get_plan_execution_pages_the_step_states_of_the_workflow_it_runs() {
                 .unwrap_or_default()
                 .to_string();
 
-            let mut seen: Vec<String> = Vec::new();
-            let mut token: Option<String> = None;
-            let mut pages = 0usize;
-            for _ in 0..step_count + 2 {
-                let mut get = json!({
-                    "planArn": plan_arn,
-                    "executionId": execution_id,
-                });
-                if let Some(size) = page_size {
-                    get["maxResults"] = json!(size);
-                }
-                if let Some(token) = &token {
-                    get["nextToken"] = json!(token);
-                }
-                let (status, got) = call(&router, "GetPlanExecution", &get).await;
-                assert_eq!(
-                    status, 200,
-                    "case {case}: GetPlanExecution expected 200, got {status} with {got}"
-                );
-                let page = got["stepStates"].as_array().cloned().unwrap_or_default();
-                pages += 1;
-                match page_size {
-                    // The page is exactly as full as it can be, except for the last one:
-                    // this is what distinguishes paging by `maxResults` from paging by one.
-                    Some(size) => {
-                        let remaining = step_count - seen.len();
-                        assert_eq!(
-                            page.len(),
-                            remaining.min(size),
-                            "case {case}: page {pages} expected {} step states, got {}",
-                            remaining.min(size),
-                            page.len()
-                        );
-                    }
-                    // An absent `maxResults` takes the model's own `@default` of 100 — NOT
-                    // the clamp floor of 1 — so every step arrives on the first page.
-                    None => {
-                        assert_eq!(
-                            page.len(),
-                            step_count,
-                            "case {case}: an absent maxResults expected all {step_count} step \
-                             states on page {pages}, got {}",
-                            page.len()
-                        );
-                        assert!(
-                            got["nextToken"].is_null(),
-                            "case {case}: an absent maxResults expected no nextToken, got {}",
-                            got["nextToken"]
-                        );
-                    }
-                }
-                for step in page {
-                    assert_eq!(
-                        step["status"],
-                        json!("notStarted"),
-                        "case {case}: a step nothing ran expected notStarted, got {step}"
-                    );
-                    assert_eq!(
-                        step["stepMode"],
-                        json!("graceful"),
-                        "case {case}: expected the execution's mode on the step, got {step}"
-                    );
-                    seen.push(step["name"].as_str().unwrap_or_default().to_string());
-                }
-                token = got["nextToken"].as_str().map(str::to_string);
-                if token.is_none() {
-                    break;
-                }
+            let mut get = json!({
+                "planArn": plan_arn,
+                "executionId": execution_id,
+            });
+            if let Some(size) = page_size {
+                get["maxResults"] = json!(size);
             }
-
-            assert!(
-                token.is_none(),
-                "case {case}: step-state paging did not terminate, still holding {token:?}"
+            let (status, got) = call(&router, "GetPlanExecution", &get).await;
+            assert_eq!(
+                status, 200,
+                "case {case}: GetPlanExecution expected 200, got {status} with {got}"
             );
+            let reported = got["stepStates"].as_array().cloned().unwrap_or_default();
+            // Whatever page size was asked for, the read reports the whole workflow and
+            // hands out no token: this operation serves no page of its step states.
+            assert_eq!(
+                reported.len(),
+                step_count,
+                "case {case}: expected all {step_count} step states, got {}",
+                got["stepStates"]
+            );
+            assert!(
+                got["nextToken"].is_null(),
+                "case {case}: expected no nextToken, got {}",
+                got["nextToken"]
+            );
+            let mut seen: Vec<String> = Vec::new();
+            for step in reported {
+                assert_eq!(
+                    step["status"],
+                    json!("notStarted"),
+                    "case {case}: a step nothing ran expected notStarted, got {step}"
+                );
+                assert_eq!(
+                    step["stepMode"],
+                    json!("graceful"),
+                    "case {case}: expected the execution's mode on the step, got {step}"
+                );
+                seen.push(step["name"].as_str().unwrap_or_default().to_string());
+            }
             assert_eq!(
                 seen, names,
                 "case {case}: expected the activate workflow's steps {names:?}, got {seen:?}"
@@ -1579,9 +1545,12 @@ async fn a_client_token_distinguishes_parameter_sets_that_share_a_separator() {
     }
 }
 
-/// A `nextToken` this service never issued is refused, whatever shape it takes.
+/// A `nextToken` this service never issued is IGNORED by an execution read, whatever shape
+/// it takes: the read serves no page of its step states, so a marker names no page to
+/// resume from. [`crate::execution_step_states_unpaged`] is the rule over a set of
+/// executions; this pins it on the plan this suite builds.
 #[tokio::test]
-async fn get_plan_execution_refuses_a_next_token_it_never_issued() {
+async fn get_plan_execution_ignores_a_next_token_it_never_issued() {
     let router = router();
     let request = create_request(
         "token-check",
@@ -1613,7 +1582,18 @@ async fn get_plan_execution_refuses_a_next_token_it_never_issued() {
         .unwrap_or_default()
         .to_string();
 
-    // The execution has two step states, so position 1 is the only token ever handed out.
+    let (status, plain) = call(
+        &router,
+        "GetPlanExecution",
+        &json!({"planArn": plan_arn, "executionId": execution_id}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case \"no token\": expected 200, got {status} with {plain}"
+    );
+
+    // The execution has two step states, so no value is a marker of any page of it.
     let cases = [
         ("not a number", "page-two"),
         ("negative", "-1"),
@@ -1633,43 +1613,20 @@ async fn get_plan_execution_refuses_a_next_token_it_never_issued() {
         )
         .await;
         assert_eq!(
-            status, 400,
-            "case {case:?}: expected 400, got {status} with {body}"
+            status, 200,
+            "case {case:?}: expected 200, got {status} with {body}"
         );
         assert_eq!(
-            error_code(&body),
-            "IllegalArgumentException",
-            "case {case:?}: expected IllegalArgumentException, got {body}"
+            body["stepStates"], plain["stepStates"],
+            "case {case:?}: expected the same step states as the token-less read ({}), got {}",
+            plain["stepStates"], body["stepStates"]
+        );
+        assert!(
+            body["nextToken"].is_null(),
+            "case {case:?}: expected no nextToken, got {}",
+            body["nextToken"]
         );
     }
-
-    // And the token it DOES issue is accepted.
-    let (status, first) = call(
-        &router,
-        "GetPlanExecution",
-        &json!({"planArn": plan_arn, "executionId": execution_id, "maxResults": 1}),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case \"the first page\": expected 200, got {status} with {first}"
-    );
-    let issued = first["nextToken"].as_str().unwrap_or_default().to_string();
-    let (status, second) = call(
-        &router,
-        "GetPlanExecution",
-        &json!({
-            "planArn": plan_arn,
-            "executionId": execution_id,
-            "maxResults": 1,
-            "nextToken": issued,
-        }),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case \"the issued token\": expected 200, got {status} with {second}"
-    );
 }
 
 /// The plan store is bounded: once it holds `MAX_PLANS`, `CreatePlan` refuses rather than

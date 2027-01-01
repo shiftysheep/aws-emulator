@@ -85,8 +85,6 @@ use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::{
     function_sdk_access, AwsAccess, ENVIRONMENT_BUILD_SPAN, INIT_PHASE_LIMIT,
 };
 
-use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::aws_api::Answer;
-
 /// The name the session of an execution's `AutomationAssumeRole` is opened under: the fixed
 /// prefix `Automation-` followed by the execution's own `AutomationExecutionId`.
 ///
@@ -354,13 +352,14 @@ pub enum ActionOutcome {
     /// The action did not run, or ran and failed: this is why, as the step's
     /// `FailureMessage`.
     Failed(String),
-    /// The API the step INVOKED REFUSED the call: the step failed while its action was being
-    /// invoked and what failed is that action, which is what its `FailureDetails` then report
-    /// (`super::StepFailure::refused`).
-    Refused(RefusedCall),
+    /// The API the step INVOKED REFUSED the call: the step failed while that call was being
+    /// made, and what it carries is the refusal as the SDK the action calls through renders it
+    /// ([`aws_api_step::client_error`]) — which is the one thing the step's `FailureDetails`
+    /// then report (`super::StepFailure::verification`).
+    Refused(String),
     /// The call the step made was ANSWERED and the property the step asserted was not at a
-    /// value it accepts: nothing refused the action, so what did not hold is the condition the
-    /// step verifies. This is how the mismatch reads
+    /// value it accepts: what did not hold is the condition the step verifies. This is how the
+    /// mismatch reads, reported in the same place a refusal is
     /// (`super::StepFailure::verification`).
     Verification(String),
     /// Nothing about the action was established: this emulator had no interpreter free for
@@ -368,44 +367,6 @@ pub enum ActionOutcome {
     /// a later call runs it, so no outcome is recorded for work nothing performed; the
     /// string is what that was, for the log.
     NotRun(String),
-}
-
-/// The CALL a step's action made and the refusal it came back with: what the step's own
-/// failure is then reported as (`super::StepFailure::refused`).
-///
-/// Every member is read off the call the action really made and the answer it really got —
-/// which service was called, which operation of it, what the answer's status was and how that
-/// service worded the refusal — so the step reports the call it made rather than anything of
-/// the runbook that asked for it.
-#[derive(Debug, Clone)]
-pub struct RefusedCall {
-    /// The signing name of the service the action called.
-    pub service: String,
-    /// The operation of it the action called.
-    pub api: String,
-    /// The HTTP status its answer carried.
-    pub status: u16,
-    /// What the refusal came to, as the called service worded it
-    /// ([`aws_api_step::client_error`]): the code that service named, the operation it refused
-    /// and the message it carried.
-    pub detail: String,
-    /// The MESSAGE that service worded the refusal in, on its own — the exception its own SDK
-    /// raises for the answer ([`aws_api_step::answered_message`]). Empty for a service that
-    /// worded none.
-    pub message: String,
-}
-
-impl RefusedCall {
-    /// The refusal of `api` on `service`, as the answer that service sent words it.
-    pub fn new(service: &str, api: &str, answer: &Answer) -> Self {
-        Self {
-            service: service.to_string(),
-            api: api.to_string(),
-            status: answer.status,
-            detail: aws_api_step::client_error(api, answer),
-            message: aws_api_step::answered_message(answer),
-        }
-    }
 }
 
 /// The actions a CALL that reports an execution may perform itself, rather than leaving to the

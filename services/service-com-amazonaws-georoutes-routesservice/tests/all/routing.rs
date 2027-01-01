@@ -2507,7 +2507,8 @@ async fn the_time_breakdown_accounts_for_service_rest_and_waiting() {
         "case \"missed appointment\": a past appointment is not a negative wait, got {into_a:?}"
     );
 
-    // A rest cycle whose work duration is shorter than the first hop owes a rest.
+    // A rest cycle whose work duration is shorter than the first hop owes a rest. The short
+    // work phase is the shortest one the service accepts, so the hop outlasts it.
     let (status, rested, _) = post(
         &router,
         OPTIMIZE,
@@ -2519,7 +2520,7 @@ async fn the_time_breakdown_accounts_for_service_rest_and_waiting() {
             ],
             "Driver": {
                 "RestCycles": {
-                    "ShortCycle": { "WorkDuration": 60, "RestDuration": 900 },
+                    "ShortCycle": { "WorkDuration": 600, "RestDuration": 900 },
                     "LongCycle": { "WorkDuration": 36000, "RestDuration": 39600 }
                 }
             },

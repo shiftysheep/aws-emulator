@@ -114,6 +114,14 @@ impl<S: Operation> ErasedOperation for StatingEveryBrokenRule<S> {
                 // envelope, asked exactly as the framework's walk asks them, so a refusal
                 // stating several clauses and one stating a single clause are the same
                 // answer in everything but the clauses themselves.
+                //
+                // That channel states a clause about a COLLECTION without quoting the
+                // collection, and nothing here can do better: every refusal this gate
+                // answers carries an absent required member
+                // ([`service_common::unstated_members::worth_walking_absences`]), so the
+                // read of the request stopped there and the value that member HELD was
+                // never built. A clause with no value is the fail-safe direction the
+                // shared wording takes (`crate::service::stated_refusals`).
                 let chosen = svc.override_refusal(&Refusal::Invalid(violations.clone()));
                 return svc.definition().refusal_response(
                     ProtocolError::Invalid(violations),

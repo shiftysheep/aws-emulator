@@ -185,8 +185,9 @@ const WALK_TAKEN_MEMBERS: &[&str] = &[
     // printable-text class a certificate body and a policy document declare: a
     // `CreateSAMLProvider` whose `AddPrivateKey` carries a character outside that class is
     // recorded refused inside the model-level walk's envelope, quoting the class AWS publishes
-    // for that member, where the certificate's own `PrivateKey` — the same shape, another
-    // member — is recorded refused with the sentence above. The member is what splits them.
+    // for that member ([`PUBLISHED_MEMBER_CLASSES`]), where the certificate's own `PrivateKey` —
+    // the same shape, another member — is recorded refused with the sentence above. The member
+    // is what splits them.
     "addPrivateKey",
     // The resource-based policy either SIMULATION is given, which targets the policy-document
     // class every policy member of this model declares: a `SimulatePrincipalPolicy` whose
@@ -194,6 +195,21 @@ const WALK_TAKEN_MEMBERS: &[&str] = &[
     // envelope — quoting the value and the class AWS publishes for a document — where
     // `PolicyDocument` and `AssumeRolePolicyDocument` are recorded refused with the sentence.
     "resourcePolicy",
+    // The id of a SERVICE-SPECIFIC CREDENTIAL, which targets the same minted-identifier class
+    // a signing certificate's id does: a `ServiceSpecificCredentialId` off that pattern is
+    // recorded refused with the walk's clause on both operations that address one
+    // (`DeleteServiceSpecificCredential`, `ResetServiceSpecificCredential`), quoting the
+    // expression without the pair of anchors the model writes, where a signing certificate's
+    // own id is recorded refused with the sentence above. The member is what splits them.
+    "serviceSpecificCredentialId",
+    // The key material an SSH PUBLIC KEY is uploaded with, which targets the same
+    // printable-text class a certificate body and a policy document declare: an
+    // `UploadSSHPublicKey` whose `SSHPublicKeyBody` carries a character outside that class is
+    // recorded refused inside the model-level walk's envelope, quoting the class as the model
+    // declares it — the collapsed range, not the split one `addPrivateKey`'s own clause states
+    // ([`PUBLISHED_MEMBER_CLASSES`]) — where the certificate's `PrivateKey` is recorded
+    // refused with the sentence above.
+    "sSHPublicKeyBody",
 ];
 
 /// The input members whose model-level clause QUOTES the value the request supplied —
@@ -227,11 +243,46 @@ const VALUE_QUOTING_MEMBERS: &[&str] = &[
     "policyExclusionList",
     // The resource-based policy a simulation is given
     // (`SimulateCustomPolicy$ResourcePolicy`, `SimulatePrincipalPolicy$ResourcePolicy`): a
-    // document past that member's declared length is recorded refused with the whole document
+    // document outside the class its shape declares is recorded refused with the document
     // quoted in the clause, which is what tells a caller WHICH of a simulation's policy inputs
-    // was rejected.
+    // was rejected — except past that member's own ceiling
+    // ([`MEMBERS_WITHHOLDING_A_VALUE_PAST_THEIR_CEILING`]).
     "resourcePolicy",
+    // The kind of a context key a simulation is given
+    // (`ContextEntry$ContextKeyType`): a value outside that type's set is recorded refused with
+    // the value quoted beside the set the type admits.
+    "contextKeyType",
 ];
+
+/// The members whose length-CEILING clause states NO value, where every other clause of theirs
+/// quotes the value the request carried ([`VALUE_QUOTING_MEMBERS`]).
+///
+/// A value past its member's own `@length` maximum is longer than the refusal echoes, so the
+/// clause stating that maximum names the member and the requirement alone; the same member's
+/// other clauses — the class its shape publishes, the minimum it fell under — still quote the
+/// value, which is how a caller sees WHICH input was rejected when the value is short enough
+/// to read.
+///
+/// RECORDED: a simulation given a resource-based policy one character past the 131072 its
+/// member admits is refused with the ceiling clause and no value in it
+/// (`iam-simulate-custom-policy-resource-policy-length-bound`), where the same member carrying
+/// NO characters at all is refused with the value quoted. A COLLECTION member is not one of
+/// these: its maximum counts elements, so the list a clause renders is not measured against it.
+///
+/// SOURCE, for adding a member: AWS's own refusal of a value past that member's maximum,
+/// showing the clause with no value in it.
+const MEMBERS_WITHHOLDING_A_VALUE_PAST_THEIR_CEILING: &[&str] = &["resourcePolicy"];
+
+/// Whether the length-CEILING clause for the member `path` names states no value
+/// ([`MEMBERS_WITHHOLDING_A_VALUE_PAST_THEIR_CEILING`]).
+///
+/// The LAST path segment names the member, as everywhere else this crate reads a member out of
+/// a clause's path.
+pub fn ceiling_clause_withholds_the_submitted_value(path: &str) -> bool {
+    path.split('.')
+        .next_back()
+        .is_some_and(|member| MEMBERS_WITHHOLDING_A_VALUE_PAST_THEIR_CEILING.contains(&member))
+}
 
 /// Whether the clause the model-level walk states for the member `path` names QUOTES the
 /// value the request supplied ([`VALUE_QUOTING_MEMBERS`]).

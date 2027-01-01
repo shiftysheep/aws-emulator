@@ -191,11 +191,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(refusal) = duplicate_search_fields(&input.fields) {
             return Err(bad_request(refusal.to_string()));
         }
+        // Each value of a field is documented to hold an app instance USER's ARN ("The values
+        // must be `AppInstanceUserArns` specified as a list of strings"), so a value the
+        // service cannot read as an identity's ARN is refused with the sentence for THAT kind
+        // rather than with the one a member naming no kind states
+        // ([`crate::state::ArnMember::AppInstanceUser`]).
         let field_values: Vec<crate::state::ArnMember<'_>> = input
             .fields
             .iter()
             .flat_map(|field| field.values.iter())
-            .map(|value| crate::state::ArnMember::Identity(value.as_str()))
+            .map(|value| crate::state::ArnMember::AppInstanceUser(value.as_str()))
             .collect();
         if let Some(refusal) = crate::state::input_arn_refusal(&field_values) {
             return Err(input_arn_refused(refusal));

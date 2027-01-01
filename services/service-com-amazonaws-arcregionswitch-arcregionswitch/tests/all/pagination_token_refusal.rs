@@ -6,11 +6,14 @@
 //! that pages rather than one recorded call: a pagination token of this service is an
 //! opaque value the service itself serialises and protects, so a `nextToken` the service
 //! cannot recover a page position from — a value of another form, or a position no page
-//! of this list ever handed out — is refused as a client error whose message is the fixed
-//! text `Failed to decrypt or deserialize the token: ` followed by the rejected
-//! `nextToken` exactly as the request carried it, under the error code this SERVICE models
-//! for a request carrying an invalid argument. A token the service DID issue is still
-//! honoured and resumes the walk.
+//! of this list ever handed out — is refused with HTTP 400 `ValidationException`, whose
+//! message is the fixed text `Failed to decrypt or deserialize the token: ` followed by the
+//! rejected `nextToken` exactly as the request carried it. A token the service DID issue is
+//! still honoured and resumes the walk.
+//!
+//! `GetPlanExecution` is not among the operations driven here: it serves no page of its step
+//! states ([`state::UNPAGED_OPERATIONS`]), so it has no page marker to refuse — see
+//! [`crate::execution_step_states_unpaged`].
 //!
 //! Every case drives the emulator through the same `MultiServiceRouter::dispatch` the
 //! router serves on a socket, so what these tests observe is what an SDK observes:
@@ -30,6 +33,10 @@ const ACCOUNT: &str = "000000000000";
 /// The fixed text of the refusal, written here as a literal so the test pins the wording
 /// rather than reading it from the code under test.
 const REFUSAL_PREFIX: &str = "Failed to decrypt or deserialize the token: ";
+
+/// The error code a page marker this service could not have issued is refused under,
+/// written here as a literal for the same reason.
+const VALIDATION: &str = "ValidationException";
 
 /// This one service on a fresh shared engine, plus the engine itself — so a case can ask
 /// the store to apply what the clock will owe instead of waiting for it.
@@ -260,7 +267,7 @@ fn unissued_tokens() -> Vec<(&'static str, String)> {
 
 /// Every paginated operation of this service refuses a `nextToken` it did not issue with
 /// the same message — the fixed text and the rejected value, verbatim — and under the one
-/// error code this service models for an invalid argument.
+/// error code a page marker nothing can be resumed from is refused with.
 #[tokio::test]
 async fn an_unissued_next_token_is_refused_with_the_services_token_wording() {
     let emulator = Emulator::new();
@@ -268,55 +275,50 @@ async fn an_unissued_next_token_is_refused_with_the_services_token_wording() {
     let plan_arn = &fixture.plan_arn;
     let execution_id = &fixture.execution_ids[0];
 
-    // One row per operation the model marks `@paginated` and this emulator serves. Every
-    // one of them answers the shape this SERVICE models for a request carrying an invalid
-    // argument, `IllegalArgumentException` (HTTP 400) — the operations whose own model
-    // binds it, and the ones it is widened into alike.
+    // One row per operation the model marks `@paginated` and this emulator serves a page of.
+    // Every one of them answers `ValidationException` (HTTP 400), the code a page marker of
+    // another form or another maker is refused under, whatever error shapes the operation's
+    // own model declares.
     let operations: Vec<(&str, Value, &str)> = vec![
-        ("ListPlans", json!({}), "IllegalArgumentException"),
+        ("ListPlans", json!({}), VALIDATION),
         (
             // The fixture's plan covers the Region this suite's requests are scoped to, so
             // the Region-scoped listing reports it and reaches its token check.
             "ListPlansInRegion",
             json!({}),
-            "IllegalArgumentException",
+            VALIDATION,
         ),
         (
             "ListPlanExecutions",
             json!({"planArn": plan_arn}),
-            "IllegalArgumentException",
+            VALIDATION,
         ),
         (
             "ListPlanExecutionEvents",
             json!({"planArn": plan_arn, "executionId": execution_id}),
-            "IllegalArgumentException",
-        ),
-        (
-            "GetPlanExecution",
-            json!({"planArn": plan_arn, "executionId": execution_id}),
-            "IllegalArgumentException",
+            VALIDATION,
         ),
         (
             "GetPlanEvaluationStatus",
             json!({"planArn": plan_arn}),
-            "IllegalArgumentException",
+            VALIDATION,
         ),
         (
             // The account-wide quota-warning listing names no plan, so it reaches its
             // token check whatever the fixture's plans carry.
             "ListServiceQuotaWarnings",
             json!({}),
-            "IllegalArgumentException",
+            VALIDATION,
         ),
         (
             "ListRoute53HealthChecks",
             json!({"arn": plan_arn}),
-            "IllegalArgumentException",
+            VALIDATION,
         ),
         (
             "ListRoute53HealthChecksInRegion",
             json!({"arn": plan_arn}),
-            "IllegalArgumentException",
+            VALIDATION,
         ),
     ];
 

@@ -1271,7 +1271,10 @@ async fn documented_input_constraints_are_refused_with_a_message_naming_the_memb
 
     // The DB CLUSTER identifier's own grammar refusals are not rows here: that class is
     // worded with one fixed sentence that names no member, and
-    // `cluster_identifier_refusal_sentence` asserts it over the whole class.
+    // `cluster_identifier_refusal_sentence` asserts it over the whole class. Neither is a
+    // `MaxRecords` outside its published window: that one is refused with the Query API's
+    // `InvalidParameterValue` rather than this code, and `page_size_refusal_sentence` asserts
+    // its whole sentence over every report that publishes the member.
     let cases: &[RefusalRow] = &[
         (
             "an engine the model does not list",
@@ -1309,18 +1312,6 @@ async fn documented_input_constraints_are_refused_with_a_message_naming_the_memb
                 ("DBClusterIdentifier", "rules-graph"),
             ],
             "DBInstanceIdentifier",
-        ),
-        (
-            "MaxRecords one below the published minimum",
-            "DescribeDBClusters",
-            &[("MaxRecords", "19")],
-            "MaxRecords",
-        ),
-        (
-            "MaxRecords one above the published maximum",
-            "DescribeDBInstances",
-            &[("MaxRecords", "101")],
-            "MaxRecords",
         ),
         (
             "a filter name the API does not support",

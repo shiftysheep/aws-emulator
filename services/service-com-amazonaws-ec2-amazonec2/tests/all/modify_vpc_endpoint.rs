@@ -1123,7 +1123,7 @@ async fn a_request_that_cannot_be_served_is_refused_with_the_code_for_its_cause(
                 param("AddRouteTableId.1", &other_route_table),
             ],
             400,
-            ec2::state::INVALID_PARAMETER_VALUE,
+            ec2::state::INVALID_PARAMETER,
         ),
         (
             "a route table the endpoint is not associated with disassociated",

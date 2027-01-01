@@ -26,8 +26,10 @@ tracing = { workspace = true }
 hex = { workspace = true }
 # Spreads the seed behind a minted `policyId`/`updateToken` (see `state::random_bytes`).
 sha2 = { workspace = true }
-# The fleet's shared refusal-wording home: the order an enumerated type's admissible
-# values are listed in (`service::enum_value_sets`).
+# The fleet's shared refusal-wording home: how a constraint clause states the value the
+# request carried, where a constraint broken inside a collection is stated and the order an
+# enumerated type's admissible values are listed in (`service::stated_refusal`), plus the
+# wrapper that reads those values off the request (`service::submitted_collections`).
 service-common = { path = "../common" }
 
 [dev-dependencies]

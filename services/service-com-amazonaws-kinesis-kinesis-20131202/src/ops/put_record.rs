@@ -426,6 +426,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
+        // The ORDERING HINT asks for an order the stream keeps per partition key, which a
+        // stream placing its own records does not keep at all: under the `AUTO` strategy
+        // "the partition key is optional and any value you provide is ignored... Amazon
+        // Kinesis Data Streams distributes the record across shards using service-managed
+        // algorithms" (`PutRecordInput$PartitionKey`), so the hint is refused as a parameter
+        // that "is not supported, or can't be used" and NOTHING is stored for the call —
+        // the refusal is answered here, before the record is placed or metered.
+        if input.sequence_number_for_ordering.is_some()
+            && stream.record_distribution() == crate::state::RECORD_DISTRIBUTION_AUTO
+        {
+            return Err(invalid_argument(
+                crate::state::ORDERING_HINT_UNSUPPORTED_MESSAGE.to_string(),
+            ));
+        }
+
         // The stream's own maximum record size bounds the LENGTH of this request's `Data` —
         // that blob alone, since `PutRecordInput$PartitionKey` carries its own `@length` of
         // 1..256 and is not charged against the record ceiling — so a blob past it is
@@ -475,7 +490,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // over time and are specific to a shard within a stream" — which is what the
         // shard's own write counter mints, so `SequenceNumberForOrdering` ("to guarantee
         // strictly increasing ordering... use the SequenceNumberForOrdering parameter")
-        // asks for an ordering every write to one shard of this emulator already has.
+        // asks for an ordering every write to one shard of this emulator already has — on a
+        // stream that orders by partition key at all, the hint on one that does not having
+        // been refused above.
         let encryption_type = stream.encryption_type.clone();
         let stream_name = stream.name.clone();
         // Which `AWS/Kinesis` series this write is measured into: the stream's name, and the

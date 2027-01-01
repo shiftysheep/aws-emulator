@@ -23,9 +23,9 @@
 //!
 //! # What the table below generalises over
 //!
-//! One row per independent input along the axes the rule spans: the OPERATION (all eleven the
+//! One row per independent input along the axes the rule spans: the OPERATION (all the
 //! catalogue names, over GET, POST, PUT and DELETE), the MEMBER reaching it (`nextToken`,
-//! `policyArn`, `promptRouterArn`, `nameContains`, `sortBy`, `statusEquals`,
+//! `policyArn`, `promptRouterArn`, `nameContains`, `sortBy`, `statusEquals`, `jobName`,
 //! `storageDestination`, `lastUpdatedDefinitionHash`), the BINDING carrying it (a URI path
 //! label, a query parameter and a
 //! top-level body member), and the CONSTRAINT CLASS the value breaks (a `@length` maximum, a
@@ -119,6 +119,11 @@ fn padded_prompt_router_arn(length: usize) -> String {
     format!("{prefix}{}", "a".repeat(padding))
 }
 
+/// `AdvancedPromptOptimizationJobName`'s `@pattern` as a requirement QUOTES it: the model
+/// anchors both ends, so the expression the whole value must match is the model's own without
+/// them (`smithy_query(query="shape",shape="AdvancedPromptOptimizationJobName")`).
+const OPTIMIZATION_JOB_NAME_EXPRESSION: &str = r"[a-zA-Z0-9][a-zA-Z0-9.+-]*";
+
 /// A pagination token inside `PaginationToken`'s `@pattern` (`^\S*$`, no whitespace) and
 /// `length` characters long, so the member's `@length` is the only thing it breaks.
 fn token(length: usize) -> String {
@@ -154,11 +159,30 @@ struct Row {
     carried: String,
 }
 
-/// The rows: the ten catalogued operations, crossed against the members, bindings and
+/// The rows: the catalogued operations, crossed against the members, bindings and
 /// constraint classes they reach.
 fn rows() -> Vec<Row> {
     let versioned = policy_arn_with_an_unadmitted_version();
     vec![
+        // ---- CreateAdvancedPromptOptimizationJob --------------------------------------
+        Row {
+            // `query="operation"`, `CreateAdvancedPromptOptimizationJob`: `jobName` is a
+            // top-level BODY member over `AdvancedPromptOptimizationJobName`
+            // (`@pattern ^[a-zA-Z0-9][a-zA-Z0-9.+-]*$`, `@length(min: 1, max: 100)`), and the
+            // value below is inside that length, so the expression is all it breaks.
+            case: "CreateAdvancedPromptOptimizationJob jobName outside its pattern",
+            method: "POST",
+            path: "/advanced-prompt-optimization-jobs".to_string(),
+            body: Some(json!({
+                "jobName": "_not-an-admitted-name",
+                "inputConfig": { "s3Uri": "s3://prompts/input.jsonl" },
+                "outputConfig": { "s3Uri": "s3://prompts/output/" },
+                "modelConfigurations": [{ "modelId": "amazon.nova-lite-v1:0" }],
+            })),
+            member: "jobName",
+            requirement: pattern(OPTIMIZATION_JOB_NAME_EXPRESSION),
+            carried: "_not-an-admitted-name".to_string(),
+        },
         // ---- ListAdvancedPromptOptimizationJobs ---------------------------------------
         Row {
             // `query="operation"`, `ListAdvancedPromptOptimizationJobs`: `nextToken` is a

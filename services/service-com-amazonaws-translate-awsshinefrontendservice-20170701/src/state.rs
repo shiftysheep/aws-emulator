@@ -71,6 +71,11 @@ pub mod input_files;
 /// `GetParallelData`, `ListParallelData` and `DeleteParallelData` read back.
 pub mod parallel_data;
 
+/// The customer managed key a request names for the data this service keeps for
+/// it: the grant this service takes on it, and the encryption every object
+/// written for that resource is sealed with.
+pub mod customer_key;
+
 /// The bilingual lexicons a translation is read out of, and the lookup over
 /// them.
 pub mod bilingual;
@@ -99,6 +104,9 @@ pub use translation::{
 
 use batch_translation::TranslationJob;
 
+pub use customer_key::{
+    named_key, retire_key_grant, sealed_under, take_key_grant, unable_to_create_grant, KeyGrant,
+};
 pub use terminology_files::{
     auxiliary_data_location, store_terminology_files, terminology_data_location,
     withdraw_terminology_files, MAX_AUXILIARY_WARNINGS,
@@ -251,6 +259,11 @@ pub struct Terminology {
     /// value" (`smithy_query shape=TerminologyData member=Directionality`).
     pub directionality: Option<String>,
     pub encryption_key: Option<EncryptionKey>,
+    /// The grant this service holds on [`Terminology::encryption_key`]'s key, for
+    /// a resource whose import took one — the authorization that lets this
+    /// service seal the resource's files under that key, retired again when the
+    /// resource is deleted.
+    pub key_grant: Option<KeyGrant>,
     pub size_bytes: i32,
     pub term_count: i32,
     pub skipped_term_count: i32,

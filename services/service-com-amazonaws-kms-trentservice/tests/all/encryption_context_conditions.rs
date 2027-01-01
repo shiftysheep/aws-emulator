@@ -195,7 +195,7 @@ async fn assert_decision(
         Expected::Served => None,
         Expected::ExplicitDeny => Some(format!(
             "User: {} is not authorized to perform: {action} on resource: {key_arn} with an \
-             explicit deny in a resource-based policy.",
+             explicit deny in a resource-based policy",
             caller()
         )),
         Expected::NoResourcePolicy => Some(format!(

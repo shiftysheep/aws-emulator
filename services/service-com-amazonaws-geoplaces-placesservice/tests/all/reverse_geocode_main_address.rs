@@ -318,7 +318,7 @@ async fn reverse_geocode_reports_the_main_address_the_catalog_holds() {
         for asked in ASKED {
             // The sub-region the main address is reported under in each rendering:
             // the relation is rendered as the result it hangs off is, so the two
-            // must differ exactly where the naming does.
+            // name the same area under both namings.
             let mut named: Vec<String> = Vec::new();
             for naming in [None, Some(ADMINISTRATIVE)] {
                 let case = format!(
@@ -379,6 +379,14 @@ async fn reverse_geocode_reports_the_main_address_the_catalog_holds() {
                          resolves its handle to, got {main:?}"
                     );
                     named.push(sub_region_name(main));
+                    // The relation is rendered as the result it hangs off is: the
+                    // two stand in the same sub-region, so they name it the same.
+                    assert_eq!(
+                        sub_region_name(main),
+                        sub_region_name(&item),
+                        "case {case}: expected the main address to name the sub-region the \
+                         result itself names, got {main:?}"
+                    );
                     reported_relations += 1;
                 }
 
@@ -392,20 +400,20 @@ async fn reverse_geocode_reports_the_main_address_the_catalog_holds() {
 
             // "When set to Administrative, the service returns the official
             // administrative names for address components"
-            // (`ReverseGeocodeRequest$AddressNamesMode`), and every record these
-            // rows name stands in a United States county, which is held under a
-            // division word — so the two renderings of the same main address must
-            // name its sub-region differently.
+            // (`ReverseGeocodeRequest$AddressNamesMode`): the name of a county IS
+            // its official administrative name — the division word its display
+            // title writes beside it is no part of the component — so the two
+            // renderings of the same main address name its sub-region the same.
             if named.len() == 2 {
-                assert_ne!(
+                assert_eq!(
                     named[0],
                     named[1],
-                    "case {}/{}: expected the main address to be rendered under the \
-                     result's own address naming, got the same sub-region name {:?} \
-                     with and without {ADMINISTRATIVE}",
+                    "case {}/{}: expected the main address to name its sub-region the same \
+                     with and without {ADMINISTRATIVE}, got {:?} and {:?}",
                     row.case,
                     label(asked),
-                    named[0]
+                    named[0],
+                    named[1]
                 );
                 compared_renderings += 1;
             }

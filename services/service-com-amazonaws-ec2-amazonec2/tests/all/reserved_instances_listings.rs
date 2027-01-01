@@ -444,7 +444,9 @@ async fn a_create_lists_the_reservations_it_offers_and_the_describe_reports_them
             *held,
             *duration_seconds,
         );
-        let token = format!("token-for-{case}");
+        // Every row builds its own emulator, so one token serves them all — and it is inside
+        // the bound this API publishes for an idempotency token (64 ASCII characters).
+        let token = "token-for-the-listing".to_string();
 
         let (status, body) = create(
             &router,
@@ -676,7 +678,7 @@ async fn cancelling_a_listing_withdraws_the_reservations_that_were_for_sale() {
             &reserved_instances_id,
             *listed,
             schedules,
-            &format!("token-for-{case}"),
+            "token-for-the-listing",
         )
         .await;
         let created = one_listing(case, status, &body);
@@ -749,7 +751,7 @@ async fn cancelling_a_listing_withdraws_the_reservations_that_were_for_sale() {
             &reserved_instances_id,
             *listed,
             schedules,
-            &format!("second-token-for-{case}"),
+            "second-token-for-the-listing",
         )
         .await;
         let relisted = one_listing(case, relisted_status, &relisted_body);

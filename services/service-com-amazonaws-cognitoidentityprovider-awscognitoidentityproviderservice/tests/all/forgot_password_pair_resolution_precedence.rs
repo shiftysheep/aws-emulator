@@ -339,13 +339,13 @@ async fn an_unresolvable_pair_is_answered_by_the_lookup_whatever_else_the_reques
     );
 }
 
-/// RULE (the boundary of the order above): a client id outside the class the MODEL declares for
-/// the member names no app client this lookup could be asked about, so it is refused for its
-/// FORM ahead of the lookup — whatever else the request carries — and the clause quotes the
-/// class that refused it: the wider one this operation's validation layer advertises for a value
-/// outside even that, and the modelled one for a value only the advertised class admits.
+/// RULE (the boundary of the order above): a client id outside the class this operation
+/// PUBLISHES for the member names no app client this lookup could be asked about, so it is
+/// refused for its FORM ahead of the lookup — whatever else the request carries — with the clause
+/// quoting that published class, the one that refused it. A value the class admits is carried to
+/// the lookup instead, which is the other side of the same boundary.
 #[tokio::test]
-async fn a_client_id_outside_the_declared_form_is_refused_ahead_of_the_lookup() {
+async fn a_client_id_outside_the_published_form_is_refused_ahead_of_the_lookup() {
     let router = router();
     let user_pool_id = create_pool(&router, "pair-resolution-form-first").await;
     let (live, secret) =
@@ -390,9 +390,10 @@ async fn a_client_id_outside_the_declared_form_is_refused_ahead_of_the_lookup() 
         }
     }
 
-    // And the hyphen, which the advertised class admits and the modelled class refuses, is
-    // refused for its form too — with the clause quoting the modelled class, the one that
-    // refused it (`forgot_password_client_id_class.rs` spans that half of the rule).
+    // And the hyphen, which the published class admits and the modelled class refuses, is NOT a
+    // refusal of the form at all: it reaches the lookup, which resolves no app client under it
+    // and answers the pair's one sentence (`forgot_password_client_id_class.rs` spans that half
+    // of the rule).
     let client_id = "never-minted-client";
     let answered = call(
         &router,
@@ -400,19 +401,15 @@ async fn a_client_id_outside_the_declared_form_is_refused_ahead_of_the_lookup() 
         &request(client_id, Beside::Nothing, &secret),
     )
     .await;
-    let expected = format!(
-        "1 validation error detected: Value '{client_id}' at 'clientId' failed to satisfy \
-         constraint: Member must satisfy regular expression pattern: [\\w+]+"
-    );
     assert_eq!(
         (
             answered.status,
             error_code(&answered.payload),
             message(&answered.payload)
         ),
-        (REFUSED, MALFORMED, expected.as_str()),
-        "case \"a hyphen-bearing client id\": expected HTTP {REFUSED} {MALFORMED} {expected:?}, \
-         got {} with {}",
+        (REFUSED, NOT_FOUND, PAIR_NOT_FOUND),
+        "case \"a hyphen-bearing client id\": expected HTTP {REFUSED} {NOT_FOUND} \
+         {PAIR_NOT_FOUND:?}, got {} with {}",
         answered.status,
         answered.payload
     );

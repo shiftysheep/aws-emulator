@@ -50,7 +50,7 @@ use super::account_wide_read_authorization::{
 use super::denied_launch_probe_encoded_message::{
     assumed, decoded, role_with, sentence_and_blob,
 };
-use super::ec2_query::{elements, error_code, error_message};
+use super::ec2_query::{assert_refusal_pointer, elements, error_code, error_message};
 
 /// EC2's error code for a caller that may not perform the action it asked for.
 const UNAUTHORIZED_OPERATION: &str = "UnauthorizedOperation";
@@ -304,14 +304,14 @@ async fn a_denied_volume_probe_hands_the_caller_the_decision_to_decode() {
             DecidedBy::NoAllow => no_identity_policy_allows(CREATE_VOLUME_ACTION),
             DecidedBy::SessionDeny => session_explicit_deny(),
         };
-        assert_eq!(
-            sentence,
-            format!(
+        assert_refusal_pointer(
+            case,
+            &sentence,
+            &format!(
                 "You are not authorized to perform this operation. User: {principal} is not \
                  authorized to perform: {CREATE_VOLUME_ACTION} on resource: {judged} {clause}."
             ),
-            "case {case:?}: expected the refusal to name the volume resource and the document \
-             that withheld the grant, got {refused}"
+            REGION,
         );
 
         // The blob decodes, through the service that issued it, to the decision EC2 took.

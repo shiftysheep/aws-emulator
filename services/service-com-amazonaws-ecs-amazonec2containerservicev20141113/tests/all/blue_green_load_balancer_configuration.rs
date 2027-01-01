@@ -567,41 +567,43 @@ async fn a_traffic_shifting_strategy_needs_the_blue_green_settings_to_be_stated(
         register_definition(&router, "bg-missing-family", "awsvpc", "the revision").await;
 
     // Each row: the case, the deployment configuration, whether the entry carries the
-    // blue/green settings, and whether the create must be refused.
-    let rows: &[(&str, Value, bool, bool)] = &[
+    // blue/green settings, and the words the refusal names the strategy with — empty for a
+    // row the create is served for.
+    let rows: &[(&str, Value, bool, &str)] = &[
         (
             "a blue/green service whose entry carries no advanced configuration",
             json!({ "strategy": "BLUE_GREEN", "bakeTimeInMinutes": 1 }),
             false,
-            true,
+            "blue/green",
         ),
         (
             "a linear service whose entry carries no advanced configuration",
             json!({ "strategy": "LINEAR", "linearConfiguration": { "stepPercent": 25.0 } }),
             false,
-            true,
+            "linear",
         ),
         (
             "a canary service whose entry carries no advanced configuration",
             json!({ "strategy": "CANARY", "canaryConfiguration": { "canaryPercent": 10.0 } }),
             false,
-            true,
+            "canary",
         ),
         (
             "a rolling service whose entry carries no advanced configuration",
             json!({ "strategy": "ROLLING" }),
             false,
-            false,
+            "",
         ),
         (
             "a linear service whose entry carries it",
             json!({ "strategy": "LINEAR", "linearConfiguration": { "stepPercent": 25.0 } }),
             true,
-            false,
+            "",
         ),
     ];
 
-    for (index, (case, configuration, carries, refused)) in rows.iter().enumerate() {
+    for (index, (case, configuration, carries, wording)) in rows.iter().enumerate() {
+        let refused = !wording.is_empty();
         let name = format!("bg-missing-svc-{index}");
         // An entry carrying NOTHING of the blue/green settings, against one that carries
         // them in full.
@@ -614,16 +616,20 @@ async fn a_traffic_shifting_strategy_needs_the_blue_green_settings_to_be_stated(
             create_body(cluster, &name, &definition, "awsvpc", entries),
             configuration.clone(),
         );
-        if *refused {
+        if refused {
             let (code, stated) = refusal(&router, "CreateService", request, case).await;
             assert_eq!(
                 code, "ClientException",
                 "case {case:?}: expected the modelled ClientException, got {code} with \
                  {stated:?}"
             );
+            let expected = format!(
+                "advancedConfiguration field is required for all loadBalancers when using \
+                 the {wording} deployment strategy"
+            );
             assert_eq!(
-                stated, "advancedConfiguration field is required for all load balancers.",
-                "case {case:?}: unexpected refusal sentence"
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
             );
             assert!(
                 !service_exists(&router, cluster, &name, case).await,

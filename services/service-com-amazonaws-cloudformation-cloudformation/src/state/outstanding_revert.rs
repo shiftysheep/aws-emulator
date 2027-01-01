@@ -100,6 +100,9 @@ pub async fn settle_due_rollbacks<Eng: Send + Sync + 'static>(
         // ...and a resource whose change no call of its owning service can make is one this
         // rollback cannot put back either, which is the failure reported here.
         fail_unappliable_reverts(&outstanding.unappliable_change, &mut reverted);
+        // ...and a resource that service does not HOLD is one there was nothing to put back for,
+        // reported as back the way it was.
+        report_absent_reverts(&outstanding.absent_from_owning_service, &mut reverted);
         let mut store = state.lock();
         let Some(stack) = store.resolve_mut(&owed.region, &owed.stack_id) else {
             continue;
@@ -227,6 +230,61 @@ pub fn fail_unappliable_reverts(
         )
     });
     reverted.transitions.extend(unrevertable);
+}
+
+/// Report the ROLLBACK of every resource its owning service does NOT HOLD as carried out, without
+/// asking that service for anything.
+///
+/// That service answered the change with its not-found code and then answered its own read of the
+/// resource the same way ([`provisioning::Materialised::absent_from_owning_service`]): there is
+/// nothing under the identifier for a call of the failed change to have altered, and nothing for a
+/// call of the revert to alter either. The rollback of such a resource is therefore complete the
+/// moment it is opened — the configuration in force before the failed operation is what the
+/// stack's record states and what nothing was asked to change — and issuing the refused call in
+/// the other direction would only collect the same refusal, reporting as FAILED a rollback that
+/// had nothing left to carry out.
+///
+/// "CloudFormation rolls back the stack to the previous stack configuration", and what it reports
+/// for a resource it rolled back is that resource reaching `UPDATE_COMPLETE` again under the
+/// identity it had before the operation — which this resource still carries, since nothing touched
+/// it. That is both the event a client reading the stream waits for and the status it reads back,
+/// so the transition is recorded like every other revert this walk performs
+/// ([`settle_due_rollbacks`] schedules it and records the status from it).
+///
+/// `absent` names those resources and `reverted` is what the walk produced, so a resource the walk
+/// DID report is left exactly as the walk left it.
+pub fn report_absent_reverts(
+    absent: &::std::collections::BTreeSet<String>,
+    reverted: &mut provisioning::Materialised,
+) {
+    let put_back: Vec<provisioning::ResourceTransition> = reverted
+        .resources
+        .iter()
+        .filter(|resource| absent.contains(&resource.logical_id))
+        .filter(|resource| {
+            !reverted
+                .transitions
+                .iter()
+                .any(|transition| transition.logical_id == resource.logical_id)
+        })
+        .map(|resource| provisioning::ResourceTransition {
+            logical_id: resource.logical_id.clone(),
+            resource_type: resource.resource_type.clone(),
+            physical_resource_id: physical_resource_id(resource),
+            status: resource_status::UPDATE_COMPLETE.to_string(),
+            // A completion CloudFormation has nothing to explain carries no reason.
+            reason: None,
+            // Nothing was configured, so there is no stage of a provisioning to report
+            // ([`detailed_status`]).
+            detailed_status: None,
+            resource_properties: resource.properties_blob(),
+            // A transition of the resource, not a Hook invocation against it.
+            hook: None,
+            // ...and a revert that had nothing to ask for, not a name conflict.
+            name_conflict: None,
+        })
+        .collect();
+    reverted.transitions.extend(put_back);
 }
 
 impl StoredStack {
@@ -396,6 +454,11 @@ pub struct OwedRollback {
     /// ([`provisioning::Materialised::blocked_replacements`] records why there is nothing to ask
     /// for).
     pub blocked_replacements: ::std::collections::BTreeSet<String>,
+    /// The resources the owning service does not HOLD, which this rollback reports as back the
+    /// way they were without asking that service for anything
+    /// ([`provisioning::Materialised::absent_from_owning_service`] records why there is nothing
+    /// to ask for).
+    pub absent_from_owning_service: ::std::collections::BTreeSet<String>,
     /// The resources whose declared change the OWNING SERVICE cannot make at all, by the
     /// refusal its provider answered with: this rollback cannot carry such a change out either
     /// ([`provisioning::Materialised::unappliable_change`] records why).

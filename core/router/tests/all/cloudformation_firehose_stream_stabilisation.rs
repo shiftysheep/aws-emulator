@@ -20,6 +20,15 @@
 //! declared `ACTIVE` and takes a record for it. A stack reported complete while its stream is
 //! still `CREATING` fails these cases, because the put made straight after it is refused.
 //!
+//! Every observation on the way there is checked too, rather than one of them being picked:
+//! the rule holds at EVERY instant of the create, so a row's verdict must not depend on which
+//! instant a read of a host that moves between its reads happens to land in. Each read of a
+//! stream's resource record is therefore asserted as it comes — the identifier the stack
+//! reports for it, and either that the record is still `CREATE_IN_PROGRESS` or that Firehose
+//! reports the stream `ACTIVE` — and the row goes on reading until the record is created.
+//! Nothing here waits for a span or asserts how long a step took: every wait is for the
+//! CONDITION, under a deadline that only makes the wait terminate.
+//!
 //! The rows differ along what the rule generalises over: how many streams one template
 //! declares (so the stack waits for each of them, not just the first), whether the template
 //! NAMES a stream or leaves the name to CloudFormation, which destination configuration it
@@ -45,9 +54,10 @@ use crate::rds_docdb_neptune_signing_name_routing::authorization;
 /// belong to.
 const REGION: &str = "us-east-1";
 
-/// How often the suite asks the stack whether it has completed, and how long it goes on
-/// asking. The interval is short because the first completed observation is what the rule is
-/// stated about: the poll that sees the stack complete is the one whose stream status and put
+/// How often the suite asks the stack and the stream what they report, and how long it goes on
+/// asking. The interval is short because every answer is CHECKED: it is the rate at which the
+/// rule is sampled while a create is under way, so a shorter one only pins the rule at more
+/// instants, and the poll that sees the stack complete is the one whose stream status and put
 /// are then checked.
 ///
 /// The bound on the asking is a WALL-CLOCK deadline rather than a count of reads. A count
@@ -57,8 +67,14 @@ const REGION: &str = "us-east-1";
 /// allowing no more on an idle one. The deadline is long enough that a loaded machine is
 /// slower than those spans without the rule being any different, and all it is for is that
 /// the wait TERMINATES.
+///
+/// A row's stack settles in the second or so of spans those services owe, so the deadline is
+/// more than two orders of magnitude above what a row needs: a host building and testing this
+/// whole workspace at once is slower than an idle one by a factor that must not be allowed to
+/// decide any row's verdict, and only a premise that never arrives at all reaches the end of a
+/// wait. Nothing asserts on how long a wait took.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
-const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+const SETTLE_DEADLINE: Duration = Duration::from_secs(180);
 
 /// The `StackStatus` / `ResourceStatus` values the rule is stated in.
 const CREATE_IN_PROGRESS: &str = "CREATE_IN_PROGRESS";
@@ -145,27 +161,148 @@ async fn firehose(router: &MultiServiceRouter, operation: &str, request: &Value)
 
 /// The `(PhysicalResourceId, ResourceStatus)` the stack reports for ONE of its resources,
 /// read through `DescribeStackResource` so the answer carries that resource alone.
+///
+/// A stack installs the record of a resource as its operation reaches that resource, so a read
+/// made before the operation got there reports no such resource at all — which is a statement
+/// about how far the operation has gone, not about the rule this suite pins. So the record is
+/// waited FOR: the first read that HAS the resource is the one answered, looked for again
+/// until it does or [`SETTLE_DEADLINE`] passes. The deadline is generous beside the spans the
+/// services behind a stack choose, and nothing here asserts on how long the wait took — a case
+/// that assumed the very first read already had the record would pass or fail on how fast the
+/// host serves a create.
 async fn stack_resource(
     router: &MultiServiceRouter,
     stack: &str,
     logical_id: &str,
 ) -> (Option<String>, Option<String>, String) {
-    let (status, body) = cloudformation(
-        router,
-        "DescribeStackResource",
-        &[("StackName", stack), ("LogicalResourceId", logical_id)],
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "DescribeStackResource {stack:?}/{logical_id:?}: expected HTTP 200, got {status} with \
-         body {body}"
-    );
-    (
-        opt_element(&body, "PhysicalResourceId"),
-        opt_element(&body, "ResourceStatus"),
-        body,
-    )
+    let giving_up_at = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let (status, body) = cloudformation(
+            router,
+            "DescribeStackResource",
+            &[("StackName", stack), ("LogicalResourceId", logical_id)],
+        )
+        .await;
+        if status == 200 {
+            return (
+                opt_element(&body, "PhysicalResourceId"),
+                opt_element(&body, "ResourceStatus"),
+                body,
+            );
+        }
+        assert!(
+            Instant::now() < giving_up_at,
+            "DescribeStackResource {stack:?}/{logical_id:?}: expected the stack to report the \
+             resource, got {status} with body {body}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Read the stack's record of ONE declared stream until it reports the resource CREATED, and
+/// answer the identifier it reported it under — asserting, on EVERY read that has the record,
+/// what the rule says must hold of the record at that instant.
+///
+/// The rule holds at every instant of the create, not only at one of them, so this looks at
+/// all of them: a row that took a SINGLE reading and then chose which half of the rule to
+/// assert from what that reading happened to catch would decide what it checks — and in which
+/// window the stream's identifier has to be published already — by how fast the host serves a
+/// create relative to how often it is asked. Reading on until the record is created checks the
+/// same two statements on every observation instead, which is the same rule and never a
+/// different question on a different host.
+///
+/// Those two statements are the ones the rule is made of. A resource the stack reports
+/// `CREATE_COMPLETE` is one Amazon Data Firehose has reported `ACTIVE`, whichever read first
+/// sees it complete — Firehose settles a created stream in less than one call of a client's, so
+/// that can already be true of the very first record a row reads. And while that service has
+/// not reported the stream `ACTIVE`, the record is `CREATE_IN_PROGRESS`, because the create was
+/// accepted and not finished. The identifier the record carries is checked beside them: it is
+/// the one the stream was created under from the first observation on, so no read of it may
+/// report the resource without one.
+async fn created_stream_resource(
+    router: &MultiServiceRouter,
+    case: &str,
+    stack: &str,
+    declared: &DeclaredStream,
+) -> String {
+    let logical_id = declared.logical_id;
+    let giving_up_at = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let (status, body) = cloudformation(
+            router,
+            "DescribeStackResource",
+            &[("StackName", stack), ("LogicalResourceId", logical_id)],
+        )
+        .await;
+        // A stack installs the record of a resource as its operation reaches that resource, so
+        // a read made before the operation got there reports no such resource at all, which
+        // says how far the operation has gone and nothing about the rule: it is looked for
+        // again rather than read as an answer.
+        if status == 200 {
+            let name = opt_element(&body, "PhysicalResourceId").unwrap_or_default();
+            assert_declared_name(case, stack, declared, &name, &body);
+            match opt_element(&body, "ResourceStatus").as_deref() {
+                Some(CREATE_COMPLETE) => {
+                    let (status, described) = firehose(
+                        router,
+                        "DescribeDeliveryStream",
+                        &json!({ "DeliveryStreamName": name }),
+                    )
+                    .await;
+                    assert_eq!(
+                        described["DeliveryStreamDescription"]["DeliveryStreamStatus"].as_str(),
+                        Some(ACTIVE),
+                        "case {case:?}: expected Firehose to report {name:?} {ACTIVE} for a \
+                         resource the stack reports {CREATE_COMPLETE}, got {status} with body \
+                         {described}"
+                    );
+                    return name;
+                }
+                reported => assert_eq!(
+                    reported,
+                    Some(CREATE_IN_PROGRESS),
+                    "case {case:?}: expected the {logical_id} resource to still be \
+                     {CREATE_IN_PROGRESS} while Firehose has not reported it {ACTIVE}, got {body}"
+                ),
+            }
+        }
+        assert!(
+            Instant::now() < giving_up_at,
+            "case {case:?}: expected the stack to report the {logical_id} resource \
+             {CREATE_COMPLETE}, last read answered {status} with body {body}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// The identifier the stack reports for a declared stream, checked against what the row's
+/// template declared: the name the template stated, or — where it declared none — the SHAPE of
+/// a name CloudFormation generated, which is the most a suite can compute for a value that
+/// service mints.
+fn assert_declared_name(
+    case: &str,
+    stack: &str,
+    declared: &DeclaredStream,
+    name: &str,
+    body: &str,
+) {
+    match declared.name_suffix {
+        Some(suffix) => assert_eq!(
+            name,
+            format!("{stack}{suffix}"),
+            "case {case:?}: expected the resource to report the name the template declared, got \
+             {name:?} in {body}"
+        ),
+        // A name CloudFormation generated carries the stack's name, so what is checked is the
+        // SHAPE of a generated name rather than a value this suite could compute.
+        None => assert!(
+            name.to_lowercase()
+                .starts_with(&format!("{stack}-").to_lowercase())
+                && name.len() > stack.len() + 1,
+            "case {case:?}: expected a generated name carrying the stack name, got {name:?} in \
+             {body}"
+        ),
+    }
 }
 
 /// The `StackStatus` the stack reports right now, with the answer it was read from.
@@ -430,60 +567,13 @@ async fn a_stack_completes_only_once_firehose_reports_its_streams_active() {
             "case {case:?}: expected HTTP 200 from CreateStack, got {status} with body {body}"
         );
 
-        // The FIRST observation of each stream resource: the identifier Firehose was given is
-        // already reported, and the stack reports the resource complete only where Firehose
-        // reports the stream it names ready.
+        // EVERY observation of each stream resource, from the first read that has its record
+        // to the one that reports it created: the identifier Firehose was given is already
+        // reported, and the stack reports the resource complete only where Firehose reports the
+        // stream it names ready ([`created_stream_resource`]).
         let mut stream_names: Vec<(&str, String)> = Vec::new();
         for declared in row.streams {
-            let (physical_id, resource_status, body) =
-                stack_resource(&router, &stack_name, declared.logical_id).await;
-            let name = physical_id.unwrap_or_default();
-            match declared.name_suffix {
-                Some(suffix) => assert_eq!(
-                    name,
-                    format!("{stack_name}{suffix}"),
-                    "case {case:?}: expected the resource to report the name the template \
-                     declared, got {name:?} in {body}"
-                ),
-                // A name CloudFormation generated carries the stack's name, so what is
-                // checked is the SHAPE of a generated name rather than a value this suite
-                // could compute.
-                None => assert!(
-                    name.to_lowercase()
-                        .starts_with(&format!("{stack_name}-").to_lowercase())
-                        && name.len() > stack_name.len() + 1,
-                    "case {case:?}: expected a generated name carrying the stack name, got \
-                     {name:?} in {body}"
-                ),
-            }
-            // A resource the stack reports complete is one the service that owns it has
-            // reported ready: Firehose settles a created stream in less than one call of a
-            // client's, so that can already be true at this first observation — and when it
-            // is not, the resource is still `CREATE_IN_PROGRESS`, because the create was
-            // accepted and not finished.
-            match resource_status.as_deref() {
-                Some(CREATE_COMPLETE) => {
-                    let (status, described) = firehose(
-                        &router,
-                        "DescribeDeliveryStream",
-                        &json!({ "DeliveryStreamName": name }),
-                    )
-                    .await;
-                    assert_eq!(
-                        described["DeliveryStreamDescription"]["DeliveryStreamStatus"].as_str(),
-                        Some(ACTIVE),
-                        "case {case:?}: expected Firehose to report {name:?} {ACTIVE} for a \
-                         resource the stack already reports {CREATE_COMPLETE}, got {status} \
-                         with body {described}"
-                    );
-                }
-                reported => assert_eq!(
-                    reported,
-                    Some(CREATE_IN_PROGRESS),
-                    "case {case:?}: expected the stream resource to still be \
-                     {CREATE_IN_PROGRESS} while Firehose has not reported it {ACTIVE}, got {body}"
-                ),
-            }
+            let name = created_stream_resource(&router, case, &stack_name, declared).await;
             stream_names.push((declared.logical_id, name));
         }
 

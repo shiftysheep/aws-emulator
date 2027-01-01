@@ -110,6 +110,7 @@ fn private_key() -> String {
     crate::saml_private_key_form::a_private_key()
 }
 
+
 /// One `CreateSAMLProvider` call carrying `document`.
 async fn create(
     router: &MultiServiceRouter,

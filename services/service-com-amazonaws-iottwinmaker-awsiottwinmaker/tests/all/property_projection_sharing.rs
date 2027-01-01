@@ -6,7 +6,8 @@
 //! RULE under test: what a read says about one property of one component — the
 //! EFFECTIVE definition (the component's own declaration folded over the ones
 //! the component type it instantiates and the types that type extends declare,
-//! marked `isInherited` exactly when that chain declares the property), the
+//! marked `isInherited` exactly when a type the instantiated type EXTENDS
+//! declares the property), the
 //! VALUE the property reads as (the most recent value written to it through
 //! either plane, else the default that definition declares, else nothing), and
 //! whether every value of a list- or map-typed one was returned — is one
@@ -254,12 +255,12 @@ fn cases() -> Vec<Case> {
             value: Some(json!({"doubleValue": 1.5})),
         },
         Case {
-            what: "aDefinitionDeclaredByTheExtendingTypeItself",
+            what: "aDefinitionDeclaredByTheExtendingTypeItselfIsNotInherited",
             entity_id: UNIT,
             component_name: SPEC,
             property: "Site",
             data_type: Some("STRING"),
-            is_inherited: Some(true),
+            is_inherited: Some(false),
             display_name: None,
             value: Some(json!({"stringValue": "plant-a"})),
         },
@@ -329,7 +330,9 @@ fn cases() -> Vec<Case> {
             component_name: LOAD,
             property: "Readings",
             data_type: Some("LIST"),
-            is_inherited: Some(true),
+            // The component of `BASE` takes the definition from the type it
+            // instantiates itself, so nothing is inherited here.
+            is_inherited: Some(false),
             display_name: None,
             value: Some(list_of(MAX_PROPERTY_VALUES_RETURNED)),
         },
@@ -339,7 +342,7 @@ fn cases() -> Vec<Case> {
             component_name: LOAD,
             property: "Labels",
             data_type: Some("MAP"),
-            is_inherited: Some(true),
+            is_inherited: Some(false),
             display_name: None,
             value: Some(map_of(MAX_PROPERTY_VALUES_RETURNED)),
         },

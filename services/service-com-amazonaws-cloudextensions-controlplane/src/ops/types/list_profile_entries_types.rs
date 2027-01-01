@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudextensions-controlplane.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudextensions#ListProfileEntriesInput")]
+// `skip_validation` names every member this request NAMES, for the reason given on
+// `CreateProfileInput`: the operation judges each itself (`crate::state::input_fields`), so
+// this listing's label, page size and continuation token are refused in the modelled
+// `ValidationException` the other three listings refuse theirs in.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudextensions#ListProfileEntriesInput",
+    skip_validation = ["profileIdentifier", "maxResults", "nextToken"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListProfileEntriesInput {
     pub profile_identifier: String,

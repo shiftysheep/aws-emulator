@@ -84,6 +84,8 @@ pub mod negotiated_json;
 /// The text a constraint clause quotes a value as.
 mod quoted_value_text;
 pub mod sensitive_members;
+/// The ORDER an enumerated type's value set is listed in.
+mod stated_enum_value_sets;
 pub mod unresolved_action;
 
 /// The refusal this service answers a request whose session credential speaks for a

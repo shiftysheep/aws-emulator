@@ -356,6 +356,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // to poll it for that to happen.
             created_at: Instant::now(),
             deleting_at: None,
+            // Nothing has asked to delete the source while it is being created, so no
+            // refused delete holds it in the creating phases yet.
+            creating_held_until: None,
         };
         if !caller_reference.is_empty() {
             store

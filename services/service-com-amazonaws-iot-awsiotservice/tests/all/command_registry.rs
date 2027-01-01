@@ -36,7 +36,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 use service_com_amazonaws_iot_awsiotservice::state::{
     command_registry,
-    iot_commands::{CommandFacts, MAX_REGISTERED_COMMANDS},
+    iot_commands::{CommandFacts, CommandParameterValue, MAX_REGISTERED_COMMANDS},
 };
 use service_com_amazonaws_iot_awsiotservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -170,6 +170,19 @@ impl Emulator {
             .facts(command_arn)
     }
 
+    /// The value each parameter of `command_arn` assumes when a start assigns it none,
+    /// as the SHARED command index holds them — what the IoT Jobs data plane
+    /// materialises into the execution a `StartCommandExecution` creates.
+    fn index_parameter_defaults(
+        &self,
+        command_arn: &str,
+    ) -> std::collections::BTreeMap<String, CommandParameterValue> {
+        command_registry(&*self.engine)
+            .expect("the shared IoT command index")
+            .lock()
+            .parameter_defaults(command_arn)
+    }
+
     /// Whether the SHARED command index holds `command_arn` — the question
     /// `StartCommandExecution` asks before it enqueues anything.
     fn index_holds(&self, command_arn: &str) -> bool {
@@ -211,6 +224,18 @@ const FLEETWISE_NAMESPACE: &str = "AWS-IoT-FleetWise";
 /// The ARN a command created in `region` must carry.
 fn expected_arn(region: &str, command_id: &str) -> String {
     format!("arn:aws:iot:{region}:{ACCOUNT_ID}:command/{command_id}")
+}
+
+/// The smallest `CreateCommandRequest` body the base namespace admits: a command of that
+/// namespace carries the bytes its devices run, so a create states a payload and nothing
+/// else. A blob is base64 on the wire: this is `{"cmd":"reboot"}`.
+fn minimal_create_body() -> Value {
+    json!({
+        "payload": {
+            "content": "eyJjbWQiOiJyZWJvb3QifQ==",
+            "contentType": "application/json",
+        },
+    })
 }
 
 /// Epoch seconds now, for bounding a reported timestamp.
@@ -258,10 +283,18 @@ struct Case {
 fn cases() -> Vec<Case> {
     vec![
         Case {
-            label: "only the required command id",
+            label: "only the required command id and the payload its namespace requires",
             command_id: "minimal-command".to_string(),
             region: REGION,
-            body: json!({}),
+            // A command of the `AWS-IoT` namespace — the one a create naming none puts it in
+            // — carries the bytes its devices run, so the smallest create of one states a
+            // payload. A blob is base64 on the wire: this is `{"cmd":"reboot"}`.
+            body: json!({
+                "payload": {
+                    "content": "eyJjbWQiOiJyZWJvb3QifQ==",
+                    "contentType": "application/json",
+                },
+            }),
         },
         Case {
             label: "a static AWS-IoT command with a JSON payload and a display name",
@@ -359,6 +392,7 @@ fn cases() -> Vec<Case> {
             region: "eu-west-1",
             body: json!({
                 "displayName": "EU command",
+                "payload": { "content": "AAEC", "contentType": "application/octet-stream" },
                 "tags": [
                     { "Key": "team", "Value": "platform" },
                     { "Key": "env", "Value": "test" },
@@ -369,13 +403,18 @@ fn cases() -> Vec<Case> {
             label: "the shortest legal command id",
             command_id: "a".to_string(),
             region: REGION,
-            body: json!({ "namespace": "AWS-IoT" }),
+            body: json!({
+                "namespace": "AWS-IoT",
+                "payload": { "content": "AAEC", "contentType": "application/octet-stream" },
+            }),
         },
         Case {
             label: "the longest legal command id",
             command_id: "c".repeat(64),
             region: REGION,
-            body: json!({}),
+            body: json!({
+                "payload": { "content": "AAEC", "contentType": "application/octet-stream" },
+            }),
         },
     ]
 }
@@ -556,6 +595,12 @@ async fn a_command_is_created_in_a_namespace_every_reader_reports() {
         if let Some(role) = role_arn {
             body.insert("roleArn".to_string(), json!(role));
         }
+        // Every row carries the payload the base namespace requires, so what each one is
+        // decided on is the namespace it names.
+        body.insert(
+            "payload".to_string(),
+            json!({ "content": "AAEC", "contentType": "application/octet-stream" }),
+        );
         let created = emulator
             .create_command(command_id, &Value::Object(body))
             .await;
@@ -623,20 +668,22 @@ async fn a_repeat_create_of_one_command_id_is_refused_and_changes_nothing() {
 
     // The id is the command's identity, so a second create under an id the store
     // holds is refused 409 `ConflictException` whatever the second body says — and
-    // the command that exists is left exactly as it was.
+    // the command that exists is left exactly as it was. Every body carries the payload the
+    // base namespace requires — a create without one is refused before the id is read at all
+    // — so what each row differs in is the rest of the body.
     let rows: Vec<(&str, &str, Value)> = vec![
         (
             "the same body again",
             "repeat-same",
-            json!({ "description": "first" }),
+            json!({ "description": "first", "payload": { "content": "AAEC" } }),
         ),
         (
             "a different description",
             "repeat-description",
-            json!({ "description": "second" }),
+            json!({ "description": "second", "payload": { "content": "AAEC" } }),
         ),
         (
-            "a payload the first create did not carry",
+            "a payload with another content type",
             "repeat-payload",
             json!({
                 "description": "first",
@@ -646,12 +693,16 @@ async fn a_repeat_create_of_one_command_id_is_refused_and_changes_nothing() {
         (
             "another namespace",
             "repeat-namespace",
-            json!({ "description": "first", "namespace": "AWS-IoT" }),
+            json!({
+                "description": "first",
+                "namespace": "AWS-IoT",
+                "payload": { "content": "AAEC" },
+            }),
         ),
     ];
 
     for (label, command_id, second_body) in rows {
-        let first_body = json!({ "description": "first" });
+        let first_body = json!({ "description": "first", "payload": { "content": "AAEC" } });
         let first = emulator.create_command(command_id, &first_body).await;
         assert_eq!(
             first.status, 200,
@@ -697,7 +748,7 @@ async fn a_command_the_store_does_not_hold_is_not_found() {
     // One command exists, so the refusals below are about the ID not being in the
     // store rather than the store being empty.
     let created = emulator
-        .create_command("existing-command", &json!({}))
+        .create_command("existing-command", &minimal_create_body())
         .await;
     assert_eq!(
         created.status, 200,
@@ -828,6 +879,13 @@ async fn a_role_arn_is_accepted_only_with_the_fleetwise_namespace() {
         if let Some(role_arn) = role_arn {
             body.insert("roleArn".to_string(), json!(role_arn));
         }
+        // Every row carries the payload the base namespace requires, so what each one is
+        // decided on is the namespace/role pairing alone. The FleetWise namespace builds its
+        // own payload through the role, and a payload is admitted there too.
+        body.insert(
+            "payload".to_string(),
+            json!({ "content": "AAEC", "contentType": "application/octet-stream" }),
+        );
         let body = Value::Object(body);
 
         let created = emulator.create_command(command_id, &body).await;
@@ -881,7 +939,9 @@ async fn the_command_store_is_bounded() {
     // filled to `MAX_REGISTERED_COMMANDS`, every further create is refused with the
     // modelled `ServiceQuotaExceededException` (HTTP 402) and records nothing, while
     // the commands already recorded stay readable.
-    let recorded = emulator.create_command("under-the-ceiling", &json!({})).await;
+    let recorded = emulator
+        .create_command("under-the-ceiling", &minimal_create_body())
+        .await;
     assert_eq!(
         recorded.status, 200,
         "a create below the ceiling must succeed, got {recorded:?}"
@@ -889,7 +949,9 @@ async fn the_command_store_is_bounded() {
     emulator.fill_index(MAX_REGISTERED_COMMANDS - 1);
 
     for command_id in ["one-too-many", "another-too-many"] {
-        let refused = emulator.create_command(command_id, &json!({})).await;
+        let refused = emulator
+            .create_command(command_id, &minimal_create_body())
+            .await;
         assert_eq!(
             refused.status, 402,
             "case {command_id:?}: a create past the ceiling must be refused 402, got {refused:?}"
@@ -943,9 +1005,12 @@ async fn the_index_records_the_payload_kind_the_create_decided() {
             true,
         ),
         (
-            "a payload template, which has placeholders a start fills",
+            "a payload template with its preprocessor, whose placeholders a start fills",
             "facts-templated",
-            json!({ "payloadTemplate": "{\"target\":\"${target}\"}" }),
+            json!({
+                "payloadTemplate": "{\"target\":\"${target}\"}",
+                "preprocessor": { "awsJsonSubstitution": { "outputFormat": "JSON" } },
+            }),
             false,
         ),
         (
@@ -954,6 +1019,7 @@ async fn the_index_records_the_payload_kind_the_create_decided() {
             json!({
                 "payload": { "content": "AAEC", "contentType": "application/octet-stream" },
                 "payloadTemplate": "{\"target\":\"${target}\"}",
+                "preprocessor": { "awsJsonSubstitution": { "outputFormat": "JSON" } },
             }),
             false,
         ),
@@ -967,9 +1033,15 @@ async fn the_index_records_the_payload_kind_the_create_decided() {
             false,
         ),
         (
-            "neither a payload nor a template",
+            // Neither member at all is a command only the FleetWise namespace admits: that
+            // namespace builds the payload through the role it requires, while a command of
+            // the base namespace must carry one.
+            "neither a payload nor a template, in the namespace that builds one",
             "facts-neither",
-            json!({}),
+            json!({
+                "namespace": FLEETWISE_NAMESPACE,
+                "roleArn": "arn:aws:iam::000000000000:role/iot-fleetwise-command",
+            }),
             false,
         ),
     ];
@@ -1193,6 +1265,191 @@ async fn an_update_writes_the_members_it_names_and_leaves_the_rest() {
         assert_eq!(
             read.status, 404,
             "case {command_id:?}: the refused update must have created nothing, got {read:?}"
+        );
+    }
+}
+
+/// A declared value that sets only `S`.
+fn declared_string(value: &str) -> CommandParameterValue {
+    CommandParameterValue {
+        s: Some(value.to_string()),
+        ..CommandParameterValue::default()
+    }
+}
+
+/// One row of the declared-value table: the case, the command id, the create body, and
+/// the values the shared index must then hold for it.
+type DeclaredRow = (
+    &'static str,
+    &'static str,
+    Value,
+    Vec<(&'static str, CommandParameterValue)>,
+);
+
+/// RULE: the shared index also records the VALUE each parameter a command declares
+/// assumes when a start assigns it none, because the plane that materialises those
+/// values into a command execution is the other one. `CommandParameter$defaultValue` is
+/// "the default value used to describe the command. This is the value assumed by the
+/// parameter if no other value is assigned to it" and `CommandParameter$value` is the
+/// "parameter value that overrides the default value, if set", so the recorded value is
+/// the declared `value` over the declared `defaultValue`; a parameter declaring neither
+/// records nothing, being one a start has to supply.
+///
+/// The rows span what the rule generalises over: which of the two members the parameter
+/// declares, which modelled `CommandParameterValue` member the declared value sets (`S`,
+/// `B`, `I`, `L`, `D`, `BIN`, `UL`), the form of the parameter NAME
+/// (`CommandParameterName`, `^[.$a-zA-Z0-9_-]+$`), how many parameters the command
+/// declares, and a command that declares none at all.
+#[tokio::test]
+async fn the_index_records_the_value_each_declared_parameter_assumes() {
+    let emulator = Emulator::new();
+
+    // (case, commandId, create body, the values the index must then hold)
+    let rows: Vec<DeclaredRow> = vec![
+        (
+            "a parameter with a defaultValue alone",
+            "declared-default",
+            json!({
+                "payloadTemplate": "{\"mode\":\"${mode}\"}",
+                "preprocessor": { "awsJsonSubstitution": { "outputFormat": "JSON" } },
+                "mandatoryParameters": [
+                    { "name": "mode", "type": "STRING", "defaultValue": { "S": "eco" } },
+                ],
+            }),
+            vec![("mode", declared_string("eco"))],
+        ),
+        (
+            "a parameter whose value overrides its defaultValue",
+            "declared-override",
+            json!({
+                "payloadTemplate": "{\"mode\":\"${mode}\"}",
+                "preprocessor": { "awsJsonSubstitution": { "outputFormat": "JSON" } },
+                "mandatoryParameters": [{
+                    "name": "mode",
+                    "type": "STRING",
+                    "value": { "S": "turbo" },
+                    "defaultValue": { "S": "eco" },
+                }],
+            }),
+            vec![("mode", declared_string("turbo"))],
+        ),
+        (
+            "a parameter with a value alone",
+            "declared-value",
+            json!({
+                "payloadTemplate": "{\"mode\":\"${mode}\"}",
+                "preprocessor": { "awsJsonSubstitution": { "outputFormat": "JSON" } },
+                "mandatoryParameters": [
+                    { "name": "mode", "type": "STRING", "value": { "S": "turbo" } },
+                ],
+            }),
+            vec![("mode", declared_string("turbo"))],
+        ),
+        (
+            "a parameter declaring neither, which a start has to supply",
+            "declared-nothing",
+            json!({
+                "payloadTemplate": "{\"mode\":\"${mode}\"}",
+                "preprocessor": { "awsJsonSubstitution": { "outputFormat": "JSON" } },
+                "mandatoryParameters": [{ "name": "mode", "type": "STRING" }],
+            }),
+            Vec::new(),
+        ),
+        (
+            "a parameter of every modelled type, with dotted and dollar-prefixed names",
+            "declared-every-type",
+            json!({
+                "payloadTemplate": "{\"all\":\"${s}\"}",
+                "preprocessor": { "awsJsonSubstitution": { "outputFormat": "JSON" } },
+                "mandatoryParameters": [
+                    { "name": "s", "type": "STRING", "defaultValue": { "S": "on" } },
+                    { "name": "b", "type": "BOOLEAN", "defaultValue": { "B": false } },
+                    { "name": "i", "type": "INTEGER", "defaultValue": { "I": 3 } },
+                    { "name": "l", "type": "LONG", "defaultValue": { "L": 9_000_000_000_i64 } },
+                    { "name": "d", "type": "DOUBLE", "defaultValue": { "D": 0.5 } },
+                    { "name": "$bin", "type": "BINARY", "defaultValue": { "BIN": "AAEC" } },
+                    {
+                        "name": "pump.rate_1-a",
+                        "type": "UNSIGNEDLONG",
+                        "defaultValue": { "UL": "18446744073709551615" },
+                    },
+                ],
+            }),
+            vec![
+                ("s", declared_string("on")),
+                (
+                    "b",
+                    CommandParameterValue {
+                        b: Some(false),
+                        ..CommandParameterValue::default()
+                    },
+                ),
+                (
+                    "i",
+                    CommandParameterValue {
+                        i: Some(3),
+                        ..CommandParameterValue::default()
+                    },
+                ),
+                (
+                    "l",
+                    CommandParameterValue {
+                        l: Some(9_000_000_000),
+                        ..CommandParameterValue::default()
+                    },
+                ),
+                (
+                    "d",
+                    CommandParameterValue {
+                        d: Some(0.5),
+                        ..CommandParameterValue::default()
+                    },
+                ),
+                (
+                    "$bin",
+                    CommandParameterValue {
+                        bin: Some(vec![0x00, 0x01, 0x02]),
+                        ..CommandParameterValue::default()
+                    },
+                ),
+                (
+                    "pump.rate_1-a",
+                    CommandParameterValue {
+                        // The model carries an unsigned long as a DECIMAL STRING
+                        // (`UnsignedLongParameterValue`, len 1..20, `^[0-9]*$`), so the
+                        // recorded value is that string and not a number.
+                        ul: Some("18446744073709551615".to_string()),
+                        ..CommandParameterValue::default()
+                    },
+                ),
+            ],
+        ),
+        (
+            "a command that declares no parameter at all",
+            "declared-none",
+            json!({ "payload": { "content": "AAEC", "contentType": "application/octet-stream" } }),
+            Vec::new(),
+        ),
+    ];
+
+    for (case, command_id, body, declared) in rows {
+        let created = emulator.create_command(command_id, &body).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: the create must answer 200, got {created:?}"
+        );
+        let command_arn = created
+            .text("commandArn")
+            .unwrap_or_else(|| panic!("case {case:?}: expected a commandArn, got {created:?}"));
+
+        let expected: std::collections::BTreeMap<String, CommandParameterValue> = declared
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value))
+            .collect();
+        let actual = emulator.index_parameter_defaults(&command_arn);
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected the index to hold {expected:?}, got {actual:?}"
         );
     }
 }

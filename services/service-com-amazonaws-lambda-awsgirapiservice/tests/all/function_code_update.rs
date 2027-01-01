@@ -486,10 +486,15 @@ async fn update_function_code_replaces_the_stored_package() {
             case.version,
             updated["Version"]
         );
-        // `UpdateFunctionCode`'s subject is the function, so the ARN it reports is the
-        // function's own unqualified one whether or not the call also published a version;
-        // the published version is reported by `Version` alone, asserted above.
-        let expected_arn = function_arn(case.name);
+        // `UpdateFunctionCode`'s subject is the identity its deployment landed on, so the ARN
+        // it reports carries the qualifier of a version the call published and is the
+        // function's own unqualified one for an update of the unpublished configuration; the
+        // version itself is reported by `Version`, asserted above.
+        let expected_arn = if case.version == "$LATEST" {
+            function_arn(case.name)
+        } else {
+            format!("{}:{}", function_arn(case.name), case.version)
+        };
         assert_eq!(
             updated["FunctionArn"],
             json!(expected_arn),
@@ -538,17 +543,17 @@ async fn update_function_code_replaces_the_stored_package() {
         );
         // "The status of the last update that was performed on the function": the update
         // is accepted at once and applied behind the call, so the UNPUBLISHED version
-        // reports it as in flight. A version this call published froze the updated
-        // configuration and is not the thing being updated, so it reports the settled
-        // status.
+        // reports it as in flight. A version this call published is still being created out
+        // of that very deployment and has had no update performed on it at all, so it
+        // reports no status until its creation finishes.
         let expected_update_status = if case.version == "$LATEST" {
-            "InProgress"
+            json!("InProgress")
         } else {
-            "Successful"
+            Value::Null
         };
         assert_eq!(
             updated["LastUpdateStatus"],
-            json!(expected_update_status),
+            expected_update_status,
             "case {}: expected LastUpdateStatus {expected_update_status} right after the \
              update, got {:?}",
             case.name,

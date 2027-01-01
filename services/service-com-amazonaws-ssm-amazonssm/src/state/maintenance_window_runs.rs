@@ -37,7 +37,11 @@
 //! of the work the window was created for, so that first occurrence opens its run as soon as the
 //! window has work to run, at the instant it really started ([`first_run_owed_at`]), however far
 //! ahead the schedule named it — a client that creates a window, registers a task and then waits
-//! for its first run cannot wait out a daily or weekly body. Every occurrence AFTER the first is
+//! for its first run cannot wait out a daily or weekly body. That same first occurrence is the one
+//! a window whose schedule names a single instant ALREADY BEHIND the clock is owed its run for
+//! ([`super::maintenance_windows::MaintenanceWindowRecord::missed_first_occurrence`]): a one-time
+//! `at(...)` names no later occurrence to wait for, so reading that series forward alone would
+//! leave such a window never running at all. Every occurrence AFTER the first is
 //! waited out exactly as the schedule states it, and the occurrences still ahead of the clock are
 //! read where a client reads what it is waiting for: the window's upcoming executions
 //! ([`crate::ops::describe_maintenance_window_schedule`]). A window with nothing registered to
@@ -191,6 +195,38 @@ pub const EXECUTION_STATUS_CANCELLED: &str = "CANCELLED";
 /// run's own status rather than of the work it held, which is why it is stated here rather
 /// than read off the task executions below it ([`held_detail`]).
 pub const EXECUTION_CANCELLED_DETAIL: &str = "The orchestration has been cancelled.";
+
+/// What a TASK EXECUTION that FAILED states as the detail explaining it: the window task's own
+/// verdict over the invocations it dispatched, fixed text with no variable parts.
+///
+/// "MaxErrors — the maximum number of errors allowed before this task stops being scheduled"
+/// (`MaintenanceWindowTask$MaxErrors`): a task whose invocations failed past that budget is
+/// failed by the WINDOW, over the error count it kept, rather than by whatever the service
+/// performing one invocation answered — so what explains the TASK is the budget it exceeded,
+/// while each invocation goes on explaining itself with the sentence that service answered
+/// ([`held_detail`], which is also what the RUN above it is explained by).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, unit
+/// `ssm.maintenance-window-with-a-timed-out-automation-task-ends-failed`):
+/// `DescribeMaintenanceWindowExecutionTasks` reports a window's timed-out AUTOMATION task
+/// `FAILED` beside this sentence, not the runbook step's own message.
+pub const MAX_ERROR_COUNT_EXCEEDED_DETAIL: &str = "The maximum error count was exceeded.";
+
+/// What a RUN that FAILED states as the detail explaining it: the orchestration's own verdict
+/// over the tasks it dispatched, fixed text with no variable parts.
+///
+/// A window execution is an ORCHESTRATION of the tasks registered on the window, so what fails
+/// it is one or more of those tasks failing — not whatever the service performing one invocation
+/// answered, which explains that invocation
+/// ([`held_detail`]) — the way a cancel is the run's own fact
+/// ([`EXECUTION_CANCELLED_DETAIL`]).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, unit
+/// `ssm.maintenance-window-with-a-timed-out-automation-task-ends-failed`):
+/// `GetMaintenanceWindowExecution` reports the run of a window whose task failed `FAILED`
+/// beside this sentence.
+pub const ORCHESTRATION_TASKS_FAILED_DETAIL: &str =
+    "One or more tasks in the orchestration failed.";
 
 /// The WORK one dispatch of a maintenance-window task handed to the service its `TaskArn`
 /// names, as far as how long that dispatch takes is concerned.
@@ -707,6 +743,31 @@ fn cancellation_detail(status: &str) -> Option<String> {
         .then(|| EXECUTION_CANCELLED_DETAIL.to_string())
 }
 
+/// What a TASK EXECUTION that reached `status` states as the detail explaining it, where that
+/// status is the task's OWN verdict rather than the work it dispatched.
+///
+/// A failure is such a verdict: the window task kept the error count its `MaxErrors` bounds and
+/// that budget was exceeded, which is what failed the task — so the task states that
+/// ([`MAX_ERROR_COUNT_EXCEEDED_DETAIL`]) rather than repeating the sentence one invocation's
+/// service answered, which belongs to the invocation and explains the run above it. Every other
+/// status is explained by what the task HELD, or by nothing ([`held_detail`]).
+#[must_use]
+fn task_verdict_detail(status: &str) -> Option<String> {
+    (status == EXECUTION_STATUS_FAILED).then(|| MAX_ERROR_COUNT_EXCEEDED_DETAIL.to_string())
+}
+
+/// What a RUN that reached `status` states as the detail explaining it, where that status is
+/// the run's own verdict over the TASKS it dispatched.
+///
+/// A failure is such a verdict: an orchestration fails because work it dispatched failed, which
+/// is what the run states ([`ORCHESTRATION_TASKS_FAILED_DETAIL`]) rather than repeating one
+/// invocation's own sentence — that belongs to the invocation. Every other status is explained
+/// by what the run HELD, or by nothing ([`held_detail`]).
+#[must_use]
+fn run_verdict_detail(status: &str) -> Option<String> {
+    (status == EXECUTION_STATUS_FAILED).then(|| ORCHESTRATION_TASKS_FAILED_DETAIL.to_string())
+}
+
 /// How the invocation of a task of `task_type` that reached `status` is ANNOUNCED.
 ///
 /// The record itself carries a `MaintenanceWindowExecutionStatus`
@@ -871,19 +932,34 @@ impl ComAmazonawsSsmAmazonssmState {
                 // to that span rather than to nothing — recorded against the occurrence it was
                 // brought forward from, so that occurrence opens no second run and the window's
                 // upcoming executions start past it. Until that span has passed the window has no
-                // run at all, so a client reading one it has just created is told what is true.
+                // run at all, so a client reading one it has just created is told what is true. A
+                // first occurrence already BEHIND the clock opens its run the same way: the window
+                // had nothing to run at it, so the run it owes for it starts where that work did.
                 if occurrences.is_empty() && last_opened.is_none() {
                     let work_from = tasks
                         .iter()
                         .map(|task| task.registered_at)
                         .min()
                         .unwrap_or(created_date);
-                    if let Some((occurrence, opened_at)) = scheduled.first().copied().and_then(
-                        |at| {
-                            first_run_owed_at(window, work_from, now)
-                                .map(|opened_at| (at, opened_at))
-                        },
-                    ) {
+                    // WHICH occurrence that run is owed for: the first one the window's series
+                    // names, or — for a series naming none ahead of this search — the one the
+                    // window MISSED
+                    // ([`super::maintenance_windows::MaintenanceWindowRecord::missed_first_occurrence`]).
+                    // A one-time schedule names a single occurrence, so a window whose work arrives
+                    // once that instant has passed has no later occurrence to wait for, and reading
+                    // its series forward alone would skip the only occurrence it ever named. A run
+                    // exists to run the window's TASKS, so an occurrence already behind the window
+                    // owes one only once something is registered to run at it — while one still
+                    // ahead is brought forward whatever is registered, what is registered deciding
+                    // what the run dispatches rather than whether it opens.
+                    let first_occurrence = match scheduled.first().copied() {
+                        Some(occurrence) => Some(occurrence),
+                        None if tasks.is_empty() => None,
+                        None => window.missed_first_occurrence(searches_after),
+                    };
+                    if let Some((occurrence, opened_at)) =
+                        first_occurrence.zip(first_run_owed_at(window, work_from, now))
+                    {
                         occurrences.push((occurrence, opened_at));
                     }
                 }
@@ -1308,14 +1384,18 @@ impl ComAmazonawsSsmAmazonssmState {
                 let reached =
                     carried_forward(&mut task.status, &mut task.ended_at, status, ended_at);
                 // "The details explaining the status"
-                // (`MaintenanceWindowExecutionTaskIdentity$StatusDetails`): a task execution is
-                // as good as the invocations it holds, so what explains its status is what
-                // explained theirs.
+                // (`MaintenanceWindowExecutionTaskIdentity$StatusDetails`): a task that FAILED
+                // is the window's own verdict over the invocations it dispatched — the error
+                // budget it kept was exceeded ([`task_verdict_detail`]) — and every other
+                // status it reaches is explained by what its invocations explained theirs with
+                // ([`held_detail`]).
+                let explained_by_invocations = held_detail(
+                    &reached,
+                    invocation_details.get(task_execution_id).map(Vec::as_slice),
+                );
                 if task.status_details.is_none() {
-                    task.status_details = held_detail(
-                        &reached,
-                        invocation_details.get(task_execution_id).map(Vec::as_slice),
-                    );
+                    task.status_details =
+                        task_verdict_detail(&reached).or_else(|| explained_by_invocations.clone());
                 }
                 if reached != stood_at {
                     reached_statuses.push(WindowEvent {
@@ -1341,7 +1421,8 @@ impl ComAmazonawsSsmAmazonssmState {
                         task.started_at = dispatched_at;
                     }
                 }
-                if let Some(detail) = task.status_details.clone() {
+                if let Some(detail) = explained_by_invocations.or_else(|| task.status_details.clone())
+                {
                     task_details.push(detail);
                 }
             }
@@ -1364,12 +1445,15 @@ impl ComAmazonawsSsmAmazonssmState {
             let stood_at = run.status.clone();
             let reached = carried_forward(&mut run.status, &mut run.ended_at, status, ended_at);
             // "The details explaining the status"
-            // (`MaintenanceWindowExecution$StatusDetails`): a cancel is the RUN's own fact and
-            // is stated as such ([`cancellation_detail`]); otherwise a run is as good as the
-            // task executions it dispatched, so what explains its status is what explained
-            // theirs.
+            // (`MaintenanceWindowExecution$StatusDetails`): every level of a run states its OWN
+            // verdict rather than repeating the one below it — a cancel is the run's own fact
+            // ([`cancellation_detail`]), a run that FAILED failed because one or more of the
+            // tasks it dispatched did ([`run_verdict_detail`]), and the sentence the service
+            // performing one invocation answered explains that INVOCATION. Every other status
+            // is explained by what the run HELD, or by nothing ([`held_detail`]).
             if run.status_details.is_none() {
                 run.status_details = cancellation_detail(&reached)
+                    .or_else(|| run_verdict_detail(&reached))
                     .or_else(|| held_detail(&reached, Some(task_details.as_slice())));
             }
             if reached != stood_at {

@@ -249,12 +249,25 @@ fn reported_component_type_ids(body: &Value) -> Vec<String> {
 /// RULE: the `componentTypeId` filter selects every entity holding a component
 /// of that type, whether that component is one of the entity's top-level
 /// components or a composite component inside one of them, at whatever depth
-/// and however it was stored.
+/// and however it came to be there — stored by a create, by an update, or put
+/// there by the `compositeComponentTypes` declaration of the component type the
+/// holding component instantiates.
 #[tokio::test]
 async fn the_component_type_filter_selects_composite_components_too() {
     let emulator = Emulator::new();
     seed_workspace(&emulator).await;
     seed_entities(&emulator).await;
+
+    // Every entity whose component instantiates `com.example.holder`: that
+    // type's declarations put a composite component of each declared type on
+    // every one of them, so a filter naming any of those types selects them all.
+    let holders = vec![
+        "compositeBuiltIn",
+        "compositeDeep",
+        "compositeOne",
+        "holderTop",
+        "updatedComposite",
+    ];
 
     let rows: Vec<(&str, &str, Vec<&str>)> = vec![
         (
@@ -265,34 +278,28 @@ async fn the_component_type_filter_selects_composite_components_too() {
         (
             "a top-level component's own type, held by several entities",
             "com.example.holder",
-            vec![
-                "compositeBuiltIn",
-                "compositeDeep",
-                "compositeOne",
-                "holderTop",
-                "updatedComposite",
-            ],
+            holders.clone(),
         ),
         (
-            "a composite component's type, one level down in one entity and two \
-             levels down in another",
+            "a composite component's type, stored one level down in one entity, two \
+             levels down in another and declared on the rest",
             "com.example.inner",
-            vec!["compositeDeep", "compositeOne"],
+            holders.clone(),
         ),
         (
             "a composite component's type one level down, itself holding a composite",
             "com.example.deep",
-            vec!["compositeDeep"],
+            holders.clone(),
         ),
         (
             "a composite component created by UpdateEntity",
             "com.example.extra",
-            vec!["updatedComposite"],
+            holders.clone(),
         ),
         (
             "a component type the service ships, instantiated as a composite component",
             BUILT_IN_CONCRETE_TYPE,
-            vec!["compositeBuiltIn"],
+            holders.clone(),
         ),
         (
             "a component type the workspace holds that nothing instantiates",

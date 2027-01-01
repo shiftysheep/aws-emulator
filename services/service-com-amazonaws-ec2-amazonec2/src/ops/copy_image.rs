@@ -519,18 +519,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // can no longer see, and that is the answer every reader of an AMI id in this crate
         // gives for one: the image the token names, reported absent, rather than the copy
         // being made a second time under a token that already minted one.
+        //
+        // A call carrying that token with DIFFERENT parameters is NOT the request the token
+        // was spent on — "unique, case-sensitive identifier you provide to ensure idempotency
+        // of the request" (`$ClientToken`) — so it is refused
+        // `IdempotentParameterMismatch` rather than answered with an image nobody asked for or
+        // minting a second one under the same token. The comparison is over the whole request,
+        // digested ([`crate::state::copy_image_digest`]), the way every replayed token of this
+        // service is judged.
+        let requested = crate::state::copy_image_digest(&input);
         let replayed = input
             .client_token
             .as_deref()
             .and_then(|token| store.image_client_tokens.get(token).cloned());
-        if let Some(image_id) = replayed {
+        if let Some(claim) = replayed {
+            if claim.parameters != requested {
+                return Err(crate::state::copy_image_idempotent_parameter_mismatch(
+                    input.client_token.as_deref().unwrap_or_default(),
+                ));
+            }
             return store
                 .images
-                .get(&image_id)
+                .get(&claim.minted)
                 .map(|image| CopyImageOutput {
                     image_id: image.image_id.clone(),
                 })
-                .ok_or_else(|| invalid_ami_id_not_found(&image_id));
+                .ok_or_else(|| invalid_ami_id_not_found(&claim.minted));
         }
 
         // The copy's source is the AMI the request names IN THE REGION it names as the
@@ -898,7 +912,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The token's own bytes are charged where it is stored, so the map cannot hold
             // caller-chosen bytes the store's budget never counted.
             store.add_stored_bytes(token_bytes);
-            store.image_client_tokens.insert(token, image_id.clone());
+            store.image_client_tokens.insert(
+                token,
+                crate::state::ImageClaim {
+                    minted: image_id.clone(),
+                    parameters: requested,
+                },
+            );
         }
 
         // Read the answer back OUT of the store, so the caller is told the id a later

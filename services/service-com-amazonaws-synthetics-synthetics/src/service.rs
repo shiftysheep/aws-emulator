@@ -54,11 +54,12 @@
 //!
 //! So this service answers a constraint refusal from its own modelled shape, through
 //! [`ModeledInputValidation`]: a gate [`Service::override_operation`] puts in front of
-//! every modelled operation, which asks the framework's OWN constraint walk
-//! (`aws_smithy_schema_server::validate`, the same call the centralized sequence makes)
-//! what the request violates and renders those violations with the framework's own
-//! `envelope` — the `N validation error(s) detected: Value '…' at '…' failed to satisfy
-//! constraint: …` sentence AWS itself returns — into the modelled `Message`. Any request
+//! every modelled operation, which asks the framework's OWN constraint walk (through
+//! [`service_common::validation::refusing_violations_with_lists`], which makes the same
+//! `aws_smithy_schema_server::validate` call the centralized sequence makes) what the
+//! request violates and renders those violations in the framework's own envelope — the
+//! `N validation error(s) detected: Value '…' at '…' failed to satisfy constraint: …`
+//! sentence AWS itself returns — into the modelled `Message`. Any request
 //! the model accepts is handed straight to the generated operation. The rules enforced
 //! are therefore exactly the model's — nothing about a constraint is restated here — and
 //! only the BODY of the refusal changes.
@@ -76,37 +77,55 @@
 //! the member path, the submitted value and the violated requirement exactly as the
 //! constraint walk produced them, for every constrained member of every operation.
 //!
-//! A `@pattern` requirement is the one clause whose expression is not always the trait
-//! string character for character, because the recorded service words it in TWO dialects
-//! and the model says which one an operation takes. Nineteen of the twenty-two operations
-//! declare `ValidationException` in their own error set, and their refusals quote the
-//! expression AS THE MODEL DECLARES IT, the whole-value `^` / `$` pair included. The three
-//! tagging operations — `TagResource`, `UntagResource`, `ListTagsForResource` — declare a
-//! different error family entirely (`BadRequestException`, `ConflictException`,
-//! `InternalFailureException`, `NotFoundException`, `TooManyRequestsException`) and no
-//! `ValidationException` at all, yet a constraint failure on one of them is recorded
-//! answering `ValidationException`: the refusal comes from the generic request validator
-//! ahead of the operation rather than from the operation's own contract, and that validator
-//! quotes the expression it PUBLISHES — the declared one with the model's whole-value pair
-//! dropped, since a Smithy `@pattern` is a find and that pair is the model's wrapping
-//! rather than part of the grammar a value has to satisfy.
+//! Four parts of that rendering are not the framework's own text, and each is a rule of the
+//! validator every request of this service passes through rather than a property of one
+//! member or one operation. None of them is spelled here: each is a call into this tree's
+//! one home for it.
 //!
-//! So [`PatternWording`] is read off the operation's modelled error set, not off a member
-//! or a shape, and the drop itself is [`service_common::validation::unanchored`], this
-//! tree's one reading of that rule, called rather than restated. Nothing else about the
-//! clause changes, and nothing about ENFORCEMENT changes in either dialect: the walk always
-//! evaluates the declared, anchored expression, so the set of values this service accepts is
-//! exactly the model's.
+//! 1. **A `@pattern` requirement names the expression the validator PUBLISHES** — the
+//!    declared one with the model's whole-value `^` / `$` pair dropped, since a Smithy
+//!    `@pattern` is a find and that pair is the model's wrapping rather than part of the
+//!    grammar a value has to satisfy. The drop is
+//!    [`service_common::validation::unanchored`]. Nothing about ENFORCEMENT changes: the
+//!    walk always evaluates the declared, anchored expression, so the set of values this
+//!    service accepts is exactly the model's.
+//! 2. **A clause quotes the whole value the caller submitted**, where the framework's walk
+//!    stores a byte-bounded elision of it with a `... [<n> bytes]` marker no service emits.
+//!    The restoration, and the bounds it holds itself to, are
+//!    [`service_common::validation::refusing_violations_with_lists`]'s.
+//! 3. **A clause stated at a COLLECTION member quotes the collection**, rendered as its
+//!    members (`[<element>, <element>, …]`), where that walk has only a `<n> items` summary
+//!    of one to store. The rendering comes from the same read of the request.
+//! 4. **A constraint broken by a collection's ELEMENTS is stated at the collection member**,
+//!    with the element shape's WHOLE declared constraint set nested inside
+//!    `Member must satisfy constraint: [ … ]`, where the framework reports the one failed
+//!    constraint at the offending element's own indexed path. The grouping is
+//!    [`service_common::validation_message::aws_validation_refusal_over_collections_stating_quoting`]'s
+//!    and the set is read off the operation's input schema
+//!    ([`service_common::validation_message::element_constraint_set`]) — the refusal carries
+//!    only what failed, so a set read off the violations would be missing what the value
+//!    satisfied. The expressions inside that set are the MODEL's own, anchors included:
+//!    rule 1 is how the validator publishes a member's own requirement, while the nested set
+//!    states each element constraint as declared.
 
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
-use aws_smithy_schema_server::{envelope, validate, ProtocolError, Violation, ViolationKind};
+use aws_smithy_schema::Schema;
+use aws_smithy_schema_server::Violation;
+use service_common::validation::{
+    modelled_instant, refusing_violations_with_rendered_collections_over, unanchored,
+    PrintedStructures, SubmittedEcho,
+};
+use service_common::validation_message::{
+    aws_validation_refusal_over_collections_stating_quoting, element_constraint_set,
+    element_set_requirement, quoting_the_submitted_collection, requirement,
+};
 use smithy_server_runtime::{
-    http, BoxFuture, DeserializableStruct, ErasedOperation, Operation, OperationContext, Refusal,
-    Refused, ServerHttpProtocol, Service,
+    http, BoxFuture, ErasedOperation, Operation, OperationContext, Refusal, Refused,
+    ServerHttpProtocol, Service,
 };
 
 /// `ValidationException`'s modelled status (`httpError` 400 on
@@ -117,6 +136,18 @@ const VALIDATION_EXCEPTION_STATUS: u16 = 400;
 /// `x-amzn-errortype` and in the body's `__type`.
 const VALIDATION_EXCEPTION_CODE: &str = "ValidationException";
 
+/// How many member positions ONE request's collecting walk records, so a clause can quote a
+/// collection the request carried.
+///
+/// A composite is quoted only when every one of its children was walked, so the number is
+/// read off the MODEL's own maxima: the largest collection this service declares holds fifty
+/// elements (`AddReplicaLocations`, `Tags`) and its largest element nests about thirty
+/// members of its own (`AddReplicaLocationInput`, whose `VpcConfig` carries up to sixteen
+/// subnets and five security groups), so their product rounded up covers every collection
+/// the model admits. A constant of the model, never one the request chooses — and the bytes
+/// such a walk may hold are bounded by `service_common::validation` either way.
+const MAX_RECORDED_POSITIONS: usize = 2048;
+
 /// The `com-amazonaws-synthetics-synthetics` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -126,7 +157,7 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
     /// The input-validation gate for each modelled operation, keyed by the routing key
     /// the protocol resolves for it (the operation's own `NAME`). Built once, in `new`.
-    input_validation: HashMap<&'static str, Gate>,
+    input_validation: HashMap<&'static str, Box<dyn ErasedOperation>>,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -141,74 +172,36 @@ impl EmulatedService<::engine::InMemoryEngine> {
     }
 }
 
-/// Which of the two recorded dialects an operation words a `@pattern` requirement in.
-///
-/// The dialect is a property of the OPERATION — read off its modelled error set, see
-/// [`input_validation_gates`] — and not of the member, its binding, or the shape whose
-/// pattern failed: two operations are quoted differently for the same ARN form bound the
-/// same way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PatternWording {
-    /// The expression as the model DECLARES it, character for character, the whole-value
-    /// `^` / `$` pair included.
-    AsDeclared,
-    /// The expression the generic request validator PUBLISHES: the declared one with the
-    /// model's whole-value pair dropped.
-    AsPublished,
-}
-
-/// One operation's entry in the gate table: the dialect that operation words a `@pattern`
-/// requirement in, and the gate itself.
-///
-/// A pair rather than a named struct because nothing reads both at once — the dialect is
-/// what `the_pattern_wording_of_each_operation_is_the_models_own` asks the table for by
-/// operation name, since the erased gate cannot hand it back, and the gate is what
-/// [`Service::override_operation`] hands the router.
-type Gate = (PatternWording, Box<dyn ErasedOperation>);
-
-/// One [`ModeledInputValidation`] gate per modelled operation, with the `@pattern` dialect
-/// that operation is recorded wording a constraint refusal in.
+/// One [`ModeledInputValidation`] gate per modelled operation.
 ///
 /// Each gate carries the operation TYPE, which is what names the input shape and its
-/// schema, plus that one dialect. The key is the operation's own `NAME`, so it is the
-/// model's routing key rather than a literal written here.
-///
-/// THE SPLIT BELOW IS THE MODEL'S: an operation that declares `ValidationException` in its
-/// own error set is refused by this service's own validator and quotes the expression as
-/// declared; one that does not — the three tagging operations, which declare the
-/// `BadRequestException` family instead and are still recorded answering
-/// `ValidationException` for a constraint failure — is refused by the generic request
-/// validator ahead of it and quotes the expression that validator publishes. The operation
-/// names are written out because naming the TYPE is the only way to reach its input schema
-/// from Rust; which side each lands on is pinned against the shipped model by
-/// `the_pattern_wording_of_each_operation_is_the_models_own`, so an operation added to the
-/// model cannot take the wrong dialect silently.
-fn input_validation_gates<Eng: Send + Sync + 'static>() -> HashMap<&'static str, Gate> {
-    let mut gates: HashMap<&'static str, Gate> = HashMap::new();
+/// schema. The key is the operation's own `NAME`, so it is the model's routing key rather
+/// than a literal written here, and the operation names are written out because naming the
+/// TYPE is the only way to reach that schema from Rust. That the list covers every
+/// operation the model binds is pinned by
+/// `every_modeled_operation_has_an_input_validation_gate`.
+fn input_validation_gates<Eng: Send + Sync + 'static>(
+) -> HashMap<&'static str, Box<dyn ErasedOperation>> {
+    let mut gates: HashMap<&'static str, Box<dyn ErasedOperation>> = HashMap::new();
     macro_rules! gate {
-        ($map:ident, $wording:expr; $($module:ident :: $operation:ident),+ $(,)?) => {
+        ($map:ident; $($module:ident :: $operation:ident),+ $(,)?) => {
             $(
                 $map.insert(
                     <crate::ops::$module::$operation<Eng> as Operation>::NAME,
-                    (
-                        $wording,
-                        Box::new(
-                            ModeledInputValidation::<crate::ops::$module::$operation<Eng>>::new(
-                                $wording,
-                            ),
-                        ) as Box<dyn ErasedOperation>,
-                    ),
+                    Box::new(
+                        ModeledInputValidation::<crate::ops::$module::$operation<Eng>>::new(),
+                    ) as Box<dyn ErasedOperation>,
                 );
             )+
         };
     }
     // Every operation the model binds. A constraint is a property of the INPUT SHAPE,
     // so the gate goes in front of all of them, implemented or still scaffolded: a
-    // request that violates the model is refused the same way whoever serves it.
-    //
-    // The operations that declare `ValidationException` themselves.
+    // request that violates the model is refused the same way whoever serves it — and
+    // in the same words, since the validator a refusal comes from is this one whichever
+    // error family the operation's own contract declares.
     gate!(
-        gates, PatternWording::AsDeclared;
+        gates;
         associate_resource::AssociateResource,
         create_canary::CreateCanary,
         create_group::CreateGroup,
@@ -224,17 +217,13 @@ fn input_validation_gates<Eng: Send + Sync + 'static>() -> HashMap<&'static str,
         list_associated_groups::ListAssociatedGroups,
         list_group_resources::ListGroupResources,
         list_groups::ListGroups,
+        list_tags_for_resource::ListTagsForResource,
         start_canary::StartCanary,
         start_canary_dry_run::StartCanaryDryRun,
         stop_canary::StopCanary,
-        update_canary::UpdateCanary,
-    );
-    // And the tagging operations, whose error set declares no `ValidationException`.
-    gate!(
-        gates, PatternWording::AsPublished;
-        list_tags_for_resource::ListTagsForResource,
         tag_resource::TagResource,
         untag_resource::UntagResource,
+        update_canary::UpdateCanary,
     );
     gates
 }
@@ -242,19 +231,16 @@ fn input_validation_gates<Eng: Send + Sync + 'static>() -> HashMap<&'static str,
 /// The modelled-`ValidationException` gate in front of one operation `Op`.
 ///
 /// `Op` is a type parameter only, naming the input shape and the schema the constraint walk
-/// runs against; the only datum carried is the dialect this operation words a `@pattern`
-/// requirement in. It holds no engine and no state, so the operation it guards stays the
-/// single owner of the request's behaviour.
+/// runs against. It carries no datum at all, holds no engine and no state, so the operation
+/// it guards stays the single owner of the request's behaviour.
 struct ModeledInputValidation<Op> {
     operation: PhantomData<fn() -> Op>,
-    wording: PatternWording,
 }
 
 impl<Op> ModeledInputValidation<Op> {
-    const fn new(wording: PatternWording) -> Self {
+    const fn new() -> Self {
         Self {
             operation: PhantomData,
-            wording,
         }
     }
 }
@@ -267,7 +253,7 @@ impl<Op: Operation + 'static> ErasedOperation for ModeledInputValidation<Op> {
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
-            if let Some(refused) = refuse_invalid_input::<Op>(svc, req, self.wording) {
+            if let Some(refused) = refuse_invalid_input::<Op>(svc, req) {
                 return refused;
             }
             // Valid: the generated operation serves it, through the framework's own
@@ -296,23 +282,57 @@ fn modeled_operation<'s>(svc: &'s dyn Service, req: &RtRequest) -> Option<&'s dy
 /// `None` when the request satisfies the model, or when it failed to READ for a reason
 /// that is not a constraint violation — an unparseable body is a protocol failure, and
 /// the framework words those per protocol.
-fn refuse_invalid_input<Op: Operation>(
-    svc: &dyn Service,
-    req: &RtRequest,
-    wording: PatternWording,
-) -> Option<RtResponse> {
+///
+/// The collecting half is the tree's shared one,
+/// [`service_common::validation::refusing_violations_with_rendered_collections_over`]: ONE
+/// read of the request yields the framework's own violations (the protocol's deserializer for
+/// an absent `@required` member, `constraints::validate` over the built input) with each
+/// value echo restored to the bytes the caller sent, plus the request's own collections
+/// rendered — a list as its members, a structure among them as the form AWS prints one —
+/// which is the value a clause stated at a collection member quotes and which no violation
+/// carries. Nothing is re-checked here and neither half is bounded here: both are bounded
+/// where those bounds are stated.
+///
+/// Everything per operation stops at the two things that genuinely are — the input SCHEMA
+/// and the read of the request against it — so the rendering below is compiled once for the
+/// service rather than once per operation.
+fn refuse_invalid_input<Op: Operation>(svc: &dyn Service, req: &RtRequest) -> Option<RtResponse> {
     let protocol = svc.definition().protocol();
-    let violations: Vec<Violation> = model_violations::<Op>(protocol, req)?
-        .into_iter()
-        .map(|violation| reported(violation, wording))
-        .collect();
+    let (violations, collections) = refusing_violations_with_rendered_collections_over::<Op>(
+        protocol,
+        req,
+        MAX_RECORDED_POSITIONS,
+        // The recorded refusals print a structure with every member its shape declares, an
+        // unset one included, which is the form a server-side validation layer prints.
+        PrintedStructures::MembersDeclared,
+        // No collection this model nests carries an instant, so the modelled wire form is
+        // the one rendering such a member could take.
+        modelled_instant,
+    );
+    stated_refusal(protocol, Op::INPUT_SCHEMA, Op::NAME, violations, &collections)
+}
+
+/// The refusal response `violations` earn, stated the way this service states one.
+///
+/// `input_schema` is the schema they were collected against, which the element constraint
+/// sets are read off, and `collections` the renderings that read of the request found, keyed
+/// by the member path the walk reports each at.
+fn stated_refusal(
+    protocol: &dyn ServerHttpProtocol,
+    input_schema: &'static Schema,
+    operation: &'static str,
+    violations: Vec<Violation>,
+    collections: &HashMap<String, String>,
+) -> Option<RtResponse> {
+    if violations.is_empty() {
+        return None;
+    }
+    let message = stated_message(input_schema, violations, collections)?;
     // The envelope AWS itself returns for a constraint failure, built from the member
-    // path, the offending value and the violated constraint by the framework's own
-    // renderer — the same text the generic 400 carried, now in the modelled member. No
-    // requirement is restated here: the only thing `reported` changes is which of the two
-    // recorded dialects a `@pattern` expression is quoted in.
+    // path, the submitted value and the violated constraint — the same text the generic
+    // 400 carried, now in the modelled member.
     let error = crate::ops::types::ValidationException {
-        message: envelope(&violations),
+        message: Some(message),
     };
     protocol
         .serialize_error(
@@ -326,7 +346,7 @@ fn refuse_invalid_input<Op: Operation>(
         // removes, so it is logged rather than passed over silently.
         .inspect_err(|error| {
             tracing::warn!(
-                operation = Op::NAME,
+                operation,
                 %error,
                 "the modelled ValidationException would not serialize; this refusal falls \
                  back to the framework's generic envelope"
@@ -335,60 +355,60 @@ fn refuse_invalid_input<Op: Operation>(
         .ok()
 }
 
-/// `violation` as the operation this gate guards reports it.
+/// The `Message` this service's `ValidationException` carries for `violations`.
 ///
-/// Every kind but `@pattern` is reported exactly as the constraint walk produced it,
-/// whatever the dialect. A `@pattern` violation names either the declared expression or the
-/// one the generic validator publishes, per `wording`; the drop itself, and the reading of
-/// an escaped trailing `$`, belong to [`service_common::validation::unanchored`], this
-/// tree's one home for them, so they are called here and not restated.
-fn reported(mut violation: Violation, wording: PatternWording) -> Violation {
-    match wording {
-        PatternWording::AsDeclared => violation,
-        PatternWording::AsPublished => {
-            if let ViolationKind::Pattern(declared) = &violation.kind {
-                violation.kind =
-                    ViolationKind::Pattern(service_common::validation::unanchored(declared));
-            }
-            violation
-        }
-    }
+/// Every clause, every member path, the requirement half and the envelope are the
+/// framework's and the tree's shared renderer's; the four renderings this validator makes
+/// of its own (the module header lists them) are the three choices passed here, the swap
+/// below, and the restoration the collecting walk already made. `None` for no violation at
+/// all.
+fn stated_message(
+    input_schema: &'static Schema,
+    violations: Vec<Violation>,
+    collections: &HashMap<String, String>,
+) -> Option<String> {
+    let schemas = [input_schema];
+    // A clause about the COLLECTION itself — its own `@length` — carries the framework's
+    // count summary of it (`<n> items`), which no caller sent; the collection the request
+    // did send is the rendering the same read collected, under that member's own path.
+    let quoted: Vec<Violation> = violations
+        .into_iter()
+        .map(|violation| match collections.get(&violation.path) {
+            Some(rendering) => quoting_the_submitted_collection(
+                violation,
+                SubmittedEcho::Rendered(rendering.clone()),
+            ),
+            None => violation,
+        })
+        .collect();
+    aws_validation_refusal_over_collections_stating_quoting(
+        &Refusal::Invalid(quoted),
+        &schemas,
+        // A member's own requirement names the expression this validator publishes.
+        unanchored,
+        // A clause stated at a collection member quotes the collection the request sent.
+        |collection| collections.get(collection).cloned(),
+        // The set nested in such a clause states each element constraint as the MODEL
+        // declares it, so it is read off the schema rather than requoted.
+        |collection| declared_element_set(&schemas, collection),
+        // A constraint broken by one of a MAP's values keeps the framework's own clause at
+        // the entry: no recording of this service shows the map grouping.
+        |_| None,
+    )
+    .map(|refused| refused.message)
 }
 
-/// Every rule of the model `Op`'s input breaks, or `None` when it breaks none.
+/// The requirement a clause stated at `collection` nests: the element shape's whole declared
+/// constraint set, with every expression as the model writes it.
 ///
-/// Both refusal classes the framework describes structurally are collected: a required
-/// member absent (found while reading the request) and a value outside a declared
-/// constraint (found while walking the value that was read).
-fn model_violations<Op: Operation>(
-    protocol: &dyn ServerHttpProtocol,
-    req: &RtRequest,
-) -> Option<Vec<Violation>> {
-    let error = match protocol.deserialize_input(req, Op::INPUT_SCHEMA) {
-        Err(unreadable) => unreadable,
-        Ok(mut deserializer) => {
-            match <Op::Input as DeserializableStruct>::deserialize(&mut *deserializer) {
-                Err(absent_or_malformed) => ProtocolError::Serde(absent_or_malformed),
-                // The request was read: the model's own constraint traits decide. This
-                // is the same call the centralized sequence makes, so no rule is
-                // restated here.
-                Ok(input) => {
-                    let violations = validate(&input, Op::INPUT_SCHEMA);
-                    if violations.is_empty() {
-                        return None;
-                    }
-                    ProtocolError::Invalid(violations)
-                }
-            }
-        }
-    };
-    match smithy_server_runtime::refusal_of(&error)? {
-        Refusal::Invalid(violations) => Some(violations),
-        // Authentication is settled by the router before any operation runs, so an
-        // `Unauthenticated` refusal cannot arrive here — and it is not a constraint
-        // violation in any case.
-        _ => None,
-    }
+/// `None` where the handed-over schemas declare no single element set for that member, which
+/// leaves the clause to the shared renderer's own reading of the same schemas.
+fn declared_element_set(schemas: &[&'static Schema], collection: &str) -> Option<String> {
+    let requirements: Vec<String> = element_constraint_set(schemas, collection)?
+        .into_iter()
+        .map(requirement)
+        .collect();
+    Some(element_set_requirement(&requirements))
 }
 
 /// This service, built for the one engine every crate that mounts it shares: compiled once
@@ -429,8 +449,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // accepts to the generated operation, which the routing table still owns; a
         // request that names no modelled operation resolves as it always did.
         let key = self.entry.protocol().routing_key(req).ok()?;
-        let (_, gate) = self.input_validation.get(key)?;
-        Some(gate.as_ref())
+        Some(self.input_validation.get(key)?.as_ref())
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -478,140 +497,149 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use aws_smithy_schema_server::{Violation, ViolationKind};
 
-    use super::PatternWording;
+    /// One pattern-constrained member of the operation whose input schema the rows below
+    /// render against, with the expression the model declares for it.
+    const UPDATE_CANARY_NAME_PATTERN: &str = r"^[0-9a-z_\-]+$";
 
-    /// The `@pattern` expression each dialect names, over the forms a declared expression
-    /// takes: with the model's whole-value pair, with a dollar the expression escapes before
-    /// it, with only one end anchored, and with neither. The DROP itself is
-    /// [`service_common::validation::unanchored`]'s and has its own table beside it; these
-    /// rows pin the WIRING — that `AsPublished` reaches it and `AsDeclared` leaves every one
-    /// of the same expressions exactly as the model spells it.
+    /// The message `stated_message` renders for `violations`, against `UpdateCanary`'s input
+    /// schema and `lists` as the collections the request carried.
+    fn stated(violations: Vec<Violation>, lists: &HashMap<String, String>) -> String {
+        super::stated_message(
+            crate::ops::types::UPDATE_CANARY_INPUT_SCHEMA,
+            violations,
+            lists,
+        )
+        .expect("a violation states a message")
+    }
+
+    /// A violation of `kind` at `path`, holding `value` as the walk stores it.
+    fn violation(path: &str, kind: ViolationKind, value: &str) -> Violation {
+        Violation {
+            path: path.to_string(),
+            kind,
+            value: Some(value.to_string()),
+            sensitive: false,
+        }
+    }
+
+    /// A MEMBER's own `@pattern` requirement names the expression this validator publishes:
+    /// the declared one with the model's whole-value pair dropped.
+    ///
+    /// The rows are the forms a declared expression takes — with the pair, with a dollar the
+    /// expression escapes before it, with one end anchored only, and with neither — because
+    /// the DROP itself is [`service_common::validation::unanchored`]'s, which has its own
+    /// table beside it; these rows pin that this validator reaches it for every expression
+    /// and whatever member broke it.
     #[test]
-    fn each_dialect_names_the_expression_it_is_recorded_naming() {
+    fn a_member_requirement_names_the_expression_this_validator_publishes() {
         let cases: [(&str, &str, &str); 4] = [
-            (
-                "the whole-value pair",
-                r"^[0-9a-z_\-]+$",
-                r"[0-9a-z_\-]+",
-            ),
+            ("the whole-value pair", r"^[0-9a-z_\-]+$", r"[0-9a-z_\-]+"),
             // An escaped dollar is a literal dollar the value has to contain, so the pair
             // is the one that follows it.
             ("an escaped dollar, then the pair", r"^price\$$", r"price\$"),
             // One end only is a different expression, not an anchored spelling of this one,
-            // so the shared rule leaves it alone in BOTH dialects.
+            // so the shared rule leaves it alone.
             ("anchored at the start only", r"^arn:aws:", r"^arn:aws:"),
             ("anchored at neither end", r"[a-z]+", r"[a-z]+"),
         ];
         for (case, declared, published) in cases {
-            for (wording, expected) in [
-                (PatternWording::AsDeclared, declared),
-                (PatternWording::AsPublished, published),
-            ] {
-                let reported = super::reported(
-                    Violation {
-                        path: "name".to_string(),
-                        kind: ViolationKind::Pattern(declared.to_string()),
-                        value: Some("whatever".to_string()),
-                        sensitive: false,
-                    },
-                    wording,
-                );
-                assert_eq!(
-                    reported.kind,
-                    ViolationKind::Pattern(expected.to_string()),
-                    "case {case}/{wording:?}: expected the reported pattern {expected:?}, \
-                     got {:?}",
-                    reported.kind
-                );
-            }
-        }
-    }
-
-    /// A violation of any other kind is reported exactly as the constraint walk produced
-    /// it, in both dialects: only a `@pattern` clause names an expression at all.
-    #[test]
-    fn a_violation_of_another_kind_is_reported_unchanged() {
-        let kinds = [
-            ViolationKind::MissingRequiredMember,
-            ViolationKind::MinLength(1),
-            ViolationKind::MaxLength(255),
-            ViolationKind::MinValue("1".to_string()),
-            ViolationKind::MaxValue("1000".to_string()),
-            ViolationKind::EnumValue(vec!["RUNNING".to_string()]),
-            ViolationKind::UniqueItems,
-        ];
-        for kind in kinds {
-            let violation = Violation {
-                path: "name".to_string(),
-                kind: kind.clone(),
-                value: Some("whatever".to_string()),
-                sensitive: false,
-            };
-            for wording in [PatternWording::AsDeclared, PatternWording::AsPublished] {
-                let reported = super::reported(violation.clone(), wording);
-                assert_eq!(
-                    reported, violation,
-                    "case {kind:?}/{wording:?}: expected the violation to be reported \
-                     unchanged, got {reported:?}"
-                );
-            }
-        }
-    }
-
-    /// Each operation's `@pattern` dialect is the one its own modelled error set decides.
-    ///
-    /// The split is written out by name in `input_validation_gates`, because naming the
-    /// operation TYPE is the only way to reach its input schema from Rust. This is what
-    /// keeps that list honest: an operation whose error set declares `ValidationException`
-    /// is refused by this service's own validator and quotes the expression as declared, and
-    /// one that does not is refused by the generic request validator ahead of it and quotes
-    /// the expression that validator publishes \u2014 so an operation added to the model, or one
-    /// whose error set changes, cannot keep the wrong dialect silently.
-    #[test]
-    fn the_pattern_wording_of_each_operation_is_the_models_own() {
-        let shapes = shipped_model();
-        let gates = super::input_validation_gates::<engine::InMemoryEngine>();
-        let mut checked = 0;
-        for (id, shape) in &shapes {
-            if shape.get("type").is_none_or(|kind| kind != "operation") {
-                continue;
-            }
-            let operation = id.rsplit('#').next().unwrap_or_default();
-            let declares_validation_exception = shape
-                .get("errors")
-                .and_then(serde_json::Value::as_array)
-                .is_some_and(|errors| {
-                    errors.iter().any(|error| {
-                        error.get("target").and_then(serde_json::Value::as_str)
-                            == Some("com.amazonaws.synthetics#ValidationException")
-                    })
-                });
-            let expected = if declares_validation_exception {
-                PatternWording::AsDeclared
-            } else {
-                PatternWording::AsPublished
-            };
-            let gate = gates
-                .get(operation)
-                .unwrap_or_else(|| panic!("operation {operation} has no input-validation gate"));
-            assert_eq!(
-                gate.0, expected,
-                "case {operation}: its modelled error set {} ValidationException, so the \
-                 expected dialect is {expected:?}, got {:?}",
-                if declares_validation_exception {
-                    "declares"
-                } else {
-                    "does not declare"
-                },
-                gate.0
+            let message = stated(
+                vec![violation(
+                    "name",
+                    ViolationKind::Pattern(declared.to_string()),
+                    "BAD NAME",
+                )],
+                &HashMap::new(),
             );
-            checked += 1;
+            let expected = format!(
+                "1 validation error detected: Value 'BAD NAME' at 'name' failed to satisfy \
+                 constraint: Member must satisfy regular expression pattern: {published}"
+            );
+            assert_eq!(
+                message, expected,
+                "case {case}: expected Message {expected:?}, got {message:?}"
+            );
         }
+    }
+
+    /// A constraint broken by one of a LIST's elements is stated at the list member, quoting
+    /// the collection the request carried and nesting the element shape's whole declared set
+    /// — whose expressions stay as the MODEL writes them, where a member's own requirement
+    /// drops the pair.
+    ///
+    /// Two offending elements of one list, and two constraints of one element, are therefore
+    /// one validation error about one member, which the second row pins.
+    #[test]
+    fn an_element_constraint_is_stated_at_its_list_with_the_models_own_expressions() {
+        let location_set = "Member must satisfy constraint: [Member must have length less than \
+                            or equal to 20, Member must have length greater than or equal to 1, \
+                            Member must satisfy regular expression pattern: \
+                            ^[a-z]{2}-((iso[a-z]{0,1}-)|(gov-)){0,1}[a-z]+-{0,1}[0-9]{0,1}$]";
+        let quoted = "[us-abcdefghijklmnopqr, UP-1]".to_string();
+        let lists = HashMap::from([("removeReplicaLocations".to_string(), quoted.clone())]);
+        let cases: [(&str, Vec<Violation>); 2] = [
+            (
+                "one element over the element maximum",
+                vec![violation(
+                    "removeReplicaLocations.1.member",
+                    ViolationKind::MaxLength(20),
+                    "us-abcdefghijklmnopqr",
+                )],
+            ),
+            (
+                "two elements, two constraints",
+                vec![
+                    violation(
+                        "removeReplicaLocations.1.member",
+                        ViolationKind::MaxLength(20),
+                        "us-abcdefghijklmnopqr",
+                    ),
+                    violation(
+                        "removeReplicaLocations.2.member",
+                        ViolationKind::Pattern(
+                            r"^[a-z]{2}-((iso[a-z]{0,1}-)|(gov-)){0,1}[a-z]+-{0,1}[0-9]{0,1}$"
+                                .to_string(),
+                        ),
+                        "UP-1",
+                    ),
+                ],
+            ),
+        ];
+        for (case, violations) in cases {
+            let message = stated(violations, &lists);
+            let expected = format!(
+                "1 validation error detected: Value '{quoted}' at 'removeReplicaLocations' \
+                 failed to satisfy constraint: {location_set}"
+            );
+            assert_eq!(
+                message, expected,
+                "case {case}: expected Message {expected:?}, got {message:?}"
+            );
+        }
+    }
+
+    /// A member's own requirement names the published expression, and nothing of the message
+    /// states the declared one: the two renderings are not interchangeable.
+    #[test]
+    fn a_member_requirement_states_no_declared_expression() {
+        let message = stated(
+            vec![violation(
+                "name",
+                ViolationKind::Pattern(UPDATE_CANARY_NAME_PATTERN.to_string()),
+                "BAD NAME",
+            )],
+            &HashMap::new(),
+        );
         assert!(
-            checked > 0,
-            "the model declares no operations, so this test proves nothing"
+            message.contains(&service_common::validation::unanchored(
+                UPDATE_CANARY_NAME_PATTERN
+            )) && !message.contains(UPDATE_CANARY_NAME_PATTERN),
+            "case update-canary-name: expected the published expression and not the declared \
+             one, got {message:?}"
         );
     }
 

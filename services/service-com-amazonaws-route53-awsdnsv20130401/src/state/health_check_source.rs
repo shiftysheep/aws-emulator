@@ -18,10 +18,12 @@
 //! to make progress, and a read never advances it.
 //!
 //! A creating source is also what a REFUSAL is keyed to — a delete of it is refused until the
-//! create has finished — and that refusal is one an AWS SDK client retries by itself, so the
-//! creating phases last longer than such a client's whole retry window
-//! ([`CLIENT_RETRY_WINDOW`]); otherwise the refusal would be answered with a success on the
-//! client's last attempt and no caller would ever observe it.
+//! create has finished — and that refusal is one an AWS SDK client retries by itself. A refused
+//! delete does not interrupt the create, and the source is still being created for as long as
+//! that caller keeps asking: each refused delete therefore HOLDS the source in the creating
+//! phases for a client's retry window past it ([`CREATE_HOLD_AFTER_A_REFUSED_DELETE`]), so every
+//! attempt of such a client reads the same refusal and the caller is given it, rather than the
+//! service making every create long enough to outlast those retries.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -51,22 +53,37 @@ pub const CLIENT_RETRY_WINDOW: Duration = Duration::from_secs(15);
 /// checks that use the source" states the progression and no span, so the span is this
 /// emulator's own.
 ///
-/// It is LONGER than [`CLIENT_RETRY_WINDOW`], because the creating statuses are the ones a
-/// REFUSAL is keyed to — "the request also fails … if the status of the health check source
-/// is CREATE_PENDING or CREATE_IN_PROGRESS. Wait until the status is CREATE_COMPLETED or
-/// CREATE_FAILED, and then try again" (`DeleteHealthCheckSource`), which this service answers
-/// with `PriorRequestNotComplete` — and that refusal is one a client retries on its own. A
-/// source that settled inside the window of those retries would answer the client's last
-/// attempt with a success, so the refusal a caller is supposed to wait out would reach no
-/// caller at all.
-///
-/// It is still SHORT, because a source is provisioned in order to be USED: one client session
-/// has to observe the whole progression a source is created for — `CREATE_PENDING` /
+/// It is SHORT, because a source is provisioned in order to be USED: one client session has to
+/// observe the whole progression a source is created for — `CREATE_PENDING` /
 /// `CREATE_IN_PROGRESS` -> `CREATE_COMPLETED`, the private health checks that name it, then
-/// `DELETE_PENDING` / `DELETE_IN_PROGRESS` -> the id answering `NoSuchHealthCheckSource` —
-/// which is this span, the retries of a refused delete, and [`SOURCE_DELETE_SPAN`] back to
-/// back, inside the budget a client allows that sequence.
-pub const SOURCE_CREATE_SPAN: Duration = Duration::from_secs(20);
+/// `DELETE_PENDING` / `DELETE_IN_PROGRESS` -> the id answering `NoSuchHealthCheckSource` — and
+/// a session that provisions SEVERAL sources, one after the other, waits out this span once per
+/// source before it can use any of them. It is never zero, so a caller that reads a source
+/// straight back still observes the phase its create started, and the refusals that phase
+/// carries.
+///
+/// The refusal keyed to the creating phases does not need the span to be long: it is kept
+/// available to the caller asking for it by [`CREATE_HOLD_AFTER_A_REFUSED_DELETE`], which holds
+/// the source creating while that caller is still retrying.
+pub const SOURCE_CREATE_SPAN: Duration = Duration::from_secs(3);
+
+/// How much longer a source stays in the creating phases after a delete it had to refuse
+/// because it was still being created.
+///
+/// "The request also fails … if the status of the health check source is CREATE_PENDING or
+/// CREATE_IN_PROGRESS. Wait until the status is CREATE_COMPLETED or CREATE_FAILED, and then try
+/// again" (`DeleteHealthCheckSource`), which this service answers with
+/// `PriorRequestNotComplete` — a refusal an AWS SDK client retries by itself. The refused delete
+/// leaves the create running and asks Route 53 about a source it is still creating, so the
+/// source is held in the creating phases from that attempt on: the hold outlasts the gap
+/// between any two attempts of such a client ([`CLIENT_RETRY_WINDOW`] bounds the whole of them),
+/// so every attempt — the last one, whose answer the caller is given, included — reads a source
+/// still being created, and the source settles that long after the caller stops asking.
+///
+/// A source nothing asked to delete while it was creating is never held: it reaches
+/// `CREATE_COMPLETED` [`SOURCE_CREATE_SPAN`] after the create, so a session that only waits for
+/// its sources waits that span and no more.
+pub const CREATE_HOLD_AFTER_A_REFUSED_DELETE: Duration = CLIENT_RETRY_WINDOW;
 
 /// How long after an accepted delete a health check source reaches `DELETE_COMPLETED`.
 ///
@@ -126,6 +143,15 @@ pub struct StoredHealthCheckSource {
     /// The instant a delete was accepted, for a source a delete has been accepted for;
     /// `None` for a source nothing has asked to delete.
     pub deleting_at: Option<Instant>,
+    /// The instant until which this source is held in the creating phases by the deletes it
+    /// had to refuse while it was being created — the last such attempt plus
+    /// [`CREATE_HOLD_AFTER_A_REFUSED_DELETE`] — and `None` for a source no delete was refused
+    /// for.
+    ///
+    /// Written by the delete that is refused ([`StoredHealthCheckSource::hold_while_creating`])
+    /// and read by the derived status, so a client retrying that refusal keeps reading the
+    /// source it is waiting on and nothing else is slowed down by it.
+    pub creating_held_until: Option<Instant>,
 }
 
 impl StoredHealthCheckSource {
@@ -149,7 +175,9 @@ impl StoredHealthCheckSource {
     ///
     /// The seam the lifecycle is stated through: the phases are a function of how far the
     /// clock has moved since the request that started them was accepted, so the span can be
-    /// asserted over without anything waiting for it to pass.
+    /// asserted over without anything waiting for it to pass. A create also ends when the hold
+    /// a refused delete put on it does, whichever is later
+    /// ([`StoredHealthCheckSource::creating_until`]).
     pub fn status_at(&self, now: Instant) -> &'static str {
         match self.deleting_at {
             Some(accepted_at) => phase_of(
@@ -160,14 +188,34 @@ impl StoredHealthCheckSource {
                 DELETE_IN_PROGRESS,
                 DELETE_COMPLETED,
             ),
-            None => phase_of(
-                self.created_at,
-                now,
-                SOURCE_CREATE_SPAN,
-                CREATE_PENDING,
-                CREATE_IN_PROGRESS,
-                CREATE_COMPLETED,
-            ),
+            None if now >= self.creating_until() => CREATE_COMPLETED,
+            None if now >= self.created_at + SOURCE_CREATE_SPAN / 2 => CREATE_IN_PROGRESS,
+            None => CREATE_PENDING,
+        }
+    }
+
+    /// The instant this source's create finishes: [`SOURCE_CREATE_SPAN`] after the create was
+    /// accepted, or the end of the hold a refused delete put on the creating phases where that
+    /// is later ([`StoredHealthCheckSource::hold_while_creating`]).
+    pub fn creating_until(&self) -> Instant {
+        let settles_at = self.created_at + SOURCE_CREATE_SPAN;
+        match self.creating_held_until {
+            Some(held_until) if held_until > settles_at => held_until,
+            _ => settles_at,
+        }
+    }
+
+    /// Hold this source in the creating phases for [`CREATE_HOLD_AFTER_A_REFUSED_DELETE`] past
+    /// `now`, as the delete refused at `now` because the source was still being created leaves
+    /// it.
+    ///
+    /// The hold only ever moves the end of the creating phases FORWARD, so the attempts of one
+    /// client arriving in any order leave the source creating until the last of them is that
+    /// window behind.
+    pub fn hold_while_creating(&mut self, now: Instant) {
+        let held_until = now + CREATE_HOLD_AFTER_A_REFUSED_DELETE;
+        if self.creating_held_until.is_none_or(|held| held < held_until) {
+            self.creating_held_until = Some(held_until);
         }
     }
 
@@ -229,13 +277,15 @@ impl StoredHealthCheckSource {
     }
 }
 
-/// Which of the three phases of an accepted request the clock stood in at `now`, for a
-/// request whose phases take `span` in all.
+/// Which of the three phases of an accepted DELETE the clock stood in at `now`, for a request
+/// whose phases take `span` in all.
 ///
 /// The first half of the span is the accepted-but-not-started phase, the second half the
 /// in-progress one, and from the end of the span the request is complete. The span is never
-/// zero, so a caller that reads straight back still sees the first phase and the refusals it
-/// carries ([`SOURCE_CREATE_SPAN`], [`SOURCE_DELETE_SPAN`]).
+/// zero, so a caller that reads straight back still sees the first phase
+/// ([`SOURCE_DELETE_SPAN`]). The creating phases are derived the same way, from
+/// [`SOURCE_CREATE_SPAN`] and the hold a refused delete puts on them
+/// ([`StoredHealthCheckSource::creating_until`]).
 fn phase_of(
     accepted_at: Instant,
     now: Instant,
@@ -355,7 +405,7 @@ mod tests {
     use super::*;
 
     /// A source whose create was accepted at `accepted_at` and which nothing has asked to
-    /// delete — the only two fields the lifecycle reads.
+    /// delete — the only fields the lifecycle reads.
     fn creating(accepted_at: Instant) -> StoredHealthCheckSource {
         StoredHealthCheckSource {
             id: "00000000-0000-0000-0000-000000000000".to_string(),
@@ -364,6 +414,7 @@ mod tests {
             tags: BTreeMap::new(),
             created_at: accepted_at,
             deleting_at: None,
+            creating_held_until: None,
         }
     }
 
@@ -518,10 +569,12 @@ mod tests {
     }
 
     /// RULE: a creating source is what the refusal of its delete is keyed to, and that
-    /// refusal is one an AWS SDK client retries by itself, so the source stays in a creating
-    /// status for longer than such a client spends on the whole of those retries: EVERY
-    /// attempt it makes — the last one included, the one whose answer the caller is given —
-    /// reads a source that is still being created.
+    /// refusal is one an AWS SDK client retries by itself, so EVERY attempt such a client
+    /// makes — the last one included, the one whose answer the caller is given — reads a
+    /// source that is still being created: each refused attempt HOLDS the source in the
+    /// creating phases past itself, so the refusal survives those retries without the create
+    /// of every source being made long enough to outlast them. A source no delete was refused
+    /// for is held by nothing and settles at the end of its own span.
     ///
     /// The rows span what the rule generalises over: how many attempts the client makes. An
     /// AWS SDK retries a throttling-class refusal three times over by default in its standard
@@ -559,11 +612,14 @@ mod tests {
             assert!(
                 last <= CLIENT_RETRY_WINDOW,
                 "case {case:?}: its last attempt lands {last:?} after the create, which is \
-                 outside the window the spans are chosen against ({CLIENT_RETRY_WINDOW:?})"
+                 outside the window the hold is measured against ({CLIENT_RETRY_WINDOW:?})"
             );
-            for (attempt, at) in lands_at.into_iter().enumerate() {
-                let source = creating(accepted_at);
-                let got = source.status_at(accepted_at + at);
+            // ONE source, read and held by every attempt of this client in turn, which is how
+            // a retried delete meets it.
+            let mut source = creating(accepted_at);
+            for (attempt, at) in lands_at.iter().copied().enumerate() {
+                let now = accepted_at + at;
+                let got = source.status_at(now);
                 assert!(
                     matches!(got, CREATE_PENDING | CREATE_IN_PROGRESS),
                     "case {case:?}: attempt {} lands {at:?} after the create and must still \
@@ -571,20 +627,47 @@ mod tests {
                     attempt + 1
                 );
                 assert!(
-                    !source.is_usable_at(accepted_at + at),
+                    !source.is_usable_at(now),
                     "case {case:?}: attempt {} lands {at:?} after the create, when the source \
                      is still {got} and so not one a health check may use",
                     attempt + 1
                 );
+                // The delete this attempt sends is refused, which is what holds the source.
+                source.hold_while_creating(now);
             }
+            // The caller stops asking once it has been given the refusal, and the source
+            // settles a hold after the last attempt it had to answer.
+            let settles_at = accepted_at + last + CREATE_HOLD_AFTER_A_REFUSED_DELETE;
+            assert_eq!(
+                source.status_at(settles_at),
+                CREATE_COMPLETED,
+                "case {case:?}: the source must settle once the hold its last refused delete \
+                 put on it is up"
+            );
+            assert!(
+                matches!(
+                    source.status_at(settles_at - Duration::from_millis(1)),
+                    CREATE_PENDING | CREATE_IN_PROGRESS
+                ),
+                "case {case:?}: the source is still being created for the whole of that hold"
+            );
         }
 
-        // What the rows stand on: the creating span outlasts the whole retry window, so there
-        // is no client whose last attempt is answered with a success.
+        // What the rows stand on: the hold outlasts the whole window a client spends on those
+        // retries, so no gap between two of its attempts can fall outside one.
         assert!(
-            SOURCE_CREATE_SPAN > CLIENT_RETRY_WINDOW,
-            "the creating span is {SOURCE_CREATE_SPAN:?}, which does not outlast the \
+            CREATE_HOLD_AFTER_A_REFUSED_DELETE >= CLIENT_RETRY_WINDOW,
+            "the hold a refused delete puts on a creating source is \
+             {CREATE_HOLD_AFTER_A_REFUSED_DELETE:?}, which does not cover the \
              {CLIENT_RETRY_WINDOW:?} a client spends retrying the refusal it carries"
+        );
+        // And a source nothing asked to delete is held by nothing: it settles at the end of
+        // its own span, so a session provisioning several sources waits only that.
+        let unasked = creating(accepted_at);
+        assert_eq!(
+            unasked.status_at(accepted_at + SOURCE_CREATE_SPAN),
+            CREATE_COMPLETED,
+            "a source no delete was refused for must settle at the end of its own creating span"
         );
     }
 }

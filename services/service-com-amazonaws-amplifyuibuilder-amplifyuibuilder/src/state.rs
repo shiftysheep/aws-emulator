@@ -134,6 +134,7 @@ use std::time::{Duration, SystemTime};
 
 mod codegen_artifact;
 mod codegen_sources;
+mod reported_component;
 mod reserved_tag_keys;
 
 pub use codegen_artifact::*;
@@ -589,8 +590,24 @@ pub struct StoredComponent {
 }
 
 impl StoredComponent {
-    /// The `Component` the create, get and update operations return.
+    /// The `Component` every operation that reports one returns — the create, the get, the
+    /// update and the export.
+    ///
+    /// Every `ComponentProperty` it carries reports its `bindings` map and its `concat` list,
+    /// empty where the stored property carries neither, at every place that shape sits and
+    /// every depth it nests ([`reported_component::materialise_reported_properties`] states
+    /// where that is and what it is read from) — what the empty `children` list every reported
+    /// `ThemeValue` carries is for a theme ([`reported_theme_values`]). One stored record has
+    /// one reported form, so the operations that report it report it alike.
     pub fn to_component(&self) -> Component {
+        let mut component = self.reported_members();
+        reported_component::materialise_reported_properties(&mut component);
+        component
+    }
+
+    /// The members of the reported component read straight off the record, before the two a
+    /// property's reported form carries are materialised ([`Self::to_component`]).
+    fn reported_members(&self) -> Component {
         Component {
             app_id: self.app_id.clone(),
             environment_name: self.environment_name.clone(),
@@ -2448,16 +2465,15 @@ impl UnknownPageToken {
 /// for the codegen-job list — which is the maximum of the `@range` the member's
 /// target shape is modelled with.
 ///
-/// The boundary validator refused anything outside that range before a handler
-/// ran, so the `clamp` states that invariant rather than correcting a caller: a
-/// value arriving here outside `1..=limit` is a validator bug, which the debug
-/// assertion surfaces.
+/// A page size OUTSIDE that range reaches here: this endpoint does not hold a
+/// request to the `@range` its model declares for the member
+/// ([`crate::service::unapplied_value_bounds`]), so such a request is served
+/// rather than refused. The page it is served is the one the operation's own
+/// published ceiling allows, which is what the `clamp` holds the requested size
+/// to — a size above the ceiling serves the ceiling, and one below the smallest
+/// page serves one record.
 pub fn page_bound(max_results: Option<i32>, limit: i32) -> usize {
     let requested = max_results.unwrap_or(limit);
-    debug_assert!(
-        (1..=limit).contains(&requested),
-        "maxResults {requested} should have been refused at the boundary"
-    );
     usize::try_from(requested.clamp(1, limit))
         .expect("a page size clamped into 1..=limit fits in usize")
 }

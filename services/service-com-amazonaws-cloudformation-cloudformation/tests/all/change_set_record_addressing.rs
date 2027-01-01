@@ -16,7 +16,9 @@
 //! > execution status of [<ExecutionStatus>]`, whichever of the two ways the request named it. A
 //! > `ChangeSetName` no record of that stack carries — the plans an execution that was CARRIED
 //! > OUT retired among them, the plan it applied and the plans it superseded alike — and an ARN
-//! > the store no longer holds at all are answered the modelled `ChangeSetNotFound`.
+//! > the store no longer holds at all are answered the modelled `ChangeSetNotFound` by the READS;
+//! > an EXECUTION is answered on the execution the record itself carries, whichever identifier
+//! > addressed it (`executed_plan_answers_a_later_execution.rs`).
 //!
 //! The rows span what the rule generalises over: HOW the request addresses the record (its
 //! own ARN, and the name it was created under beside its stack name and beside its stack id),
@@ -184,33 +186,46 @@ async fn a_record_is_addressed_by_its_arn_and_by_the_name_it_was_created_under()
 
             // A plan an execution CARRIED OUT retired — the plan the stack took, and the plans
             // that execution superseded — is no longer one of the stack's change sets under the
-            // name it was created under, so that name names nothing; its own ARN goes on naming
-            // it, as every other state's does.
+            // name it was created under, so a READ naming it that way is the modelled not-found;
+            // its own ARN goes on naming it, as every other state's does. An EXECUTION is
+            // answered on the execution the record itself carries whichever identifier the
+            // request named it by, so only a record no execution was applied for at all is the
+            // not-found there.
             let name_retired = matches!(
                 *execution,
                 execution_status::OBSOLETE | execution_status::EXECUTE_COMPLETE
             );
             if name_retired && !matches!(addressing, Addressing::Arn) {
                 let not_found = format!("ChangeSet [{named}] does not exist");
-                for (operation, answered) in [
+                let (code, body) = describe_change_set(&router, &named, stack_named).await;
+                assert_eq!(
+                    (code, refusal(&body)),
+                    (404, ("ChangeSetNotFound".to_string(), not_found.clone())),
+                    "case {case:?}: expected DescribeChangeSet to be answered {not_found:?}, got \
+                     {code} {body}"
+                );
+                let executed = *execution == execution_status::EXECUTE_COMPLETE;
+                let expected = if executed {
                     (
-                        "DescribeChangeSet",
-                        describe_change_set(&router, &named, stack_named).await,
-                    ),
-                    (
-                        "ExecuteChangeSet",
-                        execute_change_set(&router, &named, stack_named).await,
-                    ),
-                ] {
-                    assert_eq!(
-                        (answered.0, refusal(&answered.1)),
-                        (404, ("ChangeSetNotFound".to_string(), not_found.clone())),
-                        "case {case:?}: expected {operation} to be answered {not_found:?}, got \
-                         {} {}",
-                        answered.0,
-                        answered.1
-                    );
-                }
+                        400,
+                        (
+                            "InvalidChangeSetStatus".to_string(),
+                            format!(
+                                "ChangeSet [{change_set_id}] cannot be executed in its current \
+                                 execution status of [{execution}]"
+                            ),
+                        ),
+                    )
+                } else {
+                    (404, ("ChangeSetNotFound".to_string(), not_found.clone()))
+                };
+                let (code, body) = execute_change_set(&router, &named, stack_named).await;
+                assert_eq!(
+                    (code, refusal(&body)),
+                    expected,
+                    "case {case:?}: expected ExecuteChangeSet to be answered {expected:?}, got \
+                     {code} {body}"
+                );
                 continue;
             }
 

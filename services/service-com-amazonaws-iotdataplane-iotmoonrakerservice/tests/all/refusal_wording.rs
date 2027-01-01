@@ -26,8 +26,9 @@
 //!   carried and the publish retained.
 //! * A shadow name in this service's reserved `$` namespace is not a name a client may
 //!   address — on the write path or on either read path — and is refused
-//!   `InvalidRequestException` (HTTP 400) naming the shadow the request asked for. Only
-//!   the FIRST character is reserved, so a `$` later in a name is ordinary.
+//!   `InvalidRequestException` (HTTP 400) naming the shadow the request asked for. The
+//!   character that opens that namespace belongs only at the FRONT of a name, so a name
+//!   carrying one elsewhere is refused the same way.
 //! * A shadow STATE section nesting at most the published maximum of JSON levels
 //!   (`state::MAX_SHADOW_STATE_NESTING`) is stored verbatim, and one level deeper is
 //!   refused `InvalidRequestException` (HTTP 400) with the service's fixed nesting
@@ -574,7 +575,8 @@ async fn a_retained_message_read_answers_from_the_store_for_every_topic_name() {
 /// is inside the modelled `shadowName` bounds (length 1..64, pattern
 /// `^[$a-zA-Z0-9:_-]+$` — `smithy_query(query="operation",
 /// operation="UpdateThingShadow")`), so each reaches the handler and the namespace rule
-/// is what refuses it.
+/// is what refuses it. The character that opens the namespace belongs only at the front of a
+/// name, so the last two rows — carrying it elsewhere — are refused with the same sentence.
 const RESERVED_SHADOW_NAMES: &[&str] = &[
     "$",
     "$aws",
@@ -582,11 +584,12 @@ const RESERVED_SHADOW_NAMES: &[&str] = &[
     "$shadow:1",
     "$_internal",
     "$0",
+    "fleet$a",
+    "x$",
 ];
 
-/// Shadow names the service does address: a `$` anywhere but the first character is
-/// ordinary, and so is every name without one.
-const ORDINARY_SHADOW_NAMES: &[&str] = &["a", "sensor", "fleet$a", "edge:1_b-2", "x$"];
+/// Shadow names the service does address: every name that carries no `$` at all.
+const ORDINARY_SHADOW_NAMES: &[&str] = &["a", "sensor", "edge:1_b-2", "Fleet_9"];
 
 #[tokio::test]
 async fn a_reserved_shadow_name_is_refused_on_every_path_that_addresses_a_shadow() {

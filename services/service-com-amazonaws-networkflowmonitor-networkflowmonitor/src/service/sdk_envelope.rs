@@ -1,37 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The ONE request id a response names its request by: reported in the header this protocol
-//! names a request in, and stated in the WORDS of the refusals this service surfaces.
+//! names a request in, and stated NOWHERE in the words of an answer.
 //!
-//! What a refused call CARRIES is the sentence the service worded and the id of the request it
-//! answered. For most conditions that is the whole of it — the service that answered, the HTTP
-//! status and the attempts a call took are the CLIENT's rendering of facts its own call already
-//! knows, so no wording of this service states them ([`crate::state::refusal_message`]). The
-//! three conditions this service does not decide itself are the exception: their answer is the
-//! surfaced call's own, closing with the envelope that call is reported inside
-//! ([`crate::state::surfaced_refusal_message`]), whose request id is the id THIS answer reports.
+//! What a refused call CARRIES is the sentence the service worded, and nothing else
+//! ([`crate::state::refusal_message`]): the service that answered, the HTTP status and the
+//! attempts a call took are the CLIENT's rendering of facts its own call already knows, which
+//! a client assembles from the status line and the request-id header when it builds its
+//! exception, so no wording of this service states them. The id of the request is reported on
+//! the way out, in the header alone, and everything else is passed through exactly as the
+//! renderer wrote it: the status, the other headers and every byte of the body.
 //!
-//! So the id cannot be minted as the answer is rendered: it is decided as this layer is entered,
-//! held in scope while the request is served (`service_common::query_error_envelope`'s
-//! `answered_under_one_request_id` / `served_request_id`) and reported on the way out, which is
-//! what makes the id inside a message and the id in the header one value. Everything else is
-//! passed through exactly as the renderer wrote it: the status, the headers and every byte of
-//! the body.
-//!
-//! The one other thing this layer decides is the two refusals this service takes from the
+//! The one thing this layer decides is the two refusals this service takes from the
 //! REQUEST LINE, before the operation its route names is asked for anything
 //! ([`super::front_door`]): an over-long request target, and a tagging `resourceArn` of
 //! another vendor. Neither can be decided behind the door — the first is read before anything
 //! is parsed out of the target, the second before the boundary applies the member's own
 //! constraints or the store is asked to resolve it — and both are answered under the id this
-//! layer decided, like every other answer of this service.
+//! layer reports, like every other answer of this service.
 
 use ::std::collections::HashMap;
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
-use ::service_common::query_error_envelope::{
-    answered_under_one_request_id, named_request_as, new_request_id, with_stated_request_id_header,
-};
+use ::service_common::query_error_envelope::{named_request_as, new_request_id};
 use ::smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Service};
 
 /// The response as it is sent: ONE request id, reported in the header this protocol names a
@@ -42,29 +33,16 @@ use ::smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Serv
 /// can never report two ids for one call. Status, headers and every byte of the body are left
 /// exactly as the renderer wrote them.
 ///
-/// This is the report for the answers no operation of this service produced — a routing
-/// failure, a transport failure, a pre-dispatch refusal — whose wording states no id of its own;
-/// an answer an operation produced is reported under the id its own words may already state
-/// ([`report_under`]).
+/// This is the report for every answer of this service — one an operation produced, and one no
+/// operation produced (a routing failure, a transport failure, a pre-dispatch refusal) — since
+/// no answer's own words state an id.
 pub fn report(resp: RtResponse) -> RtResponse {
     let (resp, _request_id) = named_request_as(resp, new_request_id);
     resp
 }
 
-/// The same report for an answer whose id was decided BEFORE it was served: the header states
-/// `request_id`, which is the id a surfaced refusal's own words carry
-/// (`service_common::query_error_envelope::with_stated_request_id_header`).
-///
-/// Idempotent in the same way: an answer a layer already named its request in keeps the id it
-/// has, and the status, the other headers and every byte of the body are left as the renderer
-/// wrote them.
-fn report_under(resp: RtResponse, request_id: &str) -> RtResponse {
-    with_stated_request_id_header(resp, request_id)
-}
-
-/// Serves a request as the operation this service's generated routing table names for it, under
-/// ONE request id: decided as this layer is entered, readable by the handler that states it in
-/// its own words, and reported on whatever was answered ([`report_under`]).
+/// Serves a request as the operation this service's generated routing table names for it, and
+/// reports the one request id that answer names its request by ([`report`]).
 ///
 /// What it adds to the request is the two refusals this service decides from the request LINE
 /// alone ([`super::front_door`]), which are answered here because neither can be decided
@@ -81,7 +59,7 @@ fn report_under(resp: RtResponse, request_id: &str) -> RtResponse {
 ///
 /// It is the one layer every response an operation of this service produced passes through — a
 /// success, a modelled refusal, and a constraint refusal raised while an operation was being
-/// served — so none can state an id its response does not report.
+/// served — so each is named by one id, in the header alone.
 pub struct SdkEnvelopeOperation {
     /// The operation each routing key names, served behind the refusal whose clauses quote the
     /// value the request carried ([`super::quoted_values`]). Built once as the service is
@@ -107,38 +85,30 @@ impl ErasedOperation for SdkEnvelopeOperation {
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
-            // The id is decided HERE, before the operation runs, rather than as its answer is
-            // rendered: a refusal whose own words state it has to read it while they are being
-            // built, and the answer is then reported under that very id.
-            answered_under_one_request_id(
-                async move {
-                    // The refusals decided from the request line alone, answered before the
-                    // operation the routing key names is asked for anything.
-                    if let Some(refused) = super::front_door::refusal(svc, req) {
-                        return refused;
-                    }
-                    // `override_operation` hands this type back only for a request the routing
-                    // table can serve, so the lookup resolves; a request it cannot serve keeps
-                    // the framework's routing-error answer either way.
-                    let routed = svc
-                        .definition()
-                        .protocol()
-                        .routing_key(req)
-                        .ok()
-                        .and_then(|key| {
-                            self.quoting
-                                .get(key)
-                                .map(::std::convert::AsRef::as_ref)
-                                .or_else(|| svc.definition().routing_table().get(key))
-                        });
-                    match routed {
-                        Some(operation) => operation.run(svc, req, ctx).await,
-                        None => svc.definition().routing_error_response(req),
-                    }
-                },
-                report_under,
-            )
-            .await
+            // The refusals decided from the request line alone, answered before the
+            // operation the routing key names is asked for anything.
+            if let Some(refused) = super::front_door::refusal(svc, req) {
+                return report(refused);
+            }
+            // `override_operation` hands this type back only for a request the routing
+            // table can serve, so the lookup resolves; a request it cannot serve keeps
+            // the framework's routing-error answer either way.
+            let routed = svc
+                .definition()
+                .protocol()
+                .routing_key(req)
+                .ok()
+                .and_then(|key| {
+                    self.quoting
+                        .get(key)
+                        .map(::std::convert::AsRef::as_ref)
+                        .or_else(|| svc.definition().routing_table().get(key))
+                });
+            let answered = match routed {
+                Some(operation) => operation.run(svc, req, ctx).await,
+                None => svc.definition().routing_error_response(req),
+            };
+            report(answered)
         })
     }
 

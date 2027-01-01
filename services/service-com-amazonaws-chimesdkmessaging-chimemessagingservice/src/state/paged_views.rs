@@ -11,9 +11,11 @@
 //! * a `NextToken` names the LAST row of the previous page AND the VIEW it was issued for,
 //!   so the page resumes at the row AFTER the cursor's position in THAT view;
 //! * a token no cursor can be read out of is refused as the pagination-token failure it is
-//!   ([`PageRefusal::Unresolvable`]), and a token that names no position in the view it is
-//!   presented to is refused on the view ([`PageRefusal::NotInView`]) — a token that named
-//!   a record since deleted, or one issued for a view the request no longer asks for;
+//!   ([`PageRefusal::Unresolvable`]), and so is one issued for ANOTHER view of the listing
+//!   ([`PageRefusal::FilterParametersChanged`]) — the request asks for a view the token was
+//!   not issued under, which is a property of the token presented rather than of the rows;
+//!   a token whose row has since LEFT the view it was issued for is refused on the view
+//!   ([`PageRefusal::NotInView`]);
 //! * a page carries at most the requested number of rows, taken from the resume position;
 //! * a `NextToken` comes back exactly while rows remain beyond the page, and it names the
 //!   page's own LAST row, so the next call resumes where this one stopped and no row is
@@ -71,10 +73,14 @@ pub enum PageRefusal {
     /// unwrapping it failed ([`NextTokenRefusal`]), which is the pagination-token refusal
     /// ([`super::pagination_token_exception`]) rather than anything about the view.
     Unresolvable(NextTokenRefusal),
-    /// A cursor WAS read, and it names no position in this view — the row it carries has
-    /// left the view, or the token was issued for another view of this listing. This
-    /// service's own client-input refusal, worded with the noun the listing reports its rows
-    /// as ([`not_in_view_message`], [`not_this_view_message`]).
+    /// A cursor WAS read, and the token was issued for ANOTHER view of this listing: the
+    /// view-selecting members of the request are not the ones it was issued under. The same
+    /// pagination-token refusal as [`Self::Unresolvable`], with the reason that says the
+    /// request's filters changed ([`super::pagination_filters_changed`]).
+    FilterParametersChanged,
+    /// A cursor was read, it was issued for THIS view, and the row it names has since left
+    /// the view. This service's own client-input refusal, worded with the noun the listing
+    /// reports its rows as ([`not_in_view_message`]).
     NotInView(String),
 }
 
@@ -141,7 +147,7 @@ fn resume_position(
     // altogether — in which case the same row sits somewhere else in it, and resuming after
     // it is exactly what repeats and skips rows.
     if issued_for != view_fingerprint(identity) {
-        return Err(PageRefusal::NotInView(not_this_view_message(record)));
+        return Err(PageRefusal::FilterParametersChanged);
     }
     for (position, candidate) in cursors.enumerate() {
         if candidate == cursor {
@@ -247,26 +253,19 @@ pub fn not_in_view_message(record: &str) -> String {
     format!("NextToken does not resume this view: the {record} it names is no longer in it")
 }
 
-/// The `Message` a `NextToken` issued for ANOTHER view of the same listing is refused with,
-/// beside this service's own client-input error.
-///
-/// The row the token names may well be in this view — in the other order, under another
-/// filter, in another resource's collection — but not at the position the token named, so
-/// the token resumes nothing here either. Worded with the same noun as
-/// [`not_in_view_message`], since it is the same refusal on the same view.
-pub fn not_this_view_message(record: &str) -> String {
-    format!("NextToken does not resume this view: it was issued for a different {record} view")
-}
-
 /// The error a listing answers a [`PageRefusal`] with, in that listing's own error channel.
 ///
-/// The two refusals are two different errors, and which one each is does not depend on the
-/// operation: a token no cursor can be read out of is the framework-level pagination-token
-/// refusal ([`super::pagination_token_exception`]), naming the operation AS INVOKED and the
-/// step that failed, while a cursor this view no longer holds is the modelled client-input
-/// error the operation declares. Only the second is operation-specific — each operation's
-/// modelled `BadRequestException` lives in its own error enum — so the call site hands in
-/// the one function that builds it and the mapping itself is stated here once.
+/// Which error each refusal is does not depend on the operation. A token this service will
+/// not resume AS A TOKEN — one no cursor can be read out of, and one issued for another view
+/// of the listing — is the framework-level pagination-token refusal (HTTP 400,
+/// `ValidationException`), naming the operation AS INVOKED and the reason the token resumes
+/// nothing: the step that failed to open it
+/// ([`super::pagination_token_exception`]), or that the request's filters are not the ones
+/// it was issued under ([`super::pagination_filters_changed`]). A token that WAS issued for
+/// this view and whose row has left it is the modelled client-input error the operation
+/// declares instead. Only that last one is operation-specific — each operation's modelled
+/// `BadRequestException` lives in its own error enum — so the call site hands in the one
+/// function that builds it and the mapping itself is stated here once.
 pub fn page_refusal_error<E>(
     operation: &str,
     refusal: PageRefusal,
@@ -275,6 +274,9 @@ pub fn page_refusal_error<E>(
     match refusal {
         PageRefusal::Unresolvable(refusal) => crate::scaffolded::Scaffolded::validation(
             super::pagination_token_exception(operation, &refusal),
+        ),
+        PageRefusal::FilterParametersChanged => crate::scaffolded::Scaffolded::validation(
+            super::pagination_filters_changed(operation),
         ),
         PageRefusal::NotInView(message) => bad_request(message),
     }
@@ -483,9 +485,9 @@ mod tests {
                 } else {
                     assert_eq!(
                         resumed,
-                        Err(PageRefusal::NotInView(not_this_view_message("row"))),
+                        Err(PageRefusal::FilterParametersChanged),
                         "case a {issuing} token presented to the {presented} view: expected the \
-                         view refusal, got {resumed:?}"
+                         changed-filters refusal, got {resumed:?}"
                     );
                 }
             }

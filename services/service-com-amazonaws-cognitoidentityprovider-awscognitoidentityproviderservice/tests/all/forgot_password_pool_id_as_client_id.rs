@@ -4,14 +4,16 @@
 //! where another one belongs, over the wire (`POST /` with
 //! `X-Amz-Target: AWSCognitoIdentityProviderService.ForgotPassword`).
 //!
-//! RULE under test: the reset holds its `ClientId` to the class `ClientIdType` declares
-//! (`^[\w+]+$`, `smithy_query(query="shape",shape="ClientIdType")`) ahead of any lookup, so
-//! WHICH resource a value names decides nothing about its form: the id of a user pool this
-//! account holds — `UserPoolIdType` is `^[\w-]+_[0-9a-zA-Z]+$`, so every id Amazon Cognito
-//! issues carries a hyphen — is refused as an invalid parameter quoting that modelled class,
-//! exactly as a hyphen-bearing value nothing minted is, while the id of an app client this
-//! account holds satisfies the class and is carried through to the lookup of the username and
-//! the client id together.
+//! RULE under test: the reset holds its `ClientId` to the class its validation layer publishes
+//! — the word characters and plus sign `ClientIdType` declares (`^[\w+]+$`,
+//! `smithy_query(query="shape",shape="ClientIdType")`) with the hyphen beside them — and WHICH
+//! resource a value names decides nothing: the id of a user pool this account holds
+//! (`UserPoolIdType` is `^[\w-]+_[0-9a-zA-Z]+$`, so every id Amazon Cognito issues carries a
+//! hyphen) is admitted by that class and carried through to the lookup of the username and the
+//! client id together, which resolves no app client under it and answers the one fixed sentence
+//! — exactly as a hyphen-bearing value nothing minted is answered — while the id of an app
+//! client this account holds reaches the same lookup and fails on its OTHER half, the user.
+//! Either way the pool the caller named is left as its create made it.
 //!
 //! The values here are the ones the emulator's own creates MINTED rather than literals, which
 //! is the half a table of written-out values cannot read: the pool a caller reaches for when it
@@ -27,16 +29,12 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::error_wire::{call, error_code, ok, router, ERRORTYPE, REFUSED};
 
-/// The class a request this endpoint reads as malformed is refused with.
-const INVALID_PARAMETER: &str = "InvalidParameterException";
-
-/// The class a lookup of the username and the client id together that resolved nothing is
+/// The class a lookup of the username and the client id together that resolved NO APP CLIENT is
 /// refused with.
-const USER_NOT_FOUND: &str = "UserNotFoundException";
+const NOT_FOUND: &str = "ResourceNotFoundException";
 
-/// The expression `ClientIdType` declares, as a clause of this endpoint quotes one: the modelled
-/// text without the whole-value anchors.
-const CLIENT_ID_PATTERN: &str = r"[\w+]+";
+/// The class a username the resolved app client's pool holds no user for is refused with.
+const USER_NOT_FOUND: &str = "UserNotFoundException";
 
 /// The one sentence this operation words for a `Username`/`ClientId` pair that resolves to
 /// nothing, written out here rather than read off the service so the WORDING is what the rows
@@ -86,13 +84,13 @@ async fn assert_refused(
     );
 }
 
-/// RULE: a `ClientId` that is the id of a pool this account HOLDS is refused for its form, with
-/// the clause quoting the modelled app-client expression — the reset reads the member's
-/// characters and not the resource the value names — and the pool it named is left as its create
-/// made it. The app client of that same pool, whose id the modelled class admits, is carried
-/// through to the lookup instead.
+/// RULE: a `ClientId` that is the id of a pool this account HOLDS is carried through to the pair
+/// lookup — the published class admits the hyphen every issued pool id carries — which resolves
+/// no app client under it and answers the one fixed sentence, naming neither half of the pair,
+/// and the pool it named is left as its create made it. The app client of that same pool reaches
+/// the same lookup and fails on its other half, the user.
 #[tokio::test]
-async fn the_pool_a_caller_holds_is_refused_for_its_form_and_its_client_reaches_the_lookup() {
+async fn the_pool_a_caller_holds_reaches_the_lookup_like_its_client_does() {
     let router = router();
 
     let created = ok(
@@ -107,20 +105,19 @@ async fn the_pool_a_caller_holds_is_refused_for_its_form_and_its_client_reaches_
         .to_string();
 
     // The id this account's own create minted, sent where an app client id belongs: the pool id
-    // carries the hyphen `UserPoolIdType` admits and `ClientIdType` does not.
+    // carries the hyphen `UserPoolIdType` admits and `ClientIdType` does not, which the class
+    // this operation publishes admits all the same — so the value reaches the lookup, where no
+    // app client answers to it.
     assert_refused(
         &router,
         "the pool this account holds, sent as the app client",
         &user_pool_id,
-        INVALID_PARAMETER,
-        &format!(
-            "1 validation error detected: Value '{user_pool_id}' at 'clientId' failed to satisfy \
-             constraint: Member must satisfy regular expression pattern: {CLIENT_ID_PATTERN}"
-        ),
+        NOT_FOUND,
+        PAIR_NOT_FOUND,
     )
     .await;
 
-    // A second pool of the same account, to show the refusal is about the FORM every issued pool
+    // A second pool of the same account, to show the answer is about the FORM every issued pool
     // id carries rather than about the one value above.
     let another = ok(
         &router,
@@ -140,17 +137,13 @@ async fn the_pool_a_caller_holds_is_refused_for_its_form_and_its_client_reaches_
         &router,
         "another pool of the same account",
         &another_pool_id,
-        INVALID_PARAMETER,
-        &format!(
-            "1 validation error detected: Value '{another_pool_id}' at 'clientId' failed to \
-             satisfy constraint: Member must satisfy regular expression pattern: \
-             {CLIENT_ID_PATTERN}"
-        ),
+        NOT_FOUND,
+        PAIR_NOT_FOUND,
     )
     .await;
 
-    // The value the caller should have sent: the app client that pool answers with, whose id the
-    // modelled class admits, so the reset reaches the lookup of the pair and reports the user it
+    // The value the caller should have sent: the app client that pool answers with, which the
+    // same lookup resolves — so the pair fails on its other half instead, the user that pool
     // holds none of.
     let client = ok(
         &router,

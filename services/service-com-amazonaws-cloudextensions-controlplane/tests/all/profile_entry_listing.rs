@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 
 use crate::harness::{
     call, call_in, create_entry, create_profile, create_profile_in, emulator, error_code,
-    error_message, field_constraint, id_of, required_capability_paths, CACHE_EXTENSION,
+    error_message, id_of, required_capability_paths, semantic_error, CACHE_EXTENSION,
     PARAMETERS_EXTENSION, REGION, SECRETS_EXTENSION,
 };
 
@@ -207,9 +207,8 @@ async fn a_listing_reports_every_entry_as_a_read_reports_it() {
     );
 
     // The entry that sets nothing of its own is the row that proves an unconstrained entry
-    // tracks the newest release: the extension publishes a later major
-    // (`aws:parameterstore` releases 1.0.0 and 2.1.0), which is the release such an entry
-    // runs and the latest release it is told about.
+    // tracks the newest release and is created under the service's own policy: automatic
+    // updates with nothing constraining which.
     let defaulted = listed["items"]
         .as_array()
         .and_then(|items| {
@@ -221,18 +220,18 @@ async fn a_listing_reports_every_entry_as_a_read_reports_it() {
         .unwrap_or(Value::Null);
     assert_eq!(
         defaulted["versionPolicy"],
-        Value::Null,
-        "an entry that states no policy holds none, got {defaulted}"
+        json!({ "updateStrategy": "AUTOMATIC", "versionSelector": "1.x.x" }),
+        "an entry that states no policy is created under the service's own, got {defaulted}"
     );
     assert_eq!(
         defaulted["resolvedVersion"],
-        json!("2.1.0"),
+        json!("1.0.0"),
         "an entry that constrains nothing runs the extension's newest release, got \
          {defaulted}"
     );
     assert_eq!(
         defaulted["latestVersion"],
-        json!("2.1.0"),
+        json!("1.0.0"),
         "a summary reports the extension's latest released version, got {defaulted}"
     );
 }
@@ -360,7 +359,8 @@ async fn a_walk_of_a_profile_s_entries_visits_each_exactly_once() {
 
 /// A continuation token is meaningful only to the listing that minted it, so one this
 /// listing did not issue — including one the entry listing of ANOTHER profile issued — is
-/// refused with the modelled `ValidationException` naming `nextToken`, never served as some
+/// refused with the modelled `ValidationException` whose `semanticError` names the token as
+/// CORRUPTED, never served as some
 /// other page.
 #[tokio::test]
 async fn a_next_token_this_listing_did_not_issue_is_refused() {
@@ -409,7 +409,13 @@ async fn a_next_token_this_listing_did_not_issue_is_refused() {
             "hexadecimal of the right alphabet but not this store's",
             "0".repeat(74),
         ),
-        ("one character", "a".to_string()),
+        (
+            // Two characters, the shortest rendering that encodes a byte: a single character
+            // encodes none and is no rendering at all, which is a different refusal
+            // (`request_validation_envelope`).
+            "two characters",
+            "ab".to_string(),
+        ),
         ("a token of this listing with a byte changed", tampered),
         (
             "a token the entry listing of another profile issued",
@@ -438,12 +444,12 @@ async fn a_next_token_this_listing_did_not_issue_is_refused() {
             json!("FIELD_VALIDATION_FAILED"),
             "case {case:?}: got {refused}"
         );
-        let (field, constraint) = field_constraint(&refused)
-            .unwrap_or_else(|| panic!("case {case:?}: no fieldConstraint in {refused}"));
-        assert_eq!(field, "nextToken", "case {case:?}: got {refused}");
-        assert!(
-            !constraint.is_empty(),
-            "case {case:?}: the refusal states the requirement, got {refused}"
+        let (problem, item) = semantic_error(&refused)
+            .unwrap_or_else(|| panic!("case {case:?}: no semanticError in {refused}"));
+        assert_eq!(
+            (problem.as_str(), item.as_str()),
+            ("CORRUPTED", "nextToken"),
+            "case {case:?}: got {refused}"
         );
         // A token of one character is inside the refusal's own words by chance, so the echo
         // check applies to the values long enough for it to mean anything.

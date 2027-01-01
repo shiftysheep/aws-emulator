@@ -10,7 +10,7 @@
 use serde_json::{json, Value};
 
 use crate::harness::{
-    call, create_profile, error_code, field_constraint, APPCONFIG_EXTENSION, CACHE_EXTENSION,
+    call, create_profile, error_code, semantic_error, APPCONFIG_EXTENSION, CACHE_EXTENSION,
     emulator, PARAMETERS_EXTENSION, SECRETS_EXTENSION,
 };
 
@@ -34,8 +34,8 @@ const CATALOG: &[(&str, &str, &str, &str)] = &[
     (
         PARAMETERS_EXTENSION,
         "AWS Systems Manager Parameter Store",
-        "2.1.0",
-        "2026-10-14T00:00:00Z",
+        "1.0.0",
+        "2026-05-20T00:00:00Z",
     ),
     (
         SECRETS_EXTENSION,
@@ -213,7 +213,11 @@ struct TokenCase {
 
 /// A continuation token is only meaningful to the listing that minted it, so one this
 /// store did not issue for THIS listing is refused with the modelled `ValidationException`
-/// naming `nextToken` — never served as some other page.
+/// whose `semanticError` names the token as CORRUPTED — never served as some other page.
+///
+/// Not a field constraint: the token's characters and its length are both inside what the
+/// model declares, and what is wrong is the token itself, which is "a problem that a single
+/// field constraint doesn't describe".
 #[tokio::test]
 async fn a_next_token_this_listing_did_not_issue_is_refused() {
     let router = emulator();
@@ -246,8 +250,11 @@ async fn a_next_token_this_listing_did_not_issue_is_refused() {
             ),
         },
         TokenCase {
-            case: "one character",
-            token: Some("a"),
+            // Two characters, the shortest rendering that encodes a byte: a single character
+            // encodes none and is no rendering at all, which is a different refusal
+            // (`request_validation_envelope`).
+            case: "two characters",
+            token: Some("ab"),
         },
     ] {
         if let Some(token) = token {
@@ -285,12 +292,12 @@ async fn a_next_token_this_listing_did_not_issue_is_refused() {
             json!("FIELD_VALIDATION_FAILED"),
             "case {case:?}: got {refused}"
         );
-        let (field, constraint) = field_constraint(&refused)
-            .unwrap_or_else(|| panic!("case {case:?}: no fieldConstraint in {refused}"));
-        assert_eq!(field, "nextToken", "case {case:?}: got {refused}");
-        assert!(
-            !constraint.is_empty(),
-            "case {case:?}: the refusal states the requirement, got {refused}"
+        let (problem, item) = semantic_error(&refused)
+            .unwrap_or_else(|| panic!("case {case:?}: no semanticError in {refused}"));
+        assert_eq!(
+            (problem.as_str(), item.as_str()),
+            ("CORRUPTED", "nextToken"),
+            "case {case:?}: got {refused}"
         );
         // A token of one character is inside the refusal's own words by chance, so the
         // echo check below applies to the values long enough for it to mean anything.

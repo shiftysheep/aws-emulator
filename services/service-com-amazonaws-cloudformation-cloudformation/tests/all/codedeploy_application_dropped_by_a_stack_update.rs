@@ -190,6 +190,18 @@ async fn given_function(router: &MultiServiceRouter, case: &str, function: &str,
         tokio::time::sleep(LOOK_AGAIN_AFTER).await;
     }
     for version in 1..=versions {
+        // "Lambda doesn't publish a version if the function's configuration and code haven't
+        // changed since the last version": each version past the first follows a change to the
+        // FUNCTION, because a description the publish request states changes nothing about it.
+        if version > 1 {
+            crate::hotswapped_function_code::describe_function(
+                router,
+                case,
+                function,
+                &format!("snapshot {version}"),
+            )
+            .await;
+        }
         let published = crate::hotswapped_function_code::lambda(
             router,
             "POST",

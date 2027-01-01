@@ -190,7 +190,7 @@ async fn the_bind_failure_names_the_view_the_query_named_however_it_reached_it()
             .expect("the results of the caller's own query")
             .status,
         QUERY_STATUS_COMPLETE,
-        "the run over a view that binds is over when the submission answered"
+        "the run over a view that binds settles complete"
     );
 }
 
@@ -309,7 +309,7 @@ async fn repointing_a_view_at_a_datastore_makes_the_same_query_string_run() {
             .expect("the results of the caller's own query")
             .status,
         QUERY_STATUS_COMPLETE,
-        "the run over the repointed view is over when the submission answered"
+        "the run over the repointed view settles complete"
     );
 
     omni.update_view_definition(name, "SELECT 'back' AS again")

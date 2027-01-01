@@ -1880,10 +1880,12 @@ async fn a_sub_channel_id_on_a_non_elastic_channel_is_refused_with_the_fixed_sen
 
 /// RULE's other side: the refusal is a property of the CHANNEL, so a channel that IS
 /// elastic — created with an `ElasticChannelConfiguration`, which `DescribeChannel` reports
-/// back — is never answered the non-elastic sentence. This emulator holds no state for a
-/// sub-channel's memberships or messages, so addressing one is answered HTTP 501
-/// `NotImplemented` ("not written yet"), which a caller can tell apart from the modelled
-/// 400 a standard channel owes.
+/// back — is never answered the non-elastic sentence. Nothing here routes a request to the
+/// sub-channel it NAMES, so naming one is answered HTTP 501 `NotImplemented` ("not written
+/// yet"), which a caller can tell apart from the modelled 400 a standard channel owes. The
+/// per-sub-channel state such a channel DOES hold — the sub-channel each membership was
+/// placed in and the one each message was sent to, which every operation that names no
+/// sub-channel is served from — is pinned in `elastic_sub_channel_message_scope.rs`.
 #[tokio::test]
 async fn a_sub_channel_id_on_an_elastic_channel_is_not_the_non_elastic_refusal() {
     let emulator = Emulator::new();

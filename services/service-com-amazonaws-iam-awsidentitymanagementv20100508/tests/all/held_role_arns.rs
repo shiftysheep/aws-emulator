@@ -4,9 +4,9 @@
 //! before it stores a document naming a role as a principal.
 //!
 //! The rule under test: a role exists under an ARN when IAM reports a role under it, and IAM
-//! reports a role from either of the two records its role report resolves — the account's own
-//! record, and the record the owning service keeps provisioned under a name AWS publishes for
-//! a service-linked role. The ARN is compared IN FULL, so the same name under another path, in
+//! reports a role from the ONE record it holds for a role — the account's own, whether the
+//! account created it, AWS created it with the account, or a service provisioned its
+//! service-linked role. The ARN is compared IN FULL, so the same name under another path, in
 //! another account, or under no record at all names no role; and a role the account has given
 //! up stops being reported the instant `GetRole` stops reporting it.
 //!
@@ -19,12 +19,12 @@
 //! store, so the two readings are shown to agree about one record rather than about two
 //! spellings.
 //!
-//! The rows differ along what the rule generalises over: which record reports the role (the
-//! account's own, at IAM's default path and under a path of its own; the one the owning
-//! service keeps provisioned, for three different service principals), and which way an ARN
-//! names no role (an unheld name, a published service-linked role name at the account root,
-//! that name under another service's path, another account's copy of it, a user ARN rather
-//! than a role's, and a value that is no ARN at all).
+//! The rows differ along what the rule generalises over: how the role came to be held (created
+//! by the account at IAM's default path and under a path of its own; provisioned as the
+//! service-linked role of three different service principals), and which way an ARN names no
+//! role (an unheld name, a published service-linked role name no service has provisioned, that
+//! name at the account root, that name under another service's path, another account's copy of
+//! it, a user ARN rather than a role's, and a value that is no ARN at all).
 
 use service_com_amazonaws_iam_awsidentitymanagementv20100508::state;
 
@@ -102,8 +102,9 @@ async fn a_role_arn_either_record_reports_is_held_and_nothing_else_is() {
         held.push((case.to_string(), arn));
     }
 
-    // The records the OWNING SERVICE keeps provisioned: no caller created them, and the role
-    // report resolves them, so they are held too. Each row's ARN is read out of `GetRole`.
+    // The service-linked roles a SERVICE provisions: the create is what brings each into
+    // existence, and the role report resolves them from then on, so they are held too. Each
+    // row's ARN is read out of `GetRole`.
     for (service_principal, published_name) in PUBLISHED {
         let catalogued = state::published_service_linked_role_name(service_principal);
         assert_eq!(
@@ -111,6 +112,24 @@ async fn a_role_arn_either_record_reports_is_held_and_nothing_else_is() {
             Some(published_name),
             "case {service_principal:?}: the catalog must publish {published_name:?}, got \
              {catalogued:?}"
+        );
+        // Until the service provisions it, IAM holds no role under the published name.
+        let (status, body) = call(&router, "GetRole", &[("RoleName", published_name)]).await;
+        assert_eq!(
+            status, 404,
+            "case {service_principal:?}: the role report must report no role under \
+             {published_name:?} before it is created, got {status}: {body}"
+        );
+        let (status, body) = call(
+            &router,
+            "CreateServiceLinkedRole",
+            &[("AWSServiceName", service_principal)],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {service_principal:?}: creating the service-linked role must succeed, got \
+             {status}: {body}"
         );
         let (status, body) = call(&router, "GetRole", &[("RoleName", published_name)]).await;
         assert_eq!(
@@ -128,15 +147,32 @@ async fn a_role_arn_either_record_reports_is_held_and_nothing_else_is() {
             "case {service_principal:?}: the report must name it under the service's own path, \
              got {arn:?}"
         );
-        held.push((format!("the provisioned role of {service_principal}"), arn));
+        held.push((format!("the service-linked role of {service_principal}"), arn));
     }
 
     let (first_principal, first_published) = PUBLISHED[0];
+    // A published name no service has provisioned a role under in this account: nothing holds
+    // it, which is the row that tells the rule from the one it replaced.
+    const UNPROVISIONED: (&str, &str) = ("backup.amazonaws.com", "AWSServiceRoleForBackup");
+    assert_eq!(
+        state::published_service_linked_role_name(UNPROVISIONED.0),
+        Some(UNPROVISIONED.1),
+        "the catalog must publish {:?} for {:?}",
+        UNPROVISIONED.1,
+        UNPROVISIONED.0
+    );
     // (case, an ARN IAM reports no role under)
-    let unheld: [(&str, String); 7] = [
+    let unheld: [(&str, String); 8] = [
         (
             "a role name the account holds nothing under",
             role_arn("/", "nobody-at-all"),
+        ),
+        (
+            "a published name no service has provisioned a role under",
+            role_arn(
+                &format!("/aws-service-role/{}/", UNPROVISIONED.0),
+                UNPROVISIONED.1,
+            ),
         ),
         (
             "a published service-linked role name at the account root",
@@ -151,7 +187,7 @@ async fn a_role_arn_either_record_reports_is_held_and_nothing_else_is() {
             role_arn("/elsewhere/", "held-default"),
         ),
         (
-            "the same provisioned role in another account",
+            "the same service-linked role in another account",
             format!(
                 "arn:aws:iam::111122223333:role/aws-service-role/{first_principal}/\
                  {first_published}"
@@ -185,7 +221,18 @@ async fn a_role_the_account_has_given_up_is_held_no_longer() {
     let (router, engine) = router_with_engine();
     let (service_principal, published_name) = PUBLISHED[0];
 
-    // The role the owning service keeps provisioned is reported, so it is held.
+    // The service provisions its service-linked role, and from then on the role is reported,
+    // so it is held.
+    let (status, body) = call(
+        &router,
+        "CreateServiceLinkedRole",
+        &[("AWSServiceName", service_principal)],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the fixture create must succeed, got {status}: {body}"
+    );
     let (status, body) = call(&router, "GetRole", &[("RoleName", published_name)]).await;
     assert_eq!(
         status, 200,
@@ -197,14 +244,13 @@ async fn a_role_the_account_has_given_up_is_held_no_longer() {
         let store = store.lock();
         assert!(
             store.holds_role_arn(&arn),
-            "case {:?}: the provisioned role {arn:?} must be held while it is reported",
+            "case {:?}: the created role {arn:?} must be held while it is reported",
             "before the account gives it up"
         );
     }
 
-    // The account asks for that service-linked role to be gone. It holds no record of its own
-    // under the name, so the submit itself reports no such entity — and the record the owning
-    // service kept provisioned stops resolving, which is what the role report then says.
+    // The account asks for that service-linked role to be gone: the record is removed, which
+    // is what the role report then says.
     let (status, body) = call(
         &router,
         "DeleteServiceLinkedRole",
@@ -212,10 +258,10 @@ async fn a_role_the_account_has_given_up_is_held_no_longer() {
     )
     .await;
     assert_eq!(
-        status, 404,
-        "case {:?}: the account holds no service-linked role of its own under \
-         {published_name:?}, so the submit must report none, got {status}: {body}",
-        "the account gives up a role only the service keeps"
+        status, 200,
+        "case {:?}: the deletion of the role the account holds must be submitted, got \
+         {status}: {body}",
+        "the account gives up its service-linked role"
     );
     let (status, body) = call(&router, "GetRole", &[("RoleName", published_name)]).await;
     assert_eq!(

@@ -511,15 +511,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        // "When you update a function, Lambda provisions an instance of the function and
-        // its supporting resources. [...] During this time, you can't modify the
-        // function, but you can still invoke it."
-        if record.update_in_progress() {
-            return Err(resource_conflict(crate::state::update_in_progress_message(
-                &record.arn,
-            )));
-        }
-
         // "Update the function only if the revision ID matches the ID that's specified."
         // A mismatch is the one failure `PreconditionFailedException` is modelled for:
         // "The RevisionId provided does not match the latest RevisionId for the Lambda
@@ -538,6 +529,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             source_key_refusal,
         )?;
 
+        // And decided BEFORE the update window is read, and independently of it: a revision the
+        // caller holds is stale whatever else is happening to the function, and the two
+        // refusals tell a client opposite things to do — the precondition says re-read the
+        // revision and retry, the conflict says wait for work to finish — so a caller holding
+        // a revision the function has moved past is told to refresh rather than to wait for an
+        // update that would not make its revision current again.
         if input
             .revision_id
             .as_deref()
@@ -552,6 +549,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
+        }
+
+        // "When you update a function, Lambda provisions an instance of the function and
+        // its supporting resources. [...] During this time, you can't modify the
+        // function, but you can still invoke it."
+        if record.update_in_progress() {
+            return Err(resource_conflict(crate::state::update_in_progress_message(
+                &record.arn,
+            )));
         }
 
         // The deployment this call makes is CODE SIGNING's subject: a function attached to
@@ -620,8 +626,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // What it REPORTS is the package it validated: a dry run is the pre-deploy
         // validation step, so `CodeSha256` and `CodeSize` are the submitted package's —
-        // the artifact this call checked — while every other member is the configuration
-        // the store still holds, because nothing about the function changed.
+        // the artifact this call checked — and `State` with the reason beside it is the
+        // phase that same deployment puts the function through, because the deployment is
+        // what this call answers about (`FunctionRecord::restoring_reason`). Every other
+        // member is the configuration the store still holds, `LastUpdateStatus` among them:
+        // it is "the status of the last update that was PERFORMED on the function", and a
+        // dry run performs none. Nothing is persisted either, so the next read of the
+        // function reports it exactly as it still stands.
         if input.dry_run {
             let mut config = record.config.clone();
             config.code_size = code_size;
@@ -633,9 +644,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             config.signing_job_arn = package_signature
                 .as_ref()
                 .and_then(|signature| signature.signing_job_arn.clone());
-            return Ok(function_configuration(
-                record.configuration(crate::state::VERSION_LATEST, &config),
-            ));
+            let mut validated = record.configuration(crate::state::VERSION_LATEST, &config);
+            validated.state = Some(crate::state::STATE_PENDING.to_string());
+            validated.state_reason = Some(crate::state::STATE_REASON_RESTORING.to_string());
+            validated.state_reason_code =
+                Some(crate::state::STATE_REASON_CODE_RESTORING.to_string());
+            return Ok(function_configuration(validated));
         }
 
         // The update itself: the stored package, the size and digest computed from it,
@@ -683,15 +697,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // Answered by reading the stored configuration back out of the record, so a
-        // later `GetFunction` reports exactly what this call persisted. The update's
-        // subject is the FUNCTION, so the ARN it reports is the function's own unqualified
-        // one and a version this call published is named by `Version` alone (see
-        // `FunctionRecord::unqualified_configuration`).
+        // later `GetFunction` reports exactly what this call persisted. What the answer
+        // DESCRIBES is the identity this call left the code at: the unpublished
+        // configuration for a plain update, and the version it published for one that
+        // published — so the `FunctionArn` is that identity's own, carrying the version
+        // qualifier exactly as `Version` names it (see `FunctionRecord::configuration`),
+        // and a caller can tell which identity holds the package it just deployed.
         let Some(config) = record.config_of(&reported_version).cloned() else {
             return Err(service_error("The updated function could not be read back"));
         };
         let runtime = record.config.runtime.clone();
-        let reported = record.unqualified_configuration(&reported_version, &config);
+        let reported = record.configuration(&reported_version, &config);
         // Everything this call answers is now held in values of its own, so the store's
         // guard is RELEASED before the environment is stood up: provisioning re-enters this
         // service's state, and a guard held across such a call would park the task holding

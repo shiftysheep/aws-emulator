@@ -3,15 +3,14 @@
 //! The ONE rule `BatchPutMetrics` applies to a data point's `MetricName`, over the whole
 //! class of names a request can carry.
 //!
-//! RULE: a name that states a value WITHIN the constraints its member models is an opaque
-//! series key — the point is stored under that name exactly as sent and reads back under the
-//! same name, whatever its characters or surrounding blanks, a name made of nothing but
-//! blanks included; the only names not stored are the ones outside the modelled
-//! `@length 1..255`/`@pattern ^.+$`, which is metric data that failed validation
-//! (`VALIDATION_ERROR`) — a name carrying no character at all among them — each refused for
-//! its own index while every sibling point of the batch is ingested. The store's own name cap
-//! ([`MAX_NAME_BYTES`]) sits BEHIND that modelled maximum, so no request this service serves
-//! reaches it.
+//! RULE: a name that carries a character is an opaque series key — the point is stored
+//! under that name exactly as sent and reads back under the same name, whatever its
+//! characters, however many of them, surrounding blanks kept, a name made of nothing but
+//! blanks included and a name past the member's modelled `@length` maximum too; the only
+//! names not stored are the ones this store cannot key a series by — text carrying no
+//! character at all, and a name past the store's own cap ([`MAX_NAME_BYTES`]) — which is
+//! metric data that failed validation (`VALIDATION_ERROR`), each refused for its own index
+//! while every sibling point of the batch is ingested.
 //!
 //! The suite drives the real wire path (`MultiServiceRouter::dispatch` with a restJson1
 //! request) through `BatchPutMetrics` and reads every stored name back through
@@ -174,10 +173,10 @@ fn store_holds_series(
         .is_some_and(|metrics| metrics.series.contains_key(metric_name))
 }
 
-/// RULE: every `MetricName` that states a value within the constraints its member models is
-/// stored as sent and reads back under that same name; a name outside those constraints is
-/// `VALIDATION_ERROR` at its own index, storing nothing and leaving the batch's other points
-/// ingested.
+/// RULE: every `MetricName` carrying a character is stored as sent and reads back under that
+/// same name, the member's modelled bounds notwithstanding; a name this store cannot key a
+/// series by is `VALIDATION_ERROR` at its own index, storing nothing and leaving the batch's
+/// other points ingested.
 #[tokio::test]
 async fn a_metric_name_is_stored_as_sent_unless_it_breaks_its_modelled_bounds()
 {
@@ -186,14 +185,13 @@ async fn a_metric_name_is_stored_as_sent_unless_it_breaks_its_modelled_bounds()
 
     // `RawMetricData.MetricName` is modelled `@length 1..255 @pattern ^.+$`
     // (smithy_query query="shape" shape="RawMetricData"), and a Smithy `@length` over a
-    // string counts CHARACTERS — so the bound is exercised at that maximum and one past it,
-    // in single-byte and in three-byte characters alike.
+    // string counts CHARACTERS — so the bound is exercised at that maximum and past it, in
+    // single-byte and in three-byte characters alike, and a name past it is stored too.
     let at_modelled_length = "n".repeat(255);
     let past_modelled_length = "n".repeat(256);
     let wide_at_modelled_length = "\u{640d}".repeat(255);
     let wide_past_modelled_length = "\u{640d}".repeat(256);
-    // Past the store's own name cap as well, which the modelled maximum now sits in front
-    // of: the name is refused for the modelled bound, not for the store's.
+    // Past the store's own name cap, which is the one bound a name is still held to.
     let past_the_store_cap = "n".repeat(MAX_NAME_BYTES + 1);
 
     // case, the name the point states, its value, what the handler must do with it.
@@ -214,23 +212,24 @@ async fn a_metric_name_is_stored_as_sent_unless_it_breaks_its_modelled_bounds()
             6.5,
             Fate::Stored,
         ),
-        // The modelled expression `^.+$` finds a run of any characters that are not line
-        // breaks, blanks among them, so a name of blanks is a series key like any other; a
-        // name carrying no character at all is outside it.
+        // A key is any text with a character in it: blanks and line breaks among them, since
+        // the member's modelled expression judges no name here. Text with no character at all
+        // addresses no series.
         ("nothing at all", "", 7.5, Fate::Refused("VALIDATION_ERROR")),
         ("one space", " ", 8.5, Fate::Stored),
-        ("blanks of several kinds", " \t\r\n ", 9.5, Fate::Refused("VALIDATION_ERROR")),
+        ("blanks of several kinds", " \t\r\n ", 9.5, Fate::Stored),
+        ("a line break inside a name", "loss\nrate", 10.0, Fate::Stored),
         (
             "one character past the modelled maximum length",
             &past_modelled_length,
             10.5,
-            Fate::Refused("VALIDATION_ERROR"),
+            Fate::Stored,
         ),
         (
             "a multi-byte name past the modelled maximum length",
             &wide_past_modelled_length,
             11.5,
-            Fate::Refused("VALIDATION_ERROR"),
+            Fate::Stored,
         ),
         (
             "a name past the store's own name cap",
@@ -267,8 +266,7 @@ async fn a_metric_name_is_stored_as_sent_unless_it_breaks_its_modelled_bounds()
             Fate::Stored => {
                 assert!(
                     errors.is_empty(),
-                    "case {case:?}: a name stating a value within the modelled bounds is \
-                     stored, got {errors:?}"
+                    "case {case:?}: a name carrying a character is stored, got {errors:?}"
                 );
                 assert!(
                     store_holds_series(&engine, component, name),

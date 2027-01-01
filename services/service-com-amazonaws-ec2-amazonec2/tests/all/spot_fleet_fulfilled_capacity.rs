@@ -226,6 +226,12 @@ async fn fleet_params(case: &str, router: &MultiServiceRouter, row: &Row, index:
                 "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId",
                 template_id,
             ));
+            // "You must specify a value, otherwise the request fails"
+            // (`FleetLaunchTemplateSpecification$Version`).
+            params.push(c(
+                "LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version",
+                "$Default",
+            ));
             for (position, (instance_type, weight)) in (1..).zip(overrides) {
                 params.push(c(
                     &format!("LaunchTemplateConfigs.1.Overrides.{position}.InstanceType"),

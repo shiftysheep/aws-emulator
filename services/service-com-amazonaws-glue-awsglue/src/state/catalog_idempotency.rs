@@ -10,9 +10,18 @@
 //! things, and the two are answered differently:
 //!
 //! * the REPLAY of that request — the same operation and the same values — which is answered
-//!   with the answer the first one was served with and writes nothing at all; or
+//!   with the answer the first delivery was served with; or
 //! * a DIFFERENT request under an identifier that already names one, which is refused, leaving
 //!   what is stored exactly as it is.
+//!
+//! What a REPLAY leaves behind follows what the write it replays DOES to the record it lands on.
+//! A write whose record carries the instant it was last written at — the asset's put, the asset
+//! update and the form type put, each of which reports that instant in the answer a replay is
+//! owed — writes nothing at all on a replay, so that instant does not move even where another
+//! write has landed on the record since. A write onto a named slot whose record carries nothing
+//! stamped per call — the attachment write, last-wins by its own documentation — applies its
+//! content again, so two deliveries of one request leave exactly what one delivery leaves
+//! (`src/ops/put_attachment.rs`).
 //!
 //! # Why the ledger is not the record
 //!

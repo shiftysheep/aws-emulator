@@ -132,8 +132,7 @@ impl DataSource {
     /// `lastRunAssetCount`) report a RUN of the data source, so they are read off
     /// `last_run` — the newest run this domain holds for this data source
     /// ([`super::latest_data_source_run`]) — and a data source nothing has run has no last
-    /// run to describe. A run of this emulator never fails
-    /// (`crate::state::data_source_runs`), so no error message is reported for one.
+    /// run to describe.
     #[must_use]
     pub fn summary(
         &self,
@@ -151,7 +150,7 @@ impl DataSource {
             schedule: self.schedule.clone(),
             last_run_status: last_run.map(|run| run.status.clone()),
             last_run_at: last_run.map(super::DataSourceRun::last_run_at),
-            last_run_error_message: None,
+            last_run_error_message: last_run.and_then(|run| run.error_message.clone()),
             last_run_asset_count: last_run.and_then(super::DataSourceRun::asset_count),
             created_at: Some(self.created_at()),
             updated_at: Some(self.updated_at()),

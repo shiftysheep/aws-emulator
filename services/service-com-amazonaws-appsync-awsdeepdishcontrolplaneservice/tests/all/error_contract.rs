@@ -468,7 +468,8 @@ async fn a_value_outside_a_modelled_range_names_the_limit_and_the_range() {
 /// never reaches the operation at all.
 ///
 /// The rows span a top-level member and a member nested inside a structure, on two
-/// operations; the clause names the member by the path it sits on.
+/// operations; the clause names the member by the path it sits on. A member whose own refusal
+/// AppSync words itself is the exception and is pinned by the test below it.
 #[tokio::test]
 async fn an_absent_required_member_is_named_by_the_validating_layer() {
     let router = router();
@@ -483,41 +484,11 @@ async fn an_absent_required_member_is_named_by_the_validating_layer() {
             "authenticationType",
         ),
         (
-            "CreateGraphqlApi with an incomplete enhancedMetricsConfig",
-            "POST",
-            "/v1/apis",
-            {
-                let mut body = create_graphql_api_body("Api_metrics");
-                // `EnhancedMetricsConfig` requires all three behaviours
-                // (`smithy_query(query="shape", shape="EnhancedMetricsConfig")`).
-                body["enhancedMetricsConfig"] = json!({
-                    "resolverLevelMetricsBehavior": "FULL_REQUEST_RESOLVER_METRICS",
-                    "operationLevelMetricsConfig": "ENABLED",
-                });
-                body
-            },
-            "enhancedMetricsConfig.dataSourceLevelMetricsBehavior",
-        ),
-        (
             "CreateApi without eventConfig",
             "POST",
             "/v2/apis",
             json!({"name": "EventApi no config"}),
             "eventConfig",
-        ),
-        (
-            "CreateGraphqlApi without operationLevelMetricsConfig",
-            "POST",
-            "/v1/apis",
-            {
-                let mut body = create_graphql_api_body("Api_operation_metrics");
-                body["enhancedMetricsConfig"] = json!({
-                    "resolverLevelMetricsBehavior": "FULL_REQUEST_RESOLVER_METRICS",
-                    "dataSourceLevelMetricsBehavior": "FULL_REQUEST_DATA_SOURCE_METRICS",
-                });
-                body
-            },
-            "enhancedMetricsConfig.operationLevelMetricsConfig",
         ),
     ];
 
@@ -539,6 +510,89 @@ async fn an_absent_required_member_is_named_by_the_validating_layer() {
             ),
             "case {label:?}: expected the clause to name {named:?}, got {answer:?}"
         );
+    }
+}
+
+/// Rule 2c: a member whose refusal AppSync WORDS ITSELF is stated in that voice for every
+/// value it does not admit — a value outside its enumerated set and no value at all alike:
+/// its own `BadRequestException` carrying the service's fixed sentence for that member, which
+/// states nothing of the request.
+///
+/// The rows span every member of `EnhancedMetricsConfig` (all three required,
+/// `smithy_query(query="shape", shape="EnhancedMetricsConfig")`) crossed with both ways the
+/// member can carry a value the type does not admit — left out of the configuration, and
+/// carried outside the declared value set — and both operations that take the configuration.
+#[tokio::test]
+async fn a_worded_members_absent_value_is_stated_in_the_services_own_voice() {
+    let router = router();
+
+    let complete = json!({
+        "resolverLevelMetricsBehavior": "FULL_REQUEST_RESOLVER_METRICS",
+        "dataSourceLevelMetricsBehavior": "FULL_REQUEST_DATA_SOURCE_METRICS",
+        "operationLevelMetricsConfig": "ENABLED",
+    });
+    // The sentence AppSync states each member under, which is not uniformly the member's own
+    // name (`src/service/enum_refusals.rs` carries the same vocabulary).
+    let members = [
+        (
+            "resolverLevelMetricsBehavior",
+            "Invalid resolverLevelMetricBehavior given.",
+        ),
+        (
+            "dataSourceLevelMetricsBehavior",
+            "Invalid dataSourceLevelMetricsBehavior given.",
+        ),
+        (
+            "operationLevelMetricsConfig",
+            "Invalid operationLevelMetricConfig given.",
+        ),
+    ];
+
+    let created = call(
+        &router,
+        "POST",
+        "/v1/apis",
+        Some(create_graphql_api_body("Api_metrics_update_subject")),
+    )
+    .await;
+    let api_id = created.body["graphqlApi"]["apiId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    for (member, sentence) in members {
+        for carried in ["left out", "outside the declared set"] {
+            let mut config = complete.clone();
+            let object = config
+                .as_object_mut()
+                .expect("the configuration is an object");
+            if carried == "left out" {
+                object.remove(member);
+            } else {
+                object.insert(member.to_string(), json!("NOT_A_DECLARED_VALUE"));
+            }
+            for (operation, method, path) in [
+                ("CreateGraphqlApi", "POST", "/v1/apis".to_string()),
+                ("UpdateGraphqlApi", "POST", format!("/v1/apis/{api_id}")),
+            ] {
+                let case = format!("{operation} with {member} {carried}");
+                let mut body = create_graphql_api_body(&format!("Api_{member}"));
+                body["enhancedMetricsConfig"] = config.clone();
+                let answer = call(&router, method, &path, Some(body)).await;
+                assert_eq!(
+                    answer.status, 400,
+                    "case {case:?}: expected status 400, got {answer:?}"
+                );
+                assert_eq!(
+                    answer.error_type, "BadRequestException",
+                    "case {case:?}: expected error type BadRequestException, got {answer:?}"
+                );
+                assert_eq!(
+                    answer.message, sentence,
+                    "case {case:?}: expected the member's own sentence, got {answer:?}"
+                );
+            }
+        }
     }
 }
 

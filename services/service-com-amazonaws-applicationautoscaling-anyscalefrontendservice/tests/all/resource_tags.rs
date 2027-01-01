@@ -24,7 +24,12 @@ use service_com_amazonaws_applicationautoscaling_anyscalefrontendservice::state:
     MAX_TAGS_PER_RESOURCE, RESERVED_TAG_KEY_PREFIX,
 };
 
-use crate::emulator::{error_code, Emulator, ACCOUNT, REGION};
+use crate::emulator::{error_code, error_message, Emulator, ACCOUNT, REGION};
+
+/// The sentence a request that would leave a scalable target over the per-resource tag
+/// maximum is refused with — entirely fixed text, with nothing of the request or of the
+/// target's current tag set in it, as the recorded refusal of that condition words it.
+const TAG_SET_TOO_LARGE: &str = "The resultant tag set must not have more than 50 user tags.";
 
 /// `(ServiceNamespace, ResourceId, ScalableDimension)` triples the suites register, so
 /// the rule is exercised against more than one target identity. The namespace/dimension
@@ -409,9 +414,10 @@ async fn the_per_resource_tag_maximum_is_the_bound_on_the_whole_tag_set() {
         "case {case:?}: expected the tag count to stay at {MAX_TAGS_PER_RESOURCE}, got {edited:?}"
     );
 
-    // ONE PAST the bound by a merge: the request fits on no resource at all only when it
-    // is itself oversized, so this one is refused as the modelled `TooManyTagsException`
-    // and nothing from it lands.
+    // ONE PAST the bound by a merge: the bound is on the RESULTANT tag set, so a request
+    // that takes the target past it is refused exactly as one whose own batch already does
+    // — the 400 `ValidationException` carrying the fixed sentence — and nothing from it
+    // lands.
     let case = format!("one key past the bound of {MAX_TAGS_PER_RESOURCE}");
     let (status, body) = emulator
         .call(
@@ -425,8 +431,13 @@ async fn the_per_resource_tag_maximum_is_the_bound_on_the_whole_tag_set() {
     );
     assert_eq!(
         error_code(&body),
-        "TooManyTagsException",
-        "case {case:?}: expected TooManyTagsException, got {body:?}"
+        "ValidationException",
+        "case {case:?}: expected ValidationException, got {body:?}"
+    );
+    assert_eq!(
+        error_message(&body),
+        TAG_SET_TOO_LARGE,
+        "case {case:?}: expected the resultant-tag-set sentence, got {body:?}"
     );
     let unchanged = tags_of(&emulator, &arn, &case).await;
     assert_eq!(
@@ -456,12 +467,159 @@ async fn the_per_resource_tag_maximum_is_the_bound_on_the_whole_tag_set() {
         "ValidationException",
         "case {case:?}: expected ValidationException, got {body:?}"
     );
+    assert_eq!(
+        error_message(&body),
+        TAG_SET_TOO_LARGE,
+        "case {case:?}: expected the same resultant-tag-set sentence as the merge path, got \
+         {body:?}"
+    );
     let empty = tags_of(&emulator, &fresh, &case).await;
     assert_eq!(
         empty,
         json!({}),
         "case {case:?}: expected the refused batch to land no tag at all, got {empty:?}"
     );
+}
+
+/// One row of the resultant-tag-set table: how many tags the target already holds, how many
+/// keys the batch adds, how many of those keys the target already carries, and whether the
+/// RESULTANT set is inside the maximum.
+struct ResultantRow {
+    case: &'static str,
+    stored: usize,
+    added: usize,
+    /// How many of the added keys reuse a stored key, so the merge leaves the count alone.
+    reused: usize,
+    accepted: bool,
+}
+
+/// Rows differ along what the rule generalises over: how the resultant count is reached
+/// (batch alone, merge with a stored set, a merge of keys that are already there), which side
+/// of the maximum it lands on, and by how much — each published bound of the rule and one past
+/// it.
+const RESULTANT_TABLE: &[ResultantRow] = &[
+    ResultantRow {
+        case: "a batch that fills the target on its own",
+        stored: 0,
+        added: MAX_TAGS_PER_RESOURCE,
+        reused: 0,
+        accepted: true,
+    },
+    ResultantRow {
+        case: "a batch one key past the maximum on its own",
+        stored: 0,
+        added: MAX_TAGS_PER_RESOURCE + 1,
+        reused: 0,
+        accepted: false,
+    },
+    ResultantRow {
+        case: "a merge that lands exactly on the maximum",
+        stored: 45,
+        added: 5,
+        reused: 0,
+        accepted: true,
+    },
+    ResultantRow {
+        case: "a merge one key past the maximum",
+        stored: 41,
+        added: 10,
+        reused: 0,
+        accepted: false,
+    },
+    ResultantRow {
+        case: "a merge far past the maximum",
+        stored: 30,
+        added: 21,
+        reused: 0,
+        accepted: false,
+    },
+    ResultantRow {
+        case: "a merge well inside the maximum",
+        stored: 10,
+        added: 20,
+        reused: 0,
+        accepted: true,
+    },
+    ResultantRow {
+        case: "a batch of keys already stored at the maximum, which the merge absorbs",
+        stored: MAX_TAGS_PER_RESOURCE,
+        added: 3,
+        reused: 3,
+        accepted: true,
+    },
+    ResultantRow {
+        case: "a batch at the maximum whose keys are partly new",
+        stored: MAX_TAGS_PER_RESOURCE,
+        added: 3,
+        reused: 2,
+        accepted: false,
+    },
+];
+
+#[tokio::test]
+async fn the_resultant_tag_set_bound_is_stated_one_way_however_it_is_reached() {
+    let emulator = Emulator::empty();
+
+    for (index, row) in RESULTANT_TABLE.iter().enumerate() {
+        let case = row.case;
+        let arn = register(&emulator, index, case).await;
+        if row.stored > 0 {
+            tag(&emulator, &arn, generated_tags(row.stored), case).await;
+        }
+        let before = tags_of(&emulator, &arn, case).await;
+
+        // The batch: `reused` of its keys are ones the target already carries (so the merge
+        // leaves the count alone) and the rest are new.
+        let batch = Value::Object(
+            (0..row.added)
+                .map(|i| {
+                    let key = if i < row.reused {
+                        format!("key-{i:03}")
+                    } else {
+                        format!("added-{i:03}")
+                    };
+                    (key, json!("x"))
+                })
+                .collect::<Map<String, Value>>(),
+        );
+        let (status, body) = emulator
+            .call("TagResource", json!({"ResourceARN": arn, "Tags": batch}))
+            .await;
+
+        let after = tags_of(&emulator, &arn, case).await;
+        if row.accepted {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the resultant set to be inside the maximum, got \
+                 {status} {body:?}"
+            );
+            let expected = row.stored + row.added - row.reused;
+            assert_eq!(
+                after.as_object().map(Map::len),
+                Some(expected),
+                "case {case:?}: expected {expected} tags after the merge, got {after:?}"
+            );
+            continue;
+        }
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected a refusal with HTTP 400, got {status} {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {body:?}"
+        );
+        assert_eq!(
+            error_message(&body),
+            TAG_SET_TOO_LARGE,
+            "case {case:?}: expected the fixed resultant-tag-set sentence, got {body:?}"
+        );
+        assert_eq!(
+            after, before,
+            "case {case:?}: expected the refused batch to leave the tag set alone, got {after:?}"
+        );
+    }
 }
 
 #[tokio::test]

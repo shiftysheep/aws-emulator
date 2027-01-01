@@ -26,13 +26,15 @@
 //! no such event matched carries neither, which is what an index policy put on a log group
 //! nothing has been written to since reports.
 //!
-//! Three of the four categories are reported here, which is what a request naming none asks
-//! for: the `CUSTOM` ones a field index policy names, the `DEFAULT` ones "CloudWatch Logs
-//! indexes by default" ([`crate::state::DEFAULT_FIELD_INDEXES`], generated fields of every log
-//! event rather than values a policy can name), and the `INACTIVE` ones a group "indexed
-//! before but does not index now" ([`crate::state::InactiveFieldIndex`]). A request narrowed
-//! to `AUTO` alone reports none: such an index is one "CloudWatch Logs indexes automatically
-//! based on your query patterns and usage", and nothing here observes a query pattern.
+//! Two of the four categories carry entries, out of the three a request naming none asks for:
+//! the `CUSTOM` ones a field index policy names and the `INACTIVE` ones a group "indexed
+//! before but does not index now" ([`crate::state::InactiveFieldIndex`]). A request narrowed to
+//! `AUTO` alone reports none: such an index is one "CloudWatch Logs indexes automatically
+//! based on your query patterns and usage", and nothing here observes a query pattern. A
+//! request narrowed to `DEFAULT` alone reports none either — RECORDED: the fields CloudWatch
+//! Logs "indexes by default" (`@logStream` and `@data_format`, which the category's own
+//! documentation names as examples) are generated fields of every log event rather than
+//! indexes of a log group, and the answer carries no entry for them.
 //!
 //! It REPORTS: it reads the store and writes nothing.
 //!
@@ -167,20 +169,10 @@ const DEFAULT_INDEX_CATEGORIES: [&str; 3] = ["DEFAULT", "CUSTOM", "INACTIVE"];
 /// manually to the field index policy. CloudWatch Logs always indexes these fields."
 const CATEGORY_CUSTOM: &str = "CUSTOM";
 
-/// The category of a field CloudWatch Logs indexes without being asked to: "DEFAULT: Fields
-/// that CloudWatch Logs indexes by default" ([`crate::state::DEFAULT_FIELD_INDEXES`]).
-const CATEGORY_DEFAULT: &str = "DEFAULT";
-
 /// The category of a field a log group was indexed by and is not now: "INACTIVE: Fields that
 /// CloudWatch Logs indexed before but does not index now. This happens if you remove a field
 /// from the field index policy" ([`crate::state::InactiveFieldIndex`]).
 const CATEGORY_INACTIVE: &str = "INACTIVE";
-
-/// The type a field index carries where no policy document gave it one — the DEFAULT fields
-/// and so the retired ones whose policy named them in a plain `Fields` array: that array is
-/// "The array of field indexes to create", so what it creates is a field index rather than a
-/// facet ([`crate::state::FIELDS_ARRAY_INDEX_TYPE`]).
-const GENERATED_INDEX_TYPE: &str = crate::state::FIELDS_ARRAY_INDEX_TYPE;
 
 /// THE EMULATOR'S OWN CEILING on how many stored log events ONE request scans in all, not
 /// an AWS quota: a log group may hold everything ever ingested into it, and one request names
@@ -513,9 +505,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "The most recent time that CloudWatch Logs scanned ingested log events to
             // search for this field index": every event taken was scanned for every index in
             // effect for its group, so the most recent scan is the most recent ingestion
-            // among them — among the events a POLICY's index was in effect for, those
-            // ingested since it was last updated.
-            let last_scan_time = group.events.iter().map(|event| event.ingestion_time).max();
+            // among the events a POLICY's index was in effect for, those ingested since it was
+            // last updated.
             let policy_scan_time = group
                 .events
                 .iter()
@@ -546,36 +537,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     entry.last_scan_time = entry.last_scan_time.max(policy_scan_time);
                 }
             }
-            // A DEFAULT field is a GENERATED field of every log event rather than a member of
-            // one's message, so every event the group holds was scanned for it and carries it:
-            // its scan window is the whole of the group's log data. It appears in no index
-            // policy, so it carries no log group identifier.
-            if wanted(CATEGORY_DEFAULT) {
-                for name in crate::state::DEFAULT_FIELD_INDEXES {
-                    let key = (None, name.to_string());
-                    if !room(&entries, &key) {
-                        break;
-                    }
-                    let entry = entries.entry(key).or_insert_with(|| IndexScan {
-                        index_type: GENERATED_INDEX_TYPE.to_string(),
-                        category: CATEGORY_DEFAULT,
-                        last_scan_time: None,
-                        first_event_time: None,
-                        last_event_time: None,
-                    });
-                    if entry.category != CATEGORY_DEFAULT {
-                        continue;
-                    }
-                    entry.last_scan_time = entry.last_scan_time.max(last_scan_time);
-                    let earliest = group.events.iter().map(|event| event.timestamp).min();
-                    let latest = group.events.iter().map(|event| event.timestamp).max();
-                    entry.first_event_time = match (entry.first_event_time, earliest) {
-                        (Some(held), Some(found)) => Some(held.min(found)),
-                        (held, found) => held.or(found),
-                    };
-                    entry.last_event_time = entry.last_event_time.max(latest);
-                }
-            }
+            // A field CloudWatch Logs indexes by DEFAULT is a generated field of every log
+            // event rather than an index of this log group, and RECORDED: the answer carries no
+            // entry for one, whether or not the request narrows itself to that category.
+            //
             // An INACTIVE index is one the group "indexed before but does not index now": it
             // is in no policy either, and the last log events scanned for it were the ones
             // ingested while it still was ([`crate::state::InactiveFieldIndex`]). What it

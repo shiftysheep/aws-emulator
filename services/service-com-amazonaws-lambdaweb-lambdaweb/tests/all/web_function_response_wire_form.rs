@@ -39,7 +39,7 @@ use aws_smithy_types::DateTime;
 use serde_json::{json, Value};
 
 use service_com_amazonaws_lambdaweb_lambdaweb::state::{
-    is_a_published_endpoint_domain, FUNCTION_ACTIVE_REASON, REVISION_ID_PREFIX,
+    is_a_served_endpoint_address, FUNCTION_ACTIVE_REASON, REVISION_ID_PREFIX,
 };
 
 use super::web_function_lifecycle::{build_config, role_arn, Emulator, Reply};
@@ -236,7 +236,7 @@ async fn the_web_function_envelope_carries_the_modelled_wire_forms() {
             initial_revision_id = Some(revision_id);
         }
 
-        // The initial endpoint: its two instants, the name it publishes, and the revision
+        // The initial endpoint: its two instants, the address it publishes, and the revision
         // it serves — which is the one the same answer reports.
         let endpoint = created.field("endpoint").cloned();
         assert_eq!(
@@ -255,9 +255,9 @@ async fn the_web_function_envelope_carries_the_modelled_wire_forms() {
                 .unwrap_or_default()
                 .to_string();
             assert!(
-                is_a_published_endpoint_domain(&domain_name),
-                "case {case:?}: expected a domainName of the modelled form this emulator \
-                 answers the endpoint under, got {domain_name:?}"
+                is_a_served_endpoint_address(&domain_name),
+                "case {case:?}: expected a domainName this emulator \
+                 answers the endpoint at, got {domain_name:?}"
             );
             let served = endpoint
                 .get("revisionWeights")

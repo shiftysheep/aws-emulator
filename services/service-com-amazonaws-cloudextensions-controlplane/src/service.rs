@@ -21,8 +21,10 @@
 //!   for anything the model does not express: a signing name shared by several
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
-//!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//!   correctly, or serve one through a front that answers ahead of the generated walk.
+//!   THIS SERVICE USES IT: an operation whose input reaches a union is served through
+//!   [`union_arity`], which refuses a request that does not set exactly one member of that
+//!   input member — a decision the request READ makes, which no handler can reach.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -48,9 +50,15 @@
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
 };
+use std::collections::HashMap;
 use std::sync::Arc;
 
 mod constraint_report;
+
+/// How a request that does not set exactly one member of a union-typed input member is
+/// refused: this service's own modelled `ValidationException`, which the framework's reader
+/// cannot carry. See that module's own docs.
+mod union_arity;
 
 /// The `com-amazonaws-cloudextensions-controlplane` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -62,6 +70,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// This service's wire protocol, built ONCE here because
     /// [`Service::override_protocol`] hands back a borrow of it.
     protocol: ::service_common::date_time_json::DateTimeRestJson,
+    /// The fronts that answer ahead of the generated walk, keyed by the operation each
+    /// stands in front of: the union-arity refusal ([`union_arity`]). Held on the service
+    /// because [`Service::override_operation`] hands back a borrow of `self`.
+    request_fronts: HashMap<&'static str, Box<dyn ErasedOperation>>,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -69,9 +81,34 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
+        // The one engine every crate that mounts this service names, spelled once so the
+        // operation list below reads as it did when this constructor was generic.
+        type Eng = ::engine::InMemoryEngine;
+        let entry = crate::ServiceDefinition::new(engine);
+        // Every operation whose input reaches a UNION: `Authentication` is the only one this
+        // model declares, and these four are the inputs that reach it — a profile's
+        // `extensionDefaults.interfaceDefaults.http.authentication` on the two profile
+        // writes, and an entry's `interfaces.<id>.http.authentication` on the two entry
+        // writes. An operation whose input reaches none would pay for a second reading of
+        // every request and find nothing, which is why the front is wired only to these.
+        let request_fronts = HashMap::from([
+            union_arity::UnionArity::<crate::ops::create_profile::CreateProfile<Eng>>::serving(
+                &entry,
+            ),
+            union_arity::UnionArity::<crate::ops::update_profile::UpdateProfile<Eng>>::serving(
+                &entry,
+            ),
+            union_arity::UnionArity::<
+                crate::ops::create_profile_entry::CreateProfileEntry<Eng>,
+            >::serving(&entry),
+            union_arity::UnionArity::<
+                crate::ops::update_profile_entry::UpdateProfileEntry<Eng>,
+            >::serving(&entry),
+        ]);
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            entry,
             protocol: ::service_common::date_time_json::DateTimeRestJson::new(),
+            request_fronts,
         }
     }
 }
@@ -106,12 +143,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // An operation whose input reaches a union is served through its `UnionArity` front,
+        // so a request that sets that member other than exactly once is refused in this
+        // service's own modelled `ValidationException` — carrying the `reason` and the
+        // `errors` a caller is told to read — instead of in the generated reader's internal
+        // phrasing, which no handler can replace because the arity is decided while the
+        // request is read. Every other request, and every request the front finds nothing to
+        // state, resolves through the generated routing table unchanged.
+        let routing_key = self.entry.protocol().routing_key(req).ok()?;
+        self.request_fronts
+            .get(routing_key)
+            .map(::std::convert::AsRef::as_ref)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

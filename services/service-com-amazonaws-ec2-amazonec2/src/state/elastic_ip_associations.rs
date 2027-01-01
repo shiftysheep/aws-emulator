@@ -27,6 +27,34 @@
 use super::*;
 use crate::ops::types::NetworkInterfaceAssociation;
 
+/// `InvalidInstanceID` (HTTP 400): EC2's code for an instance id that cannot be used for what
+/// the request asked, as opposed to one that is unreadable (`InvalidInstanceID.Malformed`) or
+/// names no instance of the account (`InvalidInstanceID.NotFound`).
+pub const INVALID_INSTANCE_ID: &str = "InvalidInstanceID";
+
+/// `InvalidInstanceID` (HTTP 400): the request named an INSTANCE for an operation that acts on
+/// one of its network interfaces, and the instance holds more than one.
+///
+/// "The ID of the instance. THE INSTANCE MUST HAVE EXACTLY ONE ATTACHED NETWORK INTERFACE"
+/// (`AssociateAddressRequest$InstanceId`): an Elastic IP address binds to ONE interface, so an
+/// instance id is a way of naming that interface only while the instance has a single one — a
+/// multi-homed instance leaves the choice undefined, and EC2 refuses the request rather than
+/// binding the address to an interface the caller did not choose. The sentence names the
+/// instance the REQUEST named, bounded the way every refusal of this crate that echoes a
+/// caller-chosen id bounds it ([`echoed_resource_id`]), and tells the caller what to name
+/// instead.
+pub fn multiple_interfaces_attached_to_instance<E>(instance_id: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_INSTANCE_ID,
+        400,
+        format!(
+            "There are multiple interfaces attached to instance '{}'. Please specify an \
+             interface ID for the operation instead.",
+            echoed_resource_id(instance_id)
+        ),
+    )
+}
+
 /// The association one `AssociateAddress` call records: which interface the Elastic IP
 /// address binds to, which private address of that interface it is bound to, and the
 /// instance that holds the interface, when one does.
@@ -51,19 +79,24 @@ pub struct ElasticIpAssociationSpec {
 }
 
 impl ComAmazonawsEc2Amazonec2State {
-    /// The `NetworkInterfaceId` of the instance `instance_id`'s PRIMARY network interface —
-    /// the one attached at [`PRIMARY_NETWORK_INTERFACE_DEVICE_INDEX`] — or `None` when this
-    /// store holds no attached interface for it.
+    /// Every network interface the instance `instance_id` currently HOLDS — the ones attached
+    /// to it that have not been detached — ordered by device index, so the primary one (the
+    /// lowest index, [`PRIMARY_NETWORK_INTERFACE_DEVICE_INDEX`]) comes first.
     ///
-    /// "The instance must have exactly one attached network interface"
-    /// (`AssociateAddressRequest$InstanceId`), and that one is the launch's own
-    /// ([`Self::mint_launched_primary_interface`]), so this is what an association named
-    /// with an instance id binds to. Read off the one interface store, through the
-    /// per-instance index [`Self::network_interfaces_by_instance`], so the interface an
-    /// association names is one `DescribeNetworkInterfaces` reports.
-    pub fn primary_network_interface_of_instance(&self, instance_id: &str) -> Option<&NetworkInterface> {
-        let held = self.network_interfaces_by_instance.get(instance_id)?;
-        held.iter()
+    /// The ONE reading of "which interfaces does this instance have", so the operations that
+    /// resolve an instance to the interface they act on and the ones that are refused because
+    /// an instance has MORE THAN ONE cannot disagree about the set. Read off the one interface
+    /// store, through the per-instance index [`Self::network_interfaces_by_instance`], so every
+    /// interface it answers is one `DescribeNetworkInterfaces` reports.
+    pub fn attached_network_interfaces_of_instance(
+        &self,
+        instance_id: &str,
+    ) -> Vec<&NetworkInterface> {
+        let Some(held) = self.network_interfaces_by_instance.get(instance_id) else {
+            return Vec::new();
+        };
+        let mut attached: Vec<&NetworkInterface> = held
+            .iter()
             .filter_map(|network_interface_id| self.network_interfaces.get(network_interface_id))
             .filter(|interface| {
                 interface
@@ -71,13 +104,31 @@ impl ComAmazonawsEc2Amazonec2State {
                     .as_ref()
                     .is_some_and(|attachment| !attachment_is_detached(attachment))
             })
-            .min_by_key(|interface| {
-                interface
-                    .attachment
-                    .as_ref()
-                    .and_then(|attachment| attachment.device_index)
-                    .unwrap_or(i32::MAX)
-            })
+            .collect();
+        attached.sort_by_key(|interface| {
+            interface
+                .attachment
+                .as_ref()
+                .and_then(|attachment| attachment.device_index)
+                .unwrap_or(i32::MAX)
+        });
+        attached
+    }
+
+    /// The `NetworkInterfaceId` of the instance `instance_id`'s PRIMARY network interface —
+    /// the one attached at [`PRIMARY_NETWORK_INTERFACE_DEVICE_INDEX`] — or `None` when this
+    /// store holds no attached interface for it.
+    ///
+    /// "The instance must have exactly one attached network interface"
+    /// (`AssociateAddressRequest$InstanceId`), and that one is the launch's own
+    /// ([`Self::mint_launched_primary_interface`]), so this is what an association named
+    /// with an instance id binds to. The first of the interfaces the instance holds
+    /// ([`Self::attached_network_interfaces_of_instance`]), so the interface an association
+    /// names is one `DescribeNetworkInterfaces` reports.
+    pub fn primary_network_interface_of_instance(&self, instance_id: &str) -> Option<&NetworkInterface> {
+        self.attached_network_interfaces_of_instance(instance_id)
+            .into_iter()
+            .next()
     }
 
     /// The private IPv4 addresses the interface `network_interface_id` holds, primary first.

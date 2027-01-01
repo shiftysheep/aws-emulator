@@ -154,20 +154,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // The secret this plane's page cursors are authenticated under, taken off its own
+        // store before the broker's is locked: the key is `Copy`, so nothing of that guard is
+        // held while the retained messages are read.
+        let token_key = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| {
+                ListRetainedMessagesErrorModeled::InternalFailureException(
+                    InternalFailureException::new("An unexpected error has occurred."),
+                )
+            })?
+            .lock()
+            .page_token_key;
         let state = crate::state::broker(&*self.engine).ok_or_else(|| {
             ListRetainedMessagesErrorModeled::InternalFailureException(
                 InternalFailureException::new("An unexpected error has occurred."),
             )
         })?;
 
-        // `nextToken` is this service's own offset into the ordered retained topics, so
-        // a token that is not one is an invalid request rather than an empty page, stated
-        // in this listing's own sentence for a token it did not issue
-        // (`crate::state::UNKNOWN_NEXT_TOKEN`), which carries nothing of the caller's
-        // opaque cursor.
+        // `nextToken` is this listing's own opaque cursor into the ordered retained topics
+        // (`crate::state::page_cursors`), so a value it did not issue names no position and
+        // is an invalid request rather than some other page, stated in this listing's own
+        // sentence for a token it did not issue (`crate::state::UNKNOWN_NEXT_TOKEN`), which
+        // carries nothing of the caller's opaque cursor.
         let offset = match input.next_token.as_deref() {
             None => 0usize,
-            Some(token) => token.parse::<usize>().map_err(|_| {
+            Some(token) => crate::state::issued_page_position(
+                &token_key,
+                crate::state::RETAINED_MESSAGE_LISTING,
+                crate::state::WHOLE_COLLECTION,
+                token,
+            )
+            .ok_or_else(|| {
                 ListRetainedMessagesErrorModeled::InvalidRequestException(
                     InvalidRequestException::new(crate::state::UNKNOWN_NEXT_TOKEN),
                 )
@@ -205,10 +222,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
         drop(guard);
 
-        // The token is the offset the NEXT page starts at, and is absent once this page
+        // The token names the position the NEXT page starts at, and is absent once this page
         // reached the end of the store — which is what tells a paginating caller to stop.
         let consumed = offset.saturating_add(page.len());
-        let next_token = (consumed < total).then(|| consumed.to_string());
+        let next_token = (consumed < total).then(|| {
+            crate::state::issued_page_token(
+                &token_key,
+                crate::state::RETAINED_MESSAGE_LISTING,
+                crate::state::WHOLE_COLLECTION,
+                consumed,
+            )
+        });
 
         Ok(ListRetainedMessagesOutput {
             retained_topics: Some(page),

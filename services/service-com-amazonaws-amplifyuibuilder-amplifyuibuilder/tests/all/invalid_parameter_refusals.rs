@@ -14,11 +14,16 @@
 //! the framework's validating walk before any handler runs, and a rule only a handler can
 //! check are the same refusal to a caller.
 //!
-//! The rows span the ways a value can fail a bound the model declares — too long, too
-//! short, absent, below a range, above a range, outside a pattern — across the operations
-//! and members that carry one, and are checked against the refusals this service's own
-//! handlers answer with the same exception. Each bound is also exercised ON its published
-//! limit, so a row's refusal is about the bound and not about the member.
+//! The rows span the ways a value can fail a requirement this endpoint APPLIES — a
+//! `@required` member left out, a value outside a declared `@pattern`, a value outside the
+//! value set an enumerated type the URI binds declares — across the operations and members
+//! that carry one, and are checked against the refusals this service's own handlers answer
+//! with the same exception. Each is also exercised on a value that SATISFIES it, so a row's
+//! refusal is about the requirement and not about the member.
+//!
+//! A value merely outside a declared `@length` or `@range` is NOT such a requirement on this
+//! endpoint: it is admitted and served (`unapplied_value_bounds.rs` holds that rule), so the
+//! published limits below appear only as values that must be accepted.
 
 use std::sync::Arc;
 
@@ -51,6 +56,10 @@ const NAME_MAX_LENGTH: usize = 255;
 /// `@range(min: 1, max: 100)` (`smithy_query(query="shape",shape="ListEntityLimit")`).
 const MAX_RESULTS_MIN: i64 = 1;
 const MAX_RESULTS_MAX: i64 = 100;
+
+/// The one value `TokenProviders` declares, the enumerated type `RefreshToken` binds to its
+/// `provider` path label (`smithy_query(query="shape",shape="TokenProviders")`).
+const TOKEN_PROVIDER: &str = "figma";
 
 /// The published maximum length of `AppId`, the shape `StartCodegenJob$appId` targets, and
 /// the expression it publishes.
@@ -157,22 +166,14 @@ struct BoundCase {
     requirement: String,
 }
 
-/// The length requirements a refusal states, over the bound the model publishes.
-fn at_least_long(min: usize) -> String {
-    format!("Member must have length greater than or equal to {min}")
+/// The requirement a refusal states for a member the request left out.
+fn not_null() -> String {
+    "Member must not be null".to_string()
 }
 
-fn at_most_long(max: usize) -> String {
-    format!("Member must have length less than or equal to {max}")
-}
-
-/// The range requirements, over the bound the model publishes.
-fn at_least(min: i64) -> String {
-    format!("Member must have value greater than or equal to {min}")
-}
-
-fn at_most(max: i64) -> String {
-    format!("Member must have value less than or equal to {max}")
+/// The requirement a refusal states for a value outside an enumerated type's value set.
+fn one_of(values: &[&str]) -> String {
+    format!("Member must satisfy enum value set: [{}]", values.join(", "))
 }
 
 /// The create payloads carrying only the members each create data shape requires:
@@ -230,44 +231,11 @@ fn upper_initial_name(letter: &str, length: usize) -> String {
     }
 }
 
-/// Every way an input value can fail a rule the model declares, over the operations and
-/// members that declare one.
+/// Every way an input value can fail a requirement this endpoint applies, over the
+/// operations and members that declare one.
 fn bound_cases() -> Vec<BoundCase> {
     let components = collection_uri(APP_ID, ENVIRONMENT, "components");
     vec![
-        BoundCase {
-            label: "a component name one longer than @length max",
-            method: "POST",
-            uri: components.clone(),
-            payload: Some(component_data(
-                json!("n".repeat(NAME_MAX_LENGTH + 1)),
-                json!("View"),
-            )),
-            path: "componentToCreate.name",
-            requirement: at_most_long(NAME_MAX_LENGTH),
-        },
-        BoundCase {
-            label: "a component name one shorter than @length min",
-            method: "POST",
-            uri: components.clone(),
-            payload: Some(component_data(
-                json!("n".repeat(NAME_MIN_LENGTH - 1)),
-                json!("View"),
-            )),
-            path: "componentToCreate.name",
-            requirement: at_least_long(NAME_MIN_LENGTH),
-        },
-        BoundCase {
-            label: "a component type one longer than @length max",
-            method: "POST",
-            uri: components.clone(),
-            payload: Some(component_data(
-                json!("Typed"),
-                json!("T".repeat(NAME_MAX_LENGTH + 1)),
-            )),
-            path: "componentToCreate.componentType",
-            requirement: at_most_long(NAME_MAX_LENGTH),
-        },
         BoundCase {
             label: "a component create missing the required name",
             method: "POST",
@@ -280,39 +248,44 @@ fn bound_cases() -> Vec<BoundCase> {
                 "bindingProperties": {},
             })),
             path: "componentToCreate.name",
-            requirement: "Member must not be null".to_string(),
+            requirement: not_null(),
         },
         BoundCase {
-            label: "a form name one longer than @length max",
+            label: "a component create missing a required collection member",
             method: "POST",
-            uri: collection_uri(APP_ID, ENVIRONMENT, "forms"),
-            payload: Some(form_data(&"f".repeat(NAME_MAX_LENGTH + 1))),
-            path: "formToCreate.name",
-            requirement: at_most_long(NAME_MAX_LENGTH),
+            uri: components.clone(),
+            payload: Some(json!({
+                "name": "Typed",
+                "componentType": "View",
+                "properties": {},
+                "variants": [],
+                "overrides": {},
+            })),
+            path: "componentToCreate.bindingProperties",
+            requirement: not_null(),
         },
         BoundCase {
-            label: "a theme name one shorter than @length min",
+            label: "a theme create missing the required values",
             method: "POST",
             uri: collection_uri(APP_ID, ENVIRONMENT, "themes"),
-            payload: Some(theme_data(&"t".repeat(NAME_MIN_LENGTH - 1))),
-            path: "themeToCreate.name",
-            requirement: at_least_long(NAME_MIN_LENGTH),
+            payload: Some(json!({"name": "Theme"})),
+            path: "themeToCreate.values",
+            requirement: not_null(),
         },
         BoundCase {
-            label: "a maxResults one below @range min",
-            method: "GET",
-            uri: format!("{components}?maxResults={}", MAX_RESULTS_MIN - 1),
-            payload: None,
-            path: "maxResults",
-            requirement: at_least(MAX_RESULTS_MIN),
-        },
-        BoundCase {
-            label: "a maxResults one above @range max",
-            method: "GET",
-            uri: format!("{components}?maxResults={}", MAX_RESULTS_MAX + 1),
-            payload: None,
-            path: "maxResults",
-            requirement: at_most(MAX_RESULTS_MAX),
+            label: "a form create missing the required data type",
+            method: "POST",
+            uri: collection_uri(APP_ID, ENVIRONMENT, "forms"),
+            payload: Some(json!({
+                "name": "Form",
+                "formActionType": "create",
+                "fields": {},
+                "style": {},
+                "sectionalElements": {},
+                "schemaVersion": "1.0",
+            })),
+            path: "formToCreate.dataType",
+            requirement: not_null(),
         },
         BoundCase {
             label: "an appId outside the @pattern AppId declares",
@@ -325,16 +298,12 @@ fn bound_cases() -> Vec<BoundCase> {
             ),
         },
         BoundCase {
-            label: "an appId one longer than the @length max AppId declares",
+            label: "a provider outside the value set the enum the URI binds declares",
             method: "POST",
-            uri: collection_uri(
-                &format!("d{}", "a".repeat(APP_ID_MAX_LENGTH)),
-                ENVIRONMENT,
-                "codegen-jobs",
-            ),
-            payload: Some(codegen_job_data()),
-            path: "appId",
-            requirement: at_most_long(APP_ID_MAX_LENGTH),
+            uri: "/tokens/sketch/refresh".to_string(),
+            payload: Some(json!({"token": "figd_token"})),
+            path: "provider",
+            requirement: one_of(&[TOKEN_PROVIDER]),
         },
     ]
 }
@@ -533,15 +502,19 @@ async fn a_handler_found_invalid_value_is_answered_in_the_same_form() {
         ),
     ];
 
-    // The framework-found refusal every row is compared against.
+    // The framework-found refusal every row is compared against: a `@required` member the
+    // payload leaves out, a class the framework's own walk finds before any handler runs.
     let boundary_found = call(
         &router,
         "POST",
         &components,
-        Some(component_data(
-            json!("n".repeat(NAME_MAX_LENGTH + 1)),
-            json!("View"),
-        )),
+        Some(json!({
+            "componentType": "View",
+            "properties": {},
+            "variants": [],
+            "overrides": {},
+            "bindingProperties": {},
+        })),
     )
     .await;
 
@@ -644,8 +617,8 @@ fn names_outside_the_component_initial_rule() -> Vec<(&'static str, String)> {
 /// or its length. `ComponentName`, `FormName` and `ThemeName` each carry
 /// `@length(min: 1, max: 255)` and no `@pattern`
 /// (`smithy_query(query="shape",shape="ComponentName,FormName,ThemeName")`), so both
-/// published bounds are rows here and the lengths outside them are the refusals
-/// `bound_cases` above holds.
+/// published bounds are rows here, while a length OUTSIDE them is admitted by this endpoint
+/// rather than refused (`unapplied_value_bounds.rs`).
 fn names_every_kind_accepts() -> Vec<(&'static str, String)> {
     vec![
         ("an upper-case initial", "PostCreateForm".to_string()),

@@ -193,7 +193,8 @@ fn mapping_integration(
 }
 
 /// What the method response carries when the integration response that maps the answer
-/// declares no response template at all.
+/// declares NO TRANSFORMATION of it for this call — no response template, none keying this
+/// call's content type, or an empty one ([`response_body`]).
 #[derive(Debug)]
 enum Untemplated {
     /// Nothing: a `MOCK` answers no body where no template renders one.
@@ -227,6 +228,9 @@ fn rendered(
         });
     };
     let mut headers = mapped_response_headers(method, selected, status, &call.inputs, answer);
+    // Whether a template of this integration response could be rendered for this call at all:
+    // a map with an entry in it. WHICH entry this call selects, and whether that entry declares
+    // a transformation at all, is [`response_body`]'s to say.
     let templated = selected
         .response_templates
         .as_ref()
@@ -269,8 +273,7 @@ fn rendered(
             },
             ..call.inputs.clone()
         };
-        let (body, overrides) =
-            response_body(selected, call, &inputs).map_err(|template| {
+        let transformed = response_body(selected, call, &inputs).map_err(|template| {
                 // WHAT about the template could not be rendered is this emulator's own
                 // diagnostic, so it is traced rather than reported to the caller, whose log
                 // carries API Gateway's own sentence for the class.
@@ -286,8 +289,21 @@ fn rendered(
                     reason: super::UNABLE_TO_TRANSFORM_RESPONSE.to_string(),
                 }
             })?;
-        stated.absorb(overrides);
-        Some(body)
+        match transformed {
+            Some((body, overrides)) => {
+                stated.absorb(overrides);
+                Some(body)
+            }
+            // NO TRANSFORMATION is declared for this call — the integration response keys no
+            // template this call selects, or the one it selects is EMPTY, which transforms
+            // nothing ([`response_body`]). What the caller is served is then what an
+            // integration response declaring no template serves: the answer passed through,
+            // and no body at all where there is no backend answer to pass (a `MOCK`).
+            None => match untemplated {
+                Untemplated::Nothing => Some(Vec::new()),
+                Untemplated::TheAnswer => None,
+            },
+        }
     } else {
         None
     };

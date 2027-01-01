@@ -333,7 +333,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &input.model_id,
                     crate::state::BASE_MODEL_RESOURCES,
                 );
-                let message = Some(refusal.message(&input.model_id));
+                let message = Some(refusal.message_on(Self::NAME, &input.model_id));
                 return Err(if refusal.missing_resource() {
                     CreateProvisionedModelThroughputErrorModeled::ResourceNotFoundException(
                         ResourceNotFoundException { message },

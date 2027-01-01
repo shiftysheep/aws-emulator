@@ -56,6 +56,12 @@ const DRY_RUN_CODE: &str = "DryRunOperation";
 /// The sentence EC2 answers an entry that names no position with — fixed text.
 const WITHOUT_A_DEVICE_INDEX: &str = "Each network interface requires a device index.";
 
+/// The sentence EC2 answers two entries that ask for ONE combination of device index and
+/// network card index with — fixed text carrying neither index, so every row below expects the
+/// very same sentence whichever position and card the two entries shared.
+const SHARING_A_POSITION: &str = "Each network interface requires a unique combination of \
+                                  device index and network card index.";
+
 /// The sentence EC2 answers a set with no interface at the primary position with.
 const WITHOUT_A_PRIMARY: &str = "When specifying network interfaces, you must include a device \
                                  at index 0.";
@@ -242,6 +248,26 @@ async fn one_position_per_network_card_is_the_whole_conflict() {
             false,
         ),
         (
+            "two interfaces at position 1 of card 2",
+            vec![
+                interface(1, "DeviceIndex", "1"),
+                interface(1, "NetworkCardIndex", "2"),
+                interface(2, "DeviceIndex", "1"),
+                interface(2, "NetworkCardIndex", "2"),
+            ],
+            false,
+        ),
+        (
+            "two interfaces at position 0 of card 1",
+            vec![
+                interface(1, "DeviceIndex", "0"),
+                interface(1, "NetworkCardIndex", "1"),
+                interface(2, "DeviceIndex", "0"),
+                interface(2, "NetworkCardIndex", "1"),
+            ],
+            false,
+        ),
+        (
             "two interfaces at position 0, each on a card of its own",
             vec![
                 interface(1, "DeviceIndex", "0"),
@@ -315,10 +341,9 @@ async fn one_position_per_network_card_is_the_whole_conflict() {
                 "case {case:?}: expected InvalidParameterValue, got {code:?} in {body}"
             );
             let message = error_message(&body);
-            assert!(
-                message.contains("for parameter deviceIndex is invalid")
-                    && message.contains("device index of its own"),
-                "case {case:?}: expected the conflicting-position sentence, got {message:?}"
+            assert_eq!(
+                message, SHARING_A_POSITION,
+                "case {case:?}: expected {SHARING_A_POSITION:?}, got {message:?}"
             );
             let held = instance_count(&router).await;
             assert_eq!(

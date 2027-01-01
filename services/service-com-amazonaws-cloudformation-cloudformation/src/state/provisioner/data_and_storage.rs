@@ -1141,6 +1141,15 @@ pub(super) async fn describe_metric_stream(
 /// query-compatible channel.
 pub(super) const DASHBOARD_NOT_FOUND: &str = "ResourceNotFound";
 
+/// The call this type's provider makes to put a dashboard's body, as Amazon CloudWatch's own
+/// model names it.
+///
+/// Stated with the refused call ([`put_dashboard_body`]) because it is what says that THIS
+/// type's provider made it: the name its own SDK client reports the service under, and the
+/// shape of the diagnostic its exception carries, are that provider's own and are recorded
+/// against this operation ([`crate::state::provisioning::SDK_PROVIDER_SHAPES`]).
+pub(in crate::state) const PUT_DASHBOARD: &str = "PutDashboard";
+
 /// Create the dashboard an `AWS::CloudWatch::Dashboard` declares.
 ///
 /// The type's properties are `PutDashboard`'s own members, spelled identically:
@@ -1205,6 +1214,10 @@ pub(super) async fn put_dashboard(
 /// `Tags` is carried through as the caller put it on `properties`: the whole tag set on the
 /// CREATE ([`put_dashboard`]), and the declaration's own list on an update, where CloudWatch
 /// ignores it — an update's tag change travels in [`retag_dashboard`].
+///
+/// The call NAMES the operation it makes ([`PUT_DASHBOARD`]), which is what says this type's
+/// provider made it: a body CloudWatch refuses is reported in the diagnostic that provider's
+/// own SDK client words, which differs from the one the rest of that service's providers do.
 pub(super) async fn put_dashboard_body(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -1219,12 +1232,13 @@ pub(super) async fn put_dashboard_body(
     if let Some(tags) = properties.get("Tags") {
         request.insert("Tags".to_string(), tags.clone());
     }
-    call_query_compatible_json_rpc(
+    call_query_compatible_json_rpc_named(
         ctx,
         CLOUDWATCH_SIGNING_NAME,
         region,
         AWS_JSON_1_0,
-        &format!("{CLOUDWATCH_TARGET_PREFIX}.PutDashboard"),
+        &format!("{CLOUDWATCH_TARGET_PREFIX}.{PUT_DASHBOARD}"),
+        PUT_DASHBOARD,
         &Value::Object(request),
     )
     .await?;

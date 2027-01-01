@@ -1044,6 +1044,48 @@ pub fn refusing_violations_with_mapped_echoes_and_leaves<O: Operation>(
     (echoed, lists, leaves)
 }
 
+/// [`refusing_violations_with_mapped_echoes_and_leaves`], over as many member POSITIONS as the
+/// SERVICE states and keeping ONE COMPOSITE's rendering up to the ceiling it states, rather
+/// than taking either from this module's own [`MAX_RECORDED_LEAVES`] and
+/// [`MAX_RESTORED_ECHO`].
+///
+/// The two knobs [`refusing_violations_with_mapped_echoes_over`] and
+/// [`refusing_violations_with_declared_echoes_rendering_up_to`] take, on the mode that also
+/// hands back the request's own leaves, and they exist for the same two reasons: a COLLECTION
+/// renders only when every one of its children was walked, and a rendering past the flat byte
+/// bound is not kept at all — so a model that declares a collection longer than the default
+/// count, or one whose elements render past that bound, has refusals whose value could never
+/// be quoted, which is the one thing an AWS constraint message about a collection member
+/// always does. A service whose model declares such a collection states both ceilings from
+/// that collection's declared maxima, so each is a MODEL constant and no response is sized by
+/// the request; past them the framework's own count summary stands, the fail-safe direction.
+///
+/// `max_render` is the ceiling for a composite's rendering AND for one value a clause quotes,
+/// because a rendering no clause could carry is not worth holding. Everything else is
+/// [`refusing_violations_with_mapped_echoes_and_leaves`]'s: the same single read of the
+/// request, the same violations, the same lists on the same condition, and the same leaves
+/// under the bounds [`submitted_leaves`] states.
+#[must_use]
+// Inlined: see the note on [`read_of`] — a per-operation copy of a body that only names the
+// operation's schema and input reader is a stack frame per operation and nothing else.
+#[inline(always)]
+pub fn refusing_violations_with_mapped_echoes_and_leaves_rendering_up_to<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    max_positions: usize,
+    max_render: usize,
+) -> RefusingWithLeaves {
+    let (refusing, leaves) = refusing_and_leaves_of_input(
+        protocol,
+        req,
+        O::INPUT_SCHEMA,
+        Echoes::MappedRenderingsRenderingUpTo(max_positions, max_render),
+        read_input::<O::Input>,
+    );
+    let (echoed, lists) = echoed_with_collections(refusing);
+    (echoed, lists, leaves)
+}
+
 /// [`refusing_violations_with_mapped_echoes`], with the renderings the service states for a
 /// STRUCTURE ([`PrintedStructures`]) and for an INSTANT ([`InstantRendering`]) inside the value
 /// a clause quotes.
@@ -1632,6 +1674,24 @@ pub(crate) enum Echoes {
     /// states ([`refusing_violations_with_mapped_echoes_quoting_up_to`]) instead of
     /// [`MAX_RESTORED_ECHO`].
     MappedRenderingsQuotingUpTo(usize),
+    /// As [`Self::MappedRenderingsOver`], keeping ONE COMPOSITE's rendering — and with it one
+    /// value a clause quotes — up to the ceiling the SERVICE states
+    /// ([`refusing_violations_with_mapped_echoes_and_leaves_rendering_up_to`]) instead of
+    /// [`MAX_RESTORED_ECHO`].
+    MappedRenderingsRenderingUpTo(usize, usize),
+    /// [`Self::MappedRenderingsQuotingUpTo`], with a STRUCTURE rendered over every member its
+    /// shape DECLARES — in declaration order, one the request left unset as [`UNSET_MEMBER`] —
+    /// rather than over the members the request set, reading the members of a structure reached
+    /// as a struct MEMBER or a map VALUE off the shape schemas it carries
+    /// ([`StructureForm::MembersDeclaredBy`]).
+    ///
+    /// For a service whose clause quotes a COLLECTION of structures: the two renderings are
+    /// printed by different AWS layers ([`StructureForm`] states which), and a service that
+    /// quotes a collection whichever kind it is needs the collection's ELEMENTS printed the way
+    /// the layer its recordings show prints them. Everything else is
+    /// [`Self::MappedRenderingsQuotingUpTo`]'s: the same collecting walk, the same violations,
+    /// the same lists on the same condition, the same position count and the same leaf ceiling.
+    DeclaredMappedRenderingsQuotingUpTo(usize, DeclaringShapes),
     /// As [`Self::MappedRenderings`], with the renderings the service states for a STRUCTURE
     /// and for an INSTANT ([`refusing_violations_with_mapped_echoes_printing`]).
     MappedRenderingsPrinting(PrintedStructures, InstantRendering),
@@ -4246,6 +4306,93 @@ fn renderings_in(
     };
     let _ = walk.write_struct(schema, input);
     walk.renderings
+}
+
+/// One MAP member of a request, as [`submitted_map_members`] read it.
+#[derive(Debug, Clone)]
+pub struct SubmittedMapMember {
+    /// The member path the validating walk names this map by — the one a clause about it is
+    /// stated at, with a map entry spelled `<key>.member` and a list element
+    /// `<position>.member`, so a map declared on a nested structure carries the whole path
+    /// it sits under.
+    pub member: String,
+    /// The keys the request held there, in the order the built value wrote them.
+    pub keys: Vec<String>,
+    /// How a clause quoting this map states it — `{<key>=<value>, …}` in key order — or
+    /// `None` for a map the walk could not render whole (an entry whose value has no text
+    /// rendering, or a rendering past the ceiling the caller stated), which leaves such a
+    /// clause stating no value at all.
+    pub rendering: Option<String>,
+}
+
+/// Every MAP position of `input` this walk reaches, paired with the keys the request held
+/// there and the rendering a clause quoting that map states.
+///
+/// THE reading a service's own key check is made from: a map's KEY is the one constrained
+/// value no walk ahead of a handler reports — the validating walk treats it as a path
+/// SEGMENT rather than as a constrained leaf, and codegen captures a collection member's
+/// element constraints for its VALUES only — so a key outside the set its shape declares
+/// reaches the handler, and the handler has to read the keys themselves to refuse it
+/// (`crate::validation_message::map_key_requirements_refusal` words that refusal).
+///
+/// The SIBLING of [`submitted_leaves`] and [`submitted_renderings`], over the SAME walk and
+/// so the same path spelling: the position of a map is the member path the validating walk
+/// would report a clause about that map at.
+///
+/// A structure inside the value renders over every member its SHAPE declares, in declaration
+/// order, with one the request left unset as [`UNSET_MEMBER`] — the form the validation layer
+/// in front of an AWS service prints one in — reading the members of a structure reached as a
+/// map VALUE or a struct MEMBER off `shapes`, the one position a member schema cannot answer
+/// for itself ([`DeclaringShapes`]).
+///
+/// `max_positions` is how many member positions the walk may visit and record and
+/// `max_render` the largest single value it keeps — a leaf's own text and a composite's whole
+/// rendering alike — both stated by the caller from its own model's declared maxima, so
+/// neither the memory nor the text this produces is sized by the request.
+#[must_use]
+pub fn submitted_map_members(
+    input: &dyn SerializableStruct,
+    schema: &Schema,
+    shapes: DeclaringShapes,
+    max_positions: usize,
+    max_render: usize,
+) -> Vec<SubmittedMapMember> {
+    let mut walk = SubmittedValues {
+        renders: true,
+        keys: true,
+        max_positions: Some(max_positions),
+        max_value: Some(max_render),
+        max_echo: Some(max_render),
+        max_render: Some(max_render),
+        structures: StructureForm::MembersDeclaredBy(shapes),
+        maps: MapForm::Entries,
+        // A MAP is the only position this reading looks up, so a leaf's and a structure's
+        // own rendering is held for the composite above it and recorded nowhere.
+        positions: RecordedPositions::CollectionsOnly,
+        ..SubmittedValues::default()
+    };
+    let _ = walk.write_struct(schema, input);
+    let rendered: HashMap<&str, Option<&str>> = walk
+        .renderings
+        .iter()
+        .map(|(position, rendering)| (position.as_str(), rendering.as_deref()))
+        .collect();
+    let mut members: Vec<SubmittedMapMember> = Vec::new();
+    for (position, key) in &walk.map_keys {
+        match members.iter_mut().find(|map| map.member == *position) {
+            Some(map) => map.keys.push(key.clone()),
+            None => members.push(SubmittedMapMember {
+                member: position.clone(),
+                keys: vec![key.clone()],
+                rendering: rendered
+                    .get(position.as_str())
+                    .copied()
+                    .flatten()
+                    .map(str::to_string),
+            }),
+        }
+    }
+    members
 }
 
 /// One child of an open composite: the member name it reported under (absent for a

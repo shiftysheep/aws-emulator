@@ -208,16 +208,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is `None` for such an entry, and otherwise the catalog's own word, never the
         // request's text, so only a documented option can reach an instance.
         //
-        // An instance the batch names more than once is moved ONCE, by the first entry that
-        // names it: one instance gets one answer however many times a batch names it, and
-        // applying a repeat would report a move from a state no caller ever saw.
+        // "The credit option for CPU usage of the instance"
+        // (`InstanceCreditSpecificationRequest`): one entry names one instance, so a batch
+        // that names an instance TWICE asks for that instance's option to be assigned twice in
+        // one call — two entries that could even ask for different options, with no defined
+        // winner. The request is refused rather than collapsed, the way every other batch of
+        // this crate refuses an id it is handed twice, and nothing is applied.
         let mut requested: Vec<(String, Option<&'static str>)> = Vec::new();
         let mut named: ::std::collections::BTreeSet<&str> = ::std::collections::BTreeSet::new();
         for specification in &input.instance_credit_specifications {
             let cpu_credits =
                 cpu_credits_value(specification.cpu_credits.as_deref().unwrap_or_default());
             if !named.insert(specification.instance_id.as_str()) {
-                continue;
+                return Err(Scaffolded::invalid_parameter_value(format!(
+                    "Invalid value '{}' for instanceId. It is named more than once in this \
+                     request",
+                    specification.instance_id
+                )));
             }
             requested.push((specification.instance_id.clone(), cpu_credits));
         }

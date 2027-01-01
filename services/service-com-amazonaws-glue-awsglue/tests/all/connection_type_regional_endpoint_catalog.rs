@@ -530,7 +530,7 @@ async fn the_oauth2_members_a_connectors_row_records_are_published_for_it() {
     );
     assert_eq!(
         oauth2["Prompt"].get("DefaultValue").and_then(Value::as_str),
-        Some("login"),
+        Some("consent"),
         "case SNAPCHATADS: expected what the authorization server prompts the user for, got {}",
         oauth2["Prompt"]
     );

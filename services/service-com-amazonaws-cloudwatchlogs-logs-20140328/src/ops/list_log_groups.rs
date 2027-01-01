@@ -223,53 +223,30 @@ fn filters_of(input: &ListLogGroupsInput) -> ::serde_json::Value {
     })
 }
 
-/// Whether one tag value satisfies one term of a `TagFilter`'s `values` list.
-///
-/// The member documents the whole syntax: "Use `*` for wildcard matching. For example,
-/// `prod*` matches values that start with `prod`. Use `!` as a prefix for negation. For
-/// example, `!prod` matches values that are not `prod`. Exact matching and negation are
-/// case-sensitive. Wildcard matching is case-insensitive."
-///
-/// The negation prefixes are stripped in a LOOP, never by recursing. The member's own
-/// modelled `@pattern` (`^!?\*?([\p{L}\p{Z}\p{N}_.:/=+\-@]*)\*?$`) already bounds a term
-/// to ONE `!` and a wildcard at either end, and that member keeps its boundary
-/// validation — only `logGroupNamePattern` carries `skip_validation` — so a longer run is
-/// refused before this runs. The loop keeps the cost of a request-derived string one
-/// iteration per character even so, rather than one stack frame.
-fn tag_value_matches(value: &str, term: &str) -> bool {
-    let mut term = term;
-    let mut negated = false;
-    while let Some(rest) = term.strip_prefix('!') {
-        negated = !negated;
-        term = rest;
-    }
-    let matches = if term.contains('*') {
-        // "Wildcard matching is case-insensitive", so both sides are folded before the one
-        // shared reading of the `*` wildcard answers the wildcard question.
-        crate::state::wildcard_matches(&value.to_lowercase(), &term.to_lowercase())
-    } else {
-        value == term
-    };
-    matches != negated
-}
-
 /// Whether one log group's tags satisfy one `TagFilter`.
 ///
 /// From `TagFilter$values`: "If you specify a filter that contains more than one value
 /// for a key, the response returns log groups that match any of the specified values for
 /// that key"; "If you don't specify values, the response returns all log groups that are
 /// tagged with that key, with any or no value."
+///
+/// The terms themselves are read where every surface of this service reads a tag filter
+/// ([`crate::state::tag_selection`]) — "Use `*` for wildcard matching … Use `!` as a prefix for
+/// negation … Exact matching and negation are case-sensitive. Wildcard matching is
+/// case-insensitive" — so this member and the tag filter a Logs Insights `SOURCE` command writes
+/// cannot select different log groups. The member's own modelled `@pattern`
+/// (`^!?\*?([\p{L}\p{Z}\p{N}_.:/=+\-@]*)\*?$`) already bounds a term to ONE `!` and a wildcard at
+/// either end, and that member keeps its boundary validation — only `logGroupNamePattern` carries
+/// `skip_validation` — so a longer run is refused before this runs.
 fn group_matches_tag_filter(
     tags: &::std::collections::BTreeMap<String, String>,
     filter: &TagFilter,
 ) -> bool {
-    let Some(value) = tags.get(&filter.key) else {
-        return false;
-    };
-    match filter.values.as_deref() {
-        None | Some([]) => true,
-        Some(terms) => terms.iter().any(|term| tag_value_matches(value, term)),
-    }
+    crate::state::tag_selection::tags_match(
+        tags,
+        &filter.key,
+        filter.values.as_deref().unwrap_or_default(),
+    )
 }
 
 /// The `ListLogGroups` operation.

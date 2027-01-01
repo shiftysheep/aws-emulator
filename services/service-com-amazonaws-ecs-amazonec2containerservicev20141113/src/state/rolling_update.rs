@@ -249,6 +249,29 @@ pub fn retirement_step(
 }
 
 impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
+    /// Whether `task` is one the rollout of its service is REPLACING, so the protection that
+    /// keeps it running is what holds that rollout up.
+    ///
+    /// A service converges on ONE deployment, and the tasks it placed for an earlier one are the
+    /// tasks that deployment retires ([`Self::awaiting_cleared_capacity`] reads the same pair):
+    /// a task whose `startedBy` is not the service's current deployment is on its way out of the
+    /// service, and while it is PROTECTED the scheduler may not take it
+    /// ([`Self::stop_unprotected_service_tasks`]) — so the rollout waits on that one task.
+    ///
+    /// A standalone task belongs to no service and blocks nothing, and a task that has reached
+    /// `STOPPED` is already gone from the set the rollout is replacing.
+    pub fn task_blocks_a_deployment(&self, task: &TaskRecord) -> bool {
+        let Some(service_name) = task.service_name.as_deref() else {
+            return false;
+        };
+        task.is_active()
+            && self.services.values().any(|service| {
+                service.cluster_name == task.cluster_name
+                    && service.name == service_name
+                    && task.started_by.as_deref() != Some(service.deployment_id.as_str())
+            })
+    }
+
     /// The earliest instant at which a rolling update's next step falls due, or `None` when
     /// none is owed.
     ///

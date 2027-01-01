@@ -219,17 +219,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let mut state = state.lock();
 
-        // The buyer's credentials sign this call, so the customer being registered is
-        // the caller's own account: the one canonical account this emulator vends.
-        let customer = ::engine::emulator_account_id().to_string();
+        // WHO this call registers, and the customer form that names that buyer, are the
+        // service's one reading of a signed metering call
+        // ([`crate::service::signing_buyer`]).
+        let buyer = crate::service::signing_buyer::SigningBuyer::of_this_call();
         let nonce = input.nonce.clone().unwrap_or_default();
         let key = (input.product_code.clone(), input.public_key_version, nonce);
 
         // Whether this is the INITIAL call for this running software instance, which is
         // what the store answers: the registration key carries the `Nonce`, the member that
         // scopes a registration "to a specific running software instance", so a key this
-        // store already holds is a call from an instance that already registered.
-        let stored = state.registrations.get(&key).cloned();
+        // store already holds is a call from an instance that already registered. Every
+        // component of that key is a value the request carries, so the entry counts as this
+        // caller's registration only where it was made FOR the buyer signing now
+        // ([`crate::state::Registration::minted_for`]) — the checks a later call skips and
+        // the token it reads back are that buyer's registration, not whoever names its key.
+        let stored = state
+            .registrations
+            .get(&key)
+            .filter(|registration| registration.minted_for(buyer.account_id(), &key))
+            .cloned();
 
         // Then WHERE the caller is metering from, judged only on that initial call:
         // `PlatformNotSupportedException` is this operation's modelled refusal for a platform
@@ -284,7 +293,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // sign this call, so the caller is named by its account id.
         let not_entitled = state.entitlement_refusal_at(
             &input.product_code,
-            crate::state::CustomerIdentity::new(None, Some(&customer)),
+            buyer.identity(),
             crate::state::now_epoch_secs(),
         );
 
@@ -304,7 +313,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         &key.0,
                         key.1,
                         &key.2,
-                        &customer,
+                        buyer.account_id(),
                         crate::state::epoch_secs(registered_at),
                     ),
                     public_key_rotation_timestamp: rotation_timestamp,

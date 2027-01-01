@@ -335,6 +335,12 @@ async fn requested_fleet(
                 "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId",
                 created.clone(),
             ));
+            // "You must specify a value, otherwise the request fails"
+            // (`FleetLaunchTemplateSpecification$Version`).
+            params.push(c(
+                "LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version",
+                "$Default",
+            ));
             template_id = Some(created);
         }
     }
@@ -506,6 +512,10 @@ async fn a_modification_moves_the_fleet_to_the_capacity_the_new_target_calls_for
             params.push(p(
                 "LaunchTemplateConfig.1.LaunchTemplateSpecification.LaunchTemplateId",
                 template_id,
+            ));
+            params.push(p(
+                "LaunchTemplateConfig.1.LaunchTemplateSpecification.Version",
+                "$Default",
             ));
             params.push(p(
                 "LaunchTemplateConfig.1.Overrides.1.InstanceType",

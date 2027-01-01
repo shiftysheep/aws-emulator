@@ -172,10 +172,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(record) = store.connections.get(&input.connection_arn) else {
             return Err(GetConnectionErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    // The service's fixed sentence for an ARN that resolves to no
-                    // connection, stated once in `state` — the ARN is not echoed into
-                    // it. See `state::CONNECTION_NOT_FOUND_MESSAGE`.
-                    message: Some(crate::state::CONNECTION_NOT_FOUND_MESSAGE.to_string()),
+                    // The service's sentence for an ARN that resolves to no connection,
+                    // stated once in `state` and naming the ARN the request supplied. See
+                    // `state::connection_not_found_message`.
+                    message: Some(crate::state::connection_not_found_message(
+                        &input.connection_arn,
+                    )),
                 },
             )
             .into());

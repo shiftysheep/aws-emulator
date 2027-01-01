@@ -24,10 +24,17 @@
 //! An environment is created WITHOUT an environment role and is given one afterwards, which
 //! is what `AssociateEnvironmentRole` is for (smithy_query
 //! operation="AssociateEnvironmentRole"), so the role is part of the stored record and
-//! [`Environment::associate_role`] is the one place it is written. Giving an environment a
-//! role it does not already hold CHANGES it, and a change to an environment is deployed the
-//! same asynchronous way its creation is: the environment leaves its settled status for
-//! `UPDATING` with an UPDATE deployment of its own, and the same settle moves it back.
+//! [`Environment::associate_role`] / [`Environment::disassociate_role`] are the one place it
+//! is written. Giving an environment a role it does not already hold CHANGES it, and so does
+//! taking that role away; a change to an environment is deployed the same asynchronous way
+//! its creation is: the environment leaves its settled status for `UPDATING` with an UPDATE
+//! deployment of its own, and the same settle moves it on again.
+//!
+//! WHICH status an environment settles in is decided by the environment role it holds
+//! ([`Environment::settled_status`]): an environment that holds one is usable and settles
+//! `ACTIVE`, and one that holds none cannot act on the account it is placed in and settles
+//! `DISABLED` — so the environment of a blueprint that takes no role on its create is
+//! `DISABLED` until a role is associated, and `DISABLED` again once one is taken away.
 
 use super::{date_time, Domain};
 
@@ -36,14 +43,16 @@ use super::{date_time, Domain};
 /// CREATE_FAILED | UPDATE_FAILED | DELETE_FAILED | VALIDATION_FAILED | SUSPENDED | DISABLED |
 /// EXPIRED | DELETED | INACCESSIBLE).
 ///
-/// `CREATING` is the status an environment is accepted in, `ACTIVE` the one it settles in,
-/// and `UPDATING` the one a change applied to a settled environment puts it back into while
-/// that change is deployed. Every other member reports a deletion or a failure of an
-/// environment; nothing in this emulator puts a stored environment in any of them, so none is
-/// named here.
+/// `CREATING` is the status an environment is accepted in and `UPDATING` the one a change
+/// applied to a settled environment puts it back into while that change is deployed. It
+/// settles in `ACTIVE` while it holds an environment role and in `DISABLED` while it holds
+/// none ([`Environment::settled_status`]). Every other member reports a deletion or a failure
+/// of an environment; nothing in this emulator puts a stored environment in any of them, so
+/// none is named here.
 pub const ENVIRONMENT_STATUS_CREATING: &str = "CREATING";
 pub const ENVIRONMENT_STATUS_ACTIVE: &str = "ACTIVE";
 pub const ENVIRONMENT_STATUS_UPDATING: &str = "UPDATING";
+pub const ENVIRONMENT_STATUS_DISABLED: &str = "DISABLED";
 
 /// The `DeploymentType` of the deployment a create starts, the one a change to a settled
 /// environment starts, and the `DeploymentStatus` members either deployment passes through
@@ -232,8 +241,8 @@ pub struct Environment {
     /// Which kind of deployment [`Self::deployment_id`] names: one of the
     /// [`DEPLOYMENT_TYPE_CREATE`] / [`DEPLOYMENT_TYPE_UPDATE`] constants.
     pub deployment_type: String,
-    /// One of the [`ENVIRONMENT_STATUS_CREATING`] / [`ENVIRONMENT_STATUS_ACTIVE`] /
-    /// [`ENVIRONMENT_STATUS_UPDATING`] constants.
+    /// One of the [`ENVIRONMENT_STATUS_CREATING`] / [`ENVIRONMENT_STATUS_UPDATING`] /
+    /// [`ENVIRONMENT_STATUS_ACTIVE`] / [`ENVIRONMENT_STATUS_DISABLED`] constants.
     pub status: String,
     /// When the status of an environment still being created is due to change. `None` once
     /// it has settled.
@@ -258,12 +267,41 @@ impl Environment {
         date_time(self.updated_at_ms)
     }
 
-    /// Whether this environment has reached its settled status: it is active, so the
-    /// deployment it is reported with — the one that provisioned it, or the one deploying a
+    /// The status this environment SETTLES in as its record now stands.
+    ///
+    /// An environment acts on the account it is placed in THROUGH its environment role, so one
+    /// that holds a role is usable and settles [`ENVIRONMENT_STATUS_ACTIVE`], while one that
+    /// holds none can host nothing and settles [`ENVIRONMENT_STATUS_DISABLED`] — which is where
+    /// an environment of a blueprint whose create takes no role waits until
+    /// [`Self::associate_role`] supplies one, and where [`Self::disassociate_role`] puts it
+    /// again. The model states only the `EnvironmentStatus` members (smithy_query
+    /// shape="EnvironmentStatus"), so WHICH of them a settling environment lands in is decided
+    /// here, from the one thing that makes an environment usable.
+    #[must_use]
+    pub fn settled_status(&self) -> &'static str {
+        if self.environment_role_arn.is_some() {
+            ENVIRONMENT_STATUS_ACTIVE
+        } else {
+            ENVIRONMENT_STATUS_DISABLED
+        }
+    }
+
+    /// Whether a deployment of this environment is still under way: it is being created, or a
+    /// change made to it since is being deployed, so the clock owes it a settled status.
+    #[must_use]
+    pub fn is_deploying(&self) -> bool {
+        self.status == ENVIRONMENT_STATUS_CREATING || self.status == ENVIRONMENT_STATUS_UPDATING
+    }
+
+    /// Whether this environment has reached its settled status ([`Self::settled_status`]), so
+    /// the deployment it is reported with — the one that provisioned it, or the one deploying a
     /// change made to it since — owes the clock nothing more.
+    ///
+    /// A settled environment that holds no environment role is still one whose deployment
+    /// FINISHED: what it is waiting for is a role, not provisioning.
     #[must_use]
     pub fn is_provisioned(&self) -> bool {
-        self.status == ENVIRONMENT_STATUS_ACTIVE
+        !self.is_deploying()
     }
 
     /// Record `role_arn` as this environment's environment role, and report whether that
@@ -271,24 +309,53 @@ impl Environment {
     ///
     /// Associating the role the environment already holds asks for exactly what is recorded,
     /// so nothing is written and no deployment is started. Associating any other role changes
-    /// the environment, and a change to an environment is DEPLOYED: a settled environment
-    /// leaves `ACTIVE` for [`ENVIRONMENT_STATUS_UPDATING`] with an UPDATE deployment of its
-    /// own under way, and the clock owes it `ACTIVE` again ([`settle_environments`]). An
-    /// environment whose creation has not landed yet is already deploying, so the role it is
-    /// given goes into that deployment rather than starting a second one.
+    /// the environment, and a change to an environment is DEPLOYED
+    /// ([`Self::deploy_change`]): the clock then settles it in the status the role it now
+    /// holds earns ([`settle_environments`]).
     pub fn associate_role(&mut self, role_arn: &str, now: i64, deployment_id: &str) -> bool {
         if self.environment_role_arn.as_deref() == Some(role_arn) {
             return false;
         }
         self.environment_role_arn = Some(role_arn.to_string());
-        self.updated_at_ms = now;
-        if self.is_provisioned() {
-            self.deployment_id = deployment_id.to_string();
-            self.deployment_type = DEPLOYMENT_TYPE_UPDATE.to_string();
-            self.status = ENVIRONMENT_STATUS_UPDATING.to_string();
-            self.status_due_ms = Some(now + ENVIRONMENT_SETTLE_MS);
-        }
+        self.deploy_change(now, deployment_id);
         true
+    }
+
+    /// Take the environment role `role_arn` away from this environment, and report whether
+    /// that CHANGED the stored record.
+    ///
+    /// The call names the role it removes, so one naming a role this environment does not hold
+    /// — another role, or none at all — asks for a record that is already as it would leave it:
+    /// nothing is written and no deployment is started, the reading the association of a role
+    /// the environment already holds gets. Removing the role it does hold changes the
+    /// environment and is deployed as the change it is ([`Self::deploy_change`]), after which
+    /// the environment settles `DISABLED`: it holds no role to act through.
+    pub fn disassociate_role(&mut self, role_arn: &str, now: i64, deployment_id: &str) -> bool {
+        if self.environment_role_arn.as_deref() != Some(role_arn) {
+            return false;
+        }
+        self.environment_role_arn = None;
+        self.deploy_change(now, deployment_id);
+        true
+    }
+
+    /// Put this environment under the deployment of a change just made to it.
+    ///
+    /// A change to an environment is DEPLOYED the same asynchronous way its creation is: a
+    /// SETTLED environment leaves the status it settled in for [`ENVIRONMENT_STATUS_UPDATING`]
+    /// with an UPDATE deployment of its own under way, and the clock owes it its settled status
+    /// again ([`settle_environments`]). An environment whose creation has not landed yet is
+    /// already deploying, so the change goes into that deployment rather than starting a second
+    /// one.
+    fn deploy_change(&mut self, now: i64, deployment_id: &str) {
+        self.updated_at_ms = now;
+        if self.is_deploying() {
+            return;
+        }
+        self.deployment_id = deployment_id.to_string();
+        self.deployment_type = DEPLOYMENT_TYPE_UPDATE.to_string();
+        self.status = ENVIRONMENT_STATUS_UPDATING.to_string();
+        self.status_due_ms = Some(now + ENVIRONMENT_SETTLE_MS);
     }
 
     /// The `lastDeployment` every report of this environment carries: the deployment the
@@ -297,7 +364,10 @@ impl Environment {
     ///
     /// DERIVED from the stored record, so the status of the deployment can never go stale
     /// against the status of the environment it deploys: it is in progress exactly while the
-    /// environment has not reached its settled status, and complete exactly when it is active.
+    /// environment is still being deployed, and complete exactly once it has reached the status
+    /// it settles in ([`Self::is_provisioned`]) — whether that is `ACTIVE` or the `DISABLED` a
+    /// role-less environment settles in, since what such an environment waits for is a role and
+    /// not the deployment.
     #[must_use]
     pub fn last_deployment(&self) -> crate::ops::types::Deployment {
         let provisioned = self.is_provisioned();
@@ -409,7 +479,9 @@ impl Environment {
 
 /// Move every environment of `domain` to the status the clock already owes it at `now`: an
 /// environment that was still being created, or whose settled record a change is being
-/// deployed to, is active.
+/// deployed to, reaches the status the environment role it now holds earns it
+/// ([`Environment::settled_status`]) — `ACTIVE` while it holds one, `DISABLED` while it holds
+/// none.
 ///
 /// Writes exactly what was already owed at this instant whether or not anybody called, which
 /// is what lets a reporting operation reach it.
@@ -418,10 +490,8 @@ pub fn settle_environments(domain: &mut Domain, now: i64) {
         let Some(due_at) = environment.status_due_ms.filter(|due| *due <= now) else {
             continue;
         };
-        if environment.status == ENVIRONMENT_STATUS_CREATING
-            || environment.status == ENVIRONMENT_STATUS_UPDATING
-        {
-            environment.status = ENVIRONMENT_STATUS_ACTIVE.to_string();
+        if environment.is_deploying() {
+            environment.status = environment.settled_status().to_string();
             environment.updated_at_ms = due_at;
         }
         environment.status_due_ms = None;

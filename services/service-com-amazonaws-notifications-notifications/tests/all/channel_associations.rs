@@ -619,3 +619,88 @@ async fn an_association_past_the_bound_is_refused_and_a_repeat_at_the_bound_is_n
         "case after a disassociation: the freed slot admits one association, got {response:?}"
     );
 }
+
+/// RULE: a `nextToken` is a fact of the REQUEST, so a token this service never issued is
+/// refused with the modelled `ValidationException` (HTTP 400) and the one fixed sentence
+/// every listing of this service states for a foreign token — which quotes nothing of the
+/// submitted token — BEFORE the `notificationConfigurationArn` it carries is resolved, so
+/// the refusal is the same whether or not that configuration exists.
+#[tokio::test]
+async fn a_foreign_page_token_is_refused_before_the_configuration_is_resolved() {
+    let emulator = Emulator::new();
+    let configuration = emulator.create_channel_host("token-host").await;
+    emulator
+        .associate_channel(CHANNELS[0].1, &configuration)
+        .await;
+
+    // Rows differ in how the token is wrong: not hex at all, hex of the wrong width, a
+    // well-formed 16-byte token carrying a tag this process never minted, and a token at
+    // the modelled `NextToken` length floor. Every row satisfies that shape
+    // (`@length(1..4096)`, `@pattern("^[\w+-/=]+$")`), so the refusal comes from the
+    // handler rather than from the boundary validator.
+    let forged = [
+        ("not hex at all", "notatoken"),
+        ("hex of the wrong width", "00ff00ff"),
+        (
+            "a well-formed token carrying a tag this process never minted",
+            "0123456789abcdef0000000000000001",
+        ),
+        ("one character, the modelled length floor", "A"),
+        ("the punctuation the pattern admits", "a+b/c="),
+    ];
+
+    for (case, token) in forged {
+        for (addressed, arn) in [
+            ("a configuration this account holds", configuration.as_str()),
+            ("an arn no configuration is stored under", UNMINTED_CONFIGURATION_ARN),
+        ] {
+            let (status, refused) = emulator
+                .list_channels_raw(
+                    &encode_path_label(arn),
+                    &format!("nextToken={}", encode_path_label(token)),
+                )
+                .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?} against {addressed}: expected the modelled 400, got {status} {refused:?}"
+            );
+            assert!(
+                error_code(&refused).contains("ValidationException"),
+                "case {case:?} against {addressed}: that refusal is a ValidationException, got {refused:?}"
+            );
+            assert_eq!(
+                refused["message"].as_str(),
+                Some("Invalid nextToken"),
+                "case {case:?} against {addressed}: expected the fixed sentence, got {refused:?}"
+            );
+            assert!(
+                !refused["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains(token),
+                "case {case:?} against {addressed}: the refusal quotes nothing of the token, got {refused:?}"
+            );
+        }
+    }
+
+    // A token this listing DID issue still resumes it, so the refusal is about the token
+    // being foreign and not about the member being read at all.
+    for index in 1..=2 {
+        emulator
+            .associate_channel(&generated_channel(index), &configuration)
+            .await;
+    }
+    let (status, first) = emulator.list_channels_raw(&configuration, "maxResults=1").await;
+    assert_eq!(status, 200, "the first page answers 200, got {first:?}");
+    let issued = first["nextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a page with more behind it carries a token, got {first:?}"))
+        .to_string();
+    let (status, second) = emulator
+        .list_channels_raw(&configuration, &format!("maxResults=1&nextToken={issued}"))
+        .await;
+    assert_eq!(
+        status, 200,
+        "a token this listing issued resumes it, got {status} {second:?}"
+    );
+}

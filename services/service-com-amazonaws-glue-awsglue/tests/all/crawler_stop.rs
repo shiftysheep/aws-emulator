@@ -22,7 +22,6 @@
 //! harness, and the objects the crawl reads are staged through Amazon S3's own `PutObject`.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_glue_awsglue::state::messages;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::crawler_runs::{
@@ -109,14 +108,8 @@ async fn a_crawl_under_way_is_stopped_and_comes_back_to_ready() {
     );
     assert_eq!(
         error_message(&body),
-        "Crawler is stopping.",
-        "the refusal states the run state the stop found the crawler in, got {:?}",
-        error_message(&body)
-    );
-    assert_eq!(
-        error_message(&body),
-        messages::CRAWLER_STOPPING,
-        "the crate states the one sentence, got {:?}",
+        format!("Crawler with name {name} is stopping"),
+        "the refusal names the crawler and the run state the stop found it in, got {:?}",
         error_message(&body)
     );
 
@@ -165,13 +158,12 @@ async fn a_crawl_under_way_is_stopped_and_comes_back_to_ready() {
 /// A crawler with no crawl under way, and a name no crawler has, each earn their own modelled
 /// class.
 ///
-/// The refusal of a crawler with no crawl to stop states the RUN STATE it found and carries
-/// NO part of the request: the crawler's name is nowhere in it. The rows differ along why
-/// there is no crawl to stop (a crawler nothing ever started, one whose crawl has already
-/// finished) and along the FORM the name takes (lower case with hyphens, capitals, dots and
-/// digits), so a sentence built from the request's name would read differently in every row
-/// and this one does not; three names no crawler in the account has follow, for the sibling
-/// class, whose sentence DOES carry the requested name.
+/// The refusal of a crawler with no crawl to stop NAMES the crawler the request addressed and
+/// then the run state the stop found it in. The rows differ along why there is no crawl to
+/// stop (a crawler nothing ever started, one whose crawl has already finished) and along the
+/// FORM the name takes (lower case with hyphens, capitals, dots and digits), so each row's
+/// sentence carries its own name; three names no crawler in the account has follow, for the
+/// sibling class, whose sentence carries the requested name the same way.
 #[tokio::test]
 async fn a_crawler_with_no_crawl_under_way_has_none_to_stop() {
     let (router, engine) = emulator_with_s3();
@@ -215,9 +207,10 @@ async fn a_crawler_with_no_crawl_under_way_has_none_to_stop() {
             error_code(&body)
         );
         // The WORDING, written out here rather than read from the crate, so the sentence
-        // itself is what the row holds the service to: fixed text stating the run state the
-        // stop found, with the requested name nowhere in it.
-        let expected = "Crawler is not running.";
+        // itself is what the row holds the service to: the crawler the request addressed, by
+        // the name it was sent under, then the run state the stop found it in, and no
+        // terminal period.
+        let expected = format!("Crawler with name {name} is not running");
         assert_eq!(
             error_message(&body),
             expected,
@@ -225,14 +218,8 @@ async fn a_crawler_with_no_crawl_under_way_has_none_to_stop() {
             error_message(&body)
         );
         assert!(
-            !error_message(&body).contains(name),
-            "case {case:?}: the sentence carries no part of the request, got {:?}",
-            error_message(&body)
-        );
-        assert_eq!(
-            error_message(&body),
-            messages::CRAWLER_NOT_RUNNING,
-            "case {case:?}: the crate states the one sentence, got {:?}",
+            error_message(&body).contains(name),
+            "case {case:?}: the sentence names the crawler asked for, got {:?}",
             error_message(&body)
         );
     }

@@ -456,8 +456,12 @@ async fn a_minimum_above_its_own_maximum_names_the_unit_the_pair_counts() {
         refused(
             "a worker minimum above its maximum",
             json!({"MinWorkers": 5, "MaxWorkers": 1}),
-            "The minimum number of workers you specify must be less than, or equal to, the \
-             maximum.",
+            "MinWorkers must be less than or equal to MaxWorkers.",
+        ),
+        refused(
+            "a worker minimum one above its maximum",
+            json!({"MinWorkers": 2, "MaxWorkers": 1}),
+            "MinWorkers must be less than or equal to MaxWorkers.",
         ),
         accepted(
             "a minimum equal to its maximum",

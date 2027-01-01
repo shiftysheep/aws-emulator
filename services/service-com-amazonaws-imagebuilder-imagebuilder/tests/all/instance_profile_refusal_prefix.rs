@@ -11,18 +11,16 @@
 //! The rule under test: a well-formed `instanceProfileName` the account holds no IAM instance
 //! profile under is refused HTTP 400 `InvalidParameterValueException`
 //! (`smithy_query(query="shape",shape="InvalidParameterValueException")`: a client error,
-//! `@httpError` 400) stating `Invalid parameter value for <member>: `
+//! `@httpError` 400) stating `The value supplied for parameter '<member>' is not valid. `
 //! followed by the
 //! requirement that value had to satisfy — with `<member>` the input member the value arrived
 //! in and the submitted name withheld, whichever operation carried the member. A value a
 //! MODELLED constraint, a document the request carried or an opaque token does not admit is a
-//! value this service refuses too, and that class is recorded in the OTHER rendering — the
-//! `The value supplied for parameter '<member>' is not valid. <requirement>` sentence — with its
-//! own requirement after it — so WHICH rendering a refusal carries, and the requirement it
-//! states, both follow the CLASS that established it rather than the member, the operation or
-//! the service. A requirement
+//! value this service refuses too, and it is stated in that SAME sentence — with its
+//! own requirement after it — so what the CLASS that established a refusal contributes is the
+//! requirement alone, and not the words it is stated in, which are the service's. A requirement
 //! about the ACCOUNT, that it already hold the IAM instance profile the value names, and a
-//! requirement of the REQUEST are two classes, two requirements and two renderings.
+//! requirement of the REQUEST are two classes and two requirements in one sentence.
 //!
 //! The rows span what the rule generalises over: which operation carried the value (the
 //! create that mints a configuration and the update that replaces one), the form of the name
@@ -61,7 +59,7 @@ const UPDATED_CONFIGURATION: &str = "prefix-probe-config";
 
 /// What a row expects of the answer.
 enum Expected {
-    /// Refused as a profile this account holds none of: the colon rendering naming
+    /// Refused as a profile this account holds none of: the parameter-value sentence naming
     /// `member`, with the absent-profile requirement.
     AbsentProfile { member: &'static str },
     /// Refused as a value a constraint does not admit: the parameter-value sentence, naming
@@ -79,7 +77,7 @@ impl Expected {
     fn message(&self) -> Option<String> {
         match self {
             Self::AbsentProfile { member } => {
-                Some(absent_profile_rendering(member, ABSENT_PROFILE_REQUIREMENT))
+                Some(parameter_value_sentence(member, ABSENT_PROFILE_REQUIREMENT))
             }
             Self::Constraint {
                 member,
@@ -90,17 +88,10 @@ impl Expected {
     }
 }
 
-/// The rendering a value refused for a requirement about the ACCOUNT — that it already hold the
-/// IAM instance profile the value names — is stated in: the member named BARE, then the
-/// requirement its value had to satisfy, introduced by a colon. Spelled out here rather than
-/// taken from the crate, so a reworded refusal fails.
-fn absent_profile_rendering(member: &str, requirement: &str) -> String {
-    format!("Invalid parameter value for {member}: {requirement}")
-}
-
-/// The rendering a value this service refuses for a requirement of the REQUEST is stated in:
-/// the
+/// The one sentence this service states a refused parameter value in, whichever class
+/// established the refusal: the
 /// member the value arrived in, quoted, then the requirement that value had to satisfy.
+/// Spelled out here rather than taken from the crate, so a reworded refusal fails.
 fn parameter_value_sentence(member: &str, requirement: &str) -> String {
     format!("The value supplied for parameter '{member}' is not valid. {requirement}")
 }
@@ -214,8 +205,8 @@ fn rows() -> Vec<Row> {
     }
 
     // The SAME member, refused for its modelled `@pattern` instead of by the lookup: that
-    // class states its own requirement in the sentence rendering a requirement of the REQUEST is
-    // recorded in, so both the rendering and the requirement follow the class.
+    // class states its own requirement in the same sentence, so the class contributes the
+    // requirement and not the words around it.
     rows.push(create_row(
         "a profile name the member's own pattern does not admit",
         90,
@@ -417,8 +408,8 @@ async fn a_client_recovers_the_refused_member_from_the_absent_profile_refusal() 
 
     // The reading a client does of this refusal class: the member sits between the fixed
     // opening and the separator that introduces the requirement.
-    const OPENING: &str = "Invalid parameter value for ";
-    const SEPARATOR: &str = ": ";
+    const OPENING: &str = "The value supplied for parameter '";
+    const SEPARATOR: &str = "' is not valid. ";
 
     for (index, profile) in [
         ABSENT_PROFILE.to_string(),

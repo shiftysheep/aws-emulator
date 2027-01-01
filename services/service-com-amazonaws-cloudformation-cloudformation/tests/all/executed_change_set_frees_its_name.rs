@@ -8,10 +8,12 @@
 //! stack holds that record no longer: no read of the stack's plans reports it
 //! (`ListChangeSets` does not list it) and the next deployment may plan under the name it
 //! deployed under. That same execution RETIRES the stack's change sets, so the name no longer
-//! addresses the record either: a request naming it beside its stack is answered the modelled
-//! `ChangeSetNotFound`. The RECORD itself stays, addressed by its own ARN: it reports the
+//! addresses the record for a READ either: a request naming it beside its stack is answered the
+//! modelled `ChangeSetNotFound`. The RECORD itself stays, addressed by its own ARN: it reports the
 //! execution it carried out, which is what keeps `ExecuteChangeSet` and `DescribeChangeSet`
-//! for that ARN answered on that execution rather than as a change set that never existed.
+//! for that ARN answered on that execution rather than as a change set that never existed — and
+//! an EXECUTION naming the retired name is answered on it too
+//! (`executed_plan_answers_a_later_execution.rs`).
 //! Every plan the stack has still to
 //! carry out is held, whatever state it is in — one being computed, one ready to execute, one
 //! being applied right now, one another execution superseded, one whose creation left no plan
@@ -237,27 +239,31 @@ async fn an_execution_frees_the_name_it_deployed_under_for_the_next_plan() {
 
         // The stack holds that plan no longer: it lists no change set at all, and the name the
         // plan deployed under addresses no change set of the stack — the execution retired it,
-        // so a read and an execution naming it are both the modelled not-found.
+        // so a READ naming it is the modelled not-found, while an EXECUTION naming it is
+        // answered on the execution that was carried out: the one thing nobody may do with the
+        // plan the stack took is execute it again.
         let not_found = format!("ChangeSet [{change_set}] does not exist");
-        for (operation, answered) in [
+        let (code, body) = describe_change_set(&router, change_set, Some(&stack)).await;
+        assert_eq!(
+            (code, refusal(&body)),
+            (404, ("ChangeSetNotFound".to_string(), not_found.clone())),
+            "case {case:?}: expected DescribeChangeSet naming the retired name to be answered \
+             {not_found:?}, got {code} {body}"
+        );
+        let refused = format!(
+            "ChangeSet [{arn}] cannot be executed in its current execution status of [{}]",
+            execution_status::EXECUTE_COMPLETE
+        );
+        let (code, body) = execute_change_set(&router, change_set, Some(&stack)).await;
+        assert_eq!(
+            (code, refusal(&body)),
             (
-                "DescribeChangeSet",
-                describe_change_set(&router, change_set, Some(&stack)).await,
+                400,
+                ("InvalidChangeSetStatus".to_string(), refused.clone())
             ),
-            (
-                "ExecuteChangeSet",
-                execute_change_set(&router, change_set, Some(&stack)).await,
-            ),
-        ] {
-            assert_eq!(
-                (answered.0, refusal(&answered.1)),
-                (404, ("ChangeSetNotFound".to_string(), not_found.clone())),
-                "case {case:?}: expected {operation} naming the retired name to be answered \
-                 {not_found:?}, got {} {}",
-                answered.0,
-                answered.1
-            );
-        }
+            "case {case:?}: expected ExecuteChangeSet naming the retired name to be answered \
+             {refused:?}, got {code} {body}"
+        );
         let names = listed(&router, &stack).await;
         assert!(
             names.is_empty(),

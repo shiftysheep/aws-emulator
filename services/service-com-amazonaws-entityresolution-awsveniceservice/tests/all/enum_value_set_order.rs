@@ -13,18 +13,21 @@
 //! error detected: Value '<the value the request carried>' at '<the member path>'
 //! failed to satisfy constraint: Member must satisfy enum value set: [<the values the
 //! enum admits>]` — and the ORDER that value set is listed in is a property of the
-//! ENUM, not of the operation or of the member that carried the value: the service
-//! states the `SOURCE`/`TARGET` set with `TARGET` first, and every other enum in the
-//! order the value set reaches the refusal in. Only the rejected value and the member
-//! path come from the request.
+//! ENUM, not of the operation or of the member that carried the value: this service's
+//! front door holds a type's admissible values in a hash table keyed on each value's own
+//! text and enumerates the TABLE, so the set is listed in ascending bucket index and two
+//! values sharing a bucket are listed with the later-declared one first. Only the
+//! rejected value and the member path come from the request.
 //!
 //! Each table row differs along what the rule generalises over rather than repeating
 //! one recorded request: the enum (four of them, of two, three and two values), the
 //! operation the member belongs to, the depth of the member (a top-level member, one
 //! inside a structure, one inside a structure inside a LIST), and the rejected value
 //! over the forms a wrong value takes — an invented name, the right value in the wrong
-//! case, and the name of a value another enum of this service admits. The recorded
-//! request (`CreateIdNamespace` with `type` outside `IdNamespaceType`) is one row.
+//! case, and the name of a value another enum of this service admits. The two recorded
+//! requests (`CreateIdNamespace` with `type` outside `IdNamespaceType`, and with
+//! `idMappingWorkflowProperties[].ruleBasedProperties.attributeMatchingModel` outside
+//! `AttributeMatchingModel`) are two of these rows.
 
 use std::collections::BTreeSet;
 
@@ -40,14 +43,22 @@ use crate::schema_mapping_workflow_lifecycle::{
 /// (`smithy_query(query="shape",shape="IdNamespaceType")`).
 const SOURCE_TARGET_SET: &[&str] = &["TARGET", "SOURCE"];
 
-/// The value sets this service states in the order they reach the refusal, which is the
-/// order the MODEL declares that enum's members in, each taken from the model:
+/// The order this service states the `ONE_TO_ONE`/`MANY_TO_MANY` value set in. RECORDED
+/// from AWS on a `CreateIdNamespace` whose `idMappingWorkflowProperties[].
+/// ruleBasedProperties.attributeMatchingModel` is outside `AttributeMatchingModel`,
+/// whose value set the model declares `ONE_TO_ONE, MANY_TO_MANY`
+/// (`smithy_query(query="shape",shape="AttributeMatchingModel")`).
+const ATTRIBUTE_MATCHING_MODEL_SET: &[&str] = &["MANY_TO_MANY", "ONE_TO_ONE"];
+
+/// The two sets no recording of this service covers, listed in the order the same walk
+/// those two recordings show puts their values in — ascending bucket index of each
+/// value's own string hash — rather than the order the model declares them in:
 /// `ResolutionType` (`smithy_query(query="shape",shape="ResolutionType")` →
-/// `RULE_MATCHING, ML_MATCHING, PROVIDER`), `AttributeMatchingModel` (`ONE_TO_ONE,
-/// MANY_TO_MANY`) and `IdMappingType` (`PROVIDER, RULE_BASED`).
-const RESOLUTION_TYPE_SET: &[&str] = &["RULE_MATCHING", "ML_MATCHING", "PROVIDER"];
-const ATTRIBUTE_MATCHING_MODEL_SET: &[&str] = &["ONE_TO_ONE", "MANY_TO_MANY"];
-const ID_MAPPING_TYPE_SET: &[&str] = &["PROVIDER", "RULE_BASED"];
+/// `RULE_MATCHING, ML_MATCHING, PROVIDER`) and `IdMappingType` (`PROVIDER,
+/// RULE_BASED`). They are here because the order is a property of the TYPE, so one rule
+/// states every type of this service's model and not only the two that were recorded.
+const RESOLUTION_TYPE_SET: &[&str] = &["RULE_MATCHING", "PROVIDER", "ML_MATCHING"];
+const ID_MAPPING_TYPE_SET: &[&str] = &["RULE_BASED", "PROVIDER"];
 
 /// The schema mapping the workflow rows reference.
 const SCHEMA_NAME: &str = "people-enum";
@@ -70,6 +81,24 @@ struct EnumCase {
 /// A `CreateIdNamespace` body whose `type` is `value`.
 fn id_namespace(name: &str, value: &str) -> Value {
     json!({ "idNamespaceName": name, "type": value })
+}
+
+/// A `CreateIdNamespace` body whose ONE id-mapping-workflow property's
+/// `ruleBasedProperties.attributeMatchingModel` is `value`: the same
+/// `AttributeMatchingModel` enum `CreateMatchingWorkflow` carries, reached through a
+/// structure inside a structure inside a LIST, in another operation.
+fn id_namespace_matching_model(name: &str, value: &str) -> Value {
+    json!({
+        "idNamespaceName": name,
+        "type": "SOURCE",
+        "idMappingWorkflowProperties": [{
+            "idMappingType": "RULE_BASED",
+            "ruleBasedProperties": {
+                "rules": [{ "ruleName": "by email", "matchingKeys": ["email"] }],
+                "attributeMatchingModel": value,
+            },
+        }],
+    })
 }
 
 /// A `CreateIdMappingWorkflow` body whose ONE input source's `type` is `value` — the
@@ -189,6 +218,16 @@ fn enum_cases() -> Vec<EnumCase> {
             path: "/matchingworkflows".to_string(),
             body: matching_workflow("wf-model", "RULE_MATCHING", Some("ONE_TO_MANY")),
             member_path: "resolutionTechniques.ruleBasedProperties.attributeMatchingModel",
+            value: "ONE_TO_MANY",
+            stated_set: ATTRIBUTE_MATCHING_MODEL_SET,
+        },
+        EnumCase {
+            case: "CreateIdNamespace attributeMatchingModel, the SAME enum under a list",
+            method: "POST",
+            path: "/idnamespaces".to_string(),
+            body: id_namespace_matching_model("ns-model", "ONE_TO_MANY"),
+            member_path: "idMappingWorkflowProperties.1.member.ruleBasedProperties.\
+                          attributeMatchingModel",
             value: "ONE_TO_MANY",
             stated_set: ATTRIBUTE_MATCHING_MODEL_SET,
         },

@@ -186,13 +186,12 @@ pub struct CreateBillingView<Eng> {
 /// Refuse a `sourceViews` entry that names no stored billing view, in the
 /// modeled `ResourceNotFoundException` shape (HTTP 404) this operation declares
 /// for "the specified ARN in the request doesn't exist" — the one wording every
-/// operation resolving a billing-view ARN shares
-/// ([`crate::state::billing_view_not_found`]).
+/// operation resolving a billing-view ARN shares, over the ARN that resolved to
+/// nothing ([`crate::state::unresolved_billing_view_arn`]).
 fn source_view_not_found(arn: &str) -> CreateBillingViewError {
-    CreateBillingViewErrorModeled::ResourceNotFoundException(crate::state::billing_view_not_found(
-        arn,
-        "sourceViews",
-    ))
+    CreateBillingViewErrorModeled::ResourceNotFoundException(
+        crate::state::unresolved_billing_view_arn(arn),
+    )
     .into()
 }
 

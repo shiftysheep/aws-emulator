@@ -4,11 +4,12 @@
 //! HTTP.
 //!
 //! RULE under test: `isInherited` on a definition a reader reports for an
-//! entity's component is true exactly when the component type the component
-//! instantiates — or a component type that type extends — declares that
-//! property, whether or not the component's own record also declares one for it;
-//! and the definition reported carries the inherited value of every member the
-//! component's declaration left alone. The same rule decides a component's
+//! entity's component is true exactly when a component type the type the
+//! component instantiates EXTENDS declares that property — whether or not the
+//! nearer declaration, the instantiated type's or the component's own, also
+//! declares one for it — and false for a definition the instantiated type
+//! declares itself; the definition reported carries the inherited value of every
+//! member the nearer declaration left alone. The same rule decides a component's
 //! property GROUP flag, and it is the rule `GetComponentType` already applies to
 //! a component type that restates a declaration its `extendsFrom` chain makes,
 //! so both readers of the flag answer one question one way.
@@ -42,8 +43,9 @@ const GAUGE: &str = "com.example.gauge";
 /// carrying only `isTimeSeries`, so a component of it reaches the display name
 /// two declarations away.
 const TUNED: &str = "com.example.tuned";
-/// A component type whose composite component type is a [`GAUGE`], so a
-/// composite component can carry the same refining declaration a component does.
+/// A component type whose composite component types are a [`GAUGE`] and a
+/// [`TUNED`], so a composite component can carry the same refining declaration a
+/// component does, on either side of the flag.
 const HOLDER: &str = "com.example.holder";
 /// A `componentTypeId` this workspace holds no component type under, so a
 /// component of it inherits nothing: the service stores such a component (a
@@ -63,6 +65,9 @@ const GROUP: &str = "Readings";
 const COMPONENT: &str = "Spec";
 /// The composite component the composite row declares under [`COMPONENT`].
 const COMPOSITE: &str = "inner";
+/// A second composite component of [`COMPONENT`], instantiating [`TUNED`], so a
+/// composite component covers the inherited side of the flag too.
+const INHERITING_COMPOSITE: &str = "tunedInner";
 
 /// The display name [`GAUGE`] declares for [`PROPERTY`], which a refining
 /// declaration that leaves it alone has to keep.
@@ -106,7 +111,10 @@ async fn seed(emulator: &Emulator) {
         ),
         (
             HOLDER,
-            json!({"compositeComponentTypes": {COMPOSITE: {"componentTypeId": GAUGE}}}),
+            json!({"compositeComponentTypes": {
+                COMPOSITE: {"componentTypeId": GAUGE},
+                INHERITING_COMPOSITE: {"componentTypeId": TUNED},
+            }}),
         ),
     ];
     for (component_type_id, body) in component_types {
@@ -152,22 +160,25 @@ struct Case {
 fn cases() -> Vec<Case> {
     vec![
         Case {
-            what: "declaresNothingSoTheWholeDefinitionIsTheTypes",
+            what: "declaresNothingSoTheWholeDefinitionIsItsTypesOwn",
             entity_id: "declares-nothing",
             component_type_id: GAUGE,
             declaration: None,
             property_name: PROPERTY,
-            is_inherited: true,
+            is_inherited: false,
             display_name: Some(INHERITED_DISPLAY_NAME),
             is_time_series: false,
             data_type: "DOUBLE",
             default_value: Some(json!({"doubleValue": 1.0})),
         },
         Case {
-            what: "refinesOneFlagAndKeepsEveryOtherInheritedMember",
-            entity_id: "refines-flag",
-            component_type_id: GAUGE,
-            declaration: Some(json!({"dataType": {"type": "DOUBLE"}, "isTimeSeries": true})),
+            // The same component, one component type FURTHER down the chain:
+            // `TUNED` extends `GAUGE`, so the definition reaches the component
+            // through an `extendsFrom` chain and IS inherited.
+            what: "declaresNothingAndTakesADefinitionItsTypeInherits",
+            entity_id: "inherits-nothing-declared",
+            component_type_id: TUNED,
+            declaration: None,
             property_name: PROPERTY,
             is_inherited: true,
             display_name: Some(INHERITED_DISPLAY_NAME),
@@ -176,7 +187,19 @@ fn cases() -> Vec<Case> {
             default_value: Some(json!({"doubleValue": 1.0})),
         },
         Case {
-            what: "refinesTheDisplayNameAndKeepsTheInheritedDefault",
+            what: "refinesOneFlagAndKeepsEveryOtherMemberOfItsTypesDefinition",
+            entity_id: "refines-flag",
+            component_type_id: GAUGE,
+            declaration: Some(json!({"dataType": {"type": "DOUBLE"}, "isTimeSeries": true})),
+            property_name: PROPERTY,
+            is_inherited: false,
+            display_name: Some(INHERITED_DISPLAY_NAME),
+            is_time_series: true,
+            data_type: "DOUBLE",
+            default_value: Some(json!({"doubleValue": 1.0})),
+        },
+        Case {
+            what: "refinesTheDisplayNameAndKeepsTheDeclaredDefault",
             entity_id: "refines-display-name",
             component_type_id: GAUGE,
             declaration: Some(json!({
@@ -184,14 +207,14 @@ fn cases() -> Vec<Case> {
                 "displayName": "Reading (psi)",
             })),
             property_name: PROPERTY,
-            is_inherited: true,
+            is_inherited: false,
             display_name: Some("Reading (psi)"),
             is_time_series: false,
             data_type: "DOUBLE",
             default_value: Some(json!({"doubleValue": 1.0})),
         },
         Case {
-            what: "refinesTheDefaultAndKeepsTheInheritedDisplayName",
+            what: "refinesTheDefaultAndKeepsTheDeclaredDisplayName",
             entity_id: "refines-default",
             component_type_id: GAUGE,
             declaration: Some(json!({
@@ -199,14 +222,14 @@ fn cases() -> Vec<Case> {
                 "defaultValue": {"doubleValue": 7.5},
             })),
             property_name: PROPERTY,
-            is_inherited: true,
+            is_inherited: false,
             display_name: Some(INHERITED_DISPLAY_NAME),
             is_time_series: false,
             data_type: "DOUBLE",
             default_value: Some(json!({"doubleValue": 7.5})),
         },
         Case {
-            what: "restatingEveryMemberStillReachesThePropertyThroughTheType",
+            what: "restatingEveryMemberOfItsTypesOwnDefinitionIsStillNotInheritance",
             entity_id: "restates-everything",
             component_type_id: GAUGE,
             declaration: Some(json!({
@@ -219,7 +242,7 @@ fn cases() -> Vec<Case> {
                 "isStoredExternally": false,
             })),
             property_name: PROPERTY,
-            is_inherited: true,
+            is_inherited: false,
             display_name: Some("Reading (counts)"),
             is_time_series: true,
             data_type: "LONG",
@@ -351,11 +374,11 @@ fn wanted(case: &Case) -> ReportedDefinition<'static> {
 }
 
 /// RULE: `GetEntity` marks a component's property definition inherited exactly
-/// when the component's inheritance chain declares the property — a declaration
-/// the component refines included — and reports the inherited value of every
-/// member that declaration left alone.
+/// when a component type the instantiated type EXTENDS declares the property — a
+/// declaration the component or its own type refines included — and reports the
+/// value of every member that declaration left alone.
 #[tokio::test]
-async fn a_refining_component_declaration_is_still_reached_through_the_type() {
+async fn a_refining_component_declaration_keeps_the_flag_of_the_declaration_it_refines() {
     let emulator = Emulator::new();
     seed(&emulator).await;
 
@@ -371,16 +394,17 @@ async fn a_refining_component_declaration_is_still_reached_through_the_type() {
         );
 
         // The property the component never mentions is the boundary of the
-        // rule's other side: wherever the chain declares one, it is inherited.
-        // A component type this workspace does not hold declares nothing, so
-        // that row has no such property.
+        // rule's other side: it is inherited exactly where the instantiated type
+        // takes it from a type it extends. `GAUGE` declares it itself, and a
+        // component type this workspace does not hold declares nothing, so that
+        // row has no such property at all.
         if case.component_type_id != ABSENT {
             let untouched = &component["properties"][OTHER_PROPERTY]["definition"];
             assert_eq!(
                 untouched["isInherited"].as_bool(),
-                Some(true),
-                "case {:?}: expected the property the component never mentioned to be inherited, \
-                 got {untouched:?}",
+                Some(case.component_type_id == TUNED),
+                "case {:?}: expected the property the component never mentioned to be inherited \
+                 only where its type takes it from a type it extends, got {untouched:?}",
                 case.what
             );
         }
@@ -438,11 +462,12 @@ async fn list_properties_reports_the_same_flag_as_get_entity() {
     }
 }
 
-/// RULE: a COMPOSITE component resolves the flag the same way, since the
-/// definition reaches it through the component type its path's declaration
-/// names.
+/// RULE: a COMPOSITE component resolves the flag the same way a component does,
+/// against the component type its path's declaration names: its own type's
+/// declaration is its own, and one that type takes from a type it extends is
+/// inherited.
 #[tokio::test]
-async fn a_composite_components_refining_declaration_is_inherited_too() {
+async fn a_composite_component_answers_the_flag_against_its_own_component_type() {
     let emulator = Emulator::new();
     seed(&emulator).await;
 
@@ -462,6 +487,11 @@ async fn a_composite_components_refining_declaration_is_inherited_too() {
                         }}},
                         "propertyGroups": {GROUP: {"groupType": "TABULAR"}},
                     },
+                    format!("{COMPONENT}/{INHERITING_COMPOSITE}"): {
+                        "properties": {PROPERTY: {"definition": {
+                            "dataType": {"type": "DOUBLE"},
+                        }}},
+                    },
                 },
             }),
         )
@@ -471,39 +501,47 @@ async fn a_composite_components_refining_declaration_is_inherited_too() {
         "expected 200 from CreateEntity, got {created:?}"
     );
 
-    let listed = emulator
-        .list_properties(
-            WORKSPACE,
-            json!({
-                "entityId": entity_id,
-                "componentPath": format!("{COMPONENT}/{COMPOSITE}"),
-            }),
-        )
-        .await;
-    assert_eq!(
-        listed.status, 200,
-        "expected 200 from ListProperties, got {listed:?}"
-    );
-    let row = listed
-        .member("propertySummaries")
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .find(|row| row["propertyName"] == PROPERTY)
-        .unwrap_or_else(|| panic!("expected a row for {PROPERTY:?}, got {listed:?}"));
-    assert_eq!(
-        reported(&row["definition"]),
-        (
-            Some(true),
-            Some(INHERITED_DISPLAY_NAME),
-            Some(true),
-            Some("DOUBLE"),
-            Some(json!({"doubleValue": 1.0})),
-        ),
-        "expected the composite component's refining declaration to be reported as reached \
-         through its component type, got {row:?}"
-    );
+    // The two sides of the flag, one composite component each: `COMPOSITE`
+    // instantiates the type that DECLARES the property, `INHERITING_COMPOSITE`
+    // one that extends it.
+    let rows: Vec<(&str, bool)> = vec![(COMPOSITE, false), (INHERITING_COMPOSITE, true)];
+    for (composite_name, is_inherited) in rows {
+        let listed = emulator
+            .list_properties(
+                WORKSPACE,
+                json!({
+                    "entityId": entity_id,
+                    "componentPath": format!("{COMPONENT}/{composite_name}"),
+                }),
+            )
+            .await;
+        assert_eq!(
+            listed.status, 200,
+            "case {composite_name:?}: expected 200 from ListProperties, got {listed:?}"
+        );
+        let row = listed
+            .member("propertySummaries")
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|row| row["propertyName"] == PROPERTY)
+            .unwrap_or_else(|| {
+                panic!("case {composite_name:?}: expected a row for {PROPERTY:?}, got {listed:?}")
+            });
+        assert_eq!(
+            reported(&row["definition"]),
+            (
+                Some(is_inherited),
+                Some(INHERITED_DISPLAY_NAME),
+                Some(true),
+                Some("DOUBLE"),
+                Some(json!({"doubleValue": 1.0})),
+            ),
+            "case {composite_name:?}: expected the composite component's refining declaration to \
+             keep the flag of the declaration it refines, got {row:?}"
+        );
+    }
 
     let read = emulator.get_entity(WORKSPACE, entity_id).await;
     assert_eq!(read.status, 200, "expected 200 from GetEntity, got {read:?}");
@@ -516,11 +554,11 @@ async fn a_composite_components_refining_declaration_is_inherited_too() {
             group["propertyNames"].as_array().cloned().unwrap_or_default(),
         ),
         (
-            Some(true),
+            Some(false),
             vec![json!(PROPERTY), json!(OTHER_PROPERTY)],
         ),
-        "expected the composite component's restated group to keep the inherited names and be \
-         reported as reached through its component type, got {group:?}"
+        "expected the composite component's restated group to keep the names its own component \
+         type declares and to be reported as that type's own, got {group:?}"
     );
 }
 
@@ -548,7 +586,9 @@ async fn a_component_and_a_component_type_answer_the_flag_alike() {
     );
 
     // The component that refines the same inherited definition, and restates
-    // the inherited group carrying only its `groupType`.
+    // the inherited group carrying only its `groupType`. It instantiates the
+    // same component type the reader above read, so both answer the flag for one
+    // definition reached one way.
     let entity_id = "parity";
     let created = emulator
         .create_entity(
@@ -557,13 +597,13 @@ async fn a_component_and_a_component_type_answer_the_flag_alike() {
                 "entityId": entity_id,
                 "entityName": entity_id,
                 "components": {COMPONENT: {
-                    "componentTypeId": GAUGE,
+                    "componentTypeId": TUNED,
                     "properties": {PROPERTY: {"definition": {
                         "dataType": {"type": "DOUBLE"},
                         "isTimeSeries": true,
                     }}},
                     "propertyGroups": {GROUP: {"groupType": "TABULAR"}},
-                    "description": "refines what its type declares",
+                    "description": "refines what its type inherits",
                 }},
             }),
         )

@@ -237,16 +237,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // Every scalar member this request names is this service's own to judge: see
         // `GetProfile` for why the refusal is the modelled `ValidationException` and not the
-        // centralized walk's. The bounds on `interfaces` and `approve` — their own and their
-        // element shapes' — stay with that walk, which reports them at the collection member.
+        // centralized walk's. `approve` is judged here too, element by element, because a
+        // constraint one of its elements breaks is reported at that element — the member
+        // joined to the element's own position — which the walk cannot state. The bounds on
+        // `interfaces` stay with that walk; the members inside its elements are judged
+        // below.
         if let Some(refusal) = crate::state::field_refusal(vec![
-            crate::state::PROFILE_IDENTIFIER.violation(&input.profile_identifier),
-            crate::state::EXTENSION_IDENTIFIER.violation(&input.extension_identifier),
-            crate::state::NAME.violation_in(input.name.as_deref()),
-            crate::state::DESCRIPTION.violation_in(input.description.as_deref()),
-            crate::state::CLIENT_TOKEN.violation_in(input.client_token.as_deref()),
-            crate::state::EXECUTION_ROLE.violation_in(input.execution_role.as_deref()),
-            crate::state::VERSION_SELECTOR.violation_in(
+            crate::state::PROFILE_IDENTIFIER.violations(&input.profile_identifier),
+            crate::state::EXTENSION_IDENTIFIER.violations(&input.extension_identifier),
+            crate::state::NAME.violations_in(input.name.as_deref()),
+            crate::state::DESCRIPTION.violations_in(input.description.as_deref()),
+            crate::state::CLIENT_TOKEN.violations_in(input.client_token.as_deref()),
+            crate::state::EXECUTION_ROLE.violations_in(input.execution_role.as_deref()),
+            crate::state::APPROVE.violations_in(input.approve.as_deref()),
+            crate::state::VERSION_SELECTOR.violations_in(
                 input
                     .version_policy
                     .as_ref()
@@ -328,19 +332,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .clone()
             .unwrap_or_else(|| crate::state::extension_name(&extension.id).to_string());
 
-        // The version policy in FORCE for this entry: the one the request states, and none
-        // at all where it states none — `versionPolicy` "Controls which extension version
-        // this entry tracks and how it adopts new releases", so an entry that states none
-        // constrains nothing and tracks the extension's newest release. Stored as the
-        // request gave it, so every later read of the entry reports the policy its release
-        // is selected by.
-        let version_policy = input.version_policy.clone();
-
         // The release the entry's policy selects, and the release it is pinned to when the
         // policy names no selector to re-select from — the same selection an update of the
         // entry's policy makes (`crate::state::selected_release`).
         let (resolved_version, pinned_version) =
-            match crate::state::selected_release(extension, version_policy.as_ref()) {
+            match crate::state::selected_release(extension, input.version_policy.as_ref()) {
                 Ok(selection) => selection,
                 Err(crate::state::PolicyRefusal::Field(refusal)) => {
                     return Err(CreateProfileEntryErrorModeled::ValidationException(refusal).into())
@@ -357,6 +353,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into())
                 }
             };
+
+        // The version policy in FORCE for this entry: the one the request states, and the
+        // service's own default where the request states none — `versionPolicy` "Controls
+        // which extension version this entry tracks and how it adopts new releases", and an
+        // entry is always created under a policy, so one the request left unstated is created
+        // under the default the service applies: automatic updates ("Automatically update to
+        // newer versions that match the versionSelector", `UpdateStrategy$AUTOMATIC`) limited
+        // to the releases that selector names as "eligible"
+        // (`VersionPolicy$versionSelector`), which is the MAJOR of the release the entry
+        // resolved ([`crate::state::major_version_selector`]), so an entry that stated nothing
+        // keeps tracking the newest release of the major it was created against. Stored as the
+        // policy in force, so every later read of the entry reports the policy its release is
+        // selected by.
+        let version_policy = Some(input.version_policy.clone().unwrap_or_else(|| VersionPolicy {
+            update_strategy: Some(crate::state::UPDATE_STRATEGY_AUTOMATIC.to_string()),
+            version_selector: crate::state::major_version_selector(&resolved_version),
+        }));
         let Some(release) = extension.version(&resolved_version) else {
             return Err(CreateProfileEntryErrorModeled::InternalServerException(
                 crate::state::store_unavailable(),

@@ -64,6 +64,14 @@ const ALL_EVENTS_INVALID: &str = "All events were invalid";
 pub(crate) const AUTHENTICATION_FAILED: &str =
     "Authentication failed: Please make sure your API Key is valid.";
 
+/// The whole BODY such a refusal carries at the record-shaped endpoints: the two-member object
+/// the credential layer answers an API-key authentication failure in, carrying the sentence and
+/// the context of the failure, which is null for this class. Written out here, not read from
+/// the crate, so a change of either member name fails this suite.
+fn authentication_failed_body() -> String {
+    json!({"Context": Value::Null, "Message": AUTHENTICATION_FAILED}).to_string()
+}
+
 /// The whole sentence a request addressed to a log group bearer token authentication was
 /// explicitly DISABLED on is refused with: its one variable part is that group's name.
 pub(crate) fn unsupported_for_log_group(log_group: &str) -> String {
@@ -841,10 +849,7 @@ async fn only_an_active_logs_api_key_on_a_bearer_enabled_group_may_ingest() {
         .await;
         assert_eq!(
             (status, answered.as_str()),
-            (
-                403,
-                json!({"message": AUTHENTICATION_FAILED}).to_string().as_str()
-            ),
+            (403, authentication_failed_body().as_str()),
             "case {case:?}: expected the authentication refusal, got {status} with {answered:?}"
         );
         let read_back = stored(&aws, group, stream).await;
@@ -961,7 +966,7 @@ async fn a_superseded_or_expired_secret_authenticates_nothing() {
     .await;
     assert_eq!(
         (status, answered.as_str()),
-        (403, json!({"message": AUTHENTICATION_FAILED}).to_string().as_str()),
+        (403, authentication_failed_body().as_str()),
         "case the superseded secret: got {status} with {answered:?}"
     );
     let (status, answered) = post(
@@ -1002,7 +1007,7 @@ async fn a_superseded_or_expired_secret_authenticates_nothing() {
     .await;
     assert_eq!(
         (status, answered.as_str()),
-        (403, json!({"message": AUTHENTICATION_FAILED}).to_string().as_str()),
+        (403, authentication_failed_body().as_str()),
         "case an expired credential: got {status} with {answered:?}"
     );
     let read_back = stored(&aws, group, stream).await;

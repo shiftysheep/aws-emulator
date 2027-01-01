@@ -155,8 +155,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // AWS takes the authorization decision at the IAM layer, ahead of the service
+        // reading anything ([`crate::service::authorization`]).
+        crate::service::authorization::authorize(&*self.engine, ctx, Self::NAME)
+            .map_err(GetAttributeValuesErrorModeled::AccessDeniedException)?;
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetAttributeValuesErrorModeled::InternalErrorException(
                 InternalErrorException {
@@ -166,6 +171,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let state = state.lock();
+
+        // `@required` screens out an ABSENT member, not an empty one, and the model
+        // constrains neither of this input's required members any further (`smithy_query(
+        // query="shape", shape="GetAttributeValuesRequest")`: both target the plain
+        // `String`), so a request carrying one with NO CONTENT reaches this handler. The
+        // API does not take it: it is refused as a bad input parameter, naming the member
+        // that was empty, BEFORE the catalog selection and the pagination run — a blank
+        // attribute name is a bad parameter rather than an attribute that happens to
+        // publish no values.
+        for (parameter, value) in [
+            (crate::state::SERVICE_CODE_PARAMETER, &input.service_code),
+            (
+                crate::state::ATTRIBUTE_NAME_PARAMETER,
+                &input.attribute_name,
+            ),
+        ] {
+            if value.is_empty() {
+                return Err(GetAttributeValuesErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(crate::state::empty_input_parameter_message(parameter)),
+                    },
+                )
+                .into());
+            }
+        }
 
         // `ServiceCode` and `AttributeName` SELECT the values to return rather than
         // naming a resource this operation resolves, so a pair that selects nothing — a

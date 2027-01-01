@@ -855,11 +855,12 @@ async fn a_versioned_data_source_serves_only_the_calls_its_versioning_is_defined
 /// sentence alone. The shape is the transaction KIND's, not the resolver's: the half that produced
 /// the request object reads the same reasons.
 ///
-/// The rows span what the rule generalises over: the kind of transaction (a read and a write), the
-/// half the request object came from (APPSYNC_JS code and a Velocity mapping template), where in
-/// the transaction the cancelled entry stands (a later entry and the first), and whether the
-/// called service answered a row for it (a refused condition that did, and entries weighed against
-/// none).
+/// The rows span what the rule generalises over: EACH kind of transaction (a read and a write)
+/// through EACH half the request object can come from (APPSYNC_JS code and a Velocity mapping
+/// template), where in the transaction the cancelled entry stands (a later entry and the first),
+/// the code it was cancelled under (a mistyped key and a refused condition, beside the entries
+/// nothing was wrong with), and whether the called service answered a row for it (a refused
+/// condition that did, and entries weighed against none).
 #[tokio::test]
 async fn a_cancelled_transaction_reason_carries_the_members_its_kind_has() {
     let router = emulator();
@@ -880,80 +881,149 @@ async fn a_cancelled_transaction_reason_carries_the_members_its_kind_has() {
     )
     .await;
 
-    // The READ: a key sent with the wrong datatype cancels the whole transaction, and no reason
-    // of one carries an item member — the call answers no item attributes with a cancellation.
-    let read = refused(
-        "a cancelled read, through an APPSYNC_JS resolver",
-        &api,
-        &json!({
-            "query": "query Read($request: String!) { read(request: $request) }",
-            "variables": {"request": json!({
-                "operation": "TransactGetItems",
-                "transactItems": [
-                    {"table": TABLE, "key": {KEY_ATTRIBUTE: {"S": "R-1"}}},
-                    {"table": LEDGER, "key": {KEY_ATTRIBUTE: {"N": "7"}}},
-                ],
-            }).to_string()},
-        }),
-        "read",
-    )
-    .await;
-    assert_reason_members(
-        "a cancelled read, through an APPSYNC_JS resolver",
-        &read.2,
-        2,
-        &["message", "type"],
-    );
+    // The READ a row is driven with: a key sent with the wrong datatype cancels the whole
+    // transaction, so the entry nothing was wrong with is reported too.
+    let cancelled_read = json!({
+        "operation": "TransactGetItems",
+        "transactItems": [
+            {"table": TABLE, "key": {KEY_ATTRIBUTE: {"S": "R-1"}}},
+            {"table": LEDGER, "key": {KEY_ATTRIBUTE: {"N": "7"}}},
+        ],
+    });
+    // The WRITE a row is driven with: its FIRST entry is held to a condition the stored row does
+    // not meet, and the called service answers that row beside the reason.
+    let cancelled_write = json!({
+        "operation": "TransactWriteItems",
+        "transactItems": [
+            {
+                "table": TABLE,
+                "operation": "ConditionCheck",
+                "key": {KEY_ATTRIBUTE: {"S": "R-1"}},
+                "condition": {"expression": "attribute_not_exists(#k)",
+                              "expressionNames": {"#k": KEY_ATTRIBUTE}},
+            },
+            {
+                "table": LEDGER,
+                "operation": "PutItem",
+                "key": {KEY_ATTRIBUTE: {"S": "R-2"}},
+                "attributeValues": {"other": {"S": "red"}},
+            },
+        ],
+    });
 
-    // The WRITE, its request object rendered by a MAPPING TEMPLATE: its reasons carry the item
-    // member — the row where the called service answered one, and an explicit nothing on the entry
-    // nothing was wrong with.
-    let write = refused(
-        "a cancelled write, through a mapping template",
-        &api,
-        &json!({
-            "query": "mutation Settle($request: String!) { settleTemplate(request: $request) }",
-            "variables": {"request": json!({
-                "operation": "TransactWriteItems",
-                "transactItems": [
-                    {
-                        "table": TABLE,
-                        "operation": "ConditionCheck",
-                        "key": {KEY_ATTRIBUTE: {"S": "R-1"}},
-                        "condition": {"expression": "attribute_not_exists(#k)",
-                                      "expressionNames": {"#k": KEY_ATTRIBUTE}},
-                    },
-                    {
-                        "table": LEDGER,
-                        "operation": "PutItem",
-                        "key": {KEY_ATTRIBUTE: {"S": "R-2"}},
-                        "attributeValues": {"other": {"S": "red"}},
-                    },
-                ],
-            }).to_string()},
-        }),
-        "settleTemplate",
-    )
-    .await;
-    assert_reason_members(
-        "a cancelled write, through a mapping template",
-        &write.2,
-        2,
-        &["item", "message", "type"],
-    );
+    // One row per KIND of transaction and per half the request object came from: the reason shape
+    // follows the kind alone, so the read's reasons are two members through either half and the
+    // write's are three through either half.
+    struct Shape<'a> {
+        case: &'a str,
+        /// The field the row is driven through, which is what picks the half: `read` and `settle`
+        /// are written in APPSYNC_JS code, `settleTemplate` in mapping templates.
+        field: &'a str,
+        request: &'a Value,
+        /// Exactly the members every reason of this kind carries.
+        members: &'a [&'a str],
+        /// The code each entry was cancelled under, in the request's own order.
+        codes: &'a [&'a str],
+        /// The row the first entry's condition was weighed against, where this kind reports one
+        /// at all.
+        weighed: Option<Value>,
+    }
+    let rows = [
+        Shape {
+            case: "a cancelled read, through an APPSYNC_JS resolver",
+            field: "read",
+            request: &cancelled_read,
+            members: &["message", "type"],
+            codes: &["None", "ValidationError"],
+            weighed: None,
+        },
+        Shape {
+            case: "a cancelled read, through a mapping template",
+            field: "settleTemplate",
+            request: &cancelled_read,
+            members: &["message", "type"],
+            codes: &["None", "ValidationError"],
+            weighed: None,
+        },
+        Shape {
+            case: "a cancelled write, through an APPSYNC_JS resolver",
+            field: "settle",
+            request: &cancelled_write,
+            members: &["item", "message", "type"],
+            codes: &["ConditionalCheckFailed", "None"],
+            weighed: Some(json!({KEY_ATTRIBUTE: "R-1", "qty": 2})),
+        },
+        Shape {
+            case: "a cancelled write, through a mapping template",
+            field: "settleTemplate",
+            request: &cancelled_write,
+            members: &["item", "message", "type"],
+            codes: &["ConditionalCheckFailed", "None"],
+            weighed: Some(json!({KEY_ATTRIBUTE: "R-1", "qty": 2})),
+        },
+    ];
+    for row in &rows {
+        let Shape {
+            case,
+            field,
+            request,
+            members,
+            codes,
+            weighed,
+        } = row;
+        let query = if *field == "read" {
+            "query Read($request: String!) { read(request: $request) }".to_string()
+        } else {
+            format!("mutation Settle($request: String!) {{ {field}(request: $request) }}")
+        };
+        let carried = refused(
+            case,
+            &api,
+            &json!({
+                "query": query,
+                "variables": {"request": request.to_string()},
+            }),
+            field,
+        )
+        .await;
+        assert_eq!(
+            carried.0, "DynamoDB:TransactionCanceledException",
+            "case {case:?}: expected the class DynamoDB cancels a transaction under, got \
+             {carried:?}"
+        );
+        assert_reason_members(case, &carried.2, codes.len(), members);
+        for (at, code) in codes.iter().enumerate() {
+            assert_eq!(
+                carried.2["cancellationReasons"][at]["type"],
+                json!(code),
+                "case {case:?}: expected reason {at} to state the code its entry was cancelled \
+                 under, got {:?}",
+                carried.2
+            );
+        }
+        if let Some(weighed) = weighed {
+            // The row where the called service answered one, and an explicit nothing on the entry
+            // nothing was wrong with — the member stands on every reason of a write either way.
+            assert_eq!(
+                carried.2["cancellationReasons"][0]["item"],
+                *weighed,
+                "case {case:?}: expected the row the condition was weighed against, got {:?}",
+                carried.2
+            );
+            assert_eq!(
+                carried.2["cancellationReasons"][1]["item"],
+                Value::Null,
+                "case {case:?}: expected an explicit nothing on the entry nothing was wrong with, \
+                 got {:?}",
+                carried.2
+            );
+        }
+    }
+    // And a cancelled transaction of either kind wrote nothing, whichever half asked for it.
     assert_eq!(
-        write.2["cancellationReasons"][0]["item"],
-        json!({KEY_ATTRIBUTE: "R-1", "qty": 2}),
-        "case \"a cancelled write, through a mapping template\": expected the row the condition \
-         was weighed against, got {:?}",
-        write.2
-    );
-    assert_eq!(
-        write.2["cancellationReasons"][1]["item"],
-        Value::Null,
-        "case \"a cancelled write, through a mapping template\": expected an explicit nothing on \
-         the entry nothing was wrong with, got {:?}",
-        write.2
+        held(&router, LEDGER, "R-2").await,
+        None,
+        "case \"a cancelled write\": the put of a cancelled transaction must not have been applied"
     );
 }
 

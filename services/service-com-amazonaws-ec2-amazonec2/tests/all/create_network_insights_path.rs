@@ -1532,7 +1532,10 @@ async fn a_filters_port_range_is_refused_as_the_whole_range() {
         let (router, engine) = super::ec2_query::emulator();
         super::path_endpoint_estate::hold_path_endpoints(&router, &engine, REGION).await;
         let mut call_params = vec![
-            param("ClientToken", &format!("token-{case}")),
+            // Each row builds its own emulator, so one token serves them all — and it is short
+            // enough for the bound this API publishes for an idempotency token
+            // ([`MAX_CLIENT_TOKEN_CHARS`]).
+            param("ClientToken", "token-port-range"),
             param("Source", "eni-0123456789abcdef0"),
             param("Destination", "eni-0fedcba9876543210"),
             param("Protocol", "tcp"),
@@ -1677,7 +1680,9 @@ async fn a_create_that_names_no_destination_is_refused_for_the_missing_destinati
         let (router, engine) = super::ec2_query::emulator();
         super::path_endpoint_estate::hold_path_endpoints(&router, &engine, REGION).await;
         let mut call_params = vec![
-            param("ClientToken", &format!("token-{case}")),
+            // One token for every row, each of which builds its own emulator, inside the
+            // bound this API publishes for an idempotency token ([`MAX_CLIENT_TOKEN_CHARS`]).
+            param("ClientToken", "token-destination"),
             param("Source", "eni-0123456789abcdef0"),
             param("Protocol", "tcp"),
         ];

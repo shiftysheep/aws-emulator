@@ -50,10 +50,18 @@ fn emulator_with_kms() -> MultiServiceRouter {
 
 /// Make one KMS call through the router and answer its HTTP status and parsed body.
 ///
+/// `pub(crate)` because the machine learning transform's own key check is driven through the
+/// same mounted KMS ([`crate::ml_transform_encryption_key`]), so both suites address that
+/// service the one way.
+///
 /// KMS is an awsJson1_1 service whose operations are addressed by the `TrentService`
 /// target prefix; the router routes on the credential scope's service field, which is why
 /// this one header differs from the Glue harness's.
-async fn kms(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
+pub(crate) async fn kms(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
     let authorization = format!(
         "AWS4-HMAC-SHA256 Credential=AKIDGLUETEST/20260101/{REGION}/kms/aws4_request, \
          SignedHeaders=host;x-amz-target, Signature=0000000000000000000000000000000000000000000\
@@ -78,7 +86,11 @@ async fn kms(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16
 }
 
 /// One KMS call that must succeed.
-async fn kms_ok(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
+pub(crate) async fn kms_ok(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> Value {
     let (status, parsed) = kms(router, operation, body).await;
     assert_eq!(
         status, 200,
@@ -88,7 +100,10 @@ async fn kms_ok(router: &MultiServiceRouter, operation: &str, body: &Value) -> V
 }
 
 /// A customer managed key minted through the mounted KMS, as `(KeyId, Arn)`.
-async fn create_key(router: &MultiServiceRouter, description: &str) -> (String, String) {
+pub(crate) async fn create_key(
+    router: &MultiServiceRouter,
+    description: &str,
+) -> (String, String) {
     let created = kms_ok(router, "CreateKey", &json!({ "Description": description })).await;
     let metadata = &created["KeyMetadata"];
     (

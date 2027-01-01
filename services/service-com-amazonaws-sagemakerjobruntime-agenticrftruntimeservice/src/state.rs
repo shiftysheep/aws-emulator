@@ -19,10 +19,15 @@
 //! Each of the last two is ONE transition of the stored trajectory, admitted only
 //! from a status that allows it ([`TrajectoryStatus::admits`]) and refused as a request
 //! the trajectory's current state does not admit when it is not
-//! ([`admit_lifecycle_transition`], worded by [`seal_refusal_message`] and
-//! [`transition_message`]) — a later call repeating the identifier the call that took the
-//! transition was made under included, that identifier being recorded with the transition
-//! rather than keyed on to re-answer it.
+//! ([`admit_lifecycle_call`], worded by [`seal_refusal_message`] and
+//! [`transition_message`]) — except for the RETRY of the very call that took it: each of
+//! the two binds an identifier its caller provides "to ensure the idempotency of the
+//! request", recorded with the transition it was made under, so a later call carrying that
+//! identifier and asking for the effect it already had is answered with the success that
+//! call was answered and writes nothing ([`repeats_recorded_identifier`],
+//! [`LifecycleCall::Replay`]). A call carrying no identifier, carrying another one, or
+//! asking under the recorded one for an effect it did not have asks the trajectory to take
+//! a transition again and is refused.
 //! A
 //! captured turn is no precondition of marking a rollout FAILED: a rollout that failed
 //! before it issued any inference call is the normal case of it, so that mark is what
@@ -162,14 +167,15 @@ impl TrajectoryStatus {
     /// nothing else is a transition at all — a status that is already terminal
     /// cannot be re-entered, re-sealed or moved on, including by a call asking for
     /// the status it already holds. Every rollout-lifecycle call of this service is
-    /// admitted by this one predicate ([`admit_lifecycle_transition`] classes the refusal
+    /// admitted by this one predicate ([`admit_lifecycle_call`] classes the refusal
     /// and [`transition_message`] words it), so
     /// `CompleteRollout` and `UpdateReward` cannot come to model two lifecycles.
     ///
-    /// A repeated call asks for no transition the lifecycle has left to take, so it is
-    /// refused here like any other — the `@idempotencyToken` each of the two operations
-    /// binds is recorded with the transition it was made under and does not exempt a later
-    /// call from this predicate.
+    /// A repeated call asks for no transition the lifecycle has left to take, so this
+    /// predicate declines it like any other: WHETHER such a call is nonetheless the retry of
+    /// the call that took the transition — which is answered with that call's own success
+    /// rather than refused — is the separate question the admission asks next
+    /// ([`admit_lifecycle_call`]), from the identifier the transition is recorded with.
     #[must_use]
     pub const fn admits(self, target: Self) -> bool {
         matches!(
@@ -260,23 +266,62 @@ impl RefusedTransition {
     }
 }
 
-/// Admit one rollout-lifecycle transition from `current` to `target`, or answer the
-/// refusal the call asking for it is refused with.
+/// What a rollout-lifecycle call the admission accepted is to DO with the trajectory it
+/// resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LifecycleCall {
+    /// Take the transition: record it on the trajectory and answer the success.
+    Apply,
+    /// Answer the success the call this one retries was already answered, and write
+    /// NOTHING: the transition it asks for is the one that call took, under the identifier
+    /// it carries, so the trajectory already holds everything this call would write.
+    Replay,
+}
+
+/// Whether a call carries the identifier a transition of the trajectory is recorded with,
+/// and so is a RETRY of the call that took it rather than a new call.
 ///
-/// WHETHER the lifecycle admits the transition ([`TrajectoryStatus::admits`]) and WHICH
-/// class refuses it ([`RefusedTransition`]) are decided here for both rollout-lifecycle
+/// The identifier is the one its member is documented as, "a unique, case-sensitive
+/// identifier that you provide to ensure the idempotency of the request", so the two are
+/// compared exactly, case included: a value differing in case is a different identifier and
+/// names a different call. A call carrying NO identifier claims to retry nothing and repeats
+/// nothing, whether or not the recorded transition carried one either, because an absent
+/// value identifies no call for it to be the retry OF.
+#[must_use]
+pub fn repeats_recorded_identifier(recorded: Option<&str>, carried: Option<&str>) -> bool {
+    matches!((recorded, carried), (Some(recorded), Some(carried)) if recorded == carried)
+}
+
+/// Admit one rollout-lifecycle call asking to move the trajectory from `current` to
+/// `target`, or answer the refusal the call asking for it is refused with.
+///
+/// WHETHER the lifecycle admits the transition ([`TrajectoryStatus::admits`]), whether a
+/// call it does not admit is nonetheless the RETRY of the call that took it, and WHICH class
+/// refuses the rest ([`RefusedTransition`]) are decided here for both rollout-lifecycle
 /// operations, so neither can come to report a refusal by the trajectory's status as
-/// something else. What is
-/// left to each of them is the one thing they genuinely differ on: `word` states the
-/// sentence the refusal carries, a seal having a second wording for the rollout the
-/// platform failed ([`seal_refusal_message`]).
-pub fn admit_lifecycle_transition(
+/// something else, nor to answer a retry differently from the other. What is
+/// left to each of them is what they genuinely differ on: `word` states the
+/// sentence a refusal carries, a seal having a second wording for the rollout the
+/// platform failed ([`seal_refusal_message`]); and `retries_the_recorded_call` states what
+/// being that retry MEANS for that operation — the identifier the transition is recorded
+/// with carried again ([`repeats_recorded_identifier`]) and the effect this call asks for
+/// being the effect that call had, a request asking for anything else being a new request
+/// however it is labelled.
+///
+/// Both operations are modelled idempotent and bind that identifier for exactly this: a
+/// caller whose first attempt was served but whose answer never reached it sends the request
+/// it already sent, and is answered what that attempt earned rather than refused by a
+/// transition its own earlier call is what took.
+pub fn admit_lifecycle_call(
     current: TrajectoryStatus,
     target: TrajectoryStatus,
+    retries_the_recorded_call: bool,
     word: impl FnOnce() -> String,
-) -> Result<(), RefusedTransition> {
+) -> Result<LifecycleCall, RefusedTransition> {
     if current.admits(target) {
-        Ok(())
+        Ok(LifecycleCall::Apply)
+    } else if retries_the_recorded_call {
+        Ok(LifecycleCall::Replay)
     } else {
         Err(RefusedTransition { message: word() })
     }
@@ -370,10 +415,14 @@ pub struct Trajectory {
     /// The reward scores `UpdateReward` recorded, once recorded.
     pub rewards: Option<Vec<f64>>,
     /// The `ClientToken` of the `CompleteRollout` call that sealed it, recorded with the
-    /// seal as the identifier that mark was made under.
+    /// seal as the identifier that mark was made under — and read back by the admission
+    /// ([`admit_lifecycle_call`]), which answers a later seal carrying it and asking for the
+    /// terminal status recorded here with the success that mark was answered.
     pub complete_rollout_token: Option<String>,
     /// The `ClientToken` of the `UpdateReward` call that rewarded it, recorded with the
-    /// scores as the identifier that submission was made under.
+    /// scores as the identifier that submission was made under — and read back by the
+    /// admission ([`admit_lifecycle_call`]), which answers a later submission carrying it
+    /// and repeating those scores with the success that submission was answered.
     pub update_reward_token: Option<String>,
     /// When the first turn created the trajectory.
     pub created_at: SystemTime,
@@ -2271,17 +2320,17 @@ mod tests {
         }
     }
 
-    /// RULE: a rollout-lifecycle transition is admitted by the trajectory's CURRENT status
+    /// RULE: a rollout-lifecycle TRANSITION is admitted by the trajectory's CURRENT status
     /// alone — the lifecycle runs forwards once — so a trajectory that has already taken a
-    /// transition admits no repeat of it, and the identifier the call that took it was made
-    /// under is recorded with the transition rather than keyed on to admit a later call
-    /// ([`super::admit_lifecycle_transition`], which words such a refusal with the
-    /// lifecycle's own sentence).
+    /// transition admits no repeat of it; a call asking for one is either the retry of the
+    /// call that took it, answered with that call's own success, or refused with the
+    /// lifecycle's own sentence ([`super::admit_lifecycle_call`]).
     ///
     /// Rows are the WHOLE cross product of the statuses a trajectory can hold with the
     /// statuses a lifecycle call can ask it to take, so every repeat of a transition
     /// already taken is one of them, checked against the three transitions the lifecycle
-    /// admits.
+    /// admits. (What makes a call the retry of a recorded one is pinned on its own, in
+    /// `a_recorded_identifier_is_honoured_only_for_the_call_it_identifies`.)
     #[test]
     fn a_transition_is_admitted_by_the_trajectory_status_alone() {
         // Every status a trajectory of this service can hold: the one a sampled rollout
@@ -2313,11 +2362,13 @@ mod tests {
                     "case {case:?}: expected admits() to be {admitted}, got {}",
                     current.admits(target)
                 );
-                let answered = super::admit_lifecycle_transition(current, target, || {
+                // A call that repeats no recorded one — the default of this grid — is
+                // admitted by the status alone, so the refusal is the lifecycle's sentence.
+                let answered = super::admit_lifecycle_call(current, target, false, || {
                     super::transition_message("traj-1", target, current)
                 });
                 let expected = if admitted {
-                    Ok(())
+                    Ok(super::LifecycleCall::Apply)
                 } else {
                     Err(super::transition_message("traj-1", target, current))
                 };
@@ -2348,6 +2399,122 @@ mod tests {
                  {trajectory:?}"
             );
         }
+    }
+
+    /// RULE: an identifier a caller provides to ensure the idempotency of a request
+    /// identifies ONE call — compared exactly, case included — so a lifecycle call asking
+    /// for a transition the trajectory has already taken is answered with that transition's
+    /// own success only when it carries the identifier that transition is recorded with
+    /// ([`super::repeats_recorded_identifier`], [`super::LifecycleCall::Replay`]); every
+    /// other such call is refused.
+    ///
+    /// Rows span how the identifier a later call carries relates to the recorded one: equal,
+    /// equal but for case, a different value, absent where one is recorded, present where
+    /// none is, absent on both sides, the empty string a caller may put in the member
+    /// (`ClientToken` targets `String` and declares no constraint,
+    /// `smithy_query(query="operation",operation="CompleteRollout")`), and a long value
+    /// repeated whole or differing in its last byte alone.
+    #[test]
+    fn a_recorded_identifier_is_honoured_only_for_the_call_it_identifies() {
+        let long_identifier = "tok-1-abcdefghijklmnopqrstuvwxyz";
+        let last_byte_changed = "tok-1-abcdefghijklmnopqrstuvwxy0";
+        for (case, recorded, carried, repeats) in [
+            (
+                "the identifier the transition was made under",
+                Some("tok-1"),
+                Some("tok-1"),
+                true,
+            ),
+            (
+                "the same value in another case",
+                Some("tok-1"),
+                Some("TOK-1"),
+                false,
+            ),
+            (
+                "an identifier nothing was recorded under",
+                Some("tok-1"),
+                Some("tok-2"),
+                false,
+            ),
+            (
+                "no identifier where one is recorded",
+                Some("tok-1"),
+                None,
+                false,
+            ),
+            (
+                "an identifier where none is recorded",
+                None,
+                Some("tok-1"),
+                false,
+            ),
+            ("no identifier on either side", None, None, false),
+            (
+                "the empty identifier, recorded and carried",
+                Some(""),
+                Some(""),
+                true,
+            ),
+            (
+                "the empty identifier against a recorded one",
+                Some("tok-1"),
+                Some(""),
+                false,
+            ),
+            (
+                "a long identifier repeated whole",
+                Some(long_identifier),
+                Some(long_identifier),
+                true,
+            ),
+            (
+                "a long identifier differing in its last byte",
+                Some(long_identifier),
+                Some(last_byte_changed),
+                false,
+            ),
+        ] {
+            let answered_repeat = super::repeats_recorded_identifier(recorded, carried);
+            assert_eq!(
+                answered_repeat, repeats,
+                "case {case:?}: expected the identifier {carried:?} against the recorded \
+                 {recorded:?} to repeat it = {repeats}, got {answered_repeat}"
+            );
+
+            // And what that decides at the admission, on a status a repeat of a transition
+            // already taken meets: the retry of the recorded call is answered with its
+            // success, every other call with the lifecycle's refusal.
+            let (current, target) = (TrajectoryStatus::Ready, TrajectoryStatus::Ready);
+            let answered =
+                super::admit_lifecycle_call(current, target, answered_repeat, || {
+                    super::transition_message("traj-1", target, current)
+                });
+            let expected = if repeats {
+                Ok(super::LifecycleCall::Replay)
+            } else {
+                Err(super::transition_message("traj-1", target, current))
+            };
+            assert_eq!(
+                answered.clone().map_err(super::RefusedTransition::into_message),
+                expected,
+                "case {case:?}: expected {expected:?}, got {answered:?}"
+            );
+        }
+
+        // A call the lifecycle still ADMITS is applied, whatever identifier it carries: a
+        // retry is only ever answered for a transition already taken.
+        let answered = super::admit_lifecycle_call(
+            TrajectoryStatus::InProgress,
+            TrajectoryStatus::Ready,
+            true,
+            || panic!("an admitted transition is never worded as a refusal"),
+        );
+        assert_eq!(
+            answered,
+            Ok(super::LifecycleCall::Apply),
+            "expected an admitted transition to be applied, got {answered:?}"
+        );
     }
 
     /// RULE: what this store holds is what its own census says — every record is held under

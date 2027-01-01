@@ -152,8 +152,10 @@ enum Collect {
     GroupingElements {
         read: crate::validation::ReadInput,
         schema: &'static aws_smithy_schema::Schema,
-        /// The largest single value one clause quotes, the ceiling the SERVICE states.
-        max_echo: usize,
+        /// The echo mode the one walk runs under: which carries the largest single value one
+        /// clause quotes (the ceiling the SERVICE states) and the form a STRUCTURE inside a
+        /// quoted collection is printed in.
+        echoes: crate::validation::Echoes,
         /// Which restoring rule the violations are restored under before the service is
         /// asked to state them ([`Restored`]).
         restored: Restored,
@@ -319,12 +321,12 @@ impl Collect {
             Self::GroupingElements {
                 read,
                 schema,
-                max_echo,
+                echoes,
                 restored,
                 state: _,
             } => restored_under(
                 *restored,
-                Self::grouping_walk(*read, schema, protocol, req, *max_echo).0,
+                Self::grouping_walk(*read, schema, protocol, req, *echoes).0,
             ),
         }
     }
@@ -337,33 +339,98 @@ impl Collect {
         schema: &'static aws_smithy_schema::Schema,
         protocol: &dyn smithy_server_runtime::ServerHttpProtocol,
         req: &RtRequest,
-        max_echo: usize,
+        echoes: crate::validation::Echoes,
     ) -> (
         Vec<(Violation, crate::validation::SubmittedEcho)>,
         std::collections::HashMap<String, String>,
     ) {
-        crate::validation::violations_echoed_with_collections(
-            read,
-            schema,
-            protocol,
-            req,
-            crate::validation::Echoes::MappedRenderingsQuotingUpTo(max_echo),
-        )
+        crate::validation::violations_echoed_with_collections(read, schema, protocol, req, echoes)
     }
 }
 
 impl QuotedRefusals {
+    /// `Self` over one collecting mode: the ONE body that builds this wrapper.
+    ///
+    /// Non-generic on purpose, and the reason every constructor below delegates to it. Each of
+    /// those is instantiated once per OPERATION of every service that wraps one, so a copy of
+    /// the construction inside each is a copy per operation of the whole fleet — the cost
+    /// [`Collect`] already holds its modes as VALUES to avoid, and what the one test binary
+    /// that links every service crate cannot afford.
+    fn collecting(operation: Box<dyn ErasedOperation>, collect: Collect) -> Self {
+        Self {
+            operation,
+            answered_as: crate::submitted_collections::as_rendered,
+            collect,
+        }
+    }
+
+    /// [`Self::collecting`] over the plain walk ([`Collect::Walk`]).
+    fn walking(
+        operation: Box<dyn ErasedOperation>,
+        read: crate::validation::ReadInput,
+        schema: &'static aws_smithy_schema::Schema,
+        echoes: crate::validation::Echoes,
+    ) -> Self {
+        Self::collecting(
+            operation,
+            Collect::Walk {
+                read,
+                schema,
+                echoes,
+            },
+        )
+    }
+
+    /// [`Self::collecting`] over a mode that RESTORES the value half of a clause
+    /// ([`Collect::Restoring`]).
+    fn restoring_under(
+        operation: Box<dyn ErasedOperation>,
+        read: crate::validation::ReadInput,
+        schema: &'static aws_smithy_schema::Schema,
+        echoes: crate::validation::Echoes,
+        restored: Restored,
+    ) -> Self {
+        Self::collecting(
+            operation,
+            Collect::Restoring {
+                read,
+                schema,
+                echoes,
+                restored,
+            },
+        )
+    }
+
+    /// [`Self::collecting`] over the mode that states its own GROUPED refusal
+    /// ([`Collect::GroupingElements`]).
+    fn grouping(
+        operation: Box<dyn ErasedOperation>,
+        read: crate::validation::ReadInput,
+        schema: &'static aws_smithy_schema::Schema,
+        echoes: crate::validation::Echoes,
+        restored: Restored,
+        state: StatedGroupedRefusal,
+    ) -> Self {
+        Self::collecting(
+            operation,
+            Collect::GroupingElements {
+                read,
+                schema,
+                echoes,
+                restored,
+                state,
+            },
+        )
+    }
+
     /// Wrap one operation, already constructed from the shared engine.
     pub fn new<O: Operation + ErasedOperation + 'static>(operation: O) -> Self {
-        Self {
-            operation: Box::new(operation),
-            answered_as: crate::submitted_collections::as_rendered,
-            collect: Collect::Walk {
-                read: crate::validation::read_of::<O>(),
-                schema: <O as Operation>::INPUT_SCHEMA,
-                echoes: crate::validation::Echoes::Submitted,
-            },
-        }
+        Self::walking(
+            Box::new(operation),
+            crate::validation::read_of::<O>(),
+            <O as Operation>::INPUT_SCHEMA,
+            crate::validation::Echoes::Submitted,
+        )
     }
 
     /// [`Self::new`], with the largest single value one clause may quote stated by the
@@ -384,15 +451,12 @@ impl QuotedRefusals {
     pub fn quoting_up_to<const MAX_ECHO: usize, O: Operation + ErasedOperation + 'static>(
         operation: O,
     ) -> Self {
-        Self {
-            operation: Box::new(operation),
-            answered_as: crate::submitted_collections::as_rendered,
-            collect: Collect::Walk {
-                read: crate::validation::read_of::<O>(),
-                schema: <O as Operation>::INPUT_SCHEMA,
-                echoes: crate::validation::Echoes::SubmittedUpTo(MAX_ECHO),
-            },
-        }
+        Self::walking(
+            Box::new(operation),
+            crate::validation::read_of::<O>(),
+            <O as Operation>::INPUT_SCHEMA,
+            crate::validation::Echoes::SubmittedUpTo(MAX_ECHO),
+        )
     }
 
     /// The same wrapper, restoring ONLY the clause whose stored text IS the framework's
@@ -409,16 +473,13 @@ impl QuotedRefusals {
     pub fn restoring_elided_values<O: Operation + ErasedOperation + 'static>(
         operation: O,
     ) -> Self {
-        Self {
-            operation: Box::new(operation),
-            answered_as: crate::submitted_collections::as_rendered,
-            collect: Collect::Restoring {
-                read: crate::validation::read_of::<O>(),
-                schema: <O as Operation>::INPUT_SCHEMA,
-                echoes: crate::validation::Echoes::Renderings,
-                restored: Restored::WholeValues,
-            },
-        }
+        Self::restoring_under(
+            Box::new(operation),
+            crate::validation::read_of::<O>(),
+            <O as Operation>::INPUT_SCHEMA,
+            crate::validation::Echoes::Renderings,
+            Restored::WholeValues,
+        )
     }
 
     /// [`Self::restoring_elided_values`], with the largest single value one clause may quote
@@ -443,16 +504,13 @@ impl QuotedRefusals {
     >(
         operation: O,
     ) -> Self {
-        Self {
-            operation: Box::new(operation),
-            answered_as: crate::submitted_collections::as_rendered,
-            collect: Collect::Restoring {
-                read: crate::validation::read_of::<O>(),
-                schema: <O as Operation>::INPUT_SCHEMA,
-                echoes: crate::validation::Echoes::RenderingsQuotingUpTo(MAX_ECHO),
-                restored: Restored::WholeValues,
-            },
-        }
+        Self::restoring_under(
+            Box::new(operation),
+            crate::validation::read_of::<O>(),
+            <O as Operation>::INPUT_SCHEMA,
+            crate::validation::Echoes::RenderingsQuotingUpTo(MAX_ECHO),
+            Restored::WholeValues,
+        )
     }
 }
 
@@ -465,15 +523,12 @@ impl QuotedRefusals {
     /// type parameter for the layer's own type would have to be named with it, so erasing it
     /// at the call site is what keeps `S` the only thing a caller spells.
     pub fn over<S: Operation>(operation: Box<dyn ErasedOperation>) -> Self {
-        Self {
+        Self::walking(
             operation,
-            answered_as: crate::submitted_collections::as_rendered,
-            collect: Collect::Walk {
-                read: crate::validation::read_of::<S>(),
-                schema: <S as Operation>::INPUT_SCHEMA,
-                echoes: crate::validation::Echoes::Submitted,
-            },
-        }
+            crate::validation::read_of::<S>(),
+            <S as Operation>::INPUT_SCHEMA,
+            crate::validation::Echoes::Submitted,
+        )
     }
 
     /// [`Self::over`] for a service that restores only the clause the framework elided
@@ -481,16 +536,13 @@ impl QuotedRefusals {
     pub fn over_restoring_elided_values<S: Operation>(
         operation: Box<dyn ErasedOperation>,
     ) -> Self {
-        Self {
+        Self::restoring_under(
             operation,
-            answered_as: crate::submitted_collections::as_rendered,
-            collect: Collect::Restoring {
-                read: crate::validation::read_of::<S>(),
-                schema: <S as Operation>::INPUT_SCHEMA,
-                echoes: crate::validation::Echoes::Renderings,
-                restored: Restored::WholeValues,
-            },
-        }
+            crate::validation::read_of::<S>(),
+            <S as Operation>::INPUT_SCHEMA,
+            crate::validation::Echoes::Renderings,
+            Restored::WholeValues,
+        )
     }
 
     /// [`Self::over_restoring_elided_values`] for a service whose clause about a COLLECTION
@@ -509,16 +561,13 @@ impl QuotedRefusals {
     pub fn over_restoring_elided_values_and_collections<S: Operation>(
         operation: Box<dyn ErasedOperation>,
     ) -> Self {
-        Self {
+        Self::restoring_under(
             operation,
-            answered_as: crate::submitted_collections::as_rendered,
-            collect: Collect::Restoring {
-                read: crate::validation::read_of::<S>(),
-                schema: <S as Operation>::INPUT_SCHEMA,
-                echoes: crate::validation::Echoes::Renderings,
-                restored: Restored::ValuesAndCollections,
-            },
-        }
+            crate::validation::read_of::<S>(),
+            <S as Operation>::INPUT_SCHEMA,
+            crate::validation::Echoes::Renderings,
+            Restored::ValuesAndCollections,
+        )
     }
 
     /// [`Self::over_restoring_elided_values_and_collections`], with the largest single value
@@ -545,16 +594,13 @@ impl QuotedRefusals {
     >(
         operation: Box<dyn ErasedOperation>,
     ) -> Self {
-        Self {
+        Self::restoring_under(
             operation,
-            answered_as: crate::submitted_collections::as_rendered,
-            collect: Collect::Restoring {
-                read: crate::validation::read_of::<S>(),
-                schema: <S as Operation>::INPUT_SCHEMA,
-                echoes: crate::validation::Echoes::RenderingsQuotingUpTo(MAX_ECHO),
-                restored: Restored::ValuesAndCollections,
-            },
-        }
+            crate::validation::read_of::<S>(),
+            <S as Operation>::INPUT_SCHEMA,
+            crate::validation::Echoes::RenderingsQuotingUpTo(MAX_ECHO),
+            Restored::ValuesAndCollections,
+        )
     }
 
     /// [`Self::over_restoring_elided_values_and_collections`] for a service whose quoted
@@ -591,19 +637,13 @@ impl QuotedRefusals {
     >(
         operation: Box<dyn ErasedOperation>,
     ) -> Self {
-        Self {
+        Self::restoring_under(
             operation,
-            answered_as: crate::submitted_collections::as_rendered,
-            collect: Collect::Restoring {
-                read: crate::validation::read_of::<S>(),
-                schema: <S as Operation>::INPUT_SCHEMA,
-                echoes: crate::validation::Echoes::DeclaredRenderingsRenderingUpTo(
-                    MAX_POSITIONS,
-                    MAX_RENDER,
-                ),
-                restored: Restored::ValuesAndCollections,
-            },
-        }
+            crate::validation::read_of::<S>(),
+            <S as Operation>::INPUT_SCHEMA,
+            crate::validation::Echoes::DeclaredRenderingsRenderingUpTo(MAX_POSITIONS, MAX_RENDER),
+            Restored::ValuesAndCollections,
+        )
     }
 
     /// [`Self::over_restoring_elided_values`], answering ONLY the refusal whose clause it really
@@ -620,14 +660,13 @@ impl QuotedRefusals {
     pub fn over_restoring_only_elided_values<S: Operation>(
         operation: Box<dyn ErasedOperation>,
     ) -> Self {
-        Self {
+        Self::collecting(
             operation,
-            answered_as: crate::submitted_collections::as_rendered,
-            collect: Collect::RestoredElidedValuesOnly {
+            Collect::RestoredElidedValuesOnly {
                 read: crate::validation::read_of::<S>(),
                 schema: <S as Operation>::INPUT_SCHEMA,
             },
-        }
+        )
     }
 
     /// [`Self::over`] for a service whose request-body validator holds a member to a CLASS the
@@ -648,16 +687,15 @@ impl QuotedRefusals {
         applied: crate::unapplied_patterns::AppliedClass,
         nested: crate::unapplied_patterns::NestedBodyShapes,
     ) -> Self {
-        Self {
+        Self::collecting(
             operation,
-            collect: Collect::ApplyingTheClass {
+            Collect::ApplyingTheClass {
                 read: crate::validation::read_of::<S>(),
                 schema: <S as Operation>::INPUT_SCHEMA,
                 applied,
                 nested,
             },
-            answered_as: crate::submitted_collections::as_rendered,
-        }
+        )
     }
 
     /// [`Self::over_restoring_elided_values`] for a service whose clause states NO value at a
@@ -695,16 +733,13 @@ impl QuotedRefusals {
         read: crate::validation::ReadInput,
         schema: &'static aws_smithy_schema::Schema,
     ) -> Self {
-        Self {
+        Self::restoring_under(
             operation,
-            answered_as: crate::submitted_collections::as_rendered,
-            collect: Collect::Restoring {
-                read,
-                schema,
-                echoes: crate::validation::Echoes::Renderings,
-                restored: Restored::WholeValuesKeepingWithheld,
-            },
-        }
+            read,
+            schema,
+            crate::validation::Echoes::Renderings,
+            Restored::WholeValuesKeepingWithheld,
+        )
     }
 
     /// [`Self::over_restoring_elided_values_keeping_withheld`], with the largest single value
@@ -731,16 +766,13 @@ impl QuotedRefusals {
     >(
         operation: Box<dyn ErasedOperation>,
     ) -> Self {
-        Self {
+        Self::restoring_under(
             operation,
-            answered_as: crate::submitted_collections::as_rendered,
-            collect: Collect::Restoring {
-                read: crate::validation::read_of::<S>(),
-                schema: <S as Operation>::INPUT_SCHEMA,
-                echoes: crate::validation::Echoes::RenderingsQuotingUpTo(MAX_ECHO),
-                restored: Restored::WholeValuesKeepingWithheld,
-            },
-        }
+            crate::validation::read_of::<S>(),
+            <S as Operation>::INPUT_SCHEMA,
+            crate::validation::Echoes::RenderingsQuotingUpTo(MAX_ECHO),
+            Restored::WholeValuesKeepingWithheld,
+        )
     }
 
     /// [`Self::over_restoring_elided_values_and_collections_quoting_up_to`] for a service
@@ -771,17 +803,50 @@ impl QuotedRefusals {
         operation: Box<dyn ErasedOperation>,
         state: StatedGroupedRefusal,
     ) -> Self {
-        Self {
+        Self::grouping(
             operation,
-            answered_as: crate::submitted_collections::as_rendered,
-            collect: Collect::GroupingElements {
-                read: crate::validation::read_of::<S>(),
-                schema: <S as Operation>::INPUT_SCHEMA,
-                max_echo: MAX_ECHO,
-                restored: Restored::ValuesAndCollections,
-                state,
-            },
-        }
+            crate::validation::read_of::<S>(),
+            <S as Operation>::INPUT_SCHEMA,
+            crate::validation::Echoes::MappedRenderingsQuotingUpTo(MAX_ECHO),
+            Restored::ValuesAndCollections,
+            state,
+        )
+    }
+
+    /// [`Self::over_grouping_elements_quoting_up_to`] for a service whose clause quoting a
+    /// COLLECTION of structures prints each element over every member its shape DECLARES — in
+    /// declaration order, one the request left unset as `null` — rather than over the members
+    /// the request set.
+    ///
+    /// Both forms are AWS's, printed by different layers (`crate::validation`'s own
+    /// `StructureForm` states which), so which one a service states is a fact about the layer
+    /// its recordings show. `shapes` answers the one position a member schema cannot: a
+    /// structure reached as a struct MEMBER or a map VALUE, whose schema carries the member's
+    /// own name and nothing of its target's members — a shape it does not name keeps the
+    /// members the request set, which is the fail-safe direction. Everything else is
+    /// [`Self::over_grouping_elements_quoting_up_to`]'s: ONE collecting walk, the same
+    /// violations, the same restoring rules, the same ceiling on the value one clause quotes,
+    /// the same statement asked of the service, and the framework's own refusal channel and
+    /// status.
+    ///
+    /// The ceiling is named FIRST, so a caller spells it and leaves the operation it is
+    /// collected against to be named after it.
+    pub fn over_grouping_elements_declaring_members_quoting_up_to<
+        const MAX_ECHO: usize,
+        S: Operation,
+    >(
+        operation: Box<dyn ErasedOperation>,
+        state: StatedGroupedRefusal,
+        shapes: crate::validation::DeclaringShapes,
+    ) -> Self {
+        Self::grouping(
+            operation,
+            crate::validation::read_of::<S>(),
+            <S as Operation>::INPUT_SCHEMA,
+            crate::validation::Echoes::DeclaredMappedRenderingsQuotingUpTo(MAX_ECHO, shapes),
+            Restored::ValuesAndCollections,
+            state,
+        )
     }
 
     /// [`Self::over_grouping_elements_quoting_up_to`] for a service whose clause states NO
@@ -806,17 +871,54 @@ impl QuotedRefusals {
         operation: Box<dyn ErasedOperation>,
         state: StatedGroupedRefusal,
     ) -> Self {
-        Self {
+        Self::grouping(
             operation,
-            answered_as: crate::submitted_collections::as_rendered,
-            collect: Collect::GroupingElements {
-                read: crate::validation::read_of::<S>(),
-                schema: <S as Operation>::INPUT_SCHEMA,
-                max_echo: MAX_ECHO,
-                restored: Restored::ValuesAndCollectionsKeepingWithheld,
-                state,
-            },
-        }
+            crate::validation::read_of::<S>(),
+            <S as Operation>::INPUT_SCHEMA,
+            crate::validation::Echoes::MappedRenderingsQuotingUpTo(MAX_ECHO),
+            Restored::ValuesAndCollectionsKeepingWithheld,
+            state,
+        )
+    }
+
+    /// [`Self::over_grouping_elements_keeping_withheld_quoting_up_to`], with the POSITIONS
+    /// the collecting walk may visit and the BYTES its renderings may hold stated by the
+    /// SERVICE as well.
+    ///
+    /// What it is for: a composite renders only from children the walk REACHED, and its own
+    /// rendering is recorded after theirs, so a collection longer than the shared position
+    /// count — a model may admit a thousand elements, and a request that breaks that maximum
+    /// carries more than that — is answered with no rendering at all, leaving the clause
+    /// about the collection's own `@length` with the framework's size summary where AWS
+    /// quotes the collection itself. A service whose model declares such a collection states
+    /// both ceilings from its declared maximum, so they are MODEL constants and no response
+    /// is sized by the request, and past either of them the framework's own summary stands —
+    /// the fail-safe direction.
+    ///
+    /// Everything else is
+    /// [`Self::over_grouping_elements_keeping_withheld_quoting_up_to`]'s: ONE collecting walk,
+    /// the same violations, the same two restoring rules with a value the validating walk
+    /// WITHHELD left withheld, the same statement asked of the service, and the framework's
+    /// own refusal channel and status.
+    ///
+    /// The ceilings are named FIRST, so a caller spells them and leaves the operation they
+    /// are collected against to be named after them.
+    pub fn over_grouping_elements_keeping_withheld_rendering_up_to<
+        const MAX_POSITIONS: usize,
+        const MAX_RENDER: usize,
+        S: Operation,
+    >(
+        operation: Box<dyn ErasedOperation>,
+        state: StatedGroupedRefusal,
+    ) -> Self {
+        Self::grouping(
+            operation,
+            crate::validation::read_of::<S>(),
+            <S as Operation>::INPUT_SCHEMA,
+            crate::validation::Echoes::MappedRenderingsRenderingUpTo(MAX_POSITIONS, MAX_RENDER),
+            Restored::ValuesAndCollectionsKeepingWithheld,
+            state,
+        )
     }
 
     /// How this service answers the refusal this wrapper renders.
@@ -848,13 +950,13 @@ impl QuotedRefusals {
         if let Collect::GroupingElements {
             read,
             schema,
-            max_echo,
+            echoes,
             restored,
             state,
         } = &self.collect
         {
             let (refusing, collections) =
-                Collect::grouping_walk(*read, schema, definition.protocol(), req, *max_echo);
+                Collect::grouping_walk(*read, schema, definition.protocol(), req, *echoes);
             if refusing.is_empty() {
                 return None;
             }

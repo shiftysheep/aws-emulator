@@ -419,9 +419,9 @@ async fn two_spellings_of_one_credit_in_one_request_reference_the_same_credit() 
 
 #[tokio::test]
 async fn a_preference_key_filter_selects_the_slot_by_any_spelling_of_the_id() {
-    // The read reads the key the same way the write does, so a filter naming the
-    // credit in any spelling selects the stored slot, and a filter naming a
-    // DIFFERENT credit selects nothing.
+    // The read reads the credit a filter names the same way the write reads the
+    // credit a key names, so a filter naming the credit in any spelling selects
+    // its stored slots, and a filter naming a DIFFERENT credit selects nothing.
     let router = emulator();
     for (case, key) in [
         ("the caller's own credit", "credit/0001/status"),
@@ -435,11 +435,11 @@ async fn a_preference_key_filter_selects_the_slot_by_any_spelling_of_the_id() {
     }
 
     for (case, filter, expected) in [
-        ("plain", "credit/1/status", "credit/1/status"),
-        ("one leading zero", "credit/01/status", "credit/1/status"),
-        ("many leading zeros", "credit/000001/status", "credit/1/status"),
-        ("padded past the stored spelling", "credit/00042/status", "credit/42/status"),
-        ("the stored padded spelling", "credit/0042/status", "credit/42/status"),
+        ("plain", "credit/1", "credit/1/status"),
+        ("one leading zero", "credit/01", "credit/1/status"),
+        ("many leading zeros", "credit/000001", "credit/1/status"),
+        ("padded past the stored spelling", "credit/00042", "credit/42/status"),
+        ("the stored padded spelling", "credit/0042", "credit/42/status"),
     ] {
         assert_eq!(
             stored(&router, Some(&[filter])).await,
@@ -449,7 +449,7 @@ async fn a_preference_key_filter_selects_the_slot_by_any_spelling_of_the_id() {
     }
 
     assert_eq!(
-        stored(&router, Some(&["credit/0007/status"])).await,
+        stored(&router, Some(&["credit/0007"])).await,
         Vec::new(),
         "case \"another credit\": a filter naming a credit with no preference selects nothing"
     );

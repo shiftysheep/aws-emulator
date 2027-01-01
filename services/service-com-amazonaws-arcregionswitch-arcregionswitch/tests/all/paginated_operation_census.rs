@@ -5,16 +5,21 @@
 //! THE RULE UNDER TEST: the set an operation belongs to is decided by the model, not by a
 //! reading of the code — every operation this service's model marks `@paginated` (each
 //! with `maxResults` as its `pageSize` and `nextToken` as both its input and its output
-//! token) pages under this service's one page-size rule, so a request that asks for no
-//! `maxResults` is served as many items as the member's `@range` allows and one that asks
-//! for a page size is served pages of at most that many items which, walked to the end,
-//! report the whole list exactly once and in the same order. `state::PAGINATED_OPERATIONS`
-//! is that set written down once, and it is checked here against the shipped model —
-//! anything the model pages and the set omits is an operation a change to a shared
-//! pagination helper would silently reach.
+//! token) is governed by this service's pagination rules, written once in `state`:
+//! `state::PAGINATED_OPERATIONS` is that set written down once, and it is checked here
+//! against the shipped model — anything the model pages and the set omits is an operation a
+//! change to a shared pagination helper would silently reach.
 //!
-//! The same set governs the one wording a `nextToken` the service could not have issued is
-//! refused with, which the cases below drive from the census too.
+//! An operation of the set either PAGES, so a request that asks for no `maxResults` is
+//! served as many items as the member's `@range` allows and one that asks for a page size is
+//! served pages of at most that many items which, walked to the end, report the whole list
+//! exactly once and in the same order; or it is one of the few whose modelled pagination is
+//! INERT (`state::UNPAGED_OPERATIONS`), which reports its whole list on every call whatever
+//! `maxResults` asks for, hands out no `nextToken` and reads none.
+//!
+//! The same set governs the one wording and code a `nextToken` the service could not have
+//! issued is refused with, which the cases below drive from the census too — for the
+//! operations that serve pages at all.
 //!
 //! The cases span the set: every operation the model marks `@paginated`, each over the
 //! page sizes 1, 2, its own list's length and the `@range` maximum, with the member each
@@ -268,17 +273,39 @@ fn the_census_names_every_operation_the_model_pages() {
         "case \"the census against the model\": expected the operations the model marks \
          @paginated {in_model:?}, got the census {census:?}"
     );
+    // The operations whose modelled pagination is inert are drawn FROM that set: one of them
+    // the census did not name would be an operation no rule here governs.
+    let unpaged: BTreeSet<&str> = state::UNPAGED_OPERATIONS.iter().copied().collect();
+    assert!(
+        unpaged.is_subset(&census),
+        "case \"the unpaged operations\": expected every one of {unpaged:?} among the census \
+         {census:?}"
+    );
 }
 
-/// RULE: every operation of that set also renders this service's one wording for a
-/// `nextToken` it could not have issued — the second rule the set governs, reached from the
-/// same census rather than from a list of handlers.
+/// The operations of the census that serve PAGES, which is the census less the ones whose
+/// modelled pagination is inert.
+fn paged_operations() -> BTreeSet<&'static str> {
+    state::PAGINATED_OPERATIONS
+        .iter()
+        .copied()
+        .filter(|operation| !state::UNPAGED_OPERATIONS.contains(operation))
+        .collect()
+}
+
+/// RULE: every operation of that set which serves pages also renders this service's one
+/// refusal for a `nextToken` it could not have issued — the second rule the set governs,
+/// reached from the same census rather than from a list of handlers.
 #[tokio::test]
 async fn every_operation_the_census_names_refuses_an_unissued_token_in_one_wording() {
     let emulator = Emulator::with_identity();
     let fixture = fixture(&emulator).await;
+    let paged = paged_operations();
 
     for (operation, (request, _)) in &requests(&fixture) {
+        if !paged.contains(operation) {
+            continue;
+        }
         // Two values no page of any of these lists handed out: one of another form
         // entirely, and a position past the end of every list the fixture holds.
         for token in ["forged-page-token-never-issued", "99999"] {
@@ -298,9 +325,9 @@ async fn every_operation_the_census_names_refuses_an_unissued_token_in_one_wordi
                 .unwrap_or_default()
                 .to_string();
             assert_eq!(
-                code, "IllegalArgumentException",
-                "case {case:?}: expected the shape this service models for an invalid \
-                 argument, got {body}"
+                code, "ValidationException",
+                "case {case:?}: expected the code a page marker nothing can be resumed from \
+                 is refused under, got {body}"
             );
             // The wording is written here as a literal, so the test pins it rather than
             // reading it back out of the code under test.
@@ -311,6 +338,68 @@ async fn every_operation_the_census_names_refuses_an_unissued_token_in_one_wordi
                 "case {case:?}: expected the message {expected:?}, got {message:?}"
             );
         }
+    }
+}
+
+/// RULE: an operation of the census whose modelled pagination is inert reports its WHOLE
+/// list on every call — whatever `maxResults` asks for, and whatever `nextToken` a request
+/// carries — and hands out no token of its own.
+#[tokio::test]
+async fn an_operation_whose_pagination_is_inert_reports_its_whole_list() {
+    let model = paginated_in_model();
+    let emulator = Emulator::with_identity();
+    let fixture = fixture(&emulator).await;
+    let addressed = requests(&fixture);
+
+    for operation in state::UNPAGED_OPERATIONS {
+        let (request, volatile) = addressed
+            .get(operation)
+            .unwrap_or_else(|| panic!("case {operation:?}: the census drives this operation"));
+        let member = model
+            .get(operation)
+            .unwrap_or_else(|| panic!("case {operation:?}: the model pages this operation"));
+        let case = format!("{operation} with no maxResults");
+        let (whole, token) = page(&emulator, &case, operation, member, request, volatile).await;
+        assert!(
+            token.is_none(),
+            "case {case:?}: expected no token from an operation that serves no page, got \
+             {token:?}"
+        );
+        assert!(
+            whole.len() > 1,
+            "case {case:?}: expected the fixture to give this operation more than one item, \
+             got {whole:?}"
+        );
+
+        // Every page size the member's range allows, and a marker no page of anything ever
+        // handed out: each answers the same whole list and no token.
+        for page_size in [1, 2, whole.len(), MAX_PAGE_SIZE] {
+            let case = format!("{operation} with maxResults {page_size}");
+            let mut asked = request.clone();
+            asked["maxResults"] = json!(page_size);
+            let (items, token) = page(&emulator, &case, operation, member, &asked, volatile).await;
+            assert_eq!(
+                items, whole,
+                "case {case:?}: expected the whole list, got {items:?}"
+            );
+            assert!(
+                token.is_none(),
+                "case {case:?}: expected no token, got {token:?}"
+            );
+        }
+        let case = format!("{operation} with a token nothing issued");
+        let mut asked = request.clone();
+        asked["nextToken"] = json!("forged-page-token-never-issued");
+        let (items, token) = page(&emulator, &case, operation, member, &asked, volatile).await;
+        assert_eq!(
+            items, whole,
+            "case {case:?}: expected the same whole list as the call with no token, got \
+             {items:?}"
+        );
+        assert!(
+            token.is_none(),
+            "case {case:?}: expected no token, got {token:?}"
+        );
     }
 }
 
@@ -336,6 +425,9 @@ async fn every_operation_the_census_names_pages_by_the_shared_rule() {
     );
 
     for (operation, (request, volatile)) in &addressed {
+        if !paged_operations().contains(operation) {
+            continue;
+        }
         let member = model
             .get(*operation)
             .unwrap_or_else(|| panic!("case {operation:?}: the model pages this operation"));

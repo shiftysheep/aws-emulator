@@ -197,9 +197,8 @@ fn publication_cases() -> Vec<PublicationCase<'static>> {
 /// RULE: a DNS-validated name's summary carries the DNS arm on every page, with the
 /// validation still standing at `PENDING_VALIDATION`; the certificate's own detail publishes
 /// the CNAME ACM created with the challenge from the FIRST read after the call that minted
-/// the validation, and the configuration in effect publishes that same record from the
-/// instant it is in effect — while a configuration that has only been requested reports that
-/// arm empty.
+/// the validation, and so does every configuration the summary reports — the asked-for one
+/// from that same first read, and the active one from the instant it is in effect.
 #[tokio::test]
 async fn a_dns_challenge_publishes_the_cname_acm_created_with_it() {
     for (case, body, names) in publication_cases() {
@@ -211,9 +210,8 @@ async fn a_dns_challenge_publishes_the_cname_acm_created_with_it() {
         hold_pending_validations(&engine);
 
         // The certificate's own detail carries every name's record on the FIRST read,
-        // before any configuration is in effect — which is where a client reaches the CNAME
-        // that early, because the configuration the request ASKED for is the only one
-        // reported then and it names the DNS arm with no record in it.
+        // before any configuration is in effect — and so does the configuration the request
+        // ASKED for, which is the only one reported that early.
         let described = described_validations(&router, &arn).await;
         let (requested_only, _next) = summaries(&router, &json!({ "CertificateArn": arn })).await;
         for name in names {
@@ -228,10 +226,10 @@ async fn a_dns_challenge_publishes_the_cname_acm_created_with_it() {
                 CONFIGURATION_MEMBER,
             );
             assert_eq!(
-                requested["ValidationChallenge"],
-                json!({ "DnsValidationChallenge": {} }),
-                "case {case}/{name}/first read: the configuration has only been requested, so \
-                 it names the DNS arm and reports no record in it, got {requested}"
+                requested["ValidationChallenge"]["DnsValidationChallenge"]["ResourceRecord"],
+                entry["ResourceRecord"],
+                "case {case}/{name}/first read: the configuration the request asked for \
+                 reports the CNAME ACM created with the validation, got {requested}"
             );
             assert!(
                 configuration(

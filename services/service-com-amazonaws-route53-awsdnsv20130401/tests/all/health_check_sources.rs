@@ -40,8 +40,11 @@ use crate::resource_tags::element_text;
 
 /// The VPC of the account every source below is created in, the Region it was created in,
 /// and one VPC the account does NOT hold — the pair a VPC-resolution row needs.
-const HELD_VPC: &str = "vpc-0a1b2c3d";
-const VPC_REGION: &str = "us-east-1";
+///
+/// `pub(crate)` for the VPC a source is created in, so a sibling suite that needs a source
+/// stands it up in the SAME account inventory.
+pub(crate) const HELD_VPC: &str = "vpc-0a1b2c3d";
+pub(crate) const VPC_REGION: &str = "us-east-1";
 const UNHELD_VPC: &str = "vpc-0f1e2d3c";
 
 /// How long a poll waits for a source to reach the status its request started it towards,
@@ -225,7 +228,10 @@ async fn get_source(router: &MultiServiceRouter, id: &str) -> Reply {
 }
 
 /// The status a source read reports.
-async fn source_status(router: &MultiServiceRouter, case: &str, id: &str) -> String {
+///
+/// `pub(crate)` for the same reason [`create_source`] is: a sibling suite that watches a
+/// source's lifecycle reads its status through the SAME request.
+pub(crate) async fn source_status(router: &MultiServiceRouter, case: &str, id: &str) -> String {
     let read = get_source(router, id).await;
     assert_eq!(
         read.status, 200,
@@ -243,7 +249,15 @@ async fn source_status(router: &MultiServiceRouter, case: &str, id: &str) -> Str
 }
 
 /// Look at one source until it reports `want`, or the deadline passes.
-async fn wait_for_status(router: &MultiServiceRouter, case: &str, id: &str, want: &str) {
+///
+/// `pub(crate)` for the same reason [`source_status`] is, so no second poll loop over a
+/// source's status is written.
+pub(crate) async fn wait_for_status(
+    router: &MultiServiceRouter,
+    case: &str,
+    id: &str,
+    want: &str,
+) {
     let deadline = Instant::now() + DEADLINE;
     loop {
         let status = source_status(router, case, id).await;
@@ -333,7 +347,10 @@ async fn listed_sources(
 }
 
 /// `CreateHealthCheck` for one endpoint type and source.
-async fn create_health_check(
+///
+/// `pub(crate)` for the same reason [`create_source`] is: a sibling suite that asks whether a
+/// source is one a health check may be sent from drives the same request.
+pub(crate) async fn create_health_check(
     router: &MultiServiceRouter,
     reference: &str,
     endpoint_type: Option<&str>,

@@ -806,7 +806,10 @@ async fn a_delete_is_reported_by_the_list_of_its_scope() {
         "expected the other scope to report its one configuration, got {page}"
     );
 
-    let before_delete = now_epoch_seconds();
+    // The watermark a caller synced at before the delete, a whole second back: this service
+    // states its sync watermarks at whole-second resolution, so a watermark inside the second
+    // the delete falls in is one the service cannot tell from a watermark taken after it.
+    let before_delete = now_epoch_seconds().trunc() - 1.0;
     let (status, answer) = delete(
         &router,
         other_scope.read_body(other_scope.instrumentation_type, other_scope.by_location()),

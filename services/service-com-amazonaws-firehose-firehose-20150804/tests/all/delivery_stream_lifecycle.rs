@@ -159,10 +159,10 @@ impl Emulator {
     }
 
     /// Create `name` and HOLD the creation it is owed, so a case that is about a stream
-    /// while it is still being created observes that state instead of racing for it: the
-    /// emulator settles a create after `state::CREATION_SETTLE_DELAY`, which is shorter
-    /// than one call of a client reading the stream back, so a case that needs the
-    /// transient state has to hold it rather than look quickly.
+    /// while it is still being created observes that state whenever it gets round to
+    /// looking: the emulator settles a create `state::TRANSITION_DELAY` after it, and a
+    /// case that is about the state a create LEAVES holds it there rather than depending
+    /// on how fast the host ran through that span.
     pub(crate) async fn create_stream_in_flight(&self, name: &str) {
         self.create_stream(name, None).await;
         self.hold_creation(name);

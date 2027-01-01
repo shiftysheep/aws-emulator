@@ -199,15 +199,36 @@ async fn create_alias(router: &MultiServiceRouter, function: &str, alias: &str, 
 /// `PublishVersion`: one more published version of `function`, so a function has two versions
 /// to tell apart — the one a qualifier names and the one an alias names.
 ///
-/// The request states a `Description` of its own, which is part of the snapshot it asks to
-/// freeze: a publish that asks for nothing the newest version does not already hold is answered
-/// with that version rather than a new one.
-async fn publish_version(router: &MultiServiceRouter, function: &str) {
+/// "Lambda doesn't publish a version if the function's configuration and code haven't changed
+/// since the last version", and what that rule compares is the FUNCTION's own code and
+/// configuration, so the function is described first and the publish freezes that change. The
+/// window the change opens is brought forward rather than waited out.
+async fn publish_version(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    function: &str,
+) {
+    crate::function_lifecycle::make_update_due(engine);
+    let described = call(
+        router,
+        "PUT",
+        &format!("{FUNCTIONS_URI}/{function}/configuration"),
+        &json!({ "Description": "the version an alias names" }),
+    )
+    .await;
+    assert_eq!(
+        described.status,
+        200,
+        "describing {function:?} must succeed, got {} {}",
+        described.status,
+        described.text()
+    );
+    crate::function_lifecycle::make_update_due(engine);
     let answer = call(
         router,
         "POST",
         &format!("{FUNCTIONS_URI}/{function}/versions"),
-        &json!({ "Description": "the version an alias names" }),
+        &Value::Null,
     )
     .await;
     assert_eq!(
@@ -294,7 +315,7 @@ async fn every_documented_name_form_reaches_one_configuration() {
     let router = router_on(&engine);
     let function = "resolution-subject";
     create_published_function(&router, &engine, function).await;
-    publish_version(&router, function).await;
+    publish_version(&router, &engine, function).await;
     // The alias names the SECOND version, so the two qualifiers under test resolve to two
     // different versions: one version carries one allocation, so an alias to the version a
     // qualifier already provisions could hold none of its own.
@@ -390,7 +411,7 @@ async fn two_qualifiers_naming_two_versions_hold_two_configurations() {
     let router = router_on(&engine);
     let function = "resolution-alias";
     create_published_function(&router, &engine, function).await;
-    publish_version(&router, function).await;
+    publish_version(&router, &engine, function).await;
     create_alias(&router, function, "live", "2").await;
 
     // Different amounts, so neither qualifier could report the other's by accident.

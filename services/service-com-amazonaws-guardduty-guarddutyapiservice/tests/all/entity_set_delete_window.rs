@@ -9,12 +9,12 @@
 //! (de)serialization and the handlers are exercised together.
 //!
 //! The rule under test, asserted over a TABLE rather than over one call: a delete of a
-//! detector's entity set takes the set away when the call is served — out of the
-//! detector's HOLDINGS and off the read surface alike — so the id it named is refused
-//! with the family's absence from that instant, and STAYS refused: every later read
-//! answers the same refusal rather than walking the set back into any status, while the
-//! listing stops naming the set at once and a live sibling of the same family is
-//! untouched.
+//! detector's entity set takes the set out of the detector's HOLDINGS when the call is
+//! served, while the id it named stays READABLE: the record kept to report the deletion
+//! answers `DELETE_PENDING` and then the terminal `DELETED`, and no later read walks
+//! the set back into any other status — it either reports that deletion or, once the
+//! clock has retired the record, the family's absence. The listing stops naming the set
+//! at once and a live sibling of the same family is untouched.
 //!
 //! The rows differ along everything the rule generalises over: the family, the status
 //! the set held when the delete arrived (settled in use, settled unused, and both
@@ -32,7 +32,7 @@
 use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
-use crate::set_delete_terminality::assert_entity_set_absent;
+use crate::set_delete_terminality::{assert_entity_set_absent, assert_entity_set_reports_deletion};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING, ENTITY_SET_INACTIVE,
 };
@@ -401,8 +401,8 @@ async fn an_entity_set_delete_leaves_the_id_refused_for_good() {
     }
 
     // Phase 2: serve every row's delete, and read each id straight afterwards. The
-    // very next read is the family's absence: the delete took the set away rather than
-    // leaving a record behind for a confirm-delete poll to watch.
+    // very next read REPORTS the deletion: the record is kept to report it rather than
+    // the id becoming an absence the instant the delete is served.
     for row in &prepared {
         let Prepared {
             case,
@@ -425,15 +425,15 @@ async fn an_entity_set_delete_leaves_the_id_refused_for_good() {
         );
 
         let (status, body) = family.get(router, detector_id, set_id).await;
-        assert_entity_set_absent(
+        assert_entity_set_reports_deletion(
             &format!("{case}: the read straight after the delete"),
             status,
             &body,
-            set_id,
         );
     }
 
-    // Phase 3: every later read agrees — the id stays refused and nothing walks the set
+    // Phase 3: every later read agrees — the id reports its deletion, or the absence
+    // once the clock has retired the record, and nothing walks the set
     // back — while the listing names the set no more and a live sibling
     // of the same family is untouched.
     for row in &prepared {
@@ -442,12 +442,12 @@ async fn an_entity_set_delete_leaves_the_id_refused_for_good() {
                 .family
                 .get(&row.router, &row.detector_id, &row.set_id)
                 .await;
-            assert_entity_set_absent(
-                &format!("{}: read {attempt} after the delete", row.case),
-                status,
-                &body,
-                &row.set_id,
-            );
+            let case = format!("{}: read {attempt} after the delete", row.case);
+            if status == 200 {
+                assert_entity_set_reports_deletion(&case, status, &body);
+            } else {
+                assert_entity_set_absent(&case, status, &body, &row.set_id);
+            }
         }
 
         // The listing agreed with the read from the instant the delete was served:

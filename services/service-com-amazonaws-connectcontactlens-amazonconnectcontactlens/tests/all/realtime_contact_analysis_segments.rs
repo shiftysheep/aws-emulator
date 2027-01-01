@@ -2147,6 +2147,72 @@ async fn a_filter_that_does_not_name_exactly_one_condition_is_refused() {
     }
 }
 
+/// Every form an `InstanceId` takes addresses ONE instance, so each of them reads that
+/// instance's stored state — the contact's analysis session, and the tags on the rules the
+/// filter is evaluated against — rather than a namespace of its own.
+///
+/// The rows span what the rule generalises over: the form of the identifier, and the partition,
+/// Region and account an ARN form carries — the ONE table of those forms, shared with the suite
+/// that pins the judged resource. The last row is the control: an ARN naming ANOTHER instance
+/// addresses that other instance, so it finds nothing of this one's.
+#[tokio::test]
+async fn every_form_of_the_instance_id_reads_the_one_instances_state() {
+    let filter = json!({ "CategoriesAttributeFilter": { "TagCondition": {
+        "TagKey": "Visibility", "TagValue": "PUBLIC", "ComparisonType": "EQUALS"
+    } } });
+
+    for (case, instance) in crate::refusal_stages::instance_addresses(INSTANCE) {
+        let engine = build_engine();
+        let router = build_router(&engine);
+        // Seeded under the identifier the instance is known by, as its producing side
+        // registers it.
+        seed_tagged_session(&engine, INSTANCE);
+
+        let reply = list(&router, &request(&instance, CONTACT, None, None)).await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case:?}: expected the one instance's session to be reported, got {} {:?}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            identities(&reply),
+            vec![
+                "categories:[Cancellation]",
+                "categories:[Escalation]",
+                "categories:[Compliance]",
+                "categories:[Legacy]",
+                "transcript:t-0",
+            ],
+            "case {case:?}: expected the stored page of that session, got {:?}",
+            identities(&reply)
+        );
+
+        // And the rules the filter is evaluated against are that instance's rules, so the
+        // tagged category is admitted under this form too.
+        let filtered = list(&router, &filtered_request(&instance, CONTACT, None, &filter)).await;
+        assert_eq!(
+            identities(&filtered),
+            vec!["categories:[Cancellation]", "transcript:t-0"],
+            "case {case:?}: expected the categories that instance's rule tags admit, got {:?}",
+            identities(&filtered)
+        );
+    }
+
+    // The control: an ARN of ANOTHER instance addresses that instance, which holds nothing.
+    let engine = build_engine();
+    let router = build_router(&engine);
+    seed_tagged_session(&engine, INSTANCE);
+    let (case, other) = crate::refusal_stages::instance_addresses(OTHER_INSTANCE)[1].clone();
+    let reply = list(&router, &request(&other, CONTACT, None, None)).await;
+    assert_eq!(
+        (reply.status, reply.error_type.as_deref()),
+        (404, Some("ResourceNotFoundException")),
+        "case {case:?} of another instance: expected the lookup's own refusal, got {} {:?}",
+        reply.status,
+        reply.body
+    );
+}
+
 /// A filter is read before any stored state is: a request whose filter names no condition
 /// is refused HTTP 400 whether or not the contact it names has an analysis session, so the
 /// refusal says nothing about stored state.

@@ -384,7 +384,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             check_step_config(config)?;
         }
         if let Some(config) = predictive_config.as_ref() {
-            check_predictive_config(config)?;
+            check_predictive_config(&input.scalable_dimension, config)?;
             // And its predefined metric specifications have to name target groups THIS
             // resource is registered with: a target group the resource is not attached to
             // publishes no series for it, so the policy could never be forecast from one.
@@ -823,6 +823,7 @@ fn check_step_ranges(adjustments: &[StepAdjustment]) -> Result<(), PutScalingPol
 /// supports — and the count is what bounds the work a forecast of the policy does, so it is
 /// held at ADMISSION rather than at the read.
 fn check_predictive_config(
+    scalable_dimension: &str,
     config: &PredictiveScalingPolicyConfiguration,
 ) -> Result<(), PutScalingPolicyError> {
     let supported = crate::state::MAX_PREDICTIVE_METRIC_SPECIFICATIONS;
@@ -862,6 +863,72 @@ fn check_predictive_config(
         (false, Some(_)) => return Err(validation(NO_BUFFER_WHEN_HONOURING_MAX_CAPACITY)),
         (true, None) => return Err(validation(BUFFER_REQUIRED_WHEN_INCREASING_MAX_CAPACITY)),
         (true, Some(_)) | (false, None) => {}
+    }
+    check_predictive_metric_types(scalable_dimension, config)?;
+    Ok(())
+}
+
+/// Refuse a predefined predictive metric specification naming a metric type that is not one
+/// this scalable dimension is forecast and scaled on.
+///
+/// A predefined predictive metric type names a series of ONE service's resources measured as
+/// one of the two quantities a predictive policy needs — the load it forecasts or the metric it
+/// scales on — so the set a specification may name is the set published for the scalable
+/// dimension's own resource AND for that specification's own quantity
+/// ([`crate::state::supported_predictive_metrics`]): a load metric is not a scaling metric, and
+/// a metric of another service's resources describes this one not at all. The refusal
+/// ENUMERATES the set that specification may choose from, which is what makes it recoverable.
+///
+/// The member is typed as a bare string rather than as an enumeration
+/// (`smithy_query(query="shape",shape="com.amazonaws.applicationautoscaling#PredictiveScalingMetricType")`),
+/// so nothing but this holds it to the values the service publishes; left unheld, a policy is
+/// stored whose forecast resolves no series at all.
+///
+/// A dimension the catalog publishes NO predictive metric of a kind for is left alone: that a
+/// resource is not scaled predictively at all is a rule about the policy TYPE rather than about
+/// this member, and stating it here would enumerate an empty set.
+fn check_predictive_metric_types(
+    scalable_dimension: &str,
+    config: &PredictiveScalingPolicyConfiguration,
+) -> Result<(), PutScalingPolicyError> {
+    use crate::state::PredictiveMetricKind;
+
+    for specification in &config.metric_specifications {
+        // All three predefined specifications carry the member and are held the same way, each
+        // to the set published for the quantity it names.
+        let named = [
+            (
+                PredictiveMetricKind::Pair,
+                specification.predefined_metric_pair_specification.as_ref().map(
+                    |predefined| predefined.predefined_metric_type.as_str(),
+                ),
+            ),
+            (
+                PredictiveMetricKind::Scaling,
+                specification
+                    .predefined_scaling_metric_specification
+                    .as_ref()
+                    .map(|predefined| predefined.predefined_metric_type.as_str()),
+            ),
+            (
+                PredictiveMetricKind::Load,
+                specification.predefined_load_metric_specification.as_ref().map(
+                    |predefined| predefined.predefined_metric_type.as_str(),
+                ),
+            ),
+        ];
+        for (kind, metric_type) in named {
+            let Some(metric_type) = metric_type else {
+                continue;
+            };
+            let published = crate::state::supported_predictive_metrics(kind, scalable_dimension);
+            if published.is_empty() || published.contains(&metric_type) {
+                continue;
+            }
+            return Err(validation(
+                crate::state::unsupported_predictive_metric_message(kind, scalable_dimension),
+            ));
+        }
     }
     Ok(())
 }

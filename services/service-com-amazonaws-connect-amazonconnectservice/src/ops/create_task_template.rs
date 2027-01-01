@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateTaskTemplate
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateTaskTemplate`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Creates a task template in ONE instance: the record every later read, search and task
+//! creation of that template answers from.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateTaskTemplate::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The rule, as the model states it: a template is stored under the instance its required
+//! `InstanceId` names, with the fields, constraints, defaults and flows the request carries,
+//! and the three rules those members satisfy together — exactly one field of type `NAME`, that
+//! field named in `Constraints.RequiredFields`, and either a `ContactFlowId` or a field of type
+//! `QUICK_CONNECT` — are what a create is held to
+//! (`crate::state::task_template_property_problem`), each reported as the modelled
+//! `PropertyValidationException` naming the property path it broke.
 //!
 //! ## Shape of an operation
 //!
@@ -178,18 +179,117 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateTaskTemplate` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateTaskTemplateErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateTaskTemplate"))
+        let _ = ctx;
+        // A tag key inside the namespace AWS keeps for its own tags is not a key this request
+        // may write, and the whole request is refused for it — the crate's single tag-key
+        // check, judged from the request alone before any state is resolved.
+        crate::state::reject_reserved_tag_keys(input.tags.as_ref())?;
+
+        // The whole request is checked BEFORE any state is resolved: a parameter the service
+        // cannot accept is a client-input fault, so it is answered as one
+        // (`InvalidParameterException`, HTTP 400) whatever the store happens to hold.
+        if !crate::state::is_resource_id(&input.instance_id) {
+            return Err(invalid_parameter("InstanceId"));
+        }
+
+        // The three rules the template's own members satisfy together, stated once for the
+        // create and the update that share them (`crate::state::task_template_property_problem`).
+        if let Some(problem) = crate::state::task_template_property_problem(
+            &input.fields,
+            input.constraints.as_ref(),
+            input.contact_flow_id.as_deref(),
+        ) {
+            return Err(
+                CreateTaskTemplateErrorModeled::PropertyValidationException(problem).into(),
+            );
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateTaskTemplateErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some("the Amazon Connect store is unavailable".to_string()),
+            })
+        })?;
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // Minted before the instance is borrowed, so the borrow below is the only one.
+        // Identifiers need not be contiguous: a refused create simply leaves its id unused.
+        let id = store.mint_resource_id();
+        let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
+            CreateTaskTemplateErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+        })?;
+
+        // Idempotency: the same `ClientToken` names the template that create already made,
+        // answered with that template's own identifier and ARN rather than a second copy of it.
+        let client_token = input
+            .client_token
+            .as_deref()
+            .filter(|token| !token.is_empty())
+            .map(str::to_string);
+        if let Some(existing) = client_token
+            .as_deref()
+            .and_then(|token| instance.task_template_id_for_token(token))
+            .and_then(|id| instance.task_templates.get(id))
+        {
+            return Ok(CreateTaskTemplateOutput {
+                id: existing.id.clone(),
+                arn: existing.arn.clone(),
+            });
+        }
+
+        // The store is bounded: a template is kept until it is deleted, so a create that would
+        // grow this instance's map past the quota is refused.
+        if instance.task_templates.len() >= crate::state::TASK_TEMPLATES_PER_INSTANCE_QUOTA {
+            return Err(
+                CreateTaskTemplateErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: Some(format!(
+                            "The maximum number of task templates ({}) has been reached for this \
+                             instance; delete a task template before creating another",
+                            crate::state::TASK_TEMPLATES_PER_INSTANCE_QUOTA
+                        )),
+                        reason: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let arn = instance.task_template_arn(&id);
+        let record = crate::state::TaskTemplateRecord {
+            id: id.clone(),
+            arn: arn.clone(),
+            name: input.name,
+            description: input.description,
+            contact_flow_id: input.contact_flow_id,
+            self_assign_flow_id: input.self_assign_flow_id,
+            contact_hooks: input.contact_hooks,
+            constraints: input.constraints,
+            defaults: input.defaults,
+            fields: input.fields,
+            // A template a create does not mark is one a task may be created from
+            // (`crate::state::TASK_TEMPLATE_STATUS_ACTIVE`).
+            status: input
+                .status
+                .unwrap_or_else(|| crate::state::TASK_TEMPLATE_STATUS_ACTIVE.to_string()),
+            tags: crate::state::tags_in(input.tags),
+            created_time: now,
+            last_modified_time: now,
+            client_token,
+        };
+        instance.task_templates.insert(id.clone(), record);
+
+        Ok(CreateTaskTemplateOutput { id, arn })
     }
+}
+
+/// The modelled `InvalidParameterException` (HTTP 400) a parameter this operation cannot
+/// accept is refused with, naming the member ([`crate::state::invalid_parameter`]).
+fn invalid_parameter(member: &str) -> CreateTaskTemplateError {
+    CreateTaskTemplateErrorModeled::InvalidParameterException(crate::state::invalid_parameter(
+        member,
+    ))
+    .into()
 }

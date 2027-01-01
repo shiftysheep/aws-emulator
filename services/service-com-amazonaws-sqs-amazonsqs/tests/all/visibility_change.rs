@@ -14,12 +14,13 @@
 //!    and alphabet — is refused as an invalid receipt handle at HTTP 404, with the
 //!    sentence for that class, which names no value; a handle ANOTHER queue minted is
 //!    refused at 404 as that queue's handle, naming it; and a handle of this queue whose
-//!    message is gone (deleted or purged) is refused at HTTP 400 as a `ReceiptHandle`
+//!    message a DELETE took is refused at HTTP 400 as a `ReceiptHandle`
 //!    value the call cannot act on, naming the handle the request carried. None of them
 //!    changes anything the queue holds. The classification belongs to the HANDLE, so a
 //!    batch entry is judged by the same kinds of value and reports the same sentences.
 //!    (What a handle a LATER receive superseded names is
-//!    [`super::receipt_handle_leases`]'s rule.)
+//!    [`super::receipt_handle_leases`]'s rule, and the handle of a message a PURGE took is
+//!    [`super::purged_handle_release`]'s: that release is accepted.)
 //! 2. A change cannot hide a message for longer than ONE receive may, counted from the
 //!    receive its handle came from: what a consumer may still ask for shrinks by the span
 //!    it has already held the message.
@@ -28,7 +29,7 @@
 //! FORM of the value (shorter than a handle, a character no token holds, past the length
 //! a handle has, an opaque handle of another queue service's form, a handle another queue
 //! of this store minted, a well-formed handle that names nothing), how a handle stopped
-//! naming a message (delete, purge, a later receive), and how long the consumer has
+//! naming a message (delete, a later receive), and how long the consumer has
 //! already held the message against the span it then asks for, at the bound and on both
 //! sides of it. The spans are documented
 //! durations measured in seconds at the shortest, so no row sleeps for one: they move the
@@ -206,8 +207,6 @@ enum Retired {
     PastTheHandleLength,
     /// The message it named was deleted.
     Deleted,
-    /// The queue it named a message of was purged.
-    Purged,
     /// Another queue minted it, so it is a handle — just not one of this queue's.
     AnotherQueue,
 }
@@ -309,13 +308,6 @@ async fn a_handle_that_names_no_message_is_refused_by_what_the_value_is() {
             code: "InvalidParameterValue",
             expected: Expected::NoSuchMessage,
         },
-        RefusalRow {
-            case: "the handle of a message a purge took",
-            retired: Retired::Purged,
-            status: 400,
-            code: "InvalidParameterValue",
-            expected: Expected::NoSuchMessage,
-        },
     ];
 
     for (index, row) in rows.iter().enumerate() {
@@ -336,11 +328,6 @@ async fn a_handle_that_names_no_message_is_refused_by_what_the_value_is() {
                     json!({"QueueUrl": url, "ReceiptHandle": handle}),
                 )
                 .await;
-                handle
-            }
-            Retired::Purged => {
-                let handle = receive_handle(&router, &url, HELD_UNDER).await;
-                let _ = ok(&router, "PurgeQueue", json!({"QueueUrl": url})).await;
                 handle
             }
             Retired::AnotherQueue => {

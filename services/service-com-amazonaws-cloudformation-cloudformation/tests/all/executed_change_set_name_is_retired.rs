@@ -11,12 +11,14 @@
 //! `ChangeSet [<the identifier exactly as the request carried it>] does not exist`), the stack
 //! lists no change set, and the name is free for the next plan. The RECORD stays, addressed by
 //! the ARN CloudFormation minted for it — the one value that names a change set on its own — so
-//! a read of that ARN still reports the execution it carried out and a second execution of it is
-//! refused on that status.
+//! a read of that ARN still reports the execution it carried out, and an EXECUTION naming the
+//! record either way is refused on that status rather than answered not-found
+//! (`executed_plan_answers_a_later_execution.rs` holds that part of the rule over every way a
+//! request addresses the record).
 //!
-//! The rows span what the rule generalises over: WHICH operation resolves the name (every
-//! operation of this service that takes a `ChangeSetName`: the two reads of the change set, the
-//! read of its template and the execution), WHICH value names the stack beside it (its name and
+//! The rows span what the rule generalises over: WHICH operation reads the name (every operation
+//! of this service that READS a change set it takes a `ChangeSetName` for: the two reads of the
+//! change set and the read of its template), WHICH value names the stack beside it (its name and
 //! its id, the two `StackName` admits) and WHAT the plan was (a `CREATE` change set that brought
 //! its stack into existence, and an `UPDATE` of a stack that already carried a revision).
 //!
@@ -52,16 +54,17 @@ const RENAMED_TOPIC: &str =
 /// can decide a case: what is asserted is the CONDITION, never the time it took.
 const DEADLINE: Duration = Duration::from_secs(120);
 
-/// Every operation of this service that resolves a change set from a `ChangeSetName` beside a
-/// `StackName` — the two reads of the change set, the read of its template and the execution
-/// (`smithy_query(query="digest")` lists these as the operations whose input carries
+/// Every operation of this service that READS a change set it resolves from a `ChangeSetName`
+/// beside a `StackName` — the two reads of the change set and the read of its template
+/// (`smithy_query(query="digest")` lists these among the operations whose input carries
 /// `ChangeSetName`; `DeleteChangeSet`, which models no not-found error, is held to the same
-/// addressing by `executed_change_set_delete_refusal.rs`).
-const RESOLVING_OPERATIONS: [&str; 4] = [
+/// addressing by `executed_change_set_delete_refusal.rs`, and `ExecuteChangeSet`, which is
+/// answered on the execution the record carried out rather than on what its name addresses, by
+/// `executed_plan_answers_a_later_execution.rs`).
+const RESOLVING_OPERATIONS: [&str; 3] = [
     "DescribeChangeSet",
     "DescribeChangeSetHooks",
     "GetTemplate",
-    "ExecuteChangeSet",
 ];
 
 /// One `operation` call carrying `change_set` as its `ChangeSetName`, with `stack` beside it.
@@ -187,8 +190,9 @@ async fn an_executed_plans_name_addresses_no_change_set_of_its_stack() {
         .await;
 
         // The execution was carried out, so the stack's change sets are retired: every operation
-        // that resolves a `ChangeSetName` is answered the modelled not-found, naming the
-        // identifier the request carried, beside either value `StackName` admits.
+        // that READS a change set it resolves from a `ChangeSetName` is answered the modelled
+        // not-found, naming the identifier the request carried, beside either value `StackName`
+        // admits.
         let not_found = format!("ChangeSet [{DEPLOY_SET}] does not exist");
         for operation in RESOLVING_OPERATIONS {
             for named_stack in [row.stack, stack_id.as_str()] {
@@ -226,23 +230,23 @@ async fn an_executed_plans_name_addresses_no_change_set_of_its_stack() {
             ),
             "case {case:?}: the ARN must go on addressing the executed record, got {code} {body}"
         );
-        let (code, body) = execute_change_set(&router, &arn, None).await;
-        assert_eq!(
-            (code, refusal(&body)),
-            (
-                400,
-                (
-                    "InvalidChangeSetStatus".to_string(),
-                    format!(
-                        "ChangeSet [{arn}] cannot be executed in its current execution status \
-                         of [{}]",
-                        execution_status::EXECUTE_COMPLETE
-                    ),
-                ),
-            ),
-            "case {case:?}: expected the execution that happened to refuse the ARN, got {code} \
-             {body}"
+        let refused = format!(
+            "ChangeSet [{arn}] cannot be executed in its current execution status of [{}]",
+            execution_status::EXECUTE_COMPLETE
         );
+        for addressed in [arn.as_str(), DEPLOY_SET] {
+            let named_stack = (addressed == DEPLOY_SET).then_some(row.stack);
+            let (code, body) = execute_change_set(&router, addressed, named_stack).await;
+            assert_eq!(
+                (code, refusal(&body)),
+                (
+                    400,
+                    ("InvalidChangeSetStatus".to_string(), refused.clone())
+                ),
+                "case {case:?}: expected the execution that happened to refuse {addressed:?}, \
+                 got {code} {body}"
+            );
+        }
 
         // ...and the retired name is free: the next plan is created under it with no delete in
         // between, and is the record that name now addresses.

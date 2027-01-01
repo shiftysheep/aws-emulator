@@ -270,12 +270,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one statement every create of this service makes both writes through
         // ([`crate::state::publish_created_resource`]). The tag write REFUSES a write that
         // would take the resource past the tag count the family's `TagList` bounds it by and
-        // stores NONE of the pairs when it does. That refusal is the resource-limit error this
-        // operation models, and the instance this create had just stored is taken back out, so
-        // a refused create leaves nothing behind. (An instance ARN carries a freshly minted
-        // uuid, so the directory holds no tags for it yet and the merge is refused only by a
-        // request bigger than the maximum itself; the outcome is read here because a create may
-        // not report stored tags the directory turned away, whichever way the ARN was formed.)
+        // stores NONE of the pairs when it does. That refusal is a request this service's
+        // restrictions turn away, so it is the modelled `BadRequestException` the crate's one
+        // statement of that write carries ([`crate::state::TooManyTagsRefusal`]) and the
+        // sibling tagging route answers for the identical write — not the
+        // `ResourceLimitExceededException` this operation also declares, which is how a
+        // resource COUNT ceiling is refused (above). The instance this create had just stored
+        // is taken back out, so a refused create leaves nothing behind. (An instance ARN
+        // carries a freshly minted uuid, so the directory holds no tags for it yet and the
+        // merge is refused only by a request bigger than the maximum itself; the outcome is
+        // read here because a create may not report stored tags the directory turned away,
+        // whichever way the ARN was formed.)
         //
         // The PUBLICATION is what makes an `app-instance` ARN this service never minted earn
         // this service's own refusal from whichever family member serves a tagging call naming

@@ -631,28 +631,24 @@ pub struct FontRecord {
     pub cache_control: String,
 }
 
-/// The media type every OBJECT of the published static-asset store is delivered
-/// under — a glyph range and either of a sheet's two paired sprite files.
+/// The media type a glyph range is delivered under.
 ///
-/// An object store hands an object back as the opaque byte stream it holds,
-/// under the generic object media type it reports for an object stored with no
-/// type of its own; it does not re-type an object per document. The format of
-/// the document inside those bytes is discoverable from the bytes themselves —
-/// the PNG signature, the JSON text, the glyph protobuf — and is what
-/// `GetSpritesResponse$Blob` ("image/png or application/json, depending on
-/// input") and `GetGlyphsResponse$Blob` ("The Glyph, as a binary blob")
-/// describe, while this is how the store DELIVERS it.
-pub const ASSET_OBJECT_MEDIA_TYPE: &str = "binary/octet-stream";
+/// A range is a protocol-buffer document (the `.pbf` a style's `{range}`
+/// template expands to), and the media type announced for it is that document's
+/// own — the glyph protobuf — not a generic object type.
+pub const GLYPH_MEDIA_TYPE: &str = "application/protobuf";
 
 /// The media type of a PNG document: a raster tile whose pixels must survive
-/// the round trip losslessly.
+/// the round trip losslessly, the sheet image of a sprite pair, and a map drawn
+/// from vector geometry.
 pub const PNG_MEDIA_TYPE: &str = "image/png";
 
 /// The media type of a baseline JPEG document, the encoding photographic
-/// imagery and a static-map render are served in.
+/// imagery is served in.
 pub const JPEG_MEDIA_TYPE: &str = "image/jpeg";
 
-/// The media type of a JSON document: the style descriptor.
+/// The media type of a JSON document: the style descriptor, and the index
+/// document of a sprite pair.
 pub const JSON_MEDIA_TYPE: &str = "application/json";
 
 /// The media type of a Mapbox Vector Tile: a vector tile is a protobuf
@@ -678,20 +674,16 @@ pub const ASSET_CACHE_CONTROL: &str = "max-age=86400,must-revalidate";
 /// the responses this service computes from the request — a style descriptor, a
 /// tile, a static map — carry none of that.
 ///
-/// The MEDIA TYPE those objects are delivered under belongs to this record too,
-/// and it is ONE value for the whole store rather than one per document: the
-/// store hands an object back as the byte stream it holds
-/// ([`ASSET_OBJECT_MEDIA_TYPE`]), so the glyph range and both of a sheet's
-/// paired files are announced alike. The documents this service COMPUTES from
-/// the request carry no record here: each announces the format it was rendered
-/// in.
+/// The MEDIA TYPE is NOT part of this record: every response of this service —
+/// stored object or computed document alike — announces the media type of the
+/// document its body carries ([`GLYPH_MEDIA_TYPE`] for a glyph range,
+/// [`PNG_MEDIA_TYPE`]/[`JSON_MEDIA_TYPE`] for the two paired sprite files, and
+/// each computed body's own rendering), so there is no single store-wide type
+/// to hold here.
 #[derive(Debug, Clone)]
 pub struct AssetDeliveryRecord {
     /// The server-side-encryption algorithm the asset bucket reports.
     pub server_side_encryption: String,
-    /// The media type every stored object of the asset store is delivered
-    /// under.
-    pub object_content_type: String,
     /// The cache directive the asset routes answer with — on an object they
     /// serve and on a refusal of an asset address alike.
     pub cache_control: String,
@@ -714,9 +706,7 @@ pub const PRICING_BUCKET_TILES: &str = "Tiles";
 #[derive(Debug, Clone)]
 pub struct StaticMapRecord {
     /// The media type a static-map render is announced under, which is the
-    /// encoding it is rendered in: `GetStaticMapResponse$Blob` calls the body
-    /// "a map image as a jpeg for the GetStaticMap API"; see
-    /// [`assets::render_static_map`].
+    /// encoding it is rendered in; see [`assets::render_static_map`].
     pub content_type: String,
     pub cache_control: String,
     /// The bucket `GetStaticMap` reports; `None` falls back to
@@ -826,21 +816,14 @@ fn seed() -> ComAmazonawsGeomapsMapsserviceState {
         fallback_font: font_record("Standard Regular", 24, 18, 20),
         asset_delivery: AssetDeliveryRecord {
             server_side_encryption: "AES256".to_string(),
-            // One media type for every object the store delivers: an object
-            // store hands an object back as the bytes it holds rather than
-            // re-typing it per document.
-            object_content_type: ASSET_OBJECT_MEDIA_TYPE.to_string(),
             cache_control: ASSET_CACHE_CONTROL.to_string(),
         },
         static_maps: StaticMapRecord {
             // The media type a static-map render is served under, and the
-            // encoding it is rendered in: `GetStaticMapResponse$Blob` is
-            // documented as "The blob represents a map image as a jpeg for the
-            // GetStaticMap API"
-            // (`smithy_query(query="shape", shape="GetStaticMapResponse")`), so
-            // the image this operation renders is a JPEG and announces itself
-            // as one (see `assets::render_static_map`).
-            content_type: JPEG_MEDIA_TYPE.to_string(),
+            // encoding it is rendered in: the image this operation renders is a
+            // PNG and announces itself as one (see
+            // `assets::render_static_map`).
+            content_type: PNG_MEDIA_TYPE.to_string(),
             cache_control: "max-age=300".to_string(),
             // A static-map render is charged in the service's base billing
             // class ([`PRICING_BUCKET_CORE`]).
@@ -1453,6 +1436,18 @@ pub const TRAFFIC_FLOW_LAYER: &str = "traffic_flow";
 /// traffic the rest of that tileset's layers carry.
 pub const TRAFFIC_INCIDENT_LAYER: &str = "traffic_incidents";
 
+/// The basemap layers a tile carries only when the request asked for the
+/// additional feature that brings them, each under the name the published
+/// tileset gives it — which is the tileset's own published schema and not the
+/// spelling of the feature member that asks for it: the elevation contours are
+/// published as `contours`. A style layer that read any other name would draw
+/// nothing, so [`assets::additional_feature_layer`] answers these same
+/// constants and the style catalogue reads them from here.
+pub const CONTOUR_LAYER: &str = "contours";
+pub const HILLSHADE_LAYER: &str = "hillshade";
+pub const LOGISTICS_LAYER: &str = "logistics";
+pub const TRANSIT_LAYER: &str = "transit";
+
 /// The scope part of a published style's identity: the style, its coverage, its
 /// colour scheme and its variant, in the order the canonical name writes them.
 pub fn style_scope(style: MapStyleKind, scheme: ColorSchemeKind, variant: VariantKind) -> String {
@@ -1559,7 +1554,7 @@ fn seed_sprite_sheet(
         ));
     }
     for name in RESTRICTION_SHIELD_ICONS {
-        let (width, height) = restriction_shield_box(name);
+        let (width, height) = restriction_shield_box(scheme, name);
         icons.push(IconSpec::new(
             name,
             width,
@@ -1617,20 +1612,25 @@ fn place_icons_on_sheet(icons: Vec<IconSpec>) -> Vec<IconSpec> {
 /// The index lists an icon's WIDTH VARIANTS together with it — the same plate
 /// drawn wider to hold a longer route number, named by appending a
 /// hyphen-delimited word (`shield-CN:expressway-long` beside
-/// `shield-CN:expressway`, `citydot-open` beside `citydot`) — and lists them
-/// widest plate first, which is why the open city ring is listed before the
-/// filled dot it is drawn around and a `-long` number plate before the plate it
-/// widens. Every other name is a family of its own, listed in name order, so for
-/// those the name alone decides the place and the width tiebreak never comes
-/// into it.
+/// `shield-CN:expressway`, `citydot-open` beside `citydot`) — and lists the
+/// VARIANTS FIRST, in name order, with the plate they widen last: which is why
+/// the open city ring is listed before the filled dot it is drawn around, and
+/// why a plate with two drawings has them in name order rather than widest
+/// first — the published index opens the white number plate's family with its
+/// long drawing and lists its extra-long one, which is wider, after it. Every
+/// other name is a family of its own, listed in name order, so for those the
+/// name alone decides the place.
 fn in_published_order(icons: Vec<IconSpec>) -> Vec<IconSpec> {
     let names: Vec<String> = icons.iter().map(|icon| icon.name.clone()).collect();
-    let mut keyed: Vec<(usize, std::cmp::Reverse<u32>, IconSpec)> = icons
+    let mut keyed: Vec<(usize, bool, IconSpec)> = icons
         .into_iter()
         .enumerate()
         .map(|(own, icon)| {
             let family = published_icon_family(&icon.name, &names, own);
-            (family, std::cmp::Reverse(icon.width), icon)
+            // The plate a family is named after is listed after the drawings
+            // that widen it, so it sorts behind them (`false` before `true`).
+            let is_the_plate_itself = icon.name == names[family];
+            (family, is_the_plate_itself, icon)
         })
         .collect();
     // Every family key is a place in `names`, which those keys were read from.
@@ -1701,12 +1701,13 @@ fn is_width_variant_of(name: &str, plate: &str) -> bool {
 ///
 /// * the restriction-sign run that closes the SECOND row reaches 1992 on a
 ///   light sheet (the weight-per-axle sign is reported at 1962 and is 30 wide)
-///   and 1996 on a dark one, whose United States highway plates are two pixels
-///   wider, and on both sheets the sign listed after it opens the row below —
-///   so the rows wrap no earlier than 1996;
+///   and 1997 on a dark one, whose United States highway plates are two pixels
+///   wider and whose European length sign a pixel wider again, and on both
+///   sheets the sign listed after it opens the row below — so the rows wrap no
+///   earlier than 1997;
 /// * the first row closes on the Korean expressway shield at 1977 and the plate
 ///   listed next is 25 wide, so they wrap before 2002.
-pub const SPRITE_SHEET_WIDTH: u32 = 1996;
+pub const SPRITE_SHEET_WIDTH: u32 = 1997;
 
 /// The box most place (point-of-interest) icons occupy at `pixelRatio` 1: the
 /// published index reports this square for every place icon that does not
@@ -1808,75 +1809,93 @@ pub const RESTRICTION_SHIELD_BOX: u32 = 24;
 /// that states one, the sign is left to the fallback rather than given an
 /// invented figure: a footprint is the published artwork's own size, and a wrong
 /// rectangle is served to every client that crops by it.
-const RESTRICTION_SHIELD_BOXES: &[(&str, u32, u32)] = &[
+/// A sign a sheet of ONE colour scheme publishes at a footprint of its own is
+/// read per scheme — one row per scheme, each carrying the scheme it was read
+/// for — exactly as a route plate is; a sign both schemes publish alike is read
+/// once, for both. A dark sheet's drawing of a sign is not always the light
+/// sheet's: the European length sign is published one pixel wider on a dark
+/// sheet, which the offsets of the run it opens state (its own offset is the one
+/// the light sheet's index reports, and every sign listed after it on that row
+/// opens one pixel later).
+const RESTRICTION_SHIELD_BOXES: &[RestrictionShieldBox] = &[
     // The rectangle the published index reports for these two.
-    ("shield-hgv-axle_number_restriction", 30, 38),
-    ("shield-hgv-axle_number_restriction_usa", 34, 40),
+    (None, "shield-hgv-axle_number_restriction", 30, 38),
+    (None, "shield-hgv-axle_number_restriction_usa", 34, 40),
     // The width the published offsets of the run state, at the square size the
     // index reports for the signs it draws that wide.
-    ("shield-hgv-general_truck_restriction", 30, 30),
-    ("shield-hgv-general_truck_restriction_usa", 30, 30),
-    ("shield-hgv-hazmat_any_jpn", 30, 30),
-    ("shield-hgv-hazmat_any_usa", 30, 30),
-    ("shield-hgv-hazmat_corrosive_usa", 34, 34),
-    ("shield-hgv-hazmat_explosives_usa", 34, 34),
-    ("shield-hgv-hazmat_explosivesandflammable_usa", 34, 34),
-    ("shield-hgv-hazmat_flammable_usa", 34, 34),
-    ("shield-hgv-hazmat_flammablesolid_combustible_usa", 34, 34),
-    ("shield-hgv-hazmat_gas_usa", 34, 34),
-    ("shield-hgv-hazmat_general", 30, 30),
+    (None, "shield-hgv-general_truck_restriction", 30, 30),
+    (None, "shield-hgv-general_truck_restriction_usa", 30, 30),
+    (None, "shield-hgv-hazmat_any_jpn", 30, 30),
+    (None, "shield-hgv-hazmat_any_usa", 30, 30),
+    (None, "shield-hgv-hazmat_corrosive_usa", 34, 34),
+    (None, "shield-hgv-hazmat_explosives_usa", 34, 34),
+    (None, "shield-hgv-hazmat_explosivesandflammable_usa", 34, 34),
+    (None, "shield-hgv-hazmat_flammable_usa", 34, 34),
+    (None, "shield-hgv-hazmat_flammablesolid_combustible_usa", 34, 34),
+    (None, "shield-hgv-hazmat_gas_usa", 34, 34),
+    (None, "shield-hgv-hazmat_general", 30, 30),
     // The run whose three widths the offsets either side of it state together
     // (98 across the three): the two United States placards at the 34 square
     // this family publishes for a placard of one hazard class, and the European
     // sign of the same regulation at the 30 square it publishes for a sign drawn
     // to that placard — the one split of the three that gives every sign of the
     // run a figure the published index reports for this family.
-    ("shield-hgv-hazmat_harmful_for_water", 30, 30),
-    ("shield-hgv-hazmat_harmfulforwater_usa", 34, 34),
-    ("shield-hgv-hazmat_organic_usa", 34, 34),
-    ("shield-hgv-hazmat_other_usa", 34, 34),
-    ("shield-hgv-hazmat_permit_required", 30, 30),
-    ("shield-hgv-hazmat_poison_inhalation_hazard_usa", 34, 34),
-    ("shield-hgv-hazmat_poison_usa", 34, 34),
-    ("shield-hgv-hazmat_radioactive_usa", 34, 34),
-    ("shield-hgv-hazmat_tunnelcategory_usa", 34, 34),
-    ("shield-hgv-hazmat_water", 30, 30),
+    (None, "shield-hgv-hazmat_harmful_for_water", 30, 30),
+    (None, "shield-hgv-hazmat_harmfulforwater_usa", 34, 34),
+    (None, "shield-hgv-hazmat_organic_usa", 34, 34),
+    (None, "shield-hgv-hazmat_other_usa", 34, 34),
+    (None, "shield-hgv-hazmat_permit_required", 30, 30),
+    (None, "shield-hgv-hazmat_poison_inhalation_hazard_usa", 34, 34),
+    (None, "shield-hgv-hazmat_poison_usa", 34, 34),
+    (None, "shield-hgv-hazmat_radioactive_usa", 34, 34),
+    (None, "shield-hgv-hazmat_tunnelcategory_usa", 34, 34),
+    (None, "shield-hgv-hazmat_water", 30, 30),
     // The regulatory plates of the same run, at the same two squares: the index
     // draws each regulation's European sign at 30 and its United States sign at
     // 34, which is what the offsets across this run state.
-    ("shield-hgv-height_restriction", 30, 30),
-    ("shield-hgv-height_restriction_usa", 34, 34),
+    (None, "shield-hgv-height_restriction", 30, 30),
+    (None, "shield-hgv-height_restriction_usa", 34, 34),
     // The signs the published index reports at a rectangle of their own rather
     // than at either square of the family: the European length sign is taller
-    // than it is wide, the Korean-expressway United States length placard taller
-    // and wider still, the United States trailer sign is drawn at the 30 square
-    // its European sign uses rather than at the 34 the other United States
-    // placards use, and the weight-per-axle sign is the one 30-wide sign of the
-    // family the index reports taller than that square.
-    ("shield-hgv-length_restriction", 30, 34),
-    ("shield-hgv-length_restriction_kpra_usa", 34, 35),
-    ("shield-hgv-length_restriction_usa", 34, 34),
-    ("shield-hgv-speed_limit", 30, 30),
-    ("shield-hgv-trailer_restriction", 30, 30),
-    ("shield-hgv-trailer_restriction_usa", 30, 30),
-    ("shield-hgv-weight_per_axle_restriction", 30, 36),
-    ("shield-hgv-weight_per_axle_restriction_usa", 34, 34),
-    ("shield-hgv-weight_restriction", 30, 30),
-    ("shield-hgv-weight_restriction_usa", 34, 34),
-    ("shield-hgv-width_restriction", 30, 30),
-    ("shield-hgv-width_restriction_usa", 34, 34),
+    // than it is wide — and a pixel wider again on a dark sheet, which its run's
+    // published offsets state — the Korean-expressway United States length
+    // placard taller and wider still, the United States trailer sign is drawn at
+    // the 30 square its European sign uses rather than at the 34 the other
+    // United States placards use, and the weight-per-axle sign is the one
+    // 30-wide sign of the family the index reports taller than that square.
+    (Some(ColorSchemeKind::Light), "shield-hgv-length_restriction", 30, 34),
+    (Some(ColorSchemeKind::Dark), "shield-hgv-length_restriction", 31, 34),
+    (None, "shield-hgv-length_restriction_kpra_usa", 34, 35),
+    (None, "shield-hgv-length_restriction_usa", 34, 34),
+    (None, "shield-hgv-speed_limit", 30, 30),
+    (None, "shield-hgv-trailer_restriction", 30, 30),
+    (None, "shield-hgv-trailer_restriction_usa", 30, 30),
+    (None, "shield-hgv-weight_per_axle_restriction", 30, 36),
+    (None, "shield-hgv-weight_per_axle_restriction_usa", 34, 34),
+    (None, "shield-hgv-weight_restriction", 30, 30),
+    (None, "shield-hgv-weight_restriction_usa", 34, 34),
+    (None, "shield-hgv-width_restriction", 30, 30),
+    (None, "shield-hgv-width_restriction_usa", 34, 34),
 ];
 
-/// The box the restriction sign `name` occupies at `pixelRatio` 1: its own
-/// published footprint where [`RESTRICTION_SHIELD_BOXES`] gives it one,
-/// otherwise the family's square [`RESTRICTION_SHIELD_BOX`].
-pub fn restriction_shield_box(name: &str) -> (u32, u32) {
+/// One row of [`RESTRICTION_SHIELD_BOXES`]: the colour scheme whose index the
+/// figure was read from — `None` where both schemes publish the sign alike — the
+/// sign's published name, and its published width and height.
+type RestrictionShieldBox = (Option<ColorSchemeKind>, &'static str, u32, u32);
+
+/// The box the restriction sign `name` occupies at `pixelRatio` 1 on the sheet
+/// of colour scheme `scheme`: the footprint that sheet's index publishes for it
+/// where [`RESTRICTION_SHIELD_BOXES`] gives it one, otherwise the family's
+/// square [`RESTRICTION_SHIELD_BOX`].
+pub fn restriction_shield_box(scheme: ColorSchemeKind, name: &str) -> (u32, u32) {
     RESTRICTION_SHIELD_BOXES
         .iter()
-        .find(|(sign, _, _)| *sign == name)
+        .find(|(read_from, sign, _, _)| {
+            *sign == name && read_from.is_none_or(|read_from| read_from == scheme)
+        })
         .map_or(
             (RESTRICTION_SHIELD_BOX, RESTRICTION_SHIELD_BOX),
-            |(_, width, height)| (*width, *height),
+            |(_, _, width, height)| (*width, *height),
         )
 }
 
@@ -1998,22 +2017,18 @@ const ROUTE_SHIELD_BOXES: &[RouteShieldBox] = &[
     (None, "shield-green-red-kite-long", 32, 27),
     (None, "shield-green-square-kite", 23, 23),
     (None, "shield-kite-white", 18, 23),
-    // The published index states this plate's WIDTH through the offset of the
-    // plate listed after it — the narrow kite it widens opens 22 pixels after it
-    // on the same row — and states no height of its own for it, so it keeps the
-    // family's [`SHIELD_HEIGHT`] in that dimension. The plate it widens is
-    // published 23 tall, which is the likelier figure for this one too, but a
-    // footprint is read, not guessed: it belongs here as a figure once the
-    // index reports one for it.
-    (None, "shield-kite-white-long", 22, SHIELD_HEIGHT),
+    // The published index reports this plate's own rectangle: it is the narrow
+    // kite it widens drawn 22 wide, at the same 23 the kite itself is drawn at.
+    (None, "shield-kite-white-long", 22, 23),
     (None, "shield-mashreq", 23, 24),
     (None, "shield-md:national", 23, 26),
     (None, "shield-na", 22, 28),
     // The number plates of the rectangle family, which the published index
     // reports plate by plate rather than at the width its digit capacity would
-    // produce: the blue plate is drawn wider than the family's base box and its
-    // long drawing wider again, the Japanese plate is a short rectangle, and the
-    // white plate's extra-long drawing is the widest and the shortest of them.
+    // produce: the coloured plates are drawn wider than the family's base box
+    // and each one's long drawing wider again, the Japanese plate is a short
+    // rectangle, and the white plate is the shortest of them — its three
+    // drawings all 16 tall, the extra-long one the widest plate of the family.
     // Read, like every other row here, from the `sprites.json` index the Maps
     // asset endpoint serves for a sheet, either as the rectangle the index
     // reports for the entry or as the difference between two of its offsets. A
@@ -2021,9 +2036,22 @@ const ROUTE_SHIELD_BOXES: &[RouteShieldBox] = &[
     // digit-capacity fallback rather than given an invented figure.
     (None, "shield-rectangle-blue", 30, SHIELD_HEIGHT),
     (None, "shield-rectangle-blue-long", 57, SHIELD_HEIGHT),
+    (None, "shield-rectangle-green", 30, SHIELD_HEIGHT),
+    (None, "shield-rectangle-green-long", 48, SHIELD_HEIGHT),
     (None, "shield-rectangle-jp", 24, 18),
+    // The width the published offsets of the run state: the plates listed after
+    // the red one open 30 pixels apart from it, the same width the family's
+    // other full-height coloured plates are drawn at.
+    (None, "shield-rectangle-red", 30, SHIELD_HEIGHT),
+    (None, "shield-rectangle-white", 26, 16),
+    (None, "shield-rectangle-white-long", 42, 16),
     (None, "shield-rectangle-white-xlong", 74, 16),
+    // The yellow drawing of the same rectangle, at the width this family
+    // publishes for a full-height coloured plate of it — the figure its blue,
+    // green and red drawings are reported at.
+    (None, "shield-rectangle-yellow", 30, SHIELD_HEIGHT),
     (None, "shield-sadc", 24, 19),
+    (None, "shield-white-red-square-kite", 23, 26),
 ];
 
 /// One row of [`ROUTE_SHIELD_BOXES`]: the colour scheme whose index the figure

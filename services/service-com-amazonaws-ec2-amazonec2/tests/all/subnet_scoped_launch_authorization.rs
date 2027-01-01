@@ -266,15 +266,17 @@ async fn assert_probe(
                 "case {case:?}: expected the unauthorized refusal, got {status} {body}"
             );
             // A refusal of a launch hands the caller an encoded authorization failure
-            // message, so the sentence under test is what precedes the blob.
+            // message, so what precedes the blob is the statement of the decision and the
+            // pointer at the record of it.
             let (sentence, _) = sentence_and_blob(case, &error_message(&body));
-            assert_eq!(
-                sentence,
-                format!(
+            assert_refusal_pointer(
+                case,
+                &sentence,
+                &format!(
                     "{NOT_AUTHORIZED_SENTENCE} User: {principal} is not authorized to \
                      perform: {LAUNCH_ACTION} on resource: {resource} {reason}."
                 ),
-                "case {case:?}: expected IAM's refusal wording, got {body}"
+                REGION,
             );
         }
     }
@@ -472,15 +474,16 @@ async fn the_same_decision_governs_a_launch_that_is_not_a_dry_run() {
          {refused}"
     );
     let (sentence, _) = sentence_and_blob(case, &error_message(&refused));
-    assert_eq!(
-        sentence,
-        format!(
+    assert_refusal_pointer(
+        case,
+        &sentence,
+        &format!(
             "{NOT_AUTHORIZED_SENTENCE} User: {principal} is not authorized to perform: \
              {LAUNCH_ACTION} on resource: {} {}.",
             fixtures.other_subnet_arn(),
             no_allow(LAUNCH_ACTION)
         ),
-        "case {case:?}: expected IAM's refusal wording, got {refused}"
+        REGION,
     );
     let (status, instances) = ec2_as(&router, ACCOUNT_KEY_ID, "DescribeInstances", &[]).await;
     assert_eq!(

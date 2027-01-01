@@ -1734,3 +1734,102 @@ async fn import_key_refuses_a_key_cryptogram_its_import_token_does_not_unwrap() 
         "case an unissued token: expected the refusal to name the ImportToken member, got {parsed}"
     );
 }
+
+/// RULE: a wrapping key identifier that RESOLVES and resolves to a NULL key — an alias the
+/// registry holds whose binding is unset — is a validation failure naming the null
+/// identifier, while an identifier that resolves to no alias and no key at all is the
+/// resource that is not there; and neither refusal binds anything to the alias it named.
+///
+/// The two are different answers because they are different mistakes: an alias bound to
+/// nothing is a configuration the caller fixes by binding it (`KeyArn` is optional on
+/// `CreateAlias`, and `UpdateAlias` naming no key removes a binding, so the state is
+/// reachable), while a key that is not there is a provision-or-retry path.
+///
+/// The rows span every form the modelled `KeyArnOrKeyAliasType` admits — a bare alias name,
+/// an alias ARN, and a key ARN — against both resolutions.
+#[tokio::test]
+async fn an_import_tells_a_wrapping_key_that_is_null_from_one_that_is_not_there() {
+    let router = router();
+    let region = crate::key_lifecycle::REGION;
+    let account = ::engine::EMULATOR_ACCOUNT_ID;
+    // A block of the form the modelled `Tr31WrappedKeyBlock` admits (56..9984 characters of
+    // `[0-9a-zA-Z]`): the refusals below are decided on the identifier, before any material
+    // is read, so what this carries never reaches a cipher.
+    let block = format!("D0144D0AB00E0000{}", "FEDCBA9876543210".repeat(8));
+
+    // An alias the registry holds, bound to no key.
+    let unbound = "alias/import-wrap-unbound";
+    let created = ok_call(&router, "CreateAlias", &json!({"AliasName": unbound})).await;
+    assert!(
+        created["Alias"].get("KeyArn").is_none(),
+        "setup: the alias must be created bound to no key, got {created}"
+    );
+
+    // (case, the identifier the material names, the error code, the prose it carries)
+    let cases: Vec<(&str, String, &str, &str)> = vec![
+        (
+            "an alias the registry holds that is bound to no key",
+            unbound.to_string(),
+            "ValidationException",
+            "KeyIdentifier or KeyArn must not be null",
+        ),
+        (
+            "the alias ARN of that same unbound name",
+            format!("arn:aws:payment-cryptography:{region}:{account}:{unbound}"),
+            "ValidationException",
+            "KeyIdentifier or KeyArn must not be null",
+        ),
+        (
+            "an alias name the registry does not hold at all",
+            "alias/import-wrap-absent".to_string(),
+            "ResourceNotFoundException",
+            "",
+        ),
+        (
+            "the alias ARN of a name the registry does not hold",
+            format!("arn:aws:payment-cryptography:{region}:{account}:alias/import-wrap-gone"),
+            "ResourceNotFoundException",
+            "",
+        ),
+        (
+            "a key ARN no key was ever minted under",
+            format!("arn:aws:payment-cryptography:{region}:{account}:key/neverminted00000"),
+            "ResourceNotFoundException",
+            "",
+        ),
+    ];
+
+    for (case, identifier, expected_code, expected_message) in &cases {
+        let (status, parsed) = call(&router, "ImportKey", &import_tr31_body(identifier, &block)).await;
+        assert_eq!(
+            (status, error_code(&parsed).as_str()),
+            (400, *expected_code),
+            "case {case}: expected {expected_code}, got {status} {parsed}"
+        );
+        if expected_message.is_empty() {
+            // The not-found refusal declares no prose member at all; what it names is the
+            // subject it could not locate.
+            assert_eq!(
+                parsed.get("ResourceId").and_then(Value::as_str),
+                Some(identifier.as_str()),
+                "case {case}: expected the refusal to name the subject it could not locate, \
+                 got {parsed}"
+            );
+        } else {
+            assert_eq!(
+                error_message(&parsed),
+                *expected_message,
+                "case {case}: expected the validation sentence, got {parsed}"
+            );
+        }
+    }
+
+    // Nothing the refused imports named was bound: the alias is still the unbound name the
+    // create registered, and no key answers for it.
+    let read = ok_call(&router, "GetAlias", &json!({"AliasName": unbound})).await;
+    assert_eq!(
+        read.get("Alias"),
+        Some(&json!({"AliasName": unbound})),
+        "a refused import binds nothing to the alias it named, got {read}"
+    );
+}

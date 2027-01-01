@@ -377,6 +377,20 @@ const SCHEDULED_INSTANCE_ID_GROUP_DIGITS: usize = 4;
 /// The digits in its last group, which is the one the store's counter fills.
 const SCHEDULED_INSTANCE_ID_NODE_DIGITS: usize = 15;
 
+/// How many of a Scheduled Instance node's low bits are MIXED
+/// ([`ComAmazonawsEc2Amazonec2State::mint_scheduled_instance_id`]): thirty-six, nine of the
+/// fifteen hexadecimal digits that group prints.
+const SCHEDULED_INSTANCE_NODE_MIXED_BITS: u32 = 36;
+
+/// The block the FIRST Scheduled Instance node of an account sits in
+/// ([`ComAmazonawsEc2Amazonec2State::mint_scheduled_instance_id`]), the part of that identifier
+/// above [`SCHEDULED_INSTANCE_NODE_MIXED_BITS`] — the part that climbs once per purchase.
+///
+/// High enough in the fifteen-digit space that the group reads as an identifier from its leading
+/// digit down, and far enough below the top of that space that the whole run
+/// [`MAX_STORED_SCHEDULED_INSTANCES`] purchases can drive stays inside it.
+const FIRST_SCHEDULED_INSTANCE_NODE_BLOCK: u64 = 0x3d_2a71 << SCHEDULED_INSTANCE_NODE_MIXED_BITS;
+
 /// The groups a `ScheduledInstanceId` is made of, counting the `sci` prefix.
 const SCHEDULED_INSTANCE_ID_GROUPS: usize = 6;
 
@@ -524,15 +538,21 @@ impl ComAmazonawsEc2Amazonec2State {
     /// A fresh, unused `ScheduledInstanceId`, in the form
     /// [`SCHEDULED_INSTANCE_ID_LAYOUT_PREFIX`] documents.
     ///
-    /// The last group is the store's own monotonic counter — the source [`Self::next_id`] draws
-    /// on — so an id is unique within a run, the same across runs, and never taken from the
-    /// request. That group holds fifteen hexadecimal digits, so the store's ceiling
+    /// The last group carries an identifier ALLOTTED out of this store's own run for it
+    /// ([`allotted_identifier`], the layout every allotted identifier of this crate takes) rather
+    /// than the purchase count written out as a number: an id is unique within a run, the same
+    /// across runs, never taken from the request, and carries no run of `0`s with a count at its
+    /// end. That group holds fifteen hexadecimal digits, so the store's ceiling
     /// ([`MAX_STORED_SCHEDULED_INSTANCES`]) is reached long before the layout could repeat one.
     pub fn mint_scheduled_instance_id(&mut self) -> String {
         self.id_counter = self.id_counter.saturating_add(1);
+        let node = allotted_identifier(
+            FIRST_SCHEDULED_INSTANCE_NODE_BLOCK,
+            SCHEDULED_INSTANCE_NODE_MIXED_BITS,
+            self.id_counter,
+        );
         format!(
-            "{SCHEDULED_INSTANCE_ID_LAYOUT_PREFIX}-{counter:0digits$x}",
-            counter = self.id_counter,
+            "{SCHEDULED_INSTANCE_ID_LAYOUT_PREFIX}-{node:0digits$x}",
             digits = SCHEDULED_INSTANCE_ID_NODE_DIGITS,
         )
     }

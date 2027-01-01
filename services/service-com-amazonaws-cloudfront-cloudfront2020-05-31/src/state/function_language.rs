@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHICH LANGUAGE the stored runtime reads the code in: the tokens the later runtime's version
-//! of the language has and the earlier one's parser does not.
+//! WHICH LANGUAGE the stored runtime reads the code in, and how that runtime NAMES what it
+//! could not read.
 //!
 //! `FunctionRuntime` admits two runtimes, and the later one's published feature list is what
 //! separates them: it is the runtime that reads the `async`/`await` form, so code written in
@@ -27,6 +27,13 @@
 //! which line it is on. It is therefore written here rather than taken from a parser crate: no
 //! maintained JavaScript parser gates its grammar by these runtimes' versions, so one would
 //! answer a different question at the cost of a second language implementation in the binary.
+//!
+//! The earlier runtime's own WORDING is read off the same scan. That runtime names an
+//! identifier its diagnostic is about in DOUBLE QUOTES and appends the line of the submitted
+//! code the identifier is on — the form the token above is reported in — so a raise naming an
+//! identifier nothing defines is restated under that wording
+//! ([`restated_reference_error`]) instead of carrying the bare account the embedded engine
+//! gives of it.
 //!
 //! What bounds it: the text is the code of a STORED function, already held to the published
 //! function-code quota by the create and the update that wrote it
@@ -76,9 +83,83 @@ pub fn unsupported_language_token(source: &str, later_runtime: bool) -> Option<S
     Some(reported)
 }
 
+/// The account the earlier runtime gives of a run that read an identifier nothing defines,
+/// restated from `reported` — the account the embedded engine gave of the same raise.
+///
+/// The earlier runtime names an identifier the way it names a token it stopped at
+/// ([`unsupported_language_token`]): the identifier itself in DOUBLE QUOTES, and the one-based
+/// line of the submitted code it is read on, appended as ` in <line>`. The embedded engine
+/// reads one version of the language and gives its own bare account of such a raise, so the
+/// identifier it named is restated here under the earlier runtime's wording.
+///
+/// `None` for every other account — a raise of another kind, or one naming no single identifier
+/// — which is reported as the engine gave it. The line is the identifier's first use as code in
+/// `source` ([`first_code_use_line`]); an identifier that stands nowhere in the submitted code
+/// is named without one, since there is no line of this code to point at.
+#[must_use]
+pub fn restated_reference_error(source: &str, reported: &str) -> Option<String> {
+    let named = reported
+        .strip_prefix(REFERENCE_ERROR_PREFIX)?
+        .strip_suffix(NOT_DEFINED)?;
+    // One identifier and nothing else: an account that names anything more than a name is not
+    // this diagnostic and is left as the engine gave it.
+    if named.is_empty()
+        || !named.starts_with(is_name_start)
+        || !named.chars().all(is_name_part)
+    {
+        return None;
+    }
+    let mut restated = String::new();
+    let _ = write!(restated, "{REFERENCE_ERROR_PREFIX}\"{named}\"{NOT_DEFINED}");
+    if let Some(line) = first_code_use_line(source, named) {
+        let _ = write!(restated, " in {line}");
+    }
+    Some(restated)
+}
+
+/// The opening of the account a run gives of an identifier nothing defines: the KIND of raise
+/// it was, as the language names it, and the separator an error's kind is joined to what it
+/// said by.
+const REFERENCE_ERROR_PREFIX: &str = "ReferenceError: ";
+
+/// What such an account says of the identifier it names.
+const NOT_DEFINED: &str = " is not defined";
+
+/// The one-based line of `source` on which `identifier` is first READ as code, or `None` for
+/// code that reads it nowhere.
+///
+/// The same reading [`later_language_token`] makes ([`first_code_name`]): a word inside a
+/// string, a comment or a regular-expression literal is text rather than code, and a word
+/// written where the grammar fixes a NAME — a member after a dot, a declared binding, a
+/// parameter — names something of the code's own rather than reading the identifier.
+fn first_code_use_line(source: &str, identifier: &str) -> Option<usize> {
+    first_code_name(source, |name, line| (name == identifier).then_some(line))
+}
+
 /// The FIRST token of the later language version `source` uses, with the one-based line it is
 /// on — or `None` for code that uses none.
 fn later_language_token(source: &str) -> Option<(&'static str, usize)> {
+    first_code_name(source, |name, line| {
+        LATER_LANGUAGE_TOKENS
+            .into_iter()
+            .find(|token| *token == name)
+            .map(|token| (token, line))
+    })
+}
+
+/// The first name READ as code in `source` that `pick` answers for, with `pick` handed the name
+/// and the one-based line it stands on.
+///
+/// ONE forward pass over the text, which is what every question this module answers about the
+/// submitted code is read through: the scan is for a NAME, so string, template and
+/// regular-expression literals and comments are skipped, and a word written where the grammar
+/// fixes a name (after a member's dot, after a word that binds what follows it, as a parameter,
+/// or before the colon of an object literal's member) is not offered at all — it names
+/// something of the code's own rather than reading a name the runtime has to resolve.
+fn first_code_name<Picked>(
+    source: &str,
+    pick: impl Fn(&str, usize) -> Option<Picked>,
+) -> Option<Picked> {
     let text: Vec<char> = source.chars().collect();
     let mut at = 0;
     let mut line = 1;
@@ -146,11 +227,8 @@ fn later_language_token(source: &str) -> Option<(&'static str, usize)> {
                         .get(skipped_to(&text, ended, |held, _| !held.is_whitespace()))
                         == Some(&':');
                 if !named {
-                    if let Some(token) = LATER_LANGUAGE_TOKENS
-                        .into_iter()
-                        .find(|token| *token == name)
-                    {
-                        return Some((token, line));
+                    if let Some(picked) = pick(&name, line) {
+                        return Some(picked);
                     }
                 }
                 // A keyword cannot END an expression, so a `/` after one opens a literal; any
@@ -441,6 +519,80 @@ mod tests {
                 reported.is_some(),
                 refused,
                 "case {case}: expected refused={refused}, got {reported:?}"
+            );
+        }
+    }
+
+    /// The earlier runtime's account of an identifier nothing defines: the identifier in double
+    /// quotes and the line of the submitted code it is READ on — which is the line the scan
+    /// above reads, so text that merely spells the word decides nothing.
+    #[test]
+    fn an_undefined_identifier_is_named_in_quotes_with_the_line_it_is_read_on() {
+        // (the case, the code, the account the engine gave, what the runtime states).
+        let rows: [(&str, &str, &str, Option<&str>); 9] = [
+            (
+                "read on the first line",
+                "var held = missing;\n",
+                "ReferenceError: missing is not defined",
+                Some("ReferenceError: \"missing\" is not defined in 1"),
+            ),
+            (
+                "read further down",
+                "function handler(event) {\n    return missing;\n}\n",
+                "ReferenceError: missing is not defined",
+                Some("ReferenceError: \"missing\" is not defined in 2"),
+            ),
+            (
+                "spelled in a string before it is read",
+                "var label = 'missing';\nvar held = missing;\n",
+                "ReferenceError: missing is not defined",
+                Some("ReferenceError: \"missing\" is not defined in 2"),
+            ),
+            (
+                "spelled in a comment before it is read",
+                "// missing\nvar held = missing;\n",
+                "ReferenceError: missing is not defined",
+                Some("ReferenceError: \"missing\" is not defined in 2"),
+            ),
+            (
+                "a member of that name read before it",
+                "var held = event.missing;\nvar other = missing;\n",
+                "ReferenceError: missing is not defined",
+                Some("ReferenceError: \"missing\" is not defined in 2"),
+            ),
+            (
+                // The identifier stands nowhere in the submitted code, so there is no line of
+                // this code to point at and the runtime names it alone.
+                "an identifier the code does not read",
+                "function handler(event) { return event.request; }\n",
+                "ReferenceError: missing is not defined",
+                Some("ReferenceError: \"missing\" is not defined"),
+            ),
+            (
+                "a raise of another kind",
+                "function handler(event) { throw new TypeError('bad shape'); }\n",
+                "TypeError: bad shape",
+                None,
+            ),
+            (
+                "an account naming more than one word",
+                "var held = 1;\n",
+                "ReferenceError: can't access lexical declaration 'held' is not defined",
+                None,
+            ),
+            (
+                "an account naming nothing at all",
+                "var held = 1;\n",
+                "ReferenceError:  is not defined",
+                None,
+            ),
+        ];
+        for (case, source, reported, expected) in rows {
+            let restated = restated_reference_error(source, reported);
+            assert_eq!(
+                restated.as_deref(),
+                expected,
+                "case {case}: expected {expected:?}, got {restated:?}"
             );
         }
     }

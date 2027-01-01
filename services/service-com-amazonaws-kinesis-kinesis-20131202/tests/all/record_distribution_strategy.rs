@@ -26,6 +26,11 @@
 //!   provides", so the records of one key spread over the open shards. "New records that
 //!   arrive after the change are distributed according to the new strategy. Records already
 //!   in the stream keep their original shard assignments and are not redistributed."
+//! * a write carrying the ORDERING HINT `SequenceNumberForOrdering` is refused on a stream
+//!   that places its own records, and stores nothing: the hint "guarantees strictly
+//!   increasing sequence numbers, for puts from the same client and to the same partition
+//!   key" (`PutRecordInput$SequenceNumberForOrdering`), which a stream ignoring the producer's
+//!   key does not order by at all.
 //!
 //! The recorded flows this was derived from set `AUTO` on ONE on-demand stream, call the
 //! operation once against an ARN nothing created, and call it once against one provisioned
@@ -544,6 +549,161 @@ async fn a_request_naming_no_usable_stream_is_refused() {
         Some(RECORD_DISTRIBUTION_USER_PARTITION_KEY),
         "case {served}: a refused update stores nothing"
     );
+}
+
+/// The sentence a write carrying the ordering hint is refused with on a stream that places
+/// its own records, pinned as a LITERAL so the wording itself is asserted rather than
+/// whatever the implementation's constant says.
+const ORDERING_HINT_REFUSAL: &str = "SequenceNumberForOrdering is not supported for streams \
+     using the AUTO record distribution strategy, where records are not ordered by partition \
+     key.";
+
+/// How the stream under test came to carry `AUTO`: the refusal follows the STORED strategy,
+/// so a stream the create named it on and one an update set it on both reach it.
+#[derive(Clone, Copy, Debug)]
+enum BecameAuto {
+    /// `CreateStreamInput$RecordDistributionStrategy` named it.
+    AtCreate,
+    /// `UpdateStreamRecordDistributionStrategy` set it afterwards.
+    ByUpdate,
+}
+
+/// Write one record of `partition_key`, carrying `hint` as `SequenceNumberForOrdering`,
+/// answering the status and body as a client sees them.
+async fn write_hinted(
+    emulator: &Emulator,
+    name: &str,
+    partition_key: &str,
+    hint: &str,
+) -> (u16, Value) {
+    emulator
+        .call(
+            "PutRecord",
+            &json!({
+                "StreamName": name,
+                "PartitionKey": partition_key,
+                "Data": aws_smithy_types::base64::encode("hinted"),
+                "SequenceNumberForOrdering": hint,
+            }),
+        )
+        .await
+}
+
+/// Every sequence number the stream's shards serve, which is what the stream holds.
+async fn stored_sequence_numbers(emulator: &Emulator, case: &str, name: &str) -> Vec<String> {
+    let mut stored = Vec::new();
+    for shard in shards_of(emulator, case, name).await {
+        stored.extend(sequence_numbers_of(emulator, case, name, &shard.id).await);
+    }
+    stored.sort();
+    stored
+}
+
+/// RULE: a write carrying the ORDERING HINT is refused on a stream that places its own
+/// records, and nothing is stored for the refused call — the hint "guarantees strictly
+/// increasing sequence numbers, for puts from the same client and to the same partition key"
+/// (`PutRecordInput$SequenceNumberForOrdering`), while under `AUTO` "the partition key is
+/// optional and any value you provide is ignored... Amazon Kinesis Data Streams distributes
+/// the record across shards using service-managed algorithms"
+/// (`PutRecordInput$PartitionKey`), so there is no per-key order for the hint to extend.
+/// The identical write is served once the stream is back under the strategy that does order
+/// by partition key.
+///
+/// The rows differ along what the rule generalises over: how the stream came to carry the
+/// strategy, and the value the hint carries — a sequence number the stream really minted and
+/// both ends of what the member admits
+/// (`smithy_query(query="shape",shape="com.amazonaws.kinesis#SequenceNumber")` ->
+/// `^(0|([1-9]\d{0,128}))$`). The recorded flow is one row: a stream created `AUTO`, hinted
+/// with the sequence number its own previous put answered.
+#[tokio::test]
+async fn an_ordering_hint_is_refused_on_a_stream_that_places_its_own_records() {
+    let emulator = Emulator::new();
+    for became in [BecameAuto::AtCreate, BecameAuto::ByUpdate] {
+        let name = match became {
+            BecameAuto::AtCreate => "record-distribution-hint-at-create",
+            BecameAuto::ByUpdate => "record-distribution-hint-by-update",
+        };
+        let case = name;
+        let arn = stream_arn(REGION, name);
+        let created_with = match became {
+            BecameAuto::AtCreate => Some(RECORD_DISTRIBUTION_AUTO),
+            BecameAuto::ByUpdate => None,
+        };
+        on_demand_stream(&emulator, case, name, created_with).await;
+        if matches!(became, BecameAuto::ByUpdate) {
+            set_strategy(&emulator, case, &arn, RECORD_DISTRIBUTION_AUTO).await;
+        }
+
+        // The hint names a record of the stream, so a write WITHOUT it comes first — which
+        // the stream serves, the hint being the only member the strategy refuses.
+        let (_, minted) = write_one(&emulator, case, name, "ordering-key").await;
+        let before = stored_sequence_numbers(&emulator, case, name).await;
+        assert_eq!(
+            before,
+            vec![minted.clone()],
+            "case {case}: the unhinted write is served and stored, got {before:?}"
+        );
+
+        // The longest value the member admits: a leading non-zero digit and 128 more.
+        let longest = format!("1{}", "0".repeat(128));
+        let hints: Vec<(&str, String)> = vec![
+            ("the sequence number the stream's own previous put answered", minted.clone()),
+            ("the smallest value the member admits", "0".to_string()),
+            ("the longest value the member admits", longest),
+        ];
+        for (label, hint) in &hints {
+            let (status, answered) = write_hinted(&emulator, name, "ordering-key", hint).await;
+            assert_eq!(
+                status, 400,
+                "case {case}/{label}: a hinted write is refused, got {status} with body \
+                 {answered}"
+            );
+            assert_eq!(
+                error_code(&answered),
+                "InvalidArgumentException",
+                "case {case}/{label}: expected InvalidArgumentException, got body {answered}"
+            );
+            assert_eq!(
+                error_message(&answered),
+                ORDERING_HINT_REFUSAL,
+                "case {case}/{label}: the refusal states the rule, got body {answered}"
+            );
+        }
+
+        // Nothing the refusals carried was stored: the stream still holds the one record the
+        // unhinted write put there.
+        let after = stored_sequence_numbers(&emulator, case, name).await;
+        assert_eq!(
+            after, before,
+            "case {case}: a refused write stores nothing, got {after:?}"
+        );
+
+        // Back under the strategy that orders by partition key, the identical write is
+        // served — and the record it stored reads back from the shard the answer named.
+        set_strategy(
+            &emulator,
+            case,
+            &arn,
+            RECORD_DISTRIBUTION_USER_PARTITION_KEY,
+        )
+        .await;
+        let (status, answered) =
+            write_hinted(&emulator, name, "ordering-key", &minted).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: the identical hinted write is served once the stream orders by \
+             partition key, got {status} with body {answered}"
+        );
+        let stored = answered["SequenceNumber"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case}: PutRecord answered no SequenceNumber"))
+            .to_string();
+        let served = stored_sequence_numbers(&emulator, case, name).await;
+        assert!(
+            served.contains(&stored) && served.len() == before.len() + 1,
+            "case {case}: the served write stored exactly one more record, got {served:?}"
+        );
+    }
 }
 
 /// One shard of the stream's map: its id and the hash key range it covers.

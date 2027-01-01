@@ -129,9 +129,18 @@ struct Refused {
     clause: String,
 }
 
-/// A `CreateCommandRequest` body carrying `mandatory_parameters` and nothing else.
+/// A `CreateCommandRequest` body carrying `mandatory_parameters` and the payload the base
+/// namespace requires — a command of that namespace carries the bytes its devices run, so a
+/// create the model admits states one. A blob is base64 on the wire: this is
+/// `{"cmd":"reboot"}`.
 fn create_command_body(mandatory_parameters: Value) -> Value {
-    json!({ "mandatoryParameters": mandatory_parameters })
+    json!({
+        "mandatoryParameters": mandatory_parameters,
+        "payload": {
+            "content": "eyJjbWQiOiJyZWJvb3QifQ==",
+            "contentType": "application/json",
+        },
+    })
 }
 
 /// Every row of the refusal table.

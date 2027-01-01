@@ -84,6 +84,20 @@ fn span(code: &str, quota_name: &str, value: f64, counted: &str) -> QuotaRow {
 /// Amazon ECS services of a deployment group and the AWS Lambda functions of a deployment
 /// group those bindings displaced name no code any source available here states, so they too
 /// are published under no row.
+///
+/// It states three further bindings and one further sentence again: the CUSTOM DEPLOYMENT
+/// CONFIGURATIONS of an account are the quota published under `L-5AD34096` (50, with the
+/// sentence that counts the configurations ASSOCIATED WITH an AWS account), the hours an
+/// EC2/On-Premises BLUE/GREEN deployment may run the quota published under `L-DC0E5D95` (109,
+/// with the sentence that sets that figure out as the two 48-hour spans beside it plus an hour
+/// for each of thirteen lifecycle events) and the ALARMS ASSOCIATED WITH one deployment group
+/// the quota published under `L-9F835576` (50); and the `Description` published under
+/// `L-AB125F0B` counts the concurrent deployments associated WITH AN AWS ACCOUNT and states
+/// how a deployment to a scaled-up Amazon EC2 instance of an Auto Scaling group is counted.
+/// The tags of an on-premises instance, the deployments in progress to a single instance and
+/// the target groups of a traffic route during an Amazon ECS deployment those three bindings
+/// displaced name no code any source available here states, so they are published under no
+/// row.
 pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
     vec![
         // The deployment groups ONE Amazon ECS SERVICE may be associated with, which the
@@ -136,14 +150,18 @@ pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
             "instances that can be used by concurrent deployments that are in progress and \
              associated with one account",
         )),
-        // UNSOURCED BINDING: no source names the quota CodeDeploy publishes under
-        // `L-5AD34096`, so the code carries the plane the sourced `L-69184564` binding
-        // displaced — the tags an on-premises instance may hold — rather than resolving to
-        // nothing. It is replaced the moment this code's own quota can be sourced.
-        quota("Tags in an on-premises instance", 10.0)
+        // The CUSTOM DEPLOYMENT CONFIGURATIONS of one account, which the recorded listing
+        // publishes under THIS code at 50 with the sentence it states for the plane — this
+        // service's one count voice ([`maximum_number_of`]) around the configurations
+        // ASSOCIATED WITH an AWS account. The tags an on-premises instance may hold, which this
+        // code had carried, name no code any source available here states, so they are
+        // published under no row (see the catalog header).
+        quota("Custom deployment configurations per account", 50.0)
             .code("L-5AD34096")
             .fixed()
-            .describe(&maximum_number_of("tags in an on-premises instance")),
+            .describe(&maximum_number_of(
+                "custom deployment configurations associated with an AWS account",
+            )),
         // The traffic an AWS Lambda deployment may shift at once, which CodeDeploy
         // publishes as a PERCENTAGE of the function's traffic rather than as a count: the
         // whole of it cannot be shifted in one increment, so the limit is 99 percent.
@@ -246,14 +264,18 @@ pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
              deployment is triggered by using the console or the AWS CLI create-deployment \
              command, or (2) the previous lifecycle event is completed.",
         )),
-        quota(
-            "Target groups for a traffic route during an Amazon ECS deployment",
-            2.0,
-        )
-        .code("L-9F835576")
-        .describe(&maximum_number_of(
-            "target groups for a traffic route during an Amazon ECS deployment",
-        )),
+        // The ALARMS one deployment group may have associated with it, which the recorded
+        // listing publishes under THIS code at 50. Its own sentence is not among the data
+        // available here, so the row carries this service's one count voice
+        // ([`maximum_number_of`]) around the plane its own name states, marked here rather than
+        // cited. The target groups of a traffic route during an Amazon ECS deployment, which
+        // this code had carried, name no code any source available here states, so they are
+        // published under no row (see the catalog header).
+        quota("Associated alarms per deployment group", 50.0)
+            .code("L-9F835576")
+            .describe(&maximum_number_of(
+                "alarms associated with a deployment group",
+            )),
         // The hours the instances of the original deployment are kept for after a blue/green
         // deployment completes, which the recorded listing publishes under THIS code at 48 —
         // a span published as a plain count, like every other span of this service
@@ -287,7 +309,12 @@ pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
         // here states, so they are published under no row (see the catalog header).
         quota("Concurrent deployments per account", 1300.0)
             .code("L-AB125F0B")
-            .describe(&maximum_number_of("concurrent deployments per account")),
+            .describe(&maximum_number_of(
+                "concurrent deployments associated with an AWS account. Each deployment to a \
+                 scaled-up Amazon EC2 instance in an Amazon EC2 Auto Scaling group counts as a \
+                 single concurrent deployment for each application that the EC2 instance is \
+                 associated with.",
+            )),
         // The account's GitHub connection tokens, which the recorded listing publishes under
         // THIS code, at its published default and with the sentence it states for the plane,
         // which counts the tokens of a SINGLE AWS account.
@@ -357,16 +384,22 @@ pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
             .describe(&maximum_number_of(
                 "deployment groups associated with a single application",
             )),
-        // UNSOURCED BINDING: no source names the quota CodeDeploy publishes under
-        // `L-DC0E5D95` — the GitHub connection tokens it had carried are published under
-        // `L-B0CB7B38` — so the code carries the plane that binding displaced, the
-        // deployments in progress to a single instance, rather than resolving to nothing.
-        quota("Deployments in progress to a single instance", 1.0)
-            .code("L-DC0E5D95")
-            .fixed()
-            .describe(&maximum_number_of(
-                "deployments in progress to a single instance",
-            )),
+        // The hours an EC2/On-Premises BLUE/GREEN deployment may run for, which the recorded
+        // listing publishes under THIS code at 109 — a span published as a plain count, like
+        // every other span of this service ([`span`]) — with the sentence it states for the
+        // plane, which sets that figure out as the two 48-hour spans published beside it plus
+        // an hour for each of the thirteen lifecycle events such a deployment may run. The
+        // deployments in progress to a single instance, which this code had carried, name no
+        // code any source available here states, so they are published under no row (see the
+        // catalog header).
+        span(
+            "L-DC0E5D95",
+            "EC2/On-Premises blue/green deployment run in hours",
+            109.0,
+            "hours an EC2/On-Premises blue/green deployment can run (48 hours for each of the \
+             above two limits plus one hour for each of 13 possible lifecycle events)",
+        )
+        .fixed(),
         // The hours an EC2/On-Premises IN-PLACE deployment may run for, which the recorded
         // listing publishes under THIS code at 12 — a span published as a plain count, like
         // every other span of this service ([`span`]). The revisions kept for an application

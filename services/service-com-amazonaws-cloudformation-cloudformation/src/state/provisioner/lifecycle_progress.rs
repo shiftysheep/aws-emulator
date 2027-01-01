@@ -441,6 +441,24 @@ impl Provisioner {
             Self::EventsEndpoint => {
                 event_endpoints::readiness(ctx, region, physical_resource_id).await
             }
+            // `CreateACL` answers an ACL `creating` and `UpdateACL` answers it `modifying` —
+            // in neither does the ACL hold the membership the declaration asked for, since
+            // Amazon MemoryDB reports the change as the ACL's `PendingChanges` until it has
+            // settled — and `UpdateUser` answers a user `modifying`, in which that service
+            // refuses a delete of it and any further update. So either resource is held open
+            // until that service reports it `active`
+            // ([`memorydb_access::memorydb_access_readiness`]). A CREATED user is answered
+            // `active` outright, which is what that arm reports for it without waiting. Boxed,
+            // as the arms that reach a service through another of this emulator's own are.
+            Self::MemoryDbAccess(access) => {
+                Box::pin(memorydb_access_readiness(
+                    ctx,
+                    region,
+                    access,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // A created environment is `CREATING` — "the request to create the environment is
             // in progress" — and one whose VPC endpoints the caller owns is `PENDING` until
             // they exist, while an accepted update walks `CREATING_SNAPSHOT` and `UPDATING`;
@@ -936,6 +954,19 @@ impl Provisioner {
                 ))
                 .await
             }
+            // `CreateDocumentClassifier` answers a classifier that is still being trained — "if
+            // the status is `TRAINED` the classifier is ready to use" — so its creation is
+            // finished once Amazon Comprehend reports the model trained
+            // ([`super::comprehend_document_classifier`]). Boxed, as the arms that reach a
+            // service through another of this emulator's own are.
+            Self::ComprehendDocumentClassifier => {
+                Box::pin(comprehend_document_classifier_readiness(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // `CreateIndex` answers the index `CREATING` — "Resource Explorer is creating the
             // index" — and a promotion to `AGGREGATOR` answers it `UPDATING`, so the resource is
             // held open until that service reports it `ACTIVE`
@@ -1095,6 +1126,20 @@ impl Provisioner {
             // again when that service reports it `ACTIVE`.
             Self::EventsEndpoint => {
                 event_endpoints::ready_attributes(ctx, region, physical_resource_id).await
+            }
+            // A user's and an ACL's `Status` is not the one its create or its update answered
+            // with once Amazon MemoryDB has settled it, so the type's attributes are read off
+            // the resource again when that service reports it `active`. Boxed for the reason
+            // the other heavy arms of this match are.
+            Self::MemoryDbAccess(access) => {
+                Box::pin(memorydb_access_ready_attributes(
+                    ctx,
+                    region,
+                    access,
+                    resource_type,
+                    physical_resource_id,
+                ))
+                .await
             }
             // An environment's web server host, the queue of its Celery Executor, its two VPC
             // endpoint services and the log group of each enabled Apache Airflow log type are
@@ -2000,6 +2045,18 @@ impl Provisioner {
             // when they answer, so both answer `Gone` through the fallback below.)
             Self::DevOpsAgentPrivateConnection => {
                 Box::pin(devops_agent_private_connection_removal(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            // `DeleteDocumentClassifier` "is an asynchronous action that puts the classifier into
+            // a DELETING state, and it is then removed by a background job", so the classifier is
+            // still there when the delete answers and the deletion is finished once Amazon
+            // Comprehend no longer holds it ([`super::comprehend_document_classifier`]).
+            Self::ComprehendDocumentClassifier => {
+                Box::pin(comprehend_document_classifier_removal(
                     ctx,
                     region,
                     physical_resource_id,

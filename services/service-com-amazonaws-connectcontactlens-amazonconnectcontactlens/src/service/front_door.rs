@@ -6,13 +6,16 @@
 //! A request to Contact Lens is answered by three decisions before any handler reads stored
 //! state, and which of them answers decides the code the caller sees:
 //!
-//! 1. **the instance** — the `InstanceId` the request names is resolved to an Amazon Connect
-//!    instance ([`super::instance_id`]); one that is not an instance identifier resolves to
-//!    nothing and the call is refused `UnauthorizedException` / "Unauthorized". This runs
-//!    AHEAD of the body's own `@length` / `@pattern` clauses, which is why a whitespace-only
-//!    `InstanceId` is an authorization-stage refusal rather than a complaint about that
-//!    member. A request that names NO instance identifier at all has nothing to resolve and
-//!    is left to stage 3, which states the absent `@required` member;
+//! 1. **the address** — the identifiers the request names are resolved to the resource the
+//!    call addresses: the `InstanceId` to an Amazon Connect instance ([`super::instance_id`])
+//!    and the `ContactId` to a contact under it ([`super::contact_id`]); one that no resource
+//!    of its type can be addressed by resolves to nothing and the call is refused
+//!    `UnauthorizedException` / "Unauthorized" ([`super::unauthorized`]). This runs AHEAD of
+//!    the body's own `@length` / `@pattern` clauses, which is why a whitespace-only
+//!    `InstanceId` and a `ContactId` longer than a contact identifier are refusals of this
+//!    stage rather than complaints about those members. An identifier the request does NOT
+//!    name has nothing to resolve and is left to stage 3, which states the absent `@required`
+//!    member;
 //! 2. **the caller** — IAM's decision about the action on the contact the request addresses
 //!    ([`super::authorization`]); a denied caller is refused `AccessDeniedException` (HTTP
 //!    403) and told nothing about the contact, so the ordering AWS guarantees — authorize,
@@ -30,10 +33,11 @@
 //! ([`super::unapplied_condition_list_cap`]) — the only layer that can, since the walk runs
 //! ahead of every handler.
 //!
-//! What the answer carries on the way out is this layer's too: a not-found answer of this
-//! service states three members beside the sentence that no shape of the model declares, and
-//! one of them names the resource the REQUEST addressed ([`super::not_found_envelope`]), which
-//! is readable only where the request is still in hand.
+//! What the answer carries on the way out is this layer's too: every error answer of this
+//! service states two members beside the sentence that no shape of the model declares — the
+//! status it is carried on and the class it is of ([`super::error_envelope`]) — and a not-found
+//! answer names the resource the REQUEST addressed beside them
+//! ([`super::not_found_envelope`]), which is readable only where the request is still in hand.
 //!
 //! The wrapper carries the operation — which names the action, pins the input schema the
 //! body is judged against, serves what the stages clear and is what a request served past the
@@ -71,7 +75,10 @@ use ::smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, ServerHttpProtocol, Service,
 };
 
-use super::{authorization, instance_id, invalid_request, not_found_envelope};
+use super::{
+    authorization, contact_id, error_envelope, instance_id, invalid_request, not_found_envelope,
+    unauthorized,
+};
 
 /// One modelled operation, served behind the three stages above.
 ///
@@ -149,8 +156,10 @@ impl<Op: Operation + ErasedOperation, Eng: Send + Sync + 'static> ErasedOperatio
                     }
                 }
             };
-            // What this service's not-found answer carries beside the sentence, over whatever
-            // answered above: every other answer is returned byte for byte.
+            // What this service's error answers carry beside the sentence, over whatever
+            // answered above: the status and the class on every modelled failure, and the
+            // addressed resource on a not-found. Every other answer is returned byte for byte.
+            let answered = error_envelope::with_error_envelope(answered);
             not_found_envelope::with_not_found_envelope(answered, members.as_ref())
         })
     }
@@ -187,17 +196,19 @@ impl<Op: Operation, Eng: Send + Sync + 'static> FrontDoor<Op, Eng> {
         ctx: &OperationContext<'_>,
         members: Option<&::serde_json::Map<String, ::serde_json::Value>>,
     ) -> Stage {
-        // The stage is about an identifier the request NAMES: a request that names none at
-        // all has nothing to resolve, and the member it left out is the body stage's own
-        // refusal (`InstanceId` is `@required`), so such a request is passed through rather
-        // than answered here.
-        if let Some(named) = instance_id::named_instance(members) {
-            if !instance_id::resolves_to_instance(named) {
-                return Stage::Refused(Refusal {
-                    response: instance_id::unauthorized_response(),
-                    code: instance_id::UNAUTHORIZED_CODE,
-                });
-            }
+        // The stage is about the identifiers the request NAMES: one it does not name at all
+        // has nothing to resolve, and the member it left out is the body stage's own refusal
+        // (`InstanceId` and `ContactId` are both `@required`), so such a request is passed
+        // through rather than answered here.
+        let unresolvable = instance_id::named_instance(members)
+            .is_some_and(|named| !instance_id::resolves_to_instance(named))
+            || contact_id::named_contact(members)
+                .is_some_and(|named| !contact_id::resolves_to_contact(named));
+        if unresolvable {
+            return Stage::Refused(Refusal {
+                response: unauthorized::unauthorized_response(),
+                code: unauthorized::UNAUTHORIZED_CODE,
+            });
         }
         let resource = authorization::judged_resource(ctx, members);
         if let Err(denial) = authorization::authorize(&*self.engine, ctx, Op::NAME, &resource) {

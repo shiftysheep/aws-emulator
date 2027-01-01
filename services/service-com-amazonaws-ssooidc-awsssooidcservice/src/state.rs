@@ -209,6 +209,13 @@ pub const DESCRIPTION_INVALID_SUBJECT_TOKEN: &str = "Invalid token provided";
 /// An `assertion` from no token issuer this service trusts (`invalid_grant`).
 pub const DESCRIPTION_INVALID_ASSERTION: &str = "Invalid assertion provided";
 
+/// An `assertion` an earlier exchange at this application already spent
+/// (`invalid_grant`): RFC 7523 §3 makes an assertion that published an identifier of
+/// itself good for ONE exchange, and the text states that condition rather than the
+/// unusable-assertion one, so a client retrying after a timeout can tell "your first
+/// attempt already succeeded" from "your assertion is unusable".
+pub const DESCRIPTION_REDEEMED_ASSERTION: &str = "JWT is already redeemed";
+
 /// An `assertion` whose claims name no user of the identity store the application's
 /// instance holds (`invalid_grant`): the identity the assertion names is a resource this
 /// instance does not have, which is the FIXED text of that case.
@@ -1180,22 +1187,24 @@ impl ComAmazonawsSsooidcAwsssooidcserviceState {
     /// issuer the application trusts to authenticate them — so this begins a sign-in
     /// session of its own (see [`SignInSession`]).
     ///
-    /// No refresh token is minted beside it: the refresh-token grant of this endpoint
-    /// re-issues against a client registration, which an application ARN is not, so a
-    /// refresh token handed out here would name a grant no later call could spend.
+    /// A refresh token is minted beside it exactly when `with_refresh_token` says the
+    /// application holds the refresh-token grant: the grant a refresh token names is
+    /// recorded under the application ARN it was issued to, which is the client a later
+    /// `CreateTokenWithIAM` refresh request presents it with.
     pub fn issue_identity_bound_token(
         &mut self,
         application_arn: &str,
         region: &str,
         scopes: Vec<String>,
         identity: BoundIdentity,
+        with_refresh_token: bool,
         now: SystemTime,
     ) -> IssuedToken {
         self.issue_token_bound_to(
             application_arn,
             region,
             scopes,
-            false,
+            with_refresh_token,
             SpentGrant {
                 sign_in: SignInSession::Begun,
                 identity: Some(identity),

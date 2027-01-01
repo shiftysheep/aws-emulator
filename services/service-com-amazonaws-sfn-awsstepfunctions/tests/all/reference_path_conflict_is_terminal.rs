@@ -15,9 +15,9 @@
 //!
 //! The rows differ along what the rule generalises over: WHERE the conflict is raised (the
 //! `Map` state's own result-side data flow, a `Parallel` branch's state, an inline `Map`
-//! iteration over a non-object item), which value the path was applied to (a number, a
-//! string, an object), which segment conflicted (a member, an index), and which errors the
-//! retrier and the catchers around it name.
+//! iteration over a non-object item), which document the path was applied to (the state's
+//! own input, the document an iteration was handed), which segment conflicted (a member, an
+//! index), and which errors the retrier and the catchers around it name.
 //!
 //! The harness (`Emulator`, `create_machine`, `start_execution`, `settled_execution`,
 //! `string`) is the one `state_machine_lifecycle` builds and the history reader is
@@ -44,7 +44,8 @@ struct Case {
     case: &'static str,
     definition: Value,
     input: &'static str,
-    /// The step the cause names, and the document it could not be applied to.
+    /// The step the cause names, and the WHOLE document the path was applied to, which is
+    /// what the cause names however deep in the path the failing step sits.
     step: &'static str,
     applied_to: &'static str,
     /// The state the conflict is raised in, which runs exactly once.
@@ -108,7 +109,7 @@ fn cases() -> Vec<Case> {
             }),
             input: r#"{"n":1,"items":[{"sku":"a"}]}"#,
             step: "deeper",
-            applied_to: "1",
+            applied_to: r#"{"n":1,"items":[{"sku":"a"}]}"#,
             raiser: "Fan",
         },
         Case {
@@ -136,7 +137,7 @@ fn cases() -> Vec<Case> {
             }),
             input: r#"{"text":"a string"}"#,
             step: "deeper",
-            applied_to: "\"a string\"",
+            applied_to: r#"{"text":"a string"}"#,
             raiser: "Place",
         },
         Case {
@@ -223,8 +224,8 @@ fn entries(events: &[Value], name: &str) -> usize {
 }
 
 /// RULE: a reference path the service cannot apply ends the execution under
-/// `States.ReferencePathConflict`, naming the step it could not apply and the document it
-/// was applied to, and neither a `Retry` nor a `Catch` takes it over.
+/// `States.ReferencePathConflict`, naming the step it could not apply and the whole
+/// document that path was applied to, and neither a `Retry` nor a `Catch` takes it over.
 #[tokio::test]
 async fn a_reference_path_conflict_is_neither_retried_nor_caught() {
     let emulator = Emulator::new();

@@ -172,7 +172,7 @@ async fn update_alias_refuses_a_version_the_function_never_published() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     let function = "av-update";
-    create_function(&router, function, PUBLISHED_VERSIONS).await;
+    create_function(&router, &engine, function, PUBLISHED_VERSIONS).await;
     let created = create_alias(
         &router,
         function,
@@ -247,7 +247,7 @@ async fn create_alias_refuses_a_version_the_function_never_published() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     let function = "av-create";
-    create_function(&router, function, PUBLISHED_VERSIONS).await;
+    create_function(&router, &engine, function, PUBLISHED_VERSIONS).await;
 
     for (label, version) in absent_versions() {
         for reference in references(function) {
@@ -292,7 +292,7 @@ async fn a_second_version_the_function_never_published_is_refused_the_same_way()
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     let function = "av-routing";
-    create_function(&router, function, PUBLISHED_VERSIONS).await;
+    create_function(&router, &engine, function, PUBLISHED_VERSIONS).await;
     let created = create_alias(
         &router,
         function,
@@ -380,7 +380,7 @@ async fn list_aliases_selects_nothing_for_a_filter_version_the_function_never_pu
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     let function = "av-listing";
-    create_function(&router, function, PUBLISHED_VERSIONS).await;
+    create_function(&router, &engine, function, PUBLISHED_VERSIONS).await;
     let created = create_alias(
         &router,
         function,
@@ -470,7 +470,7 @@ async fn a_function_with_no_published_version_holds_no_version_number_at_all() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     let function = "av-unpublished";
-    create_function(&router, function, 0).await;
+    create_function(&router, &engine, function, 0).await;
     let created = create_alias(
         &router,
         function,

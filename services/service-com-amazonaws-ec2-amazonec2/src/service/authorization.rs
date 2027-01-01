@@ -84,21 +84,20 @@
 //!
 //! ## What a refusal hands the caller to decode
 //!
+//! EVERY refusal states the POINTER at the record of the decision the gate took
+//! ([`super::authorization_details`]) after its statement of that decision: the console address
+//! the detail can be read at and the API to read it from, naming the authorization id the
+//! record is filed under.
+//!
 //! "Only certain Amazon Web Services operations return an encoded message"
 //! (`sts:DecodeAuthorizationMessage`), so the refusals of the operations that do
-//! ([`ENCODED_AUTHORIZATION_MESSAGE_OPERATIONS`]) close with an encoded authorization
-//! failure message ([`refusal_message`]). The blob names the decision taken HERE — whether a
-//! `Deny` said so explicitly, the principal, the requested action, the resource it was
-//! judged on, the condition keys it was taken over and the statements it rested on —
+//! ([`ENCODED_AUTHORIZATION_MESSAGE_OPERATIONS`]) CLOSE with an encoded authorization failure
+//! message after that pointer ([`refusal_message`]). The blob names the decision taken HERE —
+//! whether a `Deny` said so explicitly, the principal, the requested action, the resource it
+//! was judged on, the condition keys it was taken over and the statements it rested on —
 //! recorded in the registry `sts:DecodeAuthorizationMessage` decodes one from
 //! ([`super::authorization_diagnostics`]), so what the caller decodes is this decision
 //! rather than a document written to look like one.
-//!
-//! Every OTHER refusal closes with the POINTER at the record of that same decision
-//! ([`super::authorization_details`]): the console address the detail can be read at and the
-//! API to read it from, naming the authorization id the record is filed under. Both hand the
-//! caller the detail of one decision, which is why a refusal carries the one or the other and
-//! never both.
 //!
 //! A request of such an action that addresses no resource this gate could read an ARN for
 //! (a create that names nothing existing, a value of a kind the ARN reading does not carry)
@@ -165,6 +164,37 @@ const EXPIRED_CREDENTIAL_PRINCIPAL: &str = "an expired session credential";
 /// principal carries under the tag key `Department` (see the module docs).
 const PRINCIPAL_TAG_CONDITION_KEY_FAMILY: &str = "aws:PrincipalTag/";
 
+/// The condition-key FAMILY the tags of the resource a decision is TAKEN ON are published
+/// under, each member named after the tag key it carries: "use the `aws:ResourceTag/<key>`
+/// condition key to allow (or deny) access based on the tags attached to the resource" (AWS
+/// General Reference, *Global condition context keys*).
+///
+/// A decision is taken per resource ([`authorize`]), so these are the tags of THAT resource
+/// and the family is answered only where this account holds the resource — a resource the
+/// store has no record of says nothing about its own tags.
+const RESOURCE_TAG_CONDITION_KEY_FAMILY: &str = "aws:ResourceTag/";
+
+/// The condition key naming the Region the request was made in: "the AWS Region that was
+/// called in the request" (AWS General Reference, *Global condition context keys*), which for
+/// this REGIONAL endpoint is the Region the call was signed for and decided in — a fact of
+/// every request, so the key is answered for every one of them.
+const REQUESTED_REGION_CONDITION_KEY: &str = "aws:RequestedRegion";
+
+/// The condition keys every decision of this gate DECLARES it answers whatever the request
+/// carries, beside the ones the caller's own credential publishes
+/// ([`Caller::published_condition_keys`]): the Region the call was made in, and the tag keys a
+/// request that passes tags answers ([`super::request_conditions::request_tag_conditions`]).
+///
+/// Declaring them is what lets a clause over one be decided rather than left undecided: a
+/// grant conditioned on the tags a launch may attach is withheld from a launch asking for
+/// other tags, and a request carrying no tags at all is one this gate answered the keys for
+/// rather than one it knows nothing about.
+const PUBLISHED_REQUEST_CONDITION_KEYS: &[&str] = &[
+    REQUESTED_REGION_CONDITION_KEY,
+    ::service_common::attached_session_tags::REQUEST_TAG_CONDITION_KEY_FAMILY,
+    ::service_common::attached_session_tags::TAG_KEYS_CONDITION_KEY,
+];
+
 /// The name prefix of the EC2 operations whose action IAM judges over every resource. See
 /// the module docs for the documented rule this is the one test of.
 const ACCOUNT_WIDE_READ_PREFIX: &str = "Describe";
@@ -181,40 +211,58 @@ pub fn judged_over_every_resource(operation: &str) -> bool {
 /// what a statement has to cover.
 const CREATED_RESOURCE_ID: &str = "*";
 
-/// The resource TYPE an action that is judged on a resource it CREATES names, keyed by the
-/// operation's own name.
+/// The resource TYPES an action that is judged on the resources it CREATES brings into being,
+/// keyed by the operation's own name.
 ///
 /// Most actions are judged on the resources the request names by id
-/// ([`super::addressed_resources`]). An action in this catalog is judged on the resource it
+/// ([`super::addressed_resources`]). An action in this catalog is judged on the resources it
 /// would bring into being instead — `RunInstances` on
 /// `arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}`, the `instance`
 /// resource type the IAM Service Authorization Reference lists as the one it requires — and
-/// the request carries no id for it, there being no instance until the launch succeeds. So
-/// the decision is taken on that type with every id ([`CREATED_RESOURCE_ID`]), ahead of the
-/// resources the request references, and that is the resource a refusal names.
+/// the request carries no id for one, there being no instance until the launch succeeds. So
+/// the decision is taken on each such type with every id ([`CREATED_RESOURCE_ID`]), ahead of
+/// the resources the request references, and the first one no statement allows is the resource
+/// the refusal names.
 ///
-/// An action is in this catalog only where the recorded contract shows the refusal naming
-/// the created resource: `RunInstances` on the `instance` type and `CreateVolume` on the
-/// `volume` type are each recorded that way, while `CreateNetworkInterface`, whose recorded
-/// refusal names the SUBNET the interface would go in rather than an interface, is judged on
-/// the resources the request names and is deliberately absent.
-const CREATED_RESOURCE_TYPE_BY_OPERATION: &[(&str, &str)] =
-    &[("RunInstances", "instance"), ("CreateVolume", "volume")];
+/// An action is in this catalog only where the recorded contract shows the refusal naming a
+/// resource the call CREATES, with every resource TYPE that call brings into being, as the IAM
+/// Service Authorization Reference lists the types each action requires: `RunInstances` on the
+/// `instance` type, `CreateVolume` on the `volume` type, `CopyImage` on the `image` it makes
+/// and the `snapshot` of it that comes with it — its recorded refusal is stated on that
+/// snapshot resource — and `RequestSpotInstances` on the `spot-instances-request` a Spot launch
+/// mints beside the `instance` it launches. `CreateNetworkInterface`, whose recorded refusal names
+/// the SUBNET the interface would go in rather than an interface, is judged on the resources the
+/// request names and is deliberately absent.
+const CREATED_RESOURCE_TYPE_BY_OPERATION: &[(&str, &[&str])] = &[
+    ("RunInstances", &["instance"]),
+    ("CreateVolume", &["volume"]),
+    ("CopyImage", &["image", "snapshot"]),
+    (
+        "RequestSpotInstances",
+        &["spot-instances-request", "instance"],
+    ),
+];
 
-/// The ARN of the resource `operation` is judged on and the request carries no id for, in
-/// `region` — `None` for an action judged on the resources the request names.
+/// The ARNs of the resources `operation` is judged on and the request carries no id for, in
+/// `region` — empty for an action judged on the resources the request names.
 #[must_use]
-pub fn created_resource(operation: &str, region: &str) -> Option<String> {
+pub fn created_resources(operation: &str, region: &str) -> Vec<String> {
     CREATED_RESOURCE_TYPE_BY_OPERATION
         .iter()
         .find(|(named, _)| *named == operation)
-        .map(|(_, resource_type)| {
-            ::engine::emulator_arn(
-                ACTION_PREFIX,
-                region,
-                &format!("{resource_type}/{CREATED_RESOURCE_ID}"),
-            )
+        .map(|(_, resource_types)| {
+            resource_types
+                .iter()
+                .map(|resource_type| {
+                    super::addressed_resources::resource_arn(
+                        region,
+                        resource_type,
+                        CREATED_RESOURCE_ID,
+                    )
+                })
+                .collect()
         })
+        .unwrap_or_default()
 }
 
 /// The operations whose refusal hands the caller an ENCODED AUTHORIZATION FAILURE MESSAGE.
@@ -228,10 +276,19 @@ pub fn created_resource(operation: &str, region: &str) -> Option<String> {
 /// `RunInstances` and `CreateVolume` are each recorded refusing with the trailer — the first
 /// from an explicit `Deny` in a session policy, the second from the absence of any allow in
 /// the principal's identity-based documents, so WHICH document decided is not what decides
-/// whether the caller is handed a blob. `CreateNetworkInterface` is recorded refusing with
-/// the same deny classification as the second and NO trailer, which is why this is a catalog
+/// whether the caller is handed a blob. `CopyImage`, `TerminateInstances` and
+/// `ModifyLaunchTemplate` are recorded carrying it too: a refusal of each of them closes with
+/// the blob rather than with the pointer at the record of the decision.
+/// `CreateNetworkInterface` is recorded refusing with the same deny classification as
+/// `CreateVolume` and NO trailer, as are the account-wide reads, which is why this is a catalog
 /// of operations and not a reading of the decision.
-const ENCODED_AUTHORIZATION_MESSAGE_OPERATIONS: &[&str] = &["RunInstances", "CreateVolume"];
+const ENCODED_AUTHORIZATION_MESSAGE_OPERATIONS: &[&str] = &[
+    "RunInstances",
+    "CreateVolume",
+    "CopyImage",
+    "TerminateInstances",
+    "ModifyLaunchTemplate",
+];
 
 /// Whether `operation`'s refusal hands the caller an encoded authorization failure message
 /// ([`ENCODED_AUTHORIZATION_MESSAGE_OPERATIONS`]).
@@ -400,21 +457,23 @@ impl Denied {
     }
 }
 
-/// The message EC2 answers `refusal` with: its sentence, closed by the DETAIL of the decision
-/// the gate took — the encoded authorization failure message for the operations whose
-/// refusals hand one over ([`Denied::encoded_message_decision`]), and the pointer at the
-/// record of that decision for every other refusal ([`super::authorization_details`]).
-///
-/// The blob is minted into the registry `sts:DecodeAuthorizationMessage` decodes one from,
-/// so the caller that captures it off this sentence decodes the very decision this gate
-/// took. An engine carrying no STS store holds no such registry, and the sentence then
-/// stands alone rather than naming a blob nothing could decode.
+/// The message EC2 answers `refusal` with: its statement of the decision, CLOSED by the pointer
+/// at the record of that decision ([`super::authorization_details`]), and then — for the
+/// operations whose refusals hand one over ([`Denied::encoded_message_decision`]) — the encoded
+/// authorization failure message of that same decision, which ends the message.
 ///
 /// The pointer names an authorization id the record of this decision is filed under, so the
 /// caller that follows it reads the decision back through the API the message names; an
-/// engine carrying no identity store files no record, and the sentence then stands alone
-/// rather than handing out an id nothing could resolve. `console_region` is the Region the
+/// engine carrying no identity store files no record, and the refusal then states no id
+/// rather than handing out one nothing could resolve. `console_region` is the Region the
 /// refused request was decided in, whose console shows that detail.
+///
+/// The blob is minted into the registry `sts:DecodeAuthorizationMessage` decodes one from,
+/// so the caller that captures it off this message decodes the very decision this gate
+/// took. An engine carrying no STS store holds no such registry, and the message then carries
+/// no blob rather than naming one nothing could decode. It is the LAST thing the refusal
+/// states, one opaque run of characters after the marker that names it, which is how a caller
+/// reads it off.
 #[must_use]
 pub fn refusal_message<Eng: Send + Sync + 'static>(
     engine: &Eng,
@@ -422,26 +481,37 @@ pub fn refusal_message<Eng: Send + Sync + 'static>(
     console_region: &str,
     refusal: &Denied,
 ) -> String {
-    let message = refusal.message();
+    let mut message = refusal.message();
+    if let Some(pointer) =
+        authorization_details::pointer_at_the_detail(engine, console_region, &refusal.decided())
+    {
+        message = authorization_details::closed_by(&message, &pointer);
+    }
     let Some(decision) = refusal.encoded_message_decision(operation) else {
-        let Some(pointer) = authorization_details::pointer_at_the_detail(
-            engine,
-            console_region,
-            &refusal.decided(),
-        ) else {
-            return message;
-        };
-        return authorization_details::closed_by(&message, &pointer);
+        return message;
     };
     let Some(sts) = sts_store::service_state(engine) else {
         return message;
     };
-    let encoded = sts_store::encode_authorization_message(
-        &mut sts.lock(),
-        SystemTime::now(),
-        &decision,
-    );
-    sts_store::message_with_encoded_authorization_message(&message, &encoded)
+    let encoded =
+        sts_store::encode_authorization_message(&mut sts.lock(), SystemTime::now(), &decision);
+    carrying_the_encoded_message(&message, &encoded)
+}
+
+/// `message` closed by the encoded authorization failure message `encoded`.
+///
+/// The clause opens with the full stop that ends what it closes — the pointer the refusal
+/// states before it ends with the authorization id and no stop of its own — so the stop is
+/// written here and one stop separates the two. The marker and the blob come from the service
+/// that ISSUES the message ([`sts_store::message_with_encoded_authorization_message`]), so the
+/// wording is not spelled a second time.
+#[must_use]
+fn carrying_the_encoded_message(message: &str, encoded: &str) -> String {
+    let closed = match message.ends_with('.') {
+        true => message.to_string(),
+        false => format!("{message}."),
+    };
+    sts_store::message_with_encoded_authorization_message(&closed, encoded)
 }
 
 /// Whether IAM lets this request perform the action of `operation` — the operation's own
@@ -449,6 +519,12 @@ pub fn refusal_message<Eng: Send + Sync + 'static>(
 /// resources the request addresses ([`super::addressed_resources`]), in the condition
 /// context `conditions` the request itself carries
 /// ([`super::request_conditions::request_conditions`]).
+///
+/// `passed_roles` are the ARNs of the IAM roles this request hands to the service
+/// ([`super::passed_roles`]), each of which the caller must hold `iam:PassRole` on: "to pass a
+/// role to an AWS service, a user must have permissions to pass the role to the service" (IAM,
+/// *Granting a user permissions to pass a role to an AWS service*), so a request that attaches
+/// a role is decided on that permission beside the action it named.
 ///
 /// `Ok(())` for a request IAM permits and for every caller this gate does not bound (see
 /// the module docs); `Err` carries the refusal EC2 answers as `UnauthorizedOperation`.
@@ -458,10 +534,12 @@ pub fn authorize<Eng: Send + Sync + 'static>(
     operation: &str,
     resources: &[String],
     conditions: &[(String, String)],
+    passed_roles: &[String],
 ) -> Result<(), Denied> {
     let action = format!("{ACTION_PREFIX}:{operation}");
     let caller = caller(engine, ctx);
     let documents = Documents::of(&caller);
+    let region = crate::state::request_region(ctx.parts());
     // The keys the REQUEST carries, plus the ones the CREDENTIAL publishes: the session tags
     // the mint attached to it, and the CLASS of credential it is, which is what a statement
     // conditioned on `aws:PrincipalType` selects on and which this gate holds for every
@@ -473,33 +551,188 @@ pub fn authorize<Eng: Send + Sync + 'static>(
             caller.principal_type,
         ),
     );
-    let published = caller.published_condition_keys();
+    // And the Region this endpoint decided the call in, which every request carries.
+    context.push((
+        REQUESTED_REGION_CONDITION_KEY.to_string(),
+        region.to_string(),
+    ));
+    let mut published = caller.published_condition_keys();
+    published.extend(PUBLISHED_REQUEST_CONDITION_KEYS.iter().copied());
     let asked = Asked {
         action: &action,
         conditions: &context,
         published: &published,
     };
+    decide_the_action(engine, &caller, &documents, asked, operation, resources, &region)?;
+    // The role the request PASSES, decided after the action it named: a caller that may not
+    // perform the action at all is refused for that, and one that may is refused for the role
+    // it is not allowed to hand over.
+    for role in passed_roles {
+        decide(
+            &caller,
+            &documents,
+            Asked {
+                action: PASS_ROLE_ACTION,
+                conditions: &context,
+                published: &published,
+            },
+            role,
+            Some(role),
+        )?;
+    }
+    Ok(())
+}
+
+/// The IAM action a request that hands a role to this service is decided on beside the action
+/// it named: "`iam:PassRole`", the permission "to pass a role to an AWS service" (IAM,
+/// *Granting a user permissions to pass a role to an AWS service*), which belongs to the
+/// identity service's own namespace rather than to this one's.
+const PASS_ROLE_ACTION: &str = "iam:PassRole";
+
+/// The IAM action a request that asks to TAG what it creates is decided on beside the action
+/// it named: "if tags are specified in the resource-creating action, users must also have
+/// permissions to use the `ec2:CreateTags` action" (Amazon EC2 User Guide, *Grant permission to
+/// tag resources during creation*).
+const TAG_ON_CREATE_ACTION: &str = "ec2:CreateTags";
+
+/// The condition key that decision carries beside the request's own keys: "the name of the
+/// resource-creating API action" ("Condition keys for Amazon EC2"), which is what a grant of
+/// `ec2:CreateTags` written only for tagging ON CREATE is scoped by.
+const CREATE_ACTION_CONDITION_KEY: &str = "ec2:CreateAction";
+
+/// Whether `conditions` show the request asking to attach tags
+/// ([`super::request_conditions::request_tag_conditions`]): every tag it names answers the tag
+/// key family, so one value of that key is a request that tags.
+fn asks_to_tag(conditions: &[(String, String)]) -> bool {
+    conditions.iter().any(|(key, _)| {
+        key == ::service_common::attached_session_tags::TAG_KEYS_CONDITION_KEY
+    })
+}
+
+/// Whether IAM lets this caller perform the EC2 action itself, on the resources it is judged
+/// against: the resource an action judged on what it CREATES brings into being, and then the
+/// resources the request addresses, each decided in the context of its OWN tags.
+///
+/// Split out of [`authorize`] so the action and the role a request passes are decided by two
+/// readings of one gate rather than two gates.
+fn decide_the_action<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    caller: &Caller,
+    documents: &Documents,
+    asked: Asked<'_>,
+    operation: &str,
+    resources: &[String],
+    region: &str,
+) -> Result<(), Denied> {
     // An action that supports no resource-level permissions is judged over EVERY resource,
     // and a refusal of it names no resource because there is none to name.
     if judged_over_every_resource(operation) {
-        return decide(&caller, &documents, asked, EVERY_RESOURCE, None);
+        return decide(caller, documents, asked, EVERY_RESOURCE, None);
     }
-    // An action judged on a resource it CREATES is decided on that resource first, the
-    // request carrying no id for one that does not exist yet.
-    let created = created_resource(operation, &crate::state::request_region(ctx.parts()));
-    if let Some(created) = &created {
-        decide(&caller, &documents, asked, created, Some(created))?;
+    // An action judged on the resources it CREATES is decided on them first, the request
+    // carrying no id for one that does not exist yet.
+    let created = created_resources(operation, region);
+    for resource in &created {
+        decide(caller, documents, asked, resource, Some(resource))?;
+    }
+    // A request that asks to TAG what it creates is decided on the tagging action too, on those
+    // same resources and in the same context plus the action that creates them
+    // ([`TAG_ON_CREATE_ACTION`]) — so a caller that may perform the action but may not tag what
+    // it makes is refused for the tagging rather than served.
+    if !created.is_empty() && asks_to_tag(asked.conditions) {
+        let context: Vec<(String, String)> = asked
+            .conditions
+            .iter()
+            .cloned()
+            .chain(::std::iter::once((
+                CREATE_ACTION_CONDITION_KEY.to_string(),
+                operation.to_string(),
+            )))
+            .collect();
+        let mut published: Vec<&str> = asked.published.to_vec();
+        published.push(CREATE_ACTION_CONDITION_KEY);
+        let tagging = Asked {
+            action: TAG_ON_CREATE_ACTION,
+            conditions: &context,
+            published: &published,
+        };
+        for resource in &created {
+            decide(caller, documents, tagging, resource, Some(resource))?;
+        }
     }
     // Every other action is judged against the resources the request addresses, one
     // decision per resource: a grant has to cover the resource, so the first one no
     // statement allows is the one the request is refused on.
-    if resources.is_empty() && created.is_none() {
-        return decide_over_any_resource(&caller, &documents, asked);
+    if resources.is_empty() && created.is_empty() {
+        return decide_over_any_resource(caller, documents, asked);
     }
-    for resource in resources {
-        decide(&caller, &documents, asked, resource, Some(resource))?;
+    for (resource, held) in resources.iter().zip(resource_tag_conditions(engine, resources)) {
+        // The tags the resource itself HOLDS, which are what `aws:ResourceTag/<key>` answers
+        // for a decision taken on it: one entry per resource, because each decision is about
+        // one, and answered only for a resource this account holds.
+        let merged: Vec<(String, String)> = match &held {
+            Some(tags) => asked
+                .conditions
+                .iter()
+                .cloned()
+                .chain(tags.iter().cloned())
+                .collect(),
+            None => Vec::new(),
+        };
+        let mut keys: Vec<&str> = asked.published.to_vec();
+        if held.is_some() {
+            keys.push(RESOURCE_TAG_CONDITION_KEY_FAMILY);
+        }
+        let decided = match held.is_some() {
+            true => Asked {
+                action: asked.action,
+                conditions: &merged,
+                published: &keys,
+            },
+            false => asked,
+        };
+        decide(caller, documents, decided, resource, Some(resource))?;
     }
     Ok(())
+}
+
+/// The condition keys the TAGS of each of `resources` answer: one `aws:ResourceTag/<key>` per
+/// tag that resource holds, as the store that owns the resource holds them right now — so a tag
+/// written by `ec2:CreateTags` decides the next request and deleting it lifts that decision
+/// again. One entry per resource, in the order given.
+///
+/// An entry is `None` where nothing is known about that resource's tags: this account holds no
+/// resource under the ARN, or this engine carries no store to read. The family is then not
+/// answered for it at all, and a clause over one of its keys keeps the undecided reading.
+///
+/// The store is read ONCE for the whole request: the resources are the ones the request
+/// addresses, so a caller chooses how many there are, and taking the guard per decision would
+/// let one call take it as often as it names ids. Nothing is written — the tags of a resource
+/// this store does not hold are read as absent rather than created.
+fn resource_tag_conditions<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    resources: &[String],
+) -> Vec<Option<Vec<(String, String)>>> {
+    let Some(state) = crate::state::service_state(engine) else {
+        return vec![None; resources.len()];
+    };
+    let mut store = state.lock();
+    resources
+        .iter()
+        .map(|arn| {
+            // The id the ARN names the resource by, which is what the store holds it under: the
+            // resource part of an ARN is `<type>/<id>`.
+            let (_, resource_id) = arn.rsplit_once('/')?;
+            let held = store.resource_tags_mut(resource_id)?.pairs();
+            Some(
+                held.into_iter()
+                    .map(|(key, value)| {
+                        (format!("{RESOURCE_TAG_CONDITION_KEY_FAMILY}{key}"), value)
+                    })
+                    .collect(),
+            )
+        })
+        .collect()
 }
 
 /// What ONE request asks for, as every decision about it is taken over: the IAM action, and
@@ -1238,51 +1471,70 @@ mod tests {
         }
     }
 
-    /// RULE: an action judged on a resource it CREATES is decided on that resource type with
-    /// every id, in the Region the request was signed for — the request carries no id for a
-    /// resource that does not exist yet — and every other action is decided on the resources
+    /// RULE: an action judged on the resources it CREATES is decided on those resource types
+    /// with every id, in the Region the request was signed for — the request carries no id for
+    /// a resource that does not exist yet — and every other action is decided on the resources
     /// the request names, so it asks for none of its own.
     ///
     /// The rows span the Region the request addressed and the kinds of action either side of
-    /// the catalog: the launch that creates its resource, a create whose recorded refusal
-    /// names a resource the request DOES name, and a read.
+    /// the catalog: the launch that creates its resource, the copy whose refusal is stated on
+    /// the snapshot it would make, a create whose recorded refusal names a resource the request
+    /// DOES name, and a read.
     #[test]
     fn an_action_judged_on_what_it_creates_is_decided_on_that_resource_type() {
-        // (the operation, the Region, the resource the decision is taken on)
-        let rows: &[(&str, &str, Option<String>)] = &[
+        // (the operation, the Region, the resources the decision is taken on)
+        let rows: &[(&str, &str, Vec<String>)] = &[
             (
                 "RunInstances",
                 "us-west-2",
-                Some(::engine::emulator_arn(
+                vec![::engine::emulator_arn(
                     ACTION_PREFIX,
                     "us-west-2",
                     "instance/*",
-                )),
+                )],
             ),
             (
                 "RunInstances",
                 "eu-central-1",
-                Some(::engine::emulator_arn(
+                vec![::engine::emulator_arn(
                     ACTION_PREFIX,
                     "eu-central-1",
                     "instance/*",
-                )),
+                )],
             ),
             (
                 "CreateVolume",
                 "us-west-2",
-                Some(::engine::emulator_arn(
+                vec![::engine::emulator_arn(
                     ACTION_PREFIX,
                     "us-west-2",
                     "volume/*",
-                )),
+                )],
             ),
-            ("CreateNetworkInterface", "us-west-2", None),
-            ("CreateVpc", "us-west-2", None),
-            ("DescribeInstances", "us-west-2", None),
+            (
+                "CopyImage",
+                "us-west-2",
+                vec![
+                    // An image and a snapshot each carry an EMPTY account section, as their
+                    // published ARN templates spell them.
+                    "arn:aws:ec2:us-west-2::image/*".to_string(),
+                    "arn:aws:ec2:us-west-2::snapshot/*".to_string(),
+                ],
+            ),
+            (
+                "RequestSpotInstances",
+                "us-west-2",
+                vec![
+                    ::engine::emulator_arn(ACTION_PREFIX, "us-west-2", "spot-instances-request/*"),
+                    ::engine::emulator_arn(ACTION_PREFIX, "us-west-2", "instance/*"),
+                ],
+            ),
+            ("CreateNetworkInterface", "us-west-2", Vec::new()),
+            ("CreateVpc", "us-west-2", Vec::new()),
+            ("DescribeInstances", "us-west-2", Vec::new()),
         ];
         for (operation, region, expected) in rows {
-            let created = created_resource(operation, region);
+            let created = created_resources(operation, region);
             assert_eq!(
                 &created, expected,
                 "case {operation:?} in {region}: expected {expected:?}, got {created:?}"

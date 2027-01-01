@@ -8,14 +8,14 @@
 //! This suite drives that single path through each of the three operations and asserts the
 //! rule it implements — a listing serves exactly the records the store holds for it, in the
 //! store map's own key order, and refuses a cursor it never minted with the one 400
-//! `ValidationException` naming itself.
+//! `ValidationException` every listing of this service states for such a cursor.
 //!
 //! The rows are the fixture's listings: the Outpost inventory, this account's own
 //! endpoints, and an Outpost another account shared with it — so each operation, over sets
 //! of different sizes and both cursor forms. The oracle is the persisted records, read
 //! through the harness's own store readers.
 
-use service_com_amazonaws_s3outposts_s3outposts::state::PAGE_LIMIT;
+use service_com_amazonaws_s3outposts_s3outposts::state::{INVALID_NEXT_TOKEN_MESSAGE, PAGE_LIMIT};
 
 use crate::endpoint_lifecycle::{listing_fixture, reported_arns, Listing};
 
@@ -107,9 +107,8 @@ async fn the_one_listing_harness_drives_every_listing_operation() {
             );
             assert_eq!(
                 refused.message(),
-                format!("NextToken {token:?} is not a token returned by {case}"),
-                "case {case:?} row {row:?}: the refusal names the listing that never issued \
-                 the token, got {:?}",
+                INVALID_NEXT_TOKEN_MESSAGE,
+                "case {case:?} row {row:?}: the refusal states the one fixed sentence, got {:?}",
                 refused.message()
             );
         }

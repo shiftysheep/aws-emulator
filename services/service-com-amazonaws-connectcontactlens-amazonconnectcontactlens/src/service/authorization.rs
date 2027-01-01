@@ -47,7 +47,11 @@
 //! `arn:aws:connect:<region>:<account>:instance/<InstanceId>/contact/<ContactId>` — the ARN
 //! shape Amazon Connect gives a contact. Both halves come from the REQUEST rather than from
 //! a stored session, so the decision does not depend on whether that session exists, which
-//! is also what keeps a refused call from telling an unauthorized caller whether it does.
+//! is also what keeps a refused call from telling an unauthorized caller whether it does. The
+//! instance half is the instance the request's `InstanceId` ADDRESSES
+//! ([`super::instance_id::addressed_instance`]) rather than the string it spelled it with, so
+//! the two forms that identifier takes name one contact ARN instead of nesting the instance's
+//! own ARN inside it.
 //!
 //! This service publishes no resource-based policy of its own — the model declares no policy
 //! operation and no policy member — so the decision here is the identity-based one alone.
@@ -111,14 +115,17 @@ const DEFAULT_REGION: &str = "us-east-1";
 
 /// The ARN of the contact the request addresses, under the instance it names (see the module
 /// docs). Both halves are taken from the request's own body, as
-/// [`super::front_door::body_members`] read it; a member the request does not carry is empty
-/// in the ARN, which names no contact any statement can match.
+/// [`super::front_door::body_members`] read it — the instance half reduced to the instance that
+/// identifier addresses, since both of its forms address one instance; a member the request does
+/// not carry is empty in the ARN, which names no contact any statement can match.
 #[must_use]
 pub(super) fn judged_resource(
     ctx: &OperationContext<'_>,
     members: Option<&::serde_json::Map<String, ::serde_json::Value>>,
 ) -> String {
-    let instance_id = super::front_door::named(members, "InstanceId").unwrap_or_default();
+    let instance_id = super::instance_id::addressed_instance(
+        super::front_door::named(members, "InstanceId").unwrap_or_default(),
+    );
     let contact_id = super::front_door::named(members, "ContactId").unwrap_or_default();
     ::engine::emulator_arn(
         action_prefix(ctx),

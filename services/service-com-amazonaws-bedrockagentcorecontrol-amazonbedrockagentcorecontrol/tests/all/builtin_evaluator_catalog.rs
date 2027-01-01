@@ -248,7 +248,7 @@ struct PublishedRow {
 ///
 /// The rows differ along the position they hold and along the entry itself, and they cover
 /// published entries beyond the ones the latest report of a divergence cited.
-const PUBLISHED_ROWS: [PublishedRow; 5] = [
+const PUBLISHED_ROWS: [PublishedRow; 7] = [
     PublishedRow {
         position: 0,
         name: "Correctness",
@@ -278,6 +278,18 @@ const PUBLISHED_ROWS: [PublishedRow; 5] = [
         name: "Conciseness",
         description: "Response Quality Metric. Evaluates whether the response is appropriately \
                       brief without missing key information",
+    },
+    PublishedRow {
+        position: 5,
+        name: "Coherence",
+        description: "Response Quality Metric. Evaluates whether the response is logically \
+                      structured and coherent",
+    },
+    PublishedRow {
+        position: 6,
+        name: "InstructionFollowing",
+        description: "Response Quality Metric. Measures how well the agent follows the provided \
+                      system instructions",
     },
 ];
 
@@ -353,6 +365,8 @@ async fn the_catalog_holds_the_published_builtin_evaluators() {
         "Builtin.Helpfulness",
         "Builtin.ResponseRelevance",
         "Builtin.Conciseness",
+        "Builtin.Coherence",
+        "Builtin.InstructionFollowing",
         "Builtin.ToolUse",
         "Builtin.Goal.Accuracy",
         "Builtin.GoalSuccessRate",

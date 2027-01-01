@@ -3,10 +3,10 @@
 //! The element a SAML provider's KEY HASHES travel under, end to end over the awsQuery wire.
 //!
 //! RULE: the key hashes a read of a SAML provider reports are carried under the element IAM
-//! names them by — `SAMLKeyHash` inside `GetSAMLProviderResult`, one `<member>` per identity
+//! names them by — `SAMLKeyHashes` inside `GetSAMLProviderResult`, one `<member>` per identity
 //! provider issuer, each pairing that issuer's `IssuerURL` with a `KeyHashes` list of one
-//! digest per signing key — and never under the Smithy member's own spelling, which no
-//! client reads. On the awsQuery wire the element name IS the member a client addresses, so
+//! digest per signing key — and never under the legacy `SAMLKeyHash` spelling, which no client
+//! reads. On the awsQuery wire the element name IS the member a client addresses, so
 //! a relying party that pins the IdP's signing material, or verifies a rotation by the hash
 //! changing, finds the hashes only when the element is the one IAM serves. The pairing
 //! itself is derived from the STORED metadata document, so it follows the document a create
@@ -31,15 +31,15 @@ use crate::saml_provider_listing::split_element;
 use crate::saml_provider_metadata::{DocumentForm, PublishedKey, metadata_document, signing_key};
 use crate::user_lifecycle::{call, element, elements, router};
 
-/// The element IAM carries a SAML provider's key hashes under. RECORDED behaviour: the model
-/// declares the member `SAMLKeyHashes` and carries no `@xmlName`
-/// (`smithy_query(query="shape", shape="GetSAMLProviderResponse")`), while the wire names the
-/// element `SAMLKeyHash`.
-const KEY_HASH_ELEMENT: &str = "SAMLKeyHash";
+/// The element IAM carries a SAML provider's key hashes under: the member the model declares
+/// for them, which carries no `@xmlName` (`smithy_query(query="shape",
+/// shape="GetSAMLProviderResponse")`), so the element is the member's own name — and the
+/// element the recorded response carries them under.
+const KEY_HASH_ELEMENT: &str = "SAMLKeyHashes";
 
-/// The element name the MODEL spells the member with, which the wire must not use: a
-/// response naming it this way carries the hashes where no client looks for them.
-const MODELLED_MEMBER_NAME: &str = "SAMLKeyHashes";
+/// The element the hashes must NOT travel under: the legacy spelling, one character short of
+/// the member the model declares, which carries the hashes where no client looks for them.
+const LEGACY_ELEMENT: &str = "<SAMLKeyHash>";
 
 /// One provider this suite stands up: the document it holds, and what the read must report
 /// for it.
@@ -160,9 +160,9 @@ async fn read_provider(router: &MultiServiceRouter, case: &str, arn: &str) -> St
 /// element IAM names it by — and asserted to be reported under NO other name.
 fn reported_pairing(case: &str, body: &str) -> (Vec<String>, Vec<String>) {
     assert!(
-        !body.contains(MODELLED_MEMBER_NAME),
+        !body.contains(LEGACY_ELEMENT),
         "case {case:?}: the key hashes must travel under <{KEY_HASH_ELEMENT}>, not under \
-         <{MODELLED_MEMBER_NAME}>, got {body}"
+         {LEGACY_ELEMENT}, got {body}"
     );
     let Some((entries, _)) = split_element(body, KEY_HASH_ELEMENT) else {
         panic!("case {case:?}: the response must carry a <{KEY_HASH_ELEMENT}> element, got {body}");

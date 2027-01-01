@@ -35,6 +35,12 @@ service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true 
 # caps them, read through IAM's own accessors: what decides whether IAM lets a request perform
 # the `datazone:<OperationName>` action it asks for (`service::authorization`).
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The AWS Glue Data Catalog this emulator serves: a data source run imports the technical
+# metadata of the tables of the Glue database its configuration names, which are the records
+# Glue's own `CreateDatabase`/`CreateTable` store in the one shared engine
+# (`state::data_source_imports`). Read through Glue's own state accessors, in process, the
+# way every other reader of that catalog reaches it.
+service-com-amazonaws-glue-awsglue = { workspace = true }
 # Escapes the stored strings written into the data portal page this service serves.
 html-escape = "0.2"
 # The Cedar policy language itself: a designation carries a Cedar permit policy, and this

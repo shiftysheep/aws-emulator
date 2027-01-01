@@ -21,7 +21,7 @@
 //! and not a lookup of the published list.
 
 use service_com_amazonaws_geomaps_mapsservice::state::{
-    restriction_shield_box, RESTRICTION_SHIELD_BOX,
+    restriction_shield_box, ColorSchemeKind, RESTRICTION_SHIELD_BOX,
 };
 
 /// A restriction sign the published index gives no figure of its own is
@@ -40,11 +40,17 @@ fn an_unpublished_restriction_sign_falls_back_to_the_family_square() {
         "shield-hgv-",
     ];
     for name in unpublished {
-        let actual = restriction_shield_box(name);
-        assert_eq!(
-            actual,
-            (RESTRICTION_SHIELD_BOX, RESTRICTION_SHIELD_BOX),
-            "case {name:?}: expected the family's {RESTRICTION_SHIELD_BOX}px square, got {actual:?}"
-        );
+        // On every sheet: a name no index publishes a figure for falls back to
+        // the family's square whichever colour scheme's sheet is asked for.
+        for scheme in ColorSchemeKind::ALL {
+            let case = format!("{name} {}", scheme.as_wire());
+            let actual = restriction_shield_box(scheme, name);
+            assert_eq!(
+                actual,
+                (RESTRICTION_SHIELD_BOX, RESTRICTION_SHIELD_BOX),
+                "case {case:?}: expected the family's {RESTRICTION_SHIELD_BOX}px square, \
+                 got {actual:?}"
+            );
+        }
     }
 }

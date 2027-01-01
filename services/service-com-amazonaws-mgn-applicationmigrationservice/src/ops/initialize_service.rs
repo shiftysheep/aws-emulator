@@ -18,7 +18,7 @@
 //! is a fact about the account rather than something a client of it does — so this call is
 //! what any OTHER account is onboarded by, and for the served account it is the idempotent
 //! re-establishment of what the account already holds. Every operation whose model declares
-//! `UninitializedAccountException` refuses an account that is NOT onboarded first, ahead of
+//! `UninitializedAccountException` refuses an account that is NOT initialized first, ahead of
 //! its own resource work.
 //!
 //! The operation models NO `accountID` member, so it initializes the caller's own

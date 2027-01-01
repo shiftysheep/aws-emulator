@@ -14,16 +14,17 @@
 //! address carries the cluster's own identity in its path, which is what the data plane
 //! reads back out of a request to tell which cluster it is about.
 //!
-//! The second rule, the one the ORDER suite below states: a cluster publishes the entry
-//! for its OWN Region — the Region it was created in and is addressed on — first, and the
-//! remaining supported Regions after it. The order belongs to the cluster, so every
-//! operation that projects a `Cluster` answers the same one whichever Region the read
-//! itself is addressed to.
+//! The second rule, the one `a_cluster_publishes_its_own_regions_endpoint_first` states: a
+//! cluster publishes the entry for its OWN Region — the Region it was created in and is
+//! addressed on — first, and the remaining supported Regions after it. The order belongs to
+//! the cluster, so every operation that projects a `Cluster` answers the same one whichever
+//! Region the read itself is addressed to.
 //!
-//! The third suite crosses that order with idempotency: because the Region the create was
-//! addressed to decides the cluster, it is part of the request a `ClientToken` stands for,
-//! so the same token replayed from another Region is a token reused for a DIFFERENT
-//! request and is refused rather than answered with the first cluster.
+//! `a_client_token_covers_the_region_the_create_was_addressed_to` crosses that order with
+//! idempotency: because the Region the create was addressed to decides the cluster, it is
+//! part of the request a `ClientToken` stands for, so the same token replayed from another
+//! Region is a token reused for a DIFFERENT request and is refused rather than answered with
+//! the first cluster.
 //!
 //! The table spans what the rule generalises over: the bases an emulator reports (the
 //! unserved default, a loopback address with a port, a DNS name with a port, an IPv6

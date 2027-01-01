@@ -20,10 +20,14 @@
 //! carries it, so a caller's not-found branch fires wherever it looks.
 //!
 //! The rows differ along everything the rule generalises over: the family, the
-//! operation, why the id resolves to nothing (a value no create minted, a set a delete
-//! took away, the sibling family's id and an id another endpoint's detector minted),
-//! and — for the deleted rows — the `*EntitySetFormat`, the S3 URL form, the
-//! activation, the tags and the `Name` the create stored.
+//! operation, why the id names no set the detector holds (a value no create minted, a
+//! set whose delete has been accepted, the sibling family's id and an id another
+//! endpoint's detector minted), and — for the deleted rows — the `*EntitySetFormat`,
+//! the S3 URL form, the activation, the tags and the `Name` the create stored. A set
+//! whose delete has been accepted is held no more, so its update and its delete take
+//! that refusal, while the record kept to REPORT the deletion is what its own read
+//! answers with until the clock retires it
+//! ([`crate::set_delete_terminality::assert_entity_set_reports_deletion`]).
 //!
 //! `entity_set_id_refusal_classes.rs` owns the DIFFERENT claim an id outside the
 //! alphabet the member is constrained to earns, and
@@ -33,6 +37,7 @@
 use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, enabled_detector, error_code, error_shape, new_router, Router};
+use crate::set_delete_terminality::assert_entity_set_reports_deletion;
 use service_com_amazonaws_guardduty_guarddutyapiservice::scaffolded::{
     ENTITY_SET_NOT_FOUND_MESSAGE, INVALID_INPUT_EXCEPTION, RESOURCE_NOT_FOUND_EXCEPTION,
 };
@@ -236,17 +241,24 @@ async fn an_entity_set_id_that_resolves_to_nothing_is_refused_as_a_missing_resou
         let router = new_router();
         let detector_id = enabled_detector(&router).await;
 
-        // Why each id resolves to no set this detector holds. The deleted rows come
+        // Why each id names no set this detector holds. The deleted rows come
         // first: a delete frees the slot its set held at once — the trusted family
-        // holds one set at a time — so the sets created afterwards are served.
-        let mut rows: Vec<(String, String)> = vec![(
+        // holds one set at a time — so the sets created afterwards are served. Their
+        // `true` marks the id as one whose record is still kept to report the
+        // deletion, which only its own read answers with.
+        let mut rows: Vec<(String, String, bool)> = vec![(
             UNMINTED_ID.to_string(),
             "an id no create minted".to_string(),
+            false,
         )];
         for (shape, body) in create_bodies() {
             let case = format!("{}: {shape}", family.case);
             let gone = family.deleted(&router, &detector_id, body, &case).await;
-            rows.push((gone, format!("an id whose set a delete took away: {shape}")));
+            rows.push((
+                gone,
+                format!("an id whose delete has been accepted: {shape}"),
+                true,
+            ));
         }
 
         // An id the sibling family really holds under this very detector, and one
@@ -265,7 +277,7 @@ async fn an_entity_set_id_that_resolves_to_nothing_is_refused_as_a_missing_resou
                 sibling.case,
             )
             .await;
-        rows.push((theirs, "the sibling family's stored id".to_string()));
+        rows.push((theirs, "the sibling family's stored id".to_string(), false));
 
         let elsewhere = new_router();
         let other_detector = enabled_detector(&elsewhere).await;
@@ -285,6 +297,7 @@ async fn an_entity_set_id_that_resolves_to_nothing_is_refused_as_a_missing_resou
         rows.push((
             far.clone(),
             "an id another endpoint's detector minted".to_string(),
+            false,
         ));
 
         // A live set of this family on this detector, so every refusal below is shown
@@ -303,10 +316,17 @@ async fn an_entity_set_id_that_resolves_to_nothing_is_refused_as_a_missing_resou
             )
             .await;
 
-        for (id, why) in &rows {
+        for (id, why, kept) in &rows {
             for (op, method, path, body) in family.requests(&detector_id, id) {
                 let case = format!("{} {op}: {why}", family.case);
                 let (status, got) = call(&router, method, &path, body).await;
+                if *kept && op == "read" {
+                    // The record kept to report the deletion is what the family's own
+                    // read answers with; every other call is the absence refusal,
+                    // because the set is one the detector holds no more.
+                    assert_entity_set_reports_deletion(&case, status, &got);
+                    continue;
+                }
                 assert_absence_envelope(&case, status, &got, id);
             }
         }

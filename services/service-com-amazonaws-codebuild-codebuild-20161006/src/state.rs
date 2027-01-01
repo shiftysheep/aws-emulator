@@ -54,6 +54,9 @@ mod artifacts;
 /// Which files of a build's working tree its artifacts are made of, and where in the
 /// account's object store those objects go.
 mod artifact_upload;
+/// The retries CodeBuild makes ON ITS OWN after a failed build of a project with an
+/// auto-retry limit, and the build one retry runs.
+mod auto_retry;
 /// The window the wait a batch build gives each of its builds is held to.
 mod batch_build_timeout;
 /// How a batch build fans out into builds: the plan, its pacing, and one group's build.
@@ -180,6 +183,7 @@ pub use reported_resources::*;
 pub use arn_fields::*;
 pub use artifact_upload::*;
 pub use artifacts::*;
+pub use auto_retry::*;
 pub use batch_build_timeout::*;
 pub use batch_fan_out::*;
 pub use batch_phases::*;
@@ -257,7 +261,7 @@ pub const DEFAULT_BUILD_TIMEOUT_MINUTES: i32 = 60;
 /// It is also how far apart the clock holds the LEVELS of a batch build
 /// ([`batch_group_settle_due_millis`]) and the span the batch itself takes after
 /// its last level has finished: a batch build is a COMPOSITE — `buildspec`'s
-/// `batch/build-graph` lets a build name the builds it `depends-on`, and such a
+/// `batch/build-graph` lets a build name the builds it declares a `depend-on` on, and such a
 /// build may not run before the ones it depends on have finished — so its levels
 /// are ordered on the clock, one span per level.
 ///
@@ -764,6 +768,15 @@ pub const BATCH_DELETED_STATUS_CODE: &str = "BATCH_DELETED";
 /// refusal or a reported absence is each operation's own question, which it answers from
 /// the errors its model declares.
 pub const INVALID_BUILD_BATCH_ID_MESSAGE: &str = "Invalid BuildBatch ID provided";
+
+/// What CodeBuild states as the reason a batch build this account holds is not one
+/// `RetryBuildBatch` may restart, carried by the modelled `InvalidInputException`.
+///
+/// "Only batch builds that have failed can be retried": the whole sentence is FIXED text,
+/// naming neither the batch nor the state it is in, so it is the same answer for every batch
+/// that has not failed — one still running and one that succeeded alike — whichever
+/// `retryType` the request asked for.
+pub const ONLY_A_FAILED_BUILD_BATCH_MESSAGE: &str = "Can only retry a failed build batch";
 
 
 /// The status a sandbox and its session report between `StartSandbox` and the

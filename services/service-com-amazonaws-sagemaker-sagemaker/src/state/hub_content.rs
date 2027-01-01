@@ -411,6 +411,29 @@ pub fn hub_content_tags_mut<'contents>(
     contents.get_mut(&key).map(|content| &mut content.tags)
 }
 
+/// Every hub content that carries at least one tag, as `(CONTENT ARN, tags)`.
+///
+/// Keyed by the ARN a tag operation addresses the content by
+/// ([`hub_content_arn_of_name`]) rather than by one version's, and carrying the tag set of
+/// the revision [`hub_content_of_arn`] resolves — the content's current one — so the tags
+/// this answers for an ARN are the tags `ListTags` reports for it.
+///
+/// Takes the store's map rather than the state struct, for the reason
+/// [`hub_content_of_arn`] does.
+pub fn tagged_hub_contents(
+    contents: &BTreeMap<HubContentKey, HubContent>,
+) -> Vec<(String, Vec<Tag>)> {
+    // Keyed by the content's ARN and written in the store's own ascending order, so the
+    // CURRENT revision's tag set is the one each ARN ends up carrying.
+    let mut held: BTreeMap<String, Vec<Tag>> = BTreeMap::new();
+    for content in contents.values() {
+        if let Some(arn) = unversioned_hub_content_arn(content) {
+            held.insert(arn.to_string(), content.tags.clone());
+        }
+    }
+    held.into_iter().filter(|(_, tags)| !tags.is_empty()).collect()
+}
+
 /// `content`'s own ARN with its version segment cut off — the ARN of the CONTENT rather
 /// than of this one version of it ([`hub_content_arn_of_name`]) — or `None` when the
 /// record's ARN does not end in this version.

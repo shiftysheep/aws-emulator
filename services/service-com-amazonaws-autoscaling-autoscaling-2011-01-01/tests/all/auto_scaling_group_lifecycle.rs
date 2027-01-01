@@ -2368,9 +2368,9 @@ async fn members_outside_their_documented_value_sets_are_refused() {
         ("a health check type the model lists", "HealthCheckType", "EBS", true),
         ("another one the model lists", "HealthCheckType", "VPC_LATTICE", true),
         (
-            "the comma-separated form the model documents",
+            "the comma-separated form the model documents, without the default check",
             "HealthCheckType",
-            "EC2,ELB",
+            "EBS,ELB",
             true,
         ),
         ("a health check type nothing lists", "HealthCheckType", "NOPE", false),

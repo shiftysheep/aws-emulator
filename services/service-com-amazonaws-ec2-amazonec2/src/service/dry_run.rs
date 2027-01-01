@@ -56,18 +56,25 @@
 //! * a member the request does not state AT ALL (`@required`), which leaves no request to
 //!   probe — the refusal every operation of this service already answers for one, whether or
 //!   not the flag is set;
-//! * a value no member of its declared TYPE can hold, which is a refusal of the request's own
-//!   form: the flag itself is read out of that request, so a request that cannot be read is
-//!   answered for what cannot be read in it ([`super::integer_parameters`],
-//!   [`super::blob_parameters`], screened before [`reading_an_input_that_declares_the_flag`]
-//!   records the input as one whose probe can be answered);
+//! * a value no member of its declared TYPE can hold — text that is no integer at all, material
+//!   no blob can be read out of — which is a refusal of the request's own form: the flag itself is
+//!   read out of that request, so a request that cannot be read is answered for what cannot be
+//!   read in it ([`super::integer_parameters`], [`super::blob_parameters`], screened before
+//!   [`reading_an_input_that_declares_the_flag`] records the input as one whose probe can be
+//!   answered). A value that IS an integer and merely falls outside the WIDTH its member is
+//!   declared in is NOT one of them: the width is a bound the member publishes, so the verdict
+//!   stands in front of it exactly as it stands in front of the member's `@range`
+//!   ([`refused_against_a_value_outside_a_width`]);
 //! * a value of the request's OWN members that this service words the refusal of ITSELF and that
 //!   is held to no catalog the model declares, which is the service's own request validation
 //!   rather than a rule of the model: the service reads that value to decide whether the request
 //!   could have succeeded at all, so it is refused ahead of the verdict
 //!   ([`refused_by_this_services_own_validation`]) — and the same value held to a CATALOG, for
 //!   the operations recorded reading their own members' catalogs first
-//!   ([`OPERATIONS_WHOSE_PROBE_FOLLOWS_THE_REQUESTS_OWN_VALUES`]).
+//!   ([`OPERATIONS_WHOSE_PROBE_FOLLOWS_THE_REQUESTS_OWN_VALUES`]). A value of a SPECIFICATION the
+//!   call would have STORED is not one of the request's own
+//!   ([`names_one_of_the_requests_own_values`]): the service reads it to store it, not to decide
+//!   whether the call could have succeeded.
 //!
 //! And so does every value of an operation that answers the probe only once it has READ the
 //! request's own values ([`OPERATIONS_WHOSE_PROBE_FOLLOWS_THE_REQUESTS_OWN_VALUES`]): where
@@ -326,6 +333,22 @@ pub(super) fn refused_against_a_modelled_value(
     });
 }
 
+/// Record that the framework refused this call against a VALUE the request stated under an
+/// integer member whose declared WIDTH cannot hold it ([`super::integer_parameters`]).
+///
+/// The width a member is declared in is a bound that member publishes, so a value outside it is a
+/// value outside the member's own rule — which the verdict stands in front of, exactly as it
+/// stands in front of a value outside the member's `@range`. It is recorded from the reading
+/// rather than from [`refused_against_a_modelled_value`] because such a value stops the
+/// framework's walk while the input is BUILT, which earns no violation for this service to word.
+pub(super) fn refused_against_a_value_outside_a_width() {
+    PROBED.with(|slot| {
+        let mut held = slot.get();
+        held.refused_against_a_value = true;
+        slot.set(held);
+    });
+}
+
 /// Whether `violation` is about a value held to a CATALOG the model declares.
 fn is_held_to_a_declared_catalog(violation: &Violation) -> bool {
     matches!(violation.kind, ViolationKind::EnumValue(_))
@@ -349,7 +372,23 @@ fn refused_by_this_services_own_validation(
     violations: &[Violation],
     worded_by_this_service: bool,
 ) -> bool {
-    worded_by_this_service && violations.iter().any(names_one_of_the_requests_own_values)
+    worded_by_this_service
+        && violations.iter().any(names_one_of_the_requests_own_values)
+        && !violations.iter().any(is_outside_a_declared_integer_width)
+}
+
+/// Whether `violation` is about a value outside the integer WIDTH the model declares for the
+/// member — the one violation of that class this service reports itself while reading the request
+/// ([`super::integer_parameters`]).
+///
+/// It is a rule of the MODEL rather than of this service: the width a member is declared in is a
+/// bound that member publishes, so the verdict stands in front of it exactly as it stands in front
+/// of the member's `@range`. The value that is NO INTEGER AT ALL carries the same kind and is not
+/// reached here at all — it is screened in front of the record that makes a probe answerable
+/// ([`reading_an_input_that_declares_the_flag`]), the refusal of a request's own form that it is.
+fn is_outside_a_declared_integer_width(violation: &Violation) -> bool {
+    matches!(&violation.kind, ViolationKind::Pattern(form)
+        if form == crate::state::INTEGER_LITERAL_FORM)
 }
 
 /// Whether `violation` names a value of the REQUEST'S OWN — a member of the request, or of one
@@ -361,11 +400,19 @@ fn refused_by_this_services_own_validation(
 /// several of is a LIST entry, so the element position in the path is what tells the two apart:
 /// the launch's own `metadataOptions.httpTokens` against a Fleet's
 /// `launchTemplateConfigs.1.overrides.1.metadataOptions.httpTokens`.
+///
+/// A specification a request carries ONE of is told apart by the member it arrives under: a flex
+/// cost allocation policy DOCUMENT is the record the call would write
+/// ([`crate::state::is_flex_cost_allocation_document_member`]), so a rule over one of its members
+/// is a rule over that record exactly as a Fleet's overrides are — the service words EC2's
+/// sentence for it, and reads it only to STORE it.
 fn names_one_of_the_requests_own_values(violation: &Violation) -> bool {
-    !violation
+    let positions_an_entry_of_a_list = violation
         .path
         .split('.')
-        .any(|step| !step.is_empty() && step.bytes().all(|byte| byte.is_ascii_digit()))
+        .any(|step| !step.is_empty() && step.bytes().all(|byte| byte.is_ascii_digit()));
+    !positions_an_entry_of_a_list
+        && !crate::state::is_flex_cost_allocation_document_member(&violation.path)
 }
 
 /// Whether `violation` is about a VALUE the request stated, rather than about a member it left

@@ -218,12 +218,18 @@ fn expected_source_arn(kind: &str, source_location: &str, name: &str) -> String 
 
 /// The sentence a source route answers a pair of names the account holds no
 /// source of that kind under with: the service's own fixed text around the
-/// source location the request addressed and the shape name of the kind.
+/// source location the request addressed and the shape name of the kind, with
+/// the separator that kind's recorded sentence puts after `SourceLocation`
+/// ([`crate::state::SourceKind::source_location_separator`], read from the kind
+/// the shape name belongs to so the statements of this sentence cannot drift).
 fn expected_source_not_found_message(shape: &str, source_location: &str) -> String {
+    let separator = crate::state::SourceKind::from_shape_name(shape)
+        .unwrap_or_else(|| panic!("the suite names a source kind the service holds, got {shape:?}"))
+        .source_location_separator();
     format!(
         "Your request can't be completed because the specified {shape} does not exist for \
-         SourceLocation: {source_location}. Create a {shape} with this name or correct the name \
-         in your request and try again."
+         SourceLocation{separator} {source_location}. Create a {shape} with this name or correct \
+         the name and resubmit your request."
     )
 }
 

@@ -62,10 +62,72 @@ pub fn cpu_architecture_display(cpu_architecture: &str) -> String {
 
 /// The CPU architecture a stored or requested `runtimePlatform` names: the one it declares,
 /// else the default a revision that declares none runs on ([`DEFAULT_CPU_ARCHITECTURE`]).
+///
+/// The value is the one the registration DECLARED: RECORDED behaviour of
+/// `RegisterTaskDefinition` is that a revision requiring no Amazon ECS-provisioned capacity is
+/// stored with the platform its request named, whatever that value spells, so this reads the
+/// caller's own value.
 pub fn requested_cpu_architecture(runtime_platform: Option<&RuntimePlatform>) -> String {
     runtime_platform
         .and_then(|platform| platform.cpu_architecture.clone())
         .unwrap_or_else(|| DEFAULT_CPU_ARCHITECTURE.to_string())
+}
+
+/// `ClientException$message` for a revision that REQUIRES Fargate and names a processor
+/// architecture Fargate presents no capacity of.
+///
+/// RECORDED wording: one fixed sentence naming neither the value the request carried nor the
+/// architectures Fargate offers.
+pub const INVALID_CPU_ARCHITECTURE_MESSAGE: &str = "Invalid CPU architecture";
+
+/// `ClientException$message` for a revision that REQUIRES Fargate and names an operating system
+/// Fargate runs no task on.
+///
+/// RECORDED wording: the fixed words and the family the request named, which is the sentence's one
+/// variable part — and it carries no trailing period.
+pub fn fargate_os_family_message(os_family: &str) -> String {
+    format!(
+        "Tasks using the Fargate launch type are not supported on operating system family \
+         {os_family}"
+    )
+}
+
+/// The refusal a registration earns for a `runtimePlatform` naming a platform the capacity it
+/// REQUIRES presents none of, or `None` when every member it declared names one.
+///
+/// Fargate capacity is Amazon ECS's own: a revision that requires it names the machine Amazon ECS
+/// has to provision, so each member of the platform it declares has to name one Fargate offers —
+/// the member's own published set, read the way this store reads every enum value
+/// ([`published_spelling`]). A revision that requires no such capacity names the caller's own
+/// machines, which Amazon ECS provisions nothing of, so a value outside that set is STORED as the
+/// registration declared it rather than refused.
+///
+/// The members are weighed in the order the shape declares them, `cpuArchitecture` before
+/// `operatingSystemFamily`, and each carries its own sentence
+/// ([`INVALID_CPU_ARCHITECTURE_MESSAGE`], [`fargate_os_family_message`]).
+pub fn fargate_runtime_platform_violation(
+    runtime_platform: Option<&RuntimePlatform>,
+) -> Option<String> {
+    let declared = runtime_platform?;
+    let unpublished = |value: Option<&str>, published: &[&str]| -> Option<String> {
+        let value = value?;
+        published_spelling(value, published)
+            .is_none()
+            .then(|| value.trim().to_string())
+    };
+    if unpublished(
+        declared.cpu_architecture.as_deref(),
+        crate::ops::types::C_P_U_ARCHITECTURE_VALUES,
+    )
+    .is_some()
+    {
+        return Some(INVALID_CPU_ARCHITECTURE_MESSAGE.to_string());
+    }
+    unpublished(
+        declared.operating_system_family.as_deref(),
+        crate::ops::types::O_S_FAMILY_VALUES,
+    )
+    .map(|family| fargate_os_family_message(&family))
 }
 
 /// The ephemeral storage, in GiB, a Fargate task gets when nothing asks for more.

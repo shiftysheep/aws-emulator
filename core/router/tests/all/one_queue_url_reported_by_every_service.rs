@@ -3,8 +3,9 @@
 //! Which url the services of this emulator report for ONE queue — over the service set
 //! mounted together, which is the only place the question can be put at all.
 //!
-//! The RULE under test: **a queue's handle is the url its OWNING service reports — an
-//! address on the endpoint this emulator is reached at, followed by the queue's
+//! The RULE under test: **a queue's handle is the url its OWNING service reports — Amazon
+//! SQS's service host for the queue's own Region, written in the zone the address this
+//! emulator is reached at resolves in, followed by the queue's
 //! `/<accountId>/<QueueName>` path — and every component that reports that queue reports
 //! that same string**: the operations of Amazon SQS itself (`CreateQueue`, `GetQueueUrl`,
 //! `ListQueues`), the handle a CloudFormation stack publishes for a declared queue (its
@@ -21,16 +22,15 @@
 //! handle here by sending a message through the exact string that was reported. Which
 //! authority a url carries decides nothing about WHICH queue it addresses — that is its
 //! `/<accountId>/<QueueName>` path alone — so a url built against another endpoint of this
-//! emulator resolves to the same queue, which the rows below also assert.
-//!
+//! emulator resolves to the same queue, which the rows below also assert.//!
 //! The rows differ along what the rule generalises over: WHICH API created the queue (Amazon
 //! SQS's own `CreateQueue`, a CloudFormation stack's `AWS::SQS::Queue`, and a Cloud Control
 //! `CreateResource`), the REGION the queue lives in, the queue's NAME (its shortest form,
 //! every character class the member admits, the published 80-character bound, and a FIFO
 //! name), whether the queue is standard or FIFO, whether a stack's template NAMES the queue
 //! or leaves the name to CloudFormation, and the ADDRESS the call arrived on (this
-//! emulator's own endpoint, and one of AWS's own endpoint hosts — which is answered the
-//! address this process is served at, never a host AWS publishes).
+//! emulator's own endpoint, and one of AWS's own endpoint hosts — both answered a url in the
+//! zone this process is served in, never one a host AWS publishes answers).
 //!
 //! Scope: what each service does with a queue of its own — the Amazon SQS crate's
 //! `queue_url_endpoint_form` suite for the form every one of its own answers carries, the
@@ -131,17 +131,28 @@ fn account() -> &'static str {
 const SERVED_AT: &str = "https://127.0.0.1:9297";
 
 /// The address a client on the machine this emulator runs on reaches it at — the authority
-/// of [`SERVED_AT`], which is what every url reported here has to name.
+/// of [`SERVED_AT`], which is the address every url reported here leads back to.
 const CLIENT_ADDRESS: &str = "127.0.0.1:9297";
 
-/// The url a queue named `name` must be reported at by EVERY component:
-/// `https://<the address this emulator is reached at>/<accountId>/<QueueName>`.
+/// The zone a resolver answers with the loopback interface, which RFC 6761 reserves — the
+/// zone the address above resolves in, and so the zone every url reported here is written in.
+const CLIENT_ZONE: &str = "localhost";
+
+/// The port that address is reached at.
+const CLIENT_PORT: &str = "9297";
+
+/// The url a queue named `name` of `region` must be reported at by EVERY component:
+/// `https://sqs.<region>.<zone of the address this emulator is reached at>:<its
+/// port>/<accountId>/<QueueName>`.
 ///
-/// Composed here from the parts the rule names — the address the caller reached, the account
-/// this emulator answers for and the queue's own name — so no row is satisfied by a string
-/// read back out of an answer being checked.
-fn expected_url(name: &str) -> String {
-    format!("https://{CLIENT_ADDRESS}/{}/{name}", account())
+/// Composed here from the parts the rule names — the service, the queue's own region, the zone
+/// and port the caller reached, the account this emulator answers for and the queue's name — so
+/// no row is satisfied by a string read back out of an answer being checked.
+fn expected_url(region: &str, name: &str) -> String {
+    format!(
+        "https://{ENDPOINT_PREFIX}.{region}.{CLIENT_ZONE}:{CLIENT_PORT}/{}/{name}",
+        account()
+    )
 }
 
 /// The host a client that resolves AWS's own names addresses `prefix`'s service at in
@@ -547,7 +558,7 @@ async fn every_service_reports_one_url_for_a_queue_sqs_created() {
         }
         let created = sqs_ok(&router, case, &address, region, "CreateQueue", &request).await;
         let minted = text(&created, "QueueUrl");
-        let expected = expected_url(&name);
+        let expected = expected_url(region, &name);
         assert_eq!(
             minted, expected,
             "case {case:?} on {address}: expected the create to report {expected:?}, got \
@@ -726,7 +737,7 @@ async fn a_stacks_published_queue_handle_is_the_url_sqs_serves() {
         );
         assert_eq!(
             physical_id,
-            expected_url(&name),
+            expected_url(REGION, &name),
             "case {case:?}: expected the stack's handle to be the url Amazon SQS reports for \
              the queue, got {physical_id:?}"
         );
@@ -845,7 +856,7 @@ async fn a_queue_cloud_control_created_is_tracked_at_the_url_sqs_serves() {
             "case {case:?}: expected the create to succeed, got {settled}"
         );
 
-        let expected = expected_url(&name);
+        let expected = expected_url(REGION, &name);
         let tracked = text(&settled, "Identifier");
         assert_eq!(
             tracked, expected,

@@ -19,6 +19,14 @@
 //! code this operation was recorded answering for a location it cannot read, where the
 //! FPGA-image create answers `InaccessibleStorageLocation` for the same class.
 //!
+//! An AMI is archived TOGETHER WITH ITS TAGS, and so are the snapshots its devices restore
+//! from, so the restore recreates the AMI and each snapshot carrying the tag set the archive
+//! holds for it ([`crate::state::StoredAmiDefinition::tags`],
+//! [`crate::state::StoredAmiDevice::tags`]). "The tags to apply to the AMI and snapshots on
+//! restoration" (`TagSpecifications`) are ADDED to those rather than put in their place
+//! ([`crate::state::restored_tags`]), so a restored image and its snapshots read back with the
+//! tags they were stored with plus whatever the request asked for.
+//!
 //! "The name must be unique for AMIs in the Region for this account. If you do not provide a
 //! name, the new AMI gets the same name as the original AMI" (`Name`): the name is resolved
 //! from the request where it carries one and from the archive otherwise, and the uniqueness
@@ -180,8 +188,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             SNAPSHOT_TAGGABLE_RESOURCE, SnapshotView, TRANSITION_DELAY, ami_name_taken,
             dry_run_operation, image_payload_bytes, invalid_s3_bucket_name, iso8601_utc,
             read_stored_ami_definition, request_region, require_service_state,
-            resource_limit_exceeded, s3_bucket_name_is_well_formed, s3_resource_request_invalid,
-            snapshot_limit_exceeded, snapshot_payload_bytes, tags_for_image_or_snapshot,
+            resource_limit_exceeded, restored_tags, s3_bucket_name_is_well_formed,
+            s3_resource_request_invalid, snapshot_limit_exceeded, snapshot_payload_bytes,
+            tags_for_image_or_snapshot,
         };
 
         // The Region the request was signed for: it addresses the object store the archive is
@@ -211,13 +220,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // creates both an AMI and its backing snapshots
         // ([`crate::state::tags_for_image_or_snapshot`]): a specification naming any other
         // resource type is refused rather than accepted and discarded, and "the same tag is
-        // applied to all of the snapshots that are created".
-        let image_tags = tags_for_image_or_snapshot(
+        // applied to all of the snapshots that are created". These are the tags the REQUEST
+        // asks for, which ADD to the ones the archive brings back rather than replace them
+        // ([`crate::state::restored_tags`], applied to the image and to each snapshot below).
+        let requested_image_tags = tags_for_image_or_snapshot(
             input.tag_specifications.as_deref(),
             IMAGE_TAGGABLE_RESOURCE,
             Self::NAME,
         )?;
-        let snapshot_tags = tags_for_image_or_snapshot(
+        let requested_snapshot_tags = tags_for_image_or_snapshot(
             input.tag_specifications.as_deref(),
             SNAPSHOT_TAGGABLE_RESOURCE,
             Self::NAME,
@@ -313,6 +324,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|mapping| mapping.ebs.is_some())
             .count();
 
+        // The tags each snapshot this restore mints carries: the ones the ARCHIVED device's
+        // snapshot carried, with the tags the request asked for snapshots added to them
+        // ([`crate::state::restored_tags`]) — one tag set per archived device, in the device
+        // order the mappings above are in, so the ceiling below is asked about the very sets
+        // the inserts charge for.
+        let restored_snapshot_tags: Vec<Vec<Tag>> = stored
+            .block_device_mappings
+            .iter()
+            .map(|device| restored_tags(&device.tags, &requested_snapshot_tags))
+            .collect();
+
         // Everything about the restored AMI is read off the ARCHIVE; a member the archive
         // carries nothing for falls back to what this crate's default EBS-backed Linux image
         // publishes ([`crate::state::ImageSpec::default`]), which is the same fallback every
@@ -366,7 +388,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // nothing publishes a Systems Manager parameter for one.
             deprecation_time: None,
             public_ssm_parameter_name: None,
-            tags: image_tags,
+            // "The tags to apply to the AMI … on restoration" (`TagSpecifications`) ADD to the
+            // tags the AMI was archived with rather than replace them, the archive carrying an
+            // AMI together with its own tag set ([`crate::state::restored_tags`]).
+            tags: restored_tags(&stored.tags, &requested_image_tags),
             block_device_mappings: Some(mappings.clone()),
             owner_organization_paths,
             // An AMI is a resource of ONE Region: this one was restored by a request signed
@@ -391,9 +416,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 store.snapshots.len()
             )));
         }
-        let payload_bytes = image_payload_bytes(&spec).saturating_add(
-            snapshot_payload_bytes(&snapshot_tags, None).saturating_mul(snapshots_to_restore),
-        );
+        // What the snapshots this restore mints charge: the tag set each one really carries,
+        // counted by the one definition of that charge. A device the archive restored from no
+        // snapshot mints none here, so nothing is charged for it.
+        let snapshot_payload = stored
+            .block_device_mappings
+            .iter()
+            .zip(restored_snapshot_tags.iter())
+            .filter(|(device, _)| device.snapshot_id.is_some())
+            .map(|(_, tags)| snapshot_payload_bytes(tags, None))
+            .fold(0usize, usize::saturating_add);
+        let payload_bytes = image_payload_bytes(&spec).saturating_add(snapshot_payload);
         if store.would_exceed_stored_bytes(payload_bytes) {
             return Err(resource_limit_exceeded(format!(
                 "This emulator holds {} of at most {MAX_STORED_BYTES} bytes of \
@@ -406,10 +439,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // account in its own right: stored beside the ones `CreateSnapshot` makes, so
         // `DescribeSnapshots` reports them, and moved from `pending` to `completed` by the
         // clock rather than by a caller.
-        for (device, mapping) in stored
+        for ((device, mapping), snapshot_tags) in stored
             .block_device_mappings
             .iter()
             .zip(mappings.iter_mut())
+            .zip(restored_snapshot_tags.iter())
         {
             let Some(ebs) = mapping.ebs.as_mut() else {
                 continue;
@@ -420,8 +454,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // `CreateRestoreImageTask` models none, so the snapshots it makes carry
                     // none.
                     description: None,
-                    // "The same tag is applied to all of the snapshots that are created"
-                    // (`TagSpecifications`).
+                    // "The tags to apply to the … snapshots on restoration"
+                    // (`TagSpecifications`), where "the same tag is applied to all of the
+                    // snapshots that are created", ADDED to the tags the snapshot this device
+                    // restores from was archived with ([`crate::state::restored_tags`]).
                     tags: Some(snapshot_tags.clone()),
                     encrypted: ebs.encrypted,
                     // The snapshot holds the archived device's data, so its volume size is

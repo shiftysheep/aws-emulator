@@ -67,10 +67,11 @@
 //! # What a service states, and what it does not
 //!
 //! THE HOME for this wrapper: a service states only the facts that are its own — the error
-//! CODE its refusals carry, the ORDER it states a map's entries in, how it answers a
-//! rendered response, and which of its operations are served through the pass
-//! ([`StatedClauseTable`]). Everything else is here, so two services cannot disagree about
-//! how one collection is quoted.
+//! CODE its refusals carry, the ORDER it states a map's entries in, how it words ONE
+//! violation's clause ([`StatedClause::stating_clauses`], the same wording its own refusal seam
+//! states), how it answers a rendered response, and which of its operations are served through
+//! the pass ([`StatedClauseTable`]). Everything else is here, so two services cannot disagree
+//! about how one collection is quoted.
 //!
 //! A map's entries have an order on the wire, none in the value the codec builds from it (a
 //! string map arrives as a `HashMap`), and possibly a third in the clause the service
@@ -377,17 +378,25 @@ pub fn map_entry_table_buckets(entries: usize) -> usize {
 }
 
 /// Which bucket of a table of `buckets` buckets the entry keyed `key` sits in: the key's
-/// string hash ([`crate::validation_message::string_hash`]) with its high half folded into
-/// its low half, reduced to the table's width.
-///
-/// The fold is what makes a table narrower than the hash separate keys that differ only
-/// above its width. `buckets` is a power of two ([`map_entry_table_buckets`]), so the
-/// reduction is the low bits of the folded hash.
+/// string hash ([`crate::validation_message::string_hash`]) reduced to the table's width
+/// ([`bucket_of_hash`]).
 #[must_use]
 pub fn map_entry_bucket(key: &str, buckets: usize) -> usize {
-    let hash = crate::validation_message::string_hash(key);
+    bucket_of_hash(crate::validation_message::string_hash(key), buckets)
+}
+
+/// Which bucket of a table of `buckets` buckets a key whose hash is `hash` sits in: the
+/// hash with its high half folded into its low half, reduced to the table's width.
+///
+/// The ONE reduction behind every such table here, so a caller that hashes a key of
+/// ANOTHER type than a string ([`map_entry_bucket`]'s) reaches the same table rather than
+/// a copy of it. The fold is what makes a table narrower than the hash separate keys that
+/// differ only above its width. `buckets` is a power of two
+/// ([`map_entry_table_buckets`]), so the reduction is the low bits of the folded hash.
+#[must_use]
+pub fn bucket_of_hash(hash: u32, buckets: usize) -> usize {
     let folded = hash ^ (hash >> 16);
-    (folded as usize) & (buckets - 1)
+    (folded as usize) & buckets.saturating_sub(1)
 }
 
 /// How a service renders a `@pattern` expression inside a requirement sentence it states:
@@ -408,6 +417,35 @@ pub type AnsweredAs = fn(RtResponse) -> RtResponse;
 pub fn as_rendered(resp: RtResponse) -> RtResponse {
     resp
 }
+
+/// How a service words ONE violation's clause.
+///
+/// The seam a service whose own refusal wording differs from the framework's sentence states
+/// that difference at — the expression a `@pattern` requirement quotes, the order an enum's
+/// value set is listed in — so a clause this layer restates reads exactly like the clause the
+/// same service words at its
+/// [`Service::override_refusal`](smithy_server_runtime::Service::override_refusal) seam, where
+/// a refusal this layer leaves alone is worded. The VIOLATION it is handed is the one this
+/// layer restated, so the value half is already the collection or the whole value the request
+/// carried.
+pub type ClauseWording = fn(&Violation) -> String;
+
+/// The clause the FRAMEWORK words for a violation: the [`ClauseWording`] of a service that
+/// changes no sentence, and the one every entry point that takes none states.
+#[must_use]
+pub fn framework_clause(violation: &Violation) -> String {
+    violation.message()
+}
+
+/// How a service turns the violations this layer restated, and the clauses it built from
+/// them, into the refusal it answers.
+///
+/// The seam a service that answers a DIFFERENT refusal for some violation class states that
+/// at — a member whose own surface refuses it under another error code, before the rest of
+/// the request is read — so one request cannot be answered two ways depending on whether this
+/// layer restated a clause. `None` leaves the request to the framework's own channel, exactly
+/// as a request with no restated clause is left.
+pub type RefusalWording = fn(&[Violation], &[String]) -> Option<Refused>;
 
 /// What the KEYS of one MAP member have to satisfy, which no walk ahead of a handler
 /// reports.
@@ -473,11 +511,20 @@ pub struct StatedClause {
     /// What the KEYS of this service's map members have to satisfy
     /// ([`StatedClause::checking_map_keys`]), empty for a service that states no such clause.
     pub map_keys: &'static [StatedMapKeys],
+    /// Whether a clause about a map's KEYS QUOTES the map the request carried, rather than
+    /// naming the member and the requirement alone
+    /// ([`StatedClause::checking_map_keys_stating`]).
+    pub map_keys_quoted: bool,
     /// How this service renders a `@pattern` inside the constraint set it states at a MAP
     /// member for a constraint that map's KEYS broke.
     pub map_key_patterns: PatternRendering,
     /// The NESTED shapes a clause's member path can name a member of ([`DeclaringShapes`]).
     pub declaring_shapes: DeclaringShapes,
+    /// How this service words ONE violation's clause ([`ClauseWording`]).
+    pub clause: ClauseWording,
+    /// How this service words the refusal those clauses travel in ([`RefusalWording`]), or
+    /// `None` for a service that answers every one of them under [`Self::refusal_code`].
+    pub refusal: Option<RefusalWording>,
 }
 
 impl StatedClause {
@@ -495,8 +542,11 @@ impl StatedClause {
             list_element_patterns: None,
             restores_elided_values: false,
             map_keys: &[],
+            map_keys_quoted: true,
             map_key_patterns: str::to_string,
             declaring_shapes: &[],
+            clause: framework_clause,
+            refusal: None,
         }
     }
 
@@ -589,6 +639,34 @@ impl StatedClause {
         Self {
             map_keys,
             map_key_patterns: pattern,
+            map_keys_quoted: true,
+            ..self
+        }
+    }
+
+    /// [`checking_map_keys`](Self::checking_map_keys), with the clause STATING the member and
+    /// the requirement alone — the map quoted nowhere.
+    ///
+    /// The other form the same refusal takes, for a service whose recordings show the
+    /// valueless clause (`Value at '<member>' failed to satisfy constraint: Map keys must
+    /// satisfy constraint: [ … ]`) — the same half a clause about a map's own `@length`
+    /// drops, since a map has no scalar rendering of its own. It is also the only form a map
+    /// whose values this layer does not render can be stated in at all, so it reaches a map of
+    /// STRUCTURES: the keys are read on their own
+    /// ([`submitted_map_keys_at`]), which is what the check needs and all the clause states.
+    ///
+    /// The CHECK and every bound on it are [`checking_map_keys`](Self::checking_map_keys)'s;
+    /// only the value half of the clause differs.
+    #[must_use]
+    pub fn checking_map_keys_stating(
+        self,
+        map_keys: &'static [StatedMapKeys],
+        pattern: PatternRendering,
+    ) -> Self {
+        Self {
+            map_keys,
+            map_key_patterns: pattern,
+            map_keys_quoted: false,
             ..self
         }
     }
@@ -619,6 +697,27 @@ impl StatedClause {
     pub fn answered(self, answered_as: AnsweredAs) -> Self {
         Self {
             answered_as,
+            ..self
+        }
+    }
+
+    /// The same clause, worded by this service's own clause builder rather than by the
+    /// framework's sentence ([`ClauseWording`]) — for a service that states a requirement in
+    /// its own words, so a clause this layer restates cannot read differently from the one the
+    /// same service words where this layer restates nothing.
+    #[must_use]
+    pub fn stating_clauses(self, clause: ClauseWording) -> Self {
+        Self { clause, ..self }
+    }
+
+    /// The same clause, with the refusal those clauses travel in worded by this service
+    /// ([`RefusalWording`]) rather than answered under [`Self::refusal_code`] — for a service
+    /// one of whose members is refused by its own surface, under its own code, whatever else
+    /// the request carried.
+    #[must_use]
+    pub fn refused_as(self, refusal: RefusalWording) -> Self {
+        Self {
+            refusal: Some(refusal),
             ..self
         }
     }
@@ -919,7 +1018,7 @@ fn quoting_refusal_read(
             restated_a_clause = true;
             restated
         };
-        clauses.push(violation.message());
+        clauses.push((stated.clause)(&violation));
         violations.push(violation);
     }
     // A map's KEYS are the one constraint class the walk above never reports, so the members
@@ -943,17 +1042,25 @@ fn quoting_refusal_read(
     if !restated_a_clause {
         return None;
     }
-    // Every other clause is the framework's own sentence over the violation as stated, and
-    // the envelope over them is the framework's own too, so the only differences from the
-    // refusal that channel would have rendered are the collection a clause about a
-    // collection quotes and the member a clause about a map's values is stated at.
+    // Every other clause is this service's own sentence over the violation as stated — the
+    // framework's, where the service words none of its own ([`framework_clause`]) — and the
+    // envelope over them is the framework's, so the only differences from the refusal that
+    // channel would have rendered are the collection a clause about a collection quotes and
+    // the member a clause about a map's values is stated at.
     let message = envelope_over(&clauses)?;
-    Some(svc.definition().refusal_response(
-        ::aws_smithy_schema_server::ProtocolError::Invalid(violations),
-        Some(Refused {
+    // ...and the refusal they travel in is this service's own where it words one: a member
+    // refused by its own surface carries that surface's code whether or not this layer
+    // restated a clause beside it.
+    let refused = match stated.refusal {
+        Some(worded) => worded(&violations, &clauses)?,
+        None => Refused {
             code: stated.refusal_code.to_string(),
             message,
-        }),
+        },
+    };
+    Some(svc.definition().refusal_response(
+        ::aws_smithy_schema_server::ProtocolError::Invalid(violations),
+        Some(refused),
         req,
     ))
 }
@@ -1035,6 +1142,11 @@ fn element_clause(
 /// declared set, so a map with several keys outside it is ONE validation error. A member the
 /// request carries no map of strings at earns none: there is no map to hold to a set.
 ///
+/// Where the service states the VALUELESS clause ([`StatedClause::checking_map_keys_stating`])
+/// the keys are read ON THEIR OWN instead, so a map whose values this layer does not render —
+/// a map of STRUCTURES — is held to its key set too: the keys are what the check needs, and the
+/// clause states no value to render.
+///
 /// A member THIS operation's shapes do not declare a map is not read at all: a service names
 /// the map members of its whole model here, and the body is read only where the operation in
 /// front of it declares the member the set belongs to ([`declares_map_member`], the one reading
@@ -1052,23 +1164,21 @@ fn map_key_clauses(
             if !declares_map_member(declaring, declaring_member(keys.member)) {
                 return None;
             }
-            let entries = submitted.of_path(keys.member)?;
-            if entries.iter().all(|(key, _)| keys.admits(key)) {
-                return None;
-            }
-            let pairs = (stated.entry_order)(entries)?;
-            Some((
-                keys.member.to_string(),
-                map_key_clause_quoting(
-                    keys.member,
-                    Some(&quoted_echo_up_to(&rendered_map(&pairs), MAX_RESTORED_ECHO)),
-                    keys.min_length,
-                    keys.max_length,
-                    keys.pattern
-                        .map(|pattern| (stated.map_key_patterns)(pattern))
-                        .as_deref(),
-                ),
-            ))
+            let quoted = if stated.map_keys_quoted {
+                let entries = submitted.of_path(keys.member)?;
+                if entries.iter().all(|(key, _)| keys.admits(key)) {
+                    return None;
+                }
+                let pairs = (stated.entry_order)(entries)?;
+                Some(quoted_echo_up_to(&rendered_map(&pairs), MAX_RESTORED_ECHO).into_owned())
+            } else {
+                let submitted_keys = submitted.keys_of_path(keys.member)?;
+                if submitted_keys.iter().all(|key| keys.admits(key)) {
+                    return None;
+                }
+                None
+            };
+            Some((keys.member.to_string(), keys.clause(quoted.as_deref(), stated)))
         })
         .collect()
 }
@@ -1077,8 +1187,11 @@ impl StatedMapKeys {
     /// Whether `key` is inside the set the model declares for this member's keys: within the
     /// `@length` bounds, counted in characters as Smithy counts a string's length, and
     /// admitted by the `@pattern` where one is declared.
+    ///
+    /// `pub` so a service's own suite can pin the set it states against the check that really
+    /// runs, rather than against a second derivation of it.
     #[must_use]
-    fn admits(&self, key: &str) -> bool {
+    pub fn admits(&self, key: &str) -> bool {
         let length = key.chars().count() as i64;
         if length < self.min_length || length > self.max_length {
             return false;
@@ -1086,6 +1199,27 @@ impl StatedMapKeys {
         self.pattern.is_none_or(|pattern| {
             crate::unapplied_patterns::modelled_pattern_admits(pattern, key)
         })
+    }
+
+    /// The clause a map at this member whose keys are not all admitted is refused with: the
+    /// member, the whole set a key has to satisfy, and `quoted` — the map the request carried,
+    /// for the service whose clause quotes it, and `None` for the one whose clause states the
+    /// member and the requirement alone ([`StatedClause::checking_map_keys_stating`]).
+    ///
+    /// The sentence, the bracketed set and its order are the tree's shared ones
+    /// ([`map_key_clause_quoting`]); what this adds is the expression rendering the service
+    /// stated.
+    #[must_use]
+    fn clause(&self, quoted: Option<&str>, stated: &StatedClause) -> String {
+        map_key_clause_quoting(
+            self.member,
+            quoted,
+            self.min_length,
+            self.max_length,
+            self.pattern
+                .map(|pattern| (stated.map_key_patterns)(pattern))
+                .as_deref(),
+        )
     }
 }
 
@@ -2229,6 +2363,97 @@ impl<'de> ::serde::Deserialize<'de> for Scalar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: the two forms a clause about a map's KEYS takes are the service's choice — the map
+    /// the request carried QUOTED as the value, or the member and the requirement alone — and
+    /// every other half of the clause (the member, the bracketed set, its order and the
+    /// expression rendering the service stated) is the same either way.
+    #[test]
+    fn a_map_key_clause_is_quoted_or_stated_as_the_service_chose() {
+        const KEYS: StatedMapKeys = StatedMapKeys {
+            member: "tags",
+            min_length: 1,
+            max_length: 128,
+            pattern: Some(r"^[a-z]+$"),
+        };
+        const SET: &[StatedMapKeys] = &[KEYS];
+        let submitted = rendered_map(&[("owner", "data"), ("Bad", "x")]);
+        let requirement = "Map keys must satisfy constraint: [Member must have length less than \
+                           or equal to 128, Member must have length greater than or equal to 1, \
+                           Member must satisfy regular expression pattern: [a-z]+]";
+        for (case, stated, quoted, expected) in [
+            (
+                "the map quoted",
+                StatedClause::under("ValidationException")
+                    .checking_map_keys(SET, crate::validation::unanchored),
+                true,
+                format!("Value '{submitted}' at 'tags' failed to satisfy constraint: {requirement}"),
+            ),
+            (
+                "the member alone",
+                StatedClause::under("ValidationException")
+                    .checking_map_keys_stating(SET, crate::validation::unanchored),
+                false,
+                format!("Value at 'tags' failed to satisfy constraint: {requirement}"),
+            ),
+        ] {
+            assert_eq!(
+                stated.map_keys_quoted, quoted,
+                "case {case:?}: expected the map quoted = {quoted}, got {}",
+                stated.map_keys_quoted
+            );
+            let rendered = KEYS.clause(quoted.then_some(submitted.as_str()), &stated);
+            assert_eq!(
+                rendered, expected,
+                "case {case:?}: expected {expected:?}, got {rendered:?}"
+            );
+        }
+    }
+
+    /// RULE: a key is inside its member's stated set exactly where the key shape's `@length`
+    /// bounds — counted in characters — and its `@pattern` admit it.
+    #[test]
+    fn a_key_is_admitted_exactly_where_its_declared_set_admits_it() {
+        let keys = StatedMapKeys {
+            member: "tags",
+            min_length: 2,
+            max_length: 4,
+            pattern: Some(r"^[a-z]+$"),
+        };
+        for (case, key, admitted) in [
+            ("inside both bounds", "abc", true),
+            ("the minimum", "ab", true),
+            ("the maximum", "abcd", true),
+            ("one short of the minimum", "a", false),
+            ("one past the maximum", "abcde", false),
+            ("outside the expression", "AB", false),
+        ] {
+            assert_eq!(
+                keys.admits(key),
+                admitted,
+                "case {case:?}: expected admitted = {admitted}, got {}",
+                keys.admits(key)
+            );
+        }
+        // A key shape that declares no expression is held to its bounds alone, and the length
+        // is counted in CHARACTERS: four accented letters are four, not their byte count.
+        let unpatterned = StatedMapKeys {
+            pattern: None,
+            ..keys
+        };
+        for (case, key, admitted) in [
+            ("four characters of two bytes each", "éééé", true),
+            ("five of them", "ééééé", false),
+            ("one of them", "é", false),
+        ] {
+            assert_eq!(
+                unpatterned.admits(key),
+                admitted,
+                "case {case:?}: expected admitted = {admitted}, got {}",
+                unpatterned.admits(key)
+            );
+        }
+    }
 
     /// RULE: a violation path says nothing about which of its steps is the MAP MEMBER and
     /// which the caller's own key, so a service states how many may be the member: the

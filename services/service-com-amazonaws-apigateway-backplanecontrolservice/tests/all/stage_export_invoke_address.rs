@@ -4,32 +4,37 @@
 //! `host` of a Swagger 2.0 export, the `servers[].url` of an OpenAPI 3.0 export, and the
 //! endpoint a generated client SDK is bound to.
 //!
-//! ONE rule about the SHAPE of every one of them:
+//! ONE rule per MEMBER, about the SHAPE of each of them:
 //!
-//! > An address an artifact of a deployed stage advertises is an address this emulator SERVES
-//! > the api at, carrying whatever names the api on it as far as the member can reach: a member
-//! > that carries only an AUTHORITY (a 2.0 document's `host`) carries that authority, and a
-//! > member that carries a URL (a 3.0 Server Object, the endpoint a generated client SDK is
-//! > bound to) carries the authority and the path that names the api on it, ahead of whatever
-//! > the artifact's own reader appends.
+//! > The url an exported 3.0 DEFINITION states — "a URL to the target host", which a reader
+//! > reads the api and the Region OFF — is the api's own DEFAULT `execute-api` endpoint: the
+//! > host whose leading dot-separated labels are the api id, the literal `execute-api` and the
+//! > Region, with no port and no path of this emulator's own, whichever endpoint the export
+//! > request itself arrived on. The `host` a 2.0 definition states and the endpoint a generated
+//! > client SDK is BOUND to are values a client DIALS AS GIVEN — a bare authority with no url
+//! > and nothing to resolve — so they are the address this emulator serves the stage at for the
+//! > request that asked for the artifact.
 //!
-//! WHICH address each member states follows that member, the contents of an exported
-//! definition being recorded behavior only (the model documents `ExportResponse$body` as the
-//! exported definition and says nothing about what is in it):
+//! Each member carries as much of its own address as the member can reach, the contents
+//! of an exported definition being recorded behavior only (the model documents
+//! `ExportResponse$body` as the exported definition and says nothing about what is in it):
 //!
-//! * a 2.0 document's `host` is "the host (name or ip) serving the API", a bare authority a
-//!   client of that document DIALS as given, so it is the authority this emulator answers the
-//!   stage at — the endpoint the request reached, and the api's own `execute-api` host for a
-//!   client that resolves AWS's own hosts;
-//! * a 3.0 document's ONE Server Object states "a URL to the target host" of the API, so it
-//!   carries that same served address WITH the api named on it, and a reader that appends the
-//!   document's own base path to it reaches this api's stage;
+//! * a 2.0 document's `host` is "the host (name or ip) serving the API", which "MAY include a
+//!   port", a bare authority a client of that document DIALS as given, so it is the authority
+//!   this emulator answers the stage at — the endpoint the request reached, and the api's own
+//!   `execute-api` host for a client that resolves AWS's own hosts — beside the stage's own
+//!   `basePath`;
+//! * a 3.0 document's ONE Server Object states "a URL to the target host" of the API — "clients
+//!   can invoke your API with the default https://{api_id}.execute-api.{region}.amazonaws.com
+//!   endpoint" (`RestApi$disableExecuteApiEndpoint`) — and a reader that appends the document's
+//!   own base path to it reaches this api's stage;
 //! * a generated client SDK is bound to the whole invoke URL of the stage at the address the
 //!   request reached, which is the address that client dials.
 //!
-//! Both advertised authorities are ones this data plane CLAIMS: it answers an invoke host-style
+//! Every advertised authority is one this data plane CLAIMS: it answers an invoke host-style
 //! on `{api-id}.execute-api.{region}.amazonaws.com`, by the STAGE the path names on the
-//! emulator's own endpoint, and behind the reserved `/_aws/execute-api/{api-id}` prefix.
+//! emulator's own endpoint, and behind the reserved `/_aws/execute-api/{api-id}` prefix — so
+//! every address asserted below is also CALLED below and serves the api.
 //!
 //! Every case drives the real wire path — an HTTP request through the multi-service router
 //! into the mounted service — and then CALLS the address the artifact advertised, so what is
@@ -67,8 +72,8 @@ const SCHEME: &str = "https";
 const RESOURCE_PATH: &str = "items";
 const SERVED_BODY: &str = r#"{"at":"items"}"#;
 
-/// Which host a row's SERVING address is: the one the 2.0 export's `host` and the generated
-/// SDK state, because a client of either dials it as given.
+/// Which host a row's DIALLED address is: the one a 2.0 export's `host` and a generated SDK
+/// state, because a client of either dials the value as written.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Advertised {
     /// The emulator's own endpoint, where this data plane resolves a request by the stage
@@ -145,25 +150,22 @@ fn rows() -> Vec<Row> {
 
 impl Row {
     /// The api's own default `execute-api` host for the Region the export was asked for — the
-    /// serving host of a client that resolves AWS's own hosts.
+    /// authority every exported definition of this api advertises.
     fn execute_api_authority(&self, api: &str) -> String {
         format!("{api}.execute-api.{}.amazonaws.com", self.region)
     }
 
-    /// The URL an exported 3.0 DEFINITION advertises: the address this emulator serves the
-    /// stage at with the api named on it, which is the stage's own invoke URL once the
-    /// document's base-path variable is resolved.
+    /// The URL an exported 3.0 DEFINITION advertises: the api's own default endpoint with
+    /// nothing but the document's own base-path variable under it, which is the stage's own
+    /// invoke URL once that variable is resolved.
     fn definition_url(&self, api: &str) -> String {
-        format!(
-            "{SCHEME}://{}{}/{{basePath}}",
-            self.serving_authority(api),
-            self.path_prefix(api)
-        )
+        format!("{SCHEME}://{}/{{basePath}}", self.execute_api_authority(api))
     }
 
     /// The address this emulator SERVES the stage at for this row: the endpoint the client
     /// dialled — which a front end states for a request it re-addressed — and the api's own
-    /// `execute-api` host for a client that resolves AWS's own hosts.
+    /// `execute-api` host for a client that resolves AWS's own hosts. What a generated client
+    /// SDK is bound to.
     fn serving_authority(&self, api: &str) -> String {
         match self.advertised {
             Advertised::EmulatorEndpoint => self.forwarded.unwrap_or(self.host).to_string(),
@@ -188,7 +190,7 @@ impl Row {
         format!("/{}", self.stage)
     }
 
-    /// The whole invoke URL of the row's stage as a generated client calls it: the serving
+    /// The whole invoke URL of the row's stage as a GENERATED CLIENT calls it: the serving
     /// address, whatever names the api on it, and the stage.
     fn invoke_url(&self, api: &str) -> String {
         format!(
@@ -200,10 +202,13 @@ impl Row {
     }
 
     /// The URL a reader of the exported 3.0 document resolves once it fills the `{basePath}`
-    /// variable in: the whole invoke URL of the stage, which is what the generated-SDK endpoint
-    /// resolves to as well.
+    /// variable in: the stage's own invoke URL at the api's own default endpoint.
     fn definition_invoke_url(&self, api: &str) -> String {
-        self.invoke_url(api)
+        format!(
+            "{SCHEME}://{}{}",
+            self.execute_api_authority(api),
+            self.base_path()
+        )
     }
 }
 
@@ -358,7 +363,7 @@ async fn assert_served(
 }
 
 /// Assert the SERVING address a client dials as given names no AWS host for a client that
-/// resolves none.
+/// resolves none — the rule for the artifact a client RUNS, the generated SDK.
 fn assert_reachable_authority(row: &Row, authority: &str, artifact: &str) {
     if row.advertised == Advertised::EmulatorEndpoint {
         assert!(
@@ -368,6 +373,36 @@ fn assert_reachable_authority(row: &Row, authority: &str, artifact: &str) {
             row.case
         );
     }
+}
+
+/// Assert `authority` is the api's own default `execute-api` endpoint, by the one thing a
+/// reader of an exported definition recovers from it: the host's leading dot-separated labels
+/// are the api id, the literal `execute-api` and the Region, and it carries no port.
+fn assert_default_endpoint_authority(row: &Row, api: &str, authority: &str, artifact: &str) {
+    let labels: Vec<&str> = authority.split('.').collect();
+    assert_eq!(
+        labels.first().copied(),
+        Some(api),
+        "case {:?}: expected the api id as {artifact}'s first host label, got {authority:?}",
+        row.case
+    );
+    assert_eq!(
+        labels.get(1).copied(),
+        Some("execute-api"),
+        "case {:?}: expected the execute-api label second in {artifact}, got {authority:?}",
+        row.case
+    );
+    assert_eq!(
+        labels.get(2).copied(),
+        Some(row.region),
+        "case {:?}: expected the Region third in {artifact}, got {authority:?}",
+        row.case
+    );
+    assert!(
+        !authority.contains(':'),
+        "case {:?}: expected no port in {artifact}, got {authority:?}",
+        row.case
+    );
 }
 
 #[tokio::test]
@@ -417,7 +452,7 @@ async fn a_swagger_export_advertises_the_host_the_emulator_serves_the_stage_on()
 }
 
 #[tokio::test]
-async fn an_oas30_export_advertises_the_invoke_url_the_emulator_serves_the_api_at() {
+async fn an_oas30_export_advertises_the_invoke_url_of_the_apis_own_default_endpoint() {
     for row in rows() {
         let gateway = Gateway::new();
         let api = deployed_api(&row, &gateway).await;
@@ -426,13 +461,13 @@ async fn an_oas30_export_advertises_the_invoke_url_the_emulator_serves_the_api_a
         let server = &document["servers"][0];
         let url = server["url"].as_str().unwrap_or_default();
         // The `{basePath}` variable stands where the stage goes and carries the stage name as
-        // its default, so the url a reader resolves is the stage's own invoke URL: the served
-        // authority and whatever names the api on it, ahead of the variable.
+        // its default, so the url a reader resolves is the stage's own invoke URL at the api's
+        // own default endpoint.
         assert_eq!(
             url,
             row.definition_url(&api),
-            "case {:?}: expected the oas30 export to name the invoke URL this emulator serves \
-             the api at, got {document}",
+            "case {:?}: expected the oas30 export to name the api's own default invoke URL, \
+             got {document}",
             row.case
         );
         assert_eq!(
@@ -449,7 +484,12 @@ async fn an_oas30_export_advertises_the_invoke_url_the_emulator_serves_the_api_a
             "case {:?}: expected exactly one server, got {document}",
             row.case
         );
-        assert_reachable_authority(&row, &row.serving_authority(&api), "the oas30 export");
+        assert_default_endpoint_authority(
+            &row,
+            &api,
+            &row.execute_api_authority(&api),
+            "the oas30 export",
+        );
         // The url IDENTIFIES the api: whatever names it on the address it states is in the url,
         // so a reader of the document can tell which api it describes.
         assert!(
@@ -478,9 +518,9 @@ async fn an_oas30_export_advertises_the_invoke_url_the_emulator_serves_the_api_a
         assert_served(
             &row,
             &gateway,
-            &row.serving_authority(&api),
+            &row.execute_api_authority(&api),
             "the oas30 export",
-            &format!("{}{}", row.path_prefix(&api), row.base_path()),
+            &row.base_path(),
         )
         .await;
     }
@@ -527,7 +567,7 @@ async fn a_generated_sdk_is_bound_to_the_host_the_emulator_serves_the_stage_on()
 const SERIALIZATIONS: &[Option<&str>] = &[None, Some("application/json"), Some("application/yaml")];
 
 #[tokio::test]
-async fn an_exported_definition_advertises_the_served_address_in_every_serialization() {
+async fn an_exported_definition_advertises_the_default_endpoint_in_every_serialization() {
     for row in rows() {
         let gateway = Gateway::new();
         let api = deployed_api(&row, &gateway).await;
@@ -556,10 +596,10 @@ async fn an_exported_definition_advertises_the_served_address_in_every_serializa
                 );
                 let document = String::from_utf8_lossy(&body).to_string();
                 let advertised = match dialect {
-                    // The 3.0 Server Object's url: the whole invoke URL of the api and the
+                    // The 3.0 Server Object's url: the api's own default invoke URL and the
                     // document's own base-path variable.
                     "oas30" => row.definition_url(&api),
-                    // The 2.0 `host`: the bare authority the stage is served at.
+                    // The 2.0 `host`: the bare authority this emulator serves the stage at.
                     _ => row.serving_authority(&api),
                 };
                 assert!(
@@ -574,22 +614,21 @@ async fn an_exported_definition_advertises_the_served_address_in_every_serializa
             }
         }
         // Both advertised addresses are served: the 3.0 document's Server Object url, resolved
-        // at the stage, and the 2.0 document's `host` beside its own `basePath`.
-        for (artifact, invoke_path) in [
+        // at the stage — the api's own endpoint, whose whole path space is this api's invoke
+        // path — and the 2.0 document's `host` beside its own `basePath`.
+        for (artifact, authority, invoke_path) in [
             (
                 "the exported 3.0 definition",
-                format!("{}{}", row.path_prefix(&api), row.base_path()),
+                row.execute_api_authority(&api),
+                row.base_path(),
             ),
-            ("the exported 2.0 definition", row.base_path()),
+            (
+                "the exported 2.0 definition",
+                row.serving_authority(&api),
+                row.base_path(),
+            ),
         ] {
-            assert_served(
-                &row,
-                &gateway,
-                &row.serving_authority(&api),
-                artifact,
-                &invoke_path,
-            )
-            .await;
+            assert_served(&row, &gateway, &authority, artifact, &invoke_path).await;
         }
     }
 }

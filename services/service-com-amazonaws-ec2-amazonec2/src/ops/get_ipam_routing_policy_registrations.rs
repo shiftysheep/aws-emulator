@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetIpamRoutingPolicyRegistrations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetIpamRoutingPolicyRegistrations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: reports the routing policy registrations — the Route Origin Authorizations —
+//! made under one IPAM internet registry association, read out of the store the writes of that
+//! association keep, narrowed to one prefix when the request names one and paged in prefix
+//! order. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetIpamRoutingPolicyRegistrations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The refusals, in the order the service answers them: a `DryRun` request a caller holds the
+//! permissions for is `DryRunOperation`, answered before any parameter is resolved — the recorded
+//! behaviour of this operation, which answers it even for a request whose association id is
+//! malformed: the flag asks whether the CALLER holds the permissions, which nothing else in the
+//! request bears on. Then something that is not an `IpamInternetRegistryAssociationId` at all is
+//! `InvalidIpamInternetRegistryAssociationId.Malformed` and a `Cidr` that is not an address
+//! prefix is `InvalidParameterValue`, both before anything is resolved; a `NextToken` that is
+//! not a position in THIS association's walk is refused rather than resumed; and a well-formed
+//! association id this account holds no association for is
+//! `InvalidIpamInternetRegistryAssociationId.NotFound`.
 //!
 //! ## Shape of an operation
 //!
@@ -76,6 +82,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -144,18 +151,125 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetIpamRoutingPolicyRegistrations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetIpamRoutingPolicyRegistrationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetIpamRoutingPolicyRegistrations"))
+        // `ctx` carries request metadata only; this operation reads none of it — the association
+        // is named in the request and a registration carries no Region member of its own, so the
+        // store is not per-Region. The store is reached through the engine held on `self`.
+        let _ = ctx;
+
+        // "Checks whether you have the required permissions for the operation, without actually
+        // making the request" (`DryRun`): a question about the CALLER, which nothing else in the
+        // request bears on, so it is answered FIRST — the recorded behaviour of this operation,
+        // which answers `DryRunOperation` even for a request whose association id is malformed.
+        // Every caller of this emulator is permitted, and nothing is read.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        // The request's own FORM first, before anything is resolved and before the DryRun arm
+        // below: "not an id of this kind at all" is a malformed request rather than an
+        // association that does not exist, which is the order every resource of this crate asks
+        // the two questions in.
+        let association_id = input.ipam_internet_registry_association_id.as_str();
+        if !state::ipam_internet_registry_association_id_is_well_formed(association_id) {
+            return Err(state::invalid_ipam_internet_registry_association_id_malformed(
+                association_id,
+            ));
+        }
+
+        // "Filter results to a specific CIDR prefix" (`Cidr`): a value that is not an address
+        // prefix names no registration, so it is refused rather than compared against every
+        // stored prefix. The prefix is canonicalised by the one reader of a publicly routable
+        // prefix of either family, so a caller that names one prefix two ways ("192.0.2.0/24",
+        // "192.0.2.5/24") reaches the one registration — the form the store keys them by.
+        let wanted_cidr = match input.cidr.as_deref() {
+            None => None,
+            Some(cidr) => Some(state::canonical_byoip_cidr(cidr).map_err(|_| {
+                state::invalid_parameter_value(format!(
+                    "Invalid value '{cidr}' for Cidr. It must be an address range in CIDR \
+                     notation"
+                ))
+            })?),
+        };
+
+        // "The token for the next page of results" (`NextToken`) — anything else is refused
+        // rather than read as a position. These are the registrations of ONE association, so
+        // each walk has its own position order and the token is SCOPED to the association it was
+        // minted for: a token from another association's walk is refused rather than resumed
+        // inside this one.
+        let cursor = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(
+                state::decode_scoped_page_token(token, association_id)
+                    .ok_or_else(|| state::invalid_pagination_token_for(token))?,
+            ),
+        };
+
+        // The token, the prefix and the permission question have all been answered above.
+        let handle = state::require_service_state(&*self.engine)?;
+        let mut store = handle.lock();
+        // The clock-owed moves this read is allowed to apply — the same call every other report
+        // in this crate makes: a registration a write left transient reaches its terminal state
+        // at the instant it was owed, whether or not anybody called, so applying them here
+        // changes nothing a later caller would not have seen anyway.
+        store.materialize_due_transitions();
+
+        // An association this account holds none of is an error rather than an empty report; the
+        // form was already checked above, so what remains is whether the account holds it.
+        let association = store
+            .ipam_internet_registry_association(association_id)
+            .ok_or_else(|| {
+                state::invalid_ipam_internet_registry_association_id_not_found(association_id)
+            })?;
+
+        // Every registration the association holds, narrowed to the prefix the request named.
+        // A registration whose withdrawal has SETTLED is reported too: the record left behind
+        // carries `delete-complete`, which is what a caller polling after a delete reads the
+        // outcome of that delete off — the state member is there to be reported, so a report
+        // that dropped the row would hide the only answer that delete has.
+        let mut selected: Vec<IpamRoutingPolicyRegistration> = association
+            .registrations
+            .iter()
+            .filter(|(cidr, _)| {
+                wanted_cidr
+                    .as_deref()
+                    .is_none_or(|wanted| wanted == cidr.as_str())
+            })
+            .map(|(_, registration)| registration.view.clone())
+            .collect();
+
+        // Page in prefix order, which the cursor names a position in. The association holds its
+        // registrations in an ordered map keyed by the canonical prefix, so its iteration order
+        // already satisfies this sort; doing it here establishes the invariant the cursor depends
+        // on at the point of use rather than inheriting it from the container `crate::state`
+        // happens to hold.
+        selected.sort_by(|left, right| left.cidr.cmp(&right.cidr));
+
+        // "The maximum number of results to return in a single call. If not specified, all
+        // available results are returned" (`MaxResults`): a request naming no page size is not
+        // paged at all, which is the `None` [`crate::state::scoped_page_from_cursor`] takes — and
+        // with it the answer carries no token, because there is no next page to ask for. The
+        // model's own range has already refused anything outside it.
+        let limit = input
+            .max_results
+            .and_then(|max_results| usize::try_from(max_results).ok())
+            .map(|max_results| max_results.min(state::MAX_PAGE_SIZE));
+
+        // The page and "the token to use to retrieve the next page of results" (`NextToken`) both
+        // come from the crate's one pager: a cursor naming the last prefix of the page just
+        // answered, resumed strictly after it, with a token only when a further registration
+        // follows.
+        let (page, next_token) = state::scoped_page_from_cursor(
+            association_id,
+            &selected,
+            cursor.as_deref(),
+            limit,
+            state::PageTokenRule::WhenAnotherItemFollows,
+            |registration| registration.cidr.as_deref().unwrap_or_default(),
+        );
+
+        Ok(GetIpamRoutingPolicyRegistrationsOutput {
+            ipam_routing_policy_registrations: Some(page.to_vec()),
+            next_token,
+        })
     }
 }

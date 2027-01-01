@@ -22,6 +22,7 @@
 //! leave the control plane's inventory between two pages, and that departure must not
 //! strand the rest.
 
+use service_com_amazonaws_s3outposts_s3outposts::state::INVALID_NEXT_TOKEN_MESSAGE;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::endpoint_lifecycle::{emulator_holding, list_outposts_in, Answer, Listing};
@@ -177,9 +178,9 @@ fn assert_refused(case: &str, region: &str, token: &str, answer: &Answer) {
     );
     assert_eq!(
         answer.message(),
-        format!("NextToken {token:?} is not a token returned by ListOutpostsWithS3"),
-        "case {case:?} in {region}: the refusal names the listing that never issued the \
-         token, got {:?}",
+        INVALID_NEXT_TOKEN_MESSAGE,
+        "case {case:?} in {region}: the refusal states the one fixed sentence and quotes \
+         neither {token:?} nor the listing, got {:?}",
         answer.message()
     );
 }

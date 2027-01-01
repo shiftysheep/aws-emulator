@@ -356,8 +356,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // The value is held under the secret's own key, so answering with it means
-        // decrypting it under that key: a key KMS will not decrypt with is the
+        // The value is held under the key the write that stored THIS version used, so
+        // answering with it means decrypting it under that key — not under whatever key
+        // the secret names now, since a key change leaves every stored version where it
+        // is (see [`crate::ops::update_secret`]): a key KMS will not decrypt with is the
         // `DecryptionFailure` this read answers, relaying the refusal KMS stated.
         let context =
             crate::state::envelope::ValueContext::new(&resolved.context_arn, &resolved.version_id);

@@ -346,10 +346,9 @@ const MAX_PAGE_SIZE: usize = 1000;
 ///   ([`crate::state::DomainValidationRecord::configuration_in_effect`]) — a span after the
 ///   request, like every other transition this service owes a requested certificate.
 ///
-/// So the two members differ in WHETHER they are reported at all and in what their challenge
-/// reports: an arm reports what ACM has done for the name under the configuration reporting
-/// it, so the CNAME ACM creates for a name it is validating by DNS is reported by the
-/// configuration IN EFFECT and the asked-for one reports that arm empty until it takes effect
+/// So the two members differ in WHETHER they are reported at all, not in what their challenge
+/// reports: an arm reports what ACM has done for the name, and the CNAME ACM creates for a name
+/// it is validating by DNS is created WITH the validation, so both configurations report it
 /// ([`validation_challenge`]). Both read the one stored validation: the certificate's own
 /// detail reports the record ACM created for the name
 /// (`CertificateDetail$DomainValidationOptions[*].ResourceRecord`) off that same record, so no
@@ -359,10 +358,9 @@ fn domain_validation_summary(
     now: ::std::time::SystemTime,
 ) -> DomainValidationSummary {
     // ONE challenge, read off the one stored validation, reported by each configuration
-    // member the summary carries — reporting the record ACM created for this name exactly
-    // while the configuration it stands under is the one in effect.
+    // member the summary carries.
     let in_effect = record.configuration_in_effect(now);
-    let challenge = validation_challenge(record, in_effect);
+    let challenge = validation_challenge(record);
     DomainValidationSummary {
         domain_name: record.domain_name.clone(),
         active_validation_configuration: in_effect.then(|| configuration(record, challenge.clone())),
@@ -408,23 +406,22 @@ fn configuration(
 /// * the DNS arm carries the CNAME the name is proved by publishing — "the CNAME record that
 ///   ACM creates for DNS validation"
 ///   (`smithy_query(query="shape",shape="com.amazonaws.acm#ValidationConfiguration,com.amazonaws.acm#DnsValidationChallenge")`)
-///   — which ACM creates for a name it is validating, so the arm reports it on the
-///   configuration IN EFFECT (`in_effect`) and not on one that has only been asked for. It is
+///   — which ACM creates WITH the validation, so every configuration the name stands under
+///   reports it, the asked-for one included. It is
 ///   the record the store minted for this name, the SAME one the certificate's own detail
 ///   publishes at `CertificateDetail$DomainValidationOptions[*].ResourceRecord`, read off the
 ///   one stored field rather than built a second time.
 ///
-/// So an arm reports nothing ACM has not done for the name under the configuration reporting
-/// it: the model makes every member of both arms optional
+/// So an arm reports nothing ACM has not done for the name: the model makes every member of
+/// both arms optional
 /// (`smithy_query(query="shape", shape="com.amazonaws.acm#DnsValidationChallenge,com.amazonaws.acm#EmailValidationChallenge")`),
-/// so a configuration that has only been requested reports the DNS arm present — which is
-/// what says which method was asked for — and EMPTY, and a name the store minted no record
-/// for reports no record under any configuration. What a caller must publish for a name is on
-/// the certificate's own detail from the instant the validation was minted, whether or not the
+/// so a name the store minted no record for reports no record under any configuration.
+/// What a caller must publish for a name is on
+/// the certificate's own detail from the instant the validation was minted, and on the
+/// per-domain summary from the same instant, whether or not the
 /// configuration it stands under has taken effect yet.
 fn validation_challenge(
     record: &crate::state::DomainValidationRecord,
-    in_effect: bool,
 ) -> Option<ValidationChallenge> {
     match record.validation_method.as_str() {
         crate::state::VALIDATION_METHOD_EMAIL => Some(
@@ -434,11 +431,10 @@ fn validation_challenge(
             }),
         ),
         // The DNS challenge this domain stands under, carrying the CNAME to publish as the
-        // store holds it — the same record the certificate's detail reports for the name —
-        // once this configuration is the one ACM is validating the name under.
+        // store holds it — the same record the certificate's detail reports for the name.
         crate::state::VALIDATION_METHOD_DNS => Some(ValidationChallenge::DnsValidationChallenge(
             DnsValidationChallenge {
-                resource_record: record.resource_record.clone().filter(|_| in_effect),
+                resource_record: record.resource_record.clone(),
             },
         )),
         // `HTTP`: the union models no member for it, so there is no challenge to
@@ -540,13 +536,11 @@ mod tests {
         }
     }
 
-    /// RULE: the CNAME ACM creates for a DNS-validated name is reported ONLY by the challenge
-    /// of a validation configuration that is IN EFFECT for the name, which is the configuration
-    /// ACM is validating the name under; a configuration that has only been requested reports
-    /// its DNS arm present and EMPTY, and the record to publish stays on the certificate's own
-    /// detail.
+    /// RULE: the CNAME ACM creates for a DNS-validated name is minted WITH the validation, so
+    /// EVERY configuration the summary reports for the name carries it — the asked-for one from
+    /// the instant the request was served, and the active one from the instant it takes effect.
     #[test]
-    fn only_a_configuration_in_effect_carries_the_cname_the_store_minted() {
+    fn every_configuration_carries_the_cname_the_store_minted() {
         let span = crate::state::VALIDATION_CONFIGURATION_EFFECTIVE_DELAY;
         // The rows span where the read falls relative to the instant the configuration comes
         // into effect: before it, exactly at it, and well past it.
@@ -591,35 +585,27 @@ mod tests {
                     "case {case:?}: expected the status the validation stands at, got {:?}",
                     requested.validation_status
                 );
-                // The requested configuration's arm carries the CNAME exactly while that
-                // configuration is the one in effect: before it takes effect the arm is
-                // reported empty, and what the caller must publish is the certificate
-                // detail's to report.
-                let carried_by_requested = carried(requested.validation_challenge);
-                match (*in_effect, &carried_by_requested) {
-                    (false, carried) => assert!(
-                        carried.is_none(),
-                        "case {case:?}: the configuration has only been requested, so its DNS \
-                         arm carries no ResourceRecord, got {carried:?}"
+                // The requested configuration's arm carries the CNAME from the instant the
+                // validation was minted, whether or not that configuration has taken effect.
+                let carried_by_requested = carried(requested.validation_challenge)
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: the requested DNS arm carries the stored CNAME \
+                                {published:?}")
+                    });
+                assert_eq!(
+                    (
+                        carried_by_requested.name.as_str(),
+                        carried_by_requested.r#type.as_str(),
+                        carried_by_requested.value.as_str()
                     ),
-                    (true, None) => panic!(
-                        "case {case:?}: the configuration is in effect, so its DNS arm carries \
-                         the stored CNAME {published:?}"
+                    (
+                        published.name.as_str(),
+                        published.r#type.as_str(),
+                        published.value.as_str()
                     ),
-                    (true, Some(carried)) => assert_eq!(
-                        (
-                            carried.name.as_str(),
-                            carried.r#type.as_str(),
-                            carried.value.as_str()
-                        ),
-                        (
-                            published.name.as_str(),
-                            published.r#type.as_str(),
-                            published.value.as_str()
-                        ),
-                        "case {case:?}: expected the stored CNAME {published:?}, got {carried:?}"
-                    ),
-                }
+                    "case {case:?}: expected the stored CNAME {published:?}, got \
+                     {carried_by_requested:?}"
+                );
 
                 let Some(active) = summary.active_validation_configuration else {
                     assert!(
@@ -675,7 +661,7 @@ mod tests {
                 ("requested", minted_at(), false),
                 ("in effect", minted_at() + span, true),
             ] {
-                let challenge = validation_challenge(&record, in_effect);
+                let challenge = validation_challenge(&record);
                 let summary = domain_validation_summary(&record, at);
                 let requested = summary
                     .requested_validation_configuration

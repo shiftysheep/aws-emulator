@@ -204,6 +204,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             entries = input.entries.len(),
             "serving a request"
         );
+        // The KEYS of the maps this request carries — a property reference's
+        // `externalIdProperty`, a written value's `mapValue` — are held to the sets
+        // their key shapes declare BEFORE anything is written, because they are
+        // constraints of the MODEL: the boundary's walk reports every other one but
+        // reads a map's key as a path segment rather than as a constrained leaf
+        // (`crate::service::requested_map_keys`), so this is where a key outside its
+        // set is refused. The whole request is refused, not one entry: a constraint of
+        // the request is not one entry's outcome.
+        if let Some(message) = crate::service::requested_map_keys::requested_map_key_violation(
+            &input,
+            <Self as smithy_server_runtime::Operation>::INPUT_SCHEMA,
+        ) {
+            return Err(invalid(message));
+        }
         // The Region this request is signed for picks the store it writes to: a
         // workspace created through another Region's endpoint is not in it, so
         // it holds no property to write to.

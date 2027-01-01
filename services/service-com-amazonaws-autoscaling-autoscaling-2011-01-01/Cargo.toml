@@ -78,6 +78,11 @@ service-com-amazonaws-ssm-amazonssm = { workspace = true }
 # names, which that instance-profile ARN is read through, and the ONE in-process
 # EventBridge client an emulated service publishes an event through.
 service-common = { path = "../common" }
+# Puts this service's own Smithy model into the build as one compressed stream, which
+# `src/service/element_constraint_sets.rs` reads an element shape's declared constraint set
+# out of: a refusal carries only the constraint that FAILED, while the clause a collection
+# earns states the element shape's whole declared set, at whatever depth that collection sits.
+smithy-model-embed = { path = "../smithy-model-embed" }
 # The AWS SDK for EventBridge, driven over the in-process callback
 # (`OperationContext::callback`): Amazon EC2 Auto Scaling publishes an `EC2 Instance Launch
 # Successful` / `EC2 Instance Terminate Successful` event onto the account's default event
@@ -116,6 +121,8 @@ chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
+# Writes the compressed, facts-only copy of this crate's model the crate embeds.
+smithy-model-embed = { path = "../smithy-model-embed" }
 
 [dev-dependencies]
 # `automod`: the single integration-test target declares one suite per `tests/all/<name>.rs`

@@ -4,6 +4,12 @@
 
 pub mod references;
 
+/// The cloud connector an account association is established THROUGH, and the one hop this
+/// service makes to it. Re-exported, so a handler reaches it as `crate::state::…` like every
+/// other reading of this service.
+pub mod connector_activation;
+pub use connector_activation::*;
+
 /// WHICH address the account's dedicated custom endpoint is announced at. Re-exported, so a
 /// handler reaches it as `crate::state::…` like every other reading of this service.
 pub mod custom_endpoint_addressing;
@@ -19,6 +25,12 @@ pub use provisioning_profiles::*;
 /// schedule gives them. Re-exported on the same terms as [`provisioning_profiles`].
 pub mod ota_tasks;
 pub use ota_tasks::*;
+
+/// The schema versions this service PUBLISHES — reference data no operation of this surface
+/// creates, updates or deletes — and the version arithmetic `$latest` resolves through.
+/// Re-exported on the same terms as [`provisioning_profiles`].
+pub mod schema_versions;
+pub use schema_versions::*;
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -871,6 +883,14 @@ pub struct AccountAssociation {
     /// `GeneralAuthorizationName` exactly as the create supplied it, so a read reports
     /// the authorization material the caller named.
     pub general_authorization: Option<GeneralAuthorizationName>,
+    /// The end user the destination's cloud connector reported ACTIVATED for this
+    /// association, which is what makes the record's state a successful one
+    /// ([`ASSOCIATION_STATE_SUCCEEDED`]). `None` for a record whose connector established no
+    /// activation, and cleared again when a refresh starts a new flow
+    /// ([`Self::begin_authorization_refresh`]). No modelled account-association shape reports
+    /// it (`smithy_query(query="operation",operation="GetAccountAssociation")`), so it is
+    /// held as what the association was established for rather than returned.
+    pub activated_user_id: Option<String>,
     /// `TagsMap` — `@sensitive`, stored as the create supplied it and reported by
     /// `GetAccountAssociation`.
     pub tags: HashMap<String, String>,
@@ -902,11 +922,13 @@ impl AccountAssociation {
     /// refresh of it DOES: its authorization and connection status are re-established from
     /// scratch, so the record carries the in-progress state again
     /// ([`INITIAL_ASSOCIATION_STATE`]), the error of the flow that ended is gone — a new
-    /// flow has not failed yet — and the URL the new flow's end user authenticates at
-    /// replaces the one the flow that ended named.
+    /// flow has not failed yet — the end user the connector had activated is no longer
+    /// established, the new flow being what establishes one again, and the URL the new flow's
+    /// end user authenticates at replaces the one the flow that ended named.
     pub fn begin_authorization_refresh(&mut self, o_auth_authorization_url: String) {
         self.association_state = INITIAL_ASSOCIATION_STATE.to_string();
         self.error_message = None;
+        self.activated_user_id = None;
         self.o_auth_authorization_url = o_auth_authorization_url;
     }
 }
@@ -1015,6 +1037,13 @@ pub fn o_auth_authorization_url(destination: &ConnectorDestination, association_
 /// [`ASSOCIATION_STATE_VALUES`], and the one state no authorization flow can be started
 /// from, because the record it would belong to is on its way out of the store.
 pub const ASSOCIATION_STATE_DELETING: &str = "ASSOCIATION_DELETING";
+
+/// The `AssociationState` of an account association whose end user's third-party account IS
+/// linked: the terminal state of a successful association, which a record reaches when the
+/// destination's cloud connector reports the end user activated
+/// ([`connector_activation::Activation::Activated`]). A member of
+/// [`ASSOCIATION_STATE_VALUES`].
+pub const ASSOCIATION_STATE_SUCCEEDED: &str = "ASSOCIATION_SUCCEEDED";
 
 /// The `ResourceType` this service reports an account association under — the Smithy
 /// resource name, as [`MANAGED_THING_RESOURCE_TYPE`] is for a managed thing. It is also

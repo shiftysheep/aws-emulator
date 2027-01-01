@@ -62,6 +62,8 @@
 //! * `CreateDate` (dateType) — The date and time when the SAML provider was created.
 //! * `PrivateKeyList` (privateKeyList, len 0..2) — The private key metadata for the SAML
 //!   provider.
+//! * `SAMLKeyHashes` (SAMLKeyHashListType) — The key hashes associated with the SAML provider,
+//!   grouped by identity provider issuer.
 //! * `SAMLMetadataDocument` (SAMLMetadataDocumentType, len 1000..10000000) — The XML metadata
 //!   document that includes information about an identity provider.
 //! * `SAMLProviderUUID` (privateKeyIdType, len 22..64, pattern ^[A-Z0-9]+$) — The unique
@@ -140,7 +142,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for GetSAMLProvider<Eng>
 {
     type Input = GetSAMLProviderInput;
-    type Output = ReportedSamlProvider;
+    type Output = GetSAMLProviderOutput;
     type Error = GetSAMLProviderError;
 
     const NAME: &'static str = "GetSAMLProvider";
@@ -227,43 +229,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        Ok(ReportedSamlProvider {
-            // The signing keys the provider's metadata document publishes, each identified
-            // by the hash derived when that document was uploaded
-            // (`crate::state::saml_key_hashes`), paired with the issuer the document names
-            // — so a client can tell WHICH key the provider trusts without the document.
-            // Written under the element IAM names them by rather than through the derive
-            // (`super::types::saml_key_hash_wire`).
-            key_hashes: provider.key_hashes.clone(),
-            provider: GetSAMLProviderOutput {
-                saml_provider_uuid: Some(provider.provider_uuid.clone()),
-                saml_metadata_document: Some(provider.metadata_document.clone()),
-                create_date: Some(provider.create_date),
-                valid_until: Some(provider.valid_until),
-                // "A list of tags that are attached to the specified IAM SAML provider"
-                // (`$Tags`): the set the provider carries, reported whether or not it
-                // carries any (`crate::state::reported_tags`).
-                tags: crate::state::reported_tags(provider.tags.clone()),
-                assertion_encryption_mode: Some(provider.assertion_encryption_mode.clone()),
-                private_key_list: Some(provider.private_keys.clone()),
-                // "The trusted identity propagation context provider configuration
-                // associated with the SAML provider" and "the ARN of the IAM Identity
-                // Center instance associated with the SAML provider": what the create or
-                // the last update supplied, and absent for a provider carrying neither.
-                // The configuration is reported through the one reading of it this crate
-                // holds (`crate::state::reported_context_provider`), which answers the
-                // empty key-mapping list for a configuration that maps nothing.
-                context_provider: crate::state::reported_context_provider(
-                    provider.context_provider.as_ref(),
-                ),
-                identity_center_instance_arn: provider.identity_center_instance_arn.clone(),
-                // "Resolved from the associated IAM Identity Center instance", which is a
-                // resource of that service rather than of IAM
-                // (`crate::state::resolved_identity_store_arn`).
-                identity_store_arn: crate::state::resolved_identity_store_arn(
-                    provider.identity_center_instance_arn.as_deref(),
-                ),
-            },
+        Ok(GetSAMLProviderOutput {
+            saml_provider_uuid: Some(provider.provider_uuid.clone()),
+            saml_metadata_document: Some(provider.metadata_document.clone()),
+            // The signing keys the provider's metadata document publishes, each identified by
+            // the hash derived when that document was uploaded
+            // (`crate::state::saml_key_hashes`), paired with the issuer the document names —
+            // so a client can tell WHICH key the provider trusts without the document.
+            saml_key_hashes: Some(provider.key_hashes.clone()),
+            create_date: Some(provider.create_date),
+            valid_until: Some(provider.valid_until),
+            // "A list of tags that are attached to the specified IAM SAML provider"
+            // (`$Tags`): the set the provider carries, reported whether or not it
+            // carries any (`crate::state::reported_tags`).
+            tags: crate::state::reported_tags(provider.tags.clone()),
+            assertion_encryption_mode: Some(provider.assertion_encryption_mode.clone()),
+            private_key_list: Some(provider.private_keys.clone()),
+            // "The trusted identity propagation context provider configuration
+            // associated with the SAML provider" and "the ARN of the IAM Identity
+            // Center instance associated with the SAML provider": what the create or
+            // the last update supplied, and absent for a provider carrying neither.
+            // The configuration is reported through the one reading of it this crate
+            // holds (`crate::state::reported_context_provider`), which answers the
+            // empty key-mapping list for a configuration that maps nothing.
+            context_provider: crate::state::reported_context_provider(
+                provider.context_provider.as_ref(),
+            ),
+            identity_center_instance_arn: provider.identity_center_instance_arn.clone(),
+            // "Resolved from the associated IAM Identity Center instance", which is a
+            // resource of that service rather than of IAM
+            // (`crate::state::resolved_identity_store_arn`).
+            identity_store_arn: crate::state::resolved_identity_store_arn(
+                provider.identity_center_instance_arn.as_deref(),
+            ),
         })
     }
 }

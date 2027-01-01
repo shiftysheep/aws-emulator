@@ -164,11 +164,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let now = ::std::time::SystemTime::now();
-        let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
         match store.settled_mut(&input.workspace_id, now) {
             Some(workspace) => Ok(DescribeWorkspaceOutput {
-                workspace: workspace.to_description(&region),
+                workspace: workspace.to_description(ctx),
             }),
             None => Err(DescribeWorkspaceErrorModeled::ResourceNotFoundException(
                 crate::state::workspace_not_found(&input.workspace_id),

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The two ceilings the message broker puts on a `Publish`, end to end over HTTP through
+//! The ceilings the message broker puts on a message request, end to end over HTTP through
 //! the router this service mounts in production.
 //!
 //! The rules these cases assert:
@@ -21,6 +21,12 @@
 //!   `ResourceNotFoundException` (HTTP 404) — and not malformed. A string carrying an MQTT
 //!   wildcard is the one exception, because it names no single topic to resolve at all:
 //!   both paths refuse it (`super::refusal_wording` holds that rule).
+//! * Every MQTT 5 message PROPERTY this API carries as a string — the content type and the
+//!   response topic — reaches its receiver as an MQTT 5 property, which the broker bounds by
+//!   BYTES: one past that ceiling is refused `InvalidRequestException` (HTTP 400) naming the
+//!   property and the ceiling, before the message is taken, so a refused publish retains
+//!   nothing and the read of that topic answers the absent retained message. The rule holds
+//!   for every operation that delivers a message, so both are driven.
 //!
 //! Every limit is named by the crate (`state::MAX_PUBLISH_PAYLOAD_BYTES`,
 //! `state::MAX_TOPIC_PARTS`, `state::MAX_TOPIC_BYTES`) and every message by the crate's
@@ -32,8 +38,9 @@
 use crate::shadow_and_retained_message::{Answer, Harness};
 use serde_json::Value;
 use service_com_amazonaws_iotdataplane_iotmoonrakerservice::state::{
-    payload_too_large, too_many_topic_bytes, too_many_topic_parts, INVALID_TOPIC_FILTER,
-    MAX_PUBLISH_PAYLOAD_BYTES, MAX_TOPIC_BYTES, MAX_TOPIC_PARTS,
+    payload_too_large, property_too_large, too_many_topic_bytes, too_many_topic_parts,
+    CLIENT_NOT_FOUND, CONTENT_TYPE_PROPERTY, INVALID_TOPIC_FILTER, MAX_MESSAGE_PROPERTY_BYTES,
+    MAX_PUBLISH_PAYLOAD_BYTES, MAX_TOPIC_BYTES, MAX_TOPIC_PARTS, RESPONSE_TOPIC_PROPERTY,
 };
 
 /// Percent-encode `value` for one URI component: a `{topic}` path label carries no `/`
@@ -485,4 +492,190 @@ async fn a_refused_oversize_publish_leaves_the_retained_message_it_would_have_re
         "expected the refused publish to have changed nothing, got {} bytes",
         stored.len()
     );
+}
+
+/// One MQTT 5 message property a request sets, at one size.
+struct PropertyCase {
+    name: String,
+    /// The member the property is set as, as the API names it.
+    property: &'static str,
+    /// The value's size in bytes.
+    bytes: usize,
+    /// The value itself, which the request carries percent-encoded.
+    value: String,
+}
+
+/// The property rows: both properties the API carries as a string, at each published bound of
+/// the broker's ceiling and past it, with a multi-byte row that crosses the ceiling in BYTES
+/// and not in characters.
+fn property_cases() -> Vec<PropertyCase> {
+    let mut cases = Vec::new();
+    for property in [CONTENT_TYPE_PROPERTY, RESPONSE_TOPIC_PROPERTY] {
+        for (label, value) in [
+            ("one byte".to_string(), "a".to_string()),
+            (
+                "well inside the ceiling".to_string(),
+                "b".repeat(MAX_MESSAGE_PROPERTY_BYTES / 2),
+            ),
+            (
+                "one byte below the ceiling".to_string(),
+                "c".repeat(MAX_MESSAGE_PROPERTY_BYTES - 1),
+            ),
+            (
+                "exactly at the ceiling".to_string(),
+                "d".repeat(MAX_MESSAGE_PROPERTY_BYTES),
+            ),
+            (
+                "one byte past the ceiling".to_string(),
+                "e".repeat(MAX_MESSAGE_PROPERTY_BYTES + 1),
+            ),
+            (
+                "far past the ceiling".to_string(),
+                "f".repeat(4 * MAX_MESSAGE_PROPERTY_BYTES),
+            ),
+            (
+                // The ceiling counts BYTES: this is half as many characters as the ceiling
+                // allows and one byte more than it allows.
+                "multi-byte characters past the ceiling in bytes".to_string(),
+                "é".repeat(MAX_MESSAGE_PROPERTY_BYTES / 2 + 1),
+            ),
+            (
+                "multi-byte characters exactly at the ceiling".to_string(),
+                "é".repeat(MAX_MESSAGE_PROPERTY_BYTES / 2),
+            ),
+        ] {
+            cases.push(PropertyCase {
+                name: format!("{property} {label}"),
+                property,
+                bytes: value.len(),
+                value,
+            });
+        }
+    }
+    cases
+}
+
+/// RULE: every MQTT 5 message property this API carries as a string reaches its receiver as an
+/// MQTT 5 property, which the broker bounds at [`MAX_MESSAGE_PROPERTY_BYTES`] measured in
+/// BYTES, so a request setting one past that ceiling is refused `InvalidRequestException`
+/// (HTTP 400) naming the property and the ceiling — before the message is taken, so a refused
+/// publish retains nothing — while a property at the ceiling is carried. The rule holds for
+/// every operation that delivers a message, so both are driven here, and the rows span both
+/// properties, each published bound of the ceiling, values far past it, and characters wider
+/// than one byte.
+#[tokio::test]
+async fn an_oversize_message_property_is_refused_naming_the_property_and_the_ceiling() {
+    let harness = Harness::new();
+
+    for case in property_cases() {
+        let over_ceiling = case.bytes > MAX_MESSAGE_PROPERTY_BYTES;
+        let expected = property_too_large(case.property, MAX_MESSAGE_PROPERTY_BYTES);
+        let topic = format!("property-{}-{}", case.property, case.bytes);
+        let query = format!(
+            "?qos=0&retain=true&{}={}",
+            case.property,
+            encode_component(&case.value)
+        );
+
+        let published = harness
+            .send(
+                "POST",
+                &format!("/topics/{}{query}", encode_component(&topic)),
+                &[],
+                b"x".to_vec(),
+            )
+            .await;
+        if over_ceiling {
+            assert_eq!(
+                (published.status, published.error_code().as_str()),
+                (400, "InvalidRequestException"),
+                "case {:?}: expected the client-input refusal for {} bytes, got {} with body {}",
+                case.name,
+                case.bytes,
+                published.status,
+                String::from_utf8_lossy(&published.body)
+            );
+            assert_eq!(
+                message(&published),
+                expected,
+                "case {:?}: expected {expected:?}, got {:?}",
+                case.name,
+                message(&published)
+            );
+            // The refusal comes before the message is taken, so the topic holds no retained
+            // message to read: the miss is the absent resource it is.
+            let read = harness.get_retained_message(&encode_component(&topic)).await;
+            assert_eq!(
+                (read.status, read.error_code().as_str()),
+                (404, "ResourceNotFoundException"),
+                "case {:?}: a refused publish must retain nothing, got {} with body {}",
+                case.name,
+                read.status,
+                String::from_utf8_lossy(&read.body)
+            );
+            assert_eq!(
+                message(&read),
+                "Retained message not found",
+                "case {:?}: expected the retained-message miss, got {:?}",
+                case.name,
+                message(&read)
+            );
+        } else {
+            assert_eq!(
+                published.status,
+                200,
+                "case {:?}: expected a property of {} bytes to be carried, got {} with body {}",
+                case.name,
+                case.bytes,
+                published.status,
+                String::from_utf8_lossy(&published.body)
+            );
+            let read = harness.get_retained_message(&encode_component(&topic)).await;
+            assert_eq!(
+                read.status,
+                200,
+                "case {:?}: expected the publish to have been stored, got {} with body {}",
+                case.name,
+                read.status,
+                String::from_utf8_lossy(&read.body)
+            );
+        }
+
+        // The same property on the other operation that delivers a message: a request past
+        // the ceiling is refused there too, and one inside it reaches the session lookup —
+        // which answers for the client id, proof the property was carried rather than refused.
+        let sent = harness
+            .send(
+                "POST",
+                &format!(
+                    "/connections/property-client/messages?topic={}&{}={}",
+                    encode_component(&topic),
+                    case.property,
+                    encode_component(&case.value)
+                ),
+                &[],
+                b"x".to_vec(),
+            )
+            .await;
+        if over_ceiling {
+            assert_eq!(
+                (sent.status, message(&sent).as_str()),
+                (400, expected.as_str()),
+                "case {:?}: expected the same refusal on the direct message, got {} with body {}",
+                case.name,
+                sent.status,
+                String::from_utf8_lossy(&sent.body)
+            );
+        } else {
+            assert_eq!(
+                (sent.status, message(&sent).as_str()),
+                (404, CLIENT_NOT_FOUND),
+                "case {:?}: expected the property to reach the session lookup, got {} with \
+                 body {}",
+                case.name,
+                sent.status,
+                String::from_utf8_lossy(&sent.body)
+            );
+        }
+    }
 }

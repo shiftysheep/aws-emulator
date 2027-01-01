@@ -4,9 +4,17 @@
 //!
 //! The elastic-cluster lifecycle is stateful: `CreateCluster` mints a record here,
 //! every reader renders its response from the record, and `DeleteCluster` removes it.
-//! The record types below are the persisted form; [`ClusterRecord::as_cluster`] and
-//! [`SnapshotRecord::as_snapshot`] project them onto the modelled wire shapes, which is
-//! the only place a response body is built from.
+//! The record types below are the persisted form, and a response body is built either by
+//! one of their projections onto the modelled wire shapes —
+//! [`ClusterRecord::as_cluster`], [`ClusterRecord::as_cluster_in_list`],
+//! [`ClusterRecord::as_resource_pending_maintenance_action`],
+//! [`SnapshotRecord::as_snapshot`] and [`SnapshotRecord::as_snapshot_in_list`] — or, where
+//! the output shape is a copy of something the record already holds in the modelled form,
+//! by the handler itself: `ListTagsForResource` copies the record's tag map into
+//! `ListTagsForResourceOutput`, and `TagResource` and `UntagResource` answer an output
+//! with no members at all. A value a response must not disclose therefore has to be kept
+//! out of EVERY one of those, which is what [`ClusterRecord`] records for the `@sensitive`
+//! administrator password.
 
 use crate::ops::types::{
     Cluster, ClusterInList, ClusterSnapshot, ClusterSnapshotInList, ConflictException,
@@ -307,11 +315,21 @@ pub fn snapshot_name_key(name: &str) -> String {
 
 /// One persisted elastic cluster.
 ///
-/// `admin_user_password` is held because `UpdateCluster` can change it, and is NEVER
-/// projected onto a response: the modelled `Cluster` shape has no such member, and
-/// [`as_cluster`](ClusterRecord::as_cluster) is the only projection. `Debug` is written
-/// by hand rather than derived so the secret cannot reach a log or a panic message
-/// either — the model marks it `@sensitive`.
+/// `admin_user_password` is held because `UpdateCluster` can change it and a restore of a
+/// snapshot keeps it, and it reaches NO response body. The record has three projections
+/// onto modelled wire shapes — [`as_cluster`](ClusterRecord::as_cluster),
+/// [`as_cluster_in_list`](ClusterRecord::as_cluster_in_list) and
+/// [`as_resource_pending_maintenance_action`](ClusterRecord::as_resource_pending_maintenance_action)
+/// — and none of them reads this field; none of the shapes they build has such a member.
+/// Two places DO copy the secret off the record, and neither of them is a response:
+/// [`source_config`](ClusterRecord::source_config), which puts it on the
+/// [`SourceClusterConfig`] every [`SnapshotRecord`] persists — a struct projected onto no
+/// modelled shape — and the cluster's data plane, which turns it into the credential a
+/// session on the cluster's endpoint authenticates against
+/// ([`cluster_data_plane::refresh_credentials`]). A projection or a consumer added to this
+/// record is one more site this list has to name. `Debug` is written by hand rather than
+/// derived so the secret cannot reach a log or a panic message either — the model marks it
+/// `@sensitive`.
 #[derive(Clone)]
 pub struct ClusterRecord {
     pub cluster_name: String,
@@ -655,6 +673,11 @@ impl ClusterRecord {
 
     /// The configuration a snapshot of this cluster captures, so a restore of that
     /// snapshot rebuilds the cluster even after this record is gone.
+    ///
+    /// This is the one projection of the record that copies the `@sensitive`
+    /// administrator password, and what it copies the password onto is a PERSISTED struct
+    /// ([`SourceClusterConfig`]) that no handler renders onto a wire shape — see
+    /// [`ClusterRecord`] for the whole set of sites that read the field.
     pub fn source_config(&self) -> SourceClusterConfig {
         SourceClusterConfig {
             admin_user_password: self.admin_user_password.clone(),
@@ -3011,5 +3034,88 @@ mod tests {
                 store.snapshots.len()
             );
         }
+    }
+
+    /// The administrator password the records of the census test below are stored with:
+    /// a value distinctive enough that finding it in any rendering is unambiguous.
+    const STORED_PASSWORD: &str = "Zq7-stored-secret-71";
+
+    /// RULE: a value the model marks `@sensitive` is readable from the record that holds it
+    /// and from nothing the service renders, so EVERY projection a record carries — not
+    /// only the one a full read of it goes through — must be free of it, and so must the
+    /// rendering a log or a panic message would get.
+    ///
+    /// This is the census [`ClusterRecord`]'s own doc states, asserted against the code:
+    /// each projection of a record is rendered here, so a projection grown a member that
+    /// copies the secret, or a hand-written `Debug` replaced by a derived one, fails this
+    /// test rather than quietly contradicting the doc.
+    #[test]
+    fn no_projection_of_a_record_renders_the_sensitive_administrator_password() {
+        let mut cluster = cluster_in(STATUS_ACTIVE);
+        cluster.admin_user_password = STORED_PASSWORD.to_string();
+        cluster.admin_user_name = "censusadmin".to_string();
+        cluster.shards = vec![ShardRecord {
+            shard_id: "shard-0".to_string(),
+            create_time: "2026-01-01T00:00:00Z".to_string(),
+            status: STATUS_ACTIVE.to_string(),
+        }];
+        cluster.pending_maintenance_actions = vec![PendingMaintenanceActionDetails {
+            action: "engineUpdate".to_string(),
+            ..PendingMaintenanceActionDetails::default()
+        }];
+        cluster.tags = BTreeMap::from([("team".to_string(), "db".to_string())]);
+
+        // A snapshot of that cluster, so the copy of the secret a snapshot PERSISTS
+        // (`SourceClusterConfig`) is in the renderings below too.
+        let mut snapshot = snapshot_holding("censussnapshot", empty_capture());
+        snapshot.source_config = cluster.source_config();
+
+        // Every projection of either record, and the `Debug` of the records themselves.
+        let rendered: Vec<(&str, String)> = vec![
+            ("ClusterRecord::as_cluster", format!("{:?}", cluster.as_cluster())),
+            (
+                "ClusterRecord::as_cluster_in_list",
+                format!("{:?}", cluster.as_cluster_in_list()),
+            ),
+            (
+                "ClusterRecord::as_resource_pending_maintenance_action",
+                format!("{:?}", cluster.as_resource_pending_maintenance_action()),
+            ),
+            (
+                "ClusterRecord::source_config",
+                format!("{:?}", cluster.source_config()),
+            ),
+            ("SnapshotRecord::as_snapshot", format!("{:?}", snapshot.as_snapshot())),
+            (
+                "SnapshotRecord::as_snapshot_in_list",
+                format!("{:?}", snapshot.as_snapshot_in_list()),
+            ),
+            ("Debug of ClusterRecord", format!("{cluster:?}")),
+            ("Debug of SnapshotRecord", format!("{snapshot:?}")),
+        ];
+
+        for (case, rendering) in &rendered {
+            assert!(
+                !rendering.contains(STORED_PASSWORD),
+                "case {case:?}: the @sensitive administrator password must not be rendered, \
+                 got {rendering}"
+            );
+        }
+
+        // The needle is a real one: the field it is looked for is the one the record
+        // stores, so the absences above are absences and not a mistyped comparison.
+        assert_eq!(
+            cluster.admin_user_password, STORED_PASSWORD,
+            "the record under test must hold the password being looked for, got {:?}",
+            cluster.admin_user_password
+        );
+        // And the one copy of it the service does make is the one a restore reads: it is
+        // carried on the persisted configuration, which is projected onto no wire shape.
+        assert_eq!(
+            snapshot.source_config.admin_user_password, STORED_PASSWORD,
+            "the snapshot must carry the source cluster's password for a restore to rebuild \
+             the cluster with, got {:?}",
+            snapshot.source_config.admin_user_password
+        );
     }
 }

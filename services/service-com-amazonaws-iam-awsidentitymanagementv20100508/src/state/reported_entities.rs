@@ -34,7 +34,9 @@
 //! the helpers beside it, which a listing applies to the report this module builds — so a
 //! listing's own answer keeps nothing this module filled in.
 
-use crate::ops::types::{InstanceProfile, Policy, PolicyVersion, Role, RoleLastUsed, Tag, User};
+use crate::ops::types::{
+    InstanceProfile, LoginProfile, Policy, PolicyVersion, Role, RoleLastUsed, Tag, User,
+};
 
 use super::policy_document_reports::reported_policy_document;
 
@@ -166,6 +168,25 @@ pub fn reported_user(user: User) -> User {
     User {
         tags: reported_tags(user.tags),
         ..user
+    }
+}
+
+/// One login profile as the CREATE that minted it answers: the sign-in session duration the
+/// REQUEST set, and every other member as the stored profile reports it
+/// (`ComAmazonawsIamAwsidentitymanagementv20100508State::login_profile_report`).
+///
+/// A create answers with what the request asked for, exactly as the create of a role does
+/// ([`created_role_report`]): the duration a READ reports for a profile no call has configured
+/// one on is what APPLIES to such a profile ([`super::reported_max_signin_session_duration`]),
+/// not a value the request set, so the create does not restate it as one.
+#[must_use]
+pub fn created_login_profile_report(
+    login_profile: LoginProfile,
+    set_by_the_request: Option<i32>,
+) -> LoginProfile {
+    LoginProfile {
+        max_signin_session_duration: set_by_the_request,
+        ..login_profile
     }
 }
 

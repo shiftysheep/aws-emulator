@@ -55,7 +55,7 @@ use super::types::*;
 use crate::state::parallel_data::{
     parallel_data_not_found, withdraw_auxiliary_report, STATUS_DELETING,
 };
-use crate::state::{request_region, service_state, WireRefusal};
+use crate::state::{request_region, retire_key_grant, service_state, WireRefusal};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -146,6 +146,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         withdraw_auxiliary_report(ctx, &region, &record.name).await;
+        // Nothing is left holding this service's authorization on the customer
+        // managed key the removed resource was sealed under.
+        if let Some(grant) = &record.key_grant {
+            retire_key_grant(ctx, &region, grant).await;
+        }
 
         Ok(DeleteParallelDataOutput {
             name: Some(record.name),

@@ -4,7 +4,9 @@
 //! IMPLEMENTED: creates the Site-to-Site VPN connection the request describes — between the
 //! customer gateway it names and the ONE Amazon-side gateway it names — with the two tunnels
 //! a connection is brought up with, each carrying the outside address, inside CIDR block and
-//! pre-shared key this service assigns it or the ones the request asked for, the
+//! pre-shared key this service assigns it or the ones the request asked for, those keys kept in
+//! the place `PreSharedKeyStorage` names (the connection's own tunnel options, or a Secrets
+//! Manager secret of the account it then reports as `PreSharedKeyArn`), the
 //! connection-level options at the defaults the model publishes, the telemetry of each
 //! tunnel and the customer gateway configuration document built out of all of it, in the
 //! non-terminal `pending` state the clock then owes `available`; it reports the connection
@@ -156,9 +158,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = ctx;
+        // The engine is reachable from `&self` (constructor-injected); `ctx` carries the request
+        // metadata this operation reads the signed Region out of, which is the Region a key
+        // secret of the connection it creates is held in.
         use crate::state;
 
         // Both `@required` members are modelled `clientOptional`, so a request that sent one
@@ -239,20 +241,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Specifies the storage mode for the pre-shared key (PSK). Valid values are
         // `Standard` (stored in the Site-to-Site VPN service) or `SecretsManager` (stored in
-        // Amazon Web Services Secrets Manager)" (`PreSharedKeyStorage`). The keys this
-        // service mints are held in its own state and reported on the connection's tunnel
-        // options, which IS the `Standard` mode; it holds no Secrets Manager secret to name in
-        // `VpnConnection$PreSharedKeyArn`, so a request asking for the other mode is refused
-        // rather than answered with a connection whose keys are not where it asked for them.
-        if let Some(storage) = input.pre_shared_key_storage.as_deref() {
-            if storage != state::PRE_SHARED_KEY_STORAGE_STANDARD {
-                return Err(state::invalid_vpn_option_value(
-                    "preSharedKeyStorage",
-                    &storage,
-                    state::PRE_SHARED_KEY_STORAGE_STANDARD,
-                ));
-            }
-        }
+        // Amazon Web Services Secrets Manager)" (`PreSharedKeyStorage`): the member names one
+        // of two PLACES the keys of this connection's tunnels are kept, and a value outside
+        // that catalog names neither ([`state::requested_pre_shared_key_storage`]). A request
+        // that names no mode leaves the keys where this service mints them, which IS the
+        // `Standard` mode.
+        let pre_shared_key_storage =
+            state::requested_pre_shared_key_storage(input.pre_shared_key_storage.as_deref())?
+                .unwrap_or(state::PRE_SHARED_KEY_STORAGE_STANDARD)
+                .to_string();
+        // The Region the keys of a `SecretsManager` connection are held in: a secret is
+        // identified within one Region, and the one this request was signed for is the Region
+        // the connection itself is created in.
+        let region = state::request_region(ctx.parts());
 
         // "Checks whether you have the required permissions for the action, WITHOUT
         // ACTUALLY MAKING THE REQUEST, and provides an error response. If you have the
@@ -417,6 +418,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(vpn_connection_id) = store.insert_created_vpn_connection(spec) else {
             return Err(crate::scaffolded::Scaffolded::insufficient_free_addresses());
         };
+
+        // "`SecretsManager` (stored in Amazon Web Services Secrets Manager)"
+        // (`PreSharedKeyStorage`): the keys this store just minted move into a secret of the
+        // account, one field per tunnel keyed by that tunnel's outside IP address, and the
+        // connection reports that secret as "the ARN of the Secrets Manager secret storing the
+        // pre-shared key(s) for the VPN connection" (`VpnConnection$PreSharedKeyArn`). The
+        // secret is written FIRST and the keys leave the tunnel options only once it holds
+        // them, so no key is ever in neither place; a store that took no secret leaves the
+        // connection on the `Standard` mode its keys are still in.
+        if pre_shared_key_storage == state::PRE_SHARED_KEY_STORAGE_SECRETS_MANAGER {
+            let keys = store.vpn_tunnel_pre_shared_keys(&vpn_connection_id);
+            if let Some(secret_arn) = state::store_tunnel_keys_in_secret(
+                &*self.engine,
+                &region,
+                &vpn_connection_id,
+                &keys,
+            ) {
+                for outside_ip_address in keys.keys() {
+                    store.put_vpn_tunnel_reported_pre_shared_key(
+                        &vpn_connection_id,
+                        outside_ip_address,
+                        None,
+                    );
+                }
+                store.set_vpn_connection_pre_shared_key_arn(
+                    &vpn_connection_id,
+                    Some(secret_arn),
+                );
+            }
+        }
 
         // The answer is the record as it was stored, so `CreateVpnConnection` and
         // `DescribeVpnConnections` cannot drift apart.

@@ -163,9 +163,11 @@ fn emulator() -> MultiServiceRouter {
                 }],
             },
         );
-        store
-            .resource_policies
-            .insert(format!("{ENTITY_TYPE}/{ENTITY_ID}"), POLICY.to_string());
+        store.store_resource_policy(
+            format!("{ENTITY_TYPE}/{ENTITY_ID}"),
+            POLICY.to_string(),
+            std::time::SystemTime::now(),
+        );
     }
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);

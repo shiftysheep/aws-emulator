@@ -2,6 +2,12 @@
 
 //! What a TAG a request names has to satisfy — and what it does not.
 //!
+//! `UntagResourceRequest$tagKeys` carries the sibling `TagKeyList` (`len 0..50` over a member
+//! targeting the same `String128`), of which Device Advisor decides a request by the KEY's own
+//! bounds alone: it serves an untag naming MORE keys than that list's published maximum
+//! ([`tag_keys_violation`]), because removing keys cannot grow the resource past the quota
+//! below.
+//!
 //! `CreateSuiteDefinitionRequest$tags` and `TagResourceRequest$tags` both carry a `TagMap`
 //! whose key targets `String128` (`len 1..128`) and whose value targets `String256`
 //! (`len 1..256`), with the map itself `len 0..50`
@@ -30,7 +36,7 @@
 use std::collections::BTreeMap;
 
 use ::service_common::validation_message::{
-    collection_clause, envelope_over, map_key_clause_quoting, requirement,
+    collection_clause, element_set_requirement, envelope_over, map_key_clause_quoting, requirement,
 };
 use ::smithy_server_runtime::ViolationKind;
 
@@ -110,6 +116,52 @@ pub fn tag_violation(member: &str, tags: &BTreeMap<String, String>) -> Option<St
     }
 
     envelope_over(&clauses).map(super::bounded_message)
+}
+
+/// The member an untag reports the keys it removes under: `UntagResource` binds the list to
+/// `tagKeys`.
+pub const TAG_KEYS_MEMBER: &str = "tagKeys";
+
+/// The refusal the key list `keys` earns, or `None` when every key of it satisfies what this
+/// service holds a tag key to.
+///
+/// `member` is the member the operation reports its list under ([`TAG_KEYS_MEMBER`]). Of the
+/// bounds `TagKeyList` publishes (`len 0..50` over a member targeting `String128`,
+/// `len 1..128`) Device Advisor decides a request by the KEY's bounds alone: a key outside the
+/// length its own shape admits is refused, while HOW MANY keys the request names is not
+/// bounded — removal cannot grow the resource past its tag quota, so a request naming more
+/// keys than the list's published maximum is served and removes every key it names. That is
+/// recorded behaviour, and it is why the member carries `skip_validation` in
+/// `crate::ops::types::untag_resource_types`.
+///
+/// The clause is the grouped one the boundary walk would have stated for an element
+/// constraint: the list quoted at the member, followed by the whole set a key has to satisfy
+/// ([`::service_common::validation_message::element_set_requirement`]), so a refusal made here
+/// reads exactly like one the request boundary would have made. Only the first
+/// [`MAX_STATED_ENTRIES`] keys are quoted, so one request cannot size the message answering
+/// it. Every length is counted in CHARACTERS, as a `@length` is everywhere in this emulator.
+pub fn tag_keys_violation(member: &str, keys: &[String]) -> Option<String> {
+    let characters = |value: &str| i64::try_from(value.chars().count()).unwrap_or(i64::MAX);
+    let outside = |key: &String| {
+        !(MIN_TAG_KEY_LENGTH..=MAX_TAG_KEY_LENGTH).contains(&characters(key))
+    };
+    if !keys.iter().any(outside) {
+        return None;
+    }
+    let stated: Vec<&str> = keys
+        .iter()
+        .take(MAX_STATED_ENTRIES)
+        .map(String::as_str)
+        .collect();
+    let clause = collection_clause(
+        member,
+        Some(&::service_common::validation::rendered_list(&stated)),
+        &element_set_requirement(&[
+            requirement(ViolationKind::MaxLength(MAX_TAG_KEY_LENGTH)),
+            requirement(ViolationKind::MinLength(MIN_TAG_KEY_LENGTH)),
+        ]),
+    );
+    envelope_over(&[clause]).map(super::bounded_message)
 }
 
 /// The sentence a tag set past the per-resource tag quota is refused with.
@@ -213,6 +265,83 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// RULE: a tag KEY LIST is judged by the key's own length bounds and not by how many keys
+    /// it names — over lists at the published maximum, one past it and far past it, and over
+    /// keys at both bounds and one past each.
+    #[test]
+    fn a_key_list_is_judged_by_the_key_and_not_by_how_many_keys_it_names() {
+        let max_key = usize::try_from(MAX_TAG_KEY_LENGTH).expect("the bound is a usable length");
+        let many = |count: usize| -> Vec<String> {
+            (0..count).map(|index| format!("key-{index}")).collect()
+        };
+        // (case, the keys, whether the list is refused)
+        let rows: Vec<(String, Vec<String>, bool)> = vec![
+            ("no keys at all".to_string(), Vec::new(), false),
+            ("one key".to_string(), many(1), false),
+            (
+                format!(
+                    "{} keys, the maximum the list publishes",
+                    super::super::MAX_TAGS_PER_RESOURCE
+                ),
+                many(super::super::MAX_TAGS_PER_RESOURCE),
+                false,
+            ),
+            (
+                "one key past the list's published maximum".to_string(),
+                many(super::super::MAX_TAGS_PER_RESOURCE + 1),
+                false,
+            ),
+            (
+                "far past the list's published maximum".to_string(),
+                many(super::super::MAX_TAGS_PER_RESOURCE * 10),
+                false,
+            ),
+            ("a key at the maximum length".to_string(), vec!["k".repeat(max_key)], false),
+            (
+                "a key one past the maximum length".to_string(),
+                vec!["k".repeat(max_key + 1)],
+                true,
+            ),
+            ("an empty key".to_string(), vec![String::new()], true),
+            (
+                "an over-long key beside keys the shape admits".to_string(),
+                vec!["env".to_string(), "k".repeat(max_key + 1)],
+                true,
+            ),
+        ];
+
+        for (case, keys, refused) in rows {
+            let violation = tag_keys_violation(TAG_KEYS_MEMBER, &keys);
+            if !refused {
+                assert!(
+                    violation.is_none(),
+                    "case {case:?}: expected the list to be served, got {violation:?}"
+                );
+                continue;
+            }
+            let message = violation
+                .unwrap_or_else(|| panic!("case {case:?}: expected the list to be refused"));
+            assert!(
+                message.contains(
+                    "at 'tagKeys' failed to satisfy constraint: Member must satisfy constraint: \
+                     [Member must have length less than or equal to 128, Member must have length \
+                     greater than or equal to 1]"
+                ),
+                "case {case:?}: the refusal must state the whole set a key has to satisfy, got \
+                 {message:?}"
+            );
+            assert!(
+                message.starts_with("1 validation error detected: "),
+                "case {case:?}: one fault is one counted finding, got {message:?}"
+            );
+            assert!(
+                message.chars().count() <= super::super::MAX_MESSAGE_LENGTH,
+                "case {case:?}: a refusal must fit the member it travels in, got {} characters",
+                message.chars().count()
+            );
         }
     }
 

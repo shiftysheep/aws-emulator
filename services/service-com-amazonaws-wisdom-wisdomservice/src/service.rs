@@ -75,9 +75,9 @@ use std::sync::Arc;
 /// the table of operations served behind it.
 pub mod body_door;
 
-/// The layer that decides WHO is calling a content path before anything reads what the
-/// call says.
-pub mod content_route;
+/// The layer that decides WHO is calling a route addressing a resource inside another,
+/// before anything reads what the call says.
+pub mod nested_route;
 
 /// What the TAGS a request carries have to satisfy, and how the resource-tagging layer in
 /// front of this endpoint states a refusal of one whose value is past its bound.
@@ -561,6 +561,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         let path = request_path(req.uri());
         if plane_refusal::serves(path) {
             return Some(&self.content_plane);
+        }
+        // The front door authorizes the call against the resource its path names before
+        // anything behind it reads the call: a route addressing a resource INSIDE another,
+        // whose path carries a segment that is no identifier of this service, names no
+        // resource to authorize and is refused here. See [`nested_route`].
+        if let Some(refusal) = nested_route::refusal(path) {
+            return Some(refusal);
         }
         // Every other request is the operation its own routing key names, served behind the
         // layer that validates the request's BODY ([`body_door`]) — NOT a re-route: the key

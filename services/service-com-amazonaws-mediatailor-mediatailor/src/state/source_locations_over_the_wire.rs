@@ -43,6 +43,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ops::types::ACCESS_TYPE_VALUES;
+use crate::state::SourceKind;
 
 /// The Region this suite signs for, so the ARNs it builds are the ones the
 /// request's SigV4 credential scope names.
@@ -80,11 +81,10 @@ const MIN_MAX_RESULTS: i64 = 1;
 const MAX_MAX_RESULTS: i64 = 100;
 
 /// The sentence a source-location route answers a name the account holds no
-/// source location under with: fixed text around the `SourceLocationName` the
-/// request addressed, the form this service words a miss of a named resource in.
-fn expected_not_found_message(name: &str) -> String {
-    format!("SourceLocation {name} not found")
-}
+/// source location under with: a fixed sentence that names NO identifier, the
+/// form this service words a miss of a source location in — the name the caller
+/// addressed is the name it sent, so the refusal does not repeat it.
+const EXPECTED_NOT_FOUND_MESSAGE: &str = "The specified source-location doesn't exist.";
 
 /// One dispatched request's answer.
 struct Reply {
@@ -824,8 +824,8 @@ async fn delete_removes_the_source_location_and_is_idempotent() {
         );
         assert_eq!(
             described.message(),
-            expected_not_found_message(&row.name),
-            "case {:?}: expected the miss to name the source location the request addressed, \
+            EXPECTED_NOT_FOUND_MESSAGE,
+            "case {:?}: expected the miss stated in the source-location sentence, \
              got {:?}",
             row.case,
             described.message()
@@ -904,8 +904,8 @@ async fn a_name_the_account_holds_no_source_location_under_is_refused_by_the_rea
         );
         assert_eq!(
             described.message(),
-            expected_not_found_message(name),
-            "case {name:?}: expected the miss to name the source location the request addressed, \
+            EXPECTED_NOT_FOUND_MESSAGE,
+            "case {name:?}: expected the miss stated in the source-location sentence, \
              got {:?}",
             described.message()
         );
@@ -956,12 +956,18 @@ fn package_configurations() -> Vec<(&'static str, Value)> {
 
 /// The sentence a source route answers a pair of names the account holds no
 /// source of that kind under with: the service's own fixed text around the
-/// source location the request addressed and the shape name of the kind.
+/// source location the request addressed and the shape name of the kind, with
+/// the separator that kind's recorded sentence puts after `SourceLocation`
+/// ([`SourceKind::source_location_separator`], read from the kind the shape name
+/// names so the statements of this sentence cannot drift).
 fn expected_source_not_found_message(shape: &str, source_location: &str) -> String {
+    let separator = SourceKind::from_shape_name(shape)
+        .unwrap_or_else(|| panic!("the suite names a source kind the service holds, got {shape:?}"))
+        .source_location_separator();
     format!(
         "Your request can't be completed because the specified {shape} does not exist for \
-         SourceLocation: {source_location}. Create a {shape} with this name or correct the name \
-         in your request and try again."
+         SourceLocation{separator} {source_location}. Create a {shape} with this name or correct \
+         the name and resubmit your request."
     )
 }
 
@@ -1142,7 +1148,7 @@ async fn an_update_the_service_cannot_store_is_refused_and_changes_nothing() {
         (
             NOT_FOUND_STATUS,
             NOT_FOUND_CODE,
-            expected_not_found_message("absent")
+            EXPECTED_NOT_FOUND_MESSAGE.to_string()
         ),
         "expected an update of an absent source location to be refused as not found, got {} {:?}",
         missing.status,
@@ -1448,7 +1454,7 @@ async fn a_source_addressed_through_a_source_location_the_account_does_not_hold_
             (
                 NOT_FOUND_STATUS,
                 NOT_FOUND_CODE,
-                expected_not_found_message("no-such-location")
+                EXPECTED_NOT_FOUND_MESSAGE.to_string()
             ),
             "case {kind:?}: expected the create to be refused as not found, got {} {:?}",
             refused.status,

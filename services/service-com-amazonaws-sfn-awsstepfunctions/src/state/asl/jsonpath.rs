@@ -34,7 +34,16 @@ pub(super) fn render_template(
     }
     match node {
         Value::Object(members) => {
-            let mut rendered = Map::with_capacity(members.len());
+            // A member whose value the template RESOLVES is placed after the members it
+            // writes as literals: the service builds the document by writing the
+            // template's own members and then putting each resolved one, which moves it
+            // behind them. Both groups keep the order the template writes them in, and
+            // every member is evaluated in that same order, so a failure is reported for
+            // the first member the template wrote that could not be resolved. A resolved
+            // member whose name a LITERAL member of the same object also writes keeps
+            // that literal's place, because it is the same member being written twice.
+            let mut written = Map::with_capacity(members.len());
+            let mut resolved = Vec::new();
             for (key, value) in members {
                 budget.spend(key.len() + 3)?;
                 match key.strip_suffix(".$") {
@@ -50,17 +59,20 @@ pub(super) fn render_template(
                         })?;
                         let built = template_expression(key, text, input, context)?;
                         budget.spend(measure_payload(&built, UNNAMED_PRODUCER)?)?;
-                        rendered.insert(stripped.to_string(), built);
+                        resolved.push((stripped.to_string(), built));
                     }
                     None => {
-                        rendered.insert(
+                        written.insert(
                             key.clone(),
                             render_template(value, input, context, depth + 1, budget)?,
                         );
                     }
                 }
             }
-            Ok(Value::Object(rendered))
+            for (name, built) in resolved {
+                written.insert(name, built);
+            }
+            Ok(Value::Object(written))
         }
         Value::Array(items) => {
             let mut rendered = Vec::with_capacity(items.len());
@@ -230,6 +242,10 @@ fn unappliable_step(path: &str, input: &Value, context: &Value) -> Option<String
 /// of a value that is not an object or that does not carry it, an index of a value that is
 /// not an array or that the array does not reach.
 ///
+/// Whichever step that is, the document the diagnosis names is the one the path was
+/// APPLIED TO — `root`, whole — rather than the value the traversal had reached when the
+/// step failed ([`unable_to_apply_step`]).
+///
 /// The walk is bounded by the path's own segments ([`MAX_PATH_SEGMENTS`], which
 /// [`reference_segments`] holds every path to) and reads the document without copying any
 /// of it.
@@ -241,11 +257,11 @@ fn conflicted_step(expression: &str, root: &Value) -> Option<String> {
             Segment::Key(key) => match cursor.as_object().and_then(|members| members.get(key)) {
                 // The step applies: the value it named is where the next one is applied.
                 Some(held) => held,
-                None => return Some(unable_to_apply_step(key, cursor)),
+                None => return Some(unable_to_apply_step(key, root)),
             },
             Segment::Index(index) => match cursor.as_array().and_then(|items| items.get(*index)) {
                 Some(held) => held,
-                None => return Some(unable_to_apply_step(&index.to_string(), cursor)),
+                None => return Some(unable_to_apply_step(&index.to_string(), root)),
             },
             // A reference path carries no selector over the members of a value, so none of
             // these is a segment of one ([`reference_segments`], which refuses each).
@@ -1017,7 +1033,7 @@ fn written_literal(value: &Value) -> String {
 pub(super) fn set_at_reference_path(raw: &Value, path: &str, result: Value) -> Result<Value, Failure> {
     let segments = reference_segments(path).map_err(|why| named(RESULT_PATH_ERROR, why))?;
     let mut target = raw.clone();
-    assign(&mut target, &segments, result)
+    assign(&mut target, &segments, result, raw)
         .map_err(|why| named(REFERENCE_PATH_CONFLICT_ERROR, why))?;
     Ok(target)
 }
@@ -1025,8 +1041,9 @@ pub(super) fn set_at_reference_path(raw: &Value, path: &str, result: Value) -> R
 /// Place `result` at `segments` within `target`, creating the objects it names.
 ///
 /// A segment that names no place in the document it is applied to is the conflict the
-/// language reports ([`unable_to_apply_step`]): the step itself, and the document it
-/// could not be applied to.
+/// language reports ([`unable_to_apply_step`]): the step itself, and `applied_to` — the
+/// document the path as a whole was applied to, which the caller holds before anything of
+/// it is walked, rather than the value the descent had reached when the step failed.
 ///
 /// Every segment names ONE place, because a result is placed through a REFERENCE path
 /// ([`set_at_reference_path`]) — the only caller, whose parse refuses a selector over the
@@ -1041,22 +1058,23 @@ pub(super) fn assign(
     target: &mut Value,
     segments: &[Segment],
     result: Value,
+    applied_to: &Value,
 ) -> Result<(), String> {
     let mut cursor = target;
     for segment in segments {
         cursor = match segment {
-            Segment::Wildcard => return Err(unable_to_apply_step(WILDCARD, cursor)),
-            Segment::Descendant => return Err(unable_to_apply_step(DESCENDANT, cursor)),
-            Segment::Filter(_) => return Err(unable_to_apply_step(FILTER, cursor)),
+            Segment::Wildcard => return Err(unable_to_apply_step(WILDCARD, applied_to)),
+            Segment::Descendant => return Err(unable_to_apply_step(DESCENDANT, applied_to)),
+            Segment::Filter(_) => return Err(unable_to_apply_step(FILTER, applied_to)),
             Segment::Key(key) => {
                 if cursor.is_null() {
                     *cursor = Value::Object(Map::new());
                 }
                 if !cursor.is_object() {
-                    return Err(unable_to_apply_step(key, cursor));
+                    return Err(unable_to_apply_step(key, applied_to));
                 }
                 let Some(object) = cursor.as_object_mut() else {
-                    return Err(unable_to_apply_step(key, &Value::Null));
+                    return Err(unable_to_apply_step(key, applied_to));
                 };
                 object.entry(key.clone()).or_insert(Value::Null)
             }
@@ -1066,7 +1084,7 @@ pub(super) fn assign(
                 // array, and one the array does not carry, each name no place in it.
                 let conflicted = match cursor.as_array() {
                     Some(items) if *index < items.len() => None,
-                    _ => Some(unable_to_apply_step(&index.to_string(), cursor)),
+                    _ => Some(unable_to_apply_step(&index.to_string(), applied_to)),
                 };
                 if let Some(conflict) = conflicted {
                     return Err(conflict);
@@ -1075,7 +1093,7 @@ pub(super) fn assign(
                     .as_array_mut()
                     .and_then(|items| items.get_mut(*index))
                 else {
-                    return Err(unable_to_apply_step(&index.to_string(), &Value::Null));
+                    return Err(unable_to_apply_step(&index.to_string(), applied_to));
                 };
                 slot
             }
@@ -1092,6 +1110,13 @@ pub(super) fn assign(
 /// It is what a `ResultPath` the state's result cannot be placed through reports
 /// ([`REFERENCE_PATH_CONFLICT_ERROR`]): a member of a value that is not an object, an
 /// index of a value that is not an array.
+///
+/// `applied_to` is the WHOLE document the path expression was applied to — the state's
+/// input for the paths read out of it, the document a result is placed into for a
+/// `ResultPath` — and never the sub-document the descent had narrowed to when the step
+/// failed: what the diagnosis is for is telling the author which document lacked the
+/// step, so a path that is legal against the document's own shape must not be shown as
+/// having been applied to a value nested inside it.
 fn unable_to_apply_step(step: &str, applied_to: &Value) -> String {
     format!(
         "Unable to apply step \"{step}\" to input {}",
@@ -1295,7 +1320,7 @@ pub(super) fn compare(
         let (Some(left), Some(right)) = (value.as_str(), operand.as_str()) else {
             return Ok(false);
         };
-        return Ok(comparison.holds_for(left.cmp(right)));
+        return Ok(comparison.holds_for(utf16_order(left, right)));
     }
     if let Some(comparison) = family.strip_prefix("Numeric") {
         let comparison = Comparison::named(comparison).ok_or_else(undefined)?;
@@ -1357,6 +1382,24 @@ fn unreadable_operand(family: &str, operand: &Value, path: &str) -> Option<Strin
         return Some(invalid_comparator_value_at_path(path));
     }
     None
+}
+
+/// How this service ORDERS two strings: by UTF-16 CODE UNIT, which is the collation the
+/// `String*` comparators of a `Choice` rule decide on.
+///
+/// A string is ordered by the units of its UTF-16 encoding rather than by the scalar
+/// values of its characters, and the two orders DISAGREE: a character outside the basic
+/// multilingual plane is encoded as a surrogate pair, whose leading unit sits in the
+/// surrogate block (`U+D800`..`U+DFFF`) and therefore below every scalar above it, so
+/// such a character sorts BELOW a character of a higher scalar value that the encoding
+/// writes as one unit. Ordering by scalar value would invert the comparison for every
+/// supplementary-plane operand, and a `Choice` would take a branch the definition does
+/// not dictate.
+///
+/// The encoding is read off the maintained one ([`str::encode_utf16`]) and compared unit
+/// by unit, so nothing here decodes or re-encodes text of its own.
+pub(super) fn utf16_order(left: &str, right: &str) -> std::cmp::Ordering {
+    left.encode_utf16().cmp(right.encode_utf16())
 }
 
 /// One of the five comparisons ASL's `String*`, `Numeric*` and `Timestamp*` comparator

@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListAIAgents
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListAIAgents`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListAIAgents::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the AI agents the assistant its route names holds, in ascending `aiAgentId`
+//! order, one page at a time: `@readonly`, so it answers out of the stored agent records and
+//! writes nothing. Both origins are in that collection — the agents the SERVICE provisions
+//! with the assistant and the ones a caller created — and `origin` selects between them. An
+//! assistant this account does not hold is the modelled `ResourceNotFoundException`
+//! (HTTP 404) rather than an empty page, and a `nextToken` this listing cannot resume names
+//! no position and is refused.
 //!
 //! ## Shape of an operation
 //!
@@ -86,6 +85,24 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The modelled `ResourceNotFoundException` (HTTP 404), naming the resource the request
+/// addressed — the member the model provides for exactly that.
+fn not_found(message: &str, resource_name: &str) -> ListAIAgentsError {
+    ListAIAgentsErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message.to_string()),
+        resource_name: Some(resource_name.to_string()),
+    })
+    .into()
+}
+
+/// The modelled `ValidationException` (HTTP 400).
+fn validation(message: &str) -> ListAIAgentsError {
+    ListAIAgentsErrorModeled::ValidationException(ValidationException {
+        message: Some(message.to_string()),
+    })
+    .into()
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -158,18 +175,85 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListAIAgents` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListAIAgentsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListAIAgents"))
+        // `ListAIAgents` is `@readonly`: it reports the stored records and writes nothing,
+        // so a read cannot change what a later caller sees.
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            // Unreachable in this emulator: the router builds one `InMemoryEngine` and
+            // hands it to every service.
+            crate::scaffolded::Scaffolded::not_implemented("ListAIAgents")
+        })?;
+        let store = state.lock();
+
+        // The listing is of ONE assistant, so the parent is resolved first: an assistant
+        // this account does not hold is not found rather than an empty page.
+        let Some(assistant) = store.assistant(&input.assistant_id) else {
+            return Err(not_found(
+                crate::state::MESSAGE_ASSISTANT_NOT_FOUND,
+                &input.assistant_id,
+            ));
+        };
+        let assistant_id = assistant.assistant_id.clone();
+
+        // A token this service did not mint, or one it minted for another sequence — any
+        // other listing, or this listing of another assistant — names no position in THIS
+        // listing, so it is refused rather than silently read as "from the beginning". The
+        // `origin` selection is not part of the sequence: it selects from the same
+        // `aiAgentId` ordering the cursor names a position in rather than reordering it.
+        let sequence = crate::state::cursor_sequence(&[Self::NAME, &assistant_id]);
+        let start_at = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(
+                crate::state::decode_cursor_in(&sequence, token)
+                    .ok_or_else(|| validation(crate::state::MESSAGE_NEXT_TOKEN_INVALID))?,
+            ),
+        };
+
+        // `maxResults` is modelled `range 1..100`, so the boundary validator refuses
+        // anything outside it before this handler runs. Refuse explicitly rather than
+        // defaulting, so a value this service cannot page with is never read as "the whole
+        // page".
+        let page_size = match input.max_results {
+            None => crate::state::DEFAULT_MAX_RESULTS,
+            Some(max) => usize::try_from(max)
+                .ok()
+                .filter(|size| *size > 0)
+                .ok_or_else(|| validation("maxResults: must be between 1 and 100."))?,
+        };
+
+        // The agents are held in ascending `aiAgentId` order, a continuation resumes at the
+        // first one at or after the cursor — an agent deleted between two pages cannot
+        // invalidate a token already handed out — and `origin` selects by the agent's own
+        // origin: "SYSTEM for a default AI Agent created by Q in Connect or CUSTOMER for an
+        // AI Agent created by calling AI Agent creation APIs". What is listed is the WORKING
+        // COPY of each agent, so a summary carries the agent's own ARN with no version
+        // qualifier: a listing addresses no version.
+        let agents = assistant.ai_agents_ordered();
+        let mut remaining = agents
+            .into_iter()
+            .filter(|agent| {
+                start_at
+                    .as_ref()
+                    .is_none_or(|from| &agent.ai_agent_id >= from)
+            })
+            .filter(|agent| {
+                input
+                    .origin
+                    .as_deref()
+                    .is_none_or(|origin| agent.origin == origin)
+            });
+        let ai_agent_summaries: Vec<AIAgentSummary> = remaining
+            .by_ref()
+            .take(page_size)
+            .map(crate::state::AiAgent::to_ai_agent_summary)
+            .collect();
+        let next_token = remaining
+            .next()
+            .map(|agent| crate::state::encode_cursor_in(&sequence, &agent.ai_agent_id));
+
+        Ok(ListAIAgentsOutput {
+            ai_agent_summaries,
+            next_token,
+        })
     }
 }

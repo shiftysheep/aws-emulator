@@ -177,8 +177,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            LAUNCH_TEMPLATE_TAGGABLE_RESOURCE, LaunchTemplateSpec, MAX_CLIENT_TOKEN_CHARS,
-            MAX_LAUNCH_TEMPLATES, MAX_STORED_BYTES, MAX_TAGS_PER_RESOURCE, MAX_USER_DATA_BYTES,
+            LAUNCH_TEMPLATE_TAGGABLE_RESOURCE, LaunchTemplateSpec,
+            MAX_LAUNCH_TEMPLATE_CLIENT_TOKEN_CHARS,
+            MAX_LAUNCH_TEMPLATES, MAX_STORED_BYTES, MAX_TAGS_PER_RESOURCE,
             tag_limit_exceeded_message,
             invalid_launch_template_name_malformed, launch_template_limit_exceeded,
             launch_template_name_already_exists, launch_template_name_is_well_formed,
@@ -205,11 +206,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // Documented on `ClientToken`: "Constraint: Maximum 128 ASCII characters." The
         // model declares no `@length`, and the token is retained as a key of the
-        // idempotency map, so the handler is the only place the bound can exist.
+        // idempotency map, so the handler is the only place the bound can exist — and this
+        // member publishes a longer one than the rest of this API's tokens carry
+        // ([`crate::state::MAX_CLIENT_TOKEN_CHARS`]).
         if let Some(token) = input.client_token.as_deref() {
-            if token.chars().count() > MAX_CLIENT_TOKEN_CHARS || !token.is_ascii() {
+            if token.chars().count() > MAX_LAUNCH_TEMPLATE_CLIENT_TOKEN_CHARS || !token.is_ascii() {
                 return Err(Scaffolded::invalid_parameter_value(format!(
-                    "ClientToken accepts at most {MAX_CLIENT_TOKEN_CHARS} ASCII characters"
+                    "ClientToken accepts at most {MAX_LAUNCH_TEMPLATE_CLIENT_TOKEN_CHARS} ASCII \
+                     characters"
                 )));
             }
         }
@@ -265,18 +269,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // [`crate::state::specified_launch_template_data`] for the one a later version
         // inherits).
         let specified = input.launch_template_data.clone();
-        // AWS documents a 16 KB limit on instance user data, and this is the user data
-        // every instance launched from the template will get. The model declares no
-        // `@length` on it, and the template retains it, so it is bounded here.
-        if specified
-            .user_data
-            .as_ref()
-            .is_some_and(|user_data| user_data.len() > MAX_USER_DATA_BYTES)
-        {
-            return Err(Scaffolded::invalid_parameter_value(format!(
-                "User data accepts at most {MAX_USER_DATA_BYTES} bytes"
-            )));
-        }
+        // The user data this template carries, held to the one screen every member that
+        // carries a launch's user data is read through
+        // ([`crate::state::refuse_unusable_user_data`]): the documented 16 KB ceiling, and the
+        // base64 form "you must provide base64-encoded text"
+        // (`RequestLaunchTemplateData$UserData`) states — so a template cannot store text a
+        // launch from it could never decode.
+        crate::state::refuse_unusable_user_data(specified.user_data.as_deref())?;
 
         // WHAT THE QUEUE COUNTS THIS TEMPLATE'S INTERFACES ASK FOR ARE, screened before anything is
         // stored: an ENA queue count is a power of two, so a value that is no queue set at all

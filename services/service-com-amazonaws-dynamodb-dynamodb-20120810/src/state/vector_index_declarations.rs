@@ -14,8 +14,9 @@
 //!   schema partitions and filters by that attribute's VALUE, so its type has to be
 //!   declared — and the whole sentence is fixed, naming neither the index nor the
 //!   attribute, because what is wrong is that one ELEMENT of the schema has no definition;
-//! * a `SearchSchema` claiming the partitioning role more often than one index admits
-//!   ([`check_search_schema_partition_keys`]). The sentence is the constraint clause over
+//! * a `SearchSchema` claiming either of its two roles more often than one index admits —
+//!   the partitioning role ([`check_search_schema_partition_keys`]) and the inline-filter
+//!   one ([`check_search_schema_inline_filters`]). The sentence is the constraint clause over
 //!   the `SearchSchema` member itself, echoing how many elements claimed the role and the
 //!   count that role is held to, because what is wrong is the COUNT of one member's
 //!   elements rather than any one of them;
@@ -34,8 +35,9 @@
 //! them `crate::state::…`.
 
 use super::{
-    RequestError, VectorIndex, INVALID_PARAMETER_CLAUSE, MAX_VECTOR_INDEXES,
-    MAX_VECTOR_SEARCH_SCHEMA_PARTITION_KEYS, SEARCH_SCHEMA_PARTITION_KEY,
+    RequestError, SearchSchemaElement, VectorIndex, INVALID_PARAMETER_CLAUSE, MAX_VECTOR_INDEXES,
+    MAX_VECTOR_SEARCH_SCHEMA_INLINE_FILTERS, MAX_VECTOR_SEARCH_SCHEMA_PARTITION_KEYS,
+    SEARCH_SCHEMA_INLINE_FILTER, SEARCH_SCHEMA_PARTITION_KEY,
 };
 
 /// AWS's text for a table that would carry more vector indexes than one may:
@@ -117,6 +119,44 @@ pub fn check_search_schema_partition_keys(declared: usize) -> Result<(), Request
         )));
     }
     Ok(())
+}
+
+/// Hold one vector index's search schema to the INLINE FILTERS it may declare.
+///
+/// "INLINE_FILTER - An attribute projected into the vector index for filtering at the
+/// storage layer during search" (`SearchSchemaElement$SearchSchemaElementType`): the
+/// service admits [`MAX_VECTOR_SEARCH_SCHEMA_INLINE_FILTERS`] of them per index, and a
+/// schema declaring more is refused over the `SearchSchema` member it was declared in, in
+/// the same sentence a schema claiming the partitioning role too often earns
+/// ([`search_schema_role_count_message`]) — what is wrong is how many elements claimed the
+/// role, not any one of them.
+///
+/// `declared` is how many of the schema's elements claimed the role, so one rule answers
+/// every surface a vector index is declared through.
+pub fn check_search_schema_inline_filters(declared: usize) -> Result<(), RequestError> {
+    if declared > MAX_VECTOR_SEARCH_SCHEMA_INLINE_FILTERS {
+        return Err(RequestError::Validation(search_schema_role_count_message(
+            SEARCH_SCHEMA_INLINE_FILTER,
+            declared,
+            MAX_VECTOR_SEARCH_SCHEMA_INLINE_FILTERS,
+        )));
+    }
+    Ok(())
+}
+
+/// How many elements of a declared search schema claim each role: the partitioning ones,
+/// and the inline filters, which is every other element — `SearchSchemaElementType` has
+/// exactly those two values, and a request naming any other is refused for the member's own
+/// enum before a handler reads it.
+///
+/// The one reading of a declared schema's roles, so every surface that holds a declaration
+/// to the two counts above counts them alike.
+pub fn search_schema_role_counts(elements: &[SearchSchemaElement]) -> (usize, usize) {
+    let partition_keys = elements
+        .iter()
+        .filter(|element| element.search_schema_element_type == SEARCH_SCHEMA_PARTITION_KEY)
+        .count();
+    (partition_keys, elements.len().saturating_sub(partition_keys))
 }
 
 /// AWS's text for two vector indexes that disagree about one vector attribute's

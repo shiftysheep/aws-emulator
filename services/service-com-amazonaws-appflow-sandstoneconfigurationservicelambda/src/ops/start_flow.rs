@@ -295,17 +295,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let run_execution_id = execution_id.clone();
         ::tokio::spawn(async move {
             let outcome = match plan {
-                Some(plan) => Some(
-                    crate::state::perform_run(
-                        &*engine,
-                        &callback,
-                        &region,
-                        &plan,
-                        &run_execution_id,
-                        now,
-                    )
-                    .await,
-                ),
+                Some(plan) => {
+                    // The work is carried out in a task of its OWN, so that the outcome below is
+                    // attached however that work ends: a run whose work panicked, and one that
+                    // did not come to an outcome inside the allowance a whole run is given
+                    // (`crate::state::RUN_ATTEMPT_BUDGET`), still reaches a terminal status
+                    // carrying what happened instead of standing in progress for ever — which is
+                    // a run no client can tell from one still going.
+                    let work_execution_id = run_execution_id.clone();
+                    let work = ::tokio::spawn(async move {
+                        crate::state::perform_run(
+                            &*engine,
+                            &callback,
+                            &region,
+                            &plan,
+                            &work_execution_id,
+                            now,
+                        )
+                        .await
+                    });
+                    match ::tokio::time::timeout(crate::state::RUN_ATTEMPT_BUDGET, work).await {
+                        Ok(Ok(outcome)) => Some(outcome),
+                        Ok(Err(_)) | Err(_) => Some(crate::state::run_not_carried_through()),
+                    }
+                }
                 None => None,
             };
             // The OUTCOME, under the guard: from here the clock owes the run its terminal

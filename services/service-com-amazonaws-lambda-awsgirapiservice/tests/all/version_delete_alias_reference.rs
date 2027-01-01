@@ -96,19 +96,44 @@ async fn listed_versions(router: &MultiServiceRouter, function: &str) -> Vec<Str
         .unwrap_or_default()
 }
 
-/// `PublishVersion` on `function`, stating `description`.
-async fn publish_version(
-    router: &MultiServiceRouter,
-    function: &str,
-    description: &str,
-) -> Answer {
+/// `PublishVersion` on `function`, with nothing changed about the function since its last
+/// version: "Lambda doesn't publish a version if the function's configuration and code haven't
+/// changed since the last version", and a description the REQUEST states is not such a change.
+async fn publish_version(router: &MultiServiceRouter, function: &str) -> Answer {
     call(
         router,
         "POST",
         &format!("{FUNCTIONS_URI}/{function}/versions"),
-        &json!({ "Description": description }),
+        &Value::Null,
     )
     .await
+}
+
+/// `UpdateFunctionConfiguration` describing `function` as `description`, and then
+/// `PublishVersion`: the change is what gives the publish a snapshot of its own to freeze.
+async fn publish_changed_version(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    function: &str,
+    description: &str,
+) -> Answer {
+    crate::function_lifecycle::make_update_due(engine);
+    let described = call(
+        router,
+        "PUT",
+        &format!("{FUNCTIONS_URI}/{function}/configuration"),
+        &json!({ "Description": description }),
+    )
+    .await;
+    assert_eq!(
+        described.status,
+        200,
+        "describing {function:?} as {description:?} must succeed, got {} {}",
+        described.status,
+        described.text()
+    );
+    crate::function_lifecycle::make_update_due(engine);
+    publish_version(router, function).await
 }
 
 /// One alias of the function under test: the name, the version it invokes, and the
@@ -291,7 +316,7 @@ async fn a_version_an_alias_reaches_is_not_deleted() {
         let label = case.name;
         let engine = Arc::new(engine::InMemoryEngine::new());
         let router = router_on(&engine);
-        create_function(&router, case.function, case.versions).await;
+        create_function(&router, &engine, case.function, case.versions).await;
         create_case_aliases(&router, case).await;
 
         let reference = (case.reference)(case.function);
@@ -390,7 +415,7 @@ async fn a_refused_delete_leaves_the_version_counter_where_it_was() {
     // One published version, which an alias then pins. `create_function` publishes it
     // with the description this suite re-states below, so the configuration has not
     // changed since.
-    create_function(&router, "dfa-counter", 1).await;
+    create_function(&router, &engine, "dfa-counter", 1).await;
     let created = create_alias(
         &router,
         "dfa-counter",
@@ -418,7 +443,7 @@ async fn a_refused_delete_leaves_the_version_counter_where_it_was() {
     // changed since the last version": version 1 is still there and still holds this
     // configuration, so the next publish re-reports it rather than minting a number past
     // the version the refused delete did not take.
-    let republished = publish_version(&router, "dfa-counter", "version 1").await;
+    let republished = publish_version(&router, "dfa-counter").await;
     assert_eq!(
         republished.status,
         201,
@@ -448,7 +473,7 @@ async fn a_refused_delete_leaves_the_version_counter_where_it_was() {
 
     // A change to the configuration gets its own number, and numbers are never reused: a
     // second version, deletable once no alias reaches it.
-    let second = publish_version(&router, "dfa-counter", "version 2").await;
+    let second = publish_changed_version(&router, &engine, "dfa-counter", "version 2").await;
     assert_eq!(
         second.string("Version").as_deref(),
         Some("2"),
@@ -463,7 +488,7 @@ async fn a_refused_delete_leaves_the_version_counter_where_it_was() {
         deleted.status,
         deleted.text()
     );
-    let third = publish_version(&router, "dfa-counter", "version 3").await;
+    let third = publish_changed_version(&router, &engine, "dfa-counter", "version 3").await;
     assert_eq!(
         third.string("Version").as_deref(),
         Some("3"),
@@ -476,7 +501,7 @@ async fn a_refused_delete_leaves_the_version_counter_where_it_was() {
 async fn the_version_is_deletable_once_no_alias_reaches_it() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
-    create_function(&router, "dfa-release", 2).await;
+    create_function(&router, &engine, "dfa-release", 2).await;
     for (alias, body) in [
         ("pinned", json!({ "Name": "pinned", "FunctionVersion": "1" })),
         (
@@ -560,7 +585,7 @@ async fn the_version_is_deletable_once_no_alias_reaches_it() {
 async fn deleting_the_whole_function_takes_its_aliased_versions_with_it() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
-    create_function(&router, "dfa-whole", 2).await;
+    create_function(&router, &engine, "dfa-whole", 2).await;
     for alias in ["blue", "green"] {
         let created = create_alias(
             &router,

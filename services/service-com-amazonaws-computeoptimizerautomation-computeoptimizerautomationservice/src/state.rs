@@ -2241,9 +2241,11 @@ pub struct StoredEvent {
     pub created_timestamp: ::aws_smithy_types::DateTime,
     pub completed_timestamp: Option<::aws_smithy_types::DateTime>,
     pub estimated_monthly_savings: Option<EstimatedMonthlySavings>,
-    /// The steps this event's automation performs, in the order it performs
-    /// them (see [`steps_for_started_event`]). Stored WITH the event because a
-    /// step is only ever reached through its event.
+    /// Every step of this event, in the order it performed them: the steps of
+    /// the run that started it (see [`steps_for_started_event`]) and then the
+    /// steps of each later run of the same event, which appends its own to this
+    /// sequence (see [`StoredEvent::begin_rollback`]). Stored WITH the event
+    /// because a step is only ever reached through its event.
     pub steps: Vec<StoredStep>,
     /// The status transition the clock owes this event, or `None` when it owes
     /// none (it is already terminal).

@@ -1832,6 +1832,17 @@ impl Provisioner {
             Self::MemoryDbGroup(group) => {
                 describe_memorydb_group(ctx, region, group, physical_resource_id).await
             }
+            // Amazon MemoryDB's own read of the user or the ACL, by the name it was created
+            // under. Boxed for the reason the other heavy arms of this match are.
+            Self::MemoryDbAccess(access) => {
+                Box::pin(describe_memorydb_access(
+                    ctx,
+                    region,
+                    access,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // Amazon Connect Customer Profiles' own read of the domain, by the name it was
             // created under.
             Self::CustomerProfilesDomain => {
@@ -2124,6 +2135,18 @@ impl Provisioner {
                 ))
                 .await
             }
+            // Amazon Comprehend's own `DescribeDocumentClassifier` of the classifier this
+            // physical id names, which reports the configuration the model was trained from.
+            // Boxed, as the arms that reach a service through another of this emulator's own
+            // are.
+            Self::ComprehendDocumentClassifier => {
+                Box::pin(describe_comprehend_document_classifier(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // AWS Glue DataBrew's own `Describe…` of ONE resource, by the name it was created
             // under — its own read of the kind the declaration is. Boxed, as the arms that reach
             // a service through another of this emulator's own are.
@@ -2142,6 +2165,19 @@ impl Provisioner {
             // emulator's own are.
             Self::ResourceExplorer(kind) => {
                 Box::pin(describe_resource_explorer_resource(
+                    ctx,
+                    region,
+                    kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            // AWS License Manager's own read of the resource this physical id names — its
+            // `GetLicenseConfiguration`, `GetLicense` or `GetGrant`, addressed by the ARN that
+            // service minted. Boxed, as the arms that reach a service through another of this
+            // emulator's own are.
+            Self::LicenseManagerResource(kind) => {
+                Box::pin(describe_license_manager_resource(
                     ctx,
                     region,
                     kind,

@@ -1181,14 +1181,27 @@ fn page<T: Clone>(
     Some((values, next))
 }
 
-/// The most tags one export holds.
+/// The most tags one REQUEST carries.
 ///
-/// The modelled `ResourceTagList` is `@length 0..200` (smithy_query shape
-/// `ResourceTagList`), and that list is both what a tagging request submits and what
-/// `ListTagsForResource` reports for an export — so an export holding more than this many
-/// tags could not be reported within its own modelled bound. A request that would take an
-/// export past it is refused with the modelled `ValidationException` instead.
+/// The modelled `ResourceTagList` and `ResourceTagKeyList` are `@length 0..200`
+/// (smithy_query shapes `ResourceTagList`, `ResourceTagKeyList`), and that list is both
+/// what a tagging request submits and what `ListTagsForResource` reports for an export, so
+/// it is the widest a request or a listing of this surface can be. It is NOT how many tags
+/// an export HOLDS, which is the smaller service quota [`MAX_TAGS_PER_RESOURCE`]: a request
+/// past this bound is refused by the boundary validator as a request-shape fault, while one
+/// past that quota is refused by the handler that would have written it.
 pub const MAX_RESOURCE_TAGS: usize = 200;
+
+/// The most tags one export HOLDS.
+///
+/// A service quota rather than a modelled bound: the model states only the per-request list
+/// length above, while Data Exports documents a ceiling of 50 tags per export ("Editing
+/// export tags", <https://docs.aws.amazon.com/cur/latest/userguide/dataexports-edit-export-tags.html>).
+/// The ceiling is on the DISTINCT KEYS the export would be left holding, so a request that
+/// only replaces values at the ceiling adds nothing and is served, and freeing a slot with
+/// `UntagResource` admits the request that was refused a moment before
+/// ([`tags_within_quota`]).
+pub const MAX_TAGS_PER_RESOURCE: usize = 50;
 
 /// The tag-key prefix Amazon Web Services reserves for the tags it generates itself.
 ///
@@ -1304,16 +1317,55 @@ pub fn duplicate_tag_key(key: &str) -> ValidationException {
     )
 }
 
-/// The modelled 400 for a request that would leave an export holding `total` tags, past
-/// [`MAX_RESOURCE_TAGS`].
-pub fn too_many_tags(total: usize) -> ValidationException {
+/// What a request taking a resource past [`MAX_TAGS_PER_RESOURCE`] is refused with.
+///
+/// FIXED text for this error class: the sentence states neither the resource, the keys it
+/// carried, the count it would have reached nor the ceiling itself, so nothing of the
+/// request reaches it and every request over the quota reads the same.
+pub const TOO_MANY_TAGS_MESSAGE: &str =
+    "The request exceeds the maximum number of tags allowed per resource.";
+
+/// The modelled 400 for a request that would leave a resource holding more than
+/// [`MAX_TAGS_PER_RESOURCE`] tags.
+pub fn too_many_tags() -> ValidationException {
     field_validation_failed(
         TAG_LIST_MEMBER,
-        format!(
-            "The request would leave the resource with {total} tags; a resource holds at most {MAX_RESOURCE_TAGS}."
-        ),
-        format!("A resource holds at most {MAX_RESOURCE_TAGS} tags."),
+        TOO_MANY_TAGS_MESSAGE.to_string(),
+        format!("A resource holds at most {MAX_TAGS_PER_RESOURCE} tags."),
     )
+}
+
+/// `Ok(())` when a resource already holding `held` can take `submitted` without passing
+/// [`MAX_TAGS_PER_RESOURCE`], else the modelled refusal of the whole request.
+///
+/// The quota is on the set the call would LEAVE the resource holding, not on the request:
+/// a submitted key the resource already carries takes a new value rather than adding a tag,
+/// so only the keys the request introduces are counted — which is what keeps a replacement
+/// at the ceiling served and makes the previously refused request succeed once
+/// `UntagResource` has freed a slot. One helper, because every operation that writes a tag
+/// set — `CreateExport` seeding one and `TagResource` adding to one — is held to the same
+/// ceiling, and a resource may not be left past it by either road. The refusal is returned
+/// before anything is written, so a request over the quota applies none of its tags.
+pub fn tags_within_quota(
+    held: &BTreeMap<String, String>,
+    submitted: &BTreeMap<String, String>,
+) -> Result<(), ValidationException> {
+    let added = submitted
+        .keys()
+        .filter(|key| !held.contains_key(*key))
+        .count();
+    if held.len() + added > MAX_TAGS_PER_RESOURCE {
+        return Err(too_many_tags());
+    }
+    Ok(())
+}
+
+/// [`tags_within_quota`] for a resource that does not exist yet: a create seeds the whole
+/// set, so every submitted key counts toward the ceiling.
+pub fn created_tags_within_quota(
+    submitted: &BTreeMap<String, String>,
+) -> Result<(), ValidationException> {
+    tags_within_quota(&BTreeMap::new(), submitted)
 }
 
 /// The tags of an export as the modelled list, ordered by key.

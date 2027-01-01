@@ -5,7 +5,7 @@
 //!
 //! `restJson1` carries a failure's error shape in the `x-amzn-errortype` response header —
 //! the header a client of that protocol resolves the shape from — so every failure of this
-//! endpoint names one there, in the bare form that protocol defines
+//! endpoint names one there, in the form the layer that answered names a shape in
 //! ([`super::error_type_header`], which owns the FORM and nothing else), and its body carries
 //! that shape's own modelled members and nothing else ([`super::rest_json_error_body`], which
 //! owns that rule and the layers it is applied at).
@@ -30,9 +30,10 @@
 //!   input parameter is invalid", announced with the fixed sentence that layer states.
 //!
 //! So ONE logical failure — a value of a modelled member the endpoint will not accept — keeps
-//! ONE code, whichever layer of this endpoint notices it first, which is what a client
+//! ONE shape, whichever layer of this endpoint notices it first, which is what a client
 //! branching on the code needs; the layers differ in what they can SAY about the value (the
-//! shared validator names neither the member nor the limit), not in what they are.
+//! shared validator names neither the member nor the limit) and in the FORM they name that
+//! shape in ([`super::error_type_header`]), not in what they are.
 //!
 //! No shape name is written out here: each is its model's, named through
 //! [`super::channel_refusal`] or through the handlers' own modelled errors.

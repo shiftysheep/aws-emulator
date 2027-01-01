@@ -25,7 +25,8 @@ use sha2::{Digest, Sha256};
 /// cannot drift from what pages.
 ///
 /// A change to [`page_size`], [`next_token_key`], [`page_after`] or
-/// [`undecodable_next_token_message`] is a change to every operation named here.
+/// [`undecodable_next_token_message`] is a change to every operation named here, save the
+/// ones [`UNPAGED_OPERATIONS`] names, which serve no page at all.
 pub const PAGINATED_OPERATIONS: [&str; 9] = [
     "GetPlanEvaluationStatus",
     "GetPlanExecution",
@@ -37,6 +38,17 @@ pub const PAGINATED_OPERATIONS: [&str; 9] = [
     "ListRoute53HealthChecksInRegion",
     "ListServiceQuotaWarnings",
 ];
+
+/// The operations of [`PAGINATED_OPERATIONS`] whose modelled pagination is INERT: the
+/// service reports the WHOLE list on every call, hands out no `nextToken` and reads none.
+///
+/// A `@paginated` trait says a list CAN be served a page at a time; whether a service pages
+/// one is the service's own behaviour, and `GetPlanExecution` does not page its step states
+/// — a read of an execution reports every step of the run it pinned, in workflow order,
+/// whatever `maxResults` asks for, so there is no page after it to name and a `nextToken`
+/// names no step to resume after. Written here beside the set it is drawn from, so the
+/// token and page-size rules below are known not to govern it.
+pub const UNPAGED_OPERATIONS: [&str; 1] = ["GetPlanExecution"];
 
 /// The page size a paginated operation of this service serves.
 ///
@@ -139,6 +151,23 @@ fn serialised_key(token: &str) -> Option<String> {
     let key = decoded.get(TOKEN_TAG_BYTES..).filter(|key| !key.is_empty())?;
     let key = std::str::from_utf8(key).ok()?;
     (page_token(key) == token).then(|| key.to_string())
+}
+
+/// The entry a request's `nextToken` names the resume point after, or the REFUSAL every
+/// paginated operation of this service answers a value it could not have issued with.
+///
+/// One function for the refusal as a whole — the wording
+/// ([`undecodable_next_token_message`]), the HTTP 400 and the error code — so every
+/// operation that pages refuses an unusable page marker identically and a client can tell a
+/// marker it must restart its walk from apart from any other refusal of the call. The code
+/// is the one a page token this service never issued is refused under, which is the
+/// validation code rather than the shape the model binds for an invalid argument: the token
+/// is the service's own serialisation, and a caller carrying a stale or forged one has
+/// nothing to correct in the rest of the request.
+pub fn resume_after<E>(
+    next_token: Option<&str>,
+) -> Result<Option<String>, crate::scaffolded::Scaffolded<E>> {
+    next_token_key(next_token).map_err(crate::scaffolded::Scaffolded::validation)
 }
 
 /// The direction a listing's keys run in the order it reports its entries: ascending for

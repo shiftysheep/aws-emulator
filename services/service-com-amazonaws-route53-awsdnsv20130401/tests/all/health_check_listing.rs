@@ -16,7 +16,7 @@
 //! renaming a health check: the POPULATION (none, one, every modelled
 //! `HealthCheckType`), the PAGE SIZE (every size from one to one past the
 //! population, plus the documented maximum and one past it) and the MARKER
-//! (every position in the listing). Each listed health check is cross-checked
+//! (every position in the listing, plus values the listing never issued). Each listed health check is cross-checked
 //! against what `GetHealthCheck` reports for the same id, so the listing is
 //! proved against another reader of the same state rather than against itself.
 //!
@@ -257,7 +257,7 @@ async fn a_marker_resumes_the_listing_after_the_health_check_it_names() {
     // `NextMarker` names the LAST health check a page served and the next page resumes
     // STRICTLY AFTER it, so a listing resumed at any position reports the tail BELOW that
     // position. Every position is a row; a marker the listing never issued is the other
-    // half of the rule and resumes where its value sorts.
+    // half of the rule and is refused.
     let router = router();
     populate(&router, "resumed").await;
     let all: Vec<String> = listed_ids(&listing(&router, "the whole listing").await);
@@ -284,38 +284,40 @@ async fn a_marker_resumes_the_listing_after_the_health_check_it_names() {
         );
     }
 
-    // A marker this listing never issued still names the POSITION its value sorts at in the
-    // listing's own id order, so the page resumes at the first health check past it. The rows
-    // differ in WHERE the marker sorts relative to the ids the listing resumes at: a value no
+    // A marker this listing never issued names no health check of it, so it identifies no
+    // page and is refused rather than served one taken from where its value sorts. The rows
+    // differ in WHERE the marker would sort relative to the ids the listing holds: a value no
     // id resembles, an id past every one, and an id below every one.
-    for (case, marker, expected) in [
-        (
-            "a marker no health check id resembles",
-            "not-a-marker",
-            Vec::new(),
-        ),
+    for (case, marker) in [
+        ("a marker no health check id resembles", "not-a-marker"),
         (
             "an id past every health check of the account",
             "ffffffff-ffff-ffff-ffff-ffffffffffff",
-            Vec::new(),
         ),
         (
             "an id below every health check of the account",
             "00000000-0000-0000-0000-000000000000",
-            all.clone(),
         ),
     ] {
-        let page = list_health_checks(&router, &format!("?marker={marker}")).await;
+        let refused = list_health_checks(&router, &format!("?marker={marker}")).await;
         assert_eq!(
-            page.status, 200,
-            "case {case:?}: expected 200, got {} with body {}",
-            page.status, page.body
+            refused.status, 400,
+            "case {case:?}: expected 400, got {} with body {}",
+            refused.status, refused.body
         );
         assert_eq!(
-            listed_ids(&page),
-            expected,
-            "case {case:?}: expected the health checks past the marker; body {}",
-            page.body
+            refused.error_code(),
+            "InvalidInput",
+            "case {case:?}: expected the modelled InvalidInput, got {:?}; body {}",
+            refused.error_code(),
+            refused.body
+        );
+        assert_eq!(
+            refused.first("Error/Message"),
+            Some("The specified marker is not valid."),
+            "case {case:?}: expected the fixed sentence for the class, got {:?}; body {}",
+            refused.first("Error/Message"),
+            refused.body
         );
     }
 }

@@ -174,18 +174,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.instance_arn,
             &input.permission_set_arn,
         );
-        let after = crate::state::cursor_after(&scope, input.next_token.as_deref()).map_err(
-            |message| {
-                ListManagedPoliciesInPermissionSetErrorModeled::ValidationException(
-                    ValidationException {
-                        message: Some(message.to_string()),
-                        // The model's `ValidationExceptionReason` enum carries only KMS
-                        // key states, none of which this refusal is.
-                        reason: None,
-                    },
-                )
-            },
-        )?;
 
         let ordered: Vec<(String, AttachedManagedPolicy)> = {
             let region = crate::state::request_region(ctx.parts());
@@ -213,6 +201,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             },
                         )
                     }
+                    crate::state::PermissionSetSurfaceRefusal::Unauthorized(instance_arn) => {
+                        ListManagedPoliciesInPermissionSetErrorModeled::AccessDeniedException(
+                            AccessDeniedException {
+                                message: Some(crate::state::instance_access_denied_message(
+                                    Self::NAME,
+                                    &instance_arn,
+                                )),
+                                reason: None,
+                            },
+                        )
+                    }
                     crate::state::PermissionSetSurfaceRefusal::NotFound(message) => {
                         ListManagedPoliciesInPermissionSetErrorModeled::ResourceNotFoundException(
                             ResourceNotFoundException {
@@ -226,6 +225,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // order that is both the page order and the cursor order.
             record.attached_managed_policies()
         };
+
+        // The cursor is read only once the enumeration it belongs to is known to be SERVED:
+        // a `NextToken` is a position WITHIN this enumeration, so the resolution above is
+        // what answers a request whose instance or permission set is absent, whatever the
+        // token says, and a caller that re-mints its cursor still learns why it was refused.
+        let after = crate::state::cursor_after(&scope, input.next_token.as_deref()).map_err(
+            |message| {
+                ListManagedPoliciesInPermissionSetErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(message.to_string()),
+                        // The model's `ValidationExceptionReason` enum carries only KMS
+                        // key states, none of which this refusal is.
+                        reason: None,
+                    },
+                )
+            },
+        )?;
 
         let (attached_managed_policies, next_token) =
             crate::state::page(&scope, ordered, after.as_deref(), input.max_results);

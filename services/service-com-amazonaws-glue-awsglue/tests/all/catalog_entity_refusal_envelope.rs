@@ -15,10 +15,10 @@
 //! `AlreadyExistsException` (`smithy_query(query="operation", operation="GetAsset,
 //! PutAttachment,DeleteAttachment,GetGlossary,GetGlossaryTerm,CreateGlossary,
 //! CreateGlossaryTerm,GetAssetType,GetFormType")`: every one of those errors is client-kind at
-//! httpError 400) whose modelled `Message` is the SENTENCE that catalog stated — the text
-//! itself, with nothing wrapping it, for every operation of the surface. That same sentence is
-//! carried out beside it, under the lowercase
-//! `message` an SDK reads a JSON error's text from.
+//! httpError 400) whose modelled `Message` reports the DOCUMENT that catalog answered in —
+//! `{"Message":"<sentence>"}`, the one-member document stating the refusal's sentence — for
+//! every operation of the surface. That sentence itself is carried out beside it, under the
+//! lowercase `message` an SDK reads a JSON error's text from.
 //!
 //! Each sentence is fixed text over the one identifier or name the REQUEST carried, so the
 //! rows below differ along what the rule generalises over: the operation stating the refusal
@@ -27,7 +27,9 @@
 //! type, a metadata form type, a glossary, a glossary term), the class of refusal (an entity
 //! that does not exist, a name already taken) and the FORM of the identifier the request
 //! carried (a plain name, one punctuated the way an asset identifier may be, one at the
-//! modelled maximum length, and one outside the spelling the modelled identifier declares).
+//! modelled maximum length, and one outside the spelling the modelled identifier declares) —
+//! and, in the second suite, along what the identifier the sentence names CARRIES, which is
+//! what the document stating it has to escape.
 //!
 //! The sibling suites `asset_surface_refusal_sentences` and
 //! `metadata_front_door_refusal_documents` assert the neighbouring rules — which member a
@@ -39,11 +41,12 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    call, carried_catalog_answer, constraint_message, emulator,
-    error_code, error_message, ok,
+    call, carried_catalog_answer, carried_catalog_document, constraint_message, emulator,
+    error_code, ok, stated_message,
 };
 
-/// The modelled member a refusal of this catalog states its sentence in.
+/// The modelled member a refusal of this catalog reports its document in, which is also the one
+/// member that document states its sentence under.
 const DETAIL_MEMBER: &str = "Message";
 
 /// The asset type the asset below is stored under: a definition of the catalog's own, which
@@ -74,9 +77,10 @@ async fn glossary(router: &MultiServiceRouter, name: &str) -> String {
         .to_string()
 }
 
-/// RULE: every refusal of the business-metadata catalog about an entity carries that catalog's
-/// own answer as the modelled `Message` — the SENTENCE itself, for every operation of the
-/// surface — with that same sentence reported beside it.
+/// RULE: every refusal of the business-metadata catalog about an entity reports that catalog's
+/// own refusal DOCUMENT as the modelled `Message` — the one-member document stating the
+/// refusal's sentence, for every operation of the surface — with that sentence itself reported
+/// beside it.
 #[tokio::test]
 async fn a_catalog_entity_refusal_carries_the_catalogs_own_answer() {
     let router = emulator();
@@ -193,9 +197,8 @@ async fn a_catalog_entity_refusal_carries_the_catalogs_own_answer() {
             error: "AlreadyExistsException",
             sentence: "A glossary with name 'TakenGlossary' already exists.".to_string(),
         },
-        // The same refusal on the operations of the same catalog whose recordings show the
-        // SENTENCE as the whole member: the contrast is what keeps the document from being
-        // read as the service's one form of a refusal.
+        // The same refusal on the operations of the same catalog, whose answers travel out
+        // through the same front end: one catalog, one form of refusal.
         RefusalRow {
             case: "a glossary an update addresses that does not exist",
             operation: "UpdateGlossary",
@@ -241,23 +244,22 @@ async fn a_catalog_entity_refusal_carries_the_catalogs_own_answer() {
             error_code(&body)
         );
 
-        // The modelled member carries the catalog's own answer: the sentence that refusal
-        // states, for every operation of this surface.
+        // The modelled member reports the catalog's own answer: the document stating the
+        // sentence that refusal states, for every operation of this surface.
+        let stated = carried_catalog_document(Some(sentence));
         assert_eq!(
-            error_message(&body),
-            *sentence,
-            "case {case:?}: expected the modelled {DETAIL_MEMBER} to carry {sentence:?}, \
+            stated_message(&body),
+            stated,
+            "case {case:?}: expected the modelled {DETAIL_MEMBER} to report {stated:?}, \
              got {body}"
         );
 
-        // It is prose and not a document carrying the sentence, so a client that matches, logs
-        // or renders the member reads the sentence.
-        assert!(
-            serde_json::from_str::<Value>(&error_message(&body))
-                .ok()
-                .is_none_or(|decoded| decoded.get(DETAIL_MEMBER).is_none()),
-            "case {case:?}: this refusal states the sentence itself, not a document \
-             carrying it, got {body}"
+        // The document states the sentence and nothing else, so a client that decodes the
+        // member reads the sentence back whole.
+        assert_eq!(
+            stated_in_the_document(&body).as_deref(),
+            Some(sentence.as_str()),
+            "case {case:?}: expected the document to state {sentence:?}, got {body}"
         );
 
         // What every client is told is that same SENTENCE.
@@ -267,5 +269,104 @@ async fn a_catalog_entity_refusal_carries_the_catalogs_own_answer() {
             carried,
             "case {case:?}: expected the stated sentence {carried:?}, got {body}"
         );
+    }
+}
+
+/// The SENTENCE a refusal of this catalog states, read back out of the document the modelled
+/// member reports it in.
+fn stated_in_the_document(body: &Value) -> Option<String> {
+    serde_json::from_str::<Value>(&stated_message(body))
+        .ok()?
+        .get(DETAIL_MEMBER)?
+        .as_str()
+        .map(ToString::to_string)
+}
+
+/// RULE: the document the modelled member reports STATES the sentence — it is the catalog's
+/// answer serialized, so whatever the identifier the sentence names carries, the sentence comes
+/// back out of that document whole and the member stays one decodable document.
+///
+/// The glossary surface resolves the identifier it is given whatever its spelling
+/// (`crate::glossary_identifier_resolution`), so the rows differ along what the rule
+/// generalises over: what the identifier CARRIES — the characters a JSON string has to escape
+/// (a double quote, a backslash, braces spelling a document of their own, a newline) and
+/// non-ASCII text — and along the class of refusal the sentence belongs to (an identifier that
+/// resolves to nothing, on two kinds of entity, and a name already taken).
+#[tokio::test]
+async fn the_refusal_document_states_the_sentence_whatever_the_identifier_carries() {
+    let router = emulator();
+
+    // (case, the identifier or name the request carries)
+    let carried_identifiers: [(&str, &str); 6] = [
+        ("plain text", "nosuchglossary"),
+        ("a double quote", "no\"such\"glossary"),
+        ("a backslash", r"no\such\glossary"),
+        ("braces spelling a document", r#"{"Message":"nested"}"#),
+        ("a newline", "no\nsuch\nglossary"),
+        ("non-ASCII text", "ümlaut-名前"),
+    ];
+
+    for (case, identifier) in carried_identifiers {
+        // The name below is taken by a glossary of its own, so the second create of it is the
+        // collision row; the two reads address records nothing holds.
+        ok(&router, "CreateGlossary", &json!({ "Name": identifier })).await;
+
+        // (which refusal, the operation, the request, the class, the sentence it states)
+        let rows: Vec<(&str, &str, Value, &str, String)> = vec![
+            (
+                "a glossary that does not exist",
+                "GetGlossary",
+                json!({ "Identifier": identifier }),
+                "EntityNotFoundException",
+                format!("Business glossary {identifier} not found."),
+            ),
+            (
+                "a glossary term that does not exist",
+                "GetGlossaryTerm",
+                json!({ "Identifier": identifier }),
+                "EntityNotFoundException",
+                format!("Business glossary term {identifier} not found."),
+            ),
+            (
+                "a glossary name this account already holds",
+                "CreateGlossary",
+                json!({ "Name": identifier }),
+                "AlreadyExistsException",
+                format!("A glossary with name '{identifier}' already exists."),
+            ),
+        ];
+
+        for (refusal, operation, request, error, sentence) in rows {
+            let case = format!("{refusal} ({case})");
+            let (status, body) = call(&router, operation, &request).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: {operation} must be refused with 400, got {status} with {body}"
+            );
+            assert!(
+                error_code(&body).ends_with(error),
+                "case {case:?}: expected {error}, got {} in {body}",
+                error_code(&body)
+            );
+            let stated = carried_catalog_document(Some(&sentence));
+            assert_eq!(
+                stated_message(&body),
+                stated,
+                "case {case:?}: expected the modelled {DETAIL_MEMBER} to report {stated:?}, \
+                 got {body}"
+            );
+            // The sentence comes back out of the document whole: nothing the identifier
+            // carries is dropped, doubled or left to a second decode.
+            assert_eq!(
+                stated_in_the_document(&body),
+                Some(sentence.clone()),
+                "case {case:?}: expected the document to state {sentence:?}, got {body}"
+            );
+            assert_eq!(
+                constraint_message(&body),
+                carried_catalog_answer(Some(&sentence)),
+                "case {case:?}: expected the sentence {sentence:?} carried out, got {body}"
+            );
+        }
     }
 }

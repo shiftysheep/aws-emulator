@@ -36,7 +36,10 @@
 //! The requested period is held to both rules its members state: its end "must
 //! be after `beginDateInclusive`", and its begin "can't be in the future" — a
 //! period that opens after the clock is refused with the modeled
-//! `ValidationException` (400) rather than reported over.
+//! `ValidationException` (400) rather than reported over. That second refusal is
+//! about the period rather than about a member's value, so it is classified
+//! `other` and names no field; the first is the constraint one member states
+//! about another, and names the member.
 //!
 //! ## Shape of an operation
 //!
@@ -225,6 +228,29 @@ const SCOPE_TIME_RANGE: &str = "time range";
 /// member's own words: "CUSTOM billing views aren't supported."
 const UNSUPPORTED_VIEW_TYPE_MESSAGE: &str = "CUSTOM billing views aren't supported.";
 
+/// The whole sentence this read refuses a period that opens after the clock
+/// with. Fixed for this error class: it quotes neither the rejected instant nor
+/// the member that carried it.
+const FUTURE_START_MESSAGE: &str = "Start timestamp cannot be in the future";
+
+/// The refusal of a period whose begin is still ahead of the clock.
+///
+/// Not a field-constraint failure: the instant the request carries satisfies
+/// every constraint the model puts on it, and what makes the request
+/// unanswerable is the period it asks about relative to the clock. So the
+/// refusal is classified as the `other` `ValidationExceptionReason`
+/// ([`crate::state::VALIDATION_REASON_OTHER`]) and carries no `fieldList` —
+/// there is no member whose value a caller could correct to satisfy a
+/// constraint, only a period that has not happened yet.
+fn start_in_the_future() -> ListBillingViewSegmentsError {
+    ListBillingViewSegmentsErrorModeled::ValidationException(ValidationException {
+        message: FUTURE_START_MESSAGE.to_string(),
+        reason: crate::state::VALIDATION_REASON_OTHER.to_string(),
+        field_list: None,
+    })
+    .into()
+}
+
 /// The requested period as the one scope field a `nextToken` carries for it.
 ///
 /// Both bounds, because both decide what a page reports: a segment is walked
@@ -311,10 +337,7 @@ fn requested_period(
     // one among them, the current month, which ends in the future — stays
     // answerable.
     if requested_begin.is_some() && begin > crate::state::epoch_secs(now) {
-        return Err(invalid_field(
-            "timeRange",
-            "beginDateInclusive can't be in the future",
-        ));
+        return Err(start_in_the_future());
     }
     // The period is half-open, so a range whose end does not come after its
     // begin selects no instant at all: that is a request a caller cannot have

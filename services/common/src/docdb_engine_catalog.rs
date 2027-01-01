@@ -617,6 +617,33 @@ pub fn instance_classes() -> Vec<String> {
 /// the classes above.
 pub const SERVERLESS_CLASS: &str = "db.serverless";
 
+/// How the capacity units of this engine's serverless form are NAMED wherever a published
+/// report states a capacity: Amazon DocumentDB capacity units.
+///
+/// Source: this engine's own scaling members —
+/// `ServerlessV2ScalingConfiguration$MaxCapacity` is "the maximum number of Amazon DocumentDB
+/// capacity units (DCUs) for an instance in an Amazon DocumentDB Serverless cluster"
+/// (`smithy_query(query="doc",shape="ServerlessV2ScalingConfiguration",member="MaxCapacity",
+/// model_path="services/service-com-amazonaws-docdb-amazonrdsv19/smithy-model/com-amazonaws-docdb-amazonrdsv19.json")`).
+pub const SERVERLESS_CAPACITY_UNIT: &str = "DCUs";
+
+/// The serverless capacity window this engine PUBLISHES, as `(MinCapacity, MaxCapacity)` in
+/// its own capacity units — the window `ServerlessV2FeaturesSupport` reports for a platform
+/// version this engine runs on.
+///
+/// Source: this engine's own scaling members state the unit and the half-step grid a capacity
+/// is specified on ("You can specify DCU values in half-step increments, such as 32, 32.5, 33,
+/// and so on"), so the floor is the smallest half step rather than zero — a zero floor is how
+/// that member reports the automatic pause/resume feature, which the serverless clusters of
+/// this engine do not have — and the "Amazon DocumentDB Serverless" section of the Amazon
+/// DocumentDB Developer Guide publishes the ceiling a serverless instance of this engine
+/// scales up to.
+///
+/// It lives beside the engine-version table for the reason that table does: both views of the
+/// one front door publish it, and a client reading the window through either of them must read
+/// one window.
+pub const SERVERLESS_CAPACITY_WINDOW: (f64, f64) = (0.5, 256.0);
+
 /// Every `DBInstanceClass` an orderable option of this engine is published for: the
 /// family-and-size classes [`instance_classes`] names, then the serverless capacity class
 /// ([`SERVERLESS_CLASS`]).

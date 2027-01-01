@@ -43,7 +43,11 @@
 //! * a member that carries the WHOLE of what its operation performs — the definition an
 //!   import applies, where the operation does nothing else — is refused by naming that WORK
 //!   and the protocol whose APIs it is served for ("Currently import is only supported for
-//!   HTTP apis"), because what the caller asked for is the work and not a setting.
+//!   HTTP apis"), because what the caller asked for is the work and not a setting;
+//! * a member that asks the api itself for a CAPABILITY the other protocol's APIs do not
+//!   have — something the api would have to DO with what it holds, rather than a setting it
+//!   carries — is refused by stating that those APIs do not support it ("HTTP APIs currently
+//!   do not support schema validation").
 //!
 //! Which sentence a member takes is therefore a property of the MEMBER, carried on
 //! [`ProtocolRestrictedMember`], not of the operation that happened to receive it.
@@ -106,6 +110,13 @@ pub enum ProtocolRefusal<'a> {
     /// for and the protocol that HAS it rather than the api's own: "Currently, <thing> is
     /// restricted to APIs with a protocol type of <supporting protocol>".
     RestrictedTo,
+    /// A CAPABILITY of the api itself that one protocol's APIs do not have — not a setting a
+    /// child resource carries, but something the api would have to DO with what it holds (hold
+    /// its models to a schema, select an API key out of a call). The sentence states that the
+    /// APIs of the protocol the request was aimed at do not have it, naming the capability the
+    /// way the service's own sentence names it: "<protocol> APIs currently do not support
+    /// <capability>".
+    ApisDoNotSupport(&'static str),
 }
 
 /// The facility a stage's `RouteSettings$LoggingLevel` and `RouteSettings$DataTraceEnabled`
@@ -114,6 +125,22 @@ pub enum ProtocolRefusal<'a> {
 /// for WebSocket APIs" and both "affect the log entries pushed to Amazon CloudWatch Logs"
 /// (`RouteSettings$DataTraceEnabled`), so they switch the one facility and share its sentence.
 pub const EXECUTION_LOGS_FACILITY: &str = "Execution logs";
+
+/// The capability `DisableSchemaValidation` asks the api for, as the refusal of an api of the
+/// other protocol names it.
+///
+/// The member is "Avoid validating models when creating a deployment. Supported only for
+/// WebSocket APIs" (`CreateApi$DisableSchemaValidation`), so what it switches is the
+/// validation a deployment performs against the models the api holds — work an api of the
+/// other protocol does not do at all, rather than a setting it could hold and ignore.
+pub const SCHEMA_VALIDATION_CAPABILITY: &str = "schema validation";
+
+/// The capability `ApiKeySelectionExpression` asks the api for, as the refusal of an api of
+/// the other protocol names it: the member itself, with the article the sentence takes,
+/// because what those APIs do not do is select an API key out of a call at all ("An API key
+/// selection expression. Supported only for WebSocket APIs",
+/// `CreateApi$ApiKeySelectionExpression`).
+pub const API_KEY_SELECTION_CAPABILITY: &str = "an ApiKeySelectionExpression";
 
 /// How a refusal that names the resource being configured renders an identifier the request
 /// does not carry: a create has not minted the resource yet, so the service spells the
@@ -240,6 +267,20 @@ impl<'a> ProtocolRestrictedMember<'a> {
         }
     }
 
+    /// A member whose documentation reads "Supported only for WebSocket APIs" and which asks
+    /// the api for a CAPABILITY the other protocol's APIs do not have — `capability`, named as
+    /// the service's sentence names it (see [`ProtocolRefusal::ApisDoNotSupport`]).
+    pub fn websocket_only_capability(
+        member: &'a str,
+        capability: &'static str,
+        configured: bool,
+    ) -> Self {
+        Self {
+            refusal: ProtocolRefusal::ApisDoNotSupport(capability),
+            ..Self::websocket_only(member, configured)
+        }
+    }
+
     /// The sentence this member's refusal carries, for an api of `protocol_type`.
     fn refusal_message(&self, protocol_type: &str) -> String {
         match self.refusal {
@@ -288,6 +329,12 @@ impl<'a> ProtocolRestrictedMember<'a> {
                 "Currently, {} is restricted to APIs with a protocol type of {}",
                 self.member, self.supported_by
             ),
+            // The protocol named is the api's OWN — the sentence states what the APIs the
+            // request was aimed at do not do — and it is spelled as the request spells the
+            // `ProtocolType` member ("HTTP APIs").
+            ProtocolRefusal::ApisDoNotSupport(capability) => {
+                format!("{protocol_type} APIs currently do not support {capability}")
+            }
         }
     }
 }

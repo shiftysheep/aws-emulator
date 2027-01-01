@@ -47,6 +47,10 @@ automod = { workspace = true }
 # Escapes a resource name into one `@httpLabel` path segment, the way a client sends a
 # name carrying characters a URI path reserves.
 percent-encoding = "2.3"
+# AWS KMS, which owns the keys a workspace's `kmsKeyId` names: a suite that drives the
+# create's key resolution mounts that service beside this one, over one engine, exactly as
+# the router does.
+service-com-amazonaws-kms-trentservice = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

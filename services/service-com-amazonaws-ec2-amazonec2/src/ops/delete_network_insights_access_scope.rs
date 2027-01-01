@@ -179,6 +179,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // An analysis is an analysis OF this scope: it carries the scope's id and reports the
+        // findings this scope matched, so it DEPENDS on the scope and the scope cannot be
+        // taken out from under it. A caller deletes the analyses first
+        // ([`crate::state::access_scope_analyses_still_exist`], which names them), the way
+        // every delete this service refuses for the resource's own dependents states what
+        // still depends on it. Asked BEFORE the dry run, so a probe is told the deletion would
+        // not have succeeded.
+        let analyses = store.network_insights_access_scope_analyses_of(
+            &input.network_insights_access_scope_id,
+        );
+        if !analyses.is_empty() {
+            return Err(state::access_scope_analyses_still_exist(
+                &input.network_insights_access_scope_id,
+                &analyses,
+            ));
+        }
+
         // "Checks whether you have the required permissions for the action, WITHOUT ACTUALLY
         // MAKING THE REQUEST, and provides an error response. If you have the required
         // permissions, the error response is DryRunOperation. Otherwise, it is

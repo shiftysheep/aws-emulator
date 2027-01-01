@@ -48,6 +48,13 @@
 //! ([`EmulatedService::protocol`]). Nothing else about the codec changes: the model's own
 //! `restJson1` reads and writes every other member.
 //!
+//! One thing about a FAILURE is settled here too, over both places a service answers from: the
+//! FORM the `x-amzn-errortype` header names a refused input's error shape in
+//! ([`validation_error_type`]), which this service's wire carries qualified by the locator of
+//! the namespace declaring the shape rather than as a bare name. It is put on what the
+//! operations answer and on what the generated definition renders itself
+//! ([`served_error_shape`]), so one form holds whichever layer refused the request.
+//!
 //! Beside the modelled operations this service serves ONE request no routing key names: a
 //! service's OWN TRAFFIC, sent to one of the names a lattice service answers at. That is the
 //! DATA plane ([`data_plane`]), claimed in [`EmulatedService::can_handle`] and served from
@@ -63,9 +70,12 @@ mod data_plane_authorization;
 mod lambda_target;
 mod reported_dynamic_sni;
 pub mod request_validation;
+pub mod served_error_shape;
+pub mod validation_error_type;
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
+    http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service, Violation,
+    ViolationKind,
 };
 use std::sync::Arc;
 
@@ -130,7 +140,11 @@ fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated entry, with the responses IT renders naming their error shape as this
+    /// service's `restJson1` wire names one
+    /// ([`served_error_shape::ServedErrorShapeDefinition`]) — the other half of what
+    /// [`Self::validation`] covers, so one envelope covers every answer.
+    entry: served_error_shape::ServedErrorShapeDefinition<crate::ServiceDefinition<Eng>>,
     /// The shared engine, for the one request this service serves that names no modelled
     /// operation: a lattice service's own traffic ([`data_plane`]).
     engine: Arc<Eng>,
@@ -145,11 +159,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// because [`Service::override_protocol`] hands back a borrow of it.
     protocol: ::service_common::date_time_json::DateTimeRestJson,
     /// Serves every modelled operation of this service, stating a refusal of its input in
-    /// the modelled `ValidationException` ([`request_validation`]) and reporting on a target
+    /// the modelled `ValidationException` ([`request_validation`]), reporting on a target
     /// group's own answer the configuration member the live wire carries beside the modelled
-    /// ones ([`reported_dynamic_sni`]). Built once here because
-    /// [`Service::override_operation`] hands back a borrow of it.
-    validation: reported_dynamic_sni::ServedResponse,
+    /// ones ([`reported_dynamic_sni`]), and naming the error shape of whatever it answered the
+    /// way this service's wire names one ([`served_error_shape`]). Built once here
+    /// because [`Service::override_operation`] hands back a borrow of it.
+    validation: served_error_shape::ServedErrorShape,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -158,11 +173,13 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            entry: served_error_shape::ServedErrorShapeDefinition::new(
+                crate::ServiceDefinition::new(Arc::clone(&engine)),
+            ),
             data_plane_unsigned: data_plane::DataPlane::unsigned(Arc::clone(&engine)),
             data_plane_signed: data_plane::DataPlane::signed(Arc::clone(&engine)),
             protocol: ::service_common::date_time_json::DateTimeRestJson::milliseconds(),
-            validation: reported_dynamic_sni::ServedResponse::new::<::engine::InMemoryEngine>(),
+            validation: served_error_shape::ServedErrorShape::new::<::engine::InMemoryEngine>(),
             engine,
         }
     }

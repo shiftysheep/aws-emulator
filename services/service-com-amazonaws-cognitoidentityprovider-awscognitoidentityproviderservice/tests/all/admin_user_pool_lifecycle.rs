@@ -1259,8 +1259,10 @@ async fn an_unmodelled_or_unimplemented_value_is_answered_by_its_own_refusal() {
     }
 
     // A modelled auth flow this slice does not perform says so with a 501 rather
-    // than answering a sign-in nothing performed.
-    for auth_flow in ["USER_PASSWORD_AUTH", "USER_AUTH"] {
+    // than answering a sign-in nothing performed. The choice-based entry point
+    // (`USER_AUTH`) IS performed now, so the row that is left is the client-side
+    // username-password flow, which the administrative sign-in does not serve.
+    for auth_flow in ["USER_PASSWORD_AUTH"] {
         let (status, payload) = call(
             &router,
             "AdminInitiateAuth",

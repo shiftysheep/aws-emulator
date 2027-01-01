@@ -201,21 +201,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(lift)?;
 
-        // WHO this request speaks for, resolved before this service's store is locked, and
-        // whether the policies in force on that caller let it remove this table's policy: a
-        // policy-management call is decided on the caller's identity-based documents
-        // ([`crate::state::authorization`]) rather than on the document it removes.
+        // WHO this request speaks for, resolved before this service's store is locked. Whether
+        // the policies in force let it remove this resource's policy is decided below, once
+        // the document IN FORCE on that resource is known: that document decides the calls
+        // that manage it like any other call on the resource
+        // ([`crate::state::authorization::policy_management_denial`]).
         let caller = crate::state::request_caller(&*self.engine, ctx);
-        if let Some(denial) = crate::state::authorization::identity_only_denial(
+
+        let mut store = state.lock();
+        store.apply_due_transitions(now);
+        if let Some(denial) = crate::state::authorization::policy_management_denial(
             &caller,
+            store
+                .table_for_policy(&resource)
+                .map_err(lift)?
+                .policy_slot(&resource)
+                .map_err(lift)?
+                .visible(now),
             "dynamodb:DeleteResourcePolicy",
             &resource.arn,
         ) {
             return Err(crate::scaffolded::Scaffolded::access_denied(denial));
         }
-
-        let mut store = state.lock();
-        store.apply_due_transitions(now);
         let table = store.table_for_policy_mut(&resource).map_err(lift)?;
         let slot = table.policy_slot_mut(&resource).map_err(lift)?;
         // "When you provide an expected revision ID, if the revision ID of the existing

@@ -391,6 +391,9 @@ pub mod member_collections;
 /// member a read names the groups it reports on by ([`log_group_identifiers`]).
 pub mod log_group_identifiers;
 
+/// Which log groups a selection BY TAG selects, for every surface that writes a tag filter.
+pub mod tag_selection;
+
 /// Whether the CALLER's own identity-based IAM policies allow the action an operation whose
 /// model declares `AccessDeniedException` asks to perform.
 pub mod identity_authorization;

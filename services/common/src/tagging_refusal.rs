@@ -198,6 +198,26 @@ impl TaggingRefusal {
         }
     }
 
+    /// The refusal of `class` carrying a request-validation REPORT the serving service built
+    /// about the collection it was handed.
+    ///
+    /// The one sentence here that is not fixed text, and for the one reason a sentence of this
+    /// layer may not be: a report about a collection QUOTES that collection
+    /// ([`validation_report_document`]'s own subject), so its text is a function of the request
+    /// and cannot be a `&'static str`. Everything a client branches on is still the layer's —
+    /// the code, the status and the shape — and the report itself is built by the shared
+    /// renderings in [`crate::validation_message`], so a service reaching this states no
+    /// sentence of its own invention. A family whose front door passes the report on inside the
+    /// layer's own document renders it with [`validation_report_document`] first; one whose
+    /// recordings show the report as the whole sentence hands it over as it stands.
+    #[must_use]
+    pub fn reporting(class: &'static TaggingRefusalClass, report: String) -> Self {
+        Self {
+            class,
+            message: report,
+        }
+    }
+
     /// The refusal of an ARN naming no resource of the serving service.
     #[must_use]
     pub fn not_found() -> Self {

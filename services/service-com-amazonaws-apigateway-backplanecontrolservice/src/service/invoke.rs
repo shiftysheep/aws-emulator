@@ -1143,6 +1143,12 @@ fn claims<Eng: Send + Sync + 'static>(engine: &Eng, addressed: Addressed<'_>) ->
     let arrival =
         custom_domain_arrival::arrival_of(&state, addressed.host, addressed.path, addressed.headers);
     let addressed = addressed.arriving_on(arrival.as_ref());
+    // An address of THIS plane's own that names NO api: the own DNS name of an interface VPC
+    // endpoint to the service this plane serves, whose refusal of a request naming no api is the
+    // ENDPOINT's own answer ([`endpoint_space`], which states the claim and its lock order).
+    if endpoint_space::addresses_an_interface_endpoint_of_this_plane(engine, &addressed) {
+        return true;
+    }
     // The store is taken LAST, so it is released before `addressed` and the arrival it
     // borrows are dropped.
     let store = state.lock();
@@ -4190,13 +4196,16 @@ pub(super) fn unrenderable_request_refusal(inputs: &TemplateInputs) -> GatewayRe
 }
 
 /// The body the selected integration response renders, and what that rendering STATED about
-/// the method response ([`mapping_template::Overrides`]).
+/// the method response ([`mapping_template::Overrides`]) — or `None` where the integration
+/// response declares NO TRANSFORMATION of the answer for this call.
 ///
 /// The template is chosen by the content type the caller asked for (`Accept`), then the
 /// JSON one, then the single template an integration response that declares exactly one
-/// carries. `Ok` with an EMPTY body and nothing stated when no template applies — a `MOCK`
-/// with no template answers no body — and `Err` when the chosen template is not one this
-/// emulator renders ([`rendered_mapping_template`]).
+/// carries. `None` where no template applies: one that declares none at all, one whose
+/// templates key no content type this call selects — and one whose selected template is
+/// EMPTY, which is a template that transforms nothing and so states exactly what declaring
+/// none does. `Err` when the chosen template is not one this emulator renders
+/// ([`rendered_mapping_template`]).
 ///
 /// Which template was chosen decides the BODY and nothing else: the media type the response
 /// is SERVED with is the method response's own `Content-Type` mapping
@@ -4206,14 +4215,13 @@ fn response_body(
     selected: &GetIntegrationResponseOutput,
     call: &MethodRequest,
     inputs: &TemplateInputs,
-) -> Result<(Vec<u8>, mapping_template::Overrides), UnrenderableTemplate> {
-    let empty = || (Vec::new(), mapping_template::Overrides::default());
+) -> Result<Option<(Vec<u8>, mapping_template::Overrides)>, UnrenderableTemplate> {
     let Some(templates) = selected
         .response_templates
         .as_ref()
         .filter(|templates| !templates.is_empty())
     else {
-        return Ok(empty());
+        return Ok(None);
     };
     let chosen = call
         .accepted
@@ -4225,11 +4233,14 @@ fn response_body(
             entries.sort_by(|left, right| left.0.cmp(right.0));
             (entries.len() == 1).then(|| entries[0])
         });
-    let Some((content_type, template)) = chosen else {
-        return Ok(empty());
+    // A template with no text in it renders nothing and reads nothing: it declares no
+    // transformation, which is what an integration response declaring no template declares.
+    let Some((content_type, template)) = chosen.filter(|(_, template)| !template.is_empty())
+    else {
+        return Ok(None);
     };
     match rendered_mapping_template(template, inputs) {
-        Ok(rendering) => Ok((rendering.text.into_bytes(), rendering.response)),
+        Ok(rendering) => Ok(Some((rendering.text.into_bytes(), rendering.response))),
         Err(reason) => Err(UnrenderableTemplate {
             content_type: content_type.clone(),
             bytes: template.len(),

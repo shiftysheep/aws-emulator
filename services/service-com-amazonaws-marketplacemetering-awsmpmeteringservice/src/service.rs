@@ -56,6 +56,9 @@ pub mod product_code;
 /// and nothing beside them.
 pub mod required_members;
 
+/// Who a signed metering call meters for, and the customer form that names that buyer.
+pub mod signing_buyer;
+
 /// The facts this service states about its own boundary constraint clauses.
 pub mod submitted_collections;
 

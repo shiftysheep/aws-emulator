@@ -329,6 +329,13 @@ async fn a_refused_input_names_where_the_document_stopped_parsing() {
     let express = create_express(&emulator, "diag-input-express", HELLO_DEFINITION).await;
 
     for (kind, document, expected) in faults() {
+        // An input that carries NO document at all — empty, or whitespace alone — is
+        // refused by the service's own fixed sentence rather than by a reading of where a
+        // parse stopped, there being nothing to read: that rule is
+        // `tests/all/execution_input_and_refusal_subjects.rs`.
+        if document.trim().is_empty() {
+            continue;
+        }
         // `StartExecution`, the operation the rule was reported against.
         let case = format!("StartExecution with {kind} as its input");
         let (status, code, message) = failure(

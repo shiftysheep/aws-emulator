@@ -142,6 +142,11 @@ impl Emulator {
         for app_instance in [APP_INSTANCE, OTHER_APP_INSTANCE] {
             emulator.publish_app_instance(app_instance);
         }
+        // The identity every call below carries in `x-amz-chime-bearer` EXISTS: a channel's
+        // creator is an app instance identity the family holds, so the bearer is registered
+        // here the way Chime SDK Identity registers an identity it creates
+        // ([`crate::channel_membership::publish_identities`]).
+        crate::channel_membership::publish_identities(&emulator.engine, &[BEARER]);
         emulator
     }
 

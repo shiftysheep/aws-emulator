@@ -380,44 +380,69 @@ fn absent_image_refusal(image_id: &str) -> String {
     )
 }
 
-/// One override-image row: the case, the id it states, and whether the service accepts it.
+/// The sentence AWS answers a launch source whose image id it cannot READ as an AMI id at all:
+/// the same preamble, then Amazon EC2's launch-path sentence for a value outside both published
+/// id forms — the id it quotes and the form it expected. Written out here for the same reason.
+fn malformed_image_refusal(image_id: &str) -> String {
+    format!(
+        "You must use a valid fully-formed launch template. Invalid id: \"{image_id}\" (expecting \
+         \"ami-...\")"
+    )
+}
+
+/// One override-image row: the case, the id it states, whether the service accepts it, and — for
+/// one it refuses — whether the id is one Amazon EC2's parser cannot read at all.
 struct OverrideImage {
     case: &'static str,
     value: &'static str,
     accepted: bool,
+    unreadable: bool,
 }
 
 /// The ids an override's `ImageId` is stated at: ids in the form Amazon EC2 ISSUES an AMI id
 /// in, and ids the member's own pattern admits (`^ami-[a-z0-9]{1,17}$`,
 /// `smithy_query(query="shape",shape="LaunchTemplateOverrides")`) that name no image that could
-/// ever exist — the retired eight-character form and the shortest id the pattern allows.
+/// ever exist — the retired eight-character form, which that service READS and resolves no image
+/// for, and the shortest id the pattern allows, which is inside neither published form and so is
+/// no AMI id at all.
 const OVERRIDE_IMAGES: &[OverrideImage] = &[
     OverrideImage {
         case: "an id in the form Amazon EC2 issues",
         value: "ami-00000000000000001",
         accepted: true,
+        unreadable: false,
     },
     OverrideImage {
         case: "another id in that form, which the trace did not cite",
         value: "ami-0000000000000000a",
         accepted: true,
+        unreadable: false,
     },
     OverrideImage {
         case: "the retired eight-character form",
         value: "ami-12345678",
         accepted: false,
+        unreadable: false,
     },
     OverrideImage {
         case: "the shortest id the member's pattern admits",
         value: "ami-0",
         accepted: false,
+        unreadable: true,
+    },
+    OverrideImage {
+        case: "the all-zero placeholder of the issued form",
+        value: "ami-00000000000000000",
+        accepted: false,
+        unreadable: true,
     },
 ];
 
 /// RULE: the AMI an override names for the instances launched from it is resolved exactly as
-/// every other image a group's launch source names — an id outside the form Amazon EC2 issues
-/// names no image a launch could run, so the create is refused and stores nothing — and an id
-/// the service accepts is read back off the group as submitted.
+/// every other image a group's launch source names — a value Amazon EC2's id parser cannot read
+/// is refused for its FORM and an id outside the form that service issues names no image a
+/// launch could run, so the create is refused and stores nothing either way — and an id the
+/// service accepts is read back off the group as submitted.
 #[tokio::test]
 async fn an_override_image_is_resolved_and_the_accepted_one_reads_back() {
     for row in OVERRIDE_IMAGES {
@@ -449,9 +474,14 @@ async fn an_override_image_is_resolved_and_the_accepted_one_reads_back() {
             "case {case:?}: an id naming no image must be refused, got {status}: {body}"
         );
         let answered = refusal(&body);
+        let expected = if row.unreadable {
+            malformed_image_refusal(row.value)
+        } else {
+            absent_image_refusal(row.value)
+        };
         assert_eq!(
             (answered.0.as_str(), answered.1.as_str()),
-            (VALIDATION_ERROR, absent_image_refusal(row.value).as_str()),
+            (VALIDATION_ERROR, expected.as_str()),
             "case {case:?}: expected this rule's refusal, got {answered:?} with {body}"
         );
         assert!(

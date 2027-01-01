@@ -424,11 +424,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .description
             .clone()
             .or_else(|| record.config.description.clone());
-        // What the REQUEST itself asks the snapshot to carry, which is the only description
-        // the "nothing changed, nothing published" rule below has anything to compare: a
-        // request that overrides none asks for the function's own configuration, whatever
-        // description the version already holding it froze.
-        let overridden_description = input.description.clone();
 
         // "Lambda doesn't publish a version if the function's configuration and code
         // haven't changed since the LAST version." A new revision id is minted on every
@@ -442,21 +437,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it again is a change and gets its own number. The ceiling below is what bounds the
         // store, not this rule.
         //
-        // What the rule compares is the function's CODE AND CONFIGURATION, and a
-        // `Description` is neither until the request states one: an override the request
-        // CARRIES is part of the snapshot it asks to freeze, so it is compared against the
-        // description the last version holds, while a request that states none asks for
-        // nothing the existing version does not already hold and is answered with it.
+        // What the rule compares is the FUNCTION's code and configuration — the state
+        // `UpdateFunctionCode` and `UpdateFunctionConfiguration` move — and nothing the
+        // publishing request itself carries. The `Description` this request states overrides
+        // "the description in the function configuration" only for a version it publishes, so
+        // it changes nothing about the function and cannot make an unchanged function
+        // publishable: a call that nothing has changed under is answered with the version
+        // standing and the configuration that version froze, description included.
         let already_published = record
             .versions
             .values()
             .next_back()
-            .filter(|published| {
-                published.unpublished_revision_id == record.config.revision_id
-                    && overridden_description.as_deref().is_none_or(|stated| {
-                        published.config.description.as_deref() == Some(stated)
-                    })
-            })
+            .filter(|published| published.unpublished_revision_id == record.config.revision_id)
             .map(|published| (published.version.to_string(), published.config.clone()));
         if let Some((label, config)) = already_published {
             return Ok(function_configuration(record.configuration(&label, &config)));

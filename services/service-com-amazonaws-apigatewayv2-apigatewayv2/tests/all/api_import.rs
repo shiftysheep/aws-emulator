@@ -350,7 +350,9 @@ fn rows() -> Vec<Row> {
             expect_version: None,
             expect_routes: vec![("GET /items", None)],
             expect_cors: None,
-            expect_warnings: true,
+            // An operation declaring no integration asks for nothing the import could not
+            // do: the route is imported with no target and nothing is warned about.
+            expect_warnings: false,
         },
         Row {
             case: "a path whose item declares no operations imports no route and warns",
@@ -969,8 +971,9 @@ async fn the_read_is_bounded_by_the_base_path_length_and_the_route_quota() {
     );
 }
 
-/// A definition that warns twice: an operation under a method no route key may carry, and
-/// an operation that declares no integration.
+/// A definition that warns once: an operation under a method no route key may carry. The
+/// `get` beside it declares no integration, which is no warning at all — a route is imported
+/// without a target and `CreateIntegration` wires one up afterwards.
 fn warning_definition() -> String {
     json!({
         "openapi": "3.0.1",
@@ -1000,9 +1003,9 @@ async fn fail_on_warnings_rolls_the_import_back() {
     let warnings = imported["warnings"].as_array().cloned().unwrap_or_default();
     assert_eq!(
         warnings.len(),
-        2,
-        "expected one warning for the unsupported method and one for the missing \
-         integration, got {imported}"
+        1,
+        "expected the one warning for the unsupported method — the operation declaring no \
+         integration is imported without one and warns about nothing — got {imported}"
     );
     // ...and the properties the import ignored are reported too.
     let import_info: BTreeSet<String> = imported["importInfo"]

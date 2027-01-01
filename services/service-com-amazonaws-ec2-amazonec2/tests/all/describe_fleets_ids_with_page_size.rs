@@ -91,6 +91,12 @@ async fn seed_fleets(router: &MultiServiceRouter) -> Vec<String> {
                     "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId",
                     template_id.clone(),
                 ),
+                // "You must specify a value, otherwise the request fails"
+                // (`FleetLaunchTemplateSpecificationRequest$Version`).
+                p(
+                    "LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version",
+                    "$Default",
+                ),
                 p("Type", FLEET_TYPE_MAINTAIN),
                 p("TargetCapacitySpecification.TotalTargetCapacity", "0"),
                 p(

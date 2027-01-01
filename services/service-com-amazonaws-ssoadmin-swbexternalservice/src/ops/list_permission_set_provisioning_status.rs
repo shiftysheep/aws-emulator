@@ -185,16 +185,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that selected the rows, since the page key only distinguishes rows within it.
         let scope =
             crate::state::cursor_permission_set_provisioning_status(&input.instance_arn, filter);
-        let after = crate::state::cursor_after(&scope, input.next_token.as_deref()).map_err(
-            |message| {
-                ListPermissionSetProvisioningStatusErrorModeled::ValidationException(
-                    ValidationException {
-                        message: Some(message.to_string()),
-                        reason: None,
-                    },
-                )
-            },
-        )?;
 
         let now = ::std::time::SystemTime::now();
         let ordered: Vec<(String, PermissionSetProvisioningStatusMetadata)> = {
@@ -222,6 +212,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             },
                         )
                     }
+                    crate::state::PermissionSetSurfaceRefusal::Unauthorized(instance_arn) => {
+                        ListPermissionSetProvisioningStatusErrorModeled::AccessDeniedException(
+                            AccessDeniedException {
+                                message: Some(crate::state::instance_access_denied_message(
+                                    Self::NAME,
+                                    &instance_arn,
+                                )),
+                                reason: None,
+                            },
+                        )
+                    }
                     crate::state::PermissionSetSurfaceRefusal::NotFound(message) => {
                         ListPermissionSetProvisioningStatusErrorModeled::ResourceNotFoundException(
                             ResourceNotFoundException {
@@ -245,6 +246,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             rows.sort_by(|left, right| left.0.cmp(&right.0));
             rows
         };
+
+        // The cursor is read only once the enumeration it belongs to is known to be SERVED:
+        // a `NextToken` is a position WITHIN this enumeration, so the resolution above is
+        // what answers a request whose instance this account holds none of, whatever the
+        // token says, and a caller that re-mints its cursor still learns why it was refused.
+        let after = crate::state::cursor_after(&scope, input.next_token.as_deref()).map_err(
+            |message| {
+                ListPermissionSetProvisioningStatusErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(message.to_string()),
+                        reason: None,
+                    },
+                )
+            },
+        )?;
 
         let (permission_sets_provisioning_status, next_token) =
             crate::state::page(&scope, ordered, after.as_deref(), input.max_results);

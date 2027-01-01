@@ -46,7 +46,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 /// How long a case waits for one frame before failing: generous for a loaded test machine,
 /// and bounded so a case that will never be answered fails instead of hanging the suite.
-const FRAME_DEADLINE: Duration = Duration::from_secs(30);
+pub(crate) const FRAME_DEADLINE: Duration = Duration::from_secs(30);
 
 /// How long a case keeps re-offering an Alexa offer before it calls the attached master
 /// unresponsive: several of the call's own delivery windows, so a loaded host costs another
@@ -61,16 +61,20 @@ const ANSWER_DEADLINE: Duration = Duration::from_secs(30);
 const OFFER_DELIVERY_WAIT: Duration = Duration::from_secs(10);
 
 /// The status a completed handshake carries (RFC 6455 §4.1).
-const SWITCHING_PROTOCOLS: u16 = 101;
+pub(crate) const SWITCHING_PROTOCOLS: u16 = 101;
 
 /// The route `SendAlexaOfferToMaster` is served at.
 const SEND_ALEXA_OFFER_TO_MASTER: &str = "/v1/send-alexa-offer-to-master";
 
 /// The socket a client gets from a completed handshake.
-type ClientSocket = tokio_tungstenite::WebSocketStream<TcpStream>;
+pub(crate) type ClientSocket = tokio_tungstenite::WebSocketStream<TcpStream>;
 
 /// The emulator a case drives: the shared engine, and a router carrying this one service.
-fn emulator() -> (Arc<InMemoryEngine>, MultiServiceRouter) {
+///
+/// `pub(crate)` with the helpers below it: this file is this crate's harness for the
+/// channel's own socket, and a sibling suite that drives that socket uses these rather than
+/// keeping a second copy that can drift from it.
+pub(crate) fn emulator() -> (Arc<InMemoryEngine>, MultiServiceRouter) {
     let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -80,7 +84,7 @@ fn emulator() -> (Arc<InMemoryEngine>, MultiServiceRouter) {
 
 /// Put a channel in the registry the way the Kinesis Video control plane's
 /// `CreateSignalingChannel` does, with the retention window its record states.
-fn register(engine: &InMemoryEngine, arn: &str, message_ttl_secs: i32) {
+pub(crate) fn register(engine: &InMemoryEngine, arn: &str, message_ttl_secs: i32) {
     assert_eq!(
         signaling::state::register_channel_of(engine, arn, message_ttl_secs),
         signaling::state::ChannelRegistration::Registered,
@@ -99,13 +103,13 @@ async fn announced_for(engine: &InMemoryEngine, role: signaling::state::Announce
 
 /// [`announced_for`] for the channel's master, which is the address a case that attaches a
 /// master dials.
-async fn announced(engine: &InMemoryEngine) -> String {
+pub(crate) async fn announced(engine: &InMemoryEngine) -> String {
     announced_for(engine, signaling::state::AnnouncedRole::Master).await
 }
 
 /// The loopback host the core binds a resource listener on by default, and so the only
 /// address these cases ever dial.
-const LOOPBACK_HOST: &str = "127.0.0.1";
+pub(crate) const LOOPBACK_HOST: &str = "127.0.0.1";
 
 /// The port of the announced socket, having checked its host is [`LOOPBACK_HOST`] — so the
 /// dial below names that literal and reaches nothing else.
@@ -126,7 +130,7 @@ fn loopback_port(case: &str, announced: &str) -> u16 {
 }
 
 /// Percent-encode one query value the way a signing client writes it into a presigned URL.
-fn encoded(value: &str) -> String {
+pub(crate) fn encoded(value: &str) -> String {
     value
         .bytes()
         .map(|byte| match byte {
@@ -140,7 +144,7 @@ fn encoded(value: &str) -> String {
 
 /// The query a peer's presigned signaling URL carries: the channel, and the client id when
 /// the peer is a viewer.
-fn handshake_query(channel_arn: &str, client_id: Option<&str>) -> String {
+pub(crate) fn handshake_query(channel_arn: &str, client_id: Option<&str>) -> String {
     let mut query = format!("X-Amz-ChannelARN={}", encoded(channel_arn));
     if let Some(client_id) = client_id {
         query.push_str(&format!("&X-Amz-ClientId={}", encoded(client_id)));
@@ -152,7 +156,7 @@ fn handshake_query(channel_arn: &str, client_id: Option<&str>) -> String {
 
 /// Open an RFC 6455 handshake against the announced socket, as a WebSocket client library
 /// does: the established socket, or the status a refusal carries.
-async fn handshake(
+pub(crate) async fn handshake(
     case: &str,
     announced: &str,
     channel_arn: &str,
@@ -202,7 +206,7 @@ async fn send(case: &str, socket: &mut ClientSocket, frame: &Value) {
 
 /// The next frame `socket` is delivered, parsed, or `None` when none arrives within
 /// [`FRAME_DEADLINE`].
-async fn next_frame(case: &str, socket: &mut ClientSocket) -> Option<Value> {
+pub(crate) async fn next_frame(case: &str, socket: &mut ClientSocket) -> Option<Value> {
     next_frame_within(case, socket, FRAME_DEADLINE).await
 }
 
@@ -230,12 +234,12 @@ async fn next_frame_within(
 }
 
 /// The string member `name` of `frame`.
-fn member(frame: &Value, name: &str) -> Option<String> {
+pub(crate) fn member(frame: &Value, name: &str) -> Option<String> {
     frame.get(name).and_then(Value::as_str).map(str::to_string)
 }
 
 /// Base64, the encoding every signaling payload is carried in.
-fn b64(text: &str) -> String {
+pub(crate) fn b64(text: &str) -> String {
     aws_smithy_types::base64::encode(text)
 }
 
@@ -267,7 +271,7 @@ fn offer_request(arn: &str, sender: &str, payload: &str) -> http::Request<Bytes>
 /// One `SendAlexaOfferToMaster` call through the router: its HTTP status and its parsed
 /// body, with the error shape the response named folded in under `__type` so one accessor
 /// reads both the boundary's header and the handler's body.
-async fn served_offer(
+pub(crate) async fn served_offer(
     case: &str,
     router: &MultiServiceRouter,
     arn: &str,
@@ -648,12 +652,14 @@ async fn the_announced_socket_answers_a_handshake_from_the_channel_registry() {
             Err(404),
         ),
         (
-            "an ARN that is not a signaling channel's",
+            // The resource-type word is not a segment a channel is resolved by, so this
+            // handshake names the channel `demo-stream` — which this registry does not hold.
+            "an ARN of another Kinesis Video resource type",
             handshake_query(
                 "arn:aws:kinesisvideo:us-east-1:123456789012:stream/demo-stream/1700000000",
                 None,
             ),
-            Err(400),
+            Err(404),
         ),
         (
             "not an ARN at all",

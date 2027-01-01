@@ -309,6 +309,30 @@ const EMULATOR_IS_ALREADY_TRANSFERRING_ENOUGH: &str =
     "This emulator is already transferring as much data as it holds so this flow run was not performed.";
 const RUN_TOOK_TOO_LONG: &str =
     "This flow run took longer than one run of this emulator is given and was abandoned.";
+const RUN_NOT_CARRIED_THROUGH: &str =
+    "This emulator began this flow run and could not carry it through so the data was not transferred.";
+
+/// How long the WHOLE of one run is given, from the start that recorded it to the outcome it is
+/// handed ([`super::Flow::attach_run_outcome`]).
+///
+/// CHOSEN, not documented, and a backstop rather than a bound on what a run transfers: every
+/// phase of a run already carries an allowance of its own ([`RUN_WORK_BUDGET`] over the
+/// caller-sized work, a bounded call per registration), so what this stops is a run that is
+/// not making progress at all. It exists because a started run that never came to an outcome
+/// would leave its `executionStatus` non-terminal for ever, which is a run no client can tell
+/// from one still going: a run this elapses on reaches its terminal status carrying
+/// [`RUN_NOT_CARRIED_THROUGH`], as every other run that could not be performed does.
+pub const RUN_ATTEMPT_BUDGET: Duration = Duration::from_secs(120);
+
+/// The outcome of a run this emulator began and could not carry through: a run whose work
+/// panicked, or which did not come to an outcome inside [`RUN_ATTEMPT_BUDGET`].
+///
+/// It is the service's own modelled failure state with the reason that run could not be
+/// performed, so such a run is REPORTED — a terminal `executionStatus` and an `errorInfo`
+/// saying what happened — rather than left in progress for ever.
+pub fn run_not_carried_through() -> ExecutionOutcome {
+    failed(RUN_NOT_CARRIED_THROUGH)
+}
 
 /// What the caller-sized part of one run may HOLD at once and how long it may take: the
 /// source bodies it copied, the records it materialises and the output it builds out of

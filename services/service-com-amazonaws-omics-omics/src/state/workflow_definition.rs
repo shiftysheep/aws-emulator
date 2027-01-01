@@ -59,31 +59,63 @@ pub fn definition_bounds_rejection(definition_zip: Option<&[u8]>) -> Option<Stri
     })
 }
 
-/// What a request that carries no definition at all is refused with.
+/// What a request that does not settle on ONE definition source is refused with.
 ///
 /// The whole sentence is fixed text for this error class: it names the three members a caller
-/// may provide and nothing of the request, so there is no variable part to fill in.
+/// may provide and nothing of the request, so there is no variable part to fill in. The service
+/// answers it both for a request that names none of the three and for one that names more than
+/// one, because neither settles which definition the resource performs.
 pub const DEFINITION_SOURCE_REQUIRED: &str = "A definition source is required. Provide either a \
                                               definition URI, definition ZIP, or definition \
                                               repository, and try again.";
 
-/// Why a workflow VERSION create carries no definition to run, or `None` when it names one.
+/// How many of the three definition sources a request NAMES.
 ///
-/// `definitionZip`, `definitionUri` and `definitionRepository` are the mutually optional ways
-/// of naming the definition a version performs, and a version is the performance of one of
-/// them: a request naming none of the three describes nothing that could ever run, so it is
-/// refused rather than stored. A `definitionZip` of no bytes names no definition either, so it
-/// is not one of the three.
+/// `definitionZip`, `definitionUri` and `definitionRepository` are the three ways of naming the
+/// definition a workflow, or one of its versions, performs. A `definitionZip` of no bytes and an
+/// empty `definitionUri` name no definition, so neither is counted.
+#[must_use]
+pub fn definition_sources_named(
+    definition_zip: Option<&[u8]>,
+    definition_uri: Option<&str>,
+    definition_repository: Option<&crate::ops::types::DefinitionRepository>,
+) -> usize {
+    usize::from(definition_zip.is_some_and(|zip| !zip.is_empty()))
+        + usize::from(definition_uri.is_some_and(|uri| !uri.is_empty()))
+        + usize::from(definition_repository.is_some())
+}
+
+/// Why a request names no SINGLE definition to run, or `None` when it names exactly one.
+///
+/// A workflow version IS the performance of a definition, and it is the performance of ONE: a
+/// request naming none of the three sources describes nothing that could ever run, and one
+/// naming several describes no single definition either, so neither is stored.
 #[must_use]
 pub fn definition_source_rejection(
     definition_zip: Option<&[u8]>,
     definition_uri: Option<&str>,
     definition_repository: Option<&crate::ops::types::DefinitionRepository>,
 ) -> Option<String> {
-    let named = definition_zip.is_some_and(|zip| !zip.is_empty())
-        || definition_uri.is_some_and(|uri| !uri.is_empty())
-        || definition_repository.is_some();
-    (!named).then(|| DEFINITION_SOURCE_REQUIRED.to_string())
+    let named = definition_sources_named(definition_zip, definition_uri, definition_repository);
+    (named != 1).then(|| DEFINITION_SOURCE_REQUIRED.to_string())
+}
+
+/// Why a request names SEVERAL definitions where one resource performs one, or `None` when it
+/// names at most one.
+///
+/// The half of the rule above that holds wherever a definition is named at all: the three
+/// sources are mutually exclusive, so a request carrying more than one of them leaves it
+/// unsettled which definition the resource would be built from, and is refused with that class's
+/// own sentence rather than stored as a resource built from whichever source this emulator
+/// happened to prefer.
+#[must_use]
+pub fn several_definition_sources_rejection(
+    definition_zip: Option<&[u8]>,
+    definition_uri: Option<&str>,
+    definition_repository: Option<&crate::ops::types::DefinitionRepository>,
+) -> Option<String> {
+    let named = definition_sources_named(definition_zip, definition_uri, definition_repository);
+    (named > 1).then(|| DEFINITION_SOURCE_REQUIRED.to_string())
 }
 
 /// The document name a WDL workflow's entry point carries when the create named no `main`.

@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What the account-gated surface answers a client's VERY FIRST request — nothing called on the
-//! emulator ahead of it — end to end over HTTP.
+//! What the account-gated surface answers a client's FIRST request after its onboarding call —
+//! nothing else called on the emulator ahead of it — end to end over HTTP.
 //!
-//! THE RULE UNDER TEST: the account this emulator serves is one Application Migration Service is
-//! INITIALIZED in. Whether the service is initialized in an account is a fact about that account,
-//! established before any call a client of it makes, so every operation whose model declares
-//! `UninitializedAccountException` answers a request acting on the served account by the
-//! operation's OWN contract from the client's first call: a create mints its record (HTTP 201), a
+//! THE RULE UNDER TEST: an account an `InitializeService` call recorded an onboarding for is one
+//! Application Migration Service is INITIALIZED in, so every operation whose model declares
+//! `UninitializedAccountException` answers a request acting on that account by the
+//! operation's OWN contract from the client's first call after it: a create mints its record (HTTP
+//! 201), a
 //! `@paginated` read answers HTTP 200 with `items` present as a list (the empty list while the
 //! account holds nothing the request selects), and a call addressing a resource answers the
 //! refusal its own model declares for what it finds — `ResourceNotFoundException` (HTTP 404, the
@@ -17,7 +17,7 @@
 //! account refusal (HTTP 400, that shape in the `x-amzn-errortype` header and the body's
 //! `__type`, and the fixed sentence `Account not initialized`) is the answer for an account this
 //! service holds no initialization of: a linked account an `accountID` member names, and the
-//! served account once its own record is taken back out.
+//! account the request is signed for while no onboarding of it is recorded.
 //!
 //! The rows differ along what the rule generalises over: WHICH operation reads the gate (a create,
 //! four `@paginated` reads, a write and a read addressing a source server by its typed id, and an
@@ -29,10 +29,9 @@
 //! across the modelled `ReplicationType` catalog.
 //!
 //! What this suite adds to its siblings: `first_call_reads_and_refusals.rs` reads the same
-//! surface with the client's own `InitializeService` ahead of it, and
-//! `served_account_is_onboarded_without_a_call.rs` spans the creates and listings; the rows here
-//! make NO call at all ahead of the probe, which is the position every client of this emulator
-//! starts in.
+//! surface and `served_account_is_onboarded_without_a_call.rs` spans the creates and listings;
+//! the rows here make NO call but the onboarding ahead of the probe, which is the position every
+//! client of this emulator starts its work in.
 //!
 //! Every assertion goes through the router's `dispatch`, so it exercises the same restJson1
 //! deserialize → handle → serialize path a client drives, and what a create wrote is read back
@@ -278,19 +277,20 @@ fn first_requests(account: Option<&str>) -> Vec<FirstRequest> {
     rows
 }
 
-/// RULE: every gated entry point answers a client's VERY FIRST request by the operation's own
-/// contract — the status it owes, the refusal its own model declares for what it finds, and an
-/// `items` list for a page — and never with the account refusal, because the account this
-/// emulator serves is one the service is initialized in.
+/// RULE: every gated entry point answers a client's first request after its onboarding call by
+/// the operation's own contract — the status it owes, the refusal its own model declares for what
+/// it finds, and an `items` list for a page — and never with the account refusal, because the
+/// account the onboarding recorded is one the service is initialized in.
 #[tokio::test]
 async fn every_gated_entry_point_answers_a_first_request_by_its_own_contract() {
     // The account the request names explicitly, and the account it leaves to the signature: both
     // are the account this emulator serves, so both read the same record.
     for account in [None, Some(EMULATOR_ACCOUNT)] {
         for row in first_requests(account) {
-            // A fresh emulator per row with NOTHING called on it: the answer below is the one a
-            // client gets with its first request.
+            // A fresh emulator per row with nothing but the onboarding called on it: the answer
+            // below is the one a client gets with its first request after that call.
             let mgn = Mgn::new();
+            mgn.initialize().await;
             let (status, error_type, answer) = mgn
                 .call_reporting_error_type(row.operation, &row.body)
                 .await;
@@ -303,8 +303,8 @@ async fn every_gated_entry_point_answers_a_first_request_by_its_own_contract() {
             assert_ne!(
                 error_code(&answer),
                 UNINITIALIZED,
-                "case {:?} / {} (accountID {account:?}): the served account must never be told to \
-                 initialize itself, got {answer:?}",
+                "case {:?} / {} (accountID {account:?}): an onboarded account must never be told \
+                 to initialize itself, got {answer:?}",
                 row.case, row.operation
             );
             match row.code {
@@ -364,6 +364,7 @@ async fn the_not_found_of_a_first_request_names_the_id_the_request_asked_for() {
             ),
         ] {
             let mgn = Mgn::new();
+            mgn.initialize().await;
             let (status, refused) = mgn.call(operation, &body).await;
             assert_eq!(
                 (status, error_code(&refused)),
@@ -403,6 +404,7 @@ async fn a_create_on_a_first_request_is_backed_by_state() {
         ),
     ] {
         let mgn = Mgn::new();
+        mgn.initialize().await;
         let (status, created) = mgn.call("CreateApplication", &request).await;
         assert_eq!(
             status, 201,
@@ -442,15 +444,17 @@ async fn a_create_on_a_first_request_is_backed_by_state() {
 }
 
 /// RULE: the account refusal stays answerable — an account this service holds no initialization
-/// of is refused with the modelled shape, the status and the fixed sentence: the served account
-/// once its own record is taken back out, and the linked account an `accountID` member names.
+/// of is refused with the modelled shape, the status and the fixed sentence: the account the
+/// request is signed for while nothing recorded its onboarding, and the linked account an
+/// `accountID` member names.
 #[tokio::test]
 async fn an_account_this_service_holds_no_initialization_of_is_refused() {
-    // (the case, the account the request names, whether the served account's record is withdrawn)
+    // (the case, the account the request names, whether this service holds no record of the
+    // signing account's onboarding)
     for (case, account, withdrawn) in [
-        ("the served account with its record withdrawn", None, true),
+        ("the served account with its record taken back out", None, true),
         (
-            "the served account named explicitly, with its record withdrawn",
+            "the served account named explicitly, with its record taken back out",
             Some(EMULATOR_ACCOUNT),
             true,
         ),
@@ -466,7 +470,14 @@ async fn an_account_this_service_holds_no_initialization_of_is_refused() {
             }
             let mgn = Mgn::new();
             if withdrawn {
+                // The served account comes up initialized, so the position these rows are
+                // about is reached by taking that record back out.
                 mgn.withdraw_initialization();
+            } else {
+                // The linked-account rows act on an account the caller cannot onboard, so the
+                // caller's own initialization is left in place: what refuses them is the
+                // account they name and nothing else.
+                mgn.initialize().await;
             }
             let (status, error_type, refused) = mgn
                 .call_reporting_error_type(row.operation, &row.body)

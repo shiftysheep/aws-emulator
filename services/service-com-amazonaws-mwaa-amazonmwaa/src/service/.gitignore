@@ -1,0 +1,3 @@
+# `.remove_me` is a scratch marker no module of this crate carries and nothing compiles: it is
+# named here so it cannot reach the repository.
+.remove_me

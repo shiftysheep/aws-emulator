@@ -145,26 +145,16 @@ fn assert_configuration_member(
                 );
             }
             "DNS" => {
-                // The arm names the method the name stands under under either member; the
+                // The arm names the method the name stands under under either member, and the
                 // CNAME ACM created for the name — the record the certificate's own detail
-                // publishes at `DomainValidationOptions[*].ResourceRecord` — is reported by
-                // the configuration ACM is validating the name UNDER, so a configuration that
-                // has only been requested names the arm and reports nothing in it.
+                // publishes at `DomainValidationOptions[*].ResourceRecord` — is minted WITH the
+                // validation, so each member that is reported carries it.
                 let arm = &challenge["DnsValidationChallenge"];
                 assert!(
                     arm.is_object(),
                     "case {case}: a DNS-validated domain names the DNS arm under {member}, got \
                      {summary}"
                 );
-                if !in_effect {
-                    assert_eq!(
-                        arm,
-                        &json!({}),
-                        "case {case}: {member} has only been requested, so its DNS arm reports \
-                         no record, got {summary}"
-                    );
-                    continue;
-                }
                 let record = &arm["ResourceRecord"];
                 assert_eq!(
                     record["Type"].as_str(),

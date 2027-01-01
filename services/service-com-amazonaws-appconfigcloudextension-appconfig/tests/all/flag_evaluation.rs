@@ -19,8 +19,9 @@
 //!   context.
 //! * A flag the cached profile does not configure is the modelled `ValidationException`
 //!   (HTTP 400) with a `semanticError` whose `problem` is `FLAG_NOT_FOUND`, and a flag read
-//!   of a profile holding no flag document at all is the same exception with the problem
-//!   `FLAG_UNREADABLE` — never an `enabled` invented for a flag nothing configures.
+//!   of a profile holding no flag document at all is that same refusal, since such a profile
+//!   configures no flag under any key — never an `enabled` invented for a flag nothing
+//!   configures.
 //!
 //! Every case drives the real awsJson1_1 request path through the same harness the cache
 //! suite uses ([`super::extension_cache::Emulator`]).
@@ -601,10 +602,10 @@ async fn rule_nesting_past_the_bound_selects_no_variant() {
     }
 }
 
-/// A flag the cached profile does not configure is refused, and so is any flag of a
-/// profile that configures no flags at all — the first as `FLAG_NOT_FOUND`, the second as
-/// `FLAG_UNREADABLE`, since a profile holding no flag document can hold no flag under any
-/// key ([`super::unreadable_flag_profiles`]).
+/// A flag the cached profile does not configure is refused, and so is any flag of a profile
+/// that configures no flags at all and any flag of a profile that holds no flag document —
+/// each as `FLAG_NOT_FOUND`, since a profile holding no flag document can hold no flag under
+/// any key ([`super::flag_read_without_a_flag_document`]).
 #[tokio::test]
 async fn a_flag_the_profile_does_not_configure_is_refused() {
     let emulator = Emulator::new();
@@ -638,7 +639,7 @@ async fn a_flag_the_profile_does_not_configure_is_refused() {
             "a freeform profile holds no flag document",
             &freeform,
             "enable_checkout",
-            "FLAG_UNREADABLE",
+            "FLAG_NOT_FOUND",
         ),
         (
             "a flag profile that configures none",

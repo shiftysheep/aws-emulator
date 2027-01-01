@@ -505,59 +505,39 @@ const MOST_WRITE_REQUESTS: usize = 25;
 /// about that member itself name.
 const REQUEST_ITEMS_PATH: &str = "requestItems";
 
-/// Which rendering of the submitted map a clause about the MAP quotes.
-#[derive(Clone, Copy, Debug)]
-enum Quoted {
-    /// The object rendering this service's request validator states a refused structure value
-    /// in, which a clause about the map's VALUES carries.
-    ObjectRendering,
-    /// The JSON the request carried, which a clause about the map's KEYS carries — a map key
-    /// being a JSON property name.
-    SubmittedJson,
-}
-
 #[tokio::test]
 async fn a_refused_request_items_map_states_each_constraint_where_it_belongs() {
     let router = seeded().await;
 
-    // Each row: the case, the map the request sends, and which rendering its clause quotes. Both
-    // constraints of the member are facts of the MAP — the form its KEYS must take and the bound
-    // its VALUES are held to — so each clause quotes the submitted map at the map's member path;
-    // what parts them is the rendering: the JSON the request carried for a refused KEY, and the
-    // OBJECT rendering of its write requests for the value bound.
+    // Each row: the case and the map the request sends. Both constraints of the member are facts
+    // of the MAP — the form its KEYS must take and the bound its VALUES are held to — so each
+    // clause quotes the submitted map at the map's member path, in the one rendering every clause
+    // about that member carries: the request model as this service deserialized it.
     let put = |at: usize| json!({"PutRequest": {"Item": {"pk": {"S": format!("k{at}")}}}});
     let delete = |at: usize| json!({"DeleteRequest": {"Key": {"pk": {"S": format!("k{at}")}}}});
-    let rows: Vec<(&str, Value, Quoted)> = vec![
+    let rows: Vec<(&str, Value)> = vec![
         (
             "one entry one put past the maximum",
             json!({TABLE: (0..=MOST_WRITE_REQUESTS).map(put).collect::<Vec<Value>>()}),
-            Quoted::ObjectRendering,
         ),
         (
             "one entry one delete past the maximum",
             json!({TABLE: (0..=MOST_WRITE_REQUESTS).map(delete).collect::<Vec<Value>>()}),
-            Quoted::ObjectRendering,
         ),
         (
             "one entry past the maximum mixing puts and deletes",
             json!({TABLE: (0..=MOST_WRITE_REQUESTS)
                 .map(|at| if at % 2 == 0 { put(at) } else { delete(at) })
                 .collect::<Vec<Value>>()}),
-            Quoted::ObjectRendering,
         ),
         (
             "one entry carrying no write at all",
             json!({TABLE: Vec::<Value>::new()}),
-            Quoted::ObjectRendering,
         ),
-        (
-            "a key that names no table",
-            json!({"ab": [put(0), delete(1)]}),
-            Quoted::SubmittedJson,
-        ),
+        ("a key that names no table", json!({"ab": [put(0), delete(1)]})),
     ];
 
-    for (case, request_items, quoted_as) in rows {
+    for (case, request_items) in rows {
         let (status, body) = call(
             &router,
             "BatchWriteItem",
@@ -582,19 +562,14 @@ async fn a_refused_request_items_map_states_each_constraint_where_it_belongs() {
                     quoted value, got {stated:?}")
         });
         let value = &stated["1 validation error detected: Value '".len()..quoted];
-        let parts: [&str; 3] = match quoted_as {
-            // The map's VALUE constraint quotes the object rendering: both members of every
-            // request, the one it carried rendered and the other unset — and the entry's own
-            // brackets alone where the list it carried is empty.
-            Quoted::ObjectRendering => [
-                "WriteRequest(putRequest=",
-                ", deleteRequest=",
-                "pk=AttributeValue(",
-            ],
-            // A refused KEY quotes the map as the JSON the request carried it as, every member
-            // under the name the model spells it on the wire.
-            Quoted::SubmittedJson => [r#""PutRequest":"#, r#""DeleteRequest":"#, r#""pk":{"S":"#],
-        };
+        // The object rendering: both members of every request, the one it carried rendered and
+        // the other unset — and the entry's own brackets alone where the list it carried is
+        // empty.
+        let parts: [&str; 3] = [
+            "WriteRequest(putRequest=",
+            ", deleteRequest=",
+            "pk=AttributeValue(",
+        ];
         for part in parts {
             assert!(
                 value.contains(part) || value.ends_with("=[]}"),

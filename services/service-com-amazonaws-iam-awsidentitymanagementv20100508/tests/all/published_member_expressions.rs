@@ -232,14 +232,15 @@ async fn a_clause_quotes_the_expression_published_for_its_member() {
                 &pattern_requirement(PUBLISHED_OWNER_ID_EXPRESSION),
             )]),
         },
-        // RULE 2: the member whose clause quotes the submitted value, on both simulations.
+        // RULE 2: the member whose clause quotes the submitted value, on both simulations —
+        // except past that member's own ceiling, where a value longer than the refusal echoes
+        // is stated as the member and the requirement alone.
         Row {
             case: "a resource policy past the published maximum, on the custom simulation"
                 .to_string(),
             action: "SimulateCustomPolicy",
             params: simulate_custom(&over_long_document),
-            expected: envelope(&[with_the_value(
-                &over_long_document,
+            expected: envelope(&[without_the_value(
                 "resourcePolicy",
                 &format!("Member must have length less than or equal to {MAX_POLICY_DOCUMENT}"),
             )]),
@@ -248,8 +249,7 @@ async fn a_clause_quotes_the_expression_published_for_its_member() {
             case: "the same document on the principal simulation".to_string(),
             action: "SimulatePrincipalPolicy",
             params: simulate_principal(&over_long_document),
-            expected: envelope(&[with_the_value(
-                &over_long_document,
+            expected: envelope(&[without_the_value(
                 "resourcePolicy",
                 &format!("Member must have length less than or equal to {MAX_POLICY_DOCUMENT}"),
             )]),

@@ -59,26 +59,28 @@ pub(in crate::state) fn network_firewall_quotas() -> Vec<QuotaRow> {
             .code("L-801F8132")
             .describe("The maximum number of TLS configurations per account per Region."),
         // The VPC ENDPOINT ASSOCIATIONS of one Availability Zone of one firewall, which this
-        // service publishes as NOT adjustable, at the name and limit the recorded listing
-        // states for its code. Its own sentence is not among the data available here, so it
-        // carries this service's per-parent wording — the form of the TLS-inspection plane of a
-        // policy above — around the plane its own name states (see the module header of
-        // [`super`]).
+        // service publishes as NOT adjustable, at the name, limit and sentence the recorded
+        // listing states for its code: that sentence states the parents the other way round
+        // from the row's own name — the associations OF A FIREWALL, counted per Availability
+        // Zone.
         quota("VPC endpoint associations per Availability Zone per Firewall", 50.0)
             .code("L-5BF9763F")
             .fixed()
             .describe(
-                "The maximum number of VPC endpoint associations per Availability Zone per \
-                 firewall.",
+                "The maximum number of VPC endpoint associations for a firewall per \
+                 Availability Zone.",
             ),
         // The CHARACTER LENGTH of one Suricata rule: a size of the same rule text the
         // rules-string plane above measures, so it carries that class's adjustability (a hard
-        // limit) and its measured wording, stated in the unit this row counts in.
+        // limit), with the sentence the recorded listing states under its code — which states
+        // the length in CHARACTERS and then what else counts toward the limit, a second
+        // sentence no other row of this catalog carries.
         quota("Suricata rule character length", 8192.0)
             .code("L-A364946C")
             .fixed()
             .describe(
-                "The maximum size of a Suricata-compatible rule, in characters.",
+                "The maximum character length of a Suricata rule. Each variable value in the \
+                 rule counts toward this limit.",
             ),
         // The third SHARING plane: how many firewall policies may reference one TLS inspection
         // configuration, published at the same limit and with the same class sentence as the
@@ -91,5 +93,28 @@ pub(in crate::state) fn network_firewall_quotas() -> Vec<QuotaRow> {
                 "The maximum number of firewall policies that can use the same TLS inspection \
                  configuration.",
             ),
+        // The CONTAINER ASSOCIATIONS and the STATELESS RULE GROUPS of the account, each at the
+        // name and limit the recorded listing states for its code and published as adjustable.
+        // The container plane's sentence is the one that listing states under its code; the
+        // rule-group plane's own sentence is not among the data available here, so it carries
+        // the wording of its CLASS — this service's per-account-per-Region form, which the
+        // resource-filter, TLS-configuration and container planes are all published in — and is
+        // replaced the moment its own sentence can be sourced (see the module header of
+        // [`super`]).
+        quota("Container associations", 100.0)
+            .code("L-56D4232F")
+            .describe("The maximum number of container associations per account per Region."),
+        quota("Stateless rulegroups", 50.0)
+            .code("L-EAE8E19E")
+            .describe("The maximum number of stateless rulegroups per account per Region."),
+        // The CA CERTIFICATES of one TLS configuration, which this service publishes as NOT
+        // adjustable, at the name and limit the recorded listing states for its code. Its own
+        // sentence is not among the data available here, so it carries this service's
+        // per-parent wording — the form of the TLS-inspection plane of a policy above — around
+        // the plane its own name states (see the module header of [`super`]).
+        quota("CA certificates per TLS configuration", 1.0)
+            .code("L-52ACCE4C")
+            .fixed()
+            .describe("The maximum number of CA certificates per TLS configuration."),
     ]
 }

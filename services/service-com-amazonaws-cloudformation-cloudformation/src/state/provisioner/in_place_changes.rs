@@ -1468,6 +1468,14 @@ impl Provisioner {
             Self::MemoryDbGroup(group) => {
                 update_memorydb_group(ctx, region, group, resource, declared).await
             }
+            // What each access-control type's own service can change reaches it: a user's
+            // access string and authentication mode, and an ACL's membership as the two
+            // difference lists `UpdateACL` takes
+            // ([`memorydb_access::update_memorydb_access`]). Boxed, as the arms that reach a
+            // service through another of this emulator's own are.
+            Self::MemoryDbAccess(access) => {
+                Box::pin(update_memorydb_access(ctx, region, access, resource, declared)).await
+            }
             // `UpdateDomain` reconfigures the domain the stack created, by the name Amazon
             // Connect Customer Profiles knows it by, taking every property of the type but
             // that name — so a changed declaration is applied to that domain rather than
@@ -2098,6 +2106,17 @@ impl Provisioner {
             ))
             .await
             .map(Some),
+            // `UpdateLicenseConfiguration` takes a configuration's ARN together with a new name,
+            // description, count, count limit, rule list, product information and discovery
+            // setting, so a changed declaration of one reaches the configuration rather than
+            // replacing it. A license and a grant are changed by cutting a new VERSION of the
+            // record, which this emulator does not serve yet, so that arm answers `None` and the
+            // deployment reports the change as not applied ([`license_manager`]). Boxed, as the
+            // arms that reach a service through another of this emulator's own are.
+            Self::LicenseManagerResource(kind) => Box::pin(update_license_manager_resource(
+                ctx, region, kind, resource, declared,
+            ))
+            .await,
             _ => Ok(None),
         }
     }
@@ -2805,6 +2824,18 @@ impl Provisioner {
             Self::ResourceExplorer(kind) => {
                 Box::pin(retag_resource_explorer_resource(
                     ctx, region, kind, resource, declared, propagated,
+                ))
+                .await
+            }
+            // Every AWS License Manager resource's tags are that service's own `TagResource` and
+            // `UntagResource`, addressed by the ARN it minted: each create's `Tags` list applies
+            // to the resource that call makes and to none that already exists, and
+            // `UpdateLicenseConfiguration` carries no tag member at all — so this is where the
+            // set a carried-forward resource is to end up carrying is reconciled
+            // ([`license_manager::retag_license_manager_resource`]).
+            Self::LicenseManagerResource(_) => {
+                Box::pin(retag_license_manager_resource(
+                    ctx, region, resource, declared, propagated,
                 ))
                 .await
             }

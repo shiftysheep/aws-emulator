@@ -105,6 +105,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::service::authorization as authz;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -753,7 +755,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The size cap comes first: it bounds the work done on the request as well as
+        let region = crate::state::request_region(ctx.parts());
+        let lexicon = authz::lexicon_arn(&region, &input.name);
+        // THE AUTHORIZATION GATE, taken before the request is judged and before anything is
+        // stored: AWS decides a signed call against the caller's own identity-based policies
+        // at the IAM layer, ahead of the service looking at what the handler would do, so a
+        // refused put stores NOTHING and a later `GetLexicon` finds nothing. The tags the
+        // request carries are what answer an `aws:RequestTag/<key>` or `aws:TagKeys`
+        // condition on the grant.
+        authz::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &lexicon,
+            authz::RequestContext::with_tags(input.tags.as_ref()),
+        )
+        .map_err(crate::scaffolded::Scaffolded::access_denied)?;
+        // A put that carries `Tags` TAGS the lexicon as well as storing it, and AWS
+        // separates the two actions: a caller that may store the lexicon but may not tag it
+        // is refused naming the TAGGING action, and nothing is stored.
+        authz::authorize_tag_on_create(&*self.engine, ctx, &lexicon, input.tags.as_ref())
+            .map_err(crate::scaffolded::Scaffolded::access_denied)?;
+
+        // The size cap comes next: it bounds the work done on the request as well as
         // what the store keeps, so an oversized document is refused before it is
         // parsed.
         let characters = input.content.chars().count();
@@ -783,7 +807,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        let region = crate::state::request_region(ctx.parts());
         let mut guard = state.lock();
         // The count caps are checked against the store under the same lock that
         // inserts, so concurrent puts cannot both pass them. Replacing a name this
@@ -818,11 +841,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let stored = crate::state::StoredLexicon {
-            lexicon_arn: ::engine::emulator_arn(
-                "polly",
-                &region,
-                &format!("lexicon/{}", input.name),
-            ),
+            lexicon_arn: lexicon,
             alphabet: parsed.alphabet,
             language_code: parsed.language_code,
             lexemes_count: parsed.lexemes_count,

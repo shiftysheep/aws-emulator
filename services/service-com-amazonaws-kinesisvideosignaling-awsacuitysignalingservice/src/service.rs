@@ -131,9 +131,9 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The generated entry, with the error body of every response it renders itself — the
     /// front door's refusal of a body, this service's own wording for a refusal the framework
     /// raised, a routing failure, a transport failure — carrying the error shape's modelled
-    /// members and nothing else ([`rest_json_error_body`]), and naming that shape by its bare
-    /// name in the header a `restJson1` client resolves it from ([`error_type_header`];
-    /// [`error_type_locator`] owns which shape each of them names).
+    /// members and nothing else ([`rest_json_error_body`]), and naming that shape in the
+    /// header a `restJson1` client resolves it from, in the form the layer that answered uses
+    /// ([`error_type_header`]; [`error_type_locator`] owns which shape each of them names).
     entry: ServedErrorBodyDefinition<crate::ServiceDefinition<Eng>>,
     /// The same two modelled operations, each served behind this endpoint's FRONT DOOR and,
     /// behind that door, in front of the framework's constraint walk ([`Relaxed`]) and then
@@ -164,7 +164,9 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// so each of the two operations' own answers — a success untouched, each modelled error —
     /// carries the error body this endpoint's wire carries ([`rest_json_error_body`]). The
     /// error SHAPE each of them names is the framework renderer's own bare shape name, which is
-    /// the form `restJson1` names a shape in ([`error_type_header`]), so no layer rewrites it.
+    /// the form `restJson1` names a shape in and the form an OPERATION's own error carries
+    /// ([`error_type_header`]), so no layer rewrites it; a body the door AHEAD of them refuses
+    /// names the same modelled shape qualified, which [`body_rejection`] stamps on.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         let mut front_door = FrontDoorTable::worded(body_rejection::applied_body_wording);
         front_door

@@ -1205,11 +1205,15 @@ pub const INVALID_ARN_MESSAGE: &str = "An invalid ARN was supplied for the input
 /// What the service states for an identity a request names that this service's family holds
 /// no registration of ([`unregistered_member_refusal`]), beside the modelled
 /// `ForbiddenException` (HTTP 403, `Code` `Forbidden`) — the answer AWS gives for a
-/// well-formed `AppInstanceUserArn` naming an `AppInstanceUser` that was never created.
+/// well-formed `AppInstanceUserArn` naming an `AppInstanceUser` that was never created — and
+/// for a value INSIDE this service's app-instance scope that names no identity, supplied to a
+/// member whose own documentation names the kind it holds as an app instance USER
+/// ([`ArnMember::AppInstanceUser`]), beside the modelled `BadRequestException`.
 ///
-/// Distinct from [`INVALID_ARN_MESSAGE`], which refuses a value the service cannot READ as an
-/// identity's ARN at all, and from [`INVALID_BEARER_MESSAGE`], which refuses the caller the
-/// `x-amz-chime-bearer` header names.
+/// Distinct from [`INVALID_ARN_MESSAGE`], which refuses a value this service cannot read as a
+/// resource of its app-instance scope at all, or one it cannot read as an identity's ARN at a
+/// member that names no kind, and from [`INVALID_BEARER_MESSAGE`], which refuses the caller
+/// the `x-amz-chime-bearer` header names.
 pub const INVALID_APP_INSTANCE_USER_ARN_MESSAGE: &str =
     "An invalid app instance user ARN was supplied for the input parameter.";
 
@@ -1244,8 +1248,13 @@ pub enum ArnMember<'a> {
     /// A `ChannelFlowArn` (`ChannelFlowArn`), on any operation that takes one.
     ChannelFlow(&'a str),
     /// A member documented as the ARN of an app instance identity: `MemberArn`,
-    /// `ChannelModeratorArn`, `AppInstanceUserArn`, a `SearchChannels` field value.
+    /// `ChannelModeratorArn`, `AppInstanceUserArn`.
     Identity(&'a str),
+    /// A member whose own documentation names the kind it holds as an app instance USER: a
+    /// `SearchChannels` field value, documented "The values must be `AppInstanceUserArns`
+    /// specified as a list of strings"
+    /// (`smithy_query(query="shape",shape="SearchField")`).
+    AppInstanceUser(&'a str),
     /// The `x-amz-chime-bearer` header as the request carried it — `None` when it carried
     /// none, which is a bearer the service cannot resolve either.
     Bearer(Option<&'a str>),
@@ -1255,16 +1264,18 @@ impl ArnMember<'_> {
     /// The sentence a refusal of THIS member states for a value inside this service's
     /// app-instance scope that names the wrong KIND there.
     ///
-    /// The API words a sentence for ONE kind: a CHANNEL, which is the kind named for every
-    /// member of this slice but the identity ones — the channel is the resource those
-    /// requests address, and the API words no sentence of its own for a channel flow. For a
-    /// member that needs an app instance IDENTITY the API names no kind at all, so a value
-    /// it cannot be read from takes the generic sentence ([`INVALID_ARN_MESSAGE`]) wherever
-    /// it arrived from; what the family holds no REGISTRATION of is a different refusal
-    /// altogether ([`INVALID_APP_INSTANCE_USER_ARN_MESSAGE`]).
+    /// The API words a sentence for the kinds a member's own documentation NAMES: a CHANNEL,
+    /// which is the kind named for every member of this slice but the identity ones — the
+    /// channel is the resource those requests address, and the API words no sentence of its
+    /// own for a channel flow — and an app instance USER, which is the kind the search field's
+    /// values are documented to hold. For a member that needs an app instance IDENTITY, which
+    /// a user and a bot both are, the API names no kind at all, so a value it cannot be read
+    /// from takes the generic sentence ([`INVALID_ARN_MESSAGE`]) wherever it arrived from;
+    /// what the family holds no REGISTRATION of is a different refusal altogether.
     fn kind_message(self) -> &'static str {
         match self {
             Self::Identity(_) => INVALID_ARN_MESSAGE,
+            Self::AppInstanceUser(_) => INVALID_APP_INSTANCE_USER_ARN_MESSAGE,
             Self::Channel(_) | Self::ChannelFlow(_) | Self::Bearer(_) => {
                 INVALID_CHANNEL_ARN_MESSAGE
             }
@@ -1301,27 +1312,39 @@ pub fn input_arn_refusal(members: &[ArnMember<'_>]) -> Option<InputArnRefusal> {
             .then(|| InputArnRefusal::BadRequest(unadmitted_arn(*member, arn))),
         ArnMember::Identity(arn) => (!names_app_instance_identity(arn))
             .then(|| InputArnRefusal::BadRequest(unadmitted_arn(*member, arn))),
+        // A member documented to hold an app instance USER's ARN is read for the same
+        // identities, and differs only in the sentence a value INSIDE this service's
+        // app-instance scope that names no identity takes ([`ArnMember::kind_message`]): the
+        // kind the member is documented to hold.
+        ArnMember::AppInstanceUser(arn) => (!names_app_instance_identity(arn))
+            .then(|| InputArnRefusal::BadRequest(unadmitted_arn(*member, arn))),
         ArnMember::Bearer(bearer) => bearer
             .is_none_or(|arn| !names_app_instance_identity(arn))
             .then_some(InputArnRefusal::UnauthorizedClient(INVALID_BEARER_MESSAGE)),
     })
 }
 
-/// The refusal a read SCOPED to the app instance identity `app_instance_user_arn` owes for a
-/// value that is no identity's ARN, or `None` when the value reads as one.
+/// The sentence a read SCOPED to the app instance identity `app_instance_user_arn` refuses a
+/// value that is no identity's ARN with, or `None` when the value reads as one.
 ///
-/// The identity a `…ForAppInstanceUser` / `…ByAppInstanceUser` read is scoped to is an ARN-typed
-/// INPUT member like any other, so a value it cannot be read from is a defect in the REQUEST:
-/// the modelled `BadRequestException` (HTTP 400, `Code` `BadRequest`) carrying the sentence that
-/// value's kind owes ([`unadmitted_arn`]), which is the answer AWS records for an
-/// `AppInstanceUserArn` that satisfies the `ChimeArn` pattern and names no Chime resource. It is
-/// decided BEFORE any permission is, so a request that names an unreadable identity is never
-/// answered as an access decision about one: `ForbiddenException` is left for a WELL-FORMED
-/// identity whose channels are not the caller's to read
-/// ([`INSUFFICIENT_ACCESS_MESSAGE`]).
+/// A `…ForAppInstanceUser` / `…ByAppInstanceUser` read answers for ONE identity, and what it
+/// reports is that identity's own channels and memberships. So a value the service cannot read
+/// as an identity's ARN is answered as the access decision the read IS — the modelled
+/// `ForbiddenException` (HTTP 403, `Code` `Forbidden`), carrying the sentence that value's kind
+/// owes ([`unadmitted_arn`]) — rather than as a defect in the request: the read discloses
+/// nothing about an identity it cannot resolve, exactly as it discloses nothing about a
+/// well-formed identity whose channels are not the caller's to read
+/// ([`INSUFFICIENT_ACCESS_MESSAGE`]). That is the answer AWS records for an
+/// `AppInstanceUserArn` that satisfies the `ChimeArn` pattern and names no Chime resource.
+///
+/// It is read BEFORE the channel is resolved, so the identity the read is scoped to is judged
+/// on its own rather than through whatever the rest of the request names. Every OTHER
+/// ARN-typed member keeps its own refusal class ([`input_arn_refusal`]): a `ChannelArn` that
+/// names no channel is a defect in the request, because the request had to name one.
 #[must_use]
-pub fn scoped_identity_refusal(app_instance_user_arn: &str) -> Option<InputArnRefusal> {
-    input_arn_refusal(&[ArnMember::Identity(app_instance_user_arn)])
+pub fn scoped_identity_refusal(app_instance_user_arn: &str) -> Option<&'static str> {
+    (!names_app_instance_identity(app_instance_user_arn))
+        .then(|| unadmitted_arn(ArnMember::Identity(app_instance_user_arn), app_instance_user_arn))
 }
 
 /// The sentence a value that cannot name the kind `member` addresses is refused with.
@@ -1333,7 +1356,7 @@ pub fn scoped_identity_refusal(app_instance_user_arn: &str) -> Option<InputArnRe
 ///   ([`::service_common::arn::has_arn_fields`]), one of another vendor, or one of this
 ///   family that hangs off no app instance — takes the generic [`INVALID_ARN_MESSAGE`],
 ///   which names no kind, because every resource this service addresses hangs off an app
-///   instance and the value names none of them;
+///   instance and the value names none of them, whichever member carried it;
 /// * a value inside that scope that names a CHANNEL takes [`INVALID_CHANNEL_ARN_MESSAGE`]
 ///   whatever member carried it, so a caller that put a channel's ARN where another kind
 ///   belongs is told which kind it supplied;
@@ -3086,8 +3109,8 @@ pub use channel_flow_processing::{
 /// names the position the next page resumes at, stated once — see [`paged_views`].
 mod paged_views;
 pub use paged_views::{
-    not_in_view_message, not_this_view_message, ordered_by_cursor, page_of, page_refusal_error,
-    page_size, view_identity, Page, PageRefusal, MAX_RESULTS_MAX,
+    not_in_view_message, ordered_by_cursor, page_of, page_refusal_error, page_size, view_identity,
+    Page, PageRefusal, MAX_RESULTS_MAX,
 };
 
 /// The ONE refusal a tagging call earns for an ARN of this service that names no resource it
@@ -3155,8 +3178,8 @@ pub enum SubChannelRefusal {
     /// The channel carries no `ElasticChannelConfiguration`, so it has no sub-channels at
     /// all: the modelled `BadRequestException` with [`NON_ELASTIC_SUB_CHANNEL_MESSAGE`].
     NonElasticChannel,
-    /// The channel IS elastic, so the request addresses ONE of its sub-channels — which
-    /// nothing here serves ([`sub_channels_unserved`]).
+    /// The channel IS elastic, so the request NAMES one of its sub-channels — which nothing
+    /// here routes a request to ([`sub_channels_unserved`]).
     SubChannelsUnserved,
 }
 
@@ -3172,8 +3195,8 @@ pub enum MessageScopeRefusal {
     /// The channel carries no `ElasticChannelConfiguration` and the request named a
     /// `SubChannelId` — [`SubChannelRefusal::NonElasticChannel`].
     NonElasticChannel,
-    /// The request named a `SubChannelId` of an elastic channel, which nothing here serves —
-    /// [`SubChannelRefusal::SubChannelsUnserved`].
+    /// The request named a `SubChannelId` of an elastic channel, which nothing here routes a
+    /// request to — [`SubChannelRefusal::SubChannelsUnserved`].
     SubChannelsUnserved,
     /// The channel IS elastic and the request names no `SubChannelId`, while it has no
     /// placement of its own to fall back on — a caller whose membership the channel placed in
@@ -3293,6 +3316,39 @@ pub fn unregistered_member_refusal(
     (!names.holds(member_arn)).then_some(MembershipRefusal::UnregisteredMember)
 }
 
+/// The refusal an `x-amz-chime-bearer` that names no identity this emulator holds owes, and
+/// `None` for a bearer the family's identity directory resolves.
+///
+/// The BEARER half of the question [`unregistered_member_refusal`] asks of a `MemberArn`.
+/// Resolving the header takes two steps, because an `AppInstanceUser` or an `AppInstanceBot`
+/// exists only once the service that owns identities created it and published it
+/// ([`IdentityNameDirectory`]): the ARN GRAMMAR ([`names_app_instance_identity`], read by
+/// [`input_arn_refusal`]) says the value COULD name an identity, and the registration says
+/// one is there. A header inside the grammar the directory holds no entry for names no
+/// identity either, so a request whose caller is that value carries no identity this service
+/// can act for — or record.
+///
+/// Read wherever the bearer is WRITTEN into a channel's own records instead of being resolved
+/// against records that were themselves held to [`unregistered_member_refusal`]: the create,
+/// which records its caller as the channel's creator and as the first entry of a participant
+/// set the request leaves unnamed. A membership, moderator or `CreatedBy` record nothing backs
+/// would be projected by every read of the channel exactly as a ghost member would be, and a
+/// moderator record is additionally what every rule that asks whether a caller moderates the
+/// channel is decided against.
+///
+/// The error CLASS and the sentence are the ones this service words for the member the value
+/// arrived in — the header's own ([`INVALID_BEARER_MESSAGE`], the modelled
+/// `UnauthorizedClientException`), the answer a bearer this service cannot resolve already
+/// earns — rather than the sentence an input PARAMETER naming an unheld identity takes
+/// ([`INVALID_APP_INSTANCE_USER_ARN_MESSAGE`]), which no member of this request carried.
+#[must_use]
+pub fn unregistered_bearer_refusal(
+    names: &IdentityNameDirectory,
+    bearer: &str,
+) -> Option<InputArnRefusal> {
+    (!names.holds(bearer)).then_some(InputArnRefusal::UnauthorizedClient(INVALID_BEARER_MESSAGE))
+}
+
 /// An elastic channel with nowhere left to place a member: every one of its
 /// `MaximumSubChannels` sub-channels is at its `TargetMembershipsPerSubChannel`
 /// ([`ChannelRecord::assign_sub_channel`]).
@@ -3317,11 +3373,22 @@ impl ElasticChannelAtCapacity {
     }
 }
 
-/// The answer a request that addresses ONE sub-channel of an ELASTIC channel owes: HTTP
-/// 501, because nothing here routes a request to a single sub-channel — an elastic channel's
-/// memberships are placed in its sub-channels
-/// ([`ChannelRecord::assign_sub_channel`]) and counted by `ListSubChannels`, but no
-/// operation reads or writes one sub-channel's own memberships or messages.
+/// The answer a request that NAMES one sub-channel of an ELASTIC channel owes: HTTP 501,
+/// because nothing here routes a request to the sub-channel it NAMES — the sub-channel an
+/// operation is about is the one the SERVICE placed the caller's own membership in
+/// ([`ChannelRecord::assign_sub_channel`], read back by [`ChannelRecord::member_sub_channel`]),
+/// never one the request chose, so a request that chose one addresses a sub-channel this
+/// emulator has no way to route it to.
+///
+/// What an elastic channel's sub-channels DO serve is the state every membership and every
+/// message of such a channel carries: a membership records the sub-channel it was placed in,
+/// which `ListSubChannels` counts and every read of the membership reports, and a message
+/// records the sub-channel it was sent to, so a message operation that names NO sub-channel
+/// reads and writes exactly the messages of the one sub-channel it is about and can reach a
+/// message of no other ([`ChannelRecord::message_sub_channel`] resolves which,
+/// [`ChannelRecord::message_in`] and [`ChannelRecord::visible_messages`] scope the messages to
+/// it). This 501 is owed by the request's choice of sub-channel alone, never by an absence of
+/// per-sub-channel state.
 ///
 /// Stated once, generically over an operation's error channel, so the honest "not written
 /// yet" answer reads the same whichever operation carried the `SubChannelId` — and so it
@@ -3383,10 +3450,31 @@ impl NextTokenRefusal {
 /// cursor: a wrapper that does not decode, an envelope schema this service never issues,
 /// or a payload this store did not seal.
 pub fn pagination_token_exception(operation: &str, refusal: &NextTokenRefusal) -> String {
-    format!(
-        "Pagination token exception in operation '{operation}': {}",
-        refusal.reason()
-    )
+    pagination_token_exception_for(operation, &refusal.reason())
+}
+
+/// The reason clause a `NextToken` presented to a view the request no longer asks for
+/// carries: the token was issued under one set of view-selecting members and presented
+/// under another, so the FILTERS of the request, not the token itself, are what changed.
+pub const PAGINATION_FILTERS_CHANGED: &str = "filter parameters changed in the request";
+
+/// The `Message` a `NextToken` issued for ANOTHER view of the same listing is refused with,
+/// beside HTTP 400 `ValidationException`.
+///
+/// The same pagination-token refusal as [`pagination_token_exception`] — a continuation
+/// token this service will not resume is one error class, named by the operation the token
+/// was presented to — with the reason that says WHICH way it does not resume: the request
+/// asks for a different view from the one the token was issued for
+/// ([`PAGINATION_FILTERS_CHANGED`]). Nothing of the request is interpolated beyond the
+/// operation name: not the token, not the filters, not the resource they select.
+pub fn pagination_filters_changed(operation: &str) -> String {
+    pagination_token_exception_for(operation, PAGINATION_FILTERS_CHANGED)
+}
+
+/// The one form every pagination-token refusal of this service takes: the operation the
+/// token was presented to, then the reason it resumes nothing.
+fn pagination_token_exception_for(operation: &str, reason: &str) -> String {
+    format!("Pagination token exception in operation '{operation}': {reason}")
 }
 
 /// The `Message` a request whose `@idempotencyToken` was already used for a DIFFERENT

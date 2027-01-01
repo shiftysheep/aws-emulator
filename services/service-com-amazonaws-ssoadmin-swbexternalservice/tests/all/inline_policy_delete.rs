@@ -371,24 +371,29 @@ async fn a_delete_touches_only_the_inline_policy_it_names() {
     );
 }
 
-/// An `InstanceArn` or `PermissionSetArn` nothing is held under is a missing resource —
-/// never a 200 — and a deleted permission set is as absent as one that never existed.
+/// An `InstanceArn` that resolves to nothing is refused as an AUTHORIZATION outcome, a
+/// `PermissionSetArn` nothing is held under is a missing resource — never a 200 — and a
+/// deleted permission set is as absent as one that never existed.
 #[tokio::test]
 async fn an_unknown_instance_or_permission_set_is_not_found() {
     let (router, instance_arn) = organization_router();
     let present = create_permission_set(&router, &instance_arn, "Present").await;
     let document = policy_documents().swap_remove(1).1;
 
-    let mut rows: Vec<(String, String, String)> = vec![
+    // Each row names its expected wire code: the instance decision is the authorization
+    // one, the permission-set lookup is the not-found one.
+    let mut rows: Vec<(String, String, String, &str)> = vec![
         (
             "an InstanceArn no instance is held under".to_string(),
             UNKNOWN_INSTANCE_ARN.to_string(),
             present.clone(),
+            "AccessDeniedException",
         ),
         (
             "a PermissionSetArn never minted".to_string(),
             instance_arn.clone(),
             UNKNOWN_PERMISSION_SET_ARN.to_string(),
+            "ResourceNotFoundException",
         ),
     ];
 
@@ -410,14 +415,15 @@ async fn an_unknown_instance_or_permission_set_is_not_found() {
         "a deleted PermissionSetArn".to_string(),
         instance_arn.clone(),
         deleted,
+        "ResourceNotFoundException",
     ));
 
-    for (label, instance, permission_set) in rows {
+    for (label, instance, permission_set, expected) in rows {
         let (status, body) = delete_policy(&router, &instance, &permission_set).await;
         assert_refused(
             &label,
             "DeleteInlinePolicyFromPermissionSet",
-            "ResourceNotFoundException",
+            expected,
             status,
             &body,
         );

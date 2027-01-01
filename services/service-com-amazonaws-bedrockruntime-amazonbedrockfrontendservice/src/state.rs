@@ -108,6 +108,14 @@ pub mod body_schema;
 /// to be.
 pub mod media_type;
 
+/// Reading a content block whose source is an Amazon S3 location out of the object store,
+/// so a payload passed by reference is served exactly as the same bytes passed inline.
+pub mod s3_content_source;
+
+/// What a turn's ATTACHMENTS contribute: the text a document holds, the tokens a media
+/// payload is billed, and what a turn handed documents states about them.
+pub mod attached_content;
+
 /// Which guardrail revision a request addresses: the Region its identifier names, and the
 /// version vocabulary that selects one of a guardrail's revisions.
 pub mod guardrail_reference;
@@ -203,8 +211,8 @@ pub use stop_reason::{converse_stop_reason, family_stop_reason, TurnStop};
 // generation stage where it reached it before: the stage MOVED into its own
 // module, it did not change, and nothing about the text a turn serves differs.
 pub use generation::{
-    emulated_completion, emulated_completion_stating, emulated_completion_with,
-    EmulatedCompletion, EMULATED_COMPLETION_FLOOR,
+    emulated_completion, emulated_completion_reporting, emulated_completion_stating,
+    emulated_completion_with, EmulatedCompletion, EMULATED_COMPLETION_FLOOR,
 };
 
 /// The most async-invoke records this emulator retains.
@@ -2247,11 +2255,16 @@ pub fn truncate_to_tokens(text: &str, max_tokens: u32) -> String {
 /// a tool result's text or JSON, guarded content, reasoning text, a citation's
 /// text and a search result's content are all text the model is given.
 ///
-/// What carries no text contributes nothing: a media payload (`image`, `video`,
-/// `audio`, or a document carried as bytes or an S3 location) has no published
-/// token cost per byte, so this emulator counts no tokens it cannot derive
-/// rather than inventing a rate, and a marker that is not prompt text at all
-/// (`cachePoint`, a tool choice of `auto` or `any`) adds nothing.
+/// A payload carried as BYTES is prompt content too, counted by what this
+/// service can derive from the payload itself ([`attached_content`]): a document
+/// of a text format decodes to the text the model reads, and an image is billed
+/// its own pixel area at the published rate. What is left — `video`, `audio`, a
+/// document of a binary format — has no derivable cost, so this emulator counts
+/// nothing for it rather than inventing a rate, and a marker that is not prompt
+/// text at all (`cachePoint`, a tool choice of `auto` or `any`) adds nothing.
+/// Where a payload is carried by REFERENCE it is read out of the object store
+/// before any of this ([`s3_content_source`]), so a located payload is counted
+/// exactly like the same bytes supplied inline.
 pub fn converse_prompt_pieces(
     system: Option<&Vec<SystemContentBlock>>,
     messages: Option<&Vec<Message>>,
@@ -2261,7 +2274,7 @@ pub fn converse_prompt_pieces(
         .into_iter()
         .filter_map(|segment| match segment {
             PromptSegment::Text(text) => Some(text),
-            PromptSegment::CachePoint(_) => None,
+            PromptSegment::Media(_) | PromptSegment::CachePoint(_) => None,
         })
         .collect()
 }
@@ -2272,6 +2285,9 @@ pub fn converse_prompt_pieces(
 pub enum PromptSegment {
     /// One piece of prompt text, as [`converse_prompt_pieces`] describes them.
     Text(String),
+    /// One media payload the prompt carries, billed and identified by what the
+    /// payload itself is ([`attached_content::MediaPayload`]).
+    Media(attached_content::MediaPayload),
     /// A cache checkpoint, carrying the `CacheTTL` its marker asked for.
     CachePoint(Option<String>),
 }
@@ -2300,6 +2316,20 @@ pub fn converse_prompt_segments(
     ) {
         segments.extend(pieces.drain(..).map(PromptSegment::Text));
         segments.push(PromptSegment::CachePoint(point.ttl.clone()));
+    }
+
+    // The media a block carries, in the place that block holds in the assembled
+    // prompt: the text collected before it is flushed first, so a payload sits
+    // between the text that precedes it and the text that follows.
+    fn media(
+        payloads: Vec<attached_content::MediaPayload>,
+        pieces: &mut Vec<String>,
+        segments: &mut Vec<PromptSegment>,
+    ) {
+        for payload in payloads {
+            segments.extend(pieces.drain(..).map(PromptSegment::Text));
+            segments.push(PromptSegment::Media(payload));
+        }
     }
 
     let mut segments: Vec<PromptSegment> = Vec::new();
@@ -2335,6 +2365,11 @@ pub fn converse_prompt_segments(
                 checkpoint(point, &mut pieces, &mut segments)
             }
         }
+        media(
+            attached_content::system_media_payloads(block),
+            &mut pieces,
+            &mut segments,
+        );
     }
     for message in messages.map(Vec::as_slice).unwrap_or_default() {
         for block in &message.content {
@@ -2342,7 +2377,14 @@ pub fn converse_prompt_segments(
                 ContentBlock::cachePoint(point) => {
                     checkpoint(point, &mut pieces, &mut segments)
                 }
-                block => push_content_text(block, &mut pieces),
+                block => {
+                    push_content_text(block, &mut pieces);
+                    media(
+                        attached_content::media_payloads(block),
+                        &mut pieces,
+                        &mut segments,
+                    );
+                }
             }
         }
     }
@@ -2401,6 +2443,15 @@ pub fn prompt_cache_plan(
                 prefix_tokens = prefix_tokens.saturating_add(tokens);
                 tail_tokens = tail_tokens.saturating_add(tokens);
                 prefix.update(text.as_bytes());
+                prefix.update([0u8]);
+            }
+            PromptSegment::Media(payload) => {
+                prefix_tokens = prefix_tokens.saturating_add(payload.tokens);
+                tail_tokens = tail_tokens.saturating_add(payload.tokens);
+                // The payload takes part in the prefix by its own digest, so a
+                // prefix that carried one picture cannot be matched by a request
+                // carrying another and no payload has to be held to decide that.
+                prefix.update(payload.digest);
                 prefix.update([0u8]);
             }
             PromptSegment::CachePoint(ttl) => {
@@ -2517,8 +2568,12 @@ fn push_guard_text(block: &GuardrailConverseContentBlock, pieces: &mut Vec<Strin
     }
 }
 
-/// The text a document block carries: its name and context, plus its source
-/// when the source IS text. Bytes and an S3 location are not text.
+/// The text a document block carries: its name and context, plus the text its
+/// source holds — whether the source IS text, is cut into text blocks, or is the
+/// bytes of a text format ([`attached_content::document_text`]). A source still
+/// naming an S3 location addresses bytes that were never read
+/// ([`s3_content_source`] resolves one before a turn is composed), and so holds
+/// no text here.
 fn push_document_text(block: &DocumentBlock, pieces: &mut Vec<String>) {
     pieces.push(block.name.clone());
     if let Some(context) = &block.context {
@@ -2533,7 +2588,12 @@ fn push_document_text(block: &DocumentBlock, pieces: &mut Vec<String>) {
                 }
             }
         }
-        DocumentSource::Bytes(_) | DocumentSource::s3Location(_) => {}
+        DocumentSource::Bytes(bytes) => {
+            if let Some(text) = attached_content::document_text(bytes) {
+                pieces.push(text);
+            }
+        }
+        DocumentSource::s3Location(_) => {}
     }
 }
 
@@ -2628,10 +2688,12 @@ pub fn converse_input_tokens(
     messages: Option<&Vec<Message>>,
     tool_config: Option<&ToolConfiguration>,
 ) -> u32 {
-    converse_prompt_pieces(system, messages, tool_config)
+    converse_prompt_segments(system, messages, tool_config)
         .iter()
-        .fold(0u32, |total, piece| {
-            total.saturating_add(count_text_tokens(piece))
+        .fold(0u32, |total, segment| match segment {
+            PromptSegment::Text(text) => total.saturating_add(count_text_tokens(text)),
+            PromptSegment::Media(payload) => total.saturating_add(payload.tokens),
+            PromptSegment::CachePoint(_) => total,
         })
 }
 
@@ -2736,9 +2798,12 @@ fn unaddressed_tool_results_message(turn: usize, expected: &[&str], found: &[&st
 pub fn content_block_tokens(block: &ContentBlock) -> u32 {
     let mut pieces = Vec::new();
     push_content_text(block, &mut pieces);
-    pieces.iter().fold(0u32, |total, piece| {
+    let text = pieces.iter().fold(0u32, |total, piece| {
         total.saturating_add(count_text_tokens(piece))
-    })
+    });
+    attached_content::media_payloads(block)
+        .iter()
+        .fold(text, |total, payload| total.saturating_add(payload.tokens))
 }
 
 /// The opening-turn rule both Converse APIs state: a conversation is answered
@@ -2814,8 +2879,9 @@ pub const NO_OPENING_USER_TURN: &str = "A conversation must start with a user me
 #[derive(Debug, Clone)]
 pub struct ConverseTurn {
     /// The assistant's text. No model runs here, so it is
-    /// [`emulated_completion`] — never the request's own text echoed back.
-    /// EMPTY for a turn that requests a tool, which generates no text.
+    /// [`emulated_completion`] — the notice that no model ran, with what the turn
+    /// was handed reported after it; never text synthesised to look like
+    /// inference. EMPTY for a turn that requests a tool, which generates no text.
     pub text: String,
     /// The tool this turn requests, when the request offered one the turn asks for
     /// ([`ComAmazonawsBedrockruntimeAmazonbedrockfrontendserviceState::tool_use_for_turn`]).
@@ -3034,15 +3100,22 @@ pub fn converse_turn(
         .unwrap_or(model.max_output_tokens)
         .min(model.max_output_tokens);
     let turns = messages.map(Vec::len).unwrap_or_default();
-    let completion = emulated_completion_with(
+    let completion = emulated_completion_reporting(
         &model.model_id,
         u32::try_from(turns).unwrap_or(u32::MAX),
         input_tokens,
         max_output_tokens,
         inference.stop_sequences,
-        // A turn handed a tool's result states that result: the exchange the tool
-        // request started is only finished by an answer that reports what came back
-        // ([`tool_use_turn::tool_result_clauses`]).
+        // What the client ASKED about: the text of the documents attached to the
+        // turn in front of the model ([`attached_content::document_clauses`]). The
+        // client attached material and asked what it says, so a turn handed it
+        // reports it rather than saying what it can about the call
+        // ([`generation::emulated_completion_reporting`]).
+        &attached_content::document_clauses(messages),
+        // What this turn was HANDED, which it has to report for the exchange to
+        // mean anything: the result a tool handed back, the exchange a tool
+        // request started being finished only by an answer that reports what came
+        // of it ([`tool_use_turn::tool_result_clauses`]).
         &tool_use_turn::tool_result_clauses(messages),
     );
     let output_tokens = count_text_tokens(&completion.text);
@@ -3615,8 +3688,8 @@ pub fn invoke_turn(
     let parsed_body = serde_json::from_slice::<serde_json::Value>(body).ok();
     // The generation cap the body carries for this family, bounded by the model's
     // own ceiling. It is a ceiling, so the completion is composed to fit it and
-    // the family's length stop reason is reported only for a completion that
-    // really reached it.
+    // the family's length stop reason is reported for every completion that ran
+    // into it.
     let max_output_tokens = parsed_body
         .as_ref()
         .and_then(|value| body_max_tokens(family, value))

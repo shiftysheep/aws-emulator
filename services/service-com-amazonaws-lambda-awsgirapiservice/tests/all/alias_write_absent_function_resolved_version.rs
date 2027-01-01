@@ -239,7 +239,7 @@ async fn create_alias_on_an_absent_function_names_the_version_it_resolved() {
 
     // And the control: once the function exists, a version it holds is served through the
     // same labels, so the rows above are refused for the resolution rather than wholesale.
-    create_function(&router, function, PUBLISHED_VERSIONS).await;
+    create_function(&router, &engine, function, PUBLISHED_VERSIONS).await;
     let created = create_alias(
         &router,
         function,
@@ -272,7 +272,7 @@ async fn an_alias_write_after_the_function_was_deleted_names_the_version_it_reso
     let router = router_on(&engine);
     let function = "aw-deleted";
 
-    create_function(&router, function, PUBLISHED_VERSIONS).await;
+    create_function(&router, &engine, function, PUBLISHED_VERSIONS).await;
     let created = create_alias(
         &router,
         function,

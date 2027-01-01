@@ -13,6 +13,11 @@
 //! with the modelled `ValidationException` and stores nothing — that namespace holds the
 //! tags Amazon Web Services generates, which a caller cannot set.
 //!
+//! An export holds at most [`crate::state::MAX_TAGS_PER_RESOURCE`] tags, and the ceiling is
+//! on the DISTINCT KEYS this call would leave it holding: a request introducing one key too
+//! many is refused with the modelled `ValidationException` and applies none of its tags,
+//! while one that only replaces values at the ceiling introduces no key and is served.
+//!
 //! IMPLEMENTED. This is the ONLY file to touch for this operation; the notes below on
 //! reaching this service's state and the modelled contract still apply.
 //!
@@ -201,19 +206,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // A key already on the export takes a new value rather than adding a tag, so only
-        // the keys this request introduces grow the set.
-        let added = submitted
-            .keys()
-            .filter(|key| !stored.tags.contains_key(*key))
-            .count();
-        let total = stored.tags.len() + added;
-        if total > crate::state::MAX_RESOURCE_TAGS {
-            return Err(TagResourceErrorModeled::ValidationException(
-                crate::state::too_many_tags(total),
-            )
-            .into());
-        }
+        // An export holds at most `crate::state::MAX_TAGS_PER_RESOURCE` tags, and the
+        // ceiling is on the set this call would LEAVE it holding: a key already on the
+        // export takes a new value rather than adding a tag, so only the keys this request
+        // introduces grow the set. The refusal is answered before anything is written, so a
+        // request over the quota applies none of its tags.
+        crate::state::tags_within_quota(&stored.tags, &submitted)
+            .map_err(TagResourceErrorModeled::ValidationException)?;
 
         // "Adds tags for an existing data export definition": additive, so a key the
         // request does not name keeps its value. The tag set is not part of the export

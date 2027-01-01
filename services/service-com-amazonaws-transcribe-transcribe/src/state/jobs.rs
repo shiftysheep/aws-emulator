@@ -81,7 +81,7 @@ pub struct TranscriptionJobRecord {
     pub media_language: Option<String>,
     /// The sample rate the AUDIO of the media this job was pointed at declares in its
     /// own header, read off the stored object when the job was started
-    /// ([`media_sample_rate_of`]); `None` where that object declared none, or where no
+    /// ([`audio_sample_rate_of`]); `None` where that object declared none, or where no
     /// object store answered for it. What a finished job reports as
     /// `MediaSampleRateHertz` where the start declared no rate of its own
     /// ([`determined_media_sample_rate`]).
@@ -1188,7 +1188,7 @@ pub async fn resolve_output_bucket(
 }
 
 /// What the AUDIO of the object `key` in `bucket` is: the sample rate its own container
-/// header declares ([`media_sample_rate_of`]) and the speech its samples carry
+/// header declares ([`audio_sample_rate_of`]) and the speech its samples carry
 /// ([`speech_in_media`]) — each left empty for media that holds none of it.
 ///
 /// A BOUNDED read, and ONE read for both: the leading [`MEDIA_HEADER_BYTES`] of the
@@ -1229,7 +1229,7 @@ async fn media_audio_properties(
         return MediaAudio::default();
     };
     MediaAudio {
-        sample_rate: media_sample_rate_of(&bytes),
+        sample_rate: audio_sample_rate_of(&bytes),
         speech: speech_in_media(&bytes),
     }
 }
@@ -1238,7 +1238,10 @@ async fn media_audio_properties(
 /// its container declares, and what its samples carry.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct MediaAudio {
-    /// The sample rate the container's own header states ([`media_sample_rate_of`]).
+    /// The sample rate the container's own header states ([`audio_sample_rate_of`]),
+    /// whatever that figure is: what the file SAYS, which is both what a declaration is
+    /// judged against ([`media_failure_reason`]) and, where the member can carry it, what
+    /// a finished job reports ([`determined_media_sample_rate`]).
     sample_rate: Option<i32>,
     /// The speech the samples hold ([`speech_in_media`]).
     speech: Vec<SpokenUtterance>,
@@ -1281,9 +1284,10 @@ pub struct MediaResolution {
     /// the media evidenced none, or where no object of it resolved.
     pub language: Option<String>,
     /// The sample rate the stored INPUT AUDIO declares in its own header
-    /// ([`media_sample_rate_of`]); `None` where the media declared none this member can
-    /// carry, or where its bytes could not be read. What a finished job reports as
-    /// `MediaSampleRateHertz` where the request declared no rate of its own
+    /// ([`audio_sample_rate_of`]); `None` where the media declared none at all, or where
+    /// its bytes could not be read. What a declared rate is judged against
+    /// ([`media_failure_reason`]) and, where the member can carry it, what a finished job
+    /// reports as `MediaSampleRateHertz` where the request declared no rate of its own
     /// ([`determined_media_sample_rate`]).
     pub sample_rate: Option<i32>,
     /// The SPEECH the stored input audio carries, in the order the audio holds it
@@ -1316,28 +1320,56 @@ impl MediaResolution {
 pub const MEDIA_FORMAT_MISMATCH_FAILURE_REASON: &str =
     "The media format provided does not match the detected media format";
 
-/// The `FailureReason` the clock owes a job started with `declared` as its
-/// `MediaFormat` over the media `media` names, or `None` for a job the service found
-/// nothing wrong with.
+/// The `FailureReason` of a job whose declared `MediaSampleRateHertz` is not the rate of
+/// the audio the service read at the location the request named: "The sample rate
+/// specified in `MediaSampleRateHertz` doesn't match the sample rate detected in your
+/// input media file" — the second of the two mismatches the model enumerates for that
+/// member (`smithy_query(query="doc", shape="TranscriptionJob", member="FailureReason")`,
+/// and the same enumeration on `MedicalTranscriptionJob`), stated in the one sentence the
+/// service answers a failed job with. The whole sentence is fixed: nothing of the request
+/// or of the record appears in it.
+pub const MEDIA_SAMPLE_RATE_MISMATCH_FAILURE_REASON: &str =
+    "The specified sample rate does not match the detected sample rate.";
+
+/// The `FailureReason` the clock owes a job that declared `declared_format` as its
+/// `MediaFormat` and `declared_sample_rate` as its `MediaSampleRateHertz` over the media
+/// `media` names, whose audio the service read `detected_sample_rate` out of — or `None`
+/// for a job the service found nothing wrong with.
 ///
-/// A format MISMATCH is the one per-media failure this emulator can establish: the
-/// format of the stored media is what its name evidences ([`media_format_of`]), and the
-/// request states what the caller believes it to be, so the two can disagree. Judged
-/// only for a job whose media actually RESOLVED ([`MediaVerdict::Resolved`]) — the
-/// service has to have seen the file to have detected its format — and never for the
-/// members only the audio itself could answer (the sample rate, the file size), which
+/// TWO per-media failures this emulator can establish, each one a DECLARATION the stored
+/// media contradicts: a `MediaFormat` the format of the stored object disagrees with
+/// ([`media_format_of`]), and a `MediaSampleRateHertz` the rate the audio's own container
+/// header states disagrees with ([`audio_sample_rate_of`]). Both members only ever state
+/// what the caller believes the file to be — the service reads the file itself — so either
+/// can disagree with it, and a job whose declaration disagrees is accepted and then ends
+/// `FAILED` carrying the sentence the model enumerates for that disagreement, with no
+/// transcript to report. Judged only for a job whose media actually RESOLVED
+/// ([`MediaVerdict::Resolved`]) and only against evidence the service actually HAS: a
+/// request that declared neither member, and media that declares no rate this service
+/// could read, contradict nothing. The format is judged first, so a job wrong about both
+/// is told about the container before the audio inside it. The members only the audio
+/// itself could answer and this emulator does not read (the file size, the channel count)
 /// stay unjudged rather than guessed.
 pub fn media_failure_reason(
     verdict: MediaVerdict,
-    declared: Option<&str>,
+    declared_format: Option<&str>,
     media: &Media,
+    declared_sample_rate: Option<i32>,
+    detected_sample_rate: Option<i32>,
 ) -> Option<String> {
     if verdict != MediaVerdict::Resolved {
         return None;
     }
-    let declared = declared?;
-    let detected = media_format_of(media)?;
-    (detected != declared).then(|| MEDIA_FORMAT_MISMATCH_FAILURE_REASON.to_string())
+    if declared_format
+        .zip(media_format_of(media))
+        .is_some_and(|(declared, detected)| detected != declared)
+    {
+        return Some(MEDIA_FORMAT_MISMATCH_FAILURE_REASON.to_string());
+    }
+    declared_sample_rate
+        .zip(detected_sample_rate)
+        .is_some_and(|(declared, detected)| detected != declared)
+        .then(|| MEDIA_SAMPLE_RATE_MISMATCH_FAILURE_REASON.to_string())
 }
 
 /// The `MediaSampleRateHertz` a finished Call Analytics job reports where its media

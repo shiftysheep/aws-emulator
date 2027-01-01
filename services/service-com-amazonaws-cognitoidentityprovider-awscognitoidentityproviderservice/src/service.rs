@@ -827,7 +827,6 @@ fn requirement_as_stated(operation: &str, violation: &Violation) -> Violation {
                 operation,
                 &violation.path,
                 pattern,
-                violation.value.as_deref(),
             )),
             ..violation.clone()
         },
@@ -1107,13 +1106,8 @@ fn published_expression(path: &str, pattern: &str) -> Option<&'static str> {
 /// the shape it targets rather than by the position it sat at; a map ENTRY's path ends in the
 /// collection step rather than in a member name, so a key's clause keeps the common
 /// rendering.
-fn pattern_as_stated(
-    operation: &str,
-    path: &str,
-    pattern: &str,
-    submitted: Option<&str>,
-) -> String {
-    if let Some(published) = published_constraints::expression(operation, path, submitted) {
+fn pattern_as_stated(operation: &str, path: &str, pattern: &str) -> String {
+    if let Some(published) = published_constraints::expression(operation, path) {
         return published.to_string();
     }
     let member = path.split('.').next_back().unwrap_or(path);
@@ -3435,18 +3429,18 @@ mod tests {
                      quoting it as written is what distinguishes this member; got {pattern:?}"
                 );
                 assert_eq!(
-                    super::pattern_as_stated(ANY_OPERATION, member, pattern, None),
+                    super::pattern_as_stated(ANY_OPERATION, member, pattern),
                     pattern,
                     "case {member:?}: its clause quotes the modelled expression as written, got \
                      {:?}",
-                    super::pattern_as_stated(ANY_OPERATION, member, pattern, None)
+                    super::pattern_as_stated(ANY_OPERATION, member, pattern)
                 );
                 assert_eq!(
-                    super::pattern_as_stated(ANY_OPERATION, "userPoolId", pattern, None),
+                    super::pattern_as_stated(ANY_OPERATION, "userPoolId", pattern),
                     super::unanchored(pattern),
                     "case {member:?}: the same expression on a member outside the set loses the \
                      whole-value pair, got {:?}",
-                    super::pattern_as_stated(ANY_OPERATION, "userPoolId", pattern, None)
+                    super::pattern_as_stated(ANY_OPERATION, "userPoolId", pattern)
                 );
             }
         }

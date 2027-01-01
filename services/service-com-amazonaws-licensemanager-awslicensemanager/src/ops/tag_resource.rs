@@ -160,7 +160,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        if let Some(why) = crate::state::tag_list_rejection(&input.tags) {
+        // The reserved tag namespace is closed to a CALLER and open to the in-process
+        // path another emulated service's own provisioning request arrives on, which is
+        // where the records such a service keeps about a resource it created come from.
+        let tag_origin = crate::state::tag_key_origin(ctx.parts());
+        if let Some(why) = crate::state::tag_list_rejection_from(&input.tags, tag_origin) {
             return Err(invalid_parameter(why));
         }
 
@@ -177,7 +181,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The store is finite, and `merge_tags` is what enforces that: a merge whose
         // ARN names no stored resource, or that would take the resource past the tag
         // cap, changes nothing.
-        if let Err(why) = store.merge_tags(&input.resource_arn, &input.tags) {
+        if let Err(why) = store.merge_tags_from(&input.resource_arn, &input.tags, tag_origin) {
             return Err(invalid_parameter(why));
         }
         crate::state::record_mutation(Self::NAME, &input.resource_arn, ctx.parts());

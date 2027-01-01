@@ -23,18 +23,32 @@
 //!   that enabled it on a running cluster;
 //! * a cluster that encrypts nothing, and a cluster that is gone, hold none.
 //!
-//! WHO the grant is for is the role Amazon EKS acts as in the account
-//! ([`grantee_principal`]): the control plane using the key is this service's, and the
-//! identity it authenticates as in the account is its service-linked role, which is also
-//! the principal that retires the grant, so the authorization goes back when the cluster
-//! stops using the key. WHAT it permits is what the control
+//! WHO the grant is for is the SERVICE: the key is used by Amazon EKS's own control plane
+//! rather than by the caller that configured it, so the grantee is this service's regional
+//! service principal ([`grantee_principal`]) — "if the grantee principal is an Amazon Web
+//! Services service, the `GranteePrincipal` field contains an Amazon Web Services service
+//! principal"
+//! (`smithy_query(query="doc",shape="GrantListEntry",member="GranteePrincipal",model_path="services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json")`)
+//! — which is also the principal that retires it, so the authorization goes back when the
+//! cluster stops using the key. WHAT it permits is what the control
 //! plane does with the key for that cluster and nothing more ([`GRANT_OPERATIONS`]), and
 //! WHICH requests it permits it for is the cluster: the grant carries a `SourceArn`
 //! constraint naming it — "the ARN of an Amazon Web Services resource on behalf of which
 //! the request is made … ensures that the principal can use the KMS key only when the
 //! request is made on behalf of the specified resource"
 //! (`smithy_query(query="doc",shape="GrantConstraints",model_path="services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json")`),
-//! which is also the constraint a grantee SERVICE principal requires.
+//! which is also the constraint a grant for a service principal requires ("when you specify
+//! a `GranteeServicePrincipal`, you must also specify a `SourceArn` grant constraint. In
+//! addition, you must specify either a `RetiringPrincipal` or a
+//! `RetiringServicePrincipal`"). It is confined further by the encryption CONTEXT those
+//! operations carry ([`ENCRYPTION_CONTEXT_KEY`]), so the grant permits the control plane's
+//! use of the key and not every use a holder of it could make.
+//!
+//! WHICH CLUSTER a key's grant belongs to is readable from the grant itself: it carries the
+//! `Name` Amazon EKS gives it, this service's fixed prefix followed by the cluster's own
+//! name ([`grant_name`]). `Name` is "a friendly name for the grant" a key owner reading
+//! `kms:ListGrants` identifies it by, so a key carrying grants for several clusters says
+//! which grant is whose without resolving any `SourceArn`.
 //!
 //! The grant is written in the AWS KMS service's own store, reached through the SAME
 //! shared engine this service's handlers reach their own store through — the store
@@ -49,23 +63,40 @@
 //! done under it is one lookup and one write. Call it with this service's own guard
 //! released.
 
+use std::collections::HashMap;
 use std::time::SystemTime;
 
 use ::service_com_amazonaws_kms_trentservice::ops::types::GrantConstraints;
 use ::service_com_amazonaws_kms_trentservice::state as kms_store;
 
-/// The principal the grant is for: the role Amazon EKS itself authenticates as in this
-/// account ([`super::eks_service_linked_role_arn`]).
+/// The principal the grant is for: the regional service principal Amazon EKS's control
+/// plane reaches AWS KMS as, `eks.<region>.amazonaws.com`.
 ///
-/// The key is used by the service rather than by the caller that configured it, and the
-/// identity this service acts as in the account is its service-linked role — the one every
-/// other thing Amazon EKS does in the account on its own behalf is done as
-/// ([`super::eks_service_linked_role`]), so the authorization it holds on a customer's key
-/// is held by that same role and not by a second identity invented here. The role belongs
-/// to the account, so the grantee of this grant is an identity a key owner reading
-/// `kms:ListGrants` can look up.
-pub fn grantee_principal() -> String {
-    super::eks_service_linked_role_arn()
+/// The key is used by the SERVICE rather than by the caller that configured it — its API
+/// server asks the key to encrypt and decrypt a Secret's data key long after the
+/// configuring request returned — and the identity AWS KMS reports such a holder by is a
+/// service principal: "if the grantee principal is an Amazon Web Services service, the
+/// `GranteePrincipal` field contains an Amazon Web Services service principal"
+/// (`GrantListEntry$GranteePrincipal`). `region` is the Region the cluster and its key live
+/// in, because the endpoint the control plane reaches that key through is the regional one.
+#[must_use]
+pub fn grantee_principal(region: &str) -> String {
+    format!("{}.{region}.amazonaws.com", super::ARN_NAMESPACE)
+}
+
+/// The fixed prefix of the `Name` Amazon EKS gives the grant it takes for a cluster.
+pub const GRANT_NAME_PREFIX: &str = "eks-grant-";
+
+/// The `Name` the grant taken for the cluster `cluster_name` carries: [`GRANT_NAME_PREFIX`]
+/// followed by that cluster's own name.
+///
+/// A cluster name is alphanumeric with hyphens and underscores and at most 100 characters
+/// (`smithy_query(query="doc",shape="CreateClusterRequest",member="name")`), so every name
+/// a cluster can carry already sits inside `GrantNameType`'s own grammar
+/// (`^[a-zA-Z0-9:/_-]+$`, length 1..256) under this prefix: nothing is replaced or clipped.
+#[must_use]
+pub fn grant_name(cluster_name: &str) -> String {
+    format!("{GRANT_NAME_PREFIX}{cluster_name}")
 }
 
 /// What the grant permits, which is what the control plane does with the key for an
@@ -83,12 +114,26 @@ pub fn grantee_principal() -> String {
 /// (`smithy_query(query="doc",shape="CreateGrantRequest",member="Operations",model_path="services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json")`).
 pub const GRANT_OPERATIONS: &[&str] = &["Decrypt", "DescribeKey", "Encrypt"];
 
+/// The encryption-context key the cryptographic operations a cluster's control plane
+/// performs on its secrets carry: AWS's own `aws:eks:` namespace, which no caller can set,
+/// so the context says the request was made for an Amazon EKS cluster rather than by
+/// anyone who holds the grant.
+///
+/// The grant is constrained by it (`GrantConstraints$EncryptionContextEquals`, "allow the
+/// permissions in the grant only when the encryption context in the request is the same as
+/// (`EncryptionContextEquals`) … the encryption context specified in the constraint"): the
+/// control plane performs every one of those operations under exactly this context, so
+/// the key may be used under this grant only by them and not by a bare
+/// `Decrypt` of the cluster's ciphertext.
+pub const ENCRYPTION_CONTEXT_KEY: &str = "aws:eks:context";
+
 /// Bring the grants AWS KMS holds for the cluster `cluster_arn` into line with the key
 /// `key_reference` names: one grant on that key, and none anywhere else.
 ///
 /// `region` is the Region the cluster lives in, which is the Region its key answers at and
-/// so the Region the grant belongs to. `key_reference` is the `Provider$keyArn` the
-/// cluster HOLDS — "Amazon Resource Name (ARN) or alias of the KMS key", resolved in KMS's
+/// so the Region the grant belongs to. `cluster_name` is that cluster's own name, which is
+/// what the grant is NAMED for ([`grant_name`]). `key_reference` is the `Provider$keyArn`
+/// the cluster HOLDS — "Amazon Resource Name (ARN) or alias of the KMS key", resolved in KMS's
 /// own store so a grant names the key the reference resolved to rather than the alias that
 /// named it — and `None` for a cluster whose secrets are not encrypted and for one that no
 /// longer exists.
@@ -99,6 +144,7 @@ pub const GRANT_OPERATIONS: &[&str] = &["Decrypt", "DescribeKey", "Encrypt"];
 pub fn settle_cluster_grant<Eng: Send + Sync + 'static>(
     engine: &Eng,
     region: &str,
+    cluster_name: &str,
     cluster_arn: &str,
     key_reference: Option<&str>,
 ) {
@@ -125,14 +171,14 @@ pub fn settle_cluster_grant<Eng: Send + Sync + 'static>(
         None => None,
     };
 
-    // What this cluster already holds. A grant is recognised by what it SAYS — the role
-    // this service acts as, made on behalf of this cluster — rather than by an id this
+    // What this cluster already holds. A grant is recognised by what it SAYS — this
+    // service's own principal, made on behalf of this cluster — rather than by an id this
     // service would have to remember, so one cluster holds one grant whichever call took
     // it, and a grant a key owner revoked stays revoked.
     let held: Vec<(String, String)> = keys
         .grants_in(region)
         .into_iter()
-        .filter(|grant| grants_this_cluster(grant, cluster_arn))
+        .filter(|grant| grants_this_cluster(grant, region, cluster_arn))
         .map(|grant| (grant.grant_id.clone(), grant.key_id.clone()))
         .collect();
     let mut on_the_live_key = false;
@@ -165,19 +211,22 @@ pub fn settle_cluster_grant<Eng: Send + Sync + 'static>(
     let Some(grant_id) = kms_store::mint_grant_id() else {
         return;
     };
-    let principal = grantee_principal();
+    let principal = grantee_principal(region);
     keys.insert_grant(kms_store::Grant {
         grant_id,
         key_id: key.key_id,
         key_arn: key.key_arn,
         region: region.to_string(),
         issuing_account: kms_store::issuing_account_arn(),
-        // "If a name was provided in the CreateGrant request, that name is returned.
-        // Otherwise this value is null"
-        // (`GrantListEntry$Name`): no request made this grant, so it carries no name.
-        name: None,
+        // The grant is NAMED for the cluster it was taken for ([`grant_name`]), which is
+        // what a key owner reading `kms:ListGrants` tells one cluster's grant from
+        // another's by.
+        name: Some(grant_name(cluster_name)),
         creation_date: SystemTime::now(),
-        // The grantee is the role this service acts as in the account, and the principal
+        // The grantee is the service principal the control plane reaches the key as,
+        // which is what a grant reader reports as the grant's `GranteePrincipal` ("if the
+        // grantee principal is an Amazon Web Services service, the `GranteePrincipal`
+        // field contains an Amazon Web Services service principal"), and the principal
         // that takes an authorization is the one that gives it back.
         grantee_principal: Some(principal.clone()),
         grantee_service_principal: None,
@@ -186,6 +235,12 @@ pub fn settle_cluster_grant<Eng: Send + Sync + 'static>(
         operations: key.operations,
         constraints: Some(GrantConstraints {
             source_arn: Some(cluster_arn.to_string()),
+            // And the context those operations carry, which is the cluster they are
+            // performed for ([`ENCRYPTION_CONTEXT_KEY`]).
+            encryption_context_equals: Some(HashMap::from([(
+                ENCRYPTION_CONTEXT_KEY.to_string(),
+                cluster_arn.to_string(),
+            )])),
             ..GrantConstraints::default()
         }),
     });
@@ -217,9 +272,14 @@ fn permitted_operations(key: &kms_store::Cmk) -> Vec<String> {
 }
 
 /// Whether `grant` is the grant the service holds for the cluster `cluster_arn`: one for
-/// the role this service acts as, made on behalf of that cluster.
-fn grants_this_cluster(grant: &kms_store::Grant, cluster_arn: &str) -> bool {
-    grant.grantee_principal.as_deref() == Some(grantee_principal().as_str())
+/// the principal this service reaches the key as, made on behalf of that cluster.
+///
+/// The grantee is read as the grant's grantee IDENTITY
+/// (`service_com_amazonaws_kms_trentservice::state::Grant::grantee_identity`), the same
+/// reading a client filtering `kms:ListGrants` by grantee is answered under, so what this
+/// recognises and what a key owner sees cannot disagree.
+fn grants_this_cluster(grant: &kms_store::Grant, region: &str, cluster_arn: &str) -> bool {
+    grant.grantee_identity() == Some(grantee_principal(region).as_str())
         && grant
             .constraints
             .as_ref()
@@ -231,21 +291,82 @@ fn grants_this_cluster(grant: &kms_store::Grant, cluster_arn: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// RULE: the grant on a cluster's key is held by the role Amazon EKS acts as in the
-    /// account, which is the SAME role every other thing this service does on its own
-    /// behalf is done as — read from the one place that role is named rather than spelled
-    /// out a second time here.
+    /// Whether `name` is a `GrantNameType`: 1 to 256 characters of `^[a-zA-Z0-9:/_-]+$`
+    /// (`smithy_query(query="shape",shape="GrantNameType",model_path="services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json")`).
+    fn is_grant_name(name: &str) -> bool {
+        (1..=256).contains(&name.chars().count())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '/' | '_' | '-'))
+    }
+
+    /// RULE: the grant a cluster holds on its key is NAMED for that cluster — this
+    /// service's fixed prefix followed by the cluster's own name, and nothing else — and
+    /// that name is one AWS KMS accepts.
+    ///
+    /// The rows span what a cluster name may be
+    /// (`smithy_query(query="doc",shape="CreateClusterRequest",member="name")`: alphanumeric,
+    /// hyphens and underscores, starting alphanumeric, at most 100 characters): the shortest
+    /// name there is, hyphenated and underscored names, one that is all digits, one that
+    /// carries the prefix itself, and the longest name a cluster can have.
     #[test]
-    fn the_grant_is_held_by_the_role_this_service_acts_as() {
-        let stated = grantee_principal();
-        assert_eq!(
-            stated,
-            super::super::eks_service_linked_role_arn(),
-            "expected the service-linked role, got {stated:?}"
-        );
-        assert!(
-            stated.contains(super::super::EKS_SERVICE_LINKED_ROLE_NAME),
-            "expected the role Amazon EKS is linked to, got {stated:?}"
-        );
+    fn a_clusters_grant_is_named_for_that_cluster() {
+        let longest = "c".repeat(100);
+        let rows: &[(&str, &str)] = &[
+            ("the shortest name", "a"),
+            ("a hyphenated name", "prod-cluster-1"),
+            ("an underscored name", "prod_cluster_1"),
+            ("digits only", "20261230"),
+            ("mixed case", "ProdCluster"),
+            ("a name carrying the prefix itself", "eks-grant-eks-grant"),
+            ("the longest name a cluster can have", longest.as_str()),
+        ];
+
+        for (case, cluster) in rows {
+            let named = grant_name(cluster);
+            assert_eq!(
+                named,
+                format!("{GRANT_NAME_PREFIX}{cluster}"),
+                "case {case:?}: expected the prefix then the cluster's own name, \
+                 got {named:?}"
+            );
+            assert!(
+                named.starts_with(GRANT_NAME_PREFIX)
+                    && named[GRANT_NAME_PREFIX.len()..] == **cluster,
+                "case {case:?}: the cluster's name must be readable out of the grant's \
+                 name, got {named:?}"
+            );
+            assert!(
+                is_grant_name(&named),
+                "case {case:?}: the grant's name must be one AWS KMS accepts, got {named:?}"
+            );
+        }
+    }
+
+    /// RULE: the grant is held by the service principal Amazon EKS's control plane reaches
+    /// AWS KMS as in the cluster's own Region — this service's own ARN namespace under that
+    /// Region's `amazonaws.com` label — so the grantee follows the Region the key answers
+    /// at rather than being fixed to one.
+    ///
+    /// The rows span the Region partitions a cluster can live in: the two the default
+    /// endpoints are served from, one on the other side of the world, and a Region label
+    /// longer than the usual three segments.
+    #[test]
+    fn the_grant_is_held_by_this_services_regional_principal() {
+        for region in ["us-west-2", "us-east-1", "ap-southeast-4", "us-gov-west-1"] {
+            let stated = grantee_principal(region);
+            assert_eq!(
+                stated,
+                format!("{}.{region}.amazonaws.com", super::super::ARN_NAMESPACE),
+                "case {region:?}: expected this service's regional principal, \
+                 got {stated:?}"
+            );
+            // It is a SERVICE principal, not a role of the account: nothing of an ARN is
+            // in it.
+            assert!(
+                !stated.contains("arn:") && !stated.contains(':'),
+                "case {region:?}: a service principal is a DNS name, got {stated:?}"
+            );
+        }
     }
 }

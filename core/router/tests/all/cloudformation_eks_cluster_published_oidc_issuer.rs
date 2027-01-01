@@ -3,11 +3,11 @@
 //! The OIDC issuer URL a CloudFormation stack's `AWS::EKS::Cluster` publishes, and what
 //! happens to it when the stack CHANGES that cluster in place.
 //!
-//! RULE under test: **the issuer a cluster publishes is an address whoever reads it FETCHES**
-//! — IAM reads it to register the cluster's OpenID Connect provider and an IRSA token holder
-//! reads it to verify a token — so `Cluster$identity.oidc.issuer` carries the address this
-//! process is served at, its PORT included and no label composed onto its host, with nothing
-//! a URL of this member may not hold: no userinfo, no query, no fragment, and never a host
+//! RULE under test: **the issuer a cluster publishes is the identity its OpenID Connect
+//! provider is keyed on** — IAM registers a provider for it and an IRSA token holder names it
+//! in a trust policy — so `Cluster$identity.oidc.issuer` carries the host this process is
+//! served at under the `oidc.` label Amazon EKS publishes a cluster's provider under, with
+//! nothing else: no port, no userinfo, no query, no fragment, and never a host
 //! only AWS answers on —
 //! **and it keeps that value for the resource's whole
 //! life**,
@@ -366,33 +366,29 @@ async fn published_issuer(router: &MultiServiceRouter, case: &str, body: &str) -
     (issuer, cluster)
 }
 
-/// Hold the published issuer to the rule: its AUTHORITY is the address this emulator is
-/// SERVED at — host AND port — with no userinfo, query or fragment and no label composed
-/// onto the host, since the member is an address whoever reads it FETCHES the provider's
-/// documents at — followed by the `/id/<32 hex characters>` path, and it is not a host only
-/// AWS answers on.
+/// Hold the published issuer to the rule: its AUTHORITY is the host this emulator is SERVED
+/// at under the `oidc.` label Amazon EKS publishes a cluster's provider under, with no port
+/// and nothing a URL of this member may not hold — no userinfo, query or fragment — since the
+/// member is the identity every consumer keys that provider on, followed by the
+/// `/id/<32 hex characters>` path, and it is not a host only AWS answers on.
 ///
-/// A bracketed IPv6 literal is no address a client dials a NAME at, so such an address is
-/// published under the name RFC 6761 reserves for the loopback interface at the same port,
-/// which every resolver answers with the interface this process is reached on.
+/// A bracketed IPv6 literal is no host a label composes onto, so such an address contributes
+/// the name RFC 6761 reserves for the loopback interface, which every resolver answers with
+/// the interface this process is reached on.
 fn assert_issuer_is_served_here(case: &str, issuer: &str, served_base: &str) {
     let authority = served_base.trim_start_matches("https://").trim_end_matches('/');
-    let (host, port) = match authority.rsplit_once(':') {
+    let host = match authority.rsplit_once(':') {
         Some((head, port)) if !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()) => {
-            (head, Some(port))
+            head
         }
-        _ => (authority, None),
+        _ => authority,
     };
     let published_host = if host.starts_with('[') {
         "localhost"
     } else {
         host
     };
-    let published_authority = match port {
-        Some(port) => format!("{published_host}:{port}"),
-        None => published_host.to_string(),
-    };
-    let prefix = format!("https://{published_authority}/id/");
+    let prefix = format!("https://oidc.{published_host}/id/");
     assert!(
         issuer.starts_with(&prefix),
         "case {case:?}: expected the issuer published under {prefix}…, got {issuer:?}"

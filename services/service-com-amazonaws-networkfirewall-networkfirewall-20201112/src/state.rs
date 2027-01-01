@@ -20,6 +20,8 @@ use crate::ops::types::{
 };
 
 pub mod application_criteria;
+pub mod certificate_consumers;
+pub mod container_associations;
 pub mod dns_firewall_rule_groups;
 pub mod firewall_endpoints;
 pub mod firewall_policies_v2;
@@ -31,6 +33,7 @@ pub mod peer_answers;
 pub mod policy_errors;
 pub mod reported_instants;
 pub mod stateful_rules;
+pub mod tls_inspection_configurations;
 
 pub use policy_errors::*;
 pub use reported_instants::*;
@@ -1029,8 +1032,12 @@ pub const ARN_TYPES_RULE_GROUP: [&str; 3] = [
 /// The resource kinds Network Firewall tags: "You can tag the Amazon Web Services
 /// resources that you manage through Network Firewall: firewalls, firewall
 /// policies, and rule groups" (`TagResource`, `UntagResource` and
-/// `ListTagsForResource` all state it), which is exactly the set of resources
-/// this state holds.
+/// `ListTagsForResource` all state it), plus the TLS inspection configuration,
+/// whose own create states the same thing for it ("to manage a TLS inspection
+/// configuration's tags, use the standard Amazon Web Services resource tagging
+/// operations, ListTagsForResource, TagResource, and UntagResource",
+/// `CreateTLSInspectionConfiguration`) and which takes a `Tags` member on that
+/// call — which is exactly the set of resources this state holds tags for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaggableResource {
     /// A firewall, named by a `firewall/<name>` ARN.
@@ -1039,6 +1046,8 @@ pub enum TaggableResource {
     FirewallPolicy,
     /// A rule group, named by a `*-rulegroup/<name>` ARN.
     RuleGroup,
+    /// A TLS inspection configuration, named by a `tls-configuration/<name>` ARN.
+    TlsInspectionConfiguration,
 }
 
 /// What `arn` names, or `None` when it names a resource kind Network Firewall
@@ -1050,6 +1059,9 @@ pub fn taggable_resource_kind(arn: &str) -> Option<TaggableResource> {
     match resource_type {
         ARN_TYPE_FIREWALL => Some(TaggableResource::Firewall),
         ARN_TYPE_FIREWALL_POLICY => Some(TaggableResource::FirewallPolicy),
+        tls_inspection_configurations::ARN_TYPE_TLS_INSPECTION_CONFIGURATION => {
+            Some(TaggableResource::TlsInspectionConfiguration)
+        }
         group_type if ARN_TYPES_RULE_GROUP.contains(&group_type) => {
             Some(TaggableResource::RuleGroup)
         }
@@ -3390,6 +3402,22 @@ pub struct ComAmazonawsNetworkfirewallNetworkfirewall20201112State {
     pub rule_groups: HashMap<String, RuleGroupRecord>,
     /// `RuleGroupArn` -> the [`rule_groups`](Self::rule_groups) key.
     pub rule_group_arn_index: HashMap<String, String>,
+    /// Every created-and-not-deleted TLS inspection configuration, keyed by
+    /// `TLSInspectionConfigurationName`. Its own name space: the resource carries
+    /// its own ARN resource type (see
+    /// [`tls_inspection_configurations`](crate::state::tls_inspection_configurations)).
+    pub tls_inspection_configurations:
+        HashMap<String, tls_inspection_configurations::TLSInspectionConfigurationRecord>,
+    /// `TLSInspectionConfigurationArn` -> `TLSInspectionConfigurationName`.
+    pub tls_inspection_configuration_arn_index: HashMap<String, String>,
+    /// Every created-and-not-deleted container association, keyed by
+    /// `ContainerAssociationName`. Its own name space: the resource carries its
+    /// own ARN resource type (see
+    /// [`container_associations`](crate::state::container_associations)).
+    pub container_associations:
+        HashMap<String, container_associations::ContainerAssociationRecord>,
+    /// `ContainerAssociationArn` -> `ContainerAssociationName`.
+    pub container_association_arn_index: HashMap<String, String>,
 }
 
 impl ComAmazonawsNetworkfirewallNetworkfirewall20201112State {
@@ -3790,6 +3818,12 @@ impl ComAmazonawsNetworkfirewallNetworkfirewall20201112State {
                     .get(self.rule_group_arn_index.get(arn)?)?
                     .tags
             }
+            TaggableResource::TlsInspectionConfiguration => {
+                &self
+                    .tls_inspection_configurations
+                    .get(self.tls_inspection_configuration_arn_index.get(arn)?)?
+                    .tags
+            }
         };
         Some(stored.as_deref().unwrap_or_default())
     }
@@ -3815,6 +3849,12 @@ impl ComAmazonawsNetworkfirewallNetworkfirewall20201112State {
             TaggableResource::RuleGroup => {
                 let key = self.rule_group_arn_index.get(arn)?.clone();
                 self.rule_groups
+                    .get_mut(&key)
+                    .map(|record| &mut record.tags)
+            }
+            TaggableResource::TlsInspectionConfiguration => {
+                let key = self.tls_inspection_configuration_arn_index.get(arn)?.clone();
+                self.tls_inspection_configurations
                     .get_mut(&key)
                     .map(|record| &mut record.tags)
             }

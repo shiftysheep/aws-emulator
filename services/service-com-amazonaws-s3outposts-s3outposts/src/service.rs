@@ -21,11 +21,11 @@
 //!   for anything the model does not express: a signing name shared by several
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
-//!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//!   correctly. EDITED HERE: the key and the handler stay the generated ones, and every
+//!   modelled operation is served behind the wrapper that restores the value a constraint
+//!   clause quotes ([`submitted_values`]).
 //! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. The default returns `None`, keeping the framework's
-//!   wording. See the inline note on that method for how to reword.
+//!   before any handler ran. EDITED HERE: see [`stated_refusal`].
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -41,9 +41,16 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
+
+/// How this service words a request the framework refused before any handler ran.
+mod stated_refusal;
+
+/// Every operation served so that a constraint clause quotes the value the request carried,
+/// which the wording seam above cannot restore.
+mod submitted_values;
 
 /// The `com-amazonaws-s3outposts-s3outposts` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -52,6 +59,12 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The same modelled operations the generated table holds, each served behind the
+    /// wrapper that restores the value a constraint clause quotes ([`submitted_values`]).
+    /// Keyed by the routing key the protocol resolves — the key the generated table uses —
+    /// and built from the SAME shared engine, so a wrapped operation reads and writes the one
+    /// store.
+    submitted_values: OperationRoutingTable,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -60,6 +73,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
+            submitted_values: submitted_values::operations(&engine),
             entry: crate::ServiceDefinition::new(engine),
         }
     }
@@ -87,26 +101,26 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // The key and the handler stay the generated ones: this seam hands back the SAME
+        // modelled operation the routing table would, wrapped so that a request refused
+        // before any handler ran quotes the value the REQUEST carried rather than the
+        // framework's bounded rendering of it ([`submitted_values`], which explains why the
+        // wording seam below cannot do it). A key this table does not hold falls back to the
+        // generated one.
+        let key = self.entry.protocol().routing_key(req).ok()?;
+        self.submitted_values
+            .get(key)
+            .or_else(|| self.entry.routing_table().get(key))
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
-        // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // The centralized walk calls this on a framework-level refusal (an absent required
+        // member, or a value outside a declared bound) to let this service reword it. The
+        // only thing reworded here is the VALUE SET an enumerated type's clause lists — the
+        // set this service accepts rather than the set its published model declares; see
+        // [`stated_refusal`], the one formatter every boundary refusal of this service
+        // reaches, so no operation can word this its own way.
+        stated_refusal::refused(refusal)
     }
 
     fn override_routing_error(

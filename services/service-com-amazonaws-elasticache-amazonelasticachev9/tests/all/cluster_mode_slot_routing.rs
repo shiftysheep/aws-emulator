@@ -5,8 +5,9 @@
 //!
 //! The rule under test: a cluster mode enabled group serves each shard's slots
 //! (`NodeGroup$Slots`, "the keyspace for this node group (shard)") only on that shard's own
-//! nodes, and each node is reached at an endpoint of its OWN — the address and port its own
-//! socket answers at, so no two nodes of a group share one. So a cluster-aware client that
+//! nodes, and each node is reached at an endpoint of its OWN — its own address, carrying the port
+//! the group's members accept connections on, so no two nodes of a group share one. So a
+//! cluster-aware client that
 //! reads `CLUSTER SLOTS` off any node of the group is handed the same partition the control
 //! plane reports, naming those same per-node endpoints; a command whose key belongs to
 //! another shard is answered the engine's own `-MOVED` naming the node that owns the slot;

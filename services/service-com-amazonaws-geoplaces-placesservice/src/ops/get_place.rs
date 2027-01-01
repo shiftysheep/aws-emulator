@@ -9,7 +9,9 @@
 //! `AddressNamesMode` picks which of the names the catalog holds for an address
 //! component the reported `Address` carries ([`crate::state::AddressNaming`]): the
 //! normalized names by default, and under `Administrative` the official
-//! administrative name of a US county, its division word included.
+//! administrative name of each component, which for every component this catalog
+//! holds is that same name — a county's own name, without the division word a
+//! display title writes beside it.
 //!
 //! The reported `PostalCodeDetails` are the details of the postal code this place's
 //! own address holds ([`crate::state::postal_code_details`]).

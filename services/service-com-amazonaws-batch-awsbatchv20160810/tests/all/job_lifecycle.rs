@@ -130,6 +130,17 @@ impl Batch {
         self.engine.state()
     }
 
+    /// The IAM store in the same engine: the roles the ACCOUNT holds, which is where the
+    /// service-linked role a managed compute environment falls back to is provisioned
+    /// (`state::service_linked_role`).
+    pub(crate) fn iam_store(
+        &self,
+    ) -> engine::ServiceState<
+        service_com_amazonaws_iam_awsidentitymanagementv20100508::state::ComAmazonawsIamAwsidentitymanagementv20100508State,
+    > {
+        self.engine.state()
+    }
+
     /// Call one EventBridge operation the way a client does: `awsJson1_1`, `POST /`
     /// with `X-Amz-Target: AWSEvents.<Operation>` and an `events`-scoped credential.
     pub(crate) async fn events(&self, operation: &str, body: Value) -> (u16, Value) {

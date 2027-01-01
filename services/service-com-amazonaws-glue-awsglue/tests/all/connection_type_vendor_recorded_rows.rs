@@ -82,7 +82,7 @@ const AUTHENTICATION_ROWS: &[AuthenticationRow] = &[
         case: "a vendor whose token endpoint each tenant serves itself",
         connection_type: "SALESFORCEMARKETINGCLOUD",
         authentication_types: &["OAUTH2"],
-        grant: Some("AUTHORIZATION_CODE"),
+        grant: Some("CLIENT_CREDENTIALS"),
     },
     AuthenticationRow {
         case: "an application server publishing its authorization server before its own logon \
@@ -105,10 +105,10 @@ const AUTHENTICATION_ROWS: &[AuthenticationRow] = &[
         grant: None,
     },
     AuthenticationRow {
-        case: "a warehouse publishing the account's own credentials FIRST, the same pair in \
-               the other order",
+        case: "a warehouse publishing the KEY PAIR of one of its users FIRST, then its \
+               vendor's authorization server and an account of the warehouse itself",
         connection_type: "SNOWFLAKE",
-        authentication_types: &["BASIC", "OAUTH2"],
+        authentication_types: &["CUSTOM", "OAUTH2", "BASIC"],
         grant: Some("AUTHORIZATION_CODE"),
     },
     AuthenticationRow {
@@ -268,7 +268,8 @@ struct EndpointRow {
     required: bool,
     /// An address the published form must admit, or `None` where the row records no form —
     /// which is what an address the SERVICE supplies carries, there being nothing for a caller
-    /// to match.
+    /// to match, and what an address picked from the published ones carries, the value being
+    /// one of those addresses rather than one the caller writes.
     admits: Option<&'static str>,
     /// An address that same form must reject.
     rejects: Option<&'static str>,
@@ -280,13 +281,23 @@ struct EndpointRow {
 /// single endpoint for everyone supplies it itself.
 const ENDPOINT_ROWS: &[EndpointRow] = &[
     EndpointRow {
-        case: "an authorization server the create picks between the product's environments",
+        case: "an authorization server the create picks between the product's environments, \
+               which carries no form of its own",
         connection_type: "SALESFORCE",
         member: "AuthorizationCodeUrl",
         supplied_by: "USER_INPUT",
         required: false,
-        admits: Some("https://test.salesforce.com/services/oauth2/authorize"),
-        rejects: Some("https://example.com/services/oauth2/authorize"),
+        admits: None,
+        rejects: None,
+    },
+    EndpointRow {
+        case: "an authorization server the organization's own domain serves",
+        connection_type: "OKTA",
+        member: "AuthorizationCodeUrl",
+        supplied_by: "USER_INPUT",
+        required: false,
+        admits: Some("https://dev-12345.okta.com/oauth2/v1/authorize"),
+        rejects: Some("https://dev-12345.example.com/oauth2/v1/authorize"),
     },
     EndpointRow {
         case: "a token endpoint the provider runs one of for every realm",
@@ -435,7 +446,10 @@ const CATALOG_ROWS: &[CatalogRow] = &[
         connection_type: "SALESFORCE",
         member: "ConnectionOptions",
         key: "API_VERSION",
-        admits: &["v60.0", "v61.0", "v62.0"],
+        admits: &[
+            "v52.0", "v53.0", "v54.0", "v55.0", "v56.0", "v57.0", "v58.0", "v59.0", "v60.0",
+            "v61.0", "v62.0",
+        ],
         default_value: Some("v60.0"),
         scopes: &["READ"],
         has_form: false,
@@ -607,10 +621,11 @@ async fn a_value_the_connector_publishes_is_not_due_of_every_create() {
         );
         // The scopes, the prompt the provider shows and the client application this service
         // registered are all values the connector publishes, under the member of the OAuth2
-        // structures that carries each and under the key a create would state it by.
+        // structures that carries each and under the key a create would state it by. Whether a
+        // create has to state the scopes under that KEY is recorded per connector, so it is
+        // read where each connector's own catalog is.
         for key in [
             "Scope",
-            "OAuthScopes",
             "Prompt",
             "AWS_MANAGED_CLIENT_APPLICATION_CLIENT_ID",
             "AWSManagedClientApplicationReference",

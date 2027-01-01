@@ -146,11 +146,27 @@ fn emv_common_attributes(
 /// enciphered in the first of the modelled modes.
 const PLAIN_LAYOUT: (&str, &str, &str) = ("ECB", "NO_PADDING", "NONE");
 
-/// The EMV common attribute set for this suite's own card, with `PLAIN_LAYOUT`.
+/// A card whose account number is longer than the sixteen digits a major key derivation
+/// value carries, within the modelled `PrimaryAccountNumberType` (length 12..19).
+const LONG_PIN_DATA_PAN: &str = "4111111111111111999";
+
+/// The card a derivation under `major_key_derivation_mode` is exercised on: the account
+/// number's LENGTH selects the option that derives the card's master key, so the option
+/// that takes the account number's own digits works on this suite's own card and the one
+/// that hashes them on a card longer than the value those digits are taken into.
+fn card_for(major_key_derivation_mode: &str) -> &'static str {
+    if major_key_derivation_mode == "EMV_OPTION_B" {
+        LONG_PIN_DATA_PAN
+    } else {
+        PIN_DATA_PAN
+    }
+}
+
+/// The EMV common attribute set for the card that option derives, with `PLAIN_LAYOUT`.
 fn emv_common(major_key_derivation_mode: &str) -> Value {
     emv_common_attributes(
         major_key_derivation_mode,
-        PIN_DATA_PAN,
+        card_for(major_key_derivation_mode),
         PAN_SEQUENCE_NUMBER,
         APPLICATION_CRYPTOGRAM,
         PLAIN_LAYOUT,
@@ -174,7 +190,7 @@ fn derivation_methods(
     let counter_method = |member: &str| {
         json!({member: {
             "MajorKeyDerivationMode": major_key_derivation_mode,
-            "PrimaryAccountNumber": PIN_DATA_PAN,
+            "PrimaryAccountNumber": card_for(major_key_derivation_mode),
             "PanSequenceNumber": PAN_SEQUENCE_NUMBER,
             "ApplicationTransactionCounter": TRANSACTION_COUNTER,
             "AuthorizationRequestKeyIdentifier": authorization_request_key,
@@ -191,7 +207,7 @@ fn derivation_methods(
             "Mastercard",
             json!({"Mastercard": {
                 "MajorKeyDerivationMode": major_key_derivation_mode,
-                "PrimaryAccountNumber": PIN_DATA_PAN,
+                "PrimaryAccountNumber": card_for(major_key_derivation_mode),
                 "PanSequenceNumber": PAN_SEQUENCE_NUMBER,
                 "ApplicationCryptogram": APPLICATION_CRYPTOGRAM,
             }}),
@@ -202,7 +218,7 @@ fn derivation_methods(
             "Emv2000",
             json!({"Emv2000": {
                 "MajorKeyDerivationMode": major_key_derivation_mode,
-                "PrimaryAccountNumber": PIN_DATA_PAN,
+                "PrimaryAccountNumber": card_for(major_key_derivation_mode),
                 "PanSequenceNumber": PAN_SEQUENCE_NUMBER,
                 "ApplicationTransactionCounter": TRANSACTION_COUNTER,
             }}),
@@ -459,7 +475,7 @@ async fn the_script_is_bound_to_every_input_it_is_computed_from() {
             true,
         ),
         (
-            "another major key derivation option",
+            "another major key derivation option, on the card its length selects",
             emv_common("EMV_OPTION_B"),
             MESSAGE_DATA,
             with_keys(&keys.integrity, &keys.confidentiality),

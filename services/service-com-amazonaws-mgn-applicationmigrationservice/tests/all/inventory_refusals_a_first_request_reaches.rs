@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The modelled REFUSALS of the inventory task starters, reached on a client's VERY FIRST
-//! request — nothing called on the emulator ahead of it — end to end over HTTP.
+//! The modelled REFUSALS of the inventory task starters, reached on a client's first request
+//! after its onboarding call — nothing else called on the emulator ahead of it — end to end over
+//! HTTP.
 //!
-//! THE RULE UNDER TEST: the account this emulator serves is one Application Migration Service is
+//! THE RULE UNDER TEST: an account a concluded `InitializeService` recorded is one Application
+//! Migration Service is
 //! INITIALIZED in, so every operation whose model declares `UninitializedAccountException`
 //! answers a request acting on that account by the operation's OWN contract from the client's
-//! first call — its refusals included. For `StartExport` that own contract refuses a destination
+//! first call after it — its refusals included. For `StartExport` that own contract refuses a
+//! destination
 //! `s3Key` outside the model's `^[^\x00]{1,1020}\.csv$` pattern with the front end's
 //! `BadRequestException` (HTTP 400, the fixed sentence `Invalid request body`) and records no
 //! export, while a key inside the pattern starts the export; for `StartImport`, whose
@@ -20,10 +23,11 @@
 //! past it), and WHICH argument a replayed idempotency token differs in.
 //!
 //! What this suite adds to its siblings: `inventory_export.rs` and `import_runs_without_onboarding.rs`
-//! assert the same two refusals on an emulator the client ONBOARDED first, and
-//! `inventory_tasks_need_no_onboarding.rs` drives only the successes of a store nothing has been
-//! called on. The rows here make NO call at all ahead of the probe, which is the position every
-//! client of this emulator starts in, so what they pin is that an operation's own refusals are
+//! assert the same two refusals over longer sequences, and
+//! `inventory_tasks_need_no_onboarding.rs` drives only the successes. The rows here make no call
+//! but the onboarding ahead of the probe, which is the position every
+//! client of this emulator starts its work in, so what they pin is that an operation's own
+//! refusals are
 //! reachable from a first request.
 //!
 //! Every assertion goes through the router's `dispatch`, so it exercises the same restJson1
@@ -105,16 +109,18 @@ fn accepted_keys() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// RULE: on a client's VERY FIRST request, `StartExport` answers a destination outside the
+/// RULE: on a client's first request after its onboarding call, `StartExport` answers a
+/// destination outside the
 /// model's own key pattern with the front end's value refusal — never with the account
 /// refusal — and records no export, while a destination inside the pattern starts the export
 /// the first request asked for.
 #[tokio::test]
 async fn a_destination_outside_the_modeled_pattern_is_refused_on_a_first_request() {
     for (case, key) in refused_keys() {
-        // A fresh emulator per row with NOTHING called on it: no onboarding call, so the answer
-        // below is the one a client's first request gets.
+        // A fresh emulator per row with nothing but the onboarding called on it, so the answer
+        // below is the one a client's first request after that call gets.
         let emulator = Imports::fresh().await;
+        emulator.initialize().await;
 
         let (status, answer) = start_export(&emulator, &key, json!({})).await;
         assert_eq!(
@@ -141,6 +147,7 @@ async fn a_destination_outside_the_modeled_pattern_is_refused_on_a_first_request
 
     for (case, key) in accepted_keys() {
         let emulator = Imports::fresh().await;
+        emulator.initialize().await;
 
         let (status, answer) = start_export(&emulator, &key, json!({})).await;
         assert_eq!(
@@ -151,7 +158,7 @@ async fn a_destination_outside_the_modeled_pattern_is_refused_on_a_first_request
         assert_ne!(
             error_code(&answer),
             UNINITIALIZED,
-            "case {case:?}: the served account must never be told it is uninitialized, got \
+            "case {case:?}: an onboarded account must never be told it is uninitialized, got \
              {answer:?}"
         );
 
@@ -188,7 +195,8 @@ async fn a_destination_outside_the_modeled_pattern_is_refused_on_a_first_request
 const SHEET: &str = "mgn:wave:name,mgn:app:name,mgn:app:description\n\
                      cutover-wave,billing,the billing application\n";
 
-/// RULE: the `@idempotencyToken` contract is reachable from a client's VERY FIRST request — the
+/// RULE: the `@idempotencyToken` contract is reachable from a client's first request after its
+/// onboarding call — the
 /// first `StartImport` is the import, the token replayed with a different source object is
 /// refused the modelled conflict with AWS's fixed sentence and starts nothing, and the token
 /// replayed unchanged answers the first import's id rather than minting a second one.
@@ -204,9 +212,10 @@ async fn an_idempotency_token_holds_from_a_clients_first_request() {
             "inventory/2026/plan.csv",
         ),
     ] {
-        // A fresh emulator per row with NOTHING called on it: the import below is the client's
-        // first request.
+        // A fresh emulator per row with nothing but the onboarding called on it: the import
+        // below is the client's first request after that call.
         let emulator = Imports::fresh().await;
+        emulator.initialize().await;
         emulator.stage(FIRST_KEY, SHEET).await;
         emulator.stage(key, SHEET).await;
 
@@ -221,7 +230,7 @@ async fn an_idempotency_token_holds_from_a_clients_first_request() {
         assert_ne!(
             error_code(&answer),
             UNINITIALIZED,
-            "case {case:?}: the served account must never be told it is uninitialized, got \
+            "case {case:?}: an onboarded account must never be told it is uninitialized, got \
              {answer:?}"
         );
         let import_id = answer["importTask"]["importID"]

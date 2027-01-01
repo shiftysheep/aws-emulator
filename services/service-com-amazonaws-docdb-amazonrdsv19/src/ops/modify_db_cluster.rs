@@ -590,25 +590,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .record_master_credential(&stored.resource_id, username, password);
             }
         }
-        // A `Port` this modify MOVED moves the address a client composes from the published
-        // host and the cluster's one `Port` member, so the plane in front of that host
-        // re-records the address it answers at. The SOCKET does not move: the core owns the
-        // port it bound, and a cluster's `Port` is not that port
-        // (`docdb::cluster_data_plane::ServedDataPlane::publishes_port`).
+        // A `Port` this modify MOVED, or a RENAME, moves the address a client composes from the
+        // published host and the cluster's one `Port` member — the port it completes that host
+        // with, and the NAME the cluster mints for each path, whose first label is the cluster's
+        // identifier — so the plane in front of each path re-records the address it answers at.
+        // The SOCKET does not move: the core owns the port it bound, and a cluster's `Port` is
+        // not that port (`docdb::cluster_data_plane::ServedDataPlane::publishes`).
         //
         // BOTH of the cluster's endpoints are in front of that one `Port`: the write path's
         // host and the read path's are two published hosts a client completes with it
         // (`docdb::DbClusterRecord::endpoint` / `reader_endpoint`), so the plane behind each
         // re-records its own composed address. Moving only the write path's would leave the
         // pair published for `ReaderEndpoint` naming an address nothing answers at.
-        let moved_port = (stored.port != port_before)
-            .then(|| (stored.resource_id.clone(), stored.port));
-        if let Some((resource_id, port)) = moved_port {
+        let republished = (stored.port != port_before || new_key != key).then(|| {
+            (
+                stored.resource_id.clone(),
+                stored.published_port(),
+                stored.published_path(docdb::CLUSTER_WRITER_LABEL),
+                stored.published_path(docdb::CLUSTER_READER_LABEL),
+            )
+        });
+        if let Some((resource_id, port, writer, reader)) = republished {
             if let Some(plane) = store.cluster_data_planes.get_mut(&resource_id) {
-                plane.publishes_port(&*self.engine, port);
+                plane.publishes(&*self.engine, writer, port);
             }
             if let Some(plane) = store.cluster_reader_data_planes.get_mut(&resource_id) {
-                plane.publishes_port(&*self.engine, port);
+                plane.publishes(&*self.engine, reader, port);
             }
         }
         let stored = store

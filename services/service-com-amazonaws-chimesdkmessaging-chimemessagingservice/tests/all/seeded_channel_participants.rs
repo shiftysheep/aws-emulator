@@ -116,10 +116,14 @@ async fn create(emulator: &Emulator, row: &Seeded, channel_id: &str) -> Reply {
     emulator.call(CREATOR, "POST", "/channels", Some(&body)).await
 }
 
-/// The moderator set `ListChannelModerators` pages for `channel`, read as [`CREATOR`] through
+/// The moderator set `ListChannelModerators` pages for `channel`, read as `bearer` through
 /// the harness's own reader.
-async fn moderator_set(emulator: &Emulator, channel: &str, case: &str) -> Vec<String> {
-    let reply = emulator.list_moderators(CREATOR, channel).await;
+///
+/// Asked as a seeded MODERATOR rather than as the creator: a create that names its moderators
+/// mints the set it names, so the creator of such a channel holds no moderator record of its
+/// own.
+async fn moderator_set(emulator: &Emulator, bearer: &str, channel: &str, case: &str) -> Vec<String> {
+    let reply = emulator.list_moderators(bearer, channel).await;
     assert_eq!(
         reply.status, 200,
         "case {case:?}: ListChannelModerators must answer 200, got {} {:?}",
@@ -337,19 +341,20 @@ async fn a_create_holds_member_arns_and_moderator_arns_to_the_same_registration_
             "case {case:?}: expected the minted ChannelArn, got {reported:?}"
         );
 
-        // The seeded moderators are the channel's moderator set beside the creator, which is
-        // its first moderator.
-        let listed = moderator_set(&emulator, &channel_arn, case).await;
+        // The moderator set the create minted is exactly the `ModeratorArns` it named, read
+        // back as one of them.
+        let reader = row.moderators.first().map_or(CREATOR, String::as_str);
+        let listed = moderator_set(&emulator, reader, &channel_arn, case).await;
         let mut expected: Vec<String> = row.moderators.clone();
-        expected.push(CREATOR.to_string());
         expected.sort();
         assert_eq!(
             listed, expected,
-            "case {case:?}: expected the seeded moderators beside the creator, got {listed:?}"
+            "case {case:?}: expected exactly the seeded moderators, got {listed:?}"
         );
 
-        // And the seeded members are its roster, beside the creator for the same reason.
-        let memberships = emulator.list_memberships(CREATOR, &channel_arn, None).await;
+        // And the seeded members are its roster, read as the same moderator: a create that
+        // names its participants mints exactly the sets it names.
+        let memberships = emulator.list_memberships(reader, &channel_arn, None).await;
         assert_eq!(
             memberships.status, 200,
             "case {case:?}: ListChannelMemberships must answer 200, got {} {:?}",
@@ -357,16 +362,15 @@ async fn a_create_holds_member_arns_and_moderator_arns_to_the_same_registration_
         );
         let members = listed_members(&memberships);
         let mut expected: Vec<String> = row.members.clone();
-        expected.push(CREATOR.to_string());
         expected.sort();
         assert_eq!(
             members, expected,
-            "case {case:?}: expected the seeded members beside the creator, got {members:?}"
+            "case {case:?}: expected exactly the seeded members, got {members:?}"
         );
 
         for moderator in &row.moderators {
             let described = emulator
-                .describe_moderator(CREATOR, &channel_arn, moderator)
+                .describe_moderator(reader, &channel_arn, moderator)
                 .await;
             assert_eq!(
                 described.status, 200,

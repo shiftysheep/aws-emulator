@@ -31,7 +31,9 @@
 //! recorded call: the rows differ along the arity, the operator set, the nesting depth, the
 //! token, the match-option count, the member path, the constraint class and the number of
 //! failing elements. Each refusal table carries its positive control, so a passing row
-//! cannot mean "every request is refused".
+//! cannot mean "every request is refused". One rule here is the other way round — a
+//! condition neither layer may refuse a request for, however far an input goes along it:
+//! how deeply a `filter` nests.
 
 use std::sync::Arc;
 
@@ -63,8 +65,8 @@ use service_com_amazonaws_freetier_awsfreetierservice::state::{
 use service_com_amazonaws_freetier_awsfreetierservice::EmulatedService;
 
 use crate::free_tier::{
-    call, error_code, harness, ok, text, vetted_router, ACTIVITIES_PAGE_SIZE_CEILING,
-    MAX_VALUE_LENGTH,
+    call, error_code, harness, ok, text, usage_key, usages, vetted_router,
+    ACTIVITIES_PAGE_SIZE_CEILING, MAX_VALUE_LENGTH,
 };
 
 // The modelled `Value` constraints, from
@@ -1115,92 +1117,145 @@ fn nested(levels: usize, shape: &str) -> Value {
     filter
 }
 
-/// RULE 1 at the nesting bound this service enforces on a `filter`: an expression that
-/// nests past it is refused with ONE sentence, whatever operators nested it and however
-/// far past the bound it went — and the bound that sentence states is the bound the
-/// service really enforces, which is the one number in it and the reason it states a
-/// number at all (a bound a caller can read nowhere else, exactly as a clause for a
-/// bound this service enforces on top of the model's states its ceiling).
-#[tokio::test]
-async fn an_expression_nesting_past_the_depth_bound_states_one_sentence() {
-    let router = harness().0;
-    let shapes = ["Not", "And", "Or", "alternating"];
+/// How many of the `levels` a [`nested`] filter nests are negations, which is what decides
+/// whether such a filter selects the rows its innermost comparison selects or the rest of
+/// the account's records: `Not` negates at every level, `And`/`Or` at none, and the
+/// alternating shape at its odd ones.
+fn negations(levels: usize, shape: &str) -> usize {
+    match shape {
+        "Not" => levels,
+        "And" | "Or" => 0,
+        _ => levels / 2,
+    }
+}
 
-    // Where the bound sits, FOUND by asking rather than written down, so the sentence is
-    // checked against the depth the service really evaluates: the shallowest nesting it
-    // refuses.
-    let mut threshold = None;
-    for levels in 1..=32 {
-        let (status, _) = call(
+/// The identity of each record a page reports, in report order
+/// (`crate::free_tier::usage_key`).
+fn reported_keys(page: &Value) -> Vec<String> {
+    page["freeTierUsages"]
+        .as_array()
+        .expect("freeTierUsages is a list")
+        .iter()
+        .map(usage_key)
+        .collect()
+}
+
+/// The depths the nesting rows below are asserted at: every depth a client plausibly
+/// writes, and on up well past any one of them.
+const NESTING_DEPTHS: [usize; 9] = [1, 2, 3, 8, 16, 17, 18, 24, 32];
+
+/// NOT a refusal rule: how deeply a `filter` nests is no condition this service refuses a
+/// request for, at any depth the request's own reader will read.
+///
+/// `Expression` nests into itself without bound — `Not` targets `Expression` and
+/// `Or`/`And` target a list of them, with no `@length` and no depth trait
+/// (`smithy_query(query="shape",shape="Expression,Expressions")`) — and the shape's own
+/// documentation names nested expressions as the way to state an advanced filter, so no
+/// nesting depth is a condition a caller may be refused for. The rows below nest far past
+/// any depth a client writes, for each operator and for the two mixed, and assert both
+/// halves of being served: the page comes back, and it holds the rows the nesting STATES —
+/// each `Not` level inverting the selection its comparison makes, each `And`/`Or` level
+/// leaving it alone — so a deep filter is evaluated rather than merely accepted.
+#[tokio::test]
+async fn a_filter_is_served_and_evaluated_however_deeply_it_nests() {
+    let router = harness().0;
+
+    // The two halves of the account's records, cut out of what the service itself reports
+    // rather than written down here: the rows the innermost comparison selects, and the
+    // rest. Both have to be non-empty, or an inverted row would assert nothing.
+    let selected =
+        reported_keys(&ok(&router, "GetFreeTierUsage", &usage_request(one_root())).await);
+    let every: Vec<String> = usages(&router).await.iter().map(usage_key).collect();
+    let rest: Vec<String> = every
+        .iter()
+        .filter(|key| !selected.contains(key))
+        .cloned()
+        .collect();
+    assert!(
+        !selected.is_empty() && !rest.is_empty(),
+        "case the probe comparison: expected it to select some of the account's records and \
+         leave others, got {selected:?} of {every:?}"
+    );
+
+    for shape in ["Not", "And", "Or", "alternating"] {
+        for levels in NESTING_DEPTHS {
+            let case = format!("{levels} levels of {shape}");
+            let answered = ok(
+                &router,
+                "GetFreeTierUsage",
+                &usage_request(nested(levels, shape)),
+            )
+            .await;
+            let actual = reported_keys(&answered);
+            let expected = if negations(levels, shape).is_multiple_of(2) {
+                &selected
+            } else {
+                &rest
+            };
+            assert_eq!(
+                &actual, expected,
+                "case {case}: expected the page to hold {expected:?}, got {actual:?}"
+            );
+        }
+    }
+}
+
+/// The other half of the same rule: the recursion that request-chosen nesting drives
+/// belongs to the layer that READS the request, and is bounded there.
+///
+/// A body nesting deeper than that reader descends is refused as a body it cannot read —
+/// before any `Expression` exists to check — and the emulator goes on serving, which is
+/// what a bound on that recursion is for. The bound is the reader's and not one this
+/// service invents on top of the model, so the depth it stops at is far past any a client
+/// writes, and nothing of the answer states an expression depth of this service's own.
+#[tokio::test]
+async fn nesting_is_bounded_only_by_what_the_request_reader_descends_into() {
+    let router = harness().0;
+
+    // Found by asking rather than written down: the shallowest nesting that stops being
+    // served, probed on up until a body no reader descends into.
+    let mut refused: Option<(usize, u16, Value)> = None;
+    for levels in [8, 16, 17, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512] {
+        let (status, payload) = call(
             &router,
             "GetFreeTierUsage",
             &usage_request(nested(levels, "Not")),
         )
         .await;
         if status != 200 {
-            threshold = Some(levels);
+            refused = Some((levels, status, payload));
             break;
         }
     }
-    let threshold = threshold.expect(
-        "case the nesting bound: an expression nesting 32 levels must be refused, or this \
-         service evaluates expressions without a bound",
+    let (levels, status, payload) = refused.expect(
+        "case the nesting bound: a body nesting 512 levels must be refused rather than read, \
+         or nothing bounds the recursion that nesting drives",
+    );
+    let case = format!("{levels} levels of Not");
+    assert!(
+        (400..500).contains(&status),
+        "case {case}: expected a 4xx refusal of a body the request reader cannot read, got \
+         {status} with {payload}"
     );
     assert!(
-        threshold > 1,
-        "case the nesting bound: a filter nesting one operator must be served, got a refusal \
-         at {threshold} levels"
+        levels > *NESTING_DEPTHS.last().expect("the depth rows are not empty"),
+        "case {case}: expected the first depth refused to be past every depth a client \
+         plausibly writes, so the bound is the reader's and not one this service enforces on \
+         top of the model, got a refusal already at {levels} levels"
     );
-    let expected = format!(
-        "[Message = An expression must not nest more than {} levels]",
-        threshold - 1
+    let stated = payload.to_string();
+    assert!(
+        !stated.contains("expression"),
+        "case {case}: expected the answer of the layer that could not READ the body, stating \
+         nothing about an expression depth of this service's own, got {stated}"
     );
 
-    for shape in shapes {
-        // Just past the bound, further past it, and far past it.
-        for levels in [threshold, threshold + 1, threshold + 3, threshold + 6] {
-            let case = format!("{levels} levels of {shape}");
-            let actual = refusal_message(
-                &router,
-                &case,
-                "GetFreeTierUsage",
-                &usage_request(nested(levels, shape)),
-            )
-            .await;
-            assert_eq!(
-                actual, expected,
-                "case {case}: expected {expected:?}, got {actual:?}"
-            );
-            // The depth SUBMITTED is the input; only the bound is part of the rule.
-            let submitted = levels.to_string();
-            assert!(
-                !actual.contains(&submitted),
-                "case {case}: expected a sentence carrying nothing of the request, but it \
-                 names the depth submitted ({submitted}): {actual:?}"
-            );
-            for name in MEMBER_NAMES {
-                assert!(
-                    !actual.contains(name),
-                    "case {case}: expected a sentence naming no member of the request, but it \
-                     names {name:?}: {actual:?}"
-                );
-            }
-        }
-
-        // The positive control, at the bound the sentence states: an expression nesting
-        // exactly that many levels is served, for every operator the rows nest with.
-        let case = format!("{} levels of {shape}", threshold - 1);
-        let answered = ok(
-            &router,
-            "GetFreeTierUsage",
-            &usage_request(nested(threshold - 1, shape)),
-        )
-        .await;
-        assert!(
-            answered["freeTierUsages"].is_array(),
-            "case {case}: expected a served page at the bound the refusal states, got {answered}"
-        );
-    }
+    // The point of bounding that recursion: the next request is still served.
+    let answered = ok(&router, "GetFreeTierUsage", &usage_request(one_root())).await;
+    assert!(
+        answered["freeTierUsages"].is_array(),
+        "case {case}: expected the emulator to go on serving after refusing it, got {answered}"
+    );
 }
 
 /// RULE 1 on the condition another operation of this service refuses for itself and

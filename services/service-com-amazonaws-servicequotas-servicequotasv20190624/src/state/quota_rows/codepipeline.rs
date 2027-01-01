@@ -115,6 +115,18 @@ fn action_timeout(code: &str, quota_name: &str, hours: f64, description: &str) -
 /// custom-action timeout, the variables of one pipeline, the triggers of one pipeline and the
 /// per-stage action ceiling those bindings displaced name no code any source available here
 /// states, so they too are published under no row.
+///
+/// It states three further bindings and two further sentences again: the APPROVAL action
+/// timeout is the quota published under `L-A95CB60D` (7 DAYS, with the sentence it states for
+/// it), the Amazon S3 SOURCE ARTIFACT size the quota published under `L-9D72EF0D` (7
+/// GIGABYTES, with the sentence that words it as the artifacts of a source stage using Amazon
+/// S3 artifact buckets) and the AWS CodeDeploy ECS (Blue/Green) action timeout the quota
+/// published under `L-87C878A5`; and the sentence published under `L-5AA45A27` is the one of
+/// ANY OTHER action's timeout, counted in HOURS, while the row published under `L-3ECA8567`
+/// is named for AWS CloudFormation DEPLOYMENTS and its sentence names the Lambda functions
+/// those actions deploy. The test-action timeout, the Lambda invoke action timeout, the source
+/// revision size and the rules of one condition those bindings displaced name no code any
+/// source available here states, so they are published under no row.
 pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
     vec![
         // The ceiling on executions in flight at once, which applies to a pipeline whose
@@ -172,19 +184,22 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
                  viewed",
             )),
         // The INPUT ARTIFACTS an AWS CloudFormation action may read, which the recorded listing
-        // publishes under THIS code at 256 and measures in MEGABYTES, worded as this service
-        // words a measured artifact size. Its published name and sentence are not among the
-        // data available here beyond the plane itself, so the row carries them in this
-        // service's own `Total … size` voice, marked here rather than cited. The per-stage
-        // action ceiling this code had carried names no code any source available here states,
-        // so it is published under no row (see the catalog header).
-        quota("Total input artifacts size for AWS CloudFormation actions", 256.0)
-            .code("L-3ECA8567")
-            .unit("Megabytes")
-            .fixed()
-            .describe(
-                "The maximum size (in MB) of input artifacts for AWS CloudFormation actions",
-            ),
+        // publishes under THIS code at 256 and measures in MEGABYTES, under the name that words
+        // the plane as the input artifact size of CloudFormation DEPLOYMENTS and with the
+        // sentence it states for it, which names the Lambda functions those actions deploy. The
+        // per-stage action ceiling this code had carried names no code any source available
+        // here states, so it is published under no row (see the catalog header).
+        quota(
+            "Total input artifact size for AWS CloudFormation deployments",
+            256.0,
+        )
+        .code("L-3ECA8567")
+        .unit("Megabytes")
+        .fixed()
+        .describe(
+            "The maximum size (in MB) of input artifacts for AWS CloudFormation actions when \
+             deploying Lambda functions",
+        ),
         // The AWS CLOUDFORMATION action timeout, which the recorded listing publishes under
         // THIS code at the DAYS it states for the action, in the same voice as the Amazon S3,
         // AWS CodeDeploy and CodeBuild action timeouts. The variables of one pipeline this
@@ -206,9 +221,20 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
             .code("L-570F1605")
             .fixed()
             .describe(&allowed_in_unstopped("actions", "stage")),
-        quota("Total rules per condition", 5.0)
-            .code("L-5AA45A27")
-            .describe(&allowed_in("rules", "condition")),
+        // The timeout of ANY OTHER action — the one this service publishes for the actions its
+        // named timeouts do not cover — which the recorded listing publishes under THIS code
+        // with the sentence it states for it, counted in HOURS. Neither the name nor the limit
+        // that listing publishes it at is among the data available here, so the row carries the
+        // name in this service's action-timeout voice and the hours its other hour-counted
+        // timeout (`L-912817AD`) is published at, each marked here rather than cited. The rules
+        // of one condition this code had carried name no code any source available here states,
+        // so they are published under no row (see the catalog header).
+        action_timeout(
+            "L-5AA45A27",
+            "Other action timeout",
+            24.0,
+            "The length of time in hours before any other action times out",
+        ),
         // The length of an action configuration VALUE, which the recorded listing publishes
         // under THIS code at 1000 — a length counted in characters beside the KEY length
         // published under `L-182AE5D8` above, so the row states no measured unit. The
@@ -223,12 +249,21 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
         quota("Total pipelines", 1000.0)
             .code("L-78D200AD")
             .describe("The maximum number of pipelines per AWS Region in an AWS account."),
-        // The source revision a pipeline may take in, whose megabytes are named in the
-        // row's own sentence: this service publishes a measured limit of this class as a
-        // plain count, the way it publishes its action timeouts.
-        quota("Maximum revision size", 5.0)
-            .code("L-87C878A5")
-            .describe("The maximum size, in megabytes, of a source revision."),
+        // The AWS CodeDeploy ECS (BLUE/GREEN) action timeout, which the recorded listing
+        // publishes under THIS code under the name that states the action it belongs to. Its
+        // own sentence is not among the data available here, so the row carries this service's
+        // named-action timeout voice (the one the sourced `L-CE1F2EE9` CodeDeploy row states)
+        // around this action and the unit this code's own limit is counted in, marked here
+        // rather than cited. The source revision size this code had carried names no code any
+        // source available here states, so it is published under no row (see the catalog
+        // header).
+        action_timeout(
+            "L-87C878A5",
+            "AWS CodeDeploy ECS (Blue/Green) action timeout",
+            5.0,
+            "The length of time, in days, before an AWS CodeDeploy ECS (Blue/Green) \
+             deployment action times out",
+        ),
         quota("Total sequential actions per stage", 100.0)
             .code("L-8DF1BAAD")
             .fixed()
@@ -244,22 +279,34 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
             24.0,
             "The length of time in hours before an AWS Lambda invoke action times out",
         ),
-        action_timeout(
-            "L-9D72EF0D",
-            "Maximum timeout for Lambda invoke actions",
-            20.0,
-            "The maximum timeout, in minutes, for a Lambda invoke action.",
-        )
-        .fixed(),
+        // The Amazon S3 SOURCE ARTIFACT a pipeline may take in, which the recorded listing
+        // publishes under THIS code, measures in GIGABYTES, publishes at seven and words as the
+        // artifacts of a SOURCE STAGE that uses Amazon S3 artifact buckets — the same voice as
+        // the CodeCommit/GitHub source artifact published under `L-1E23CE75`. The Lambda invoke
+        // action timeout this code had carried names no code any source available here states,
+        // so it is published under no row (see the catalog header).
+        quota("Total Amazon S3 source artifact size", 7.0)
+            .code("L-9D72EF0D")
+            .unit("Gigabytes")
+            .fixed()
+            .describe(
+                "The maximum size (in GB) of artifacts in a source stage that uses Amazon S3 \
+                 artifact buckets",
+            ),
         quota("Total stages per pipeline", 50.0)
             .code("L-A0A99E23")
             .fixed()
             .describe(&allowed_in_unstopped("stages", "pipeline")),
+        // The APPROVAL action timeout, which the recorded listing publishes under THIS code at
+        // seven with the sentence it states for it — a span counted in DAYS, like the
+        // CloudFormation and CodeDeploy deployment timeouts published beside it. The test-action
+        // timeout this code had carried names no code any source available here states, so it is
+        // published under no row (see the catalog header).
         action_timeout(
             "L-A95CB60D",
-            "Maximum timeout for test actions",
-            8.0,
-            "The maximum timeout, in hours, for a test action.",
+            "Approval action timeout",
+            7.0,
+            "The length of time, in days, before an approval action times out",
         )
         .fixed(),
         // The Amazon S3 DEPLOYMENT action timeout, which the recorded listing publishes

@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListContainerAssociations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListContainerAssociations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListContainerAssociations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -159,18 +150,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListContainerAssociations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListContainerAssociationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListContainerAssociations"))
+        // A listing reads nothing off the request's credential scope: it reports
+        // the associations already stored, each with the ARN it was minted with.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                ListContainerAssociationsErrorModeled::InternalServerError(InternalServerError {
+                    message: Some("the container association store is unavailable".to_string()),
+                })
+                .into(),
+            );
+        };
+        let state = state.lock();
+
+        // Name order, so a page boundary is stable between the two calls that
+        // span it even though the backing map is unordered.
+        let mut entries: Vec<(String, ContainerAssociationSummary)> = state
+            .container_associations
+            .iter()
+            .map(|(name, record)| (name.clone(), record.to_summary()))
+            .collect();
+        entries.sort_by(|left, right| left.0.cmp(&right.0));
+
+        let page = crate::state::paginate(
+            entries,
+            crate::state::container_associations::PAGE_KIND_CONTAINER_ASSOCIATIONS,
+            input.next_token.as_deref(),
+            input.max_results,
+        )
+        .map_err(|_| {
+            ListContainerAssociationsError::from(
+                ListContainerAssociationsErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(crate::state::INVALID_PAGE_TOKEN_MESSAGE.to_string()),
+                    },
+                ),
+            )
+        })?;
+
+        Ok(ListContainerAssociationsOutput {
+            next_token: page.next_token,
+            container_associations: Some(page.items),
+        })
     }
 }

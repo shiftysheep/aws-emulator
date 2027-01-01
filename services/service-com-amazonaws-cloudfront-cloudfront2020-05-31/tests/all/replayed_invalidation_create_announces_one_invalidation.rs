@@ -19,7 +19,9 @@
 //! [`crate::create_location_header`]'s and [`crate::announced_location_identifier`]'s table,
 //! the id's form is [`crate::minted_invalidation_identifier`]'s, and the authority the path
 //! hangs under is [`crate::announced_location_uri`]'s; none of them drives the repeat, whose
-//! answer is built from a record the call being served did not create.
+//! answer is built from a record the call being served did not create. Which value of the
+//! resource the announced segment is — the identifier the service published and not the
+//! `CallerReference` the request carried — is asserted here on both answers.
 //!
 //! The rows differ along what the rule generalises over: which parent the invalidation is
 //! created under, and the batch the repeat carries (one object, several objects, and one
@@ -41,8 +43,11 @@ use crate::tenant_invalidations::{
 
 /// The collection an invalidation under test is created in, named by the resource it hangs
 /// under.
+///
+/// `pub(crate)` so a sibling suite drives the two invalidation surfaces through this one
+/// harness rather than through a second copy of it.
 #[derive(Debug, Clone)]
-enum Surface {
+pub(crate) enum Surface {
     /// `POST /2020-05-31/distribution/{DistributionId}/invalidation`.
     Distribution(String),
     /// `POST /2020-05-31/distribution-tenant/{Id}/invalidation`.
@@ -51,7 +56,7 @@ enum Surface {
 
 impl Surface {
     /// How a row naming this surface reads in an assertion.
-    fn label(&self) -> &'static str {
+    pub(crate) fn label(&self) -> &'static str {
         match self {
             Surface::Distribution(_) => "under a distribution",
             Surface::Tenant(_) => "under a distribution tenant",
@@ -59,7 +64,7 @@ impl Surface {
     }
 
     /// The path between the API version and the invalidation's own id.
-    fn collection(&self) -> String {
+    pub(crate) fn collection(&self) -> String {
         match self {
             Surface::Distribution(id) => format!("distribution/{id}/invalidation"),
             Surface::Tenant(id) => format!("distribution-tenant/{id}/invalidation"),
@@ -67,7 +72,7 @@ impl Surface {
     }
 
     /// Submit `batch` to this surface's create.
-    async fn create(&self, router: &MultiServiceRouter, batch: &str) -> Answer {
+    pub(crate) async fn create(&self, router: &MultiServiceRouter, batch: &str) -> Answer {
         match self {
             Surface::Distribution(id) => create_invalidation(router, id, batch).await,
             Surface::Tenant(id) => create_invalidation_for_tenant(router, id, batch).await,
@@ -75,7 +80,7 @@ impl Surface {
     }
 
     /// Read one invalidation of this surface back by its id.
-    async fn read(&self, router: &MultiServiceRouter, invalidation_id: &str) -> Answer {
+    pub(crate) async fn read(&self, router: &MultiServiceRouter, invalidation_id: &str) -> Answer {
         match self {
             Surface::Distribution(id) => get_invalidation(router, id, invalidation_id).await,
             Surface::Tenant(id) => get_invalidation_for_tenant(router, id, invalidation_id).await,
@@ -83,7 +88,7 @@ impl Surface {
     }
 
     /// List every invalidation this surface holds.
-    async fn list(&self, router: &MultiServiceRouter) -> Answer {
+    pub(crate) async fn list(&self, router: &MultiServiceRouter) -> Answer {
         match self {
             Surface::Distribution(id) => {
                 call(
@@ -102,7 +107,7 @@ impl Surface {
 
 /// Which parent a row creates its invalidation under, before that parent exists.
 #[derive(Debug, Clone, Copy)]
-enum Parent {
+pub(crate) enum Parent {
     Distribution,
     Tenant,
 }
@@ -135,7 +140,7 @@ async fn distribution(router: &MultiServiceRouter, reference: &str) -> String {
 
 /// A parent of its own for one row, so the collection each row reads holds that row's
 /// invalidation alone.
-async fn surface(router: &MultiServiceRouter, parent: Parent, slug: &str) -> Surface {
+pub(crate) async fn surface(router: &MultiServiceRouter, parent: Parent, slug: &str) -> Surface {
     match parent {
         Parent::Distribution => {
             Surface::Distribution(distribution(router, &format!("ref-{slug}")).await)
@@ -160,7 +165,7 @@ fn batches() -> Vec<(&'static str, Vec<&'static str>)> {
 
 /// The identifier a create's answer publishes in its payload, asserted to be an invalidation
 /// id this service minted.
-fn published_id(answer: &Answer, case: &str) -> String {
+pub(crate) fn published_id(answer: &Answer, case: &str) -> String {
     let id = answer
         .root()
         .find_text("Id")
@@ -204,6 +209,16 @@ async fn a_repeated_create_announces_the_invalidation_it_already_created() {
                 "case {case}: expected the create to announce the invalidation it published \
                  ({id:?}), got {:?}",
                 created.header("location")
+            );
+            // The same invalidation answers to more than one value the client holds — the id
+            // this answer published and the `CallerReference` the request carried — and the
+            // announced URI ends at the identifier the SERVICE published, never at the
+            // caller's own value.
+            assert_ne!(
+                created.header("location"),
+                format!("https://{HOST}/{API_VERSION}/{}/{slug}", surface.collection()),
+                "case {case}: the announced URI must not address the invalidation by the \
+                 request's own value {slug:?}"
             );
 
             // The same request again: the same invalidation, announced at the same URI.

@@ -14,6 +14,13 @@ engine = { workspace = true }
 # `@pattern` without its whole-value anchors, an enum value set in this service's own
 # order). Used by `service.rs`'s `override_refusal`.
 service-common = { path = "../common" }
+# `service::pass_role`: handing Comprehend a data-access role is the IAM action
+# `iam:PassRole` on that role, so the caller's identity-based policies and the
+# permissions boundary that caps them are read through the IAM service's OWN
+# accessors, where the collection rule lives. The emulated crate and not a generated
+# client: the documents are records of that store, read under its lock, and IAM
+# depends on no service this one is reached from, so no cycle is formed.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }

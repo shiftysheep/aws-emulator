@@ -7,12 +7,19 @@
 //!
 //! `Upload$url` is documented as "the presigned Amazon S3 URL that was used to store a file
 //! using a PUT request" (`smithy_query(query="doc",shape="Upload",member="url")`), and that
-//! is what this module publishes: a SigV4 query-signed `PUT` of one object in the bucket
+//! is what this module publishes: a SigV4 query-signed address of one object in the bucket
 //! this service keeps one Region's upload content in ([`upload_content_bucket`]), served by
 //! the Amazon S3 this emulator holds. So the locator is followed exactly as a presigned
 //! Amazon S3 URL is — no credential of the caller's own, no header beyond the ones the URL
 //! bound — and the store that answers it is the component that OWNS objects, which is what
 //! makes the content a later read serves real rather than reported.
+//!
+//! A presigned address is the credential of ONE method, so WHICH request the published
+//! locator admits follows the content ([`published_upload_url`]): an upload nothing has been
+//! stored for publishes the `PUT` that stores it ([`upload_content_url`], minted once by the
+//! registration), and an upload whose content IS stored publishes a `GET` of that same
+//! object ([`upload_read_url`]), so a client round-trips content — register, write to the
+//! locator, poll, then read the locator it then reports.
 //!
 //! The object it names is addressed by the upload's OWN resource names
 //! ([`upload_content_key`]): the project the upload belongs to, the literal segment
@@ -163,8 +170,8 @@ fn upload_region(arn: &str) -> Option<&str> {
     ::service_common::arn::region_of(arn, "devicefarm")
 }
 
-/// Where the content of the upload `record` is stored, as the modelled `url` member reports
-/// it: a SigV4 query-signed `PUT` of that upload's object ([`upload_content_object`]), signed
+/// Where the content of the upload `record` is STORED, as the registration publishes it: a
+/// SigV4 query-signed `PUT` of that upload's object ([`upload_content_object`]), signed
 /// through the emulator's own signer for the store that serves it.
 ///
 /// Signing it through the framework's signer is what makes the published address both
@@ -188,20 +195,75 @@ pub fn upload_content_url(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     record: &super::UploadRecord,
 ) -> Option<String> {
-    let region = upload_region(&record.arn)?;
-    let (bucket, key) = upload_content_object(record)?;
-    let path = format!("/{bucket}/{key}");
-    let mut signed = ::smithy_server_runtime::SignedUrlRequest::new(
-        ::http::Method::PUT,
-        OBJECT_STORE_SIGNING_NAME,
-        &path,
-    )
-    .region(region);
     let declared = record
         .content_type
         .as_deref()
         .filter(|content_type| !content_type.is_empty());
-    if let Some(content_type) = declared {
+    signed_content_locator(ctx, record, &::http::Method::PUT, declared)
+}
+
+/// Where the content of the upload `record` is READ from: a SigV4 query-signed `GET` of the
+/// same object the write address names.
+///
+/// A presigned address is the credential of ONE method — the signature covers it — so the
+/// address that admits the write does not admit the read, and a read has an address of its
+/// own. It binds no header: a `GET` sends no body and declares no media type, so there is
+/// nothing of the caller's request to hold it to beyond the object it names.
+#[must_use]
+pub fn upload_read_url(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    record: &super::UploadRecord,
+) -> Option<String> {
+    signed_content_locator(ctx, record, &::http::Method::GET, None)
+}
+
+/// The locator the upload `record` publishes beside a reading of its content as `stored`.
+///
+/// `Upload$url` is "the presigned Amazon S3 URL that was used to store a file using a PUT
+/// request", and which request the published address admits follows the content: while the
+/// store holds nothing for the upload the only request there is to make of the object is the
+/// write that stores it, so the address the registration minted is republished; once the
+/// content IS stored, what a client follows the locator for is that content, so the address
+/// published is a read of the same object. The two carry different signatures, because each
+/// is signed for its own method.
+///
+/// A store that could not be asked leaves the content unknown, and an unknown content is no
+/// ground to publish a read address for: the write address stands, exactly as it does for an
+/// upload nothing has been stored for.
+#[must_use]
+pub fn published_upload_url(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    record: &super::UploadRecord,
+    stored: &StoredContent,
+) -> Option<String> {
+    match stored {
+        StoredContent::Stored { .. } => upload_read_url(ctx, record),
+        StoredContent::Absent | StoredContent::Unknown => record.url.clone(),
+    }
+}
+
+/// One presigned address of the upload `record`'s own object: `method` of that object in the
+/// Region the upload's ARN names, binding `bound_content_type` when the request the address
+/// admits is held to a media type.
+///
+/// ONE place signs an upload's locator, so the read address and the write address can never
+/// disagree about the object they name or the store that serves it.
+fn signed_content_locator(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    record: &super::UploadRecord,
+    method: &::http::Method,
+    bound_content_type: Option<&str>,
+) -> Option<String> {
+    let region = upload_region(&record.arn)?;
+    let (bucket, key) = upload_content_object(record)?;
+    let path = format!("/{bucket}/{key}");
+    let mut signed = ::smithy_server_runtime::SignedUrlRequest::new(
+        method.clone(),
+        OBJECT_STORE_SIGNING_NAME,
+        &path,
+    )
+    .region(region);
+    if let Some(content_type) = bound_content_type {
         signed = signed.header(::http::header::CONTENT_TYPE.as_str(), content_type);
     }
     match ctx.url_signer().sign(signed, UPLOAD_URL_VALIDITY) {
@@ -294,6 +356,53 @@ pub async fn release_upload_content(
             detail = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
             "the content of a released upload was not deleted"
         );
+    }
+}
+
+/// Move the content stored for `from` to the address `to` names, which an update that
+/// changes the file name an upload is registered under does: the address of an upload's
+/// content is its own project, ARN and file name
+/// ([`upload_content_key`]), so content that did not follow a rename would be content the
+/// renamed upload no longer holds.
+///
+/// Nothing is done when the two name the same object, when either names none, or when the
+/// store holds nothing to move — and a store that could not be read or written is logged
+/// rather than reported, because what the object store holds is its own answer.
+///
+/// Call it with NO state guard held — it awaits.
+pub async fn move_upload_content(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    from: &super::UploadRecord,
+    to: &super::UploadRecord,
+) {
+    let (Some(region), Some(source), Some((bucket, key))) = (
+        upload_region(&to.arn),
+        upload_content_object(from),
+        upload_content_object(to),
+    ) else {
+        return;
+    };
+    if source == (bucket.clone(), key.clone()) {
+        return;
+    }
+    let StoredContent::Stored { content, .. } = stored_upload_content(ctx, from).await else {
+        return;
+    };
+    let client = ::service_common::s3_client::s3_client(ctx.callback(), region);
+    match client
+        .put_object()
+        .bucket(&bucket)
+        .key(&key)
+        .body(::aws_sdk_s3::primitives::ByteStream::from(content))
+        .send()
+        .await
+    {
+        Ok(_) => release_upload_content(ctx, from).await,
+        Err(error) => ::tracing::warn!(
+            bucket = %bucket,
+            detail = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+            "the content of a renamed upload was not stored at its new address"
+        ),
     }
 }
 

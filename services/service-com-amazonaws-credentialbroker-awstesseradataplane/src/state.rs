@@ -103,6 +103,34 @@ pub fn request_region(parts: &::http::request::Parts) -> String {
         .unwrap_or_else(|| DEFAULT_REGION.to_string())
 }
 
+/// What a record of this state renders in place of a value the model marks `@sensitive`: that
+/// the record holds one, never what it holds.
+pub const REDACTED: &str = "<redacted>";
+
+/// How a record of this state renders a member that holds a sensitive value: [`REDACTED`]
+/// when `held`, nothing when the member holds none — so presence stays readable and the value
+/// never is.
+///
+/// THE one seam every hand-written `Debug` of this module renders a sensitive value through —
+/// the state-record counterpart of [`crate::service::withholds_submitted_value`], so no second
+/// record can render one member of a kind the first redacts and print another. It takes the
+/// PRESENCE rather than the value, so one copy of it serves every member whatever that member
+/// holds.
+fn redacted(held: bool) -> Option<&'static str> {
+    held.then_some(REDACTED)
+}
+
+/// `parameters` as a record of this state renders them: every key, and [`REDACTED`] for every
+/// value. `CustomParameterValue` is `@sensitive` while `CustomParameterKey` is not
+/// (`smithy_query(query="shape", shape="CustomParameters")`), so WHICH parameters a session
+/// carries stays readable and what each one carries never is.
+fn redacted_values(parameters: &BTreeMap<String, String>) -> BTreeMap<&str, &'static str> {
+    parameters
+        .keys()
+        .map(|key| (key.as_str(), REDACTED))
+        .collect()
+}
+
 /// What a credential provider holds, which decides which operations resolve it: an OAuth
 /// provider vends tokens, an API key provider holds a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,7 +204,7 @@ impl std::fmt::Debug for CredentialProvider {
             .field("arn", &self.arn)
             .field("kind", &self.kind)
             .field("allowed_grant_types", &self.allowed_grant_types)
-            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("api_key", &redacted(self.api_key.is_some()))
             .field("client_id", &self.client_id)
             .field("issuer", &self.issuer)
             .field("token_lifetime", &self.token_lifetime)
@@ -267,7 +295,10 @@ pub struct OAuthSession {
     pub bindable_until: SystemTime,
 }
 
-/// Redacts the token rather than deriving `Debug`: `AccessToken` is `@sensitive`.
+/// Redacts every `@sensitive` value this session holds rather than deriving `Debug`: the token
+/// it obtained (`AccessToken`), the state the caller round-trips through the consent flow
+/// (`CustomState`) and the value of every custom parameter it carries (`CustomParameterValue`)
+/// are each marked `@sensitive`, so a record of this state carries none of them.
 impl std::fmt::Debug for OAuthSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OAuthSession")
@@ -278,13 +309,10 @@ impl std::fmt::Debug for OAuthSession {
             .field("scopes", &self.scopes)
             .field("resources", &self.resources)
             .field("audiences", &self.audiences)
-            .field("custom_parameters", &self.custom_parameters)
-            .field("custom_state", &self.custom_state)
+            .field("custom_parameters", &redacted_values(&self.custom_parameters))
+            .field("custom_state", &redacted(self.custom_state.is_some()))
             .field("state", &self.state)
-            .field(
-                "access_token",
-                &self.access_token.as_ref().map(|_| "<redacted>"),
-            )
+            .field("access_token", &redacted(self.access_token.is_some()))
             .field("expires_at", &self.expires_at)
             .field("created_at", &self.created_at)
             .field("bindable_until", &self.bindable_until)
@@ -413,7 +441,7 @@ pub struct CachedToken {
 impl std::fmt::Debug for CachedToken {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CachedToken")
-            .field("access_token", &"<redacted>")
+            .field("access_token", &REDACTED)
             .field("expires_at", &self.expires_at)
             .field("subject", &self.subject)
             .finish()
@@ -1163,6 +1191,257 @@ mod refusal_wording_tests {
         assert_eq!(
             one, other,
             "case reordered allowed set: expected {one:?}, got {other:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod sensitive_record_tests {
+    use super::*;
+
+    /// The sensitive member a case holds a value in: every member of a stored record whose
+    /// value the model marks `@sensitive` — `CustomState`, `CustomParameters`' own value
+    /// shape and `AccessToken`
+    /// (`smithy_query(query="shape", shape="CustomState,CustomParameters,AccessToken")`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Held {
+        CustomState,
+        CustomParameterValue,
+        AccessToken,
+    }
+
+    /// Every one of them, so a record is driven once per member rather than for the one the
+    /// report cited.
+    const EVERY_HELD: [Held; 3] = [
+        Held::CustomState,
+        Held::CustomParameterValue,
+        Held::AccessToken,
+    ];
+
+    /// The key a custom parameter is carried under. `CustomParameterKey` is NOT `@sensitive`,
+    /// so which parameters a session carries stays readable.
+    const PARAMETER_KEY: &str = "vendorFlow";
+
+    /// A session carrying `value` in `held` and nothing in the other sensitive members, so one
+    /// case's rendering shows exactly which member leaked it.
+    fn session_holding(held: Held, value: &str) -> OAuthSession {
+        let created_at = UNIX_EPOCH + Duration::from_secs(1_767_000_000);
+        let mut session = OAuthSession::starting(
+            session_uri("0123abcd"),
+            credential_provider_arn(DEFAULT_REGION, "pool1", "consent"),
+            "https://handler.example.com/oauth/return",
+            "https://emulator.invalid/consent?request_uri=0123abcd",
+            created_at,
+        )
+        .requesting(
+            vec!["read".to_string()],
+            Vec::new(),
+            Vec::new(),
+            match held {
+                Held::CustomParameterValue => {
+                    BTreeMap::from([(PARAMETER_KEY.to_string(), value.to_string())])
+                }
+                _ => BTreeMap::new(),
+            },
+            match held {
+                Held::CustomState => Some(value.to_string()),
+                _ => None,
+            },
+        );
+        if held == Held::AccessToken {
+            session.state = SessionState::Completed;
+            session.access_token = Some(value.to_string());
+            session.expires_at = Some(created_at + MAX_CACHED_TOKEN_LIFETIME);
+        }
+        session
+    }
+
+    /// RULE: a record of this store reports THAT it holds a value the model marks
+    /// `@sensitive` and never the value itself, so no `{:?}` of a session, of a held token or
+    /// of the whole store carries one in cleartext.
+    #[test]
+    fn no_record_of_the_store_renders_a_sensitive_value() {
+        // Rows span the shapes such a value takes: an opaque handle, a value carrying the
+        // punctuation a record is rendered with, one as long as the longest `CustomState` the
+        // model admits (len 1..2048), and one that reads like a field of the record itself.
+        // Each is long enough to be found by name in a record; the shortest value the model
+        // admits is covered by the invariant below, which no substring can satisfy by accident.
+        let longest = "s".repeat(2048);
+        let rows: [(&str, &str); 4] = [
+            ("an opaque handle", "tie-me-to-request-42"),
+            ("a value carrying a quote and a brace", "{\"nonce\":\"a\"b\"}"),
+            ("the longest value the model admits", longest.as_str()),
+            ("a value that reads like a field", "custom_state: Some(1)"),
+        ];
+
+        for (case, value) in rows {
+            for held in EVERY_HELD {
+                let session = session_holding(held, value);
+                let mut store = ComAmazonawsCredentialbrokerAwstesseradataplaneState::default();
+                store.insert_session(session.clone());
+                store.cache_token(
+                    TokenCacheKey::new(
+                        &session.credential_provider_arn,
+                        "AUTHORIZATION_CODE",
+                        &session.scopes,
+                        &[],
+                        &[],
+                    ),
+                    CachedToken {
+                        access_token: value.to_string(),
+                        expires_at: session.created_at + MAX_CACHED_TOKEN_LIFETIME,
+                        subject: session.session_uri.clone(),
+                    },
+                );
+
+                for (record, rendered) in [
+                    ("the session", format!("{session:?}")),
+                    ("the whole store", format!("{store:?}")),
+                ] {
+                    assert!(
+                        !rendered.contains(value),
+                        "case {case:?} held={held:?} record={record:?}: a record must not carry \
+                         a sensitive value, got {rendered:?}"
+                    );
+                    assert!(
+                        rendered.contains(REDACTED),
+                        "case {case:?} held={held:?} record={record:?}: a record states that it \
+                         holds one, got {rendered:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// RULE: a record of a session reads the SAME whatever sensitive value the session holds,
+    /// so no part of that value reaches the record — including a value of the shortest length
+    /// the model admits, which no substring search could tell from a field name.
+    #[test]
+    fn a_record_reads_the_same_whatever_sensitive_value_it_holds() {
+        // Pairs span the bound and the bulk: the shortest value `CustomState` admits (len 1),
+        // two ordinary values, and the shortest against the longest the model admits.
+        let longest = "L".repeat(2048);
+        let pairs: [(&str, &str, &str); 3] = [
+            ("the shortest value the model admits", "z", "q"),
+            ("two ordinary values", "state-alpha", "state-beta-longer"),
+            ("the shortest against the longest", "z", longest.as_str()),
+        ];
+        for (case, one, other) in pairs {
+            for held in EVERY_HELD {
+                let holding_one = format!("{:?}", session_holding(held, one));
+                let holding_other = format!("{:?}", session_holding(held, other));
+                assert_eq!(
+                    holding_one, holding_other,
+                    "case {case:?} held={held:?}: a record must read the same for {one:?} and \
+                     {other:?}, got {holding_one:?} and {holding_other:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: only the sensitive HALF is dropped — a record still names the session, the
+    /// provider, the addresses and which custom parameters it carries, so it stays a usable
+    /// record of the state.
+    #[test]
+    fn a_record_keeps_every_value_the_model_does_not_mark_sensitive() {
+        let session = session_holding(Held::CustomParameterValue, "secret-parameter-value");
+        let rendered = format!("{session:?}");
+        for kept in [
+            session.session_uri.as_str(),
+            session.credential_provider_arn.as_str(),
+            session.session_binding_url.as_str(),
+            session.authorization_url.as_str(),
+            PARAMETER_KEY,
+            "read",
+        ] {
+            assert!(
+                rendered.contains(kept),
+                "case kept={kept:?}: a record keeps the values the model does not mark \
+                 sensitive, got {rendered:?}"
+            );
+        }
+    }
+
+    /// RULE: a record states the ABSENCE of a sensitive value as an absence, so a session
+    /// holding no token is told apart from one that holds one.
+    #[test]
+    fn a_record_tells_a_held_value_from_an_absent_one() {
+        let holding = session_holding(Held::AccessToken, "an-issued-token");
+        let absent = session_holding(Held::CustomState, "an-opaque-state");
+        let holding_rendered = format!("{holding:?}");
+        let absent_rendered = format!("{absent:?}");
+        for (case, rendered, member, expected) in [
+            (
+                "a session holding a token",
+                &holding_rendered,
+                "access_token",
+                format!("Some(\"{REDACTED}\")"),
+            ),
+            (
+                "a session holding none",
+                &absent_rendered,
+                "access_token",
+                "None".to_string(),
+            ),
+            (
+                "a session holding custom state",
+                &absent_rendered,
+                "custom_state",
+                format!("Some(\"{REDACTED}\")"),
+            ),
+            (
+                "a session holding no custom state",
+                &holding_rendered,
+                "custom_state",
+                "None".to_string(),
+            ),
+        ] {
+            let field = format!("{member}: {expected}");
+            assert!(
+                rendered.contains(&field),
+                "case {case:?}: expected the record to carry {field:?}, got {rendered:?}"
+            );
+        }
+    }
+
+    /// RULE: a held token and a provider's key reference are rendered by the same seam, so no
+    /// record of this store renders a credential a record beside it redacts.
+    #[test]
+    fn a_held_token_and_a_key_reference_are_redacted_too() {
+        let token = CachedToken {
+            access_token: "an-issued-token".to_string(),
+            expires_at: UNIX_EPOCH + Duration::from_secs(1_767_003_600),
+            subject: "subject-1".to_string(),
+        };
+        let rendered = format!("{token:?}");
+        assert!(
+            !rendered.contains(token.access_token.as_str())
+                && rendered.contains(REDACTED)
+                && rendered.contains(token.subject.as_str()),
+            "case a held token: expected the token redacted and the identity kept, got \
+             {rendered:?}"
+        );
+
+        let provider = CredentialProvider {
+            arn: credential_provider_arn(DEFAULT_REGION, "pool1", "apikey"),
+            kind: ProviderKind::ApiKey,
+            allowed_grant_types: BTreeSet::new(),
+            api_key: Some(ApiKeySecret {
+                secret_arn: "arn:aws:secretsmanager:us-east-1:000000000000:secret:fixture"
+                    .to_string(),
+                json_key: Some("fixtureKey".to_string()),
+            }),
+            client_id: None,
+            issuer: None,
+            token_lifetime: DEFAULT_TOKEN_LIFETIME,
+            allowed_session_binding_urls: Vec::new(),
+        };
+        let rendered = format!("{provider:?}");
+        assert!(
+            rendered.contains(&format!("api_key: Some(\"{REDACTED}\")"))
+                && rendered.contains(provider.arn.as_str()),
+            "case an API key provider: expected the key reference redacted and the provider \
+             named, got {rendered:?}"
         );
     }
 }

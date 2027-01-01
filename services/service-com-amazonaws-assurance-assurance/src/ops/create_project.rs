@@ -234,6 +234,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // And with no decision declared on any control: one exists only once
                     // `PutControlStatusOverride` declared it.
                     control_decisions: ::std::collections::BTreeMap::new(),
+                    // And with no assessment and no task: a run exists only once
+                    // `StartAssessment` started one, and a remediation task only once a run
+                    // found the gap it is about.
+                    assessments: ::std::collections::BTreeMap::new(),
+                    tasks: ::std::collections::BTreeMap::new(),
                 });
                 let scope = stored.resource_filters.clone();
                 (name, scope)

@@ -497,14 +497,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .map_err(|refusal| next_token_refusal(refusal, Self::NAME))?;
                 // A `StreamARN` the request carries beside the token has to name the
                 // stream the token names, or the two name different streams — the refusal
-                // every listing of this service states for that pair.
-                if input
+                // every listing of this service states for that pair
+                // ([`crate::state::stream_identifier_mismatch_message`]), naming the stream
+                // the token resumes the listing of and the name the request's own ARN
+                // carries.
+                if let Some(arn) = input
                     .stream_arn
                     .as_deref()
-                    .is_some_and(|arn| arn != resume.stream_arn)
+                    .filter(|arn| *arn != resume.stream_arn)
                 {
                     return Err(invalid_argument(
-                        crate::state::NEXT_TOKEN_STREAM_MISMATCH_MESSAGE.to_string(),
+                        crate::state::stream_identifier_mismatch_message(
+                            crate::state::stream_name_in(&resume.stream_arn),
+                            arn,
+                        ),
                     ));
                 }
                 let stream = store

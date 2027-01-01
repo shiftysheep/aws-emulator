@@ -241,7 +241,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Rules the model documents in prose but cannot express as a constraint, so they are
         // refused here rather than at the request boundary — before any state is written, so
-        // a refused update leaves the canary exactly as it was.
+        // a refused update leaves the canary exactly as it was. A member naming a capability
+        // this emulator does not have is refused further down, after every answer the service
+        // itself gives (`refuse_unsupported`).
         validate(&input)?;
 
         let mut guard = state.lock();
@@ -261,6 +263,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if canary.state.operation_in_progress() {
             return Err(state_conflict(canary.state));
         }
+
+        // Only now, with the canary resolved and its lifecycle checked, is a member naming a
+        // capability this emulator does not have refused: the service's own answers come
+        // first, and nothing has been written yet.
+        refuse_unsupported(&input)?;
 
         // `UpdateCanaryRequest$DryRunId`: "Update the existing canary using the updated
         // configurations from the DryRun associated with the DryRunId." The configuration
@@ -489,6 +496,18 @@ fn validate(input: &UpdateCanaryInput) -> Result<(), UpdateCanaryError> {
     if let Some(message) = input.run_config.as_ref().and_then(run_config_violation) {
         return Err(validation(message));
     }
+    Ok(())
+}
+
+/// The members naming a capability this emulator does not have, as the sentence a refusal
+/// reports — `Ok(())` when the request names none.
+///
+/// Asked AFTER every answer the service itself gives: a limitation of this emulator is not a
+/// rule of Synthetics, so it cannot pre-empt the `ResourceNotFoundException` a request naming
+/// a canary that does not exist is answered with, nor the conflict a canary with an operation
+/// in flight is answered with. It is still asked before anything is written, so a refused
+/// update leaves the canary exactly as it was.
+fn refuse_unsupported(input: &UpdateCanaryInput) -> Result<(), UpdateCanaryError> {
     if input.visual_reference.is_some() || input.visual_references.is_some() {
         return Err(validation(VISUAL_MONITORING_UNSUPPORTED));
     }

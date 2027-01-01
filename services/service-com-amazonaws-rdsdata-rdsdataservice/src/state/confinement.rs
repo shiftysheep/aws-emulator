@@ -248,6 +248,9 @@ pub(super) fn confine_to_data_plane(context: AuthContext<'_>) -> Authorization {
                 || function_name.eq_ignore_ascii_case(postgres::binary_input_reader())
                 || function_name.eq_ignore_ascii_case(postgres::float_input_reader())
                 || function_name.eq_ignore_ascii_case(postgres::array_output_writer())
+                || function_name.eq_ignore_ascii_case(postgres::array_input_reader())
+                || function_name.eq_ignore_ascii_case(postgres::zoned_instant_writer())
+                || function_name.eq_ignore_ascii_case(postgres::instant_input_reader())
                 // The BUILT-INS of the engine the addressed cluster runs, named by the one
                 // module that defines them ([`dialect_builtins`]): each computes over the
                 // clock or over the database the call addressed and nothing else, and the ones

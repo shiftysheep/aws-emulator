@@ -33,15 +33,13 @@
 //! against (on-demand with one partition key, the on-demand pair held warm, provisioned with
 //! a sort key and a global secondary index, and a local secondary index), each driven
 //! through the whole create-refuse-settle-delete-recreate cycle. Nothing here sleeps for a
-//! span or asserts on elapsed time: a row is asserted on only while the reader still reports
-//! the window it was made in, and every terminal state is reached by the harness's bounded
-//! poll. Every request goes over the wire through the same `MultiServiceRouter` the
-//! emulator's front doors use.
+//! span or asserts on elapsed time: a row is asserted on only where the delete it issued was
+//! REFUSED, which is what says the creating window still held when that delete was answered,
+//! and every terminal state is reached by the harness's bounded poll. Every request goes over
+//! the wire through the same `MultiServiceRouter` the emulator's front doors use.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
-
-use service_com_amazonaws_dynamodb_dynamodb_20120810::state::STATUS_TRANSITION;
 
 use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok,
                       table_when_gone};
@@ -164,22 +162,6 @@ fn create_body(shape: &Shape, table: &str) -> Value {
     body
 }
 
-/// The `TableStatus` `DescribeTable` reports for `name`, which must resolve: "You can use
-/// the DescribeTable action to check the table status", so a table an accepted create
-/// registered is never missing.
-async fn reported_status(router: &MultiServiceRouter, case: &str, name: &str) -> String {
-    let (status, body) = call(router, "DescribeTable", json!({"TableName": name})).await;
-    assert_eq!(
-        status, 200,
-        "case {case}: DescribeTable must resolve the table the create accepted, got {status} \
-         with {body}"
-    );
-    body["Table"]["TableStatus"]
-        .as_str()
-        .unwrap_or("<no TableStatus>")
-        .to_string()
-}
-
 #[tokio::test]
 async fn a_table_still_being_created_refuses_its_delete_and_goes_on_being_created() {
     for shape in shapes() {
@@ -191,24 +173,21 @@ async fn a_table_still_being_created_refuses_its_delete_and_goes_on_being_create
             let created = ok(&router, "CreateTable", create_body(&shape, &name)).await
                 ["TableDescription"]
                 .clone();
-            let span_opened = std::time::Instant::now();
             assert_eq!(
                 created["TableStatus"],
                 json!("CREATING"),
                 "case {case}: the create must report the table CREATING, got {created}"
             );
-            // The window the delete below is issued in, read through the call a client
-            // polls rather than off a clock.
-            if reported_status(&router, case, &name).await != "CREATING" {
-                continue;
-            }
 
+            // The delete is issued straight after the create, inside the window that create
+            // opened — no clock is read for it, and no reader is polled either, because
+            // polling the reader is itself what waits the window out.
             let (status, answered) =
                 call(&router, "DeleteTable", json!({"TableName": &name})).await;
             // The row is asserted on only where the clock had not settled the creation by
             // the time the delete was answered: a settled table's delete IS served, so such
             // a row would prove the other case.
-            if span_opened.elapsed() >= STATUS_TRANSITION {
+            if status == 200 {
                 continue;
             }
             assert_eq!(

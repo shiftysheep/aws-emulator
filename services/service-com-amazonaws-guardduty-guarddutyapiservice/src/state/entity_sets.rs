@@ -8,11 +8,15 @@
 //! stored plus the status the set is in; the status moves only when the CLOCK
 //! owes it, through [`EntitySetRecord::settle`].
 //!
-//! A delete TAKES THE SET AWAY when it is served ([`delete_entity_set`]): from that
-//! instant the detector holds no such set at all, so the read, the update and a
-//! second delete of that id are refused as an id that resolves to nothing
-//! ([`entity_set_not_found`]), no listing names it, the slot it held is free and a
-//! replayed `ClientToken` mints a new set rather than handing this one back.
+//! A delete is ACCEPTED when it is served and then RUNS ITS COURSE
+//! ([`delete_entity_set`]): from that instant the set is no longer one the detector
+//! HOLDS — no listing names it, the slot it held is free, a replayed `ClientToken`
+//! mints a new set rather than handing this one back, and its update and a second
+//! delete are refused as an id that resolves to nothing ([`entity_set_not_found`]) —
+//! while its own READ keeps reporting the deletion itself, [`ENTITY_SET_DELETE_PENDING`]
+//! and then [`ENTITY_SET_DELETED`], for the bounded span the family keeps the record
+//! ([`DELETED_SET_RETENTION_MILLIS`]). Once the clock has owed that record's removal the
+//! id resolves to nothing and the read answers the absence too.
 
 use super::*;
 
@@ -35,15 +39,44 @@ pub const ENTITY_SET_ACTIVE: &str = "ACTIVE";
 /// [`ENTITY_SET_ACTIVATING`]. See [`ENTITY_SET_INACTIVE`] for the enum.
 pub const ENTITY_SET_DEACTIVATING: &str = "DEACTIVATING";
 
-/// How long a set the caller asked to activate stays [`ENTITY_SET_ACTIVATING`],
-/// or a set an update asked to stop using stays [`ENTITY_SET_DEACTIVATING`],
-/// before the clock owes it the settled status.
+/// The `TrustedEntitySetStatus` an ACCEPTED delete puts a set in: the deletion is
+/// running. TRANSIENT — the clock owes it [`ENTITY_SET_DELETED`] at
+/// [`ENTITY_SET_TRANSITION_MILLIS`], the way every other transitional status of this
+/// family is owed its settled one. See [`ENTITY_SET_INACTIVE`] for the enum.
+pub const ENTITY_SET_DELETE_PENDING: &str = "DELETE_PENDING";
+
+/// The `TrustedEntitySetStatus` a deleted set settles on: the deletion is done.
+/// TERMINAL — nothing moves a deleted set to any other status, and the record is kept
+/// only for the span that follows ([`DELETED_SET_RETENTION_MILLIS`]). See
+/// [`ENTITY_SET_INACTIVE`] for the enum.
+pub const ENTITY_SET_DELETED: &str = "DELETED";
+
+/// How many sets a delete has already accepted one of a detector's entity-set maps
+/// retains, so a read can still report the deletion.
 ///
-/// AWS documents no duration for taking an uploaded list into use, so this span is
-/// CHOSEN — the same one [`INVESTIGATION_TRANSITION_MILLIS`] uses, and for the same
-/// reason: non-zero, so a caller reading straight after the create still observes
-/// the transient status, and short enough that nothing has to wait long for the
-/// settled one.
+/// A deleted record is kept because `Status` is `@required` on
+/// `GetTrustedEntitySetResponse` / `GetThreatEntitySetResponse` and each enum carries
+/// `DELETE_PENDING` and `DELETED` (`smithy_query(shape="TrustedEntitySetStatus")`), so
+/// the status after a delete is reported rather than being an absence. The retention is
+/// BOUNDED for the same reason [`THREAT_ENTITY_SETS_PER_DETECTOR`] bounds the live
+/// sets: a caller creating and deleting in a loop must not be able to make the service
+/// retain records without limit.
+///
+/// It bounds only how many records survive INSIDE the span the clock owes each one
+/// ([`DELETED_SET_RETENTION_MILLIS`]): what retires a record is the clock
+/// ([`EntitySetRecord::delete_completed`]), so one deletion ends without a second one.
+pub const DELETED_ENTITY_SETS_RETAINED: usize = THREAT_ENTITY_SETS_PER_DETECTOR;
+
+/// How long a set the caller asked to activate stays [`ENTITY_SET_ACTIVATING`],
+/// a set an update asked to stop using stays [`ENTITY_SET_DEACTIVATING`], or a set a
+/// delete has been accepted for stays [`ENTITY_SET_DELETE_PENDING`], before the clock
+/// owes it the settled status.
+///
+/// AWS documents no duration for taking an uploaded list into use or for retiring one,
+/// so this span is CHOSEN — the same one [`INVESTIGATION_TRANSITION_MILLIS`] uses, and
+/// for the same reason: non-zero, so a caller reading straight after the create or the
+/// delete still observes the transient status, and short enough that nothing has to
+/// wait long for the settled one.
 ///
 pub const ENTITY_SET_TRANSITION_MILLIS: i64 = 500;
 
@@ -350,14 +383,69 @@ impl EntitySetRecord {
         }
     }
 
+    /// Has a delete already been ACCEPTED for this set — is it
+    /// [`ENTITY_SET_DELETE_PENDING`] or [`ENTITY_SET_DELETED`]?
+    ///
+    /// Such a record is no longer a set the detector HOLDS: it is still REPORTED, so
+    /// its own read answers with the status the delete put it in, but it occupies none
+    /// of the detector's slots, no listing names it, no `ClientToken` resolves to it
+    /// and no update or second delete may move it. It is the entity-set counterpart of
+    /// [`IpSetRecord::is_deleting`].
+    pub fn is_deleting(&self) -> bool {
+        self.status == ENTITY_SET_DELETE_PENDING || self.status == ENTITY_SET_DELETED
+    }
+
+    /// Accept this set's deletion: [`ENTITY_SET_DELETE_PENDING`] now, with the clock
+    /// owing [`ENTITY_SET_DELETED`] at [`ENTITY_SET_TRANSITION_MILLIS`]. Reports
+    /// whether this call is the one that accepted it.
+    ///
+    /// The deletion is never immediate, for the reason every other transition of this
+    /// family is not: a caller reading straight after the delete still observes
+    /// `DELETE_PENDING`, and only [`Self::settle`] materialises the terminal status.
+    ///
+    /// A record already being deleted is left exactly where it is — neither the status
+    /// nor the instant the clock owes it moves — so a repeated delete neither restarts
+    /// the transition nor walks a deleted record backwards, and it answers `false` so
+    /// a caller writes nothing else either.
+    pub fn begin_delete(&mut self, now: i64) -> bool {
+        if self.is_deleting() {
+            return false;
+        }
+        self.status = ENTITY_SET_DELETE_PENDING.to_string();
+        self.status_due_millis = Some(now.saturating_add(ENTITY_SET_TRANSITION_MILLIS));
+        self.updated_at_millis = now;
+        true
+    }
+
+    /// Has this set's deletion ENDED — did the record reach the terminal
+    /// [`ENTITY_SET_DELETED`] long enough ago that the CLOCK now owes its removal
+    /// ([`deleted_set_reaped`])?
+    ///
+    /// The delete is accepted, then REPORTED through the family's read, and then over:
+    /// the record is kept for the span that follows the terminal status
+    /// ([`DELETED_SET_RETENTION_MILLIS`]) and the clock takes it away after it, so the
+    /// id stops resolving and a caller polling the read to confirm its delete reaches
+    /// the family's absence refusal ([`entity_set_not_found`]) instead of reading
+    /// `DELETED` for as long as it cares to ask. [`Self::updated_at_millis`] is the
+    /// instant the record reached that status, because [`Self::settle`] records the
+    /// instant the move was owed and nothing moves a deleted set afterwards.
+    ///
+    /// [`DELETED_ENTITY_SETS_RETAINED`] bounds how many records can pile up inside
+    /// that span; this is what ends a single one.
+    pub fn delete_completed(&self, now: i64) -> bool {
+        self.status == ENTITY_SET_DELETED && deleted_set_reaped(self.updated_at_millis, now)
+    }
+
     /// Apply the status change the CLOCK already made due, if any.
     ///
-    /// The move out of [`ENTITY_SET_ACTIVATING`] or [`ENTITY_SET_DEACTIVATING`] — the
-    /// transitional statuses an entity set has — was owed at
-    /// [`Self::status_due_millis`] whether or not anybody
+    /// The move out of [`ENTITY_SET_ACTIVATING`], [`ENTITY_SET_DEACTIVATING`] or
+    /// [`ENTITY_SET_DELETE_PENDING`] — the transitional statuses an entity set has —
+    /// was owed at [`Self::status_due_millis`] whether or not anybody
     /// called, which is why a reporting operation may apply it.
     /// `UpdatedAt` records the instant it was OWED, not the instant somebody looked,
-    /// so two reads of a settled set agree.
+    /// so two reads of a settled set agree — and on a deleted record that instant is
+    /// also when the span the store keeps it for starts
+    /// ([`Self::delete_completed`]).
     pub fn settle(&mut self, now: i64) {
         let Some(due) = self.status_due_millis else {
             return;
@@ -370,6 +458,7 @@ impl EntitySetRecord {
         self.status = match self.status.as_str() {
             ENTITY_SET_ACTIVATING => ENTITY_SET_ACTIVE.to_string(),
             ENTITY_SET_DEACTIVATING => ENTITY_SET_INACTIVE.to_string(),
+            ENTITY_SET_DELETE_PENDING => ENTITY_SET_DELETED.to_string(),
             other => other.to_string(),
         };
         self.status_due_millis = None;
@@ -427,38 +516,95 @@ impl EntitySetRecord {
     }
 }
 
-/// Delete the entity set `id` names in `sets`, one of a detector's entity-set maps.
+/// Accept the deletion of the entity set `id` names in `sets`, one of a detector's
+/// entity-set maps.
 ///
-/// `None` when the map holds no such set at all, and `Some(record)` — the record as it
-/// stood — when this call took it away, which is what moves the detector's own
-/// `UpdatedAt`.
+/// `None` when the map holds no such set at all; `Some(true)` when this call is the one
+/// that accepted the deletion, and `Some(false)` when a delete had already been
+/// accepted for it — the distinction the caller needs because only the first delete
+/// changes the set of sub-resources the detector HOLDS, and so only the first moves the
+/// detector's own `UpdatedAt`.
 ///
-/// Shared by BOTH entity-set deletes, so the trusted and the threat set cannot drift
-/// on what a delete does: the set stops existing when the delete is served, so from
-/// that instant its READ, its update and a second delete of that id are refused as an
-/// id that resolves to nothing ([`entity_set_not_found`]), the listing stops naming
-/// it, the slot it held is free and a replayed `ClientToken` mints a new set rather
-/// than handing this one back. Nothing of it is kept to be reported: the uploaded-list
-/// families retain a record in a deletion status because their own reads answer with
-/// it ([`IpSetRecord::is_deleting`]), and an entity set's read answers an absence
-/// instead.
+/// Shared by BOTH entity-set deletes, so the trusted and the threat set cannot drift on
+/// what a delete does. The set stops being one the detector holds the instant the
+/// delete is served — the listing stops naming it, the slot it held is free, a replayed
+/// `ClientToken` mints a new set rather than handing this one back, and its update and
+/// a second delete of that id are refused as an id that resolves to nothing
+/// ([`entity_set_not_found`]) — while the record itself is RETAINED in
+/// [`ENTITY_SET_DELETE_PENDING`] with the clock owing it [`ENTITY_SET_DELETED`], which
+/// is what the family's own read reports afterwards. That is what every detector-scoped
+/// set family does ([`IpSetRecord::is_deleting`]): the deletion is REPORTED rather than
+/// being an absence, so the delete members of each `Status` enum are reachable through
+/// the API.
+///
+/// Keeping a deleted record is also where that retention is BOUNDED: at most
+/// [`DELETED_ENTITY_SETS_RETAINED`] of them survive per map, and a delete past that
+/// drops the one deleted longest ago, so a caller creating and deleting in a loop
+/// cannot make the service retain records without limit.
 pub fn delete_entity_set(
     sets: &mut BTreeMap<String, EntitySetRecord>,
     id: &str,
-) -> Option<EntitySetRecord> {
-    sets.remove(id)
+    now: i64,
+) -> Option<bool> {
+    let accepted = sets.get_mut(id)?.begin_delete(now);
+    if accepted {
+        evict_deleted_entity_sets(sets, id);
+    }
+    Some(accepted)
+}
+
+/// Drop deleted entity sets, oldest first, until at most
+/// [`DELETED_ENTITY_SETS_RETAINED`] remain. `keep` is never evicted: it is the record
+/// the call that triggered this just deleted, and a caller reads that one back.
+fn evict_deleted_entity_sets(sets: &mut BTreeMap<String, EntitySetRecord>, keep: &str) {
+    let surplus = sets
+        .values()
+        .filter(|set| set.is_deleting())
+        .count()
+        .saturating_sub(DELETED_ENTITY_SETS_RETAINED);
+    if surplus == 0 {
+        return;
+    }
+    // The oldest deletions first: `updated_at_millis` on a record being deleted is the
+    // instant its delete was accepted, and `tick_millis` makes those instants strictly
+    // increasing, so the ordering is total and the id only breaks a tie that cannot
+    // arise.
+    let mut deleted: Vec<(i64, String)> = sets
+        .values()
+        .filter(|set| set.is_deleting() && set.id != keep)
+        .map(|set| (set.updated_at_millis, set.id.clone()))
+        .collect();
+    deleted.sort_unstable();
+    for (_, id) in deleted.into_iter().take(surplus) {
+        sets.remove(&id);
+    }
 }
 
 /// Materialise the status change the CLOCK already owes each record in `sets`
-/// ([`EntitySetRecord::settle`]).
+/// ([`EntitySetRecord::settle`]), and take away the record of every set whose deletion
+/// the clock has by now ENDED ([`EntitySetRecord::delete_completed`]).
 ///
 /// Each was due at its own instant whether or not anybody called, which is why a
 /// reporting operation may apply it: no two callers disagree about where a set has
-/// got to.
+/// got to, or about which ids the map still holds a record for.
 pub fn settle_entity_sets(sets: &mut BTreeMap<String, EntitySetRecord>, now: i64) {
     for set in sets.values_mut() {
         set.settle(now);
     }
+    sets.retain(|_, set| !set.delete_completed(now));
+}
+
+/// The sets in `sets` the detector still HOLDS: every record no delete has been
+/// accepted for ([`EntitySetRecord::is_deleting`]).
+///
+/// The one reading of "the sets a detector holds", so what a listing names, what a
+/// `ClientToken` resolves to and what the per-detector ceilings count cannot drift from
+/// each other: a record kept only to report its deletion is none of those, even though
+/// its own read still answers with it.
+pub fn live_entity_sets(
+    sets: &BTreeMap<String, EntitySetRecord>,
+) -> impl Iterator<Item = &EntitySetRecord> {
+    sets.values().filter(|set| !set.is_deleting())
 }
 
 #[cfg(test)]
@@ -488,13 +634,12 @@ mod tests {
         set
     }
 
-    /// Every status a stored set can be in, so a delete is shown to take the record
-    /// away from each of them: the members of `TrustedEntitySetStatus` /
+    /// Every status a stored set can be in when a delete arrives, so the rule is shown
+    /// to hold from each of them: the members of `TrustedEntitySetStatus` /
     /// `ThreatEntitySetStatus` — `INACTIVE | ACTIVATING | ACTIVE | DEACTIVATING |
     /// ERROR | DELETE_PENDING | DELETED`
     /// (`smithy_query(shape="TrustedEntitySetStatus")`) — other than the two a
-    /// deletion names, which no stored record carries because a deleted set is held
-    /// no more.
+    /// deletion itself puts a set in, which have their own case below.
     const STATUSES_IN_SERVICE: [&str; 5] = [
         ENTITY_SET_INACTIVE,
         ENTITY_SET_ACTIVATING,
@@ -503,48 +648,85 @@ mod tests {
         "ERROR",
     ];
 
-    /// A delete takes the record AWAY, from whatever status the set was in, so the id
-    /// resolves to nothing from the instant the delete is served and a second delete
-    /// finds no set to take.
+    /// A delete ACCEPTS the deletion from whatever status the set was in: the record
+    /// stays, reporting `DELETE_PENDING` with the clock owing `DELETED`, and the set
+    /// stops being one the detector holds.
     #[test]
-    fn a_delete_takes_the_set_away_from_every_status() {
+    fn a_delete_accepts_the_deletion_from_every_status() {
         for status in STATUSES_IN_SERVICE {
             let case = format!("a set in {status}");
             let mut sets: BTreeMap<String, EntitySetRecord> = BTreeMap::new();
             let id = "deletion-probe-1";
             sets.insert(id.to_string(), set_in(id, status));
 
-            let taken = delete_entity_set(&mut sets, id).unwrap_or_else(|| {
-                panic!("case {case:?}: the delete must take the stored set away")
+            let accepted = delete_entity_set(&mut sets, id, NOW).unwrap_or_else(|| {
+                panic!("case {case:?}: the delete must find the stored set")
             });
+            assert!(
+                accepted,
+                "case {case:?}: the first delete is the one that accepts the deletion"
+            );
+            let held = sets
+                .get(id)
+                .unwrap_or_else(|| panic!("case {case:?}: the record is kept to be reported"));
             assert_eq!(
-                taken.status, status,
-                "case {case:?}: the delete takes the record as it stood, got {:?}",
-                taken.status
+                held.status, ENTITY_SET_DELETE_PENDING,
+                "case {case:?}: expected {ENTITY_SET_DELETE_PENDING}, got {:?}",
+                held.status
             );
             assert!(
-                !sets.contains_key(id),
-                "case {case:?}: the store holds nothing for a deleted id, got {:?}",
+                held.is_deleting(),
+                "case {case:?}: a record a delete was accepted for is no longer held, got {:?}",
+                held.status
+            );
+            assert_eq!(
+                live_entity_sets(&sets).count(),
+                0,
+                "case {case:?}: a deleted set holds no slot, got {:?}",
                 sets.keys().collect::<Vec<_>>()
             );
-            assert!(
-                delete_entity_set(&mut sets, id).is_none(),
-                "case {case:?}: a second delete finds no set to take"
+            assert_eq!(
+                delete_entity_set(&mut sets, id, NOW + 1),
+                Some(false),
+                "case {case:?}: a second delete accepts nothing"
             );
 
-            // Nothing the clock owes brings a deleted set back: a settle over the map
-            // long after the delete still holds no record for that id.
-            settle_entity_sets(&mut sets, NOW + ENTITY_SET_TRANSITION_MILLIS * 10);
+            // The clock owes the terminal status, and only then the record's removal.
+            settle_entity_sets(&mut sets, NOW + ENTITY_SET_TRANSITION_MILLIS);
+            let held = sets
+                .get(id)
+                .unwrap_or_else(|| panic!("case {case:?}: the deleted record is still reported"));
+            assert_eq!(
+                held.status, ENTITY_SET_DELETED,
+                "case {case:?}: expected {ENTITY_SET_DELETED} once the clock owed it, got {:?}",
+                held.status
+            );
+            settle_entity_sets(
+                &mut sets,
+                NOW + ENTITY_SET_TRANSITION_MILLIS + DELETED_SET_RETENTION_MILLIS - 1,
+            );
+            assert!(
+                sets.contains_key(id),
+                "case {case:?}: the record is kept for the whole retention span"
+            );
+            settle_entity_sets(
+                &mut sets,
+                NOW + ENTITY_SET_TRANSITION_MILLIS + DELETED_SET_RETENTION_MILLIS,
+            );
             assert!(
                 !sets.contains_key(id),
-                "case {case:?}: no later settle resurrects a deleted id, got {:?}",
+                "case {case:?}: the clock reaps the record once the span is up, got {:?}",
                 sets.keys().collect::<Vec<_>>()
+            );
+            assert!(
+                delete_entity_set(&mut sets, id, NOW).is_none(),
+                "case {case:?}: a reaped id resolves to no set at all"
             );
         }
     }
 
-    /// A delete takes the set it NAMES and nothing else: every other record the map
-    /// holds is left exactly where it was, whatever status it is in.
+    /// A delete touches the set it NAMES and nothing else: every other record the map
+    /// holds keeps the status it was in, whatever that status is.
     #[test]
     fn a_delete_leaves_every_other_set_where_it_was() {
         let mut sets: BTreeMap<String, EntitySetRecord> = BTreeMap::new();
@@ -553,13 +735,13 @@ mod tests {
             sets.insert(id.clone(), set_in(&id, status));
         }
 
-        // An id the map holds no set for is no deletion at all, and takes nothing.
+        // An id the map holds no set for is no deletion at all, and touches nothing.
         assert!(
-            delete_entity_set(&mut sets, "no-such-set").is_none(),
+            delete_entity_set(&mut sets, "no-such-set", NOW).is_none(),
             "an id the map holds no set for answers None"
         );
         assert_eq!(
-            sets.len(),
+            live_entity_sets(&sets).count(),
             STATUSES_IN_SERVICE.len(),
             "a delete of an id the map does not hold takes nothing, got {:?}",
             sets.keys().collect::<Vec<_>>()
@@ -568,9 +750,10 @@ mod tests {
         for (index, status) in STATUSES_IN_SERVICE.iter().enumerate() {
             let id = format!("sibling-{index:02}");
             let case = format!("deleting the set in {status}");
-            assert!(
-                delete_entity_set(&mut sets, &id).is_some(),
-                "case {case:?}: the named set is taken away"
+            assert_eq!(
+                delete_entity_set(&mut sets, &id, NOW),
+                Some(true),
+                "case {case:?}: the named set's deletion is accepted"
             );
             for (other, other_status) in STATUSES_IN_SERVICE.iter().enumerate().skip(index + 1) {
                 let other_id = format!("sibling-{other:02}");
@@ -589,11 +772,49 @@ mod tests {
                 );
             }
         }
-        assert!(
-            sets.is_empty(),
-            "every set the deletes named is gone, got {:?}",
-            sets.keys().collect::<Vec<_>>()
+        assert_eq!(
+            live_entity_sets(&sets).count(),
+            0,
+            "every set the deletes named is out of service, got {:?}",
+            sets.values().map(|set| &set.status).collect::<Vec<_>>()
         );
     }
 
+    /// The retention is BOUNDED: churning more deletes than the map may retain keeps
+    /// the most recent ones and drops the oldest, so no caller can make the store keep
+    /// records without limit.
+    #[test]
+    fn the_retained_deletions_are_bounded() {
+        let mut sets: BTreeMap<String, EntitySetRecord> = BTreeMap::new();
+        let churn = DELETED_ENTITY_SETS_RETAINED * 3;
+        let mut ids: Vec<String> = Vec::new();
+        for cycle in 0..churn {
+            let id = format!("churn-{cycle:03}");
+            sets.insert(id.clone(), set_in(&id, ENTITY_SET_ACTIVE));
+            let now = NOW + i64::try_from(cycle).unwrap_or_default();
+            assert_eq!(
+                delete_entity_set(&mut sets, &id, now),
+                Some(true),
+                "case cycle {cycle}: the deletion is accepted"
+            );
+            ids.push(id);
+            assert!(
+                sets.len() <= DELETED_ENTITY_SETS_RETAINED,
+                "case cycle {cycle}: at most {DELETED_ENTITY_SETS_RETAINED} deleted records are \
+                 retained, got {:?}",
+                sets.keys().collect::<Vec<_>>()
+            );
+        }
+        // The one just deleted is always among them — a caller reads its own delete
+        // back — and the oldest are the ones dropped.
+        let kept: Vec<&str> = sets.keys().map(String::as_str).collect();
+        assert!(
+            kept.contains(&ids[churn - 1].as_str()),
+            "the most recent deletion is retained, got {kept:?}"
+        );
+        assert!(
+            !kept.contains(&ids[0].as_str()),
+            "the oldest deletion is dropped, got {kept:?}"
+        );
+    }
 }

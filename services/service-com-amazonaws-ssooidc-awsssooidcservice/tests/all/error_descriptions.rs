@@ -24,9 +24,8 @@ use ssooidc::state::{
     DESCRIPTION_INVALID_REQUEST, DESCRIPTION_INVALID_START_URL, DESCRIPTION_INVALID_SUBJECT_TOKEN,
     DESCRIPTION_REFRESH_TOKEN_REQUIRED, DESCRIPTION_SCOPES_REQUIRED,
     DESCRIPTION_START_URL_REQUIRED, DESCRIPTION_SUBJECT_TOKEN_REQUIRED,
-    DESCRIPTION_UNRESOLVED_INSTANCE, DESCRIPTION_UNSUPPORTED_GRANT_TYPE,
-    GRANT_TYPE_AUTHORIZATION_CODE, GRANT_TYPE_DEVICE_CODE, GRANT_TYPE_JWT_BEARER,
-    GRANT_TYPE_REFRESH_TOKEN, GRANT_TYPE_TOKEN_EXCHANGE,
+    DESCRIPTION_UNRESOLVED_INSTANCE, GRANT_TYPE_AUTHORIZATION_CODE, GRANT_TYPE_DEVICE_CODE,
+    GRANT_TYPE_JWT_BEARER, GRANT_TYPE_REFRESH_TOKEN, GRANT_TYPE_TOKEN_EXCHANGE,
 };
 use service_com_amazonaws_ssooidc_awsssooidcservice as ssooidc;
 
@@ -159,9 +158,9 @@ async fn every_refusal_answers_the_fixed_description_of_its_class() {
             DESCRIPTION_INVALID_CLIENT_TYPE,
         ),
         row(
-            "a clientType in another case",
+            "a clientType that is `public` with a suffix",
             REGISTER_PATH,
-            json!({"clientName": "demo", "clientType": "Public"}),
+            json!({"clientName": "demo", "clientType": "public-application"}),
             400,
             "InvalidClientMetadataException",
             "invalid_client_metadata",
@@ -367,6 +366,9 @@ async fn every_refusal_answers_the_fixed_description_of_its_class() {
             "invalid_grant",
             DESCRIPTION_INVALID_REFRESH_TOKEN,
         ),
+        // CreateToken: the authorization-code grant is unusable at this endpoint, which
+        // mints no authorization code at all, so it is the malformed request it is
+        // whatever it carries.
         row(
             "the authorization-code grant with no code",
             TOKEN_PATH,
@@ -378,7 +380,7 @@ async fn every_refusal_answers_the_fixed_description_of_its_class() {
             400,
             "InvalidRequestException",
             "invalid_request",
-            DESCRIPTION_AUTHORIZATION_CODE_REQUIRED,
+            DESCRIPTION_INVALID_REQUEST,
         ),
         row(
             "an authorization code no endpoint of this API mints",
@@ -391,9 +393,9 @@ async fn every_refusal_answers_the_fixed_description_of_its_class() {
                 "codeVerifier": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
             }),
             400,
-            "InvalidGrantException",
-            "invalid_grant",
-            DESCRIPTION_INVALID_AUTHORIZATION_CODE,
+            "InvalidRequestException",
+            "invalid_request",
+            DESCRIPTION_INVALID_REQUEST,
         ),
         // CreateTokenWithIAM: the grant is resolved before the application ARN, so
         // an unknown ARN with an unknown grant is refused for the grant.
@@ -510,8 +512,8 @@ async fn every_refusal_answers_the_fixed_description_of_its_class() {
             "invalid_grant",
             DESCRIPTION_INVALID_AUTHORIZATION_CODE,
         ),
-        // A grant flow this endpoint does not serve is the one condition the model
-        // declares `UnsupportedGrantTypeException` for, HTTP 400.
+        // A grant flow this endpoint does not serve names a client it can authenticate
+        // for nothing, HTTP 401.
         row(
             "a grantType the IAM operation does not serve",
             IAM_TOKEN_PATH,
@@ -519,10 +521,10 @@ async fn every_refusal_answers_the_fixed_description_of_its_class() {
                 "clientId": UNKNOWN_APPLICATION_ARN,
                 "grantType": GRANT_TYPE_DEVICE_CODE,
             }),
-            400,
-            "UnsupportedGrantTypeException",
-            "unsupported_grant_type",
-            DESCRIPTION_UNSUPPORTED_GRANT_TYPE,
+            401,
+            "InvalidClientException",
+            "invalid_client",
+            DESCRIPTION_INVALID_CLIENT,
         ),
         // StartDeviceAuthorization: the request itself, then the pair it presents.
         row(
@@ -536,7 +538,7 @@ async fn every_refusal_answers_the_fixed_description_of_its_class() {
             400,
             "InvalidRequestException",
             "invalid_request",
-            DESCRIPTION_INVALID_REQUEST,
+            DESCRIPTION_INVALID_START_URL,
         ),
         row(
             "a startUrl that is a bare path",
@@ -545,6 +547,19 @@ async fn every_refusal_answers_the_fixed_description_of_its_class() {
                 "clientId": client_id,
                 "clientSecret": client_secret,
                 "startUrl": "/start",
+            }),
+            400,
+            "InvalidRequestException",
+            "invalid_request",
+            DESCRIPTION_INVALID_START_URL,
+        ),
+        row(
+            "a well-formed startUrl that names no instance of this account",
+            DEVICE_AUTHORIZATION_PATH,
+            json!({
+                "clientId": client_id,
+                "clientSecret": client_secret,
+                "startUrl": ssooidc::state::access_portal_url("d-0000000000"),
             }),
             400,
             "InvalidRequestException",

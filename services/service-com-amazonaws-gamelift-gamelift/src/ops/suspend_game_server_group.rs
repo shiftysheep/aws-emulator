@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SuspendGameServerGroup
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `SuspendGameServerGroup`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`SuspendGameServerGroup::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Suspends an activity on a FleetIQ game server group: "[t]o suspend activity, specify a game
+//! server group ARN and the type of activity to be suspended[. I]f successful, a
+//! `GameServerGroup` object is returned showing that the activity is listed in
+//! `SuspendedActions`" — so the activity is written onto the stored group
+//! ([`crate::state::GameServerGroupRecord::suspend_actions`]) and every later read of the group
+//! reports it until `ResumeGameServerGroup` clears it.
+//!
+//! The suspension is a FleetIQ activity over the group — "[i]nstance type replacement [...]
+//! updates the Auto Scaling group to remove nonviable Spot Instance types" — so what it stops is
+//! this service's own balancing activity, and the linked Auto Scaling group "continues with its
+//! current balance, regardless of viability": nothing of it changes, which is why no peer service
+//! is called here.
 //!
 //! ## Shape of an operation
 //!
@@ -162,18 +166,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `SuspendGameServerGroup` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(SuspendGameServerGroupErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("SuspendGameServerGroup"))
+        // "A unique identifier for the game server group. Use either the name or ARN value":
+        // either form names the same group, and a refusal reports the group's own ARN in the
+        // Region the request was served in.
+        let selector = input.game_server_group_name.as_str();
+        let region = crate::state::request_region(ctx);
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                SuspendGameServerGroupErrorModeled::InternalServiceException(
+                    InternalServiceException {
+                        message: Some("the GameLift emulator state is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+        let mut state = state.lock();
+        let now = ::std::time::SystemTime::now();
+        state.tick(now);
+
+        let Some(group) = state
+            .game_server_groups
+            .get_mut(crate::state::game_server_group_name_of(selector))
+        else {
+            return Err(SuspendGameServerGroupErrorModeled::NotFoundException(
+                NotFoundException {
+                    message: Some(crate::state::game_server_group_not_found_message(
+                        &region, selector,
+                    )),
+                },
+            )
+            .into());
+        };
+        group.suspend_actions(&input.suspend_actions, now);
+
+        Ok(SuspendGameServerGroupOutput {
+            // "An object that describes the game server group resource, with the
+            // SuspendedActions property updated to reflect the suspended activity" — reported
+            // from the STORED record, so this response and every later read of the group can
+            // only agree.
+            game_server_group: Some(group.to_modelled()),
+        })
     }
 }

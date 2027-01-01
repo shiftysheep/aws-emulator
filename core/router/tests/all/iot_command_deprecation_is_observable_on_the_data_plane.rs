@@ -227,7 +227,12 @@ fn a_recorded_deprecation_refuses_a_start_by_naming_the_command_it_deprecated() 
                         },
                     })
                 } else {
-                    json!({ "payloadTemplate": "{\"mode\":\"${mode}\"}" })
+                    json!({
+                        "payloadTemplate": "{\"mode\":\"${mode}\"}",
+                        // The two halves of ONE dynamic command: the template, and the
+                        // preprocessor that renders it into the bytes a device is handed.
+                        "preprocessor": { "awsJsonSubstitution": { "outputFormat": "JSON" } },
+                    })
                 };
                 let (status, _, rendered, created) =
                     control("PUT", format!("/commands/{command_id}"), create.to_string());

@@ -6,12 +6,15 @@
 //! Each structure/union is declared exactly once across this service's `types/`
 //! modules, and `types/mod.rs` re-exports them all.
 //!
-//! ## `namespace` is judged by the boundary walk
+//! ## `namespace` and `maxResults` are judged by the boundary walk
 //!
 //! The input below declares no `skip_validation`: the DATA LAKE API judges every modelled
-//! constraint of the request, the `namespace` label included, before the addressed instance
-//! is authorized ([`crate::service::instance_authorization`]). `instanceId`, `nextToken` and
-//! `maxResults` are judged there with it.
+//! constraint of the request, the `namespace` label and the `maxResults` `@range` included,
+//! before the addressed instance is authorized
+//! ([`crate::service::instance_authorization`]), which is where this service's recorded
+//! refusals of a page size outside that range on this surface are answered
+//! ([`crate::service::validation::page_size`] states the same bounds for the handler).
+//! `instanceId` and `nextToken` are judged there with them.
 #![allow(unused_imports)]
 
 use super::*;

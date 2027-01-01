@@ -596,6 +596,20 @@ function fromUrl(url) {
     };
 }
 
+// ------------------------------------------------------------------ the protocol tables
+
+// The method names the HTTP parser of a managed node runtime recognises, sorted the way the
+// runtime publishes them — what `http.METHODS` carries, which is the table a method
+// allow-list, a router or an HTTP framework builds its verb set from. (Source: the methods
+// the parser a managed `nodejs*` build links accepts, which are the WebDAV and HTTP methods
+// registered with IANA beside the ones the parser's own extensions name.)
+var METHODS = [
+    'ACL', 'BIND', 'CHECKOUT', 'CONNECT', 'COPY', 'DELETE', 'GET', 'HEAD', 'LINK', 'LOCK',
+    'M-SEARCH', 'MERGE', 'MKACTIVITY', 'MKCALENDAR', 'MKCOL', 'MOVE', 'NOTIFY', 'OPTIONS',
+    'PATCH', 'POST', 'PROPFIND', 'PROPPATCH', 'PURGE', 'PUT', 'QUERY', 'REBIND', 'REPORT',
+    'SEARCH', 'SOURCE', 'SUBSCRIBE', 'TRACE', 'UNBIND', 'UNLINK', 'UNLOCK', 'UNSUBSCRIBE'
+];
+
 // ------------------------------------------------------------------ the server
 
 // The reason phrase each status is written with, as HTTP registers them — what a response
@@ -1041,6 +1055,7 @@ exports.createServer = createServer;
 exports.Server = Server;
 exports.ServerResponse = ServerResponse;
 exports.STATUS_CODES = STATUS_CODES;
+exports.METHODS = METHODS;
 exports.Agent = Agent;
 exports.globalAgent = new Agent({});
 exports.ClientRequest = ClientRequest;

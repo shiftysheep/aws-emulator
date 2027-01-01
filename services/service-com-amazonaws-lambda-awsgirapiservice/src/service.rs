@@ -449,6 +449,12 @@ const REPORTED_ENUM_ORDERS: &[&[&str]] = &[
         "FAILED",
         "RUNNING",
     ],
+    // com.amazonaws.lambda#OperationAction (`START | SUCCEED | FAIL | RETRY | CANCEL` in the
+    // model), reported by AWS as below. Source: the answer the corpus unit
+    // `lambda.checkpoint-durable-execution-unknown-update-action-rejected` carries for an
+    // `OperationUpdate$Action` outside its value set — `CheckpointDurableExecution`'s own
+    // `Updates[].Action`, the one member of this model that targets that enum.
+    &["SUCCEED", "START", "RETRY", "CANCEL", "FAIL"],
 ];
 
 /// The value sets this service PUBLISHES for an enumerated type whose published set is not

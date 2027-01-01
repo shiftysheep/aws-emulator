@@ -130,4 +130,34 @@ impl UserPool {
         region
             .is_some_and(|region| self.region_role(region, now) == PoolRegionRole::SecondaryReplica)
     }
+
+    /// Whether a request that named `region` — `None` for one that named none —
+    /// must be REFUSED a call addressed to one of this pool's USERS as of `now`,
+    /// because the Region holding the replica it reached is not accepting requests
+    /// for end-users yet.
+    ///
+    /// A secondary replica reports `INACTIVE` while "the replica has been created,
+    /// but is not accepting requests for end-users"
+    /// (`UserPoolReplicaType.Status` in this service's model), and
+    /// `UpdateUserPoolReplica` is how a caller "modif[ies] the status to activate or
+    /// deactivate the replica" — so until that call has set `ACTIVE`, the Region
+    /// holding it serves no call about a user of the pool: not the user's own
+    /// self-service calls, and not the administrator calls addressed to one. The
+    /// pool's own configuration stays readable there, which is what a replica a
+    /// caller is still bringing up is listed and described for.
+    ///
+    /// The Region holding the pool's PRIMARY replica serves them all, whatever the
+    /// secondary replicas report, and a Region the pool holds no replica in holds no
+    /// pool of this id at all, which each operation already answers as the absent
+    /// pool it is — so neither is this question. A request that names NO Region is
+    /// served, for the reason [`UserPool::region_withholds_pool_write`] states.
+    ///
+    /// A pure read, like [`UserPool::region_role`] it is computed from.
+    #[must_use]
+    pub fn region_withholds_user_requests(&self, region: Option<&str>, now: SystemTime) -> bool {
+        region.is_some_and(|region| {
+            self.live_replica(region, now)
+                .is_some_and(|replica| replica.status(now) != REPLICA_STATUS_ACTIVE)
+        })
+    }
 }

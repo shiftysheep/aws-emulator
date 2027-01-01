@@ -82,7 +82,7 @@ async fn list_function(router: &MultiServiceRouter, name: &str) -> Value {
     let listed = ok(
         router,
         "GetUserDefinedFunctions",
-        &json!({ "CatalogId": ACCOUNT_ID, "DatabaseName": DATABASE, "Pattern": "*" }),
+        &json!({ "CatalogId": ACCOUNT_ID, "DatabaseName": DATABASE, "Pattern": ".*" }),
     )
     .await;
     listed
@@ -309,9 +309,14 @@ async fn an_update_leaves_a_function_with_the_members_the_catalog_fills_in() {
             case: "an update of a lake formation governed function that declares no governance",
             created_governance: Some("LAKE_FORMATION"),
             created_type: "REGULAR_FUNCTION",
+            // The artifact location is "Required when GovernanceMode is LAKE_FORMATION"
+            // (`UserDefinedFunctionInput.ArtifactLocation`), and this function stays governed by
+            // Lake Formation whatever the update declares, so the definition it submits names
+            // the location too.
             update: json!({
                 "FunctionName": "still_governed",
                 "ClassName": "com.example.Updated",
+                "ArtifactLocation": "s3://lake/artifacts/",
             }),
             function_type: DEFAULT_FUNCTION_TYPE,
             resource_uris: 0,
@@ -444,7 +449,7 @@ async fn the_listing_filters_by_the_function_type_a_read_reports() {
         let mut request = json!({
             "CatalogId": ACCOUNT_ID,
             "DatabaseName": DATABASE,
-            "Pattern": "*",
+            "Pattern": ".*",
         });
         if let Some(function_type) = function_type {
             request["FunctionType"] = json!(function_type);

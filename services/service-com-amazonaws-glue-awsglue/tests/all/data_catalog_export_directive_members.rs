@@ -35,7 +35,7 @@ use crate::data_catalog_export_configuration::{
     bucket_arn, emulator_with_s3_tables, encryption, get_configuration,
     get_table_bucket_encryption, KMS_KEY_ARN, OTHER_KMS_KEY_ARN, PUBLISHED_SSE_ALGORITHMS,
 };
-use crate::wire::{call, error_code, error_message, ok};
+use crate::wire::{call, error_code, error_message, ok, stated_message};
 
 /// The published values of the modelled `ExportSetting` enum, which are the values the flat
 /// switch admits as well — it is the same directive under another member name.
@@ -234,7 +234,7 @@ async fn a_second_write_naming_another_encryption_is_refused_under_either_member
             // The bucket the export writes into is the account's own singleton for it, and
             // its name is the only variable part of the refusal.
             assert_eq!(
-                error_message(&refused),
+                stated_message(&refused),
                 json!({
                     "Message": format!(
                         "The existing table bucket {EXPORT_TABLE_BUCKET_NAME} uses a \

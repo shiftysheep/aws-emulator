@@ -8,7 +8,8 @@
 //! its own: a value past its echo ceiling becomes a bounded prefix plus a marker naming the
 //! whole value's byte count, and a collection becomes a count of its items. Neither is wire
 //! text AWS emits — an AWS clause that states a value states the one the request carried,
-//! whole, and states a list as its bracketed elements — and neither can be recovered from
+//! whole, and states a list as its bracketed elements, each structure element over every
+//! member its shape declares — and neither can be recovered from
 //! the violations alone, which is all
 //! [`smithy_server_runtime::Service::override_refusal`] is handed. So both are restored
 //! where the request still is, around the operation, by the shared wrapper that owns that
@@ -20,6 +21,7 @@
 //! answers differ in nothing but a clause's value half and where an ELEMENT's broken
 //! constraint is stated.
 
+use ::aws_smithy_schema::Schema;
 use ::service_common::quoted_refusals::QuotedRefusals;
 use ::smithy_server_runtime::{ErasedOperation, OperationRoutingTable};
 use std::sync::Arc;
@@ -39,28 +41,78 @@ const LARGEST_DECLARED_LENGTH: usize = 17_880;
 /// while one clause can never carry request-sized content, which makes this a MODEL constant
 /// rather than a request-sized one. Past it the framework's own bounded rendering stands,
 /// which is the fail-safe direction.
-const MAX_QUOTED_VALUE: usize = 2 * LARGEST_DECLARED_LENGTH;
+///
+/// Reached by the one further clause this service states that the walk reports no violation
+/// for at all — the one about a map's KEYS ([`super::requested_map_keys`]) — so every clause
+/// of this service quotes a value up to one ceiling.
+pub(crate) const MAX_QUOTED_VALUE: usize = 2 * LARGEST_DECLARED_LENGTH;
+
+/// The structure shapes of this model a quoted value may hold BELOW a member schema: the
+/// members a clause prints such a structure over are its own shape's, and codegen writes a
+/// structure reached as a struct MEMBER or a map VALUE against the MEMBER's schema, which
+/// carries that member's name and nothing of the shape it targets.
+///
+/// Every structure a REQUEST of this model nests inside a value, so a clause quoting any
+/// collection of this service prints its elements alike: the modelled value tree
+/// (`DataValue`, which a `listValue` holds and a `mapValue` keys, and the `RelationshipValue`
+/// one of its members targets), the time-series write's own entry and value shapes, the
+/// shapes a component-type or entity request holds under its maps, and the read shapes a
+/// tabular query nests
+/// (`smithy_query(query="closure", operation="CreateEntity,UpdateEntity,CreateComponentType,UpdateComponentType,BatchPutPropertyValues,GetPropertyValue,GetPropertyValueHistory")`).
+/// A shape not named here keeps the members the request set, which is the fail-safe direction.
+const QUOTED_STRUCTURE_SHAPES: &[&Schema] = &[
+    crate::ops::types::DATA_VALUE_SCHEMA,
+    crate::ops::types::RELATIONSHIP_VALUE_SCHEMA,
+    crate::ops::types::PROPERTY_VALUE_SCHEMA,
+    crate::ops::types::PROPERTY_VALUE_ENTRY_SCHEMA,
+    crate::ops::types::ENTITY_PROPERTY_REFERENCE_SCHEMA,
+    crate::ops::types::PROPERTY_DEFINITION_REQUEST_SCHEMA,
+    crate::ops::types::DATA_TYPE_SCHEMA,
+    crate::ops::types::RELATIONSHIP_SCHEMA,
+    crate::ops::types::FUNCTION_REQUEST_SCHEMA,
+    crate::ops::types::DATA_CONNECTOR_SCHEMA,
+    crate::ops::types::LAMBDA_FUNCTION_SCHEMA,
+    crate::ops::types::PROPERTY_GROUP_REQUEST_SCHEMA,
+    crate::ops::types::COMPONENT_PROPERTY_GROUP_REQUEST_SCHEMA,
+    crate::ops::types::COMPOSITE_COMPONENT_TYPE_REQUEST_SCHEMA,
+    crate::ops::types::PROPERTY_REQUEST_SCHEMA,
+    crate::ops::types::COMPONENT_REQUEST_SCHEMA,
+    crate::ops::types::COMPOSITE_COMPONENT_REQUEST_SCHEMA,
+    crate::ops::types::COMPONENT_UPDATE_REQUEST_SCHEMA,
+    crate::ops::types::COMPOSITE_COMPONENT_UPDATE_REQUEST_SCHEMA,
+    crate::ops::types::PARENT_ENTITY_UPDATE_REQUEST_SCHEMA,
+    crate::ops::types::PROPERTY_FILTER_SCHEMA,
+    crate::ops::types::TABULAR_CONDITIONS_SCHEMA,
+    crate::ops::types::ORDER_BY_SCHEMA,
+    crate::ops::types::INTERPOLATION_PARAMETERS_SCHEMA,
+];
 
 /// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each built from the
 /// SHARED engine and served behind [`QuotedRefusals`], keyed by its operation shape name —
 /// the routing key `ServerHttpProtocol::routing_key` resolves and the generated table is
 /// keyed by, so this resolves the operation that table would and never re-routes a request.
 ///
-/// [`QuotedRefusals::over_grouping_elements_quoting_up_to`] is the mode these refusals need:
+/// [`QuotedRefusals::over_grouping_elements_declaring_members_quoting_up_to`] is the mode
+/// these refusals need:
 /// the clause whose stored text is the framework's ELISION of a value is restored to that
 /// value, the clause whose stored text is the framework's size SUMMARY of a collection is
 /// restored to the collection the request carried, a constraint one ELEMENT of a list broke
 /// is stated at the LIST quoting that collection ([`super::stated_refusal`], which words the
 /// whole refusal because only this wrapper holds the request the collection is read from),
 /// and every other clause keeps the framework's own text. The ceiling is
-/// [`MAX_QUOTED_VALUE`], because this model declares a member longer than the shared default.
+/// [`MAX_QUOTED_VALUE`], because this model declares a member longer than the shared default,
+/// and a STRUCTURE inside a quoted collection is printed over every member its shape DECLARES,
+/// in declaration order, with one the request left unset printed as `null` — the form the
+/// validation layer in front of this endpoint prints a modelled structure in, so a clause
+/// quoting a `DataValue` list names that shape's whole member set rather than the members one
+/// element happened to set.
 macro_rules! quoting_submitted_values {
     ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
         $(
             $table.add_operation(
                 stringify!($operation),
                 ::std::boxed::Box::new(
-                    QuotedRefusals::over_grouping_elements_quoting_up_to::<
+                    QuotedRefusals::over_grouping_elements_declaring_members_quoting_up_to::<
                         MAX_QUOTED_VALUE,
                         crate::ops::$module::$operation<Eng>,
                     >(
@@ -68,6 +120,7 @@ macro_rules! quoting_submitted_values {
                             crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
                         ),
                         super::stated_refusal::as_stated,
+                        QUOTED_STRUCTURE_SHAPES,
                     ),
                 ) as ::std::boxed::Box<dyn ErasedOperation>,
             );

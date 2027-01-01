@@ -1259,6 +1259,36 @@ impl ComAmazonawsCostoptimizationhubCostoptimizationhubserviceState {
     pub fn member_account_discounts_visible(&self) -> bool {
         self.member_account_discount_visibility() == Some(DISCOUNT_VISIBILITY_ALL)
     }
+
+    /// The accounts whose EFFECTIVE savings estimation mode
+    /// ([`Preferences::effective_savings_estimation_mode`]) is the
+    /// discount-adjusted one ([`AFTER_DISCOUNTS`]), in account order.
+    ///
+    /// The mode is stored per account while the visibility it needs is ONE
+    /// setting of the whole organization
+    /// ([`Self::member_account_discounts_visible`]), so whether the
+    /// prerequisite holds is a question about the pair over every account this
+    /// store holds a preference for, not about the record of whichever account
+    /// happens to be calling: these are the accounts whose figures are reported
+    /// net of the organization's member-account discounts, so they are the
+    /// accounts the organization-wide preference cannot be withdrawn out from
+    /// under.
+    ///
+    /// An account that stated no mode is served under the service's default
+    /// ([`DEFAULT_SAVINGS_ESTIMATION_MODE`]), so it is listed only where that
+    /// default is itself the discount-adjusted mode.
+    pub fn accounts_under_discount_adjusted_mode(&self) -> Vec<&str> {
+        let mut accounts: Vec<&str> = self
+            .preferences
+            .iter()
+            .filter(|(_, preferences)| {
+                preferences.effective_savings_estimation_mode() == AFTER_DISCOUNTS
+            })
+            .map(|(account_id, _)| account_id.as_str())
+            .collect();
+        accounts.sort_unstable();
+        accounts
+    }
 }
 
 impl Default for ComAmazonawsCostoptimizationhubCostoptimizationhubserviceState {

@@ -345,7 +345,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // The DOCUMENT's own verdict, before a single member of the configuration it parsed to
+        // is read: a document that does not validate against the published schema is what S3
+        // answers such a request, rather than whatever the container it was read as says — the
+        // destination a rule names included, since a document that did not validate names no
+        // destination S3 ever looked for. The order [`PutBucketLifecycleConfiguration`] keeps
+        // for its own payload.
+        if let Some(refusal) = document_refusal.as_ref() {
+            return Err(document_refused(refusal));
+        }
+
+        // The rules of the published schema a document states only once it is PARSED — the
+        // filter conjunction's own arity, a rule scoped by both schemas of the configuration at
+        // once, and the container S3 no longer accepts a put of — are read with the rest of the
+        // container's rules ([`crate::state::replication_configuration_refusal`]) and answered
+        // after the per-rule refusals below: recorded behaviour answers a rule naming a
+        // destination that is not there about that destination, and a rule whose destination
+        // does resolve about the fault in the document.
+        let configuration_refusal = crate::state::replication_configuration_refusal(configuration);
+
         for rule in &configuration.rules {
+            if let Some(refusal) = crate::state::replication_rule_schema_refusal(rule) {
+                return Err(document_refused(&refusal));
+            }
+
             // A rule's `Filter` is a CHOICE of ONE predicate — "a `Filter` must specify
             // exactly one `Prefix`, `Tag`, or an `And` child element"
             // (`ReplicationRuleFilter`), and "if you specify both a `Prefix` and a `Tag`
@@ -453,26 +476,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // owned by, the time its Replication Time Control asks for, the key a rule opting in
         // to SSE-KMS objects seals its replicas under, and the prefixes two of its rules
         // cover — read through the crate's one reading of those rules
-        // ([`crate::state::replication_configuration_refusal`]), after the verdict on the
-        // document the request arrived as, and before anything is written.
-        if let Some(refusal) = document_refusal
-            .or_else(|| crate::state::replication_configuration_refusal(configuration))
-        {
+        // ([`crate::state::replication_configuration_refusal`], read above), after the verdict
+        // on the document the request arrived as, and before anything is written.
+        if let Some(refusal) = configuration_refusal.as_ref() {
             // A refusal that names the member it is about is answered through the one place
             // this service attaches the `<ArgumentName>` / `<ArgumentValue>` pair; everything
             // else carries its code, status and sentence alone.
-            return Err(match refusal.argument_name {
-                Some(member) => crate::scaffolded::Scaffolded::invalid_argument(
-                    member,
-                    refusal.argument_value.as_deref(),
-                    refusal.message,
-                ),
-                None => crate::scaffolded::Scaffolded::unmodeled(
-                    refusal.code,
-                    refusal.status,
-                    refusal.message,
-                ),
-            });
+            return Err(document_refused(refusal));
         }
 
         // "Creates a replication configuration or replaces an existing one": the payload
@@ -542,6 +552,30 @@ fn destination_refusal(
             DESTINATION_MUST_BE_VERSIONED_MESSAGE,
         )
     })
+}
+
+/// `refusal` as the refusal this operation answers it with: its code, its status and its
+/// sentence — plus, for one that names the request member it is about, the `<ArgumentName>` /
+/// `<ArgumentValue>` pair naming that member and the value it carried.
+///
+/// ONE construction for every refusal the state layer hands back, so the verdict on the
+/// DOCUMENT and the verdict on the configuration it parsed to cannot word one class of refusal
+/// two ways.
+fn document_refused(
+    refusal: &crate::state::ReplicationConfigurationRefusal,
+) -> PutBucketReplicationError {
+    match refusal.argument_name {
+        Some(member) => crate::scaffolded::Scaffolded::invalid_argument(
+            member,
+            refusal.argument_value.as_deref(),
+            refusal.message.clone(),
+        ),
+        None => crate::scaffolded::Scaffolded::unmodeled(
+            refusal.code,
+            refusal.status,
+            refusal.message.clone(),
+        ),
+    }
 }
 
 /// The `<Message>` S3 refuses a rule whose destination bucket is not there with: the

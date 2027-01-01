@@ -131,19 +131,27 @@ pub const MAX_BUILD_WORKFLOWS_PER_POLICY: usize = 2;
 /// asynchronous — "this initiates the process of analyzing source documents and generating
 /// policy rules, variables, and types"
 /// (`smithy_query(query="operation",operation="StartAutomatedReasoningPolicyBuildWorkflow")`)
-/// — is driven by a client that polls it at intervals of seconds, so a status that dwelt for
-/// less than such an interval would be one no such client ever reads the workflow in. Each
-/// status of the progression therefore dwells long enough to be read, and no longer: the
-/// whole progression is still behind the workflow inside one short polling pass rather than
-/// after a wall-clock wait of the size a caller budgets for the interaction.
-pub const BUILD_WORKFLOW_STAGE_AFTER: Duration = Duration::from_secs(3);
+/// — is driven by a client that polls it, so each status dwells long enough for a poll to
+/// read the workflow in it, and no longer. It is a QUARTER of the span the whole build takes
+/// ([`BUILD_WORKFLOW_COMPLETE_AFTER`]), so the four transitions the clock owes a build fit
+/// inside that span: a caller that starts a build and waits for it waits that span rather
+/// than four of them, and one driving several builds in one session — a policy builds one at
+/// a time, so they run one after another — waits that span per build.
+pub const BUILD_WORKFLOW_STAGE_AFTER: Duration = Duration::from_millis(750);
 
 /// How long after `StartAutomatedReasoningPolicyBuildWorkflow` accepts a build workflow its
 /// `status` is owed its move to [`BUILD_WORKFLOW_STATUS_COMPLETED`] — the whole progression,
 /// one [`BUILD_WORKFLOW_STAGE_AFTER`] per status it passes through on the way there.
 ///
-/// Derived from that one span rather than written out, and derived WITHOUT narrowing it to
-/// whole seconds, so the two constants cannot drift and a sub-second stage span stays the
+/// Three seconds — the span this emulator gives the asynchronous work a call starts — counted
+/// from the start rather than per status: what a caller waits for is the build, so the whole
+/// progression stands behind the workflow that span after the start and each status it passes
+/// through dwells a quarter of it. A client that drives several builds therefore waits that
+/// span per build rather than four of them, which is what keeps a session that starts a build,
+/// reads what it produced and starts the next one inside one short interaction.
+///
+/// Derived from that one stage span rather than written out, and derived WITHOUT narrowing it
+/// to whole seconds, so the two constants cannot drift and a sub-second stage span stays the
 /// quarter of this one. A stage span so large that four of them are no `Duration` is a
 /// progression [`AutomatedReasoningPolicyBuildWorkflowClock::armed_at`] could not arm either,
 /// so it fails the BUILD rather than standing for a shorter progression here.
@@ -342,19 +350,30 @@ pub fn build_workflow_in_progress_message(policy_arn: &str) -> String {
 /// `ServiceQuotaExceededException` message when the policy a start addresses already holds as
 /// many build workflows as it may ([`MAX_BUILD_WORKFLOWS_PER_POLICY`]).
 ///
-/// RECORDED behaviour as to the CLASS — Amazon Bedrock refuses the third build workflow of one
-/// policy as a service quota rather than as a resource in use — while the WORDING is this
-/// emulator's own and remains unverified: no recording of this service exposes the sentence.
-/// It states the quota that was reached and takes its variable parts, the `policyArn` the
-/// request carried and the maximum itself, from the request and from this service's own bound,
-/// so a caller learns which policy is full and what to clear, and a later recording can correct
-/// the fixed text and nothing else.
+/// RECORDED behaviour: Amazon Bedrock refuses the build workflow past the per-policy maximum
+/// as a service quota rather than as a resource in use, and states the quota that was reached
+/// and nothing of the policy. The fixed text is `Exceeded maximum number of build workflows
+/// allowed: ` and the one variable part is the bound itself — `held`, the number of build
+/// workflows the policy the request addressed already holds, which is the maximum it may hold
+/// ([`MAX_BUILD_WORKFLOWS_PER_POLICY`]) whenever this refusal is the answer — so a caller
+/// parsing the sentence learns how many workflows a policy may carry.
 #[must_use]
-pub fn build_workflow_quota_message(policy_arn: &str) -> String {
-    format!(
-        "automated reasoning policy {policy_arn} already holds the maximum of \
-         {MAX_BUILD_WORKFLOWS_PER_POLICY} build workflows; delete one or request a quota increase"
-    )
+pub fn build_workflow_quota_message(held: usize) -> String {
+    format!("Exceeded maximum number of build workflows allowed: {held}")
+}
+
+/// What `StartAutomatedReasoningPolicyBuildWorkflow` answers as its `ValidationException`
+/// message when an annotation a REFINE_POLICY build carries is not one policy repair performs
+/// — `member` is the `AutomatedReasoningPolicyAnnotation` union member the request stated it
+/// under.
+///
+/// RECORDED behaviour: the refusal names the offending annotation and the work it is not an
+/// annotation of, so a caller sending several annotations learns WHICH one the service
+/// rejected. The fixed text is ` is not a supported annotation type for policy repair` after
+/// the member name, which is the one variable part and comes from the request.
+#[must_use]
+pub fn unsupported_repair_annotation_message(member: &str) -> String {
+    format!("{member} is not a supported annotation type for policy repair")
 }
 
 /// What `StartAutomatedReasoningPolicyBuildWorkflow` answers as its `ConflictException`

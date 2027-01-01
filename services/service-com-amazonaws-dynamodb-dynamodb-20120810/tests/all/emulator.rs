@@ -1116,6 +1116,25 @@ pub fn error_code(body: &Value) -> String {
         .to_string()
 }
 
+/// The throttling reasons a THROUGHPUT refusal carries, read under the member the modelled
+/// error that carries them declares.
+///
+/// The two throughput errors spell it differently —
+/// `ProvisionedThroughputExceededException` declares `ThrottlingReasons` and
+/// `ThrottlingException` declares `throttlingReasons`
+/// (`smithy_query(query="shape", shape="ThrottlingException")`) — so the member follows the
+/// error `code` the caller expects, and a list serialised under the other name reads as absent
+/// rather than being accepted for either error. Here rather than in one suite because both the
+/// write-throttle and the capacity-mode suites read it.
+pub fn throttling_reasons(code: &str, refused: &Value) -> Value {
+    let member = if code == "ThrottlingException" {
+        "throttlingReasons"
+    } else {
+        "ThrottlingReasons"
+    };
+    refused.get(member).cloned().unwrap_or(Value::Null)
+}
+
 /// The names inside the two bracketed lists of a refusal that states two of them — the
 /// attributes a declaration named and the attributes its schemas key on, the keys of an
 /// index and the definitions a request declared — each list sorted.

@@ -10,7 +10,9 @@
 //! the one the token names, so walking a listing under its own tokens reports the whole view
 //! exactly once, in the view's own order, at any page size. A token whose cursor the view no
 //! longer holds resumes nothing and is refused HTTP 400 `BadRequestException`, with the noun
-//! the listing reports its rows as.
+//! the listing reports its rows as; a token presented to a request whose view-selecting
+//! parameters are not the ones it was issued under is refused HTTP 400 `ValidationException`,
+//! naming the operation it was presented to.
 //!
 //! Every case drives real HTTP through the production router, and the table spans the whole
 //! paginated surface this crate serves — all eleven listings, the app-instance-scoped ones,
@@ -479,8 +481,33 @@ struct ReplayCase {
     /// asks for.
     presented: &'static str,
     presented_view: Vec<(&'static str, String)>,
-    /// The noun the listing reports its rows as.
-    noun: &'static str,
+    /// Whether the row the token names sits in the presented view too — true for the rows
+    /// where the two views hold the same row at different positions, which is what makes
+    /// resuming on it repeat and skip rows, and false where the other view selects rows of
+    /// its own.
+    cursor_in_presented_view: bool,
+    /// The operation the refusal has to name: the one the token was PRESENTED to.
+    operation: &'static str,
+}
+
+/// The sentence a `NextToken` presented to a view other than the one it was issued for is
+/// refused with, as AWS words it: the fixed pagination-token prefix, the operation the token
+/// was presented to, and the reason — the request's view-selecting parameters are not the
+/// ones the token was issued under. No ARN, identity, filter or token value appears in it.
+fn filters_changed(operation: &str) -> String {
+    format!("Pagination token exception in operation '{operation}': filter parameters changed in the request")
+}
+
+/// The `message` a refusal carries under either spelling: a modelled error shape of this
+/// service names the member `Message`, the framework-level pagination refusal names it
+/// `message`.
+fn refusal_message(reply: &Reply) -> &str {
+    reply
+        .body
+        .get("Message")
+        .or_else(|| reply.body.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or("<no message>")
 }
 
 /// The listing of `listings` the case names.
@@ -491,6 +518,17 @@ fn listing_of<'a>(listings: &'a [Listing], label: &str) -> &'a Listing {
         .unwrap_or_else(|| panic!("case {label}: the seed must carry this listing"))
 }
 
+/// RULE: a continuation token resumes only the view it was ISSUED for, so one presented to a
+/// request whose view-selecting parameters are not the ones it was issued under is refused
+/// with HTTP 400 `ValidationException` and the message
+/// `Pagination token exception in operation '<OperationName>': filter parameters changed in
+/// the request`, naming the operation the token was presented to and nothing else of the
+/// request.
+///
+/// The rows span the ways two views of one listing differ and the operations that page them:
+/// the same rows in the other order (both directions), the same order under a filter the
+/// other request does not ask for, another value of a filter that selects rows of its own,
+/// and the same kind of rows in another resource's collection.
 #[tokio::test]
 async fn a_next_token_replayed_against_another_view_of_the_same_listing_is_refused() {
     let emulator = Emulator::new();
@@ -534,11 +572,43 @@ async fn a_next_token_replayed_against_another_view_of_the_same_listing_is_refus
         identity: &["Member", "Arn"],
     });
 
+    // The same `ListChannelMemberships` route over ANOTHER channel's membership set.
+    listings.push(Listing {
+        label: "ListChannelMemberships (twin channel)",
+        method: "GET",
+        path: format!("/channels/{}/memberships", encode(&twin)),
+        fixed: Vec::new(),
+        body: None,
+        rows: "ChannelMemberships",
+        identity: &["Member", "Arn"],
+    });
+
+    // A SECOND elastic channel, so the sub-channel listing has another resource's collection
+    // to present a token to.
+    let twin_elastic = channel(
+        &emulator,
+        "paged-twin-elastic",
+        "paged-twin-elastic-token",
+        "RESTRICTED",
+        "PUBLIC",
+        Some(configuration(SEEDED_ROWS, 2)),
+    )
+    .await;
+    listings.push(Listing {
+        label: "ListSubChannels (twin elastic)",
+        method: "GET",
+        path: format!("/channels/{}/subchannels", encode(&twin_elastic)),
+        fixed: Vec::new(),
+        body: None,
+        rows: "SubChannels",
+        identity: &["SubChannelId"],
+    });
+
     // The ways two views of ONE listing differ: the same rows in the other order (both
-    // directions), the same order under a filter the other request does not ask for, and the
-    // same kind of rows in another resource's collection. In every case the row the token
-    // names IS in the view it is presented to — at another position — which is exactly what
-    // makes resuming on it repeat and skip rows.
+    // directions), the same order under a filter the other request does not ask for, another
+    // value of a filter that selects rows of its own, and the same kind of rows in another
+    // resource's collection — against four of the operations that page them, so a refusal
+    // naming one operation cannot pass for another.
     let cases = [
         ReplayCase {
             label: "an ascending message token presented to the descending view",
@@ -546,7 +616,8 @@ async fn a_next_token_replayed_against_another_view_of_the_same_listing_is_refus
             issuing_view: vec![("sort-order", "ASCENDING".to_string())],
             presented: "ListChannelMessages",
             presented_view: vec![("sort-order", "DESCENDING".to_string())],
-            noun: "message",
+            cursor_in_presented_view: true,
+            operation: "ListChannelMessages",
         },
         ReplayCase {
             label: "a descending message token presented to the ascending view",
@@ -554,7 +625,8 @@ async fn a_next_token_replayed_against_another_view_of_the_same_listing_is_refus
             issuing_view: vec![("sort-order", "DESCENDING".to_string())],
             presented: "ListChannelMessages",
             presented_view: vec![("sort-order", "ASCENDING".to_string())],
-            noun: "message",
+            cursor_in_presented_view: true,
+            operation: "ListChannelMessages",
         },
         ReplayCase {
             label: "a message token presented to the same order under a timestamp bound",
@@ -565,7 +637,8 @@ async fn a_next_token_replayed_against_another_view_of_the_same_listing_is_refus
                 ("sort-order", "ASCENDING".to_string()),
                 ("not-before", "1970-01-01T00:00:00Z".to_string()),
             ],
-            noun: "message",
+            cursor_in_presented_view: true,
+            operation: "ListChannelMessages",
         },
         ReplayCase {
             label: "a ban token presented to another channel's bans",
@@ -573,7 +646,26 @@ async fn a_next_token_replayed_against_another_view_of_the_same_listing_is_refus
             issuing_view: Vec::new(),
             presented: "ListChannelBans",
             presented_view: Vec::new(),
-            noun: "ban",
+            cursor_in_presented_view: true,
+            operation: "ListChannelBans",
+        },
+        ReplayCase {
+            label: "a membership token presented to another channel's memberships",
+            issuing: "ListChannelMemberships",
+            issuing_view: Vec::new(),
+            presented: "ListChannelMemberships (twin channel)",
+            presented_view: Vec::new(),
+            cursor_in_presented_view: false,
+            operation: "ListChannelMemberships",
+        },
+        ReplayCase {
+            label: "a sub-channel token presented to another elastic channel's sub-channels",
+            issuing: "ListSubChannels",
+            issuing_view: Vec::new(),
+            presented: "ListSubChannels (twin elastic)",
+            presented_view: Vec::new(),
+            cursor_in_presented_view: false,
+            operation: "ListSubChannels",
         },
     ];
 
@@ -601,39 +693,51 @@ async fn a_next_token_replayed_against_another_view_of_the_same_listing_is_refus
             })
             .to_string();
 
-        // The row the token names is in the OTHER view too, so nothing but the view the
-        // token was issued for can be what refuses it below.
-        let other = rows_of(
-            presented,
-            &ask(&emulator, presented, &case.presented_view).await,
-            case.label,
-        );
-        assert!(
-            other.contains(&cursor),
-            "case {}: the row {cursor} the token names must be in the other view too, got \
-             {other:?}",
-            case.label
-        );
+        // Where the two views hold the same row, it is in the OTHER view too, so nothing but
+        // the view the token was issued for can be what refuses it below.
+        if case.cursor_in_presented_view {
+            let other = rows_of(
+                presented,
+                &ask(&emulator, presented, &case.presented_view).await,
+                case.label,
+            );
+            assert!(
+                other.contains(&cursor),
+                "case {}: the row {cursor} the token names must be in the other view too, got \
+                 {other:?}",
+                case.label
+            );
+        }
 
         let mut replayed = case.presented_view.clone();
         replayed.push(("max-results", "2".to_string()));
-        replayed.push(("next-token", token));
+        replayed.push(("next-token", token.clone()));
         let resumed = ask(&emulator, presented, &replayed).await;
-        let expected = format!(
-            "NextToken does not resume this view: it was issued for a different {} view",
-            case.noun
-        );
+        let expected = filters_changed(case.operation);
         assert_eq!(
             (
                 resumed.status,
                 resumed.error_code(),
-                resumed.error_message()
+                refusal_message(&resumed)
             ),
-            (400, "BadRequestException", expected.as_str()),
-            "case {}: expected HTTP 400 BadRequestException {expected:?}, got {} {:?}",
+            (400, "ValidationException", expected.as_str()),
+            "case {}: expected HTTP 400 ValidationException {expected:?}, got {} {:?}",
             case.label,
             resumed.status,
             resumed.body
+        );
+
+        // The token still resumes the view it WAS issued for: the refusal above is about the
+        // request's own view, and nothing about the token was consumed by it.
+        let mut resuming = case.issuing_view.clone();
+        resuming.push(("max-results", "2".to_string()));
+        resuming.push(("next-token", token));
+        let own = ask(&emulator, issuing, &resuming).await;
+        let rows = rows_of(issuing, &own, case.label);
+        assert!(
+            !rows.contains(&cursor),
+            "case {}: the issuing view must still resume after {cursor}, got {rows:?}",
+            case.label
         );
     }
 }
@@ -712,15 +816,18 @@ async fn a_search_token_resumes_only_the_field_set_it_was_issued_for() {
         resumed.body
     );
 
-    // A field set that searches on another OPERATOR is another view, and the token names no
-    // position in it.
+    // A field set that searches on another OPERATOR is another view, and the token was not
+    // issued under the filters this request asks for.
     let refused = ask(&emulator, &equalling, &resuming).await;
-    let expected =
-        "NextToken does not resume this view: it was issued for a different channel view";
+    let expected = filters_changed("SearchChannels");
     assert_eq!(
-        (refused.status, refused.error_code(), refused.error_message()),
-        (400, "BadRequestException", expected),
-        "case another search operator: expected HTTP 400 BadRequestException {expected:?}, got \
+        (
+            refused.status,
+            refused.error_code(),
+            refusal_message(&refused)
+        ),
+        (400, "ValidationException", expected.as_str()),
+        "case another search operator: expected HTTP 400 ValidationException {expected:?}, got \
          {} {:?}",
         refused.status,
         refused.body

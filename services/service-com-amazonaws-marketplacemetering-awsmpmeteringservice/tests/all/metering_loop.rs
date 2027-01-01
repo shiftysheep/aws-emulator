@@ -27,8 +27,8 @@ use service_com_amazonaws_marketplacemetering_awsmpmeteringservice::state::{
     ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState as MeteringState, CustomerIdentity,
     IdempotencyEntry, License, MeteringRecord, Product, PublicKeyEntry, Quantity, Registration,
     TokenEntry,
-    BATCH_METER_USAGE_BACKDATING_SECS, MAX_IDEMPOTENCY_TOKENS, MAX_METERING_RECORDS,
-    MAX_REGISTRATIONS, METER_USAGE_BACKDATING_SECS,
+    BATCH_METER_USAGE_BACKDATING_SECS, BILLING_CYCLE_GRACE_SECS, MAX_IDEMPOTENCY_TOKENS,
+    MAX_METERING_RECORDS, MAX_REGISTRATIONS, METER_USAGE_BACKDATING_SECS,
 };
 use service_com_amazonaws_marketplacemetering_awsmpmeteringservice::EmulatedService;
 
@@ -2629,6 +2629,40 @@ fn utc_instant_text(timestamp_secs: i64) -> String {
         .to_string()
 }
 
+/// `age_secs` before `now`, brought forward to the earliest instant the BILLING CYCLE still
+/// accepts where that age would reach into a month that has closed.
+///
+/// `UsageRecord$Timestamp`: "At the end of each billing cycle, you have a 6-hour grace period
+/// to submit usage records for the previous billing month before 06:00 UTC on the first day of
+/// the next month" — so once that grace has passed, an instant dated in the previous month is
+/// refused however far inside the backdating band it is. A case whose subject is something
+/// else entirely — which product a record meters, which agreement it belongs to — states how
+/// far back its instant is only to vary it, so it asks for the oldest instant BOTH rules admit
+/// rather than naming one that the calendar refuses on the first days of a month. Where the
+/// age does not reach into a closed month, which is most of every month, this is `age_secs`
+/// itself.
+fn backdated_inside_the_billing_cycle(now: i64, age_secs: i64) -> i64 {
+    use ::chrono::Datelike;
+
+    let Some(month_start) = ::chrono::DateTime::from_timestamp(now, 0)
+        .and_then(|at| at.date_naive().with_day(1))
+        .map(|first| {
+            first
+                .and_time(::chrono::NaiveTime::MIN)
+                .and_utc()
+                .timestamp()
+        })
+    else {
+        return now - age_secs;
+    };
+    let earliest = match now < month_start + BILLING_CYCLE_GRACE_SECS {
+        // The grace is still running, so the month that has just closed is still open to usage.
+        true => i64::MIN,
+        false => month_start,
+    };
+    (now - age_secs).max(earliest)
+}
+
 /// A license-named usage record: no `ProductCode` is sent anywhere, so the
 /// `LicenseArn` is what says which product and agreement the usage belongs to.
 fn licensed_record(license_arn: &str, customer: &str, timestamp: i64) -> Value {
@@ -2667,9 +2701,10 @@ async fn batch_meter_usage_meters_license_named_records_against_the_licensed_pro
                    "Dimension": "Users", "Quantity": 3, "LicenseArn": SECOND_LICENSE_BY_ACCOUNT}),
         ),
         (
-            "license naming the legacy CustomerIdentifier, 23 hours ago",
+            "license naming the legacy CustomerIdentifier, far back in the band",
             LICENSE_BY_IDENTIFIER,
-            json!({"Timestamp": now - 23 * 3600, "CustomerIdentifier": CUSTOMER_BY_IDENTIFIER,
+            json!({"Timestamp": backdated_inside_the_billing_cycle(now, 23 * 3600),
+                   "CustomerIdentifier": CUSTOMER_BY_IDENTIFIER,
                    "Dimension": "Bandwidth", "QuantityAsDecimal": "2.5",
                    "LicenseArn": LICENSE_BY_IDENTIFIER}),
         ),

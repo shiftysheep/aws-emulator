@@ -771,8 +771,21 @@ const DB2: VersionProfile = VersionProfile::provisioned().features(DB2_FEATURE_N
 /// version — a reader of this engine's cluster is another MEMBER of that cluster rather than
 /// an RDS read replica, and a DocumentDB global cluster is a resource of its own control
 /// plane rather than a capability this report publishes on the version.
-const DOCDB: VersionProfile =
-    VersionProfile::provisioned().certificate_rotation_without_restart();
+///
+/// What it does publish beside that is the SERVERLESS CAPACITY WINDOW: a cluster of this
+/// engine runs on the serverless platform between the bounds its own catalog publishes
+/// ([`::service_common::docdb_engine_catalog::SERVERLESS_CAPACITY_WINDOW`], in that engine's
+/// own capacity units), which is the window `ServerlessV2FeaturesSupport` reports — the same
+/// member the graph engine's versions report their own window in, and the one the platform
+/// report of this door reads to publish this engine's platform versions
+/// (`crate::ops::describe_serverless_v2_platform_versions`). It is published on every version
+/// the catalog carries, as every other capability answer of this engine is.
+const DOCDB: VersionProfile = VersionProfile::provisioned()
+    .certificate_rotation_without_restart()
+    .serverless_v2(
+        ::service_common::docdb_engine_catalog::SERVERLESS_CAPACITY_WINDOW.0,
+        ::service_common::docdb_engine_catalog::SERVERLESS_CAPACITY_WINDOW.1,
+    );
 
 /// Amazon Neptune, the same kind of cluster engine with its own global database, from the
 /// release that offers Neptune Serverless on.

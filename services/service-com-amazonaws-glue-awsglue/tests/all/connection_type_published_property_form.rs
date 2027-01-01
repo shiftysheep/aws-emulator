@@ -132,7 +132,7 @@ const PROPERTY_ROWS: &[PropertyRow] = &[
         case: "the subdomain of a third product of the same vendor",
         connection_type: "SALESFORCEMARKETINGCLOUD",
         property: "SUBDOMAIN",
-        order: Some(2),
+        order: Some(1),
         // The provider's own endpoints are addressed on this tenant's host, so the value is
         // read in the authorization exchange and matched against the form one label of a host
         // takes.
@@ -651,7 +651,7 @@ async fn a_client_applications_own_property_is_due_of_the_create_that_authorizes
 
     // Two OAuth2 connectors reached through different providers, so the condition follows the
     // client application and not the connector.
-    for connection_type in ["SALESFORCE", "JIRACLOUD"] {
+    for connection_type in ["ADOBEANALYTICS", "JIRACLOUD"] {
         let case = connection_type;
         let read = describe(&router, connection_type).await;
         let oauth2 = &read["AuthenticationConfiguration"]["OAuth2Properties"];

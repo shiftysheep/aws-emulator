@@ -53,7 +53,11 @@ const MEDIA_BUCKET: &str = "example-determined-media";
 /// Written with the RIFF/WAVE writer, so the `fmt ` chunk really states that rate and the
 /// file is one an audio reader accepts — what the rule is about is the service reading the
 /// rate out of the media's own header.
-fn wave(sample_rate: u32) -> Vec<u8> {
+///
+/// `pub(crate)`: the suite over a declared rate the media contradicts
+/// (`crate::declared_sample_rate_mismatch`) needs the same file rather than a second
+/// writer of it.
+pub(crate) fn wave(sample_rate: u32) -> Vec<u8> {
     let spec = ::hound::WavSpec {
         channels: 1,
         sample_rate,

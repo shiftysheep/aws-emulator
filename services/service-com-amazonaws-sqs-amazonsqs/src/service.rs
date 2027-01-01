@@ -588,7 +588,39 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for QueryCompatibleErrors<Eng> 
         req: &'r aws_smithy_runtime_api::http::Request,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
-        Box::pin(async move {
+        // Every response this service sends NAMES the request it answered, and one of its
+        // ANSWERS states that id inside a MESSAGE: a refusal this service relays from KMS
+        // carries the metadata block an AWS error carries, the id of the request that was
+        // refused included ([`crate::state::encryption::relayed`]). Those words are built by
+        // the handler, so the id cannot wait for the response to be rendered: it is decided
+        // here, held in scope while the request is served, and reported on the way out — the
+        // shared reading for a service whose own words carry it.
+        Box::pin(
+            service_common::query_error_envelope::answered_under_one_request_id(
+                self.served(svc, req, ctx),
+                service_common::query_error_envelope::with_stated_request_id_header,
+            ),
+        )
+    }
+
+    /// `None` is "defer to the modelled operation the routing key names" — which is the
+    /// operation this wrapper delegates to, so its model-declared schemes decide and
+    /// wrapping cannot weaken them.
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        None
+    }
+}
+
+impl<Eng: Send + Sync + 'static> QueryCompatibleErrors<Eng> {
+    /// The answer this wrapper serves `req` with, under the one request id
+    /// [`ErasedOperation::run`] decided for it.
+    async fn served<'r>(
+        &'r self,
+        svc: &'r dyn Service,
+        req: &'r aws_smithy_runtime_api::http::Request,
+        ctx: &'r OperationContext<'r>,
+    ) -> aws_smithy_runtime_api::http::Response {
+        {
             // The REGION the request was addressed to is decided first of all: Amazon SQS is
             // reached through a REGIONAL endpoint, and a Region the account has not turned on
             // serves it nothing at all — every request addressed there is refused rather than
@@ -673,21 +705,22 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for QueryCompatibleErrors<Eng> 
             // so no handler can set it; this wrapper is the one place every response of
             // this service passes through, and the rule itself lives in
             // `service_common::query_error_envelope`.
-            let answered = service_common::query_error_envelope::with_request_id_header(answered);
+            // Every response an AWS service sends NAMES the request it answered, in the
+            // header this protocol reports that id in (`x-amzn-RequestId`) — on a success
+            // exactly as on a failure, which is where an SDK reads the response's own
+            // request id from. It is a property of the RESPONSE and of no modelled shape, so no
+            // handler can set it: the id this answer reports is the one decided for the whole
+            // walk ([`ErasedOperation::run`]), which is also the id any message built inside
+            // that walk states, and the rule itself lives in
+            // `service_common::query_error_envelope`.
+            //
             // The request has been answered; what it left the queues holding, and what it
             // contributed to their counters, is published now, with no store lock held, and
             // the clock that keeps sampling them is (re)started.
             crate::state::publish_queue_metrics(&*self.engine);
             crate::state::drive_queue_metric_clock(&self.engine);
             answered
-        })
-    }
-
-    /// `None` is "defer to the modelled operation the routing key names" — which is the
-    /// operation this wrapper delegates to, so its model-declared schemes decide and
-    /// wrapping cannot weaken them.
-    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
-        None
+        }
     }
 }
 

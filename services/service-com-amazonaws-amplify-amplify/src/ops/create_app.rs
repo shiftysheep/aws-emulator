@@ -287,14 +287,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let app = App {
             app_arn: ::emulator_server::emulator_arn("amplify", &region, &format!("apps/{app_id}")),
             // `defaultDomain` is the domain the app's hosting is published under — a client
-            // composes the site's address from it and a branch's display name and then DIALS
-            // what it composed — so what is announced is an address a client of this emulator
-            // can reach: the `host[:port]` this emulator answered this create at
-            // (`crate::state::announced_default_domain`, beside which the path that names
-            // the app and the branch on this emulator's own endpoint is spelled). Resolved
-            // once here and reported unchanged by every later read. The member is @required
-            // and never empty.
-            default_domain: crate::state::announced_default_domain(ctx),
+            // composes the site's address from it and a branch's display name, RESOLVES what
+            // it composed and reads the app's id back off it — so what is announced is a DNS
+            // name led by the app's own id, under the zone this emulator announces its own
+            // names in (`crate::state::announced_default_domain`, beside which the path that
+            // names the app and the branch on this emulator's own endpoint is spelled).
+            // Composed once here and reported unchanged by every later read. The member is
+            // @required and never empty.
+            default_domain: crate::state::announced_default_domain(ctx, &app_id),
             app_id,
             name: input.name,
             // `tags` is echoed exactly as the request set it: the create response

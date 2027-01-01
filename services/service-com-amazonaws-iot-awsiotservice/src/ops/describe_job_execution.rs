@@ -218,6 +218,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is the one the clock's own rollout decision left. It is settled AFTER the
         // request-only refusal above, which reads no store at all.
         crate::state::settle_due_job_timeouts(&*self.engine, now);
+        // A job created with a `schedulingConfig.startTime` begins its rollout at that
+        // instant, owed whether or not anybody asks, so the rollouts the clock has already
+        // made due are carried out first here too: the execution this call reports may be
+        // one that instant created ([`crate::state::start_due_scheduled_job_rollouts`]).
+        crate::state::start_due_scheduled_job_rollouts(&*self.engine, now);
 
         // LOCK ORDER: the shared jobs store first, the shared execution store second,
         // as `crate::state::job_store` documents. A job execution belongs to a job of

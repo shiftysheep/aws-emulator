@@ -345,8 +345,8 @@ struct Sealed {
     /// The `CiphertextBlob` KMS wrapped the data key as. Only the key that wrapped
     /// it can unwrap it, and the blob names that key, so a version is opened under
     /// the key it was sealed with whatever key the secret names now — which is what
-    /// keeps a version the secret's key change did not re-encrypt readable (see
-    /// [`crate::ops::update_secret`]).
+    /// keeps every version a secret already held readable after the secret is pointed
+    /// at another key (see [`crate::ops::update_secret`]).
     wrapped_data_key: Vec<u8>,
     nonce: [u8; NONCE_LEN],
     body: Vec<u8>,
@@ -751,42 +751,11 @@ pub async fn seal<Eng: Send + Sync + 'static>(
     let Some(key_id) = customer_managed_key(kms_key_id) else {
         return Ok(StoredValue::as_sent(value));
     };
-    // The data key is one the caller's own authority on the key has to reach, so the
-    // key is asked about THIS caller before anything is sealed under it.
-    if let Some(refusal) = use_refusal(
-        engine,
-        ctx,
-        region,
-        key_id,
-        GENERATE_DATA_KEY_OPERATION,
-        context,
-    ) {
-        return Err(refusal);
-    }
-
-    // The call is one this service makes on the caller's behalf, so it arrives at KMS
-    // through this service's own path to the key rather than as a call of the caller's own.
-    let session = forward_access_session(engine, ctx, region);
-    let generated = match kms_client(ctx, region, session.as_ref())
-        .generate_data_key()
-        .key_id(key_id)
-        .key_spec(::aws_sdk_kms::types::DataKeySpec::Aes256)
-        .set_encryption_context(Some(context.kms()))
-        .send()
-        .await
-    {
-        Ok(generated) => generated,
-        // An emulator that holds no KMS cannot seal anything, and refusing every
-        // write of a value under a customer managed key would leave this service
-        // unusable without one — see this module's header. Every other failure
-        // means the value was not sealed, so it is not stored: a refusal KMS
-        // stated, and a fault that reached no answer, are both the write failing.
-        Err(error) => {
-            return match call_failure(&error) {
-                CallFailure::NoKms => Ok(StoredValue::as_sent(value)),
-                CallFailure::Failed(refusal) => Err(refusal),
-            };
-        }
+    // An emulator that holds no KMS cannot seal anything, and refusing every write of a
+    // value under a customer managed key would leave this service unusable without one —
+    // see this module's header.
+    let Some(generated) = generated_data_key(engine, ctx, region, key_id, context).await? else {
+        return Ok(StoredValue::as_sent(value));
     };
 
     let (Some(data_key), Some(wrapped_data_key)) =
@@ -807,6 +776,77 @@ pub async fn seal<Eng: Send + Sync + 'static>(
             body,
         }),
     })
+}
+
+/// Why the key `kms_key_id` names will not ENCRYPT for this caller, as the refusal to
+/// answer with; `None` when it will, and for the two cases nothing is said about a key —
+/// the Amazon Web Services managed key, which names no key a caller can act on, and an
+/// emulator assembled without KMS.
+///
+/// This is the question an operation that points a secret at a key asks when it carries no
+/// value to seal under it: every version stored from then on is stored under that key, so
+/// the key has to be one this service can encrypt under, and the judgement is the one a
+/// write of a value would meet ([`seal`]) — the key's own state and the caller's authority
+/// on it, both KMS's to state.
+pub async fn encryption_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kms_key_id: Option<&str>,
+    context: &ValueContext,
+) -> Option<KmsRefusal> {
+    let key_id = customer_managed_key(kms_key_id)?;
+    generated_data_key(engine, ctx, region, key_id, context)
+        .await
+        .err()
+}
+
+/// A fresh data key from the key `key_id` names, for the version `context` names.
+///
+/// The data key is one the caller's own authority on the key has to reach, so the key is
+/// asked about THIS caller before it is drawn, and the call itself is one this service
+/// makes on the caller's behalf — so it arrives at KMS through this service's own path to
+/// the key rather than as a call of the caller's own.
+///
+/// `Ok(None)` is the one failure that is not a refusal: the request reached no KMS at all,
+/// so nothing was said about the key (see this module's header). Every other failure means
+/// no data key was produced — a refusal KMS stated, and a fault that reached no answer
+/// alike.
+async fn generated_data_key<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    key_id: &str,
+    context: &ValueContext,
+) -> Result<
+    Option<::aws_sdk_kms::operation::generate_data_key::GenerateDataKeyOutput>,
+    KmsRefusal,
+> {
+    if let Some(refusal) = use_refusal(
+        engine,
+        ctx,
+        region,
+        key_id,
+        GENERATE_DATA_KEY_OPERATION,
+        context,
+    ) {
+        return Err(refusal);
+    }
+    let session = forward_access_session(engine, ctx, region);
+    match kms_client(ctx, region, session.as_ref())
+        .generate_data_key()
+        .key_id(key_id)
+        .key_spec(::aws_sdk_kms::types::DataKeySpec::Aes256)
+        .set_encryption_context(Some(context.kms()))
+        .send()
+        .await
+    {
+        Ok(generated) => Ok(Some(generated)),
+        Err(error) => match call_failure(&error) {
+            CallFailure::NoKms => Ok(None),
+            CallFailure::Failed(refusal) => Err(refusal),
+        },
+    }
 }
 
 /// Open `stored`, the value of the version `context` names, as the record `held_under`

@@ -2,14 +2,28 @@
 
 //! Engine state for the com-amazonaws-appintegrations-amazonappintegrationservice service.
 //!
-//! Besides the state struct itself this module holds the few helpers the
-//! application, event-integration and data-integration handlers share — ARN
-//! construction, identifier resolution (the taggable-ARN one included, which the tag
-//! read and the tag writes both derive from), the request's region, the not-found
-//! wording, the record-to-modelled-shape conversions and the list page size and cursor
-//! codec —
-//! so the operation files agree on one implementation of each instead of carrying a
-//! copy apiece that can drift apart.
+//! Besides the state struct itself this module holds the helpers the application,
+//! event-integration and data-integration handlers share, so the operation files agree on
+//! one implementation of each instead of carrying a copy apiece that can drift apart:
+//!
+//! - the SPELLINGS — ARN construction, identifier resolution (the taggable-ARN one
+//!   included, which the tag read and the tag writes both derive from), the request's
+//!   region, the not-found wording and the other refusal sentences, the
+//!   record-to-modelled-shape conversions, and the list page size and cursor codec;
+//! - the request-validation rules a write path applies before it persists anything: an
+//!   application's authentication setting, an association's execution configuration, the
+//!   schedule carried inside or beside one, and a data integration's source;
+//! - the uniqueness predicates that decide when the identity a write asks for is already
+//!   taken, and the derived-member rules (the `ApplicationType` an update leaves behind) a
+//!   write re-derives a stored member through;
+//! - the `ClientToken` index halves — the bound every caller-keyed index is written
+//!   through, and the read that resolves a replay against the resource it minted;
+//! - the member-by-member `SameValue` comparison an update tells a member that CHANGED
+//!   from one re-sent exactly as stored with.
+//!
+//! The rules belong in that census as much as the spellings do: each is the single home of
+//! something two or more handlers apply, which is the property this list enumerates, and
+//! the doc printed above each one names the handlers it serves.
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::SystemTime;

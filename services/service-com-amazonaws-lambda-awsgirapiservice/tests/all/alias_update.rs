@@ -160,7 +160,19 @@ pub(crate) async fn call(
 
 /// Create a function with `versions` published versions, so an alias has versions to
 /// invoke.
-pub(crate) async fn create_function(router: &MultiServiceRouter, name: &str, versions: usize) {
+///
+/// "Lambda doesn't publish a version if the function's configuration and code haven't changed
+/// since the last version", and what that rule compares is the FUNCTION's own code and
+/// configuration — a `Description` on the publish REQUEST overrides the description of a
+/// version the call publishes and changes nothing about the function. So each version here
+/// comes from a change to the function followed by a publish, exactly as a client deploys
+/// one. The window each update opens is brought forward rather than waited out.
+pub(crate) async fn create_function(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    name: &str,
+    versions: usize,
+) {
     let package: Vec<u8> = (0..64u16)
         .map(|byte| u8::try_from(byte % 251).unwrap_or(0))
         .collect();
@@ -185,14 +197,27 @@ pub(crate) async fn create_function(router: &MultiServiceRouter, name: &str, ver
         answer.text()
     );
     for version in 1..=versions {
-        // Each publish states its OWN description, so each is a change the function has
-        // not published yet: `PublishVersion` re-reports the newest version rather than
-        // minting a second one for a configuration identical to it.
+        crate::function_lifecycle::make_update_due(engine);
+        let described = call(
+            router,
+            "PUT",
+            &format!("{FUNCTIONS_URI}/{name}/configuration"),
+            &json!({ "Description": format!("version {version}") }),
+        )
+        .await;
+        assert_eq!(
+            described.status,
+            200,
+            "describing {name:?} for version {version} must succeed, got {} {}",
+            described.status,
+            described.text()
+        );
+        crate::function_lifecycle::make_update_due(engine);
         let published = call(
             router,
             "POST",
             &format!("{FUNCTIONS_URI}/{name}/versions"),
-            &json!({ "Description": format!("version {version}") }),
+            &Value::Null,
         )
         .await;
         assert_eq!(
@@ -390,7 +415,7 @@ async fn an_update_replaces_the_members_it_states_and_keeps_the_rest() {
         let label = case.name;
         let engine = Arc::new(engine::InMemoryEngine::new());
         let router = router_on(&engine);
-        create_function(&router, case.function, 3).await;
+        create_function(&router, &engine, case.function, 3).await;
 
         let created = create_alias(&router, case.function, &case.created).await;
         assert_eq!(
@@ -518,7 +543,7 @@ async fn of_two_writes_carrying_one_revision_exactly_one_wins() {
     ] {
         let engine = Arc::new(engine::InMemoryEngine::new());
         let router = router_on(&engine);
-        create_function(&router, function, 3).await;
+        create_function(&router, &engine, function, 3).await;
         let created = create_alias(
             &router,
             function,
@@ -602,7 +627,7 @@ async fn of_two_writes_carrying_one_revision_exactly_one_wins() {
 async fn an_update_of_something_the_function_does_not_hold_is_refused() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
-    create_function(&router, "ua-refusals", 1).await;
+    create_function(&router, &engine, "ua-refusals", 1).await;
     let created = create_alias(
         &router,
         "ua-refusals",

@@ -38,6 +38,10 @@
 //! engine, which is what `CreateService` and `UpdateService` have to know before they
 //! write.
 //!
+//! [`v1_policies`] reaches outside it the same way for the OTHER endpoint of this service:
+//! `ImportPolicy` maps a V1 policy's RTO/RPO objectives into the V2 policy it writes, and
+//! those objectives live in the V1 Resilience Hub service's own store in that same engine.
+//!
 //! [`discovered_resources`] reads what a service's input sources DISCOVER — the resources
 //! `CreateServiceFunctionResources` may associate with one of its functions — asking the
 //! component that owns each one rather than taking a caller's word for it.
@@ -123,6 +127,7 @@ mod test_sources;
 mod test_template_catalog;
 mod test_templates;
 mod user_journeys;
+mod v1_policies;
 
 pub use arn_shape::{
     arn_validation_error, names_resource_kind, system_arn_rejection, ARN_VALIDATION_MESSAGE,
@@ -235,6 +240,11 @@ pub use systems::{
     SystemRecord, MAX_SYSTEMS, SYSTEM_RESOURCE,
 };
 pub use tagging::{tagged_resource_type, MAX_TAGS_PER_RESOURCE};
+pub use v1_policies::{
+    imported_multi_az, imported_multi_region, imported_policy_name, migrated_description,
+    minutes_from_seconds, v1_policy_import, v1_state, V1PolicyImport, V1State,
+    MAX_TARGET_IN_MINUTES, V1_POLICY_RESOURCE,
+};
 pub use user_journeys::{
     mint_user_journey_id, user_journey_not_found, user_journey_not_found_for_system_message,
     UserJourneyCreateRequest, UserJourneyIdempotencyRecord, UserJourneyRecord,
@@ -242,8 +252,9 @@ pub use user_journeys::{
 };
 pub(crate) use tagging::tag_map_view;
 pub use policies::{
-    mint_policy_arn, PolicyCreateRequest, PolicyIdempotencyRecord, PolicyRecord, MAX_POLICIES,
-    POLICY_RESOURCE, POLICY_VALUE_SOURCE_CROSS_ACCOUNT, POLICY_VALUE_SOURCE_SELF,
+    mint_imported_policy_arn, mint_policy_arn, PolicyCreateRequest, PolicyIdempotencyRecord,
+    PolicyRecord, MAX_POLICIES, POLICY_RESOURCE, POLICY_VALUE_SOURCE_CROSS_ACCOUNT,
+    POLICY_VALUE_SOURCE_SELF,
 };
 
 use std::collections::{BTreeMap, HashMap};

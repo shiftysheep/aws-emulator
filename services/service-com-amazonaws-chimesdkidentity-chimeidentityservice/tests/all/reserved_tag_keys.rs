@@ -8,7 +8,7 @@
 //!
 //! > The `aws:` tag-key namespace belongs to the tags the platform itself sets, so a
 //! > `TagResource` call asking for a key in it is refused `400 BadRequestException` with the
-//! > message "Caller is an end user and not allowed to mutate system tags" — as a WHOLE, before
+//! > message "Tag keys cannot contain system tags starting with aws:" — as a WHOLE, before
 //! > anything is written, so an ordinary key sent in the same list is not applied either. The
 //! > namespace is where a key BEGINS and is matched without regard to case, so a key that
 //! > merely carries the prefix further along is an ordinary key and is stored.

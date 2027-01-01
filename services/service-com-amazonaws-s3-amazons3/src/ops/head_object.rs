@@ -481,6 +481,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::not_implemented("HeadObject"));
         };
 
+        // The ENCRYPTION PARAMETERS this read carries, judged BEFORE the address is resolved
+        // — the same position every other read of this service judges its own in
+        // ([`super::get_object`], [`super::copy_object`]), because what those members are is a
+        // statement about the REQUEST and not about the version the address happens to hold.
+        //
+        // First, the headers a WRITE names the configuration of the object it stores in: this
+        // read REPORTS that configuration in headers of the same names, so one that CARRIES
+        // them is refused for the HEADER, through the one rule every read of this service is
+        // judged by ([`crate::state::unsupported_read_encryption_header`]).
+        if let Some((header, value)) =
+            crate::state::unsupported_read_encryption_header(ctx.parts())
+        {
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                header,
+                Some(&value),
+                crate::state::unsupported_read_encryption_message(header),
+            ));
+        }
+
+        // And the CUSTOMER-PROVIDED key this read presents, read through the one rule
+        // `GetObject` reads one by ([`crate::state::read_customer_key`]): the FORM of the three
+        // members, and the integrity check the digest member exists for, are statements about
+        // the REQUEST rather than about the object, so they are judged whatever the address
+        // holds and keep the class every reader of such a value answers.
+        //
+        // What those members are AGAINST the version is asked below, where the key the object
+        // was sealed under is compared.
+        let presented_key = crate::state::read_customer_key(
+            input.sse_customer_algorithm.as_deref(),
+            input.sse_customer_key.as_deref(),
+            input.sse_customer_key_md5.as_deref(),
+            crate::state::ManagedEncryptionAsk::default(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::customer_key)?;
+
         // The FILES of an S3 Tables table stand in the table bucket's own storage and are
         // read through this API, exactly as a GET of the same address reads them
         // ([`super::get_object`]), so a HEAD of one answers the same facts about it and is
@@ -681,47 +716,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::unmodeled(code, 404, message));
         };
 
-        // The ENCRYPTION PARAMETERS this read carries, judged once the address has resolved to
-        // a version and before anything about that version is reported — which is what makes a
-        // HEAD of an address holding NOTHING the 404 above whatever headers accompanied it:
-        // "if the object you request doesn't exist, the error that Amazon S3 returns" is the
-        // one about the OBJECT (`HeadObject`'s own documentation), and a bodiless response has
-        // only its status to say so with, so a caller probing for existence (the normal use of
-        // a HEAD) can never read "absent" as "malformed".
-        //
-        // First, the headers a WRITE names the configuration of the object it stores in: this
-        // read REPORTS that configuration in headers of the same names, so one that CARRIES
-        // them is refused for the HEADER, through the one rule every read of this service is
-        // judged by ([`crate::state::unsupported_read_encryption_header`]).
-        if let Some((header, value)) =
-            crate::state::unsupported_read_encryption_header(ctx.parts())
-        {
-            return Err(crate::scaffolded::Scaffolded::invalid_argument(
-                header,
-                Some(&value),
-                crate::state::unsupported_read_encryption_message(header),
-            ));
-        }
-
-        // And the CUSTOMER-PROVIDED key this read presents, read through the one rule
-        // `GetObject` reads one by ([`crate::state::read_customer_key`]): the FORM of the three
-        // members, and the integrity check the digest member exists for, are statements about
-        // the REQUEST rather than about the object, so they are judged whatever the version
-        // holds and keep the class every reader of such a value answers (recorded behaviour: a
-        // metadata read carrying a member S3 cannot use is answered for that member, where one
-        // whose parameters merely do not describe the version it addressed is answered about
-        // the version — see the comparison below).
-        //
-        // What those members are AGAINST the version is asked below, where the key the object
-        // was sealed under is compared.
-        let presented_key = crate::state::read_customer_key(
-            input.sse_customer_algorithm.as_deref(),
-            input.sse_customer_key.as_deref(),
-            input.sse_customer_key_md5.as_deref(),
-            crate::state::ManagedEncryptionAsk::default(),
-        )
-        .map_err(crate::scaffolded::Scaffolded::customer_key)?;
-
         // WHICH VERSION this HEAD resolved, as the bucket names it
         // ([`crate::state::Bucket::reported_version_id`]): the id the store minted for it, or
         // the `null` version id every other version of a bucket carrying a versioning status
@@ -867,14 +861,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             //
             // * parameters and version disagreeing about whether the object is SEALED AT ALL —
             //   a version stored under a customer-provided key read with none, or one stored
-            //   under none read with a key — describe no object this address holds: the
+            //   under none read with a key — describe no PART this address holds: the
             //   plaintext of a sealed version comes of its key, so without that key there is
-            //   nothing to describe, and parameters that do not apply to a version describe
-            //   nothing of it either. Both are answered as a read of something that is not
-            //   there ([`crate::scaffolded::Scaffolded::absent_metadata_read`]), which is
-            //   recorded behaviour for the PART of a sealed version read with no key and holds
-            //   for the whole of it alike — a span of a representation and the representation
-            //   itself are recovered by the same key;
+            //   no part to describe, and parameters that do not apply to a version describe
+            //   no part of it either. A read that names a PART is therefore answered as a read
+            //   of something that is not there
+            //   ([`crate::scaffolded::Scaffolded::absent_metadata_read`]), which is recorded
+            //   behaviour for the part of a sealed version read with no key. A read of the
+            //   WHOLE version keeps the status and the class the comparison earns — the same
+            //   one the GET of that address carries — since there is a version there to be
+            //   told about;
             // * a key that is not the object's own is the AUTHORIZATION refusal, which HTTP has
             //   a status of its own for, so it keeps it;
             // * and what the request's own MEMBERS are — the integrity check the digest member
@@ -889,7 +885,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 refusal,
                 crate::state::sse_customer::CustomerKeyUseRefusal::Object(_)
             );
-            if about_the_object && describes_no_version {
+            if about_the_object && describes_no_version && input.part_number.is_some() {
                 return Err(crate::scaffolded::Scaffolded::absent_metadata_read());
             }
             return Err(crate::scaffolded::Scaffolded::customer_key_refusal(refusal));

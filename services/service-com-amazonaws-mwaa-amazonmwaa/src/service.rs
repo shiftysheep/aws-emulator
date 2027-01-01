@@ -42,7 +42,8 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service, Violation,
+    ViolationKind,
 };
 use std::sync::Arc;
 
@@ -55,99 +56,21 @@ pub mod env_endpoint;
 /// The Apache Airflow CLI endpoint of an environment's own web server — the endpoint the
 /// token `CreateCliToken` mints is FOR, which no Smithy model describes.
 pub mod airflow_cli;
+/// How a request this service refuses BEFORE any handler ran reaches this file's wording
+/// WITH the request in hand — which is what lets a clause about a COLLECTION quote the
+/// collection the caller sent, and a clause about a map's KEYS be stated at all.
+pub mod submitted_collections;
+/// How a request this service REFUSES before any handler ran is WORDED — the clause each
+/// violation states and the envelope over them — in the one place both of its refusal paths
+/// reach.
+mod stated_refusals;
+pub(crate) use stated_refusals::*;
 
 /// The error code this service answers an input-constraint violation with: the modeled
 /// `ValidationException`, which every operation that can be refused declares with
 /// `@httpError 400`. It is also the framework's own default code for a refusal, restated
 /// here because `override_refusal` replaces the code and the message together.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
-
-/// One constraint violation, worded the way this service words it.
-///
-/// The framework already states every violation class in the AWS sentence
-/// (`Value '<v>' at '<path>' failed to satisfy constraint: <requirement>`), so that
-/// rendering is reused rather than re-spelled — and exactly one thing is changed: a
-/// `@pattern` requirement quotes the expression WITHOUT the `^` / `$` the model spells it
-/// with. AWS advertises the expression a value must satisfy, not the anchoring the model
-/// uses to make the match total, and a client that reconstructs the advertised pattern
-/// from the message must get one the service really emits.
-///
-/// The pattern is replaced at its LAST occurrence, which is the requirement clause: the
-/// echoed value precedes it, so a caller who sends the pattern text as the value cannot
-/// have its own value rewritten.
-fn constraint_clause(violation: &Violation) -> String {
-    let rendered = violation.message();
-    match &violation.kind {
-        ViolationKind::Pattern(pattern) => match rendered.rsplit_once(pattern.as_str()) {
-            Some((head, tail)) => format!("{head}{}{tail}", unanchored(pattern)),
-            None => rendered,
-        },
-        _ => rendered,
-    }
-}
-
-/// A `@pattern` expression without the anchors a model may spell it with. A `$` escaped
-/// by a backslash is a literal dollar sign inside the expression, not the end anchor, so
-/// it stays.
-fn unanchored(pattern: &str) -> &str {
-    let body = pattern.strip_prefix('^').unwrap_or(pattern);
-    match body.strip_suffix('$') {
-        Some(trimmed) => {
-            let backslashes = trimmed.len() - trimmed.trim_end_matches('\\').len();
-            if backslashes % 2 == 0 {
-                trimmed
-            } else {
-                body
-            }
-        }
-        None => body,
-    }
-}
-
-/// The dotted path the validating walk names the tagging surface's ARN member with: the
-/// lowerCamel spelling of `ResourceArn`, the member `TagResource`, `UntagResource` and
-/// `ListTagsForResource` each bind to the `/tags/{ResourceArn}` URI label and the only
-/// member of that name in this service's model.
-const RESOURCE_ARN_PATH: &str = "resourceArn";
-
-/// How the `/tags/{ResourceArn}` operations refuse a value their ARN member cannot be,
-/// or `None` when this refusal is not that one.
-///
-/// A tagging request addresses its resource by an ARN, which that surface PARSES before
-/// anything resolves it: a value whose SYNTAX is not that of one of this service's
-/// resource ARNs is refused as a malformed resource ARN, with the wire error code that
-/// surface publishes ([`crate::scaffolded::BAD_REQUEST_EXCEPTION`]) and its own one-line
-/// reason ([`crate::state::INVALID_RESOURCE_ARN_MESSAGE`]) — never with the member path,
-/// the submitted value or the model's expression, none of which that refusal states.
-///
-/// Keyed on the MEMBER, so all three operations that carry it are worded alike, and on the
-/// `@pattern` violation alone, which is the parse this surface performs: a value that
-/// satisfies the ARN grammar but breaks another of the member's bounds is a different
-/// class of refusal and keeps the framework's wording, as does an absent member.
-fn resource_arn_refusal(violations: &[Violation]) -> Option<Refused> {
-    violations.iter().find(|violation| {
-        violation.path == RESOURCE_ARN_PATH && matches!(violation.kind, ViolationKind::Pattern(_))
-    })?;
-    Some(Refused {
-        code: crate::scaffolded::BAD_REQUEST_EXCEPTION.to_string(),
-        message: crate::state::INVALID_RESOURCE_ARN_MESSAGE.to_string(),
-    })
-}
-
-/// The `ValidationException` message for a refusal: the AWS envelope
-/// (`N validation error(s) detected: `) over one clause per violation, in the order the
-/// framework accumulated them.
-fn constraint_envelope(violations: &[Violation]) -> Option<String> {
-    let clauses: Vec<String> = violations.iter().map(constraint_clause).collect();
-    match clauses.len() {
-        0 => None,
-        1 => Some(format!("1 validation error detected: {}", clauses[0])),
-        n => Some(format!(
-            "{n} validation errors detected: {}",
-            clauses.join("; ")
-        )),
-    }
-}
 
 /// The `com-amazonaws-mwaa-amazonmwaa` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -165,6 +88,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// modelled operation is built from and resolved by
     /// [`override_operation`](Service::override_operation).
     airflow_cli: airflow_cli::AirflowCliEndpoint<Eng>,
+    /// The same modelled operations the generated table holds, each served behind the layer
+    /// that words a refused request WITH the request in hand ([`submitted_collections`]).
+    /// Keyed by the routing key the protocol resolves — the key the generated table uses — and
+    /// built from the SAME shared engine, so a wrapped operation reads and writes the one
+    /// store.
+    stated: OperationRoutingTable,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -175,6 +104,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             airflow_proxy: env_endpoint::AirflowProxy,
+            stated: submitted_collections::quoting_submitted_collections(&engine),
             airflow_cli: airflow_cli::AirflowCliEndpoint::new(engine),
         }
     }
@@ -223,11 +153,21 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // operation this service serves that endpoint with, resolved HERE — ahead of the
         // generated routing table, which names no operation under that path, and ahead of
         // authentication, which is what lets a request carrying a bearer token rather than
-        // a SigV4 signature be answered at all.
-        if airflow_cli::claims_request(req) {
+        // a SigV4 signature be answered at all. Only a request that PRESENTS that credential
+        // resolves to it ([`airflow_cli::claims_credentialed_request`]); one presenting none
+        // names no operation and is refused unauthenticated below, and a token no environment
+        // of this emulator minted is refused by the endpoint itself.
+        if airflow_cli::claims_credentialed_request(req) {
             return Some(&self.airflow_cli as _);
         }
-        None
+        // Otherwise NOT a re-route: the key is the one the generated table's own protocol
+        // resolves and the operation it names is the one served — wrapped, for the operations
+        // whose refusals can carry a clause only the REQUEST can state, so that clause is
+        // stated ([`submitted_collections`]). A key that layer does not serve, and one the
+        // model does not name, resolves to `None` here exactly as it does in the generated
+        // table, so the router's routing-error path is unchanged.
+        let key = self.entry.protocol().routing_key(req).ok()?;
+        self.stated.get(key)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -240,17 +180,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // that surface refuses it — its own code and its own one-line reason, stating
         // nothing of the request (see [`resource_arn_refusal`]). Every other violation keeps
         // the framework's own rendering and the modeled `ValidationException` code, with one
-        // change: a `@pattern` requirement quotes the expression without the model's `^` /
-        // `$` anchors, which is how AWS advertises it. See [`constraint_clause`]. An
-        // authentication refusal keeps the framework's wording: it is not an
-        // input-constraint failure.
+        // change: a `@pattern` requirement quotes the expression the whole value must match,
+        // which is how AWS advertises it. See [`constraint_clause`]. An authentication
+        // refusal keeps the framework's wording: it is not an input-constraint failure.
+        //
+        // It is handed the violations ALONE — no request — so it cannot read back the
+        // collection a clause about a collection member quotes, nor the map a clause about a
+        // map's keys is about; [`submitted_collections`] answers those before this walk is
+        // reached, with the request in hand. A refusal that gets here anyway is worded by the
+        // SAME function ([`stated`]), so the two paths cannot differ in anything but what they
+        // have to state from.
         match refusal {
-            Refusal::Invalid(violations) => resource_arn_refusal(violations).or_else(|| {
-                Some(Refused {
-                    code: VALIDATION_EXCEPTION.to_string(),
-                    message: constraint_envelope(violations)?,
-                })
-            }),
+            Refusal::Invalid(violations) => stated(violations),
             _ => None,
         }
     }
@@ -265,7 +206,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // default for this service's envelope (query -> 400 InvalidAction text/xml,
         // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501). Return `Some(resp)` to
         // word that routing failure in your own envelope instead.
-        let _ = req;
+        //
+        // A request to an environment's Apache Airflow CLI endpoint presenting NO bearer
+        // credential is one of those: the endpoint's operation is resolved only for a request
+        // that presents one, so such a request names no operation and is refused here — with
+        // that endpoint's own `401` and its challenge, which is the answer its web server
+        // gives an anonymous caller ([`airflow_cli::unauthenticated`]).
+        if airflow_cli::claims_request(req) {
+            return Some(airflow_cli::unauthenticated());
+        }
         None
     }
 
@@ -298,27 +247,103 @@ mod tests {
         }
     }
 
-    /// A `@pattern` clause quotes the expression without the anchors the model spells it
-    /// with, whichever anchors those are — including an expression anchored at ONE end
-    /// only, and one whose trailing `$` is escaped and therefore part of the expression.
+    /// A `@pattern` clause quotes the expression the WHOLE value must match: an expression
+    /// the model anchors is quoted without the anchors that made the find total, and one the
+    /// model leaves open at an end is quoted with a run of any characters at that end.
+    ///
+    /// Every modelled row is a `smithy.api#pattern` of this service's model
+    /// (`smithy_query(query="shape", shape="AirflowVersion,WeeklyMaintenanceWindowStart,RelativePath,EnvironmentArn,IdentityCenterIdentityStoreId", model_path="services/service-com-amazonaws-mwaa-amazonmwaa/smithy-model/com-amazonaws-mwaa-amazonmwaa.json")`),
+    /// covering each anchoring this model declares; the last row carries an anchoring no
+    /// shape of this model declares — a trailing `$` that is ESCAPED and therefore a literal
+    /// dollar inside the expression rather than the end anchor.
     #[test]
-    fn a_pattern_clause_drops_only_the_anchors_the_model_carries() {
+    fn a_pattern_clause_quotes_the_expression_the_whole_value_must_match() {
         for (case, modelled, advertised) in [
-            ("both ends", r"^[a-z]+$", r"[a-z]+"),
+            // `AirflowVersion`: anchored at both ends, so the anchors go and nothing is added.
+            ("anchored at both ends", r"^[0-9a-z.]+$", r"[0-9a-z.]+"),
+            // `WeeklyMaintenanceWindowStart`: a find anchored at neither end, so BOTH ends
+            // are opened with a run of any characters.
             (
-                "the start only",
-                r"^arn:aws(-[a-z]+)?:airflow:[a-z0-9\-]+:\d{12}:environment/\w+",
-                r"arn:aws(-[a-z]+)?:airflow:[a-z0-9\-]+:\d{12}:environment/\w+",
+                "anchored at neither end",
+                r"(MON|TUE|WED|THU|FRI|SAT|SUN):([01]\d|2[0-3]):(00|30)",
+                r".*(MON|TUE|WED|THU|FRI|SAT|SUN):([01]\d|2[0-3]):(00|30).*",
             ),
-            ("the end only", r"[a-z]+$", r"[a-z]+"),
-            ("neither end", r"(MON|TUE):(00|30)", r"(MON|TUE):(00|30)"),
-            ("an escaped dollar", r"^[a-z]+\$", r"[a-z]+\$"),
+            // `RelativePath`: a find that already leaves both ends open, so nothing is added.
+            ("already open at both ends", r".*", r".*"),
+            // `EnvironmentArn`: anchored at the START only, so only the open end is opened.
+            (
+                "anchored at the start only",
+                r"^arn:aws(-[a-z]+)?:airflow:[a-z0-9\-]+:\d{12}:environment/\w+",
+                r"arn:aws(-[a-z]+)?:airflow:[a-z0-9\-]+:\d{12}:environment/\w+.*",
+            ),
+            // `IdentityCenterIdentityStoreId`: anchored INSIDE its own branches rather than
+            // at either end, so each alternative pins itself and the expression stands as
+            // declared.
+            (
+                "anchored inside its own branches",
+                r"d-[0-9a-f]{10}$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+                r"d-[0-9a-f]{10}$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+            ),
+            ("an escaped dollar at the close", r"^[a-z]+\$", r"[a-z]+\$.*"),
         ] {
             let clause = constraint_clause(&pattern_violation("member", modelled, "rejected"));
             let expected = format!(
                 "Value 'rejected' at 'member' failed to satisfy constraint: Member must \
                  satisfy regular expression pattern: {advertised}"
             );
+            assert_eq!(
+                clause, expected,
+                "case {case:?}: expected {expected:?}, got {clause:?}"
+            );
+        }
+    }
+
+    /// A clause about a COLLECTION member quotes the collection the request carried, never
+    /// the size the framework counted for it: an EMPTY collection is quoted the way an empty
+    /// collection renders — `[]` for a list, `{}` for a map — whichever bound of its own
+    /// `@length` it broke.
+    ///
+    /// The bounds below are this model's own: `SubnetList` is `@length(2, 2)` and `TeamMap`
+    /// `@length(1, 20)`
+    /// (`smithy_query(query="shape", shape="SubnetList,TeamMap", model_path="services/service-com-amazonaws-mwaa-amazonmwaa/smithy-model/com-amazonaws-mwaa-amazonmwaa.json")`).
+    /// A NON-EMPTY collection is not determined by its summary, so it is read back out of
+    /// the request by the layer that has it (`submitted_collections`), which is where every
+    /// operation whose input declares one is served — asserted end to end in
+    /// `tests/all/collection_value_clause.rs`.
+    #[test]
+    fn a_collection_clause_quotes_the_collection_rather_than_the_size_counted() {
+        for (case, path, kind, summarised, expected) in [
+            (
+                "an empty list below its minimum",
+                "networkConfiguration.subnetIds",
+                ViolationKind::MinLength(2),
+                "0 items",
+                "Value '[]' at 'networkConfiguration.subnetIds' failed to satisfy constraint: \
+                 Member must have length greater than or equal to 2",
+            ),
+            (
+                "an empty list past its maximum",
+                "networkConfiguration.subnetIds",
+                ViolationKind::MaxLength(2),
+                "0 items",
+                "Value '[]' at 'networkConfiguration.subnetIds' failed to satisfy constraint: \
+                 Member must have length less than or equal to 2",
+            ),
+            (
+                "an empty map below its minimum",
+                "teams",
+                ViolationKind::MinLength(1),
+                "0 entries",
+                "Value '{}' at 'teams' failed to satisfy constraint: Member must have length \
+                 greater than or equal to 1",
+            ),
+        ] {
+            let clause = constraint_clause(&Violation {
+                path: path.to_string(),
+                kind,
+                value: Some(summarised.to_string()),
+                sensitive: false,
+            });
             assert_eq!(
                 clause, expected,
                 "case {case:?}: expected {expected:?}, got {clause:?}"

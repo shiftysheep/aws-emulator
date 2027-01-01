@@ -159,7 +159,15 @@ pub fn is_static_port_mapping(network_mode: &str) -> bool {
 /// The `hostPort` and `protocol` Amazon ECS fills in for a port mapping the
 /// registration left partly blank, under `network_mode`.
 ///
-/// `PortMapping$protocol`: "The default is tcp." `PortMapping$hostPort`: under `awsvpc`
+/// `PortMapping$protocol`: "Valid values are tcp and udp (case-sensitive). The default is
+/// tcp." The member names the transport the mapping is made over, so the two spellings that
+/// name one are the only ones a mapping can be made with — and RECORDED behaviour of
+/// `RegisterTaskDefinition` is that a value naming neither is STORED AS THE DEFAULT rather
+/// than refused, exactly as a mapping that named no protocol at all is. The resolution is
+/// made ONCE, here, so every later read of the revision reports the transport the mapping
+/// is made over ([`stored_port_protocol`]).
+///
+/// `PortMapping$hostPort`: under `awsvpc`
 /// and `host` "the hostPort can either be left blank or set to the same value as the
 /// containerPort" (a STATIC mapping), while under `bridge` omitting it "(or set it to 0)"
 /// asks for a port out of the ephemeral range (a DYNAMIC mapping), which is picked when
@@ -178,13 +186,26 @@ fn defaulted_port_mapping(mapping: &PortMapping, network_mode: &str) -> PortMapp
     };
     PortMapping {
         host_port,
-        protocol: Some(
-            mapping
-                .protocol
-                .clone()
-                .unwrap_or_else(|| DEFAULT_PORT_PROTOCOL.to_string()),
-        ),
+        protocol: Some(stored_port_protocol(mapping.protocol.as_deref())),
         ..mapping.clone()
+    }
+}
+
+/// The transport a port mapping is MADE OVER, for the `protocol` a registration declared: the
+/// value itself when it names one of the transports the member publishes, and the default
+/// `PortMapping$protocol` documents otherwise ([`DEFAULT_PORT_PROTOCOL`]).
+///
+/// "Valid values are tcp and udp (case-sensitive). The default is tcp" — the comparison is
+/// therefore exact, so a spelling in another case names neither transport and the mapping is
+/// made over the default, as one that named no protocol at all is.
+pub fn stored_port_protocol(protocol: Option<&str>) -> String {
+    match protocol {
+        Some(declared)
+            if crate::ops::types::TRANSPORT_PROTOCOL_VALUES.contains(&declared) =>
+        {
+            declared.to_string()
+        }
+        _ => DEFAULT_PORT_PROTOCOL.to_string(),
     }
 }
 
@@ -202,7 +223,9 @@ fn defaulted_port_mapping(mapping: &PortMapping, network_mode: &str) -> PortMapp
 /// ("The FireLens configuration for the container. This is used to specify and configure a
 /// log router for container logs"), which Amazon ECS runs as root —
 /// [`FIRELENS_ROUTER_USER`] — so the registered definition carries that user when the
-/// caller named none. Nothing else is invented for a member the caller left out.
+/// caller named none. The image resolution the container asks for is resolved to one spelling
+/// ([`stored_version_consistency`]), as the member names it in any case. Nothing else is
+/// invented for a member the caller left out.
 pub fn defaulted_container_definitions(
     containers: &[ContainerDefinition],
     network_mode: &str,
@@ -217,6 +240,9 @@ pub fn defaulted_container_definitions(
                     .collect()
             }),
             essential: Some(container.essential.unwrap_or(DEFAULT_CONTAINER_ESSENTIAL)),
+            version_consistency: stored_version_consistency(
+                container.version_consistency.as_deref(),
+            ),
             user: match (&container.user, &container.firelens_configuration) {
                 (Some(user), _) => Some(user.clone()),
                 (None, Some(_)) => Some(FIRELENS_ROUTER_USER.to_string()),

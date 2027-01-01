@@ -371,6 +371,16 @@ async fn a_tuning_job_reports_the_definition_the_service_materialised() {
                             "MaxNumberOfTrainingJobs": 1,
                             "MaxParallelTrainingJobs": 1,
                         },
+                        // One range, so the job has a hyperparameter to search: a tuning
+                        // job that searches over none is refused
+                        // (`tests/all/tuning_job_hyperparameter_ranges_required`).
+                        "ParameterRanges": {
+                            "IntegerParameterRanges": [{
+                                "Name": "max_depth",
+                                "MinValue": "3",
+                                "MaxValue": "10",
+                            }],
+                        },
                     },
                     "TrainingJobDefinition": definition,
                 }),

@@ -26,10 +26,6 @@ pub const ADDRESS_NAMES_MODE_ADMINISTRATIVE: &str = "Administrative";
 /// GetPlace and ReverseGeocode do not model.
 pub const ADDRESS_NAMES_MODE_MATCHED: &str = "Matched";
 
-/// The `Country$Code2` of the country administrative naming applies to:
-/// "`Administrative` currently applies only to addresses in the United States".
-const ADMINISTRATIVE_COUNTRY_CODE2: &str = "US";
-
 /// How the address components of a result are NAMED.
 ///
 /// The naming is a property of the ADDRESS, not of the operation: every operation
@@ -47,11 +43,15 @@ pub enum AddressNaming<'q> {
     #[default]
     Normalized,
     /// "The service returns the official administrative names for address
-    /// components": a component whose administrative name differs from its bare
-    /// name reports the administrative one. In the United States that is the
-    /// county, named by its division word ("King County" for the county of King);
-    /// every other component of a US address is already held under its official
-    /// administrative name, so this naming leaves it alone.
+    /// components": each component reports the name the governing authority
+    /// records for the area, which for every component this catalog holds is the
+    /// name the catalog holds — `Address$SubRegion$Name` is "name for the county
+    /// or sub-region", the county's own name, and that name is both its
+    /// normalized and its official administrative one. The administrative
+    /// division word a display title writes beside it
+    /// ([`AddressRecord::sub_region_display`]) is part of the NAME OF THE PLACE
+    /// that IS the sub-region and not of the component, so no naming writes it
+    /// into the component.
     Administrative,
     /// "Address names in the response are based on the input query rather than
     /// official names": each component the request NAMED is reported as the
@@ -114,11 +114,15 @@ impl MatchExplanation {
 impl AddressRecord {
     /// This address with its components named as `naming` asks for them.
     ///
-    /// Administrative naming folds the sub-region's division word into its name,
-    /// so the component reports the administrative name
-    /// ([`AddressRecord::sub_region_display`]) and no longer carries the word
-    /// separately — the display name of the place that IS this sub-region is that
-    /// same administrative name, so its `Title` and `Label` are unchanged.
+    /// Administrative naming reports the official administrative name of every
+    /// component, which is the name this catalog holds for it: a US county is
+    /// recorded under its own name, and the administrative division word its
+    /// display title writes beside it ([`AddressRecord::sub_region_display`])
+    /// names the PLACE that is the county rather than the component, which
+    /// `Address$SubRegion$Name` documents as the "name for the county or
+    /// sub-region". So the address is reported unchanged, and a client keying on
+    /// a component reads the same string whether or not the request asked for
+    /// administrative names.
     ///
     /// Matched naming reports the caller's own word for every component the
     /// request named, and leaves the rest as the catalog holds them. Like a
@@ -127,29 +131,10 @@ impl AddressRecord {
     /// word recognized as a component this address lacks renames nothing. The
     /// assembled `Address$Label` is "the correctly formatted address", built from
     /// the names the catalog holds, so no naming rewrites it.
-    ///
-    /// An address outside the United States, and one whose sub-region is its own
-    /// administrative name already (a federal district, a city that IS the
-    /// county-equivalent, a name a language writes no division word beside), is
-    /// returned unchanged under administrative naming.
     pub fn named(self, naming: AddressNaming<'_>) -> Self {
         match naming {
-            AddressNaming::Normalized => self,
-            AddressNaming::Administrative => self.named_administratively(),
+            AddressNaming::Normalized | AddressNaming::Administrative => self,
             AddressNaming::Matched(query_match) => self.named_as_matched(query_match),
-        }
-    }
-
-    /// This address under [`AddressNaming::Administrative`].
-    fn named_administratively(self) -> Self {
-        if self.country_code2 != ADMINISTRATIVE_COUNTRY_CODE2 || self.sub_region_division.is_empty()
-        {
-            return self;
-        }
-        Self {
-            sub_region_name: self.sub_region_display(),
-            sub_region_division: String::new(),
-            ..self
         }
     }
 

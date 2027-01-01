@@ -227,10 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if user.provider_links.is_empty() {
                 return Err(account_not_linked());
             }
-            user.password = None;
-            user.password_permanent = false;
-            user.password_set_at = None;
-            user.user_last_modified_date = now;
+            user.withdraw_password(now);
         } else {
             // "If the user to deactivate is a linked external IdP user, any
             // link between that user and an existing user is removed" (this

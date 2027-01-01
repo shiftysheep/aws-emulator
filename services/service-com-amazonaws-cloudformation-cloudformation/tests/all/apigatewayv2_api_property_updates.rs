@@ -290,16 +290,22 @@ fn update_cases() -> Vec<UpdateCase> {
             expected: vec![("ipAddressType", json!("dualstack"))],
         },
         UpdateCase {
+            // The member configures an api that SELECTS an api key, which only a WebSocket api
+            // does: an HTTP api is refused the change ("HTTP APIs currently do not support an
+            // ApiKeySelectionExpression"), so the api whose expression a revision re-values is
+            // one of that protocol, moved between the two values such an api may select by.
             case: "a selection EXPRESSION re-valued",
             stack: "apigwv2-inplace-expression",
             created: json!({
                 "Name": "apigwv2-inplace-expression-api",
-                "ProtocolType": HTTP,
+                "ProtocolType": WEBSOCKET,
+                "RouteSelectionExpression": "$request.body.action",
                 "ApiKeySelectionExpression": "$request.header.x-api-key",
             }),
             revised: json!({
                 "Name": "apigwv2-inplace-expression-api",
-                "ProtocolType": HTTP,
+                "ProtocolType": WEBSOCKET,
+                "RouteSelectionExpression": "$request.body.action",
                 "ApiKeySelectionExpression": "$context.authorizer.usageIdentifierKey",
             }),
             expected: vec![(

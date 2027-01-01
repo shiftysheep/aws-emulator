@@ -47,8 +47,10 @@ const CODE_INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 /// (`smithy_query(query="shape",shape="RouteServerEndpointState")`).
 const STATE_PENDING: &str = "pending";
 
-/// The longest idempotency token this service accepts, in characters.
-const MAX_CLIENT_TOKEN_CHARS: usize = 128;
+/// The longest idempotency token this service accepts, in characters: "up to 64 ASCII
+/// characters" (the API's own "Ensuring idempotency" guide), which is what this crate holds
+/// every token of this API to (`ec2::state::MAX_CLIENT_TOKEN_CHARS`).
+const MAX_CLIENT_TOKEN_CHARS: usize = 64;
 
 /// The Region every call here is signed for: the default VPC's subnets — the subnets an
 /// endpoint is placed into below — are seeded for the emulator's default Region.
@@ -505,10 +507,10 @@ async fn create_route_server_endpoint_replays_a_client_token_and_performs_no_dry
         code, CODE_INVALID_PARAMETER_VALUE,
         "case {case:?}: expected {CODE_INVALID_PARAMETER_VALUE}, got {code:?} with body {body}"
     );
-    // The bound EC2 publishes for an idempotency token is 128 characters, which is what this
+    // The bound EC2 publishes for an idempotency token is 64 characters, which is what this
     // crate's `MAX_CLIENT_TOKEN_CHARS` holds: the wording is pinned literally here and the
     // bound itself by the rows above (a token OF that length is accepted, one past it is not).
-    let expected_message = "clientToken accepts at most 128 characters";
+    let expected_message = "clientToken accepts at most 64 characters";
     let actual_message = error_message(&body);
     assert_eq!(
         actual_message, expected_message,

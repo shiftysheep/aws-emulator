@@ -330,11 +330,13 @@ async fn a_relayed_compile_failure_states_the_place_in_the_compiled_query() {
             1,
         ),
         (
-            // One character is one token, so the separator written against the next command is
-            // named as the character it is.
+            // A separator standing where an operand was owed closes a stage the parse read to
+            // its end, so the parse reads past it, takes the word the next stage opens with as
+            // the operand that was owed, and stops at the symbol after that word — the sigil the
+            // system field's reference opens with, which is one token.
             "a separator standing where an operand was owed",
             "fields |sort @timestamp",
-            "|",
+            "@",
             1,
         ),
         (

@@ -3889,8 +3889,8 @@ pub const MAX_EXPORT_JOBS: usize = 1_000;
 ///
 /// Its STATUS is not stored: it is derived from the creation instant
 /// ([`Self::status_at`]), because the lifecycle is owed by the clock rather than by any
-/// call. So a reader reports the status the clock has made due without writing to the
-/// store, and two readers of one job can never disagree about where it has got to.
+/// call. So a reader reports the status the clock has made due without writing that status,
+/// and two readers of one job can never disagree about where it has got to.
 #[derive(Debug, Clone)]
 pub struct ExportJob {
     /// The `JobId` this job was minted with ([`ExportJobStore::mint_job_id`]).
@@ -4103,7 +4103,7 @@ impl ExportJobStore {
     }
 
     /// Drop the jobs created more than seven days ago, which no reader reports any more.
-    /// Called from the export path, which is already a mutation; a reader never writes.
+    /// Called from the export path, which is already a mutation; no reader drops a job.
     pub fn prune_expired(&mut self, now: f64) {
         self.jobs.retain(|job| job.is_reported_at(now));
     }

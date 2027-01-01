@@ -45,6 +45,12 @@ use crate::replaced_resource_minted_identity::outputs_of;
 /// surfaces would agree by accident.
 const SERVED_AT: &str = "https://127.0.0.1:9297";
 
+/// The endpoint root Amazon SQS reports a queue url at for an emulator served at
+/// [`SERVED_AT`]: that service's host for the queue's own region, written in the zone the
+/// served address resolves in and carrying its port — so the url names the service and the
+/// region and still leads back to this process.
+const REPORTED_ROOT: &str = "https://sqs.us-east-1.localhost:9297/";
+
 /// The logical id every row's queue is declared under.
 const QUEUE_ID: &str = "Queue";
 
@@ -260,8 +266,8 @@ async fn a_stack_publishes_the_queue_url_amazon_sqs_reports() {
         );
         let served = listed[0].clone();
         assert!(
-            served.starts_with(&format!("{SERVED_AT}/")),
-            "case {case:?}: expected Amazon SQS to report the queue at the served endpoint, got \
+            served.starts_with(REPORTED_ROOT),
+            "case {case:?}: expected Amazon SQS to report the queue under {REPORTED_ROOT}, got \
              {served:?}"
         );
         // A queue the template NAMED is also resolved by that name, which is the reading a
@@ -527,8 +533,8 @@ async fn assert_the_published_handle_is_the_url_sqs_serves(
         .unwrap_or_default()
         .to_string();
     assert!(
-        served.starts_with(&format!("{SERVED_AT}/")),
-        "case {case:?}: expected Amazon SQS to report the queue at the served endpoint, got \
+        served.starts_with(REPORTED_ROOT),
+        "case {case:?}: expected Amazon SQS to report the queue under {REPORTED_ROOT}, got \
          {served:?}"
     );
     assert_eq!(

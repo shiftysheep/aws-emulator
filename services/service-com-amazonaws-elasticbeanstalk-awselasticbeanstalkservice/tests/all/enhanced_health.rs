@@ -12,6 +12,10 @@
 //! `Ready`/`Green` presents every instance it is made of as `Ok` and a non-zero
 //! `Ok` count, one with an operation in progress presents them as `Pending`, and
 //! an environment the clock has terminated — which runs nothing — presents none.
+//! The per-instance report needs the health agent those instances run, which
+//! reports once the environment's initial deployment has finished, so an
+//! environment whose launch is still in its first phase is refused that report
+//! while its own health colour is reported throughout.
 //! Each instance's own members are derived from the same stored environment: its
 //! id and launch instant from the inventory, its type from the configuration
 //! options, its zone from its place in the group, and its deployment from the
@@ -29,7 +33,7 @@
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
-use crate::lifecycle::{Answer, Emulator, PAST_DUE, SOLUTION_STACK, TEST_REGION};
+use crate::lifecycle::{wait_for_status, Answer, Emulator, PAST_DUE, SOLUTION_STACK, TEST_REGION};
 
 /// The application every environment below is launched under.
 const APPLICATION: &str = "health-app";
@@ -279,34 +283,45 @@ async fn instance_health_follows_the_environments_own_health() {
     application(&emulator).await;
     launch(&emulator, "health-lifecycle", &[]).await;
 
-    // Launching: the environment is grey, so its instances have an operation in
-    // progress on them.
+    // Launching: "this operation requires enhanced health reporting", which the
+    // health agent on the environment's instances does once its initial
+    // deployment has finished — so while the launch is still in its first phase
+    // the per-instance report is refused for the state the environment is in,
+    // and nothing of it is reported.
     let launching = instances_health(&emulator, "health-lifecycle").await;
     let case = "Launching";
     assert_eq!(
-        launching.value("InstanceHealthList/member/HealthStatus"),
-        Some("Pending"),
-        "case {case:?}: an instance of a grey environment has an operation in progress, got {}",
-        launching.body
+        launching.status, 400,
+        "case {case:?}: a launch still in its first phase has no instance health to report, got {} \
+         and body {}",
+        launching.status, launching.body
     );
     assert_eq!(
-        launching.value("InstanceHealthList/member/Color"),
-        Some("Grey"),
-        "case {case:?}: the instance reports the colour of its status, got {}",
+        launching.error_code(),
+        "InvalidParameterValue",
+        "case {case:?}: unexpected error code in {}",
         launching.body
+    );
+    let expected = eb::state::environment_invalid_state_message(
+        "health-lifecycle",
+        eb::state::STATUS_READY,
     );
     assert_eq!(
-        launching.values_at("InstanceHealthList/member/Causes/member").len(),
-        1,
-        "case {case:?}: an instance that is not green reports its cause, got {}",
+        launching.error_message(),
+        expected,
+        "case {case:?}: expected {expected:?}, got {:?}",
+        launching.error_message()
+    );
+    assert!(
+        launching
+            .values_at("InstanceHealthList/member/InstanceId")
+            .is_empty(),
+        "case {case:?}: a refused report carries no instance, got {}",
         launching.body
     );
-    assert_eq!(
-        launching.value("InstanceHealthList/member/Deployment/Status"),
-        Some("In Progress"),
-        "case {case:?}: the deployment that is still owed is in progress, got {}",
-        launching.body
-    );
+    // The ENVIRONMENT's own health is reported throughout the launch — the
+    // colour the launching call itself answered — so the summary still counts
+    // the instance the environment is made of, in the grey bucket.
     let launching_summary = environment_health(&emulator, "health-lifecycle").await;
     assert_eq!(
         bucket(&launching_summary, "Pending", case),
@@ -321,8 +336,9 @@ async fn instance_health_follows_the_environments_own_health() {
         launching_summary.body
     );
 
-    // Ready: the launch the clock owed has happened.
-    std::thread::sleep(PAST_DUE);
+    // Ready: the launch the clock owed has happened — waited for as the
+    // CONDITION it is, never as a fixed time.
+    wait_for_status(&emulator, case, "health-lifecycle", eb::state::STATUS_READY).await;
     let ready = instances_health(&emulator, "health-lifecycle").await;
     let case = "Ready";
     assert_eq!(
@@ -363,7 +379,7 @@ async fn instance_health_follows_the_environments_own_health() {
         "case \"rebuilt\": RebuildEnvironment answered {} with body {}",
         rebuilt.status, rebuilt.body
     );
-    std::thread::sleep(PAST_DUE);
+    wait_for_status(&emulator, "rebuilt", "health-lifecycle", eb::state::STATUS_READY).await;
     let case = "rebuilt";
     let after_rebuild = instances_health(&emulator, "health-lifecycle").await;
     assert_eq!(
@@ -408,10 +424,31 @@ async fn instance_health_follows_the_environments_own_health() {
         "case {case:?}: an instance of an updating environment has an operation in progress, got {}",
         updating.body
     );
+    assert_eq!(
+        updating.value("InstanceHealthList/member/Color"),
+        Some("Grey"),
+        "case {case:?}: the instance reports the colour of its status, got {}",
+        updating.body
+    );
+    assert_eq!(
+        updating
+            .values_at("InstanceHealthList/member/Causes/member")
+            .len(),
+        1,
+        "case {case:?}: an instance that is not green reports its cause, got {}",
+        updating.body
+    );
+    assert_eq!(
+        updating.value("InstanceHealthList/member/Deployment/Status"),
+        Some("In Progress"),
+        "case {case:?}: the deployment that is still owed is in progress, got {}",
+        updating.body
+    );
 
     // Terminated: "Environment is not running", so it is made of no instance
-    // and enhanced health knows of none.
-    std::thread::sleep(PAST_DUE);
+    // and enhanced health knows of none. The update has to have landed before
+    // the environment can be terminated, which is a condition too.
+    wait_for_status(&emulator, case, "health-lifecycle", eb::state::STATUS_READY).await;
     let terminated = emulator
         .call(
             "TerminateEnvironment",
@@ -423,7 +460,13 @@ async fn instance_health_follows_the_environments_own_health() {
         "case \"Terminated\": TerminateEnvironment answered {} with body {}",
         terminated.status, terminated.body
     );
-    std::thread::sleep(PAST_DUE);
+    wait_for_status(
+        &emulator,
+        "Terminated",
+        "health-lifecycle",
+        eb::state::STATUS_TERMINATED,
+    )
+    .await;
     let case = "Terminated";
     assert!(
         inventory(&emulator, "health-lifecycle").await.is_empty(),

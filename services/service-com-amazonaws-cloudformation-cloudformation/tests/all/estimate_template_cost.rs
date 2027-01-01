@@ -3,16 +3,17 @@
 //! `EstimateTemplateCost`, end to end over the awsQuery wire.
 //!
 //! The rule under test: `EstimateTemplateCost` reads the template the request carries
-//! (CloudFormation reads a template as JSON or, failing that, as YAML) and answers the URL of
-//! the estimate it saves for what that template declares: the estimate page on the endpoint
-//! THIS emulator is served at, query-signed, naming an estimate id minted per call, since
-//! every call saves its own estimate. It refuses a body on FORM grounds only — past the
-//! documented `TemplateBody` maximum, readable as neither JSON nor YAML (refused at the line
-//! and column the reader stopped at), or declaring no resource — and writes nothing of this
-//! service's own.
+//! (CloudFormation reads a template as JSON or, failing that, as YAML) and answers the
+//! calculator URL of the estimate it saves for what that template declares — scheme `https`,
+//! the leading `calculator` host label before at least one more label, the path `/`, no query
+//! string, and the estimate named in the fragment `#/estimate?id=cloudformation/<id>` — with
+//! the id minted per call, since every call saves its own estimate. It refuses a body on FORM
+//! grounds only — past the documented `TemplateBody` maximum, readable as neither JSON nor
+//! YAML (refused at the line and column the reader stopped at), or declaring no resource — and
+//! writes nothing of this service's own.
 //!
-//! That the address is the emulator's OWN endpoint whatever base it is served at is pinned by
-//! `read_response_wire_members.rs`; every router here is the harness's unserved default.
+//! That the address is the calculator's whatever endpoint the emulator is served at is pinned
+//! by `read_response_wire_members.rs`; every router here is the harness's unserved default.
 //!
 //! Every case drives the real request path (form-encoded body in, XML envelope out) through
 //! the shared wire harness, so what it asserts is what a client calling
@@ -23,21 +24,25 @@
 //! carrying a `Description`, a request carrying both `TemplateBody` and `TemplateURL`, and
 //! the Region the call is signed for.
 
-use smithy_server_runtime::{MultiServiceRouter, UNSERVED_URL_BASE};
+use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
     call, call_in, member, router, router_with_engine, store, xml_text, REGION,
 };
 use service_com_amazonaws_cloudformation_cloudformation::state::TEMPLATE_BODY_MAX_BYTES;
 
-/// The page a saved estimate is read on: the estimate page of the endpoint this emulator is
-/// served at, which is the address `EstimateTemplateCostOutput$Url` names here — the real
-/// service's own calculator host is one this emulator does not answer on, and a URL a response
-/// hands a caller to fetch later must lead back to the emulator.
-const ESTIMATE_PAGE: &str = "/estimate";
+/// The leading host label the Simple Monthly Calculator is served under, which
+/// `EstimateTemplateCostOutput$Url` names: the member is "an Amazon Web Services Simple
+/// Monthly Calculator URL", so the host is the calculator's rather than any address of this
+/// emulator.
+const CALCULATOR_LABEL: &str = "calculator";
 
-/// The query parameter that names the saved estimate.
-const ID_PARAMETER: &str = "id";
+/// The path the calculator is served at: its root, the estimate being named in the fragment.
+const CALCULATOR_PATH: &str = "/";
+
+/// The fragment prefix the saved estimate is named under — the estimate page and the `id`
+/// parameter — which is what a client splits the member on to read the estimate's id.
+const ESTIMATE_FRAGMENT_PREFIX: &str = "/estimate?id=";
 
 /// The producer segment a CloudFormation estimate's id carries, before the estimate's own
 /// hexadecimal id.
@@ -97,23 +102,55 @@ fn reported_url(case: &str, status: u16, body: &str) -> String {
     })
 }
 
-/// A reported URL is the estimate page of the endpoint this emulator is served at, signed,
-/// with the estimate's id in its query: the producer segment and [`ID_DIGITS`] lowercase
-/// hexadecimal characters.
-fn assert_url_shape(case: &str, url: &str) {
-    let prefix = format!("{}{ESTIMATE_PAGE}?", UNSERVED_URL_BASE);
-    assert!(
-        url.starts_with(&prefix),
-        "case {case:?}: expected a URL starting {prefix:?}, got {url:?}"
+/// A reported URL has the ONE form a Simple Monthly Calculator estimate link carries: scheme
+/// `https`, the `calculator` label before at least one more label, the path `/`, no query
+/// string, and the estimate named in the fragment by the producer segment and [`ID_DIGITS`]
+/// lowercase hexadecimal characters.
+///
+/// Taken apart with the `url` crate rather than by hand, so nothing here re-implements URL
+/// parsing. Shared with `read_response_wire_members.rs`, which asserts the same form holds
+/// whatever endpoint the emulator is served at, so the two suites cannot disagree about what
+/// the member carries.
+pub(crate) fn assert_calculator_url(case: &str, url: &str) {
+    let parsed = ::url::Url::parse(url)
+        .unwrap_or_else(|error| panic!("case {case:?}: expected a URL, got {url:?} ({error})"));
+    assert_eq!(
+        parsed.scheme(),
+        "https",
+        "case {case:?}: expected an https URL, got {url:?}"
     );
-    // A URL a caller FETCHES later is query-signed, so following it reaches this emulator
-    // instead of being refused unauthenticated at its door.
-    assert!(
-        url.contains("X-Amz-Signature="),
-        "case {case:?}: expected a query-signed URL, got {url:?}"
+    let host = parsed.host_str().unwrap_or_default().to_string();
+    let mut labels = host.split('.');
+    assert_eq!(
+        labels.next(),
+        Some(CALCULATOR_LABEL),
+        "case {case:?}: expected the {CALCULATOR_LABEL:?} host label, got {host:?}"
     );
-    let estimate = crate::read_response_wire_members::query_value(url, ID_PARAMETER)
-        .unwrap_or_else(|| panic!("case {case:?}: expected an {ID_PARAMETER} query, got {url:?}"));
+    assert!(
+        labels.next().is_some_and(|label| !label.is_empty()),
+        "case {case:?}: expected a label after {CALCULATOR_LABEL:?}, got {host:?}"
+    );
+    assert_eq!(
+        parsed.path(),
+        CALCULATOR_PATH,
+        "case {case:?}: expected the path {CALCULATOR_PATH:?}, got {url:?}"
+    );
+    assert_eq!(
+        parsed.query(),
+        None,
+        "case {case:?}: expected no query string, got {url:?}"
+    );
+    let fragment = parsed
+        .fragment()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a fragment, got {url:?}"));
+    let estimate = fragment
+        .strip_prefix(ESTIMATE_FRAGMENT_PREFIX)
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected the fragment {ESTIMATE_FRAGMENT_PREFIX:?}…, got \
+                 {fragment:?}"
+            )
+        });
     let id = estimate.strip_prefix(ID_PREFIX).unwrap_or_else(|| {
         panic!("case {case:?}: expected an id under {ID_PREFIX:?}, got {estimate:?}")
     });
@@ -241,7 +278,7 @@ async fn every_estimate_answers_the_url_of_its_own_saved_estimate() {
         for attempt in 1..=2 {
             let (status, body) = estimate_in(&router, case.region, &case.members).await;
             let url = reported_url(label, status, &body);
-            assert_url_shape(label, &url);
+            assert_calculator_url(label, &url);
             for (other, other_url) in &seen {
                 assert_ne!(
                     &url, other_url,
@@ -502,7 +539,7 @@ async fn a_body_at_its_documented_maximum_is_still_estimated() {
     );
     let (status, response) = estimate(&router, &body).await;
     let url = reported_url("a body at the documented maximum", status, &response);
-    assert_url_shape("a body at the documented maximum", &url);
+    assert_calculator_url("a body at the documented maximum", &url);
 }
 
 #[tokio::test]

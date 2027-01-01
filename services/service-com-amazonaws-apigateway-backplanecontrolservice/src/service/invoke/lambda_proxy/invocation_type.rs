@@ -6,12 +6,14 @@
 //!
 //! `Integration$requestParameters` is "a key-value map specifying request parameters that are
 //! passed from the method request to the back end", keyed
-//! `integration.request.header.{name}` for a header the back end receives. The back end here
+//! `integration.request.header.{name}` for a header the back end receives, and the REQUEST
+//! TEMPLATE of the same integration states a header of that same request where it writes
+//! `#set($context.requestOverride.header.{name} = …)`. The back end here
 //! is AWS Lambda's function-invoking action, whose `Invoke` binds its `InvocationType` member
 //! to the header [`INVOCATION_TYPE_HEADER`]
 //! (`smithy_query(query="operation", operation="Invoke")` of the Lambda model) — so a value
-//! an integration maps onto that header of the integration request names the invocation type
-//! API Gateway makes the call under, and an integration that maps nothing onto it makes the
+//! an integration request carries on that header names the invocation type
+//! API Gateway makes the call under, and an integration request carrying none makes the
 //! call the type `Invoke` documents as its default ("RequestResponse (default) – Invoke the
 //! function synchronously").
 //!
@@ -29,20 +31,24 @@ use ::aws_sdk_lambda::types::InvocationType;
 
 use crate::ops::types::GetIntegrationOutput;
 
-use super::super::super::mapping_template::TemplateInputs;
+use super::super::super::mapping_template::{Overrides, TemplateInputs};
 
 /// The header AWS Lambda's `Invoke` binds its `InvocationType` to, which is therefore the
 /// integration request header whose mapped value chooses the invocation.
 const INVOCATION_TYPE_HEADER: &str = "X-Amz-Invocation-Type";
 
-/// The invocation type `integration` asks this call to be made under, which is
-/// `RequestResponse` — the documented default of `Invoke` — for an integration that maps no
-/// value onto [`INVOCATION_TYPE_HEADER`].
+/// The invocation type the INTEGRATION REQUEST of this call asks to be made under, which is
+/// `RequestResponse` — the documented default of `Invoke` — for a request carrying no value on
+/// [`INVOCATION_TYPE_HEADER`].
+///
+/// `overridden` is what the request template of this call stated about that request, which is
+/// final over what the `requestParameters` mapped ([`super::super::aws_integration`]).
 pub(in crate::service::invoke) fn asked_for(
     integration: &GetIntegrationOutput,
     inputs: &TemplateInputs,
+    overridden: &Overrides,
 ) -> InvocationType {
-    stated(integration, inputs)
+    stated(integration, inputs, overridden)
         .map(|value| InvocationType::from(value.as_str()))
         .unwrap_or(InvocationType::RequestResponse)
 }
@@ -58,14 +64,23 @@ pub(in crate::service::invoke) fn awaits_the_run(invocation_type: &InvocationTyp
     *invocation_type == InvocationType::RequestResponse
 }
 
-/// The value `integration`'s `requestParameters` map onto [`INVOCATION_TYPE_HEADER`] of the
-/// integration request for this call, or `None` where they map none.
+/// The value the integration request of this call carries on [`INVOCATION_TYPE_HEADER`], or
+/// `None` where it carries none.
 ///
-/// The reading is the plane's ONE reading of "the value the integration maps onto header
-/// `name`" ([`super::super::aws_integration::mapped_header`]); what is this module's own is
-/// only WHICH header that is.
-fn stated(integration: &GetIntegrationOutput, inputs: &TemplateInputs) -> Option<String> {
-    super::super::aws_integration::mapped_header(integration, inputs, INVOCATION_TYPE_HEADER)
+/// The reading is the plane's ONE reading of "the value the integration request carries on
+/// header `name`" ([`super::super::aws_integration::mapped_header`]), mappings and the request
+/// template's own statements alike; what is this module's own is only WHICH header that is.
+fn stated(
+    integration: &GetIntegrationOutput,
+    inputs: &TemplateInputs,
+    overridden: &Overrides,
+) -> Option<String> {
+    super::super::aws_integration::mapped_header(
+        integration,
+        inputs,
+        overridden,
+        INVOCATION_TYPE_HEADER,
+    )
 }
 
 #[cfg(test)]
@@ -95,16 +110,36 @@ mod tests {
         inputs
     }
 
-    /// RULE: the invocation is made under the type the integration maps onto the invocation
-    /// type header, in either mapping form, and under the documented default where it maps
-    /// none.
+    /// What a request template STATED about the integration request's headers, as
+    /// `#set($context.requestOverride.header.{name} = …)` leaves it.
+    fn stating(headers: &[(&str, &str)]) -> Overrides {
+        Overrides {
+            header: headers
+                .iter()
+                .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+                .collect(),
+            ..Overrides::default()
+        }
+    }
+
+    /// RULE: the invocation is made under the type the INTEGRATION REQUEST of the call carries
+    /// on the invocation type header — whatever the integration maps onto it in either mapping
+    /// form, and whatever its request template states onto it, which is final over a mapping —
+    /// and under the documented default where the request carries none.
     #[test]
-    fn the_integrations_mapped_header_names_the_invocation_type() {
-        /// (case, the integration's `requestParameters`, the invocation type, awaited)
-        type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], InvocationType, bool);
+    fn the_integration_requests_invocation_type_header_names_the_invocation() {
+        /// (case, `requestParameters`, the template's statements, the invocation type, awaited)
+        type Row<'a> = (
+            &'a str,
+            &'a [(&'a str, &'a str)],
+            &'a [(&'a str, &'a str)],
+            InvocationType,
+            bool,
+        );
         let rows: &[Row<'_>] = &[
             (
                 "no requestParameters at all: the documented default",
+                &[],
                 &[],
                 InvocationType::RequestResponse,
                 true,
@@ -115,6 +150,7 @@ mod tests {
                     "integration.request.header.X-Amz-Invocation-Type",
                     "'Event'",
                 )],
+                &[],
                 InvocationType::Event,
                 false,
             ),
@@ -124,6 +160,7 @@ mod tests {
                     "integration.request.header.x-amz-invocation-type",
                     "'Event'",
                 )],
+                &[],
                 InvocationType::Event,
                 false,
             ),
@@ -133,6 +170,7 @@ mod tests {
                     "integration.request.header.X-Amz-Invocation-Type",
                     "'RequestResponse'",
                 )],
+                &[],
                 InvocationType::RequestResponse,
                 true,
             ),
@@ -142,6 +180,7 @@ mod tests {
                     "integration.request.header.X-Amz-Invocation-Type",
                     "'DryRun'",
                 )],
+                &[],
                 InvocationType::DryRun,
                 false,
             ),
@@ -151,6 +190,7 @@ mod tests {
                     "integration.request.header.X-Amz-Invocation-Type",
                     "method.request.header.X-Invoke-As",
                 )],
+                &[],
                 InvocationType::Event,
                 false,
             ),
@@ -160,24 +200,76 @@ mod tests {
                     "integration.request.header.X-Amz-Invocation-Type",
                     "method.request.header.X-Absent",
                 )],
+                &[],
                 InvocationType::RequestResponse,
                 true,
             ),
             (
                 "a mapping onto another header of the integration request",
                 &[("integration.request.header.X-Tenant", "'Event'")],
+                &[],
                 InvocationType::RequestResponse,
                 true,
             ),
             (
                 "an empty static value, which names no invocation type",
                 &[("integration.request.header.X-Amz-Invocation-Type", "''")],
+                &[],
+                InvocationType::RequestResponse,
+                true,
+            ),
+            (
+                "the request template stating the asynchronous invocation, with no mapping at \
+                 all",
+                &[],
+                &[("X-Amz-Invocation-Type", "Event")],
+                InvocationType::Event,
+                false,
+            ),
+            (
+                "the request template stating the validating invocation",
+                &[],
+                &[("X-Amz-Invocation-Type", "DryRun")],
+                InvocationType::DryRun,
+                false,
+            ),
+            (
+                "a statement in another case, as HTTP compares a header name",
+                &[],
+                &[("x-amz-invocation-type", "Event")],
+                InvocationType::Event,
+                false,
+            ),
+            (
+                "a statement over a mapping of the same header, which the statement replaces",
+                &[(
+                    "integration.request.header.X-Amz-Invocation-Type",
+                    "'RequestResponse'",
+                )],
+                &[("X-Amz-Invocation-Type", "Event")],
+                InvocationType::Event,
+                false,
+            ),
+            (
+                "the same pair the other way round: a mapping does not displace a statement",
+                &[(
+                    "integration.request.header.X-Amz-Invocation-Type",
+                    "'Event'",
+                )],
+                &[("X-Amz-Invocation-Type", "RequestResponse")],
+                InvocationType::RequestResponse,
+                true,
+            ),
+            (
+                "a statement about another header of the integration request",
+                &[],
+                &[("X-Tenant", "Event")],
                 InvocationType::RequestResponse,
                 true,
             ),
         ];
-        for (case, parameters, expected, awaited) in rows {
-            let actual = asked_for(&integration(parameters), &inputs());
+        for (case, parameters, stated, expected, awaited) in rows {
+            let actual = asked_for(&integration(parameters), &inputs(), &stating(stated));
             assert_eq!(
                 actual.as_str(),
                 expected.as_str(),

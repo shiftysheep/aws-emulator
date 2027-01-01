@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What the SOURCE-ACTION and INVENTORY surfaces answer a client's very first request — no
-//! onboarding call and nothing else made on the emulator ahead of it — end to end over HTTP.
+//! What the SOURCE-ACTION and INVENTORY surfaces answer a client's first request after its
+//! onboarding call — nothing else made on the emulator ahead of it — end to end over HTTP.
 //!
 //! THE RULE UNDER TEST: whether Application Migration Service is initialized in an account is a
-//! fact about that ACCOUNT, established before any call a client of it makes, and the account
-//! this emulator serves is one the service IS initialized in; so every operation whose model
+//! fact about that ACCOUNT, and an `InitializeService` call that concluded is what records it
+//! here; so every operation whose model
 //! declares `UninitializedAccountException` answers a request acting on that account by the
-//! operation's OWN contract from the client's first call — a create mints its record and answers
+//! operation's OWN contract from the client's first call after it — a create mints its record and
+//! answers
 //! the modelled success status with the members the request supplied, a `@paginated` read answers
 //! HTTP 200 with `items` present as a list (the empty list while the account holds nothing the
 //! request selects, and no `nextToken` after it), and a task starter answers the modelled 202 with
 //! the task it started. That account refusal (HTTP 400, the shape in the `x-amzn-errortype` header
 //! and in the body's `__type`, and the one fixed sentence) is the answer for an account this
 //! service holds no initialization of: a linked account an `accountID` member names, and the
-//! served account once its own record is taken back out.
+//! account the request is signed for while nothing recorded its onboarding.
 //!
 //! The rows differ along what the rule generalises over: WHICH operation reads the gate (a create,
 //! a `@paginated` read, the two inventory task starters), WHICH success status its model states
@@ -25,10 +26,10 @@
 //! explicitly or left to the signature).
 //!
 //! What this suite adds to its siblings: `remote_source_actions.rs` and `inventory_export.rs` /
-//! `inventory_import.rs` drive these flows with an onboarding call ahead of them, and
+//! `inventory_import.rs` drive these flows over longer sequences, and
 //! `the_gated_surface_answers_a_first_request.rs` spans the application, source-server and
 //! connector families; the rows here are the source-action and inventory surfaces read as ONE
-//! table from the position every client of this emulator starts in. Every assertion goes through
+//! table from the position every client of this emulator starts its work in. Every assertion goes through
 //! the router's `dispatch`, so it exercises the same restJson1 deserialize → handle → serialize
 //! path a client drives, and what a create or a task start wrote is read back through this
 //! service's own listings. The harness (`Imports`, which mounts the object store beside this
@@ -245,11 +246,12 @@ fn gated_calls(account: Option<&str>) -> Vec<GatedCall> {
 }
 
 /// A freshly started emulator with the sheet the inventory rows point at staged in it and with
-/// NOTHING called on this service: no onboarding call, so what it answers is what a client's very
-/// first request is answered with.
+/// nothing but the client's own onboarding call made on this service, so what it answers is what
+/// a client's first request after that call is answered with.
 async fn first_request_emulator() -> Imports {
     let emulator = Imports::fresh().await;
     emulator.stage(SHEET_KEY, SHEET).await;
+    emulator.initialize().await;
     emulator
 }
 
@@ -272,10 +274,10 @@ fn reported_operating_system(request: &Value) -> Option<Value> {
     }
 }
 
-/// RULE: every gated call of the source-action and inventory surfaces answers a client's VERY
-/// FIRST request by the operation's own contract — the status its model states, an `items` list
-/// for a page — and never with the account refusal, because the account this emulator serves is
-/// one the service is initialized in.
+/// RULE: every gated call of the source-action and inventory surfaces answers a client's first
+/// request after its onboarding call by the operation's own contract — the status its model
+/// states, an `items` list for a page — and never with the account refusal, because the account
+/// that onboarding recorded is one the service is initialized in.
 #[tokio::test]
 async fn this_surface_answers_a_first_request_by_its_own_contract() {
     // The account the request names explicitly, and the account it leaves to the signature: both
@@ -562,8 +564,8 @@ async fn an_inventory_task_started_on_a_first_request_is_backed_by_state() {
 
 /// RULE: the account refusal stays answerable — an account this service holds no initialization
 /// of is refused with the modelled shape, the status and the fixed sentence, on every call of
-/// this surface: the served account once its own record is taken back out, and the linked account
-/// an `accountID` member names.
+/// this surface: the account the request is signed for while nothing recorded its onboarding, and
+/// the linked account an `accountID` member names.
 #[tokio::test]
 async fn an_account_this_service_holds_no_initialization_of_is_refused() {
     // (the case, the account the request names, whether the served account's record is withdrawn)

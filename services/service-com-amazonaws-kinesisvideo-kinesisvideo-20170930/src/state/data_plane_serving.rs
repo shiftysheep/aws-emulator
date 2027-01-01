@@ -1,28 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What ANSWERS at an announced data endpoint: this emulator's own front door, on the
-//! plane's own port, over the transport the client that just made the control call can
-//! already dial.
+//! plane's own port, over the transport the announced origin's scheme names.
 //!
-//! # Why the plane is served in the clear
+//! # Why the plane answers a TLS handshake
 //!
-//! A `DataEndpoint` is an address a STOCK client dials with the configuration it already
-//! has — "To read data from the stream or to write data to it, specify this endpoint in
-//! your application" — and nothing hands it extra trust material in between. A client
-//! that verifies TLS therefore accepts a plane's certificate only if it already trusts
-//! the authority that issued it, and the only certificate such a client has been given is
-//! the emulator's own front-door one: a plane presenting any other is refused at the
-//! handshake, before one byte of the request is sent, so the whole discovered data plane
-//! is undialable however well-formed the announced value looks.
+//! A `DataEndpoint` is an address a client DIALS — "To read data from the stream or to
+//! write data to it, specify this endpoint in your application" — and the scheme announced
+//! for it is `https`, as it is for every address of this process. So the address has to
+//! terminate TLS, or the very client that was handed it cannot open a connection at all.
 //!
-//! The core's own certificate is the core's, so a plane does not get to present it. What
-//! the core does offer is a listener that hands the handler the connection's first byte
-//! ([`::emulator_server::Listeners::tcp_plaintext`], the same socket, bind interface,
-//! port range, connection caps, idle timeout and teardown as its TLS sibling), and on it
-//! this module speaks HTTP/1.1 — the protocol the announced origin's scheme names. So the
-//! announced origin is one the calling client dials as it stands, which is the whole
-//! requirement on it; the planes stay distinct from each other and from the control-plane
-//! address by PORT, exactly as before.
+//! The certificate is the CORE's, never this service's: the core lends a plaintext
+//! listener its own TLS server ([`::emulator_server::Listeners::tls_upgrader`]), so the
+//! handshake runs under the one certificate every listener of this process presents — the
+//! one a client that reached the control plane already accepts — and no key or certificate
+//! is handled here.
+//!
+//! WHICH half of the address a connection opened on is read in band, by the tree's one
+//! reading of that question ([`::service_common::in_band_tls`]): the connection's first
+//! byte says whether the client opened with a TLS record or sent its request in the clear,
+//! and the bytes read while deciding are replayed to whatever reads the stream next. One
+//! announced address therefore serves the `https://` it is announced under and the
+//! `http://` a client holding no trust material of this emulator dials, with nothing
+//! negotiated out of band for either. Above that connection this module speaks HTTP/1.1,
+//! the protocol the announced origin's scheme names. The planes stay distinct from each
+//! other and from the control-plane address by PORT, exactly as before.
 //!
 //! The media a producer streams to such a port never leaves this machine: the interface
 //! is the core's (`EMULATOR_BIND_ADDRESS`, loopback unless the operator says otherwise),
@@ -47,7 +49,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ::bytes::Bytes;
-use ::emulator_server::{listener_caps, BrowserVerdict, ListenerConn, RemoteOrigins};
+use ::emulator_server::{listener_caps, BrowserVerdict, ListenerConn, RemoteOrigins, TlsUpgrader};
 use ::http_body_util::{BodyExt as _, Full, Limited};
 use ::smithy_server_runtime::EmbeddedEmulator;
 use ::tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -60,6 +62,12 @@ pub struct DataPlaneFrontDoor {
     /// this listener accepts is dispatched inside this process and nothing here dials
     /// out, so the only address involved is the one the core bound.
     emulator: EmbeddedEmulator,
+    /// The core's own TLS server, lent to this plaintext socket so the `https://` the
+    /// announced origin is published under is terminated by the core rather than here: the
+    /// certificate, the key and the rustls configuration all stay in the core. `None` is an
+    /// emulator that could prepare none, and a client that dialled TLS is then dropped
+    /// rather than answered in the clear.
+    upgrader: Option<TlsUpgrader>,
     /// How many requests this plane reads at once, which is what bounds the memory the
     /// bodies in flight on it hold: the core's own HTTP in-flight cap, one permit per
     /// request, taken before a body is read and released when the answer is written. A
@@ -68,10 +76,12 @@ pub struct DataPlaneFrontDoor {
 }
 
 impl DataPlaneFrontDoor {
-    /// The front door of one plane, over the emulator that announced it.
-    pub fn new(emulator: EmbeddedEmulator) -> Self {
+    /// The front door of one plane, over the emulator that announced it and the core's TLS
+    /// server that terminates the scheme it is announced under.
+    pub fn new(emulator: EmbeddedEmulator, upgrader: Option<TlsUpgrader>) -> Self {
         Self {
             emulator,
+            upgrader,
             in_flight: Arc::new(Semaphore::new(listener_caps::MAX_HTTP_INFLIGHT)),
         }
     }
@@ -82,13 +92,21 @@ impl ::emulator_server::NativeHandler for DataPlaneFrontDoor {
     /// future, which is what the core's `'static` handler contract asks for.
     fn serve(&self, conn: ListenerConn) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         let emulator = self.emulator.clone();
+        let upgrader = self.upgrader.clone();
         let in_flight = Arc::clone(&self.in_flight);
-        Box::pin(serve_connection(emulator, in_flight, conn))
+        Box::pin(serve_connection(emulator, upgrader, in_flight, conn))
     }
 }
 
 /// Speak HTTP/1.1 on one accepted connection until the client closes it, answering each
 /// request from this emulator's router.
+///
+/// The connection's ENCRYPTION is settled first, in band: a client that opened with a TLS
+/// record has its handshake run by the core's own TLS server and everything after it is read
+/// decrypted, while a request sent in the clear is read as it stands
+/// ([`::service_common::in_band_tls::negotiated`]). A connection there is nothing to serve on
+/// — one that sent nothing, one whose handshake did not complete, one that dialled TLS where
+/// this emulator has no TLS server prepared — ends here and takes nothing else with it.
 ///
 /// HTTP/1.1 only, as the emulator's own front door offers: every request here is fully
 /// buffered, so nothing relies on HTTP/2 streaming, and a client that expects an interim
@@ -97,9 +115,13 @@ impl ::emulator_server::NativeHandler for DataPlaneFrontDoor {
 /// connection permit the core issued for it.
 async fn serve_connection(
     emulator: EmbeddedEmulator,
+    upgrader: Option<TlsUpgrader>,
     in_flight: Arc<Semaphore>,
     conn: ListenerConn,
 ) {
+    let Some(conn) = ::service_common::in_band_tls::negotiated(conn, upgrader).await else {
+        return;
+    };
     let io = ::hyper_util::rt::TokioIo::new(conn);
     let service = ::hyper::service::service_fn(move |request| {
         let emulator = emulator.clone();

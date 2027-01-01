@@ -12,19 +12,17 @@
 //! The rule under test: a request whose `instanceProfileName` names no instance profile of
 //! this account is refused HTTP 400 `InvalidParameterValueException`
 //! (`smithy_query(query="shape",shape="InvalidParameterValueException")`: a client error,
-//! `@httpError` 400) stating `Invalid parameter value for <member>: The
+//! `@httpError` 400) stating `The value supplied for parameter '<member>' is not valid. The
 //! provided instance profile does not exist. Please specify a different instance profile and try
 //! again.`, where
 //! `<member>` is the input member the value arrived in and the name the caller submitted is
 //! withheld — the same words from every operation that carries that member, with nothing of
-//! the store changed. That opening is the rendering a value refused because the ACCOUNT does not
-//! already hold the resource it names is recorded in.
+//! the store changed. That sentence is the one this service states EVERY refused parameter value
+//! in, whatever established the refusal.
 //!
 //! A value the member's own modelled `@pattern` does not admit is a value this service
-//! refuses too, for a requirement of the REQUEST rather than of the account, and that class is
-//! recorded in the OTHER rendering — the `The value supplied for parameter '<member>' is not
-//! valid. <requirement>` sentence — with
-//! its own requirement; the two are read side by side in
+//! refuses too, for a requirement of the REQUEST rather than of the account, and it is stated in
+//! that same sentence closing on its own requirement; the two are read side by side in
 //! `tests/all/instance_profile_refusal_prefix.rs`.
 //!
 //! The rows span what the rule generalises over: which operation carried the value (the
@@ -87,7 +85,7 @@ const UPDATED_CONFIGURATION: &str = "absent-profile-update-target";
 /// the API addresses it, then the requirement that value had to satisfy. Spelled out here
 /// rather than taken from the crate, so a reworded refusal fails.
 fn expected_message(member: &str) -> String {
-    format!("Invalid parameter value for {member}: {REQUIREMENT}")
+    format!("The value supplied for parameter '{member}' is not valid. {REQUIREMENT}")
 }
 
 /// One emulator: imagebuilder and IAM on a single shared engine behind the production

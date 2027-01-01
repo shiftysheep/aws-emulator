@@ -81,6 +81,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::service::authorization as authz;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -150,6 +152,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // THE AUTHORIZATION GATE, taken before the request is judged and before any state is
+        // read. This listing names no resource of its own, so IAM decides it on the
+        // resource-less form and its refusal states no resource clause.
+        authz::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            authz::ANY_RESOURCE,
+            authz::RequestContext::default(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::access_denied)?;
+
         // This read is not paginated, so the service mints no continuation token for
         // it: a non-empty `NextToken` is one it could not have issued, and is refused
         // before any state is read rather than answered with a partial list. An empty

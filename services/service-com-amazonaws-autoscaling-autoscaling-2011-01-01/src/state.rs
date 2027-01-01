@@ -56,6 +56,7 @@
 //! health and the zone it was placed in — and nothing that Amazon EC2's record owns.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
@@ -416,6 +417,14 @@ pub mod refresh_preferences;
 /// The CloudWatch monitors a refresh's `AlarmSpecification` names, read from the account's
 /// own CloudWatch store: a refresh cannot START while one of them is sounding.
 pub mod refresh_alarms;
+
+/// What the `Strategy` a refresh runs under requires of the desired configuration it is
+/// started against.
+pub mod refresh_strategy;
+
+/// Replacing the ROOT VOLUME of a group's member, which is the work a refresh under the
+/// `ReplaceRootVolume` strategy does instead of replacing the member.
+pub mod root_volume_refresh;
 
 /// The window an instance refresh replaces a group's instances INSIDE — whether it surges
 /// a replacement above the group's desired capacity or replaces in place — and the moves
@@ -2237,11 +2246,50 @@ pub struct ComAmazonawsAutoscalingAutoscaling20110101State {
 /// A shorter name for this service's state, for use inside the crate.
 pub type AutoScalingState = ComAmazonawsAutoscalingAutoscaling20110101State;
 
-/// Render `seq` in the 8-4-4-4-12 shape AWS resource ids use, so an id this
-/// emulator mints has the form a client expects while staying deterministic
-/// within a process (version nibble 4, variant nibble 8, as RFC 4122 lays them out).
-fn uuid_shaped(seq: u64) -> String {
-    format!("{:08x}-0000-4000-8000-{:012x}", seq & 0xffff_ffff, seq)
+/// The kind each id is derived under, so the `seq`-th SCALING ACTIVITY and the `seq`-th
+/// resource are drawn from disjoint spaces: the two are counted by sequences of their own
+/// ([`AutoScalingState::mint_activity_id`], [`AutoScalingState::mint_resource_id`]), so without
+/// the kind the first of each would be minted the same id.
+const ACTIVITY_ID_KIND: &str = "activity";
+/// See [`ACTIVITY_ID_KIND`].
+const RESOURCE_ID_KIND: &str = "resource";
+
+/// Render the `seq`-th id of `kind` as one GENERATED identifier of this service, in the
+/// hyphenated UUID form AWS resource ids take.
+///
+/// `AutoScalingGroup$AutoScalingGroupARN` carries one of these in its resource segment, and
+/// `GameServerGroup$AutoScalingGroupArn` calls what it reports for the group it is linked to "[a]
+/// generated unique ID for the Amazon EC2 Auto Scaling group", so the id is a value the SERVICE
+/// generated per resource rather than the position that resource was created at: a client keys on
+/// it to address one group's resources, so it must be as unique as, and read like, the one the
+/// real service mints.
+///
+/// The parts it is derived from are the kind and the store's own id sequence for it — which is
+/// what makes two resources of this service never share an id — and a seed drawn once per
+/// process. The seed is DELIBERATE: a "generated unique ID" identifies one resource, and without
+/// it the n-th resource of every emulator run is minted the same id, so two estates' different
+/// resources read as one. The id is therefore reproducible within a process (the same kind and
+/// sequence value render the same id) and not across processes, and it discloses none of the
+/// parts: the derivation and the UUID layout are both `service_common`'s single rendering
+/// ([`::service_common::stable_uuid_bytes`]), so nothing here spells out a digest or a bit mask.
+fn uuid_shaped(kind: &str, seq: u64) -> String {
+    ::service_common::uuid_from_random_bytes(::service_common::stable_uuid_bytes(&[
+        kind,
+        &seq.to_string(),
+        &process_seed().to_string(),
+    ]))
+}
+
+/// A seed drawn once per process, so ids minted by two emulator processes from the same sequence
+/// still differ ([`uuid_shaped`]).
+fn process_seed() -> u128 {
+    static SEED: OnceLock<u128> = OnceLock::new();
+    *SEED.get_or_init(|| {
+        ::std::time::SystemTime::now()
+            .duration_since(::std::time::UNIX_EPOCH)
+            .map(|since| since.as_nanos())
+            .unwrap_or_default()
+    })
 }
 
 impl AutoScalingState {
@@ -2255,7 +2303,7 @@ impl AutoScalingState {
     /// Mint the next activity id.
     pub fn mint_activity_id(&mut self) -> String {
         self.next_activity_seq += 1;
-        uuid_shaped(self.next_activity_seq)
+        uuid_shaped(ACTIVITY_ID_KIND, self.next_activity_seq)
     }
 
     /// Mint an opaque resource id: the segment an Auto Scaling ARN carries, and the
@@ -2263,7 +2311,7 @@ impl AutoScalingState {
     /// this service are ever minted the same id.
     pub fn mint_resource_id(&mut self) -> String {
         self.next_resource_seq += 1;
-        uuid_shaped(self.next_resource_seq)
+        uuid_shaped(RESOURCE_ID_KIND, self.next_resource_seq)
     }
 
     /// Remove every scaling policy of `group_name` and answer them, so the caller can
@@ -3763,6 +3811,28 @@ pub fn is_valid_health_check_type(health_check_type: &str) -> bool {
             .all(|part| HEALTH_CHECK_TYPES.contains(&part))
 }
 
+/// Whether `health_check_type` names [`DEFAULT_HEALTH_CHECK_TYPE`] BESIDE another type.
+///
+/// The Amazon EC2 health check is the one every group runs and "cannot be disabled", so it is
+/// the default rather than one of the additional checks a group is configured with: a list that
+/// names it beside another check states the default twice, and the service refuses it rather
+/// than storing a list of its own making.
+pub fn names_the_default_health_check_beside_another(health_check_type: &str) -> bool {
+    let named: Vec<&str> = health_check_type.split(',').collect();
+    named.len() > 1 && named.contains(&DEFAULT_HEALTH_CHECK_TYPE)
+}
+
+/// What the service answers a `HealthCheckType` that names the default check beside another.
+///
+/// Fixed text with no variable part: it states what is not supported and the change the caller
+/// has to make, naming the member it has to make it on.
+pub fn default_health_check_beside_another_message() -> String {
+    format!(
+        "Specifying {DEFAULT_HEALTH_CHECK_TYPE} in addition to other health check types is not \
+         supported. Remove {DEFAULT_HEALTH_CHECK_TYPE} from HealthCheckType and try again."
+    )
+}
+
 /// The policies a `TerminationPolicies` entry may name, from the model's own
 /// documentation for `CreateAutoScalingGroup$TerminationPolicies`: "Valid values:
 /// Default | AllocationStrategy | ClosestToNextInstanceHour | NewestInstance |
@@ -4798,6 +4868,54 @@ mod tests {
                 "case {case:?}: expected the stated instant to read back as {expected_back:?}, \
                  got {read_back:?}"
             );
+        }
+    }
+
+    /// RULE: the opaque id this service mints for a resource is a GENERATED identifier — written
+    /// in the 8-4-4-4-12 form, one per resource, and the same one every time that resource's own
+    /// kind and sequence value are rendered.
+    #[test]
+    fn a_minted_resource_id_is_a_generated_identifier() {
+        // The rows differ along the kind the id is minted under and the sequence value rendered:
+        // the first resource of a store, the next one, a value far along the sequence, and the
+        // widest one the counter can reach — under each of the two kinds, which are counted by
+        // sequences of their own.
+        let rows: [(&str, u64); 4] = [
+            ("the first of a store", 1),
+            ("the one after it", 2),
+            ("one far along the sequence", 4_242),
+            ("the widest sequence value", u64::MAX),
+        ];
+        let mut minted: Vec<String> = Vec::new();
+        for kind in [super::ACTIVITY_ID_KIND, super::RESOURCE_ID_KIND] {
+            for (row, seq) in rows {
+                let case = format!("{row} of kind {kind}");
+                let id = super::uuid_shaped(kind, seq);
+                let groups: Vec<usize> = id.split('-').map(str::len).collect();
+                assert_eq!(
+                    groups,
+                    vec![8, 4, 4, 4, 12],
+                    "case {case:?}: expected the 8-4-4-4-12 form, got {id:?}"
+                );
+                assert!(
+                    id.chars().all(|digit| digit == '-'
+                        || (digit.is_ascii_hexdigit() && !digit.is_ascii_uppercase())),
+                    "case {case:?}: expected lowercase hexadecimal digits alone, got {id:?}"
+                );
+                // The id a resource carries does not change between two renderings of its own
+                // kind and sequence value: it identifies that resource for as long as it exists.
+                assert_eq!(
+                    super::uuid_shaped(kind, seq),
+                    id,
+                    "case {case:?}: the same kind and sequence value must render the same id"
+                );
+                assert!(
+                    !minted.contains(&id),
+                    "case {case:?}: two resources must not be minted the same id, got {id:?} \
+                     among {minted:?}"
+                );
+                minted.push(id);
+            }
         }
     }
 }

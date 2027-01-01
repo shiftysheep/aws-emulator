@@ -387,6 +387,11 @@ pub struct BatchPlan {
     /// The submission's `Settings`, which every document of the job is
     /// translated with.
     pub settings: Option<TranslationSettings>,
+    /// The key `OutputDataConfig$EncryptionKey` named, as the submission spelled
+    /// it: every object this job writes is sealed under it
+    /// ([`super::customer_key::sealed_under`]), and `None` for a submission that
+    /// named none.
+    pub output_encryption_key: Option<String>,
 }
 
 /// What a job's data plane did: the documents it read, how many of them it
@@ -669,14 +674,22 @@ pub async fn run_batch(
                                 }
                                 output_budget =
                                     output_budget.saturating_sub(translated.len());
-                                client
+                                let write = client
                                     .put_object()
                                     .bucket(&plan.output.bucket)
                                     .key(&key)
                                     .content_type(CONTENT_TYPE_PLAIN)
                                     .body(::aws_sdk_s3::primitives::ByteStream::from(
                                         translated.into_bytes(),
-                                    ))
+                                    ));
+                                // The job's output location may name a customer
+                                // managed key, and then every object written
+                                // under it is sealed with that key rather than
+                                // with the store's own default encryption.
+                                super::customer_key::sealed_under(
+                                    write,
+                                    plan.output_encryption_key.as_deref(),
+                                )
                                     .send()
                                     .await
                                     .map_err(|error| {

@@ -507,6 +507,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
         if !responses.contains_key(USERNAME) {
             return Err(missing_parameter(USERNAME));
         }
+        // A `ChallengeName` this API never leaves outstanding is refused for the
+        // challenge TYPE it named ([`CHALLENGE_TYPE_NOT_SUPPORTED_MESSAGE`]): decided on
+        // the REQUEST, ahead of the stored session, because which challenges an
+        // administrator is served is a fact about this API rather than about the sign-in
+        // the session belongs to.
+        if input.challenge_name == crate::state::PASSWORD_CHALLENGE {
+            return Err(invalid_parameter(
+                CHALLENGE_TYPE_NOT_SUPPORTED_MESSAGE.to_string(),
+            ));
+        }
 
         // The response is checked against the stored session, and everything it leaves
         // behind is written, under ONE lock which this block RELEASES before the pool's own
@@ -1108,6 +1118,198 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
                     device_key: Some(authenticated.device_key),
                 };
             }
+            // The challenges of CHOICE-BASED sign-in: the `SELECT_CHALLENGE` entry
+            // point, whose response names the factor it is answering for in its
+            // `ANSWER`, and the two challenges that present the stored password.
+            // What answers each of them, and what that answer proves, is the one
+            // rule both response operations ask
+            // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::answer_choice_challenge`]).
+            if matches!(
+                session.challenge_name.as_str(),
+                crate::state::SELECT_CHALLENGE
+                    | crate::state::PASSWORD_CHALLENGE
+                    | crate::state::PASSWORD_SRP_CHALLENGE
+                    | crate::state::WEB_AUTHN_CHALLENGE
+            ) {
+                // The user the session names may have been disabled, reset or deleted
+                // since the challenge was started, so the sign-in is refused on the
+                // stored user's own state just as the one that started it was.
+                let username = usable_session_user(guard, &session)?;
+                let answered = match guard.answer_choice_challenge(&session, &responses, now) {
+                    Ok(answered) => answered,
+                    Err(refusal) => {
+                        // A factor the response NAMED and did not satisfy ends the
+                        // attempt the session carried, by the one rule that decides it
+                        // ([`crate::state::ChoiceRefusal::spends_the_session`]), so the
+                        // sign-in is started again rather than continued on this value.
+                        if refusal.spends_the_session() {
+                            guard.end_session(&session_token);
+                        }
+                        return Err(choice_refused(refusal));
+                    }
+                };
+                let validity = guard
+                    .pool(&input.user_pool_id)
+                    .and_then(|pool| pool.clients.get(&input.client_id))
+                    .map_or(session.expires_at, |client| {
+                        now + client.auth_session_validity()
+                    });
+                // The session a further challenge is outstanding on, built once: every
+                // leg below serves the same user of the same app client, inside the
+                // window that client gives a challenge of its sign-ins.
+                let next_challenge = |challenge_name: String,
+                                      code: Option<crate::state::VerificationCode>,
+                                      web_authn_challenge: Option<String>| {
+                    crate::state::AuthSession {
+                        user_pool_id: input.user_pool_id.clone(),
+                        client_id: input.client_id.clone(),
+                        username: username.clone(),
+                        challenge_name,
+                        expires_at: validity,
+                        // Outstanding: this session has answered nothing yet.
+                        spent: false,
+                        code,
+                        // A response to one of the sign-in's challenges is what handed
+                        // it out.
+                        issued_by: crate::state::SessionIssuer::SignIn,
+                        web_authn_challenge,
+                    }
+                };
+                match answered {
+                    // The first factor the challenge presented is proved, so what
+                    // stands between this sign-in and its tokens is what every other
+                    // proved first factor leaves outstanding.
+                    crate::state::AnsweredChoice::FirstFactorProved(owed) => match owed {
+                        // The pool requires a second factor it offers no method for, so
+                        // no challenge would complete this sign-in.
+                        crate::state::PasswordVerified::Unsatisfiable => {
+                            return Err(mfa_required_without_method());
+                        }
+                        crate::state::PasswordVerified::Complete => {
+                            // The challenge is answered, so the session is spent.
+                            guard.end_session(&session_token);
+                            break 'answered Answered::Completed {
+                                username,
+                                // "Called after user authentication flows have
+                                // completed" is this generation's own documented
+                                // trigger source.
+                                generation:
+                                    crate::state::lambda_triggers::TokenGeneration::Authentication,
+                                // The factor was presented by the user, not by a device.
+                                device_key: None,
+                            };
+                        }
+                        crate::state::PasswordVerified::Challenge {
+                            challenge_name,
+                            challenge_parameters,
+                            code,
+                        } => {
+                            let delivered = code
+                                .as_ref()
+                                .map(|code| (code.code.clone(), code.attribute.clone()));
+                            let next = guard.start_session(
+                                now,
+                                next_challenge(challenge_name.clone(), code, None),
+                            );
+                            guard.end_session(&session_token);
+                            break 'answered Answered::Next {
+                                output: Box::new(AdminRespondToAuthChallengeOutput {
+                                    challenge_name: Some(challenge_name),
+                                    session: Some(next),
+                                    challenge_parameters: Some(challenge_parameters),
+                                    authentication_result: None,
+                                    available_challenges: None,
+                                }),
+                                delivered: delivered
+                                    .map(|(code, attribute)| (username, code, attribute)),
+                            };
+                        }
+                    },
+                    // The secure-remote-password exchange is served, so the
+                    // `PASSWORD_VERIFIER` challenge that asks for the claim is what this
+                    // answer is served, on the session minted for it.
+                    crate::state::AnsweredChoice::PasswordVerifier {
+                        challenge_parameters,
+                    } => {
+                        let next = guard.start_session(
+                            now,
+                            next_challenge(
+                                crate::state::PASSWORD_VERIFIER_CHALLENGE.to_string(),
+                                None,
+                                None,
+                            ),
+                        );
+                        guard.end_session(&session_token);
+                        break 'answered Answered::Next {
+                            output: Box::new(AdminRespondToAuthChallengeOutput {
+                                challenge_name: Some(
+                                    crate::state::PASSWORD_VERIFIER_CHALLENGE.to_string(),
+                                ),
+                                session: Some(next),
+                                challenge_parameters: Some(challenge_parameters),
+                                authentication_result: None,
+                                available_challenges: None,
+                            }),
+                            delivered: None,
+                        };
+                    }
+                    // A one-time password was DELIVERED, so the challenge that asks for
+                    // it back is outstanding on a session of its own, carrying the code
+                    // it is answered with.
+                    crate::state::AnsweredChoice::Delivered {
+                        challenge_name,
+                        challenge_parameters,
+                        code,
+                    } => {
+                        let delivered = (code.code.clone(), code.attribute.clone());
+                        let next = guard.start_session(
+                            now,
+                            next_challenge(challenge_name.clone(), Some(code), None),
+                        );
+                        guard.end_session(&session_token);
+                        break 'answered Answered::Next {
+                            output: Box::new(AdminRespondToAuthChallengeOutput {
+                                challenge_name: Some(challenge_name),
+                                session: Some(next),
+                                challenge_parameters: Some(challenge_parameters),
+                                authentication_result: None,
+                                available_challenges: None,
+                            }),
+                            delivered: Some((username, delivered.0, delivered.1)),
+                        };
+                    }
+                    // The passkey factor was SELECTED without an assertion: the caller
+                    // cannot collect one before it holds the credential request options,
+                    // so the `WEB_AUTHN` challenge carrying them is what this answer is
+                    // served, on a session of its own.
+                    crate::state::AnsweredChoice::WebAuthnChallenge {
+                        challenge,
+                        challenge_parameters,
+                    } => {
+                        let next = guard.start_session(
+                            now,
+                            next_challenge(
+                                crate::state::WEB_AUTHN_CHALLENGE.to_string(),
+                                None,
+                                Some(challenge),
+                            ),
+                        );
+                        guard.end_session(&session_token);
+                        break 'answered Answered::Next {
+                            output: Box::new(AdminRespondToAuthChallengeOutput {
+                                challenge_name: Some(
+                                    crate::state::WEB_AUTHN_CHALLENGE.to_string(),
+                                ),
+                                session: Some(next),
+                                challenge_parameters: Some(challenge_parameters),
+                                authentication_result: None,
+                                available_challenges: None,
+                            }),
+                            delivered: None,
+                        };
+                    }
+                }
+            }
             if session.challenge_name != NEW_PASSWORD_REQUIRED {
                 // No other challenge is started with a session yet, so no stored
                 // state could decide whether a response to it is right.
@@ -1126,6 +1328,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
             let username = crate::state::answer_new_password_challenge(
                 guard,
                 &input.user_pool_id,
+                &input.client_id,
                 &session.username,
                 &responses,
                 now,
@@ -1279,6 +1482,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
             // Driven above, so no leg of a custom challenge is outstanding here.
             Answered::Custom { .. } => return Err(internal_error()),
             Answered::Next { output, delivered } => {
+                // The sign-in moved on: where this response handed the next challenge a
+                // session of its OWN, the value it arrived on is superseded rather than
+                // spent by a completed sign-in, and a caller presenting it again is told
+                // which of the two it is
+                // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::supersede_session`]).
+                // A response that hands out NO session, or the SAME one, supersedes
+                // nothing: the sign-in is still waiting on the value it already minted —
+                // the challenge continues in its own `ChallengeParameters` or on that
+                // very session.
+                if let (Some(presented), Some(next)) =
+                    (input.session.as_deref(), output.session.as_deref())
+                {
+                    if next != presented {
+                        state.lock().supersede_session(presented);
+                    }
+                }
                 // Whatever this pool's `LambdaConfig` puts over the message the one-time
                 // password of the challenge this answer STARTED travels in is fired here,
                 // as the sign-in does for the challenge it starts itself: a custom sender
@@ -1483,6 +1702,66 @@ fn usable_user(
 /// (`ChallengeNameType` in this service's model).
 const NEW_PASSWORD_REQUIRED: &str = "NEW_PASSWORD_REQUIRED";
 
+/// How this operation reports a response to a challenge of the CHOICE-BASED sign-in
+/// that does not answer it ([`crate::state::ChoiceRefusal`]): the modelled error each
+/// refusal amounts to, carrying the one sentence that refusal words — the same
+/// mapping the client-side response operation makes, so the two cannot word one
+/// refusal differently.
+fn choice_refused(refusal: crate::state::ChoiceRefusal) -> AdminRespondToAuthChallengeError {
+    match refusal {
+        crate::state::ChoiceRefusal::MissingResponse(entry) => missing_parameter(entry),
+        crate::state::ChoiceRefusal::IncorrectCredentials => {
+            not_authorized(crate::state::INCORRECT_CREDENTIALS_MESSAGE)
+        }
+        crate::state::ChoiceRefusal::CredentialNotProved => {
+            not_authorized(crate::state::INVALID_CREDENTIAL_MESSAGE)
+        }
+        crate::state::ChoiceRefusal::ChallengeDoesNotMatch => {
+            invalid_parameter(crate::state::CHALLENGE_DOES_NOT_MATCH_MESSAGE.to_string())
+        }
+        crate::state::ChoiceRefusal::NotAnAvailableChallenge => {
+            invalid_parameter(crate::state::SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE.to_string())
+        }
+        crate::state::ChoiceRefusal::NotASelectableChallenge => {
+            invalid_parameter(crate::state::selected_challenge_unsupported_message())
+        }
+        crate::state::ChoiceRefusal::FlowNotEnabled(challenge) => {
+            invalid_parameter(crate::state::challenge_flow_not_enabled_message(&challenge))
+        }
+        crate::state::ChoiceRefusal::PasswordAttemptsExceeded => {
+            not_authorized(crate::state::PASSWORD_ATTEMPTS_EXCEEDED_MESSAGE)
+        }
+        crate::state::ChoiceRefusal::InvalidPublicValue => {
+            invalid_parameter(crate::state::INVALID_SRP_A_MESSAGE.to_string())
+        }
+        crate::state::ChoiceRefusal::NoVerifiedDestination {
+            challenge_name,
+            attribute,
+        } => invalid_parameter(crate::state::no_verified_destination_message(
+            challenge_name,
+            attribute,
+        )),
+        crate::state::ChoiceRefusal::Unserved(challenge) => {
+            crate::scaffolded::Scaffolded::not_implemented(&format!(
+                "AdminRespondToAuthChallenge with ChallengeName={challenge}"
+            ))
+        }
+    }
+}
+
+/// The `ChallengeName` values this operation does not answer at all, and the
+/// sentence a request naming one is refused with.
+///
+/// `PASSWORD` is a FACTOR of the choice-based sign-in rather than a challenge an
+/// administrator is served: its credential "travels in the same request that names
+/// it" — "complete authentication in the `SELECT_CHALLENGE` response for `PASSWORD`,
+/// `PASSWORD_SRP`, and `WEB_AUTHN`" (`ChallengeResponses` in this service's model) —
+/// so this API never leaves a challenge of that name outstanding and a response
+/// naming one answers nothing. It is refused for the challenge TYPE it named, before
+/// the session it presents is judged, and the sentence is fixed text naming neither
+/// the challenge nor the session.
+const CHALLENGE_TYPE_NOT_SUPPORTED_MESSAGE: &str = "Challenge type not supported.";
+
 /// The `ChallengeResponses` entry naming the device a response comes from:
 /// "include a `DEVICE_KEY` for device authentication" (this service's model).
 const DEVICE_KEY: &str = "DEVICE_KEY";
@@ -1513,6 +1792,7 @@ fn challenge_refused(
         | crate::state::NewPasswordChallengeRefusal::UsernameMissing
         | crate::state::NewPasswordChallengeRefusal::PasswordTooLong
         | crate::state::NewPasswordChallengeRefusal::UnknownAttribute(_)
+        | crate::state::NewPasswordChallengeRefusal::AttributeNotWritableByClient(_)
         | crate::state::NewPasswordChallengeRefusal::AttributeOutsideDeclaredBound(_)
         | crate::state::NewPasswordChallengeRefusal::RequiredAttributeUnset(_) => {
             invalid_parameter(message)
@@ -1744,10 +2024,20 @@ fn challenge_session_refused(
     match refusal {
         Refusal::NeverIssued => invalid_session(),
         Refusal::BoundElsewhere | Refusal::UserCannotSignIn => session_not_for_this_request(),
+        Refusal::UserOfAnotherPool => user_not_found(),
+        Refusal::AnotherClientsAuthState => invalid_challenge_state(),
         Refusal::AuthStateUnresolvable => invalid_challenge_state(),
         Refusal::AlreadyAnswered => session_already_used(),
+        Refusal::Superseded => session_superseded(),
         Refusal::Expired => expired_session(),
     }
+}
+
+/// The refusal for a `Session` whose sign-in continued on a session of its own, so
+/// the value presented is a stale leg of a chain that has moved on
+/// ([`crate::state::SESSION_SUPERSEDED_MESSAGE`]).
+fn session_superseded() -> AdminRespondToAuthChallengeError {
+    not_authorized(crate::state::SESSION_SUPERSEDED_MESSAGE)
 }
 
 /// The refusal for a `Session` whose validity window has closed.

@@ -893,6 +893,13 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         {
             crate::state::provisioner::transcribe_resources::TRANSCRIBE_ARN_ATTRIBUTE
         }
+        // Amazon Comprehend's custom document classifier is identified by the `Arn` its own type
+        // publishes — the `DocumentClassifierArn` that service's read, delete, resource-policy
+        // and tagging calls each take for one; the classifier's own name is only what it is
+        // called, and the ARN is built around it.
+        crate::state::provisioner::comprehend_document_classifier::COMPREHEND_DOCUMENT_CLASSIFIER => {
+            crate::state::provisioner::comprehend_document_classifier::CLASSIFIER_ARN_ATTRIBUTE
+        }
         // The types whose own service assigns an opaque id: an experiment template, a
         // GuardDuty detector and IP set, a hosted zone, a health check, a KMS key, an
         // Amazon MQ broker and either kind of Amazon MSK cluster.

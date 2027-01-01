@@ -116,16 +116,23 @@ fn cbor_body<I: SerializableStruct>(schema: &Schema, input: &I) -> Vec<u8> {
 /// The emulator under test: this service on its own shared engine.
 pub(crate) struct Assurance {
     router: MultiServiceRouter,
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Assurance {
     pub(crate) fn new() -> Self {
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
-        router.register_service(EmulatedService::new(Arc::new(
-            engine::InMemoryEngine::new(),
-        )));
-        Self { router }
+        let engine = Arc::new(engine::InMemoryEngine::new());
+        router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        Self { router, engine }
+    }
+
+    /// The engine this emulator is mounted on, which is also where its CLOCK lives: a suite
+    /// about a transition the clock owes stops that clock and advances it by the span, rather
+    /// than waiting for the span to pass.
+    pub(crate) fn engine(&self) -> &engine::InMemoryEngine {
+        &self.engine
     }
 
     /// Dispatch one `rpcv2Cbor` request for `operation`, with `input` serialized against

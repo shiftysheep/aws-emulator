@@ -395,9 +395,23 @@ pub struct BeaconingConfiguration {
     pub client_side: Option<ClientSideBeaconingConfiguration>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.mediatailor#ClientSideBeaconingConfiguration")]
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.mediatailor#ClientSideBeaconingConfiguration",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ClientSideBeaconingConfiguration {
+    /// Which beacons MediaTailor includes in the ad tracking response.
+    ///
+    /// The value set is the LIVE service's, which the published model snapshot
+    /// is short of: the snapshot declares two values where the service admits
+    /// three (`DISABLED`, `INSIGHTS` and the proxying mode), and the recorded
+    /// refusal of a value outside the set names all three. The snapshot is kept
+    /// exactly as shipped, so this structure is declared from the crate's own
+    /// overlay model instead (see `smithy-model/LOCAL-ADDITIONS.md`), which
+    /// restates the member against the set the service accepts — so a request
+    /// carrying the third value is stored rather than refused, and a refusal
+    /// advertises the values a caller can retry with.
     pub reporting_mode: String,
     pub additional_event_types: Option<Vec<String>>,
 }
@@ -563,7 +577,12 @@ pub const CHANNEL_STATE_VALUES: &[&str] = &["RUNNING", "STOPPED"];
 
 
 /// The values `ClientSideBeaconingMode` accepts on the wire.
-pub const CLIENT_SIDE_BEACONING_MODE_VALUES: &[&str] = &["DISABLED", "INSIGHTS"];
+///
+/// Three of them, which is the LIVE service's set: the published model snapshot
+/// declares two, and the crate's overlay model restates the member against the
+/// set the service accepts (see [`ClientSideBeaconingConfiguration`] and
+/// `smithy-model/LOCAL-ADDITIONS.md`).
+pub const CLIENT_SIDE_BEACONING_MODE_VALUES: &[&str] = &["DISABLED", "INSIGHTS", "PROXY"];
 
 
 /// The values `CompressionMethod` accepts on the wire.

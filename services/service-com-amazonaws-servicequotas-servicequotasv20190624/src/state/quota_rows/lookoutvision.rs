@@ -57,6 +57,17 @@ fn api_requests_per_second_description(requests: &str) -> String {
     )
 }
 
+/// The sentence this service publishes for the rate of the rest of its API: the requests a
+/// caller may make PER API, per second, in the account's current Region.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which states this sentence
+/// under that row's code. It is NOT the anomaly-detection row's sentence
+/// ([`api_requests_per_second_description`]): this one scopes the rate PER API and brackets the
+/// operation it leaves out, so each rate row carries the sentence its own code states.
+const API_REQUESTS_EXCLUDING_DETECT_ANOMALIES: &str =
+    "The maximum number of API requests (excluding DetectAnomalies) that you can make, per \
+     API, per second, in this AWS account, in the current AWS Region.";
+
 /// Amazon Lookout for Vision's published default-quota catalog.
 ///
 /// SOURCE: the recorded default-quota listing of the `lookoutvision` service code, which
@@ -64,7 +75,11 @@ fn api_requests_per_second_description(requests: &str) -> String {
 /// limit, its adjustability, the window a rate row is published over and the sentence
 /// published under it.
 ///
-/// Every row is published under the `L-` code AWS mints for it. The rest of that listing's
+/// Every row is published under the `L-` code AWS mints for it. That listing also states the
+/// sentence published under `L-6C6DBBAE` — which scopes that rate PER API as well as per
+/// second — and the quotas published under `L-2489F742` (the CONCURRENT TRAINING JOBS of the
+/// account, two), `L-65CC6428` (the maximum image dimension of a training or test image, 4096
+/// pixels) and `L-DAB2DC95` (the minimum image dimension, 64). The rest of that listing's
 /// codes name no quota whose published name and limit are among the data available here, so
 /// they are left to the default-quota-set gap rather than bound to a fact guessed at here
 /// (see the module header of [`super`]).
@@ -90,9 +105,7 @@ pub(in crate::state) fn lookoutvision_quotas() -> Vec<QuotaRow> {
         )
         .code("L-6C6DBBAE")
         .period(1, "SECOND")
-        .describe(&api_requests_per_second_description(
-            "API requests, excluding DetectAnomalies,",
-        )),
+        .describe(API_REQUESTS_EXCLUDING_DETECT_ANOMALIES),
         // The models and the model-packaging jobs that may run AT ONCE, which AWS publishes as
         // adjustable, and the two DATASET-size planes, which it publishes as hard limits: the
         // images a test dataset and a trial-detection dataset may hold, the validation
@@ -124,5 +137,28 @@ pub(in crate::state) fn lookoutvision_quotas() -> Vec<QuotaRow> {
         quota("Maximum number of models per project", 100.0)
             .code("L-1B1011CA")
             .describe(&product_plane_description("models per project")),
+        // The TRAINING plane of the account and the two IMAGE DIMENSION bounds a training or
+        // test image is accepted against, which the recorded listing publishes under these
+        // codes at the figures it states for them — the upper bound in pixels, the lower bound
+        // beside it, both as ceilings that cannot be lifted, like the dataset-size planes above.
+        // The concurrency row carries this service's concurrently-running wording
+        // with the plane its own name states; the sentence published under each dimension row
+        // is not among the data available here and no class of this service words a measured
+        // bound, so those two rows publish none rather than a sentence worded in this file.
+        quota("Maximum number of concurrent training jobs", 2.0)
+            .code("L-2489F742")
+            .describe(&concurrently_running_description("training jobs")),
+        quota(
+            "Maximum image dimension for a training or test image (in pixels)",
+            4096.0,
+        )
+        .code("L-65CC6428")
+        .fixed(),
+        quota(
+            "Minimum image dimension (in pixels) for a training or test image",
+            64.0,
+        )
+        .code("L-DAB2DC95")
+        .fixed(),
     ]
 }

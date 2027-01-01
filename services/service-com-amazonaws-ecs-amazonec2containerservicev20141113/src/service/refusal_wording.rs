@@ -198,10 +198,21 @@ const INVALID_DEPLOYMENT_STRATEGY_MESSAGE: &str = "Invalid deployment configurat
 const MANAGED_INSTANCES_PROFILE_REQUIRED_MESSAGE: &str =
     "Managed Instances capacity provider must specify an instance profile.";
 
-/// The member a managed-instances launch template states the identity its instances run as in,
-/// as the API publishes its name — which is what the refusal of a value that names no instance
-/// profile carries ([`crate::state::invalid_parameter_member_message`]).
-const MANAGED_INSTANCES_PROFILE_MEMBER: &str = "ec2InstanceProfileArn";
+/// `ClientException$message` for a launch template whose `ec2InstanceProfileArn` STATES a value
+/// that is no instance profile — the role a caller mistypes for the profile that holds it, or
+/// any other IAM resource.
+///
+/// `InstanceLaunchTemplate$ec2InstanceProfileArn` is "the Amazon Resource Name (ARN) of the
+/// instance profile that Amazon ECS applies to Amazon ECS Managed Instances", and an Amazon EC2
+/// instance runs as an instance PROFILE and never as a role directly. RECORDED: Amazon ECS
+/// refuses that as a request it will not serve at all (`ClientException`) rather than as one bad
+/// parameter, and the WHOLE sentence is fixed text — the form it prints is the SHAPE an instance
+/// profile ARN has, a placeholder printed verbatim rather than anything of the caller's own
+/// value, so a client matches one sentence whichever wrong resource the value named.
+const MANAGED_INSTANCES_PROFILE_INVALID_MESSAGE: &str =
+    "The specified instance profile role arn is invalid. Expected: \
+     arn:partition:iam::account-id:instance-profile/profile-name. Specify a valid role arn and \
+     try again.";
 
 /// `InvalidParameterException$message` for a Managed Instances provider stating no
 /// infrastructure role.
@@ -436,14 +447,16 @@ fn managed_instances_provider_refusal(
     }
     // A member that STATES a value which is no instance profile is a different condition from
     // one that states none: an Amazon EC2 instance runs as an instance PROFILE and as nothing
-    // else, so a value naming another IAM resource is the bad PARAMETER it is, reported under
-    // the member's own name ([`crate::state::managed_instances_profile_arn_violation`]).
+    // else, so a value naming another IAM resource is refused with the sentence Amazon ECS
+    // publishes for that mix-up, which prints the form a profile ARN has
+    // ([`MANAGED_INSTANCES_PROFILE_INVALID_MESSAGE`],
+    // [`crate::state::managed_instances_profile_arn_violation`]).
     if instance_profile
         .as_deref()
         .is_some_and(|arn| crate::state::managed_instances_profile_arn_violation(Some(arn)))
     {
-        return Some(WordedRefusal::invalid_parameter(
-            crate::state::invalid_parameter_member_message(MANAGED_INSTANCES_PROFILE_MEMBER),
+        return Some(WordedRefusal::client(
+            MANAGED_INSTANCES_PROFILE_INVALID_MESSAGE,
         ));
     }
     None

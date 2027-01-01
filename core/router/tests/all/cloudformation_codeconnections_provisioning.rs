@@ -568,7 +568,7 @@ async fn a_declared_connection_and_host_round_trip_and_are_deleted_with_the_stac
         );
         assert_eq!(
             error_message(&answered),
-            "No connection exists with the ARN",
+            format!("Connection with ARN {connection_arn} was not found"),
             "case {:?}: expected the sentence that service answers for an absent connection, got \
              {answered}",
             row.case
@@ -1141,6 +1141,9 @@ async fn a_declared_legacy_connection_round_trips_and_is_deleted_with_the_stack(
             );
             assert_eq!(
                 error_message(&answered),
+                // The legacy endpoint's absence sentence is fixed text naming no ARN
+                // (`service-com-amazonaws-codestarconnections-…/src/state.rs`'s
+                // `CONNECTION_NOT_FOUND_MESSAGE`), unlike the current endpoint's above.
                 "No connection exists with the ARN",
                 "case {:?}: expected the sentence that endpoint answers for an absent \
                  connection, got {answered}",

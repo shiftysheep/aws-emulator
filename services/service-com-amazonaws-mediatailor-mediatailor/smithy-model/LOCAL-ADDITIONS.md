@@ -43,6 +43,24 @@ Only the shapes those two member lists target, and only as much of each as codeg
 structures as bare structures — their own Rust types are generated from the snapshot, and
 a nested structure serializes through that type's own declaration.
 
+## A client-side beaconing session reports in one of THREE modes
+
+- **What AWS does**: the recorded refusal of a `BeaconingConfiguration.ClientSide.ReportingMode`
+  outside the accepted set names three values — the two the snapshot declares and a proxying
+  mode — so the live service admits a value the snapshot does not enumerate, and a write
+  carrying it is accepted rather than refused.
+- **Where it is declared**: `src/ops/types/shared_types.rs` declares
+  `ClientSideBeaconingConfiguration` from `local-additions.json`, which restates both of its
+  members against their snapshot targets — the `@required` marking and the
+  `AdditionalEventTypes` element set are the snapshot's own — with the reporting mode pointing
+  at an overlay `ClientSideBeaconingMode` carrying the three values in the order the refusal
+  lists them. A nested structure is validated and serialized through its own declaration, so
+  the member list of `BeaconingConfiguration` stays the snapshot's.
+- **Why the value is not invented**: nothing is added that the recorded refusal does not name;
+  the overlay enumerates exactly the set that refusal advertises. If the snapshot is ever
+  refreshed with the third value, the local declaration should give way to it: drop the
+  `model = …` argument and the four overlay shapes it reaches.
+
 `tests/all/playback_configuration.rs` pins the round trip over a table of writes (both
 sides named, one side named, neither) and that a read otherwise reports exactly what the
 write stored; `tests/all/playback_configuration_logging.rs` pins that the list item is the

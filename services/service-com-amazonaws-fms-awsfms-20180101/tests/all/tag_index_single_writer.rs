@@ -1,27 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for the ONE rule the ARN-keyed tag index follows, driven
-//! through every operation that maintains it.
+//! End-to-end tests for the ONE rule a Firewall Manager resource's tags follow,
+//! driven through every operation that writes or removes them.
 //!
-//! The rule, in one sentence: the entry the store holds under a resource's ARN
-//! is exactly the tag set that resource's own record carries, and there is no
-//! entry at all once no stored resource carries that ARN — so the index and the
-//! authoritative record can never disagree, whichever operation last wrote or
-//! removed the resource.
+//! The rule, in one sentence: a resource's tags live on that resource's own
+//! stored record and nowhere else, so every tag read answers from the record the
+//! last write left and the tags of a resource cannot outlive it.
 //!
 //! Every taggable kind is created and updated through its own writer
 //! (`PutPolicy`, `PutResourceSet`, `PutProtocolsList`, `PutAppsList` — the four
 //! operations whose input carries a `TagList`) and removed through its own
 //! deleter (`DeletePolicy`, `DeleteResourceSet`, `DeleteProtocolsList`,
-//! `DeleteAppsList`), so each writer and each deleter is exercised here. The
-//! index is read both off the wire (`ListTagsForResource`) and out of the store,
-//! because an index that disagreed with the record would still answer the wire
-//! correctly — the reader goes to the record — and only the store shows it.
+//! `DeleteAppsList`), so each writer and each deleter is exercised here. What
+//! each one left is read both off the wire (`ListTagsForResource`) and out of the
+//! store, so the test states where the reported tags came FROM and not only that
+//! they were reported.
 //!
 //! The table in [`rows`] is the class the rule ranges over: the rows differ in
 //! how many tags the create sends (none at all, an empty list, one, several), in
 //! whether the update GROWS, SHRINKS, empties or leaves the set alone (an absent
-//! `TagList` on an update is "unchanged", so the index must keep the set it had),
+//! `TagList` on an update is "unchanged", so the record must keep the set it had),
 //! and in key and value FORM up to the published `TagKey` / `TagValue` length
 //! bounds (`com.amazonaws.fms#Tag`, from `smithy_query(shape="Tag")`: `TagKey`
 //! 1..128, `TagValue` 0..256). Every assertion is made on every (writer, row)
@@ -33,6 +31,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_fms_awsfms_20180101::ops::types::Tag;
+use service_com_amazonaws_fms_awsfms_20180101::state::TaggedResource;
 
 use crate::administrator_gated_operations::{associate_admin, with_store};
 use crate::policy_lifecycle::{call, emulator_with_engine};
@@ -188,6 +187,18 @@ impl Writer {
     }
 }
 
+/// The handle the store's tag writer takes for a resource of `kind` under `id`:
+/// a generic `ResourceArn` names a resource of SOME taggable kind, and the
+/// store's `TaggedResource` is the resolution of that.
+fn tagged(kind: Kind, id: &str) -> TaggedResource {
+    match kind {
+        Kind::Policy => TaggedResource::Policy(id.to_string()),
+        Kind::ResourceSet => TaggedResource::ResourceSet(id.to_string()),
+        Kind::ProtocolsList => TaggedResource::ProtocolsList(id.to_string()),
+        Kind::AppsList => TaggedResource::AppsList(id.to_string()),
+    }
+}
+
 /// `tags` as the sorted key:value pairs the assertions compare against: tags are
 /// a key:value MAP, so the comparison is order-insensitive.
 fn pairs(tags: &[Tag]) -> Vec<(String, String)> {
@@ -199,38 +210,30 @@ fn pairs(tags: &[Tag]) -> Vec<(String, String)> {
     pairs
 }
 
-/// What the store holds for `arn`: the AUTHORITATIVE copy (the tags on the
-/// resource's own record, resolved the way a tag reader resolves them) and the
-/// ARN-keyed INDEX entry, each `None` where the store holds nothing.
-type Held = (Option<Vec<(String, String)>>, Option<Vec<(String, String)>>);
+/// What the store holds for `arn`: the tags on the record of the resource that
+/// carries it, resolved the way a tag reader resolves them, or `None` where the
+/// store holds no such resource.
+type Held = Option<Vec<(String, String)>>;
 
 fn held(engine: &Arc<engine::InMemoryEngine>, arn: &str) -> Held {
     with_store(engine, |store| {
-        (
-            store.tags_for_arn(arn).map(|tags| pairs(&tags)),
-            store.tags_by_arn.get(arn).map(|tags| pairs(tags)),
-        )
+        store.tags_for_arn(arn).map(|tags| pairs(&tags))
     })
 }
 
-/// Assert that the index entry for `arn` equals the record's tags and that both
-/// equal `expected` — the whole rule, in the one place every case checks it.
-fn assert_index_mirrors_record(
+/// Assert that the tags the record for `arn` carries are exactly `expected` —
+/// the whole rule, in the one place every case checks it.
+fn assert_recorded_tags(
     engine: &Arc<engine::InMemoryEngine>,
     arn: &str,
     expected: &[(String, String)],
     case: &str,
 ) {
-    let (recorded, indexed) = held(engine, arn);
+    let recorded = held(engine, arn);
     assert_eq!(
         recorded.as_deref(),
         Some(expected),
         "case {case:?}: the resource's own record must carry {expected:?}, got {recorded:?}"
-    );
-    assert_eq!(
-        indexed, recorded,
-        "case {case:?}: the ARN-keyed index entry for {arn:?} must equal the record's tags \
-         {recorded:?}, got {indexed:?}"
     );
 }
 
@@ -268,7 +271,7 @@ fn rows() -> Vec<Row> {
             after_update: owned(&[("stage", "test"), ("team", "net"), ("owner", "ops")]),
         },
         Row {
-            // The SHRINK: the keys the update drops must leave the index too.
+            // The SHRINK: the keys the update drops must leave the record too.
             name: "several tags, then a smaller set with one key rewritten",
             created: Some(tag_list(&[("stage", "test"), ("team", "net"), ("owner", "ops")])),
             updated: Some(tag_list(&[("stage", "prod")])),
@@ -283,7 +286,7 @@ fn rows() -> Vec<Row> {
             after_update: Vec::new(),
         },
         Row {
-            // An absent TagList on an update leaves the set alone, so the index
+            // An absent TagList on an update leaves the set alone, so the record
             // has to still hold it afterwards.
             name: "one tag, then an update carrying no TagList at all",
             created: Some(tag_list(&[("only", "one")])),
@@ -314,20 +317,20 @@ async fn delete_resource(router: &MultiServiceRouter, kind: Kind, id: &str, case
     );
 }
 
-/// Every writer and every deleter leaves the ARN-keyed index equal to the
-/// resource's own record: the create's tag set, the update's tag set, and no
-/// entry at all once the resource is deleted.
+/// Every writer and every deleter leaves the resource's own record holding its
+/// tags and nothing else holding them: the create's tag set, the update's tag
+/// set, and no tags at all for that ARN once the resource is deleted.
 #[tokio::test]
-async fn every_writer_and_deleter_keeps_the_index_equal_to_the_record() {
+async fn every_writer_and_deleter_leaves_the_record_as_the_only_tag_copy() {
     for writer in writers() {
         for row in rows() {
             let case = format!("{} / {}", writer.operation, row.name);
             let (router, engine) = emulator_with_engine();
             associate_admin(&router).await;
 
-            // CREATE: the index holds what the create stored.
+            // CREATE: the record holds what the create stored.
             let created = writer
-                .put(&router, "indexed.resource", row.created.as_ref(), None, &case)
+                .put(&router, "tagged.resource", row.created.as_ref(), None, &case)
                 .await;
             assert_eq!(
                 created.arn,
@@ -349,14 +352,14 @@ async fn every_writer_and_deleter_keeps_the_index_equal_to_the_record() {
                 "case {case:?}: expected the created resource to report {:?}, got {reported:?}",
                 row.after_create
             );
-            assert_index_mirrors_record(&engine, &created.arn, &row.after_create, &case);
+            assert_recorded_tags(&engine, &created.arn, &row.after_create, &case);
 
             // UPDATE through the same writer: same resource, same ARN, and the
-            // index refreshed from the record the update wrote.
+            // record is what the update wrote.
             let updated = writer
                 .put(
                     &router,
-                    "indexed.resource",
+                    "tagged.resource",
                     row.updated.as_ref(),
                     Some(&created),
                     &case,
@@ -381,20 +384,15 @@ async fn every_writer_and_deleter_keeps_the_index_equal_to_the_record() {
                 "case {case:?}: expected the updated resource to report {:?}, got {reported:?}",
                 row.after_update
             );
-            assert_index_mirrors_record(&engine, &created.arn, &row.after_update, &case);
+            assert_recorded_tags(&engine, &created.arn, &row.after_update, &case);
 
-            // DELETE through this kind's own deleter: no record, so no entry —
-            // the tags do not outlive the resource.
+            // DELETE through this kind's own deleter: no record, so no tags —
+            // they do not outlive the resource.
             delete_resource(&router, writer.kind, &created.id, &case).await;
-            let (recorded, indexed) = held(&engine, &created.arn);
+            let recorded = held(&engine, &created.arn);
             assert_eq!(
                 recorded, None,
                 "case {case:?}: the deleted resource must hold no record, got {recorded:?}"
-            );
-            assert_eq!(
-                indexed, None,
-                "case {case:?}: the deleted resource's ARN must carry no index entry, got \
-                 {indexed:?}"
             );
             let (status, code, _) = list_tags(&router, &created.arn).await;
             assert_eq!(
@@ -408,21 +406,23 @@ async fn every_writer_and_deleter_keeps_the_index_equal_to_the_record() {
     }
 }
 
-/// The index is maintained FROM the record rather than accumulated: an entry
-/// that does not match the record is overwritten by the next write of that
-/// resource and dropped by its delete, whatever it held before.
+/// A tag read answers FROM the resource's own record: tags written straight onto
+/// the stored record — the one place this store keeps a resource's tags — are
+/// what `ListTagsForResource` reports for that resource's ARN, and the next write
+/// or delete of the resource acts on that same record.
 #[tokio::test]
-async fn a_write_or_delete_rebuilds_the_entry_from_the_record() {
-    let stale = vec![
+async fn a_tag_read_answers_from_the_resource_own_record() {
+    let planted = vec![
         Tag {
-            key: "stale".to_string(),
-            value: "entry".to_string(),
+            key: "planted".to_string(),
+            value: "on-the-record".to_string(),
         },
         Tag {
             key: "written".to_string(),
-            value: "by-nobody".to_string(),
+            value: String::new(),
         },
     ];
+    let planted_pairs = owned(&[("planted", "on-the-record"), ("written", "")]);
 
     for writer in writers() {
         for delete_instead_of_update in [false, true] {
@@ -440,42 +440,61 @@ async fn a_write_or_delete_rebuilds_the_entry_from_the_record() {
 
             let held_tags = tag_list(&[("stage", "test"), ("team", "net")]);
             let created = writer
-                .put(&router, "rebuilt.resource", Some(&held_tags), None, &case)
+                .put(&router, "recorded.resource", Some(&held_tags), None, &case)
                 .await;
 
-            // Nothing a caller can do puts a disagreeing entry in the index, so
-            // it is planted directly: what is asserted is that the next write or
-            // delete of the resource repairs it rather than merging into it.
+            // The tags are changed through the store's single tag writer, which
+            // writes them on the resource's own record and nowhere else: what is
+            // asserted is that this is what the wire then reports, so the read
+            // has no other copy it could be answering from.
             with_store(&engine, |store| {
-                store
-                    .tags_by_arn
-                    .insert(created.arn.clone(), stale.clone());
+                let written = store.set_tags(&tagged(writer.kind, &created.id), planted.clone());
+                assert!(
+                    written,
+                    "case {case:?}: the created resource must still be there to write tags to"
+                );
             });
+            let (status, code, reported) = list_tags(&router, &created.arn).await;
+            assert_eq!(
+                (status, code.as_str(), &reported),
+                (200, "", &planted_pairs),
+                "case {case:?}: expected the tags held on the record, got {status} / {code:?} / \
+                 {reported:?}"
+            );
 
             if delete_instead_of_update {
                 delete_resource(&router, writer.kind, &created.id, &case).await;
-                let (_, indexed) = held(&engine, &created.arn);
+                let recorded = held(&engine, &created.arn);
                 assert_eq!(
-                    indexed, None,
-                    "case {case:?}: the delete must drop the entry whatever it held, got \
-                     {indexed:?}"
+                    recorded, None,
+                    "case {case:?}: the delete must take the tags with the record, got \
+                     {recorded:?}"
+                );
+                let (status, code, _) = list_tags(&router, &created.arn).await;
+                assert_eq!(
+                    (status, code.as_str()),
+                    (400, "ResourceNotFoundException"),
+                    "case {case:?}: expected ListTagsForResource to answer 400 \
+                     ResourceNotFoundException after the delete, got {status} / {code:?}"
                 );
             } else {
                 let rewritten = tag_list(&[("stage", "prod")]);
                 writer
                     .put(
                         &router,
-                        "rebuilt.resource",
+                        "recorded.resource",
                         Some(&rewritten),
                         Some(&created),
                         &case,
                     )
                     .await;
-                assert_index_mirrors_record(
-                    &engine,
-                    &created.arn,
-                    &owned(&[("stage", "prod")]),
-                    &case,
+                assert_recorded_tags(&engine, &created.arn, &owned(&[("stage", "prod")]), &case);
+                let (_, _, reported) = list_tags(&router, &created.arn).await;
+                assert_eq!(
+                    reported,
+                    owned(&[("stage", "prod")]),
+                    "case {case:?}: the update's tag set is what the wire must report, got \
+                     {reported:?}"
                 );
             }
         }
@@ -490,11 +509,11 @@ struct Resource {
     tags: Vec<(String, String)>,
 }
 
-/// One emulator holding a resource of every kind: each ARN's entry is its own
-/// resource's tag set, and deleting one resource leaves every other entry in
-/// place.
+/// One emulator holding a resource of every kind: each ARN resolves to its own
+/// resource's tag set, and deleting one resource leaves every other resource's
+/// tags in place.
 #[tokio::test]
-async fn deleting_one_resource_leaves_the_other_kinds_entries_alone() {
+async fn deleting_one_resource_leaves_the_other_kinds_tags_alone() {
     let (router, engine) = emulator_with_engine();
     associate_admin(&router).await;
 
@@ -514,7 +533,7 @@ async fn deleting_one_resource_leaves_the_other_kinds_entries_alone() {
     }
 
     for resource in &resources {
-        assert_index_mirrors_record(
+        assert_recorded_tags(
             &engine,
             &resource.written.arn,
             &resource.tags,
@@ -522,7 +541,7 @@ async fn deleting_one_resource_leaves_the_other_kinds_entries_alone() {
         );
     }
 
-    // Delete the resource set, the one kind whose deleter maintains the index
+    // Delete the resource set, the one kind whose deleter removes the record
     // from its own handler rather than from the store module.
     let target = resources
         .iter()
@@ -540,14 +559,14 @@ async fn deleting_one_resource_leaves_the_other_kinds_entries_alone() {
     for (index, resource) in resources.iter().enumerate() {
         let case = format!("{:?}", resource.kind);
         if index == target {
-            let (recorded, indexed) = held(&engine, &resource.written.arn);
+            let recorded = held(&engine, &resource.written.arn);
             assert_eq!(
-                (recorded, indexed),
-                (None, None),
-                "case {case:?}: the deleted resource must leave neither record nor entry"
+                recorded, None,
+                "case {case:?}: the deleted resource must leave no record holding its tags, got \
+                 {recorded:?}"
             );
         } else {
-            assert_index_mirrors_record(&engine, &resource.written.arn, &resource.tags, &case);
+            assert_recorded_tags(&engine, &resource.written.arn, &resource.tags, &case);
         }
     }
 }

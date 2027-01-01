@@ -221,7 +221,23 @@ pub const BATCH_EVALUATION_NOT_FOUND_MESSAGE: &str =
 /// nothing of the earlier request is disclosed.
 #[must_use]
 pub fn batch_evaluation_client_token_mismatch_message(client_token: &str) -> String {
-    format!("clientToken '{client_token}' was already used with different parameters")
+    format!("clientToken '{client_token}' was already used with a different request payload")
+}
+
+/// How `StartBatchEvaluation` refuses a `batchEvaluationName` this account already holds a job
+/// under.
+///
+/// A batch evaluation job is a NAMED resource of the account, so a start under a name already
+/// taken asks for a resource that already exists — the state conflict this operation models
+/// `ConflictException` (HTTP 409) for, "when trying to create a resource that already exists"
+/// (source: smithy_query query="shape" shape="ConflictException"). The name the request asked
+/// for is the sentence's only variable part, so a client reads which name is taken and nothing
+/// of the job holding it is disclosed.
+#[must_use]
+pub fn batch_evaluation_name_taken_message(batch_evaluation_name: &str) -> String {
+    format!(
+        "A batch evaluation with name '{batch_evaluation_name}' already exists for this account."
+    )
 }
 
 /// How a start is refused when the time range its data source selects sessions by does not run
@@ -872,6 +888,21 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
         self.batch_evaluation_idempotency
             .get(client_token)
             .and_then(|batch_evaluation_id| self.batch_evaluations.get(batch_evaluation_id))
+    }
+
+    /// Whether this account already holds a batch evaluation job under
+    /// `batch_evaluation_name` ([`batch_evaluation_name_taken_message`]).
+    ///
+    /// The name is matched exactly as the request spelled it (`BatchEvaluationName` publishes the
+    /// pattern `^[a-zA-Z][a-zA-Z0-9_]{0,47}$`, source: smithy_query query="operation"
+    /// operation="StartBatchEvaluation"), so two spellings differing in case are two names. A job
+    /// a delete has removed holds its name no longer: this store is what holds the jobs of the
+    /// account, so the name it was started under is free again.
+    #[must_use]
+    pub fn holds_batch_evaluation_named(&self, batch_evaluation_name: &str) -> bool {
+        self.batch_evaluations
+            .values()
+            .any(|held| held.name == batch_evaluation_name)
     }
 
     /// Store a started batch evaluation job, recording `client_token` as the token that

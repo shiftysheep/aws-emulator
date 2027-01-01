@@ -49,8 +49,16 @@
 //! * the clause an `unnest` command puts one element of its list under, which that command
 //!   requires (`unnest <listField> into <target>`), over the ONE list field it walks;
 //! * the operand of a `filterIndex` command, which compares a field a log group indexes with a
-//!   value and so is no place for a function call, and the keys a `sort` command orders by,
-//!   which are fields of the records and so no place for one either;
+//!   value and so is no place for a function call — and compares it with one of the operators an
+//!   index answers — and the keys a `sort` command orders by and the fields a `dedup` command
+//!   deduplicates by, which are fields of the records and so no place for a call or for an `as`
+//!   clause either;
+//! * the items of a command written over a comma-separated list, which are separated by those
+//!   commas: two operands standing side by side with nothing between them are no item of such a
+//!   list, so the parse stops at the second of them;
+//! * the fields a glob `parse` extracts, one per `*` of its pattern, which its `as` clause names
+//!   in the order the pattern writes them: a pattern holding more wildcards than the clause names
+//!   extracts a field under no name at all;
 //! * the commands the language writes with no operand at all
 //!   ([`COMMANDS_TAKING_NO_OPERAND`]), which act on the records the stage before them produced:
 //!   a stage that writes anything after such a command word is a stage the parser cannot read,
@@ -95,6 +103,9 @@ mod placement;
 /// The form the compiler reads a regular-expression literal in, and the compile failure of one
 /// that is not a regular expression.
 mod regex_diagnostic;
+
+/// The SAVED QUERY a query string invokes by name, and the text that invocation stands for.
+pub mod saved_query;
 
 /// Why a query string does not compile, and where in the string the compiler stopped.
 ///
@@ -167,7 +178,7 @@ impl CompiledQuery {
 /// `unmask` and `unnest`.
 pub const COMMANDS: [&str; 16] = [
     SOURCE, "display", "fields", "filter", FILTER_INDEX, STATS, SORT, "limit", "parse",
-    PATTERN, ANOMALY, DIFF, "dedup", "unmask", LOOKUP, UNNEST,
+    PATTERN, ANOMALY, DIFF, DEDUP, "unmask", LOOKUP, UNNEST,
 ];
 
 /// The command that selects the log groups a query reads, as `StartQuery` spells it.
@@ -187,6 +198,11 @@ const FILTER_INDEX: &str = "filterindex";
 
 /// The command that gets specific fields, or defines a new ephemeral field.
 const FIELDS: &str = "fields";
+
+/// The command that keeps the FIRST record carrying each distinct combination of the fields it
+/// names, which are BARE FIELD NAMES: the command reads the records it is handed and names no
+/// field of its own. Lowercased, the way a command is matched.
+pub(super) const DEDUP: &str = "dedup";
 
 /// The command that computes an aggregation over a group of the records, which is the one
 /// command of a pipeline that folds a group — so it is the one command an aggregate function
@@ -384,7 +400,9 @@ fn compile_stage(
         // judged before any rule about where the command may stand, which is a question about
         // a stage the parser did read.
         if COMMANDS_TAKING_NO_OPERAND.contains(&lowercased.as_str()) {
-            if let Some(failure) = extra_operand_failure(&command, arguments, arguments_offset) {
+            if let Some(failure) =
+                extra_operand_failure(query, &command, arguments, arguments_offset)
+            {
                 return Err(failure);
             }
         }
@@ -409,6 +427,11 @@ fn compile_stage(
         if lowercased == PARSE || lowercased == FILTER {
             check_regex_pattern(&lowercased, arguments, arguments_offset)?;
         }
+        // The other form that command extracts with is a GLOB pattern, whose every `*` extracts
+        // one field and whose `as` clause names those fields in order ([`check_glob_names`]).
+        if lowercased == PARSE {
+            check_glob_names(arguments, arguments_offset)?;
+        }
         // A query is TEXT before it is commands: a bracket, a quoted string and the pattern a
         // match operator compares against each open a span the parser reads to its closing
         // delimiter, so a stage that never writes that delimiter — or that writes a closing
@@ -429,6 +452,23 @@ fn compile_stage(
         }
         if let Some(failure) =
             operands::dangling_alias(query, &command, arguments, arguments_offset)
+        {
+            return Err(failure);
+        }
+        // The items of such a list are separated by its commas, so two operands standing side by
+        // side with nothing between them are no item of one: the grammar reads a separator, an
+        // operator or a keyword of the command there, and the parse stops at the second operand
+        // ([`operands::unseparated_item`]).
+        if let Some(failure) =
+            operands::unseparated_item(query, &lowercased, arguments, arguments_offset)
+        {
+            return Err(failure);
+        }
+        // A command whose operand is a list of FIELD references reads the fields it names and
+        // defines none, so the clause that names a field a value is assigned to is a clause its
+        // grammar does not read at all ([`operands::alias_in_a_field_list`]).
+        if let Some(failure) =
+            operands::alias_in_a_field_list(query, &lowercased, arguments, arguments_offset)
         {
             return Err(failure);
         }
@@ -453,11 +493,18 @@ fn compile_stage(
         // holds, so the command cannot be answered from one and the query does not compile.
         if lowercased == FILTER_INDEX {
             functions::index_filter_call(arguments, arguments_offset)?;
+            // The comparison is answered FROM that index, so it is written with one of the
+            // operators an index answers and with no other ([`operands::index_filter_operator`]).
+            if let Some(failure) = operands::index_filter_operator(arguments, arguments_offset)
+            {
+                return Err(failure);
+            }
         }
-        // A `sort` command orders the records by the FIELDS it names, so a key of that order is a
-        // field reference and not a value computed per record.
-        if lowercased == SORT {
-            functions::sort_key_call(query, arguments, arguments_offset)?;
+        // A `sort` command orders the records by the FIELDS it names and a `dedup` command keeps
+        // the first record of each distinct combination of the fields it names, so a key of either
+        // is a field reference and not a value computed per record.
+        if lowercased == SORT || lowercased == DEDUP {
+            functions::field_key_call(query, &lowercased, arguments, arguments_offset)?;
         }
         // An `unnest` command names the field whose list it walks AND the field one element is
         // put under, so a stage that never wrote the `into` clause is a command the query did
@@ -560,6 +607,17 @@ fn compile_stage(
                 return Err(failure);
             }
         }
+        // An aggregate that RANKS the values it is computed over answers the most frequent of
+        // them, which is one ranking over the records the command folds: a `by` clause splits
+        // those records into groups of its own, so a command writing both does not compile
+        // ([`functions::grouped_ranking_failure`]).
+        if lowercased == STATS {
+            if let Some(failure) =
+                functions::grouped_ranking_failure(&lowercased, arguments, arguments_offset)
+            {
+                return Err(failure);
+            }
+        }
         // A `fields` command DECLARES the fields of the records its stage produces, so an item
         // of its projection that names an EPHEMERAL field an earlier command of the pipeline
         // created declares that one field a second time. The fields of the log events
@@ -650,7 +708,7 @@ const COMMANDS_TAKING_AN_OPERAND: [&str; 12] = [
     "sort",
     PARSE,
     PATTERN,
-    "dedup",
+    DEDUP,
     "unmask",
     UNNEST,
 ];
@@ -658,23 +716,56 @@ const COMMANDS_TAKING_AN_OPERAND: [&str; 12] = [
 /// The failure a command whose operand the query never wrote is refused with: the compiler
 /// stopped where that operand was owed, which is `at`.
 ///
-/// What stands at `at` decides the span. When nothing but blank space follows it in the whole
-/// query, the compiler ran out of INPUT: the span is the zero-width position at the END of the
-/// query string, which is what names the end of the query as the symbol it stopped on — the
-/// convention the empty-stage branch of [`compile`] reports an exhausted query with, so one
-/// query that ends early and another that ends early further along are placed the same way,
-/// each at its own end. When a symbol DOES stand there — the `|` opening the next stage of a
-/// pipeline whose earlier command is the incomplete one — that symbol is what the query got
-/// wrong, so the span covers it, and ONE token of it: a token is a run of word characters
-/// ([`is_word_character`]), and any other character is a token of its own, so a separator
-/// written against the next command (`fields |sort x`) is named as the one character it is.
+/// What stands at `at` decides where the parse STOPS. When nothing but blank space follows it in
+/// the whole query, the compiler ran out of INPUT: the span is the zero-width position at the END
+/// of the query string, which is what names the end of the query as the symbol it stopped on —
+/// the convention the empty-stage branch of [`compile`] reports an exhausted query with, so one
+/// query that ends early and another that ends early further along are placed the same way, each
+/// at its own end. When the STAGE SEPARATOR stands there, the parse does not stop on it: a
+/// separator is one token, and the parse reads past it and takes the word opening the stage it
+/// separates as the operand the command owed — so it stops at the symbol after THAT word, which
+/// is the end of the query when the pipeline wrote nothing more
+/// ([`past_an_operand_owed_at`]). Every other symbol standing there is itself where it stops, and
+/// ONE token of it: a token is a run of word characters ([`is_word_character`]), and any other
+/// character is a token of its own.
 fn missing_operand_failure(query: &str, command: &str, at: usize) -> QueryCompileFailure {
     stopped_at(
         query,
         format!("The {command} command requires an argument."),
-        at,
+        past_an_operand_owed_at(query, at),
     )
 }
+
+/// Where the parse goes on from a command's operand owed at `at`: past the stage separator and
+/// the word the next stage opens with, when a separator is what stands there, and `at` itself
+/// otherwise.
+///
+/// A separator closes a stage the parse READ to its end — the command word is a command of the
+/// language and only its operand is missing — so the parse is not inside a stage it could not
+/// read and does not stop on the separator closing it ([`unseparated_command`], which is that
+/// other case). It reads past the separator instead and takes the first word after it as the
+/// operand that was owed, so what it cannot read is whatever follows that word.
+fn past_an_operand_owed_at(query: &str, at: usize) -> usize {
+    let characters: Vec<char> = query.chars().collect();
+    let mut index = skip_blanks(&characters, at);
+    if characters.get(index) != Some(&STAGE_SEPARATOR)
+        // `||` is the OR operator of the language's expressions rather than a stage separator.
+        || characters.get(index + 1) == Some(&STAGE_SEPARATOR)
+    {
+        return at;
+    }
+    index = skip_blanks(&characters, index + 1);
+    while characters
+        .get(index)
+        .is_some_and(|character| is_name_character(*character))
+    {
+        index += 1;
+    }
+    index
+}
+
+/// The character a pipeline separates its stages with.
+const STAGE_SEPARATOR: char = '|';
 
 /// Where the character at `offset` sits in `query`: its LINE, counted from one, and its
 /// character position WITHIN that line, counted from zero — the place a parser states beside the
@@ -756,6 +847,12 @@ pub const SNIPPET_SYNTAX_PREFIX: &str = "Invalid syntax while using query defini
 /// stops early and another that stops early further along are placed alike. See
 /// [`missing_operand_failure`], which is this placement for the operand a command owes, and
 /// [`delimiters`], which is this placement for a span the query never closed.
+///
+/// The symbol is ONE token of the text standing there: a run of the characters a token of the
+/// query language's own is written from ([`is_symbol_character`]), and any other character on its
+/// own — so the SIGIL a system field's name opens with is named as the one character it is, the
+/// way it is in every other diagnostic of this module ([`extra_operand_failure`]), while a number
+/// written with a fractional point is named whole.
 fn stopped_at(query: &str, message: String, at: usize) -> QueryCompileFailure {
     let characters: Vec<char> = query.chars().collect();
     let mut index = at.min(characters.len());
@@ -767,10 +864,10 @@ fn stopped_at(query: &str, message: String, at: usize) -> QueryCompileFailure {
     }
     let symbol: String = match characters.get(index) {
         None => String::new(),
-        Some(first) if !is_word_character(*first) => first.to_string(),
+        Some(first) if !is_symbol_character(*first) => first.to_string(),
         Some(_) => characters[index..]
             .iter()
-            .take_while(|character| is_word_character(**character))
+            .take_while(|character| is_symbol_character(**character))
             .collect(),
     };
     if symbol.is_empty() {
@@ -793,14 +890,18 @@ fn stopped_at(query: &str, message: String, at: usize) -> QueryCompileFailure {
 /// wrote one all the same — `None` for a stage that wrote nothing after the command word,
 /// which is every stage of such a command that compiles.
 ///
-/// The command word itself is a legal command word where it stands, so the compiler reads it
-/// and stops at the first SYMBOL after it: the grammar admits only the end of the query or the
-/// separator opening the next stage there, and a separator is never left inside a stage
-/// ([`split_pipeline`]). A symbol is one token — a run of the characters a NAME is written from
-/// ([`is_name_character`], which is what a command word is read by too, [`command_follows`]) or
-/// any other character on its own, so the sigil opening a field reference is named as the one
-/// character it is. The span is that symbol, which is what the refusal names and places.
+/// The command word itself is a legal command word where it stands, so the compiler reads it and
+/// reads ON. A WORD standing after it is the one thing the grammar does read there — the modifier
+/// such a command's own clause is written with, a period a comparison is asked over — so the parse
+/// consumes that word and stops at the symbol AFTER it ([`stopped_at`]), which is the end of the
+/// query when the stage wrote nothing more. A symbol that opens no word is no modifier the command
+/// could be given, so the parse stops on it: ONE token — a run of the characters a NAME is written
+/// from ([`is_name_character`], which is what a command word is read by too,
+/// [`command_follows`]) or any other character on its own, so the sigil opening a field reference
+/// is named as the one character it is. The span is that symbol, which is what the refusal names
+/// and places.
 fn extra_operand_failure(
+    query: &str,
     command: &str,
     arguments: &str,
     arguments_offset: usize,
@@ -809,21 +910,25 @@ fn extra_operand_failure(
     let at = characters
         .iter()
         .position(|character| !character.is_whitespace())?;
-    let symbol: usize = if is_name_character(characters[at]) {
-        characters[at..]
+    // The command is named as the QUERY spells it, the way every other failure about a
+    // command of this module names the word it stopped on.
+    let message = format!("The {command} command takes no argument.");
+    if is_name_character(characters[at]) {
+        let consumed: usize = characters[at..]
             .iter()
             .take_while(|character| is_name_character(**character))
-            .count()
-    } else {
-        1
-    };
+            .count();
+        return Some(stopped_at(
+            query,
+            message,
+            arguments_offset + at + consumed,
+        ));
+    }
     Some(QueryCompileFailure {
-        // The command is named as the QUERY spells it, the way every other failure about a
-        // command of this module names the word it stopped on.
-        message: format!("The {command} command takes no argument."),
+        message,
         refusal: None,
         start_char_offset: arguments_offset + at,
-        end_char_offset: arguments_offset + at + symbol,
+        end_char_offset: arguments_offset + at + 1,
     })
 }
 
@@ -832,6 +937,15 @@ fn extra_operand_failure(
 /// of them, which is how a command word is read ([`command_follows`], [`split_stages`]).
 fn is_name_character(character: char) -> bool {
     character.is_alphanumeric() || character == '_'
+}
+
+/// Whether `character` is part of ONE TOKEN of the query language, which is what a diagnostic
+/// names as the symbol the parse stopped on ([`stopped_at`]): the characters a NAME is written
+/// from ([`is_name_character`]) and the point a number writes its fractional part after, which
+/// stands INSIDE the number the compiler read rather than beside it. The sigil a system field's
+/// name opens with is a token of its own, so a reference is named by that sigil.
+fn is_symbol_character(character: char) -> bool {
+    is_name_character(character) || character == '.'
 }
 
 /// Whether `character` is part of a WORD of the query language — a command, a field name, a
@@ -1212,6 +1326,104 @@ fn check_regex_pattern(
         }
     }
     Ok(())
+}
+
+/// Check the GLOB pattern a `parse` command extracts with: every `*` of it extracts one field
+/// and the command's `as` clause names those fields in the order the pattern writes them
+/// (`parse @message "* *" as user, level`), so the clause has to name as many fields as the
+/// pattern holds wildcards.
+///
+/// A wildcard the clause names no field for extracts a value the stage can store under no name,
+/// so the command computes nothing for it and the query does not compile. Such a query PARSES —
+/// the pattern is the quoted literal it is written as — so the diagnostic is the COMPILE FAILURE
+/// of that command rather than a symbol the parser stopped on, and it is one this service states
+/// no sentence of its own for: BOTH the refusal and the modelled detail state the fixed text such
+/// a failure carries ([`QUERY_NOT_COMPILED_MESSAGE`], the same sentence the sibling fault of this
+/// command is refused with — a regular expression that names no field at all,
+/// [`unnamed_captures_failure`]) rather than a sentence worded here, which would be this
+/// emulator's own words on the wire. The location is the clause at fault, which is the pattern and
+/// the quotes that delimit it, so a caller is pointed at the text whose wildcards outnumber the
+/// names.
+///
+/// A command carrying a regular expression instead names its fields with that expression's named
+/// capture groups ([`check_regex_pattern`]), and one carrying no pattern at all has no wildcard
+/// to name.
+fn check_glob_names(arguments: &str, arguments_offset: usize) -> Result<(), QueryCompileFailure> {
+    let Some(glob) = glob_literal(arguments) else {
+        return Ok(());
+    };
+    let wildcards = glob
+        .text
+        .chars()
+        .filter(|character| *character == GLOB_WILDCARD)
+        .count();
+    if wildcards <= alias_names(arguments).len() {
+        return Ok(());
+    }
+    // The text at fault is the pattern and the two quotes that delimit it.
+    let start_char_offset = arguments_offset + glob.offset;
+    Err(QueryCompileFailure {
+        message: QUERY_NOT_COMPILED_MESSAGE.to_string(),
+        refusal: Some(QUERY_NOT_COMPILED_MESSAGE.to_string()),
+        start_char_offset,
+        end_char_offset: start_char_offset + glob.text.chars().count() + 2,
+    })
+}
+
+/// The character a glob pattern writes for the text it extracts one field from.
+const GLOB_WILDCARD: char = '*';
+
+/// The glob pattern a `parse` command extracts with — the quoted literal standing where that
+/// command writes its pattern — or `None` for a command carrying a regular expression there, or
+/// no pattern at all.
+///
+/// The pattern is the command's second operand (`parse <field> <pattern>`), the same place the
+/// expression form is read from ([`command_regex_literals`]), so a quoted string standing
+/// anywhere else in the command is not read as one.
+fn glob_literal(arguments: &str) -> Option<QuotedLiteral> {
+    let characters: Vec<char> = arguments.chars().collect();
+    let mut at = skip_blanks(&characters, 0);
+    // Past the field the command reads, when the pattern does not stand in its place.
+    if !is_quote(*characters.get(at)?) {
+        while characters
+            .get(at)
+            .is_some_and(|character| !character.is_whitespace())
+        {
+            at += 1;
+        }
+        at = skip_blanks(&characters, at);
+    }
+    let quote = *characters.get(at)?;
+    if !is_quote(quote) {
+        return None;
+    }
+    let (literal, _) = scan_quoted(&characters, at, quote);
+    // A literal the command never CLOSED is text the lexer could not read a token from at all,
+    // which is the fault that text is refused for ([`delimiters`]) — there is no pattern there to
+    // count the wildcards of.
+    if literal.chars().count() < 2 || !literal.ends_with(quote) {
+        return None;
+    }
+    Some(QuotedLiteral {
+        text: literal
+            .chars()
+            .skip(1)
+            .take_while(|character| *character != quote)
+            .collect(),
+        offset: at,
+    })
+}
+
+/// Whether `character` delimits a quoted string of the query language.
+fn is_quote(character: char) -> bool {
+    matches!(character, '\'' | '"')
+}
+
+/// A quoted literal a command carries: its text without the quotes, and the character offset of
+/// its opening quote inside the command's arguments.
+struct QuotedLiteral {
+    text: String,
+    offset: usize,
 }
 
 /// The failure a `parse` command whose regular expression names no field is refused with.

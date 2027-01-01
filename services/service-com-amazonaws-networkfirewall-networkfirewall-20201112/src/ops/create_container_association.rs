@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateContainerAssociation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateContainerAssociation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateContainerAssociation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -187,18 +178,129 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateContainerAssociation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateContainerAssociationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // The checks that read only the SUBMITTED CONFIGURATIONS run first,
+        // before the store is reached at all, so no caller-driven walk of them
+        // happens while this service's state guard is held, and a refused request
+        // consumes neither the name nor any other state.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateContainerAssociation"))
+        // `Type` and a configuration's `ClusterArn` state one fact twice — which
+        // service holds the containers this association tracks — so a
+        // configuration naming a cluster of the other kind is a bad request (see
+        // [`crate::state::container_associations::cluster_reference_breach`]).
+        if let Some(breach) = crate::state::container_associations::cluster_reference_breach(
+            &input.r#type,
+            &input.container_monitoring_configurations,
+        ) {
+            return Err(
+                CreateContainerAssociationErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(breach),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Bound what one caller can make this emulator retain: the model puts no
+        // length constraint on the configuration list or on a configuration's
+        // attribute filters, so this is what caps both.
+        if let Some(breach) = crate::state::container_associations::document_breach(
+            &input.container_monitoring_configurations,
+        ) {
+            return Err(
+                CreateContainerAssociationErrorModeled::LimitExceededException(
+                    LimitExceededException {
+                        message: Some(breach),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let region = crate::state::request_region(ctx);
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                CreateContainerAssociationErrorModeled::InternalServerError(InternalServerError {
+                    message: Some("the container association store is unavailable".to_string()),
+                })
+                .into(),
+            );
+        };
+        let mut state = state.lock();
+
+        // A name that is already taken is a defect of the REQUEST, not a state
+        // conflict on the stored resource — the same classification every other
+        // create in this service gives it. "You can't change the name of a
+        // container association after you create it", so the name is the
+        // resource's identity and its own name space.
+        if state
+            .container_associations
+            .contains_key(&input.container_association_name)
+        {
+            return Err(
+                CreateContainerAssociationErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(crate::state::RESOURCE_ALREADY_EXISTS_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Nothing else caps the number of stored associations, so a request past
+        // the ceiling is refused with the modelled `LimitExceededException`
+        // before the record is built or inserted.
+        if state.container_associations.len()
+            >= crate::state::container_associations::MAX_STORED_CONTAINER_ASSOCIATIONS
+        {
+            return Err(
+                CreateContainerAssociationErrorModeled::LimitExceededException(
+                    LimitExceededException {
+                        message: Some(format!(
+                            "This emulator holds the maximum of {} container associations; delete \
+                             one before creating another.",
+                            crate::state::container_associations::MAX_STORED_CONTAINER_ASSOCIATIONS
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The association starts out of service — "for a new container
+        // association, the status is CREATING" — and the clock owes it its move
+        // to `ACTIVE`; nothing sleeps for that.
+        let record = crate::state::container_associations::ContainerAssociationRecord::new(
+            &region,
+            input.container_association_name,
+            input.r#type,
+            input.container_monitoring_configurations,
+            input.description,
+            input.tags,
+            ::std::time::SystemTime::now(),
+        );
+
+        // The create reports the `Tags` member as the request gave it, where a
+        // read projects the stored collection as a list.
+        let output = CreateContainerAssociationOutput {
+            container_association_name: Some(record.association_name.clone()),
+            container_association_arn: Some(record.association_arn.clone()),
+            description: record.description.clone(),
+            r#type: Some(record.monitoring_type.clone()),
+            container_monitoring_configurations: Some(record.monitoring_configurations.clone()),
+            status: Some(record.status.clone()),
+            tags: record.tags.clone(),
+            update_token: Some(record.update_token.clone()),
+        };
+
+        state
+            .container_association_arn_index
+            .insert(record.association_arn.clone(), record.association_name.clone());
+        state
+            .container_associations
+            .insert(record.association_name.clone(), record);
+
+        Ok(output)
     }
 }

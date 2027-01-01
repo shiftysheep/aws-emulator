@@ -324,16 +324,11 @@ async fn every_operation_that_refuses_a_member_value_states_the_same_reason() {
         &["workspaceOrganizationalUnits"],
     );
 
-    // A member whose own modelled bound is exceeded: `TagKey` is `@length(min: 1)`, so an
-    // empty key is outside it.
-    let mut with_a_bad_tag = service_managed_create();
-    with_a_bad_tag["tags"] = json!({"": "dev"});
-    let refused = create(&router, with_a_bad_tag).await;
-    assert_field_validation_failure(
-        "CreateWorkspace with a tag key outside TagKey's own bound",
-        &refused,
-        &["tags"],
-    );
+    // A tag collection outside the window the model publishes for an entry is NOT among the
+    // rows: the request-validation layer in front of this service weighs the tags a request
+    // writes and refuses such a collection in its own bad-request class, carrying the report
+    // it states about the whole collection
+    // (`crate::tag_entry_report_refusals`), so it is no row of this table.
 
     // A `resourceArn` naming no resource this service tags is NOT among the rows: the tag
     // plane in front of those three operations refuses such a value in its own bad-request

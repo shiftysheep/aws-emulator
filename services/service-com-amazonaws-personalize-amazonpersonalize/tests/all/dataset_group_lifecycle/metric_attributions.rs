@@ -14,6 +14,15 @@
 //! nothing; `DeleteMetricAttribution` removes the attribution from state, so every later read
 //! of it resolves to nothing and its group takes a new one again.
 //!
+//! RULE: `UpdateMetricAttribution` applies the changes its request names to the attribution it
+//! names — the metrics it removes, the metrics it adds and a replacement output configuration —
+//! so `ListMetricAttributionMetrics` reports the metrics the attribution now reports on and
+//! `DescribeMetricAttribution` the configuration its reports are now written through. A change
+//! that cannot be applied — a metric the attribution does not report on, a name it already
+//! reports on, an expression no report can be computed from, a configuration the owning services
+//! answer cannot be written through — is refused with the modelled exception for what the request
+//! got wrong and persists nothing.
+//!
 //! WHICH output configurations are accepted at all is the sibling rule, driven as a table
 //! against IAM, Amazon S3 and KMS in
 //! `src/state/metric_attribution_output.rs`; this suite is about what a SERVED create leaves
@@ -169,6 +178,12 @@ impl Emulator {
     /// Create one IAM role trusting Amazon Personalize and allowing the write of every object of
     /// [`BUCKET`], and answer the ARN IAM persisted for it.
     async fn given_role(&self, name: &str) -> String {
+        self.given_role_granting(name, ANY_OBJECT).await
+    }
+
+    /// The same, with the role's own inline policy allowing the write on `objects` alone — so a
+    /// destination outside `objects` is one the role's own permissions do not cover.
+    async fn given_role_granting(&self, name: &str, objects: &str) -> String {
         let iam = service_common::iam_client::iam_client_through(&self.callback(), REGION);
         let trust = json!({
             "Version": "2012-10-17",
@@ -191,7 +206,7 @@ impl Emulator {
             "Statement": [{
                 "Effect": "Allow",
                 "Action": [WRITE_ACTION, LIST_ACTION],
-                "Resource": [format!("arn:aws:s3:::{BUCKET}"), ANY_OBJECT],
+                "Resource": [format!("arn:aws:s3:::{BUCKET}"), objects],
             }],
         })
         .to_string();
@@ -880,13 +895,25 @@ async fn given_attribution(
     role: &str,
     case: &str,
 ) -> String {
+    given_attribution_of(emulator, name, group, role, metrics(), case).await
+}
+
+/// The same, reporting on `metrics` rather than on this suite's one example metric.
+async fn given_attribution_of(
+    emulator: &Emulator,
+    name: &str,
+    group: &str,
+    role: &str,
+    metrics: Value,
+    case: &str,
+) -> String {
     let (status, body) = emulator
         .call(
             "CreateMetricAttribution",
             json!({
                 "name": name,
                 "datasetGroupArn": group,
-                "metrics": metrics(),
+                "metrics": metrics,
                 "metricsOutputConfig": {
                     "s3DataDestination": { "path": format!("s3://{BUCKET}/{FOLDER}") },
                     "roleArn": role,
@@ -1110,5 +1137,618 @@ async fn every_page_size_the_range_admits_walks_the_same_attributions() {
         "InvalidNextTokenException",
         "case \"a cursor this operation did not issue\": expected InvalidNextTokenException, \
          got {body:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// What an UPDATE applies, and what it refuses
+// ---------------------------------------------------------------------------
+
+/// One metric as the wire spells it.
+fn metric(event_type: &str, metric_name: &str, expression: &str) -> Value {
+    json!({
+        "eventType": event_type,
+        "metricName": metric_name,
+        "expression": expression,
+    })
+}
+
+/// One metric as a table row carries it: `[eventType, metricName, expression]`.
+type Row = [&'static str; 3];
+
+/// The metrics every attribution of this section is created with: three, spanning both
+/// available functions and both summable dataset types, each named in mixed case so what the
+/// reads report is the service's own spelling rather than the request's.
+const CREATED: &[Row] = &[
+    ["view", "viewTally", "SAMPLECOUNT()"],
+    ["rate", "rateTally", "SUM(Interactions.EVENT_VALUE)"],
+    ["purchase", "priceTally", "SUM(Items.PRICE)"],
+];
+
+/// The same three as the reads report them: the name and the event type upper-cased, the
+/// expression exactly as the request supplied it.
+const CREATED_AS_REPORTED: &[Row] = &[
+    ["VIEW", "VIEWTALLY", "SAMPLECOUNT()"],
+    ["RATE", "RATETALLY", "SUM(Interactions.EVENT_VALUE)"],
+    ["PURCHASE", "PRICETALLY", "SUM(Items.PRICE)"],
+];
+
+/// The sentence a `SUM()` over a column reserved for a record's own members is refused with: the
+/// whole sentence is fixed text, naming the fields the service names.
+const RESERVED_COLUMN_MESSAGE: &str =
+    "The following fields cannot be used: ITEM_ID, USER_ID, TIMESTAMP, or EVENT_TYPE";
+
+/// The sentence a destination the permissions in force withhold the write of is refused with.
+const NO_S3_ACCESS_MESSAGE: &str = "Insufficient privileges for writing data in S3. Please \
+     ensure that the supplied role is configured correctly.";
+
+/// The output configuration a request spells for `folder` of [`BUCKET`], written through `role`.
+fn output_config(role: &str, folder: &str) -> Value {
+    json!({
+        "s3DataDestination": { "path": format!("s3://{BUCKET}/{folder}") },
+        "roleArn": role,
+    })
+}
+
+/// The `UpdateMetricAttribution` body a case sends: the members it names and no others, so an
+/// update asking for nothing carries nothing but the ARN.
+fn update_body(arn: &str, remove: &[&str], add: &[Row], output: Option<Value>) -> Value {
+    let mut body = Map::new();
+    body.insert("metricAttributionArn".to_string(), json!(arn));
+    if !remove.is_empty() {
+        body.insert("removeMetrics".to_string(), json!(remove));
+    }
+    if !add.is_empty() {
+        body.insert(
+            "addMetrics".to_string(),
+            Value::Array(add.iter().map(|row| metric(row[0], row[1], row[2])).collect()),
+        );
+    }
+    if let Some(output) = output {
+        body.insert("metricsOutputConfig".to_string(), output);
+    }
+    Value::Object(body)
+}
+
+/// Walk every page of one `ListMetricAttributionMetrics` to the end, answering the metrics it
+/// reported in the order it reported them.
+///
+/// Each page is checked against what the request asked for — a served status, a list, and no more
+/// entries than the page size — so a walk that reports the right metrics the wrong way still
+/// fails.
+async fn walk_metrics(
+    emulator: &Emulator,
+    arn: &str,
+    max_results: Option<usize>,
+    case: &str,
+) -> Vec<Value> {
+    let mut reported: Vec<Value> = Vec::new();
+    let mut next: Option<String> = None;
+    let mut pages = 0;
+    loop {
+        let mut request = Map::new();
+        request.insert("metricAttributionArn".to_string(), json!(arn));
+        if let Some(size) = max_results {
+            request.insert("maxResults".to_string(), json!(size));
+        }
+        if let Some(token) = next.as_deref() {
+            request.insert("nextToken".to_string(), json!(token));
+        }
+        let (status, body) = emulator
+            .call("ListMetricAttributionMetrics", Value::Object(request))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the metric listing to answer 200, got {status} {body:?}"
+        );
+        let page = body["metrics"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a list of metrics, got {body:?}"))
+            .clone();
+        if let Some(size) = max_results {
+            assert!(
+                page.len() <= size,
+                "case {case:?}: expected at most {size} metrics in a page, got {}",
+                page.len()
+            );
+        }
+        reported.extend(page);
+        pages += 1;
+        assert!(
+            pages <= MAX_PAGES,
+            "case {case:?}: expected the walk to terminate, got {pages} page(s)"
+        );
+        match body["nextToken"].as_str() {
+            Some(token) => next = Some(token.to_string()),
+            None => break,
+        }
+    }
+    reported
+}
+
+/// Assert the metric listing of `arn` reports exactly `expected`, in that order — twice over,
+/// since a read must not change what the next caller sees.
+async fn assert_lists_metrics(emulator: &Emulator, arn: &str, expected: &[Row], case: &str) {
+    let want: Vec<Value> = expected
+        .iter()
+        .map(|row| metric(row[0], row[1], row[2]))
+        .collect();
+    for read in ["the first read", "a second read"] {
+        let reported = walk_metrics(emulator, arn, None, case).await;
+        assert_eq!(
+            reported, want,
+            "case {case:?}: expected {read} to report {want:?}, got {reported:?}"
+        );
+    }
+}
+
+/// The output configuration `DescribeMetricAttribution` reports for `arn`, with the status it
+/// reports beside it.
+async fn described_output(emulator: &Emulator, arn: &str, case: &str) -> (String, Value) {
+    let (status, body) = emulator
+        .call(
+            "DescribeMetricAttribution",
+            json!({ "metricAttributionArn": arn }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the describe to answer 200, got {status} {body:?}"
+    );
+    (
+        body["metricAttribution"]["status"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        body["metricAttribution"]["metricsOutputConfig"].clone(),
+    )
+}
+
+/// One row of the applied-change table: what the update asks for, and what the reads then report.
+struct AppliedUpdate {
+    /// The case this row is, named in every assertion it makes.
+    case: &'static str,
+    /// The metric names the update removes.
+    remove: &'static [&'static str],
+    /// The metrics the update adds.
+    add: &'static [Row],
+    /// The metrics the attribution reports on once the update is applied, in order.
+    expected: &'static [Row],
+}
+
+/// Every row of the applied-change table: the rows vary what the update changes — how many
+/// metrics it removes, the spelling it names them by, what it adds, a removal and an addition of
+/// ONE name in the same call (which is how a metric's expression is replaced), and an update that
+/// asks for nothing at all.
+const APPLIED_UPDATES: &[AppliedUpdate] = &[
+    AppliedUpdate {
+        case: "removes one of several",
+        remove: &["viewTally"],
+        add: &[],
+        expected: &[
+            ["RATE", "RATETALLY", "SUM(Interactions.EVENT_VALUE)"],
+            ["PURCHASE", "PRICETALLY", "SUM(Items.PRICE)"],
+        ],
+    },
+    AppliedUpdate {
+        case: "removes several, each named in another spelling",
+        remove: &["VIEWTALLY", "pricetally"],
+        add: &[],
+        expected: &[["RATE", "RATETALLY", "SUM(Interactions.EVENT_VALUE)"]],
+    },
+    AppliedUpdate {
+        case: "removes every metric it reports on",
+        remove: &["viewTally", "rateTally", "priceTally"],
+        add: &[],
+        expected: &[],
+    },
+    AppliedUpdate {
+        case: "adds one metric after the ones already there",
+        remove: &[],
+        add: &[["click", "clickTally", "SAMPLECOUNT()"]],
+        expected: &[
+            ["VIEW", "VIEWTALLY", "SAMPLECOUNT()"],
+            ["RATE", "RATETALLY", "SUM(Interactions.EVENT_VALUE)"],
+            ["PURCHASE", "PRICETALLY", "SUM(Items.PRICE)"],
+            ["CLICK", "CLICKTALLY", "SAMPLECOUNT()"],
+        ],
+    },
+    AppliedUpdate {
+        case: "replaces one metric's expression under its own name",
+        remove: &["rateTally"],
+        add: &[["rate", "rateTally", "SUM(Items.PRICE)"]],
+        expected: &[
+            ["VIEW", "VIEWTALLY", "SAMPLECOUNT()"],
+            ["PURCHASE", "PRICETALLY", "SUM(Items.PRICE)"],
+            ["RATE", "RATETALLY", "SUM(Items.PRICE)"],
+        ],
+    },
+    AppliedUpdate {
+        case: "asks for no change at all",
+        remove: &[],
+        add: &[],
+        expected: CREATED_AS_REPORTED,
+    },
+];
+
+/// RULE: an update applies every change it names to the attribution it names — the metrics it
+/// removes are gone, the metrics it adds are reported after the ones that stay, and a
+/// configuration it carries replaces the one the attribution was created with — so the reads of
+/// the attribution report the changed resource and nothing else about it moves.
+#[tokio::test]
+async fn an_update_applies_every_change_it_names() {
+    for (ordinal, row) in APPLIED_UPDATES.iter().enumerate() {
+        let case = row.case;
+        let emulator = Emulator::new();
+        emulator.given_bucket().await;
+        let role = emulator.given_role(&format!("UpdateRole{ordinal}")).await;
+        let group = emulator
+            .given_dataset_group(&format!("update-group-{ordinal}"))
+            .await;
+        let arn = given_attribution_of(
+            &emulator,
+            &format!("update-{ordinal}"),
+            &group,
+            &role,
+            Value::Array(
+                CREATED
+                    .iter()
+                    .map(|row| metric(row[0], row[1], row[2]))
+                    .collect(),
+            ),
+            case,
+        )
+        .await;
+        assert_lists_metrics(&emulator, &arn, CREATED_AS_REPORTED, case).await;
+
+        let (status, answered) = emulator
+            .call(
+                "UpdateMetricAttribution",
+                update_body(&arn, row.remove, row.add, None),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the update to be served, got {status} {answered:?}"
+        );
+        assert_eq!(
+            answered["metricAttributionArn"].as_str(),
+            Some(arn.as_str()),
+            "case {case:?}: expected the update to answer the attribution it changed, got \
+             {answered:?}"
+        );
+
+        assert_lists_metrics(&emulator, &arn, row.expected, case).await;
+        let (reported_status, reported_output) = described_output(&emulator, &arn, case).await;
+        assert_eq!(
+            reported_status, STATUS_ACTIVE,
+            "case {case:?}: expected the updated attribution to keep the status the clock owes \
+             it, got {reported_status:?}"
+        );
+        assert_eq!(
+            reported_output,
+            output_config(&role, FOLDER),
+            "case {case:?}: expected an update naming no configuration to leave the one the \
+             create stored, got {reported_output:?}"
+        );
+    }
+}
+
+/// RULE: a configuration an update carries REPLACES the one the attribution was created with, and
+/// is resolved against the services that own what it names exactly as the create's was — so a
+/// destination the role's own permissions do not cover is refused and nothing about the
+/// attribution changes.
+#[tokio::test]
+async fn an_updated_output_configuration_is_resolved_before_it_replaces_the_stored_one() {
+    let case = "a destination the role's grant covers";
+    let emulator = Emulator::new();
+    emulator.given_bucket().await;
+    // The role's own policy covers the objects under `metrics/` and nothing else, so a
+    // destination below another folder is one its permissions do not reach.
+    let role = emulator
+        .given_role_granting(
+            "NarrowUpdateRole",
+            &format!("arn:aws:s3:::{BUCKET}/{FOLDER}*"),
+        )
+        .await;
+    let group = emulator.given_dataset_group("update-output-group").await;
+    let arn = given_attribution(&emulator, "update-output", &group, &role, case).await;
+
+    // A destination the role's grant does not cover is refused, and the stored configuration is
+    // the one the create left behind.
+    let (status, body) = emulator
+        .call(
+            "UpdateMetricAttribution",
+            update_body(&arn, &[], &[], Some(output_config(&role, "elsewhere/"))),
+        )
+        .await;
+    let outside = "a destination outside the role's grant";
+    assert_eq!(
+        status, CLIENT_ERROR_STATUS,
+        "case {outside:?}: expected the update to be refused, got {status} {body:?}"
+    );
+    assert_eq!(
+        (error_code(&body), error_message(&body)),
+        ("InvalidInputException", NO_S3_ACCESS_MESSAGE),
+        "case {outside:?}: expected the S3 refusal, got {body:?}"
+    );
+    let (_, kept) = described_output(&emulator, &arn, outside).await;
+    assert_eq!(
+        kept,
+        output_config(&role, FOLDER),
+        "case {outside:?}: expected the refused update to change nothing, got {kept:?}"
+    );
+
+    // A destination the grant does cover replaces it, and the describe reads the replacement
+    // back.
+    let deeper = format!("{FOLDER}deeper/");
+    let (status, body) = emulator
+        .call(
+            "UpdateMetricAttribution",
+            update_body(&arn, &[], &[], Some(output_config(&role, &deeper))),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the update to be served, got {status} {body:?}"
+    );
+    let (_, replaced) = described_output(&emulator, &arn, case).await;
+    assert_eq!(
+        replaced,
+        output_config(&role, &deeper),
+        "case {case:?}: expected the configuration the update carried, got {replaced:?}"
+    );
+}
+
+/// One row of the refusal table: the update a case sends, and the refusal it must answer.
+struct RefusedUpdate {
+    /// The case this row is, named in every assertion it makes.
+    case: &'static str,
+    /// Whether the update names the attribution that exists, or an ARN that addresses none.
+    held_attribution: bool,
+    /// The metric names the update removes.
+    remove: &'static [&'static str],
+    /// The metrics the update adds.
+    add: &'static [Row],
+    /// The `__type` the refusal carries.
+    code: &'static str,
+    /// The sentence the refusal carries, or `None` where only the class is pinned.
+    message: Option<&'static str>,
+}
+
+/// Every row of the refusal table: the rows vary which change cannot be applied — a metric the
+/// attribution does not report on (alone, and beside ones it does), a name it already reports on
+/// (in its own spelling and in another), an expression no report can be computed from (a reserved
+/// column and a function that is not one of the two available), and an ARN that addresses no
+/// attribution at all.
+const REFUSED_UPDATES: &[RefusedUpdate] = &[
+    RefusedUpdate {
+        case: "removes a metric the attribution does not report on",
+        held_attribution: true,
+        remove: &["skipTally"],
+        add: &[],
+        code: "InvalidInputException",
+        message: Some("Metric name skipTally doesn't exist"),
+    },
+    RefusedUpdate {
+        case: "removes an unheld metric beside two held ones",
+        held_attribution: true,
+        remove: &["viewTally", "skipTally", "rateTally"],
+        add: &[],
+        code: "InvalidInputException",
+        message: Some("Metric name skipTally doesn't exist"),
+    },
+    RefusedUpdate {
+        case: "adds a metric the attribution already reports on",
+        held_attribution: true,
+        remove: &[],
+        add: &[["view", "viewTally", "SAMPLECOUNT()"]],
+        code: "ResourceAlreadyExistsException",
+        message: Some("Another metric with name viewTally already exists."),
+    },
+    RefusedUpdate {
+        case: "adds a name it already reports on, spelled another way",
+        held_attribution: true,
+        remove: &[],
+        add: &[["view", "VIEWTALLY", "SAMPLECOUNT()"]],
+        code: "ResourceAlreadyExistsException",
+        message: Some("Another metric with name VIEWTALLY already exists."),
+    },
+    RefusedUpdate {
+        case: "adds one name twice in the same list",
+        held_attribution: true,
+        remove: &[],
+        add: &[
+            ["click", "clickTally", "SAMPLECOUNT()"],
+            ["click", "clicktally", "SAMPLECOUNT()"],
+        ],
+        code: "ResourceAlreadyExistsException",
+        message: Some("Another metric with name clicktally already exists."),
+    },
+    RefusedUpdate {
+        case: "adds a SUM() over a column reserved for a record's own members",
+        held_attribution: true,
+        remove: &[],
+        add: &[["view", "typeTally", "SUM(Interactions.EVENT_TYPE)"]],
+        code: "InvalidInputException",
+        message: Some(RESERVED_COLUMN_MESSAGE),
+    },
+    RefusedUpdate {
+        case: "adds an expression naming no available function",
+        held_attribution: true,
+        remove: &[],
+        add: &[["view", "avgTally", "AVG(Items.PRICE)"]],
+        code: "InvalidInputException",
+        message: None,
+    },
+    RefusedUpdate {
+        case: "names an ARN that addresses no attribution",
+        held_attribution: false,
+        remove: &["viewTally"],
+        add: &[],
+        code: "ResourceNotFoundException",
+        message: None,
+    },
+];
+
+/// RULE: an update whose changes cannot be applied is refused with the modelled exception for
+/// what it got wrong and persists NOTHING — the attribution goes on reporting on exactly the
+/// metrics it reported on before.
+#[tokio::test]
+async fn an_update_that_cannot_be_applied_changes_nothing() {
+    for (ordinal, row) in REFUSED_UPDATES.iter().enumerate() {
+        let case = row.case;
+        let emulator = Emulator::new();
+        emulator.given_bucket().await;
+        let role = emulator.given_role(&format!("RefusedRole{ordinal}")).await;
+        let group = emulator
+            .given_dataset_group(&format!("refused-group-{ordinal}"))
+            .await;
+        let held = given_attribution_of(
+            &emulator,
+            &format!("refused-{ordinal}"),
+            &group,
+            &role,
+            Value::Array(
+                CREATED
+                    .iter()
+                    .map(|row| metric(row[0], row[1], row[2]))
+                    .collect(),
+            ),
+            case,
+        )
+        .await;
+        let unheld = format!("{held}-nobody-holds-this");
+        let addressed = if row.held_attribution {
+            held.clone()
+        } else {
+            unheld.clone()
+        };
+
+        let (status, body) = emulator
+            .call(
+                "UpdateMetricAttribution",
+                update_body(&addressed, row.remove, row.add, None),
+            )
+            .await;
+        assert_eq!(
+            status, CLIENT_ERROR_STATUS,
+            "case {case:?}: expected the update to be refused, got {status} {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            row.code,
+            "case {case:?}: expected {}, got {body:?}",
+            row.code
+        );
+        match row.message {
+            Some(expected) => assert_eq!(
+                error_message(&body),
+                expected,
+                "case {case:?}: expected the refusal {expected:?}, got {:?}",
+                error_message(&body)
+            ),
+            None => assert!(
+                !error_message(&body).is_empty(),
+                "case {case:?}: expected a refusal message, got {body:?}"
+            ),
+        }
+
+        // Nothing the refused update named was applied: the attribution reports on the metrics
+        // its create left it with.
+        assert_lists_metrics(&emulator, &held, CREATED_AS_REPORTED, case).await;
+    }
+}
+
+/// RULE: the metric listing serves one page of at most `maxResults` metrics and a cursor that
+/// resumes after its last entry, so every page size the member's range admits walks the same
+/// metrics in the same order; a size outside that range is refused and serves no page, a cursor
+/// this operation did not issue is refused rather than read as "from the start", and an ARN
+/// addressing no attribution is refused as the value it is.
+#[tokio::test]
+async fn every_page_size_the_range_admits_walks_the_same_metrics() {
+    let case = "an attribution reporting on more metrics than the smallest page";
+    let emulator = Emulator::new();
+    emulator.given_bucket().await;
+    let role = emulator.given_role("MetricPageRole").await;
+    let group = emulator.given_dataset_group("metric-page-group").await;
+    let arn = given_attribution_of(
+        &emulator,
+        "metric-page",
+        &group,
+        &role,
+        Value::Array(
+            CREATED
+                .iter()
+                .map(|row| metric(row[0], row[1], row[2]))
+                .collect(),
+        ),
+        case,
+    )
+    .await;
+    let want: Vec<Value> = CREATED_AS_REPORTED
+        .iter()
+        .map(|row| metric(row[0], row[1], row[2]))
+        .collect();
+
+    for size in ADMITTED_PAGE_SIZES {
+        let walked = walk_metrics(&emulator, &arn, *size, case).await;
+        assert_eq!(
+            walked, want,
+            "case {case:?}: expected maxResults {size:?} to walk every metric in the order the \
+             attribution holds them"
+        );
+    }
+
+    for size in REFUSED_PAGE_SIZES {
+        let (status, body) = emulator
+            .call(
+                "ListMetricAttributionMetrics",
+                json!({ "metricAttributionArn": arn, "maxResults": size }),
+            )
+            .await;
+        assert_eq!(
+            status, CLIENT_ERROR_STATUS,
+            "case maxResults {size}: expected a size outside the modelled range to be refused, \
+             got {status} {body:?}"
+        );
+        assert!(
+            error_code(&body).contains(VALIDATION_EXCEPTION),
+            "case maxResults {size}: expected {VALIDATION_EXCEPTION}, got {body:?}"
+        );
+        assert!(
+            body["metrics"].is_null(),
+            "case maxResults {size}: expected a refusal to serve no page, got {body:?}"
+        );
+    }
+
+    let (status, body) = emulator
+        .call(
+            "ListMetricAttributionMetrics",
+            json!({ "metricAttributionArn": arn, "nextToken": "not-a-token" }),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (CLIENT_ERROR_STATUS, "InvalidNextTokenException"),
+        "case \"a cursor this operation did not issue\": expected the refusal, got {status} \
+         {body:?}"
+    );
+
+    let unheld = format!("{arn}-nobody-holds-this");
+    let (status, body) = emulator
+        .call(
+            "ListMetricAttributionMetrics",
+            json!({ "metricAttributionArn": unheld }),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body), error_message(&body)),
+        (
+            CLIENT_ERROR_STATUS,
+            "InvalidInputException",
+            not_found_message(&unheld).as_str()
+        ),
+        "case \"an ARN addressing no attribution\": expected the refusal, got {status} {body:?}"
     );
 }

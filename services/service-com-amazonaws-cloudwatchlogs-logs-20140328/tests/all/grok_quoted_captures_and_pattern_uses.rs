@@ -368,13 +368,17 @@ async fn one_match_pattern_is_held_to_the_uses_each_pattern_name_allows() {
 
     // (the pattern, the uses one match pattern may make of it). Members of the published
     // high-cardinality set: the query-parameter run, the syslog host — which the library defines
-    // AS the host-or-address pattern, so it carries that pattern's limit — and the
-    // non-whitespace run, which no recorded call of this issue names. Then two patterns outside
-    // the set, which one match pattern may name as many of as it may name patterns at all.
-    let rows: [(&str, usize); 5] = [
+    // AS the host-or-address pattern, so it carries that pattern's limit — the non-whitespace
+    // run, and the ADDRESS family, whose members are what the host-or-address pattern is
+    // defined from and carry the same limit. Then two patterns outside the set, which one match
+    // pattern may name as many of as it may name patterns at all.
+    let rows: [(&str, usize); 8] = [
         ("URIPARAM", 5),
         ("SYSLOGHOST", 5),
         ("NOTSPACE", 5),
+        ("IP", 5),
+        ("IPV4", 5),
+        ("IPV6", 5),
         ("POSINT", 20),
         ("UUID", 20),
     ];

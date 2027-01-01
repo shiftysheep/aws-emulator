@@ -210,7 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.model_identifier,
                 crate::state::IMPORTED_MODEL_RESOURCES,
             );
-            let message = Some(refusal.message(&input.model_identifier));
+            let message = Some(refusal.message_on(Self::NAME, &input.model_identifier));
             return Err(if refusal.missing_resource() {
                 GetImportedModelErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException { message },

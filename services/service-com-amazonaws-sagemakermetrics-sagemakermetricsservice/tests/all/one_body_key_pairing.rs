@@ -126,10 +126,17 @@ const INVALID_RESOURCE: Answer = Answer {
     detail: Some(("message", "Invalid resource.")),
 };
 
-/// The refusal a `BatchPutMetrics` carrying no data points earns.
+/// The refusal a `BatchPutMetrics` stating no data points earns.
 const UNHANDLED: Answer = Answer {
     status: 500,
     detail: Some(("message", "Unhandled internal failure")),
+};
+
+/// The refusal a `BatchGetMetrics` stating a batch below `MetricQueryList`'s modelled
+/// `@length` minimum earns: the boundary's constraint sentence at HTTP 400.
+const NO_QUERIES_IN_THE_BATCH: Answer = Answer {
+    status: 400,
+    detail: Some(("message", "MetricQueries must contain at least 1 item.")),
 };
 
 /// A call this service serves: HTTP 200 and no sentence at all.
@@ -177,7 +184,7 @@ async fn a_body_key_names_the_member_whose_wire_name_it_equals() {
             "POST",
             "/BatchGetMetrics",
             json!({"MetricQueries": []}),
-            NO_QUERIES,
+            NO_QUERIES_IN_THE_BATCH,
         ),
         (
             "put: the trial component member holds no name",

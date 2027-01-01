@@ -212,19 +212,23 @@ async fn a_refused_request_items_key_quotes_the_map_the_request_sent() {
         );
     }
 
-    // The batched WRITE's clause quotes its own map as the JSON the request carried it as,
-    // exactly as the READ's above: a map KEY is a JSON property name whichever operation carried
-    // the map, and the OBJECT rendering the service's request validator states a refused
-    // structure value with is what a clause about the bound its VALUES are held to carries
-    // instead (`tests/all/map_value_bound_clause.rs` pins that clause).
+    // The batched WRITE's clause quotes its own map in the request-model rendering — the
+    // structures of the deserialized request, with `=` between a map key and its value and a
+    // member the request left unset rendered `null` — rather than as the JSON the READ's map
+    // above is quoted as: one member name, two value shapes, two renderings. Every clause about
+    // the write's map carries it, the bound its VALUES are held to included
+    // (`tests/all/map_value_bound_clause.rs` pins that clause).
+    let written = json!({"ab": [{"PutRequest": {"Item": {"pk": {"S": "a"}}}}]});
     let (status, body) = call(
         &router,
         "BatchWriteItem",
-        json!({"RequestItems": {"ab": [{"PutRequest": {"Item": {"pk": {"S": "a"}}}}]}}),
+        json!({"RequestItems": written.clone()}),
     )
     .await;
     let said = message(&body);
-    let expected = map_key_clause(Some(r#"{"ab":[{"PutRequest":{"Item":{"pk":{"S":"a"}}}}]}"#));
+    let expected = map_key_clause(Some(&crate::coral_value_rendering::write_request_items(
+        &written,
+    )));
     assert_eq!(
         (status, said.as_str()),
         (400, expected.as_str()),
@@ -233,19 +237,19 @@ async fn a_refused_request_items_key_quotes_the_map_the_request_sent() {
 
     // And a DELETE request renders by its own member, with the entries of a two-table map in
     // name order: one submitted map renders one way.
+    let deleted = json!({
+        "ab": [{"DeleteRequest": {"Key": {"pk": {"S": "a"}}}}],
+        BATCHED: [{"PutRequest": {"Item": {"pk": {"S": "b"}}}}],
+    });
     let (status, body) = call(
         &router,
         "BatchWriteItem",
-        json!({"RequestItems": {
-            "ab": [{"DeleteRequest": {"Key": {"pk": {"S": "a"}}}}],
-            BATCHED: [{"PutRequest": {"Item": {"pk": {"S": "b"}}}}],
-        }}),
+        json!({"RequestItems": deleted.clone()}),
     )
     .await;
     let said = message(&body);
-    let expected = map_key_clause(Some(&format!(
-        "{{\"{BATCHED}\":[{{\"PutRequest\":{{\"Item\":{{\"pk\":{{\"S\":\"b\"}}}}}}}}],\
-         \"ab\":[{{\"DeleteRequest\":{{\"Key\":{{\"pk\":{{\"S\":\"a\"}}}}}}}}]}}"
+    let expected = map_key_clause(Some(&crate::coral_value_rendering::write_request_items(
+        &deleted,
     )));
     assert_eq!(
         (status, said.as_str()),
@@ -1494,7 +1498,7 @@ async fn every_violated_constraint_of_one_request_is_reported_in_one_envelope() 
         (
             400,
             "1 validation error detected: Failed to satisfy constraint: Member must satisfy \
-             enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]"
+             enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]"
                 .to_string()
         ),
         "case \"one self-checked member alone\": expected that check's own sentence, got \

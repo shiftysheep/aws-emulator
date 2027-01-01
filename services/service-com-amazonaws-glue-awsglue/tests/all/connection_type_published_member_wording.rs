@@ -272,10 +272,12 @@ const CLIENT_APPLICATION_ROWS: &[ClientApplicationRow] = &[
         client_id_required: true,
         client_secret_required: true,
     },
+    // The CRM platform whose provider authorizes a caller through the client application this
+    // service registered, so a create names no application id of its own.
     ClientApplicationRow {
         connection_type: "SALESFORCE",
         connector: "Salesforce",
-        client_id_required: true,
+        client_id_required: false,
         client_secret_required: true,
     },
     // The spreadsheet connector of the vendor whose authorization server authorizes a caller
@@ -296,10 +298,12 @@ const CLIENT_APPLICATION_ROWS: &[ClientApplicationRow] = &[
         client_id_required: true,
         client_secret_required: true,
     },
+    // The ERP suite, whose row names the provider the connected app is registered with as its
+    // own catalog spells it and records neither half of that app as due of a create.
     ClientApplicationRow {
         connection_type: "NETSUITEERP",
-        connector: "NetSuite ERP",
-        client_id_required: true,
+        connector: "NetSuiteERP",
+        client_id_required: false,
         client_secret_required: false,
     },
     // The warehouse whose row RESTATES the credential of the caller's own application, to

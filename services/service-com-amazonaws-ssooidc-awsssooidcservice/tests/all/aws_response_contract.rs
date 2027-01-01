@@ -12,8 +12,8 @@ use serde_json::{json, Value};
 
 use service_com_amazonaws_ssooidc_awsssooidcservice as ssooidc;
 use ssooidc::state::{
-    DESCRIPTION_INVALID_REQUEST, GRANT_TYPE_AUTHORIZATION_CODE, GRANT_TYPE_DEVICE_CODE,
-    GRANT_TYPE_REFRESH_TOKEN,
+    DESCRIPTION_INVALID_REQUEST, DESCRIPTION_INVALID_START_URL, GRANT_TYPE_AUTHORIZATION_CODE,
+    GRANT_TYPE_DEVICE_CODE, GRANT_TYPE_REFRESH_TOKEN,
 };
 
 use crate::device_authorization_flow::{start_url, text, Emulator, REGION};
@@ -165,7 +165,9 @@ async fn register_client_reports_the_authorization_endpoints_only_for_that_grant
 /// Center instance this account holds — `startUrl` is "The URL for the Amazon Web Services
 /// access portal", and a portal exists only for an instance — so a `startUrl` naming no
 /// instance's portal is refused with `InvalidRequestException`, named by the restJson1
-/// `x-amzn-errortype` header, and nothing is stored for it.
+/// `x-amzn-errortype` header, and nothing is stored for it. The two conditions stay
+/// distinguishable: a value that is not a URL at all reads the invalid-start-url sentence,
+/// a well-formed URL that resolves to no instance the generic invalid-request one.
 ///
 /// The table varies what the rule generalises over: the scheme, the host, the subdomain,
 /// how deep the host is, the path and the fragment. The accepted rows are the account's own
@@ -182,62 +184,67 @@ async fn start_device_authorization_accepts_only_the_account_access_portal() {
         .expect("the portal has a subdomain")
         .to_string();
 
-    let rows: Vec<(&str, String, bool)> = vec![
-        ("the account's own portal", portal.clone(), true),
+    // (case, the startUrl, the sentence it is refused with — `None` when it is accepted)
+    let rows: Vec<(&str, String, Option<&str>)> = vec![
+        ("the account's own portal", portal.clone(), None),
         (
             "the account's portal with the portal page's own fragment",
             format!("{portal}/#/"),
-            true,
+            None,
         ),
         (
             "the account's portal with a trailing slash",
             format!("{portal}/"),
-            true,
+            None,
         ),
         (
             "the portal of another account's instance",
             "https://d-0123456789.awsapps.com/start".to_string(),
-            false,
+            Some(DESCRIPTION_INVALID_REQUEST),
         ),
         (
             "a portal subdomain no instance claims",
             "https://my-sso-portal.awsapps.com/start".to_string(),
-            false,
+            Some(DESCRIPTION_INVALID_REQUEST),
         ),
         (
             "the account's portal host without the portal path",
             format!("https://{subdomain}.awsapps.com/"),
-            false,
+            Some(DESCRIPTION_INVALID_REQUEST),
         ),
         (
             "the account's portal host with another path",
             format!("https://{subdomain}.awsapps.com/console"),
-            false,
+            Some(DESCRIPTION_INVALID_REQUEST),
         ),
         (
             "the account's portal over plain HTTP",
             format!("http://{subdomain}.awsapps.com/start"),
-            false,
+            Some(DESCRIPTION_INVALID_REQUEST),
         ),
         (
             "the account's portal one label deeper",
             format!("https://portal.{subdomain}.awsapps.com/start"),
-            false,
+            Some(DESCRIPTION_INVALID_REQUEST),
         ),
         (
             "a portal-looking URL on another domain",
             "https://example.test/start".to_string(),
-            false,
+            Some(DESCRIPTION_INVALID_REQUEST),
         ),
         (
             "a value that is no absolute URI",
             "my-sso-portal".to_string(),
-            false,
+            Some(DESCRIPTION_INVALID_START_URL),
         ),
-        ("an empty start URL", String::new(), false),
+        (
+            "an empty start URL",
+            String::new(),
+            Some(DESCRIPTION_INVALID_START_URL),
+        ),
     ];
 
-    for (case, start, accepted) in rows {
+    for (case, start, refused_with) in rows {
         let stored_before = emulator.state().lock().device_auths.len();
         let (status, error_type, response) = emulator
             .post_with_error_type(
@@ -252,7 +259,7 @@ async fn start_device_authorization_accepts_only_the_account_access_portal() {
             .await;
         let stored_after = emulator.state().lock().device_auths.len();
 
-        if accepted {
+        let Some(description) = refused_with else {
             assert_eq!(
                 status, 200,
                 "case {case:?}: expected the portal {start:?} to be accepted, got {status} with {response}"
@@ -273,29 +280,29 @@ async fn start_device_authorization_accepts_only_the_account_access_portal() {
                 stored_before + 1,
                 "case {case:?}: expected one more stored authorization, got {stored_after}"
             );
-        } else {
-            assert_eq!(
-                status, 400,
-                "case {case:?}: expected the start URL {start:?} to be refused, got {status} with {response}"
-            );
-            assert!(
-                error_type
-                    .as_deref()
-                    .is_some_and(|named| named.contains("InvalidRequestException")),
-                "case {case:?}: expected the InvalidRequestException error-type header, got {error_type:?}"
-            );
-            assert_eq!(
-                (
-                    response["error"].as_str(),
-                    response["error_description"].as_str()
-                ),
-                (Some("invalid_request"), Some(DESCRIPTION_INVALID_REQUEST)),
-                "case {case:?}: expected the fixed invalid-request refusal, got {response}"
-            );
-            assert_eq!(
-                stored_after, stored_before,
-                "case {case:?}: a refused request stored an authorization ({stored_before} -> {stored_after})"
-            );
-        }
+            continue;
+        };
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the start URL {start:?} to be refused, got {status} with {response}"
+        );
+        assert!(
+            error_type
+                .as_deref()
+                .is_some_and(|named| named.contains("InvalidRequestException")),
+            "case {case:?}: expected the InvalidRequestException error-type header, got {error_type:?}"
+        );
+        assert_eq!(
+            (
+                response["error"].as_str(),
+                response["error_description"].as_str()
+            ),
+            (Some("invalid_request"), Some(description)),
+            "case {case:?}: expected the fixed sentence of its condition, got {response}"
+        );
+        assert_eq!(
+            stored_after, stored_before,
+            "case {case:?}: a refused request stored an authorization ({stored_before} -> {stored_after})"
+        );
     }
 }

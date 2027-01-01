@@ -42,7 +42,20 @@ pub fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>)
 
 /// Call one operation over the wire, returning the HTTP status and the parsed body.
 pub async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
-    let request = http::Request::builder()
+    call_addressed(router, operation, body, &[]).await
+}
+
+/// [`call`] for a request that STATES where the client dialled this emulator: `addressing`
+/// is the header set a real client or a forwarding front end carries (`host`,
+/// `x-forwarded-host`, `x-forwarded-port`, `x-forwarded-proto`), which is what a URL this
+/// emulator announces for a caller to fetch has to be rooted at.
+pub async fn call_addressed(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+    addressing: &[(&str, &str)],
+) -> (u16, Value) {
+    let mut builder = http::Request::builder()
         .method("POST")
         .uri("/")
         .header("content-type", "application/x-amz-json-1.1")
@@ -54,7 +67,11 @@ pub async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) ->
             "AWS4-HMAC-SHA256 \
              Credential=AKIDEXAMPLE/20240101/us-east-1/pricing/aws4_request, \
              SignedHeaders=host;x-amz-target, Signature=0000",
-        )
+        );
+    for (name, value) in addressing {
+        builder = builder.header(*name, *value);
+    }
+    let request = builder
         .body(Bytes::from(body.to_string()))
         .expect("build the request");
     let response = router.dispatch(request).await;
@@ -63,12 +80,49 @@ pub async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) ->
     (status, parsed)
 }
 
+/// Fetch one address this emulator published, through the same front door, exactly as a
+/// client holding it does: a plain `GET` of the URL's path with no credential, no target
+/// header and no modelled operation named. Returns the status, the `content-type` and the
+/// body.
+pub async fn fetch_published(
+    router: &MultiServiceRouter,
+    path: &str,
+    addressing: &[(&str, &str)],
+) -> (u16, String, String) {
+    let mut builder = http::Request::builder().method("GET").uri(path);
+    for (name, value) in addressing {
+        builder = builder.header(*name, *value);
+    }
+    let request = builder.body(Bytes::new()).expect("build the fetch");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let body = String::from_utf8_lossy(response.body()).to_string();
+    (status, content_type, body)
+}
+
 /// Call one operation and require it to succeed.
 pub async fn ok(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
-    let (status, parsed) = call(router, operation, body).await;
+    ok_addressed(router, operation, body, &[]).await
+}
+
+/// [`ok`] for a request that states where the client dialled ([`call_addressed`]).
+pub async fn ok_addressed(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+    addressing: &[(&str, &str)],
+) -> Value {
+    let (status, parsed) = call_addressed(router, operation, body, addressing).await;
     assert_eq!(
         status, 200,
-        "case {operation} {body}: expected HTTP 200, got {status} with {parsed}"
+        "case {operation} {body} at {addressing:?}: expected HTTP 200, got {status} \
+         with {parsed}"
     );
     parsed
 }
@@ -295,13 +349,4 @@ pub fn split_https_url(url: &str) -> Option<(String, String)> {
     let rest = url.strip_prefix("https://")?;
     let (authority, path) = rest.split_once('/')?;
     Some((authority.to_string(), format!("/{path}")))
-}
-
-/// Whether a `host:port` authority names this machine.
-pub fn is_loopback(authority: &str) -> bool {
-    let host = authority
-        .rsplit_once(':')
-        .map_or(authority, |(host, _port)| host);
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    host == "127.0.0.1" || host == "::1" || host == "localhost"
 }

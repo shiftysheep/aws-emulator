@@ -1090,9 +1090,10 @@ async fn a_trust_policy_condition_is_decided_against_the_keys_the_mint_determine
 // ---------------------------------------------------------------------------
 
 /// Naming a transitive tag KEY is part of the same act as passing a tag, so it needs the
-/// `sts:TagSession` grant too — even when the request names no tag of its own.
+/// `sts:TagSession` grant too — and the key has to name a tag the request passes, so the
+/// request names the pair.
 #[tokio::test]
-async fn naming_a_transitive_tag_key_alone_still_needs_the_tagging_grant() {
+async fn naming_a_transitive_tag_key_still_needs_the_tagging_grant() {
     let account = emulator_account();
     let root = format!("arn:aws:iam::{account}:root");
 
@@ -1124,6 +1125,8 @@ async fn naming_a_transitive_tag_key_alone_still_needs_the_tagging_grant() {
             &[
                 ("RoleArn", role_arn),
                 ("RoleSessionName", "probe".to_string()),
+                ("Tags.member.1.Key", "project".to_string()),
+                ("Tags.member.1.Value", "atlas".to_string()),
                 ("TransitiveTagKeys.member.1", "project".to_string()),
             ],
         )

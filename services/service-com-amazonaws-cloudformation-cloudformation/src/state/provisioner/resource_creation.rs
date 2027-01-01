@@ -2230,6 +2230,18 @@ impl Provisioner {
             Self::MemoryDbGroup(group) => {
                 create_memorydb_group(ctx, region, group, resource, propagated).await
             }
+            // `CreateUser`'s and `CreateACL`'s own `Tags` lists carry the tag set the same
+            // way, so a user and an ACL a stack creates each carry the tags CloudFormation
+            // gives them beside the ones their declaration asks for. BOXED, for the reason the
+            // other heavy arms of this match are: the call's future is the owning service's
+            // whole handler, and holding one of those inline in this match's state machine is
+            // what takes a deployment past the thread's stack.
+            Self::MemoryDbAccess(access) => {
+                Box::pin(create_memorydb_access(
+                    ctx, region, access, resource, propagated,
+                ))
+                .await
+            }
             // `AWS::CustomerProfiles::Domain` publishes `Tags`, and `CreateDomain` takes a
             // `TagMap` of its own, so a domain a stack creates carries the tags CloudFormation
             // gives it beside the ones the declaration asks for.
@@ -2535,6 +2547,17 @@ impl Provisioner {
                 ))
                 .await
             }
+            // The classifier publishes `Tags`, and `CreateDocumentClassifier` takes the
+            // `[{Key, Value}]` list that model's own `Tag` shape spells, so a classifier a stack
+            // trains carries the tags CloudFormation gives it beside the ones its declaration
+            // asks for. Boxed, as the arms that reach a service through another of this
+            // emulator's own are.
+            Self::ComprehendDocumentClassifier => {
+                Box::pin(create_comprehend_document_classifier(
+                    ctx, region, resource, propagated,
+                ))
+                .await
+            }
             // The index and the view each publish `Tags`, and `CreateIndex` and `CreateView`
             // each take the `TagMap` that model's own `TagMap` shape spells, so a resource a
             // stack creates there carries the tags CloudFormation gives it beside the ones its
@@ -2544,6 +2567,16 @@ impl Provisioner {
             // emulator's own are.
             Self::ResourceExplorer(kind) => {
                 Box::pin(create_resource_explorer_resource(
+                    ctx, region, kind, resource, propagated,
+                ))
+                .await
+            }
+            // All three AWS License Manager creates take the `[{Key, Value}]` list that model's
+            // own `Tag` shape spells, so a resource a stack creates there carries the tags
+            // CloudFormation gives it beside the ones its declaration asks for. Boxed, as the
+            // arms that reach a service through another of this emulator's own are.
+            Self::LicenseManagerResource(kind) => {
+                Box::pin(create_license_manager_resource(
                     ctx, region, kind, resource, propagated,
                 ))
                 .await
@@ -2587,9 +2620,10 @@ impl Provisioner {
     /// whose crate refuses a reserved key to an API caller and takes one from a provisioning
     /// call, Amazon S3
     /// Vectors, whose crate does the same, Amazon Managed Service for Prometheus, whose crate
-    /// reads the same signal on every call of its that takes tags, and Amazon EventBridge
+    /// reads the same signal on every call of its that takes tags, Amazon EventBridge
     /// Pipes, whose crate reads
-    /// the same signal —
+    /// the same signal, and AWS License Manager, whose crate reads it on every call of its
+    /// that writes a tag —
     /// is NOT in the set below: the three travel with the create, and that service's own
     /// read of the resource's tags on the handle the stack publishes answers with them. A
     /// type stays in the set only until its own crate reads that path too.
@@ -2729,6 +2763,9 @@ impl Provisioner {
                 // parameter group and a subnet group each carry the stack's own tags without
                 // the three.
                 | Self::MemoryDbGroup(_)
+                // The same check guards `CreateUser`'s and `CreateACL`'s own `Tags` members,
+                // so a user and an ACL are in exactly that position.
+                | Self::MemoryDbAccess(_)
                 // Amazon Connect Customer Profiles refuses a tag key in the reserved namespace
                 // on every call that takes tags: its `TagKey` shape is modelled with the
                 // reserved prefix excluded (`^(?!aws:)…$`), which is the one check both
@@ -2758,6 +2795,12 @@ impl Provisioner {
                 // snapshot each carry the stack's own tags without the three.
                 | Self::NeptuneGraphGraph
                 | Self::NeptuneGraphGraphSnapshot
+                // Amazon Comprehend refuses a tag key in the reserved namespace on every call
+                // that takes tags — `CreateDocumentClassifier`'s own `Tags` list and
+                // `TagResource` alike, in the one check its own crate's tag validation makes
+                // ("System tag found in the request") — so a document classifier carries the
+                // stack's own tags without the three.
+                | Self::ComprehendDocumentClassifier
                 // Backup Gateway refuses a tag key in the reserved namespace on every call that
                 // takes tags — `ImportHypervisorConfiguration`'s own `Tags` list and
                 // `TagResource` alike, in the one check its own crate's tag validation makes

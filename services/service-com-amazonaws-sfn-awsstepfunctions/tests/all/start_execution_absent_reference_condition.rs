@@ -11,8 +11,10 @@
 //! ARN whose version this service holds no record for is the VERSION answering for
 //! nothing (`State Machine Version Does Not Exist: '<the ARN as submitted>'`), while every
 //! form that names no version (an unqualified ARN, and a qualifier that is an alias NAME)
-//! is the state machine's own condition (`State Machine Does Not Exist: '<the ARN as
-//! submitted>'`)** — both under the one modelled `StateMachineDoesNotExist`
+//! is the state machine's own condition (`State Machine Does Not Exist: '<the resource
+//! that answers for nothing>'`, the ARN as submitted except where an alias was appended to
+//! a state machine that is not there, which an alias is deleted with)** — both under the
+//! one modelled `StateMachineDoesNotExist`
 //! (`smithy_query(query="operation", operation="StartExecution")` declares it a client
 //! error at HTTP 400 whose only member is the message), so the message is the only place a
 //! caller reads which of the two conditions it got.
@@ -89,46 +91,56 @@ async fn a_start_names_the_resource_its_arn_identifies() {
         .await;
     let absent = format!("arn:aws:states:{REGION}:{ACCOUNT}:stateMachine:start-never-created");
 
-    // (case, the ARN submitted, the condition its refusal states)
-    let rows: Vec<(&str, String, &str)> = vec![
+    // (case, the ARN submitted, the condition its refusal states, the ARN it quotes —
+    // the resource that answers for nothing, which is the ARN as submitted except where an
+    // ALIAS was appended to a state machine that is not there: an alias is deleted with
+    // the machine it belonged to, so what answers for nothing is that machine)
+    let rows: Vec<(&str, String, &str, String)> = vec![
         (
             "a version that was published and then deleted",
             deleted.clone(),
             STATE_MACHINE_VERSION_DOES_NOT_EXIST,
+            deleted.clone(),
         ),
         (
             "a version number nothing ever published",
             format!("{machine}:4242"),
             STATE_MACHINE_VERSION_DOES_NOT_EXIST,
+            format!("{machine}:4242"),
         ),
         (
             "the version number right past the last published one",
             format!("{machine}:3"),
             STATE_MACHINE_VERSION_DOES_NOT_EXIST,
+            format!("{machine}:3"),
         ),
         (
             "version 1 of a state machine that was never created",
             format!("{absent}:1"),
             STATE_MACHINE_VERSION_DOES_NOT_EXIST,
+            format!("{absent}:1"),
         ),
         (
             "an alias name no alias was created under",
             format!("{machine}:no-such-alias"),
             STATE_MACHINE_DOES_NOT_EXIST,
+            format!("{machine}:no-such-alias"),
         ),
         (
             "an alias name on a state machine that was never created",
             format!("{absent}:live"),
             STATE_MACHINE_DOES_NOT_EXIST,
+            absent.clone(),
         ),
         (
             "an unqualified ARN that names nothing",
             absent.clone(),
             STATE_MACHINE_DOES_NOT_EXIST,
+            absent.clone(),
         ),
     ];
 
-    for (case, arn, condition) in &rows {
+    for (case, arn, condition, named) in &rows {
         let (status, body) = emulator
             .call(
                 "StartExecution",
@@ -136,7 +148,7 @@ async fn a_start_names_the_resource_its_arn_identifies() {
             )
             .await;
         let code = error_code(&body);
-        let expected = resource_error_message(condition, arn);
+        let expected = resource_error_message(condition, named);
         assert_eq!(
             (
                 status,
